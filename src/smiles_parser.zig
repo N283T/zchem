@@ -1,0 +1,620 @@
+//! SMILES reader.
+//!
+//! Follows the OpenSMILES grammar with the extensions RDKit accepts that show
+//! up in real data: dative bonds (`->`, `<-`), `%(nnn)` ring closures and the
+//! `@TH1`/`@TH2` spellings of tetrahedral chirality.
+//!
+//! `parseRaw` only builds the graph as written. Chemistry perception
+//! (valence, aromaticity, stereo clean-up) is layered on top by
+//! `root.zig`'s `parseSmiles`.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const mol_mod = @import("mol.zig");
+const element = @import("element.zig");
+
+const Mol = mol_mod.Mol;
+const Atom = mol_mod.Atom;
+const AtomIdx = mol_mod.AtomIdx;
+const BondIdx = mol_mod.BondIdx;
+const BondOrder = mol_mod.BondOrder;
+const BondDir = mol_mod.BondDir;
+
+pub const ParseError = error{
+    /// The input is not valid SMILES; see `Diagnostic` for the position.
+    InvalidSmiles,
+    /// Valid SMILES using a feature that is not implemented yet.
+    UnsupportedSmiles,
+} || Allocator.Error;
+
+/// Optional error detail filled in when parsing fails.
+pub const Diagnostic = struct {
+    /// Byte offset into the input.
+    pos: usize = 0,
+    message: []const u8 = "",
+};
+
+/// Marks the implicit hydrogen / lone pair position in a chiral atom's
+/// neighbour sequence.
+const slot_implicit: i64 = -1;
+
+fn pendingRingSlot(ring: u32) i64 {
+    return -2 - @as(i64, ring);
+}
+
+const RingOpen = struct {
+    atom: AtomIdx,
+    order: ?BondOrder,
+    dir: BondDir,
+};
+
+const Parser = struct {
+    allocator: Allocator,
+    input: []const u8,
+    pos: usize = 0,
+    mol: *Mol,
+    diag: ?*Diagnostic,
+
+    prev: ?AtomIdx = null,
+    pending_order: ?BondOrder = null,
+    pending_dir: BondDir = .none,
+    /// Byte offset of the pending bond symbol, for error reporting.
+    pending_pos: usize = 0,
+    branch_stack: std.ArrayList(AtomIdx) = .empty,
+    rings: std.AutoHashMapUnmanaged(u32, RingOpen) = .empty,
+    /// Neighbour sequence, in SMILES order, of every atom carrying a chiral
+    /// mark. Entries are bond indices or the negative slot markers above.
+    chiral_slots: std.AutoArrayHashMapUnmanaged(AtomIdx, std.ArrayList(i64)) = .empty,
+
+    fn deinit(self: *Parser) void {
+        self.branch_stack.deinit(self.allocator);
+        self.rings.deinit(self.allocator);
+        for (self.chiral_slots.values()) |*list| list.deinit(self.allocator);
+        self.chiral_slots.deinit(self.allocator);
+    }
+
+    fn fail(self: *Parser, pos: usize, message: []const u8) ParseError {
+        if (self.diag) |d| d.* = .{ .pos = pos, .message = message };
+        return error.InvalidSmiles;
+    }
+
+    fn unsupported(self: *Parser, pos: usize, message: []const u8) ParseError {
+        if (self.diag) |d| d.* = .{ .pos = pos, .message = message };
+        return error.UnsupportedSmiles;
+    }
+
+    fn peek(self: *const Parser) ?u8 {
+        return if (self.pos < self.input.len) self.input[self.pos] else null;
+    }
+
+    fn peekAt(self: *const Parser, offset: usize) ?u8 {
+        const i = self.pos + offset;
+        return if (i < self.input.len) self.input[i] else null;
+    }
+
+    fn hasPendingBond(self: *const Parser) bool {
+        return self.pending_order != null or self.pending_dir != .none;
+    }
+
+    fn run(self: *Parser) ParseError!void {
+        while (self.peek()) |c| {
+            switch (c) {
+                '[' => try self.bracketAtom(),
+                '*' => {
+                    self.pos += 1;
+                    try self.attachAtom(.{ .atomic_num = 0 }, false);
+                },
+                'A'...'Z', 'a'...'z' => try self.organicAtom(),
+                '-' => {
+                    if (self.peekAt(1) == '>') {
+                        try self.setBond(.dative, .none, 2);
+                        // `A->B`: A donates to B, stored begin=A.
+                    } else try self.setBond(.single, .none, 1);
+                },
+                '<' => {
+                    if (self.peekAt(1) != '-') return self.fail(self.pos, "expected '<-'");
+                    return self.unsupported(self.pos, "'<-' dative bonds are not supported yet");
+                },
+                '=' => try self.setBond(.double, .none, 1),
+                '#' => try self.setBond(.triple, .none, 1),
+                '$' => try self.setBond(.quadruple, .none, 1),
+                ':' => try self.setBond(.aromatic, .none, 1),
+                '/' => try self.setBond(null, .up, 1),
+                '\\' => try self.setBond(null, .down, 1),
+                '(' => {
+                    const p = self.prev orelse return self.fail(self.pos, "branch before any atom");
+                    if (self.hasPendingBond()) return self.fail(self.pos, "bond symbol before '('");
+                    try self.branch_stack.append(self.allocator, p);
+                    self.pos += 1;
+                },
+                ')' => {
+                    if (self.hasPendingBond()) return self.fail(self.pos, "bond symbol before ')'");
+                    self.prev = self.branch_stack.pop() orelse return self.fail(self.pos, "unbalanced ')'");
+                    self.pos += 1;
+                },
+                '.' => {
+                    if (self.hasPendingBond()) return self.fail(self.pos, "bond symbol before '.'");
+                    if (self.prev == null) return self.fail(self.pos, "'.' without a preceding atom");
+                    self.prev = null;
+                    self.pos += 1;
+                },
+                '0'...'9', '%' => try self.ringClosure(),
+                else => return self.fail(self.pos, "unexpected character"),
+            }
+        }
+        if (self.hasPendingBond()) return self.fail(self.pending_pos, "dangling bond symbol");
+        if (self.branch_stack.items.len != 0) return self.fail(self.input.len, "unclosed '('");
+        if (self.rings.count() != 0) return self.fail(self.input.len, "unclosed ring");
+        if (self.prev == null and self.mol.numAtoms() != 0) return self.fail(self.input.len, "trailing '.'");
+        try self.resolveChirality();
+    }
+
+    fn setBond(self: *Parser, order: ?BondOrder, dir: BondDir, len: usize) ParseError!void {
+        if (self.hasPendingBond()) return self.fail(self.pos, "two bond symbols in a row");
+        if (self.prev == null) return self.fail(self.pos, "bond symbol without a preceding atom");
+        self.pending_order = order;
+        self.pending_dir = dir;
+        self.pending_pos = self.pos;
+        self.pos += len;
+    }
+
+    fn takeBond(self: *Parser) struct { order: ?BondOrder, dir: BondDir } {
+        const out = .{ .order = self.pending_order, .dir = self.pending_dir };
+        self.pending_order = null;
+        self.pending_dir = .none;
+        return .{ .order = out.order, .dir = out.dir };
+    }
+
+    fn defaultOrder(self: *const Parser, a: AtomIdx, b: AtomIdx) BondOrder {
+        const atoms = self.mol.atoms.items;
+        return if (atoms[a].is_aromatic and atoms[b].is_aromatic) .aromatic else .single;
+    }
+
+    /// Adds `atom` and bonds it to the previous atom, if any.
+    fn attachAtom(self: *Parser, atom: Atom, chiral: bool) ParseError!void {
+        const idx = try self.mol.addAtom(atom);
+        var slots: std.ArrayList(i64) = .empty;
+        errdefer slots.deinit(self.allocator);
+
+        if (self.prev) |p| {
+            const pb = self.takeBond();
+            const order = pb.order orelse self.defaultOrder(p, idx);
+            const bi = try self.mol.addBond(p, idx, order);
+            self.mol.bonds.items[bi].dir = pb.dir;
+            if (self.chiral_slots.getPtr(p)) |list| try list.append(self.allocator, bi);
+            if (chiral) try slots.append(self.allocator, bi);
+        }
+        if (chiral) {
+            try slots.append(self.allocator, slot_implicit);
+            try self.chiral_slots.put(self.allocator, idx, slots);
+        }
+        self.prev = idx;
+    }
+
+    fn organicAtom(self: *Parser) ParseError!void {
+        const start = self.pos;
+        const c = self.input[self.pos];
+        const next = self.peekAt(1);
+        var atom: Atom = .{};
+        switch (c) {
+            'B' => if (next == 'r') {
+                atom.atomic_num = 35;
+                self.pos += 1;
+            } else {
+                atom.atomic_num = 5;
+            },
+            'C' => if (next == 'l') {
+                atom.atomic_num = 17;
+                self.pos += 1;
+            } else {
+                atom.atomic_num = 6;
+            },
+            'N' => atom.atomic_num = 7,
+            'O' => atom.atomic_num = 8,
+            'P' => atom.atomic_num = 15,
+            'S' => atom.atomic_num = 16,
+            'F' => atom.atomic_num = 9,
+            'I' => atom.atomic_num = 53,
+            'b' => atom.atomic_num = 5,
+            'c' => atom.atomic_num = 6,
+            'n' => atom.atomic_num = 7,
+            'o' => atom.atomic_num = 8,
+            'p' => atom.atomic_num = 15,
+            's' => atom.atomic_num = 16,
+            else => return self.fail(start, "element needs brackets or is unknown"),
+        }
+        atom.is_aromatic = std.ascii.isLower(c);
+        self.pos += 1;
+        try self.attachAtom(atom, false);
+    }
+
+    fn number(self: *Parser, max_digits: usize) ?u32 {
+        const start = self.pos;
+        var value: u32 = 0;
+        while (self.peek()) |c| {
+            if (!std.ascii.isDigit(c) or self.pos - start >= max_digits) break;
+            value = value * 10 + (c - '0');
+            self.pos += 1;
+        }
+        return if (self.pos == start) null else value;
+    }
+
+    fn bracketAtom(self: *Parser) ParseError!void {
+        const start = self.pos;
+        self.pos += 1; // '['
+        var atom: Atom = .{ .no_implicit = true };
+
+        if (self.number(4)) |iso| {
+            if (iso > std.math.maxInt(u16)) return self.fail(start, "isotope out of range");
+            atom.isotope = @intCast(iso);
+        }
+
+        const sym_pos = self.pos;
+        const c = self.peek() orelse return self.fail(self.pos, "unterminated bracket atom");
+        if (c == '*') {
+            self.pos += 1;
+        } else if (std.ascii.isUpper(c)) {
+            // Prefer the two-letter symbol, but '[CH4]' must stay carbon: an
+            // 'H' after a one-letter symbol is only an element if the pair is
+            // one and something other than a count follows... except that no
+            // two-letter symbol ends in a capital, so a lowercase check is
+            // enough.
+            var len: usize = 1;
+            if (self.peekAt(1)) |c2| {
+                if (std.ascii.isLower(c2) and element.fromSymbol(self.input[self.pos .. self.pos + 2]) != null) len = 2;
+            }
+            atom.atomic_num = element.fromSymbol(self.input[self.pos .. self.pos + len]) orelse
+                return self.fail(sym_pos, "unknown element");
+            self.pos += len;
+        } else if (std.ascii.isLower(c)) {
+            const two: []const u8 = if (self.pos + 2 <= self.input.len) self.input[self.pos .. self.pos + 2] else "";
+            const Arom = struct { sym: []const u8, num: u8 };
+            const two_letter = [_]Arom{
+                .{ .sym = "se", .num = 34 },
+                .{ .sym = "as", .num = 33 },
+                .{ .sym = "te", .num = 52 },
+                .{ .sym = "si", .num = 14 },
+            };
+            var matched = false;
+            for (two_letter) |a| {
+                if (std.mem.eql(u8, two, a.sym)) {
+                    atom.atomic_num = a.num;
+                    self.pos += 2;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                atom.atomic_num = switch (c) {
+                    'b' => 5,
+                    'c' => 6,
+                    'n' => 7,
+                    'o' => 8,
+                    'p' => 15,
+                    's' => 16,
+                    else => return self.fail(sym_pos, "unknown aromatic element"),
+                };
+                self.pos += 1;
+            }
+            atom.is_aromatic = true;
+        } else return self.fail(sym_pos, "expected an element symbol");
+
+        // Chirality.
+        var chiral = false;
+        if (self.peek() == '@') {
+            self.pos += 1;
+            atom.chiral_tag = .ccw;
+            chiral = true;
+            if (self.peek() == '@') {
+                self.pos += 1;
+                atom.chiral_tag = .cw;
+            } else if (self.peek() == 'T' and self.peekAt(1) == 'H') {
+                self.pos += 2;
+                const n = self.number(1) orelse return self.fail(self.pos, "expected @TH1 or @TH2");
+                atom.chiral_tag = switch (n) {
+                    1 => .ccw,
+                    2 => .cw,
+                    else => return self.fail(self.pos, "expected @TH1 or @TH2"),
+                };
+            } else if (self.peek()) |c2| {
+                if (std.ascii.isUpper(c2) and c2 != 'H') {
+                    return self.unsupported(self.pos, "non-tetrahedral chirality classes are not supported yet");
+                }
+            }
+        }
+
+        // Hydrogen count.
+        if (self.peek() == 'H') {
+            self.pos += 1;
+            const n = self.number(2) orelse 1;
+            atom.explicit_hs = @intCast(@min(n, 255));
+        }
+
+        // Charge.
+        if (self.peek()) |sign| {
+            if (sign == '+' or sign == '-') {
+                self.pos += 1;
+                var magnitude: i32 = 1;
+                if (self.number(2)) |n| {
+                    magnitude = @intCast(n);
+                } else {
+                    while (self.peek() == sign) : (self.pos += 1) magnitude += 1;
+                }
+                if (magnitude > 127) return self.fail(start, "charge out of range");
+                atom.formal_charge = @intCast(if (sign == '+') magnitude else -magnitude);
+            }
+        }
+
+        // Atom class / atom map.
+        if (self.peek() == ':') {
+            self.pos += 1;
+            atom.atom_map = self.number(9) orelse return self.fail(self.pos, "expected atom map number");
+        }
+
+        if (self.peek() != ']') return self.fail(self.pos, "expected ']'");
+        self.pos += 1;
+        try self.attachAtom(atom, chiral);
+    }
+
+    fn ringClosure(self: *Parser) ParseError!void {
+        const start = self.pos;
+        const atom = self.prev orelse return self.fail(start, "ring closure without a preceding atom");
+        var ring: u32 = undefined;
+        if (self.input[self.pos] == '%') {
+            self.pos += 1;
+            if (self.peek() == '(') {
+                self.pos += 1;
+                ring = self.number(6) orelse return self.fail(self.pos, "expected ring number");
+                if (self.peek() != ')') return self.fail(self.pos, "expected ')' after ring number");
+                self.pos += 1;
+            } else {
+                const digits_start = self.pos;
+                ring = self.number(2) orelse return self.fail(self.pos, "expected two digits after '%'");
+                if (self.pos - digits_start != 2) return self.fail(digits_start, "expected two digits after '%'");
+            }
+        } else {
+            ring = self.input[self.pos] - '0';
+            self.pos += 1;
+        }
+
+        const pb = self.takeBond();
+        if (self.rings.fetchRemove(ring)) |kv| {
+            const open = kv.value;
+            if (open.atom == atom) return self.fail(start, "ring closure bonds an atom to itself");
+            if (self.mol.bondBetween(open.atom, atom) != null) return self.fail(start, "duplicate bond from ring closure");
+            var order: BondOrder = undefined;
+            if (open.order != null and pb.order != null) {
+                if (open.order.? != pb.order.?) return self.fail(start, "conflicting ring closure bond orders");
+                order = pb.order.?;
+            } else {
+                order = open.order orelse pb.order orelse self.defaultOrder(open.atom, atom);
+            }
+            const bi = try self.mol.addBond(open.atom, atom, order);
+            // A direction written at the closing atom reads closing -> opening,
+            // so it is flipped for the stored opening -> closing bond.
+            const closing_dir: BondDir = switch (pb.dir) {
+                .none => .none,
+                .up => .down,
+                .down => .up,
+            };
+            self.mol.bonds.items[bi].dir = if (open.dir != .none) open.dir else closing_dir;
+
+            if (self.chiral_slots.getPtr(open.atom)) |list| {
+                for (list.items) |*slot| {
+                    if (slot.* == pendingRingSlot(ring)) slot.* = bi;
+                }
+            }
+            if (self.chiral_slots.getPtr(atom)) |list| try list.append(self.allocator, bi);
+        } else {
+            try self.rings.put(self.allocator, ring, .{ .atom = atom, .order = pb.order, .dir = pb.dir });
+            if (self.chiral_slots.getPtr(atom)) |list| try list.append(self.allocator, pendingRingSlot(ring));
+        }
+    }
+
+    /// Converts the chirality written in SMILES neighbour order into tags
+    /// relative to each atom's bond list (implicit hydrogen last).
+    fn resolveChirality(self: *Parser) ParseError!void {
+        var it = self.chiral_slots.iterator();
+        while (it.next()) |entry| {
+            const idx = entry.key_ptr.*;
+            const slots = entry.value_ptr.items;
+            const atom = &self.mol.atoms.items[idx];
+            const bonds = self.mol.bondsOf(idx);
+
+            // The implicit slot stands for a hydrogen or a lone pair; it is
+            // only a real neighbour when the atom has three explicit ones.
+            const n_real = slots.len - 1;
+            if (n_real != bonds.len) unreachable;
+            if (n_real < 3 or n_real > 4 or (n_real == 4 and atom.explicit_hs > 0) or atom.explicit_hs > 1) {
+                atom.chiral_tag = .none;
+                continue;
+            }
+
+            // Reference position of each slot, in SMILES order.
+            var ref: [5]usize = undefined;
+            var n: usize = 0;
+            for (slots) |slot| {
+                if (slot == slot_implicit) {
+                    if (n_real == 4) continue;
+                    ref[n] = bonds.len;
+                } else {
+                    ref[n] = std.mem.indexOfScalar(BondIdx, bonds, @intCast(slot)).?;
+                }
+                n += 1;
+            }
+            var inversions: usize = 0;
+            for (0..n) |i| {
+                for (i + 1..n) |j| {
+                    if (ref[i] > ref[j]) inversions += 1;
+                }
+            }
+            if (inversions % 2 == 1) atom.chiral_tag = atom.chiral_tag.flipped();
+        }
+    }
+};
+
+/// Builds the molecular graph exactly as written, without any perception.
+pub fn parseRaw(allocator: Allocator, smiles: []const u8, diag: ?*Diagnostic) ParseError!Mol {
+    var mol = Mol.init(allocator);
+    errdefer mol.deinit();
+    var parser: Parser = .{ .allocator = allocator, .input = smiles, .mol = &mol, .diag = diag };
+    defer parser.deinit();
+    try parser.run();
+    return mol;
+}
+
+const testing = std.testing;
+
+fn expectInvalid(smiles: []const u8) !void {
+    try testing.expectError(error.InvalidSmiles, parseRaw(testing.allocator, smiles, null));
+}
+
+test "atoms and bonds" {
+    var m = try parseRaw(testing.allocator, "CC(=O)O", null);
+    defer m.deinit();
+    try testing.expectEqual(@as(u32, 4), m.numAtoms());
+    try testing.expectEqual(@as(u32, 3), m.numBonds());
+    try testing.expectEqual(BondOrder.double, m.bonds.items[1].order);
+    try testing.expectEqual(@as(u32, 3), m.degree(1));
+}
+
+test "organic subset two-letter symbols" {
+    var m = try parseRaw(testing.allocator, "ClCBr", null);
+    defer m.deinit();
+    try testing.expectEqual(@as(u8, 17), m.atoms.items[0].atomic_num);
+    try testing.expectEqual(@as(u8, 35), m.atoms.items[2].atomic_num);
+}
+
+test "bracket atoms" {
+    var m = try parseRaw(testing.allocator, "[13CH4].[NH4+].[O-2].[Fe+++].[CH3:7].[se]", null);
+    defer m.deinit();
+    const a = m.atoms.items;
+    try testing.expectEqual(@as(u16, 13), a[0].isotope);
+    try testing.expectEqual(@as(u8, 4), a[0].explicit_hs);
+    try testing.expectEqual(@as(i8, 1), a[1].formal_charge);
+    try testing.expectEqual(@as(i8, -2), a[2].formal_charge);
+    try testing.expectEqual(@as(i8, 3), a[3].formal_charge);
+    try testing.expectEqual(@as(u8, 26), a[3].atomic_num);
+    try testing.expectEqual(@as(u32, 7), a[4].atom_map);
+    try testing.expectEqual(@as(u8, 34), a[5].atomic_num);
+    try testing.expect(a[5].is_aromatic);
+    try testing.expectEqual(@as(u32, 0), m.numBonds());
+}
+
+test "rings and aromatic bonds" {
+    var m = try parseRaw(testing.allocator, "c1ccccc1-c1ccccc1", null);
+    defer m.deinit();
+    try testing.expectEqual(@as(u32, 12), m.numAtoms());
+    try testing.expectEqual(@as(u32, 13), m.numBonds());
+    var aromatic: u32 = 0;
+    for (m.bonds.items) |b| {
+        if (b.order == .aromatic) aromatic += 1;
+    }
+    try testing.expectEqual(@as(u32, 12), aromatic);
+}
+
+test "percent ring closures" {
+    var m = try parseRaw(testing.allocator, "C%12CC%12.C%(100)CC%(100)", null);
+    defer m.deinit();
+    try testing.expectEqual(@as(u32, 6), m.numBonds());
+}
+
+test "ring closure bond orders" {
+    var m = try parseRaw(testing.allocator, "C=1CCCCC=1", null);
+    defer m.deinit();
+    try testing.expectEqual(BondOrder.double, m.bonds.items[m.bondBetween(0, 5).?].order);
+    try expectInvalid("C=1CCCCC#1");
+}
+
+test "chirality is independent of how the SMILES is written" {
+    // All spellings of the same enantiomer of CHFClBr.
+    const same = [_][]const u8{
+        "F[C@H](Cl)Br",
+        "F[C@@H](Br)Cl",
+        "[C@H](F)(Br)Cl",
+        "[C@@H](F)(Cl)Br",
+        "F[C@]([H])(Cl)Br",
+        "Cl[C@@H](F)Br",
+    };
+    // Compare via a canonical statement: looking from F, is Cl -> Br -> H
+    // clockwise?  Encode as the tag after permuting neighbours to F,Cl,Br,H.
+    var expected: ?mol_mod.ChiralTag = null;
+    for (same) |smi| {
+        var m = try parseRaw(testing.allocator, smi, null);
+        defer m.deinit();
+        var center: AtomIdx = 0;
+        for (m.atoms.items, 0..) |a, i| {
+            if (a.atomic_num == 6) center = @intCast(i);
+        }
+        // Rank of each reference neighbour in the order F < Cl < Br < H.
+        var ranks: [4]u8 = undefined;
+        var n: usize = 0;
+        for (m.bondsOf(center)) |bi| {
+            ranks[n] = switch (m.atoms.items[m.neighbor(center, bi)].atomic_num) {
+                9 => 0,
+                17 => 1,
+                35 => 2,
+                1 => 3,
+                else => unreachable,
+            };
+            n += 1;
+        }
+        if (n == 3) ranks[3] = 3;
+        var inv: usize = 0;
+        for (0..4) |i| {
+            for (i + 1..4) |j| {
+                if (ranks[i] > ranks[j]) inv += 1;
+            }
+        }
+        var tag = m.atoms.items[center].chiral_tag;
+        if (inv % 2 == 1) tag = tag.flipped();
+        if (expected) |e| try testing.expectEqual(e, tag) else expected = tag;
+    }
+}
+
+test "chirality with ring closures" {
+    // Same molecule, ring closure digit before or after the branch.
+    var a = try parseRaw(testing.allocator, "N[C@]1(C)CCO1", null);
+    defer a.deinit();
+    var b = try parseRaw(testing.allocator, "N[C@@](C)1CCO1", null);
+    defer b.deinit();
+    // Bond lists differ (ring bond is always added last), tags must agree.
+    try testing.expectEqual(a.atoms.items[1].chiral_tag, b.atoms.items[1].chiral_tag);
+}
+
+test "bond directions" {
+    var m = try parseRaw(testing.allocator, "F/C=C/F", null);
+    defer m.deinit();
+    try testing.expectEqual(BondDir.up, m.bonds.items[0].dir);
+    try testing.expectEqual(BondDir.none, m.bonds.items[1].dir);
+    try testing.expectEqual(BondDir.up, m.bonds.items[2].dir);
+}
+
+test "invalid input" {
+    try expectInvalid("C(");
+    try expectInvalid("C)");
+    try expectInvalid("C1CC");
+    try expectInvalid("C==C");
+    try expectInvalid("=C");
+    try expectInvalid("C=");
+    try expectInvalid("C..C");
+    try expectInvalid("C.");
+    try expectInvalid("[C");
+    try expectInvalid("[Xx]");
+    try expectInvalid("C11");
+    try expectInvalid("C12CC12");
+    try expectInvalid("C(C)(=)C");
+    try expectInvalid("X");
+}
+
+test "diagnostics report a position" {
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.InvalidSmiles, parseRaw(testing.allocator, "CC?C", &diag));
+    try testing.expectEqual(@as(usize, 2), diag.pos);
+}
+
+test "empty input gives an empty molecule" {
+    var m = try parseRaw(testing.allocator, "", null);
+    defer m.deinit();
+    try testing.expectEqual(@as(u32, 0), m.numAtoms());
+}

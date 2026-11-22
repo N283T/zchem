@@ -1,0 +1,8 @@
+.DS_Store
+.zig-cache/
+zig-out/
+zig-pkg/
+__pycache__/
+*.pyc
+.venv/
+work/
