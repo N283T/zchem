@@ -21,6 +21,11 @@ instead of copying it.
 - Ring perception, kekulization, aromaticity (RDKit's default model)
 - Tetrahedral and cis/trans stereo, including ring and spiro stereo
 - Canonical SMILES writing
+- Descriptors: formula, average and monoisotopic mass, atom and ring counts,
+  rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
+  carbons, stereocentres, TPSA
+- Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
+  to RDKit's, with Tanimoto and Dice similarity
 
 ## Command line
 
@@ -28,10 +33,18 @@ instead of copying it.
 zig build -Doptimize=ReleaseFast
 echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 # C[C@H](N)C(=O)O alanine
+
+printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
+zig-out/bin/zchem desc mols.smi                       # TSV with a header line
+zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
+zig-out/bin/zchem sim 'OC(=O)c1ccccc1O' mols.smi
+# 0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
 ```
 
-`zchem canon` reads one SMILES per line and copies the rest of each line
-through. See `zchem --help` for options.
+Every command reads one SMILES per line and copies the rest of each line
+through. `desc` writes one column per descriptor, `fp` the Morgan fingerprint
+and `sim` the Tanimoto (or `--dice`) similarity to a query. See
+`zchem --help` for options.
 
 ## Library
 
@@ -42,6 +55,12 @@ var mol = try zchem.parseSmiles(allocator, "c1ccccc1O", .{});
 defer mol.deinit();
 const smiles = try zchem.writeSmiles(allocator, &mol, .{});
 defer allocator.free(smiles);
+
+const weight = zchem.descriptors.molWeight(&mol);
+const tpsa = try zchem.descriptors.tpsa(&mol, .{});
+
+const a = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .radius = 2 });
+const similarity = a.tanimoto(&a);
 ```
 
 ## Build
@@ -61,14 +80,20 @@ and checks that they accept the same input, that RDKit and InChI read zchem's
 output as the same molecule, and that zchem's canonical SMILES does not depend
 on atom order.
 
+`scripts/compare_descriptors.py` does the same for descriptors, fingerprints
+and similarity values.
+
 ```bash
 uv run scripts/compare_rdkit.py molecules.smi
+uv run scripts/compare_descriptors.py molecules.smi
 ```
 
 On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 (RDKit 2026.09.2): zchem rejects nothing RDKit accepts, InChI reports no
-changed molecule, and no canonical SMILES depends on atom order. The
-remaining disagreements are listed in
+changed molecule, and no canonical SMILES depends on atom order. Descriptors
+agree with RDKit on all of them except for metal complexes (0.5%) and the
+stereocentre count; Morgan fingerprints are identical for all but 18 metal
+complexes. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 ## License

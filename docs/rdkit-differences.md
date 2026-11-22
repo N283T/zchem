@@ -58,6 +58,71 @@ makes the result stable. Some metal clusters RDKit rejects as overvalent are
 accepted by zchem for this reason. When several metals qualify, the choice
 depends on canonical rank, which differs between the toolkits.
 
+### Rings closed by dative bonds are rings
+
+RDKit leaves dative and zero-order bonds out of ring perception, so the
+chelate ring of a metal complex is not a ring to it. zchem's ring perception
+uses every bond. The descriptors follow zchem's rings:
+
+- the ring count includes chelate rings;
+- a single bond inside a chelate ring is not rotatable;
+- the acceptor rule "nitrogen next to an acyclic C=O, C=N, ..." treats such a
+  double bond as cyclic when a dative bond closes the ring.
+
+On the Chemical Component Dictionary this accounts for every difference in
+ring count (250 of 49,268 molecules), and for all but one of the 108
+differences in rotatable bonds and all but two of the 17 in hydrogen-bond
+acceptors. The remaining three come from the placement of dative bonds and
+from aromaticity in metal complexes (see below).
+
+Morgan fingerprints are the exception: their atom invariants use RDKit's
+notion of ring membership, without dative bonds, so that fingerprints stay
+interchangeable between the toolkits.
+
+### Ring counts
+
+`descriptors.ringCount` is the size of a smallest set of smallest rings, a
+number that does not depend on which rings are picked. RDKit's `CalcNumRings`
+counts its symmetrized ring set instead, which has extra rings for cages
+(cubane: 6 instead of 5). RDKit's `GetSSSR` agrees with zchem.
+
+`descriptors.aromaticRingCount` counts over zchem's relevant cycles, like
+RDKit counts over its symmetrized set. The two agree on all test molecules
+apart from metal complexes.
+
+### Stereocentre counts
+
+`descriptors.stereocenterCount` counts what zchem's stereo perception keeps or
+would keep. It differs from RDKit's `CalcNumAtomStereoCenters` (legacy stereo
+perception) in these cases:
+
+- RDKit does not count ring stereo (`C[C@H]1CC[C@H](C)CC1` has two marked
+  atoms and zero stereocentres); zchem counts the marks it keeps.
+- RDKit counts four-coordinate metal atoms (the iron of a heme) as possible
+  tetrahedral centres, as well as three-coordinate `[P+]`(=O) and `[PH2]`,
+  `[AsH2]` groups, which have no or two equal substituents. zchem does not.
+  This is most of the 116 differences on the Chemical Component Dictionary.
+- zchem counts arsenic like phosphorus, and nitrogen atoms made
+  four-coordinate by a dative bond to a metal; RDKit keeps marks on such
+  atoms but does not count unmarked ones.
+- An atom whose two branches differ only in where a formal charge is drawn
+  (`C1n2cnc[n+]2CC1` substituted on the middle carbon) is a centre for zchem
+  and not for RDKit. Four molecules.
+
+Unmarked ring stereo is not counted by either toolkit.
+
+### Fingerprints of metal complexes
+
+Morgan fingerprints (bits and counts, any radius and size) are identical to
+RDKit's for every molecule of the NCI sample and for all but 18 of the 49,268
+Chemical Component Dictionary molecules both toolkits read. Those 18 are
+metal complexes that the toolkits perceive differently before any
+fingerprinting: a different number or placement of dative bonds (see above),
+or a ring that only RDKit finds aromatic (see known gaps).
+
+`includeChirality` is not implemented: RDKit hashes CIP labels, which zchem
+does not assign.
+
 ## Known gaps (not intended)
 
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
@@ -70,3 +135,9 @@ depends on canonical rank, which differs between the toolkits.
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
+- An arene pi-bonded to a metal through dative bonds (the benzene of
+  `[CH]12=[CH]3[Ru]1456[CH]2=[CH]4[CH]5=[CH]63`) and the macrocycle of some
+  metalloporphyrins are aromatic for RDKit and not for zchem.
+- Descriptors that need substructure patterns beyond the hand-ported ones
+  (Crippen logP and molar refractivity, feature-based Morgan invariants) are
+  not available.
