@@ -85,8 +85,8 @@ uv run scripts/compare_substruct.py work/ccd_openeye.smi --smiles-as-smarts 1500
 
 Pattern parsing must agree, and the two molecule-as-pattern runs must report
 no mismatch. The first run's mismatches must all be ring-perception cases
-listed in `docs/rdkit-differences.md` (dative bonds in rings, macrocycles
-with many equivalent rings).
+listed in `docs/rdkit-differences.md` (macrocycles with many equivalent
+rings, placement of dative bonds).
 
 ```bash
 uv run scripts/compare_molfile.py --brief work/ccd_openeye.smi

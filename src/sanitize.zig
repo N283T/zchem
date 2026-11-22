@@ -184,6 +184,9 @@ fn cleanUpOrganometallics(allocator: Allocator, mol: *Mol) Allocator.Error!void 
         // is read again.
         while (hasMetalToFix(mol, idx)) convertOne(mol, rank, idx);
     }
+    // Dative bonds do not count for ring perception, so the rings found
+    // above (for the ranking) are no longer right.
+    mol.invalidateRings();
 }
 
 fn convertOne(mol: *Mol, rank: []const u32, idx: AtomIdx) void {

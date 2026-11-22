@@ -126,7 +126,10 @@ pub const Mol = struct {
     bonds: std.ArrayList(Bond) = .empty,
     /// Per-atom bond indices in insertion order.
     adjacency: std.ArrayList(std.ArrayList(BondIdx)) = .empty,
-    /// Ring perception cache; see `ringInfo`. Dropped when the graph changes.
+    /// Ring perception cache; see `ringInfo`. Dropped when atoms or bonds are
+    /// added. Code that turns a bond into a dative or zero-order bond (or
+    /// back) must call `invalidateRings` itself, since such bonds do not
+    /// close rings.
     ring_cache: ?rings.RingInfo = null,
     /// One position per atom, or null when the molecule has none. A single
     /// set of coordinates, not a conformer list. Adding an atom drops them,

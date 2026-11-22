@@ -85,6 +85,14 @@ pub const RingInfo = struct {
     }
 };
 
+/// Dative and zero-order bonds do not take part in ring perception: the
+/// chelate ring of a metal complex is not a ring. This follows RDKit, so that
+/// ring-based properties (SMARTS `R`, rotatable bonds, fingerprints) agree
+/// with it for coordination compounds.
+fn closesRings(order: mol_mod.BondOrder) bool {
+    return order != .dative and order != .zero;
+}
+
 /// Marks bonds that lie on a cycle (non-bridges) with an iterative DFS.
 fn findRingBonds(allocator: Allocator, mol: *const Mol, in_ring: []bool) Allocator.Error!void {
     const n = mol.numAtoms();
@@ -116,7 +124,7 @@ fn findRingBonds(allocator: Allocator, mol: *const Mol, in_ring: []bool) Allocat
             if (top.next < bonds.len) {
                 const bi = bonds[top.next];
                 top.next += 1;
-                if (bi == top.parent_bond) continue;
+                if (bi == top.parent_bond or !closesRings(mol.bonds.items[bi].order)) continue;
                 const nbr = mol.neighbor(top.atom, bi);
                 if (disc[nbr] == unvisited) {
                     disc[nbr] = counter;
@@ -142,7 +150,7 @@ fn findRingBonds(allocator: Allocator, mol: *const Mol, in_ring: []bool) Allocat
     // always join a vertex to one of its ancestors, so the same test holds
     // for them with the deeper endpoint in the role of the child.
     for (mol.bonds.items, 0..) |b, i| {
-        if (in_ring[i]) continue;
+        if (in_ring[i] or !closesRings(b.order)) continue;
         const child: AtomIdx = if (disc[b.begin] > disc[b.end]) b.begin else b.end;
         const parent = b.other(child);
         if (low[child] <= disc[parent]) in_ring[i] = true;
@@ -569,6 +577,12 @@ test "bridged systems" {
 
 test "cubane has six relevant rings" {
     try expectRings("C12C3C4C1C5C2C3C45", 6, 5, &.{ 4, 4, 4, 4, 4, 4 });
+}
+
+test "dative bonds do not close rings" {
+    // Ethylenediamine chelate: five-membered ring only through the metal.
+    try expectRings("C1C[NH2]->[Cu]<-[NH2]1", 0, 0, &.{});
+    try expectRings("C1CC1[NH2]->[Cu]", 1, 1, &.{3});
 }
 
 test "ring membership" {
