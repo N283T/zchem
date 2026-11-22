@@ -44,6 +44,17 @@ fn canBeHypervalent(atom: Atom, eff: u8) bool {
         (eff > 34 and (atom.atomic_num == 33 or atom.atomic_num == 34));
 }
 
+/// Bond order sum with every aromatic bond counted as single: the lowest
+/// valence any Kekule form could give the atom.
+fn minBondOrderSum(mol: *const Mol, idx: AtomIdx) f64 {
+    var twice: u32 = 0;
+    for (mol.bondsOf(idx)) |bi| {
+        const b = mol.bonds.items[bi];
+        twice += if (b.is_aromatic or b.order == .aromatic) 2 else b.valenceTwiceFor(idx);
+    }
+    return @as(f64, @floatFromInt(twice)) / 2.0;
+}
+
 fn bondOrderSum(mol: *const Mol, idx: AtomIdx) f64 {
     var twice: u32 = 0;
     for (mol.bondsOf(idx)) |bi| twice += mol.bonds.items[bi].valenceTwiceFor(idx);
@@ -71,7 +82,11 @@ pub fn calcExplicit(mol: *const Mol, idx: AtomIdx, strict: bool) ValenceError!i8
             if (v == -1 or @as(f64, @floatFromInt(v)) > accum) break;
             pval = v;
         }
-        if (accum - @as(f64, @floatFromInt(pval)) <= 1.5) accum = @floatFromInt(pval);
+        // Only if some Kekule form can actually reach that valence: `[nH]`
+        // with three single bonds cannot, and stays overvalent.
+        const min_accum = minBondOrderSum(mol, idx) + @as(f64, @floatFromInt(atom.explicit_hs));
+        const p: f64 = @floatFromInt(pval);
+        if (min_accum - p <= 0.1 and accum - p <= 1.5) accum = p;
     }
     // Round x.5 up: C1ccccC1 style input has carbons at 2.5 that should end
     // up with valence 3.
@@ -257,6 +272,12 @@ test "valence errors" {
     var f = try parseRaw(testing.allocator, "FC(F)=F", null);
     defer f.deinit();
     try testing.expectError(error.InvalidValence, update(&f, true, null));
+}
+
+test "aromatic atoms cannot hide extra bonds" {
+    var m = try parseRaw(testing.allocator, "C[nH]1CCCCC1", null);
+    defer m.deinit();
+    try testing.expectError(error.InvalidValence, update(&m, true, null));
 }
 
 test "charged atoms use the isoelectronic element" {

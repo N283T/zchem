@@ -35,10 +35,14 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
   donors/acceptors, TPSA (RDKit SMARTS patterns ported by hand)
 - `src/fingerprint.zig` — Morgan fingerprints (bit-identical to RDKit), bit
   vectors, Tanimoto and Dice similarity
-- `src/tests.zig` — end-to-end round-trip tests
-- `scripts/compare_rdkit.py` — differential test against RDKit and InChI
 - `scripts/compare_descriptors.py` — differential test of descriptors,
   fingerprints and similarity against RDKit
+- `src/tests.zig` — end-to-end round-trip tests, including a golden test over
+  `src/testdata/ccd_sample.tsv` (regenerate with `scripts/update_golden.py`
+  after a deliberate change to the canonical form, and review the diff)
+- `scripts/compare_rdkit.py` — differential test against RDKit and InChI
+- `scripts/bench.py` — throughput against RDKit
+- `scripts/compare_ccd_inchi.py` — ground-truth check against InChI stored in the CCD
 - `docs/rdkit-differences.md` — where zchem disagrees with RDKit and why
 
 ## Validation
@@ -64,7 +68,10 @@ the expected differences (metal complexes, stereo) are described in
 - RDKit is the reference and the test oracle, not ground truth. When zchem
   disagrees with RDKit, find out which one is right; record deliberate
   differences in `docs/rdkit-differences.md`.
-- RDKit sources: `~/ghq/github.com/rdkit/rdkit`.
+- RDKit sources: `~/ghq/github.com/rdkit/rdkit`. The working tree there is
+  older than the Python package used as oracle (2026.09.2) and behaviour has
+  changed in between. Read the matching release without checking it out:
+  `git -C ~/ghq/github.com/rdkit/rdkit show Release_2026_09_2:Code/GraphMol/Atom.cpp`.
 - Chirality tags are relative to the atom's bond list, followed by an implicit
   hydrogen and then a lone pair (see `mol.ChiralTag`).
 - Invariants used for canonical ranking must not depend on atom order; in

@@ -30,6 +30,26 @@ zchem reads both the same way. SMILES written by RDKit for such atoms are
 therefore read by zchem with the other configuration. Sulfoxides are not
 affected (the S=O bond exempts them in RDKit).
 
+### Bond directions on ring-closure digits
+
+A `/` or `\` may be written before a ring-closure digit at the opening atom,
+at the closing atom, or at both. zchem reads the mark at the opening atom as
+written (opening atom to closing atom); a mark at the closing atom alone is
+read from the closing atom, i.e. reversed. When both are present the opening
+one is used.
+
+RDKit uses the closing one when both are present. CACTVS writes the same
+symbol at both ends, meaning the direction seen from the opening atom, so
+RDKit reads such SMILES with the double bond inverted:
+
+    FC(F)(F)c1cccc(\C=C\2SC(=O)NC\2=O)c1    CCD component 0FS, CACTVS
+
+The InChI stored in the CCD for this component has `/b8-5-`; RDKit derives
+`/b8-5+` from the SMILES above, zchem derives `/b8-5-`. Over the whole CCD
+(`scripts/compare_ccd_inchi.py`, CACTVS SMILES, 46,478 components compared)
+there are 193 components where only zchem's reading matches the stored InChI
+and none where only RDKit's does.
+
 ### Ring stereo is canonicalized exactly
 
 When a stereocentre has two equivalent ring neighbours (cis/trans ring
@@ -123,6 +143,21 @@ or a ring that only RDKit finds aromatic (see known gaps).
 `includeChirality` is not implemented: RDKit hashes CIP labels, which zchem
 does not assign.
 
+### Stricter SMILES syntax
+
+zchem rejects an aromatic bond written with `:` outside a ring (`CC:C`),
+which RDKit keeps as an aromatic bond between non-aromatic atoms. A bond that
+is aromatic only by default, as between the two rings of `c1ccccc1c1ccccc1`,
+is read as single by both.
+
+### Halogen oxoacids with implicit hydrogen
+
+RDKit separates charges in halogen oxoacids when the halogen's explicit
+valence is 3, 5 or 7. `COI(=O)O` has valence 4, is left alone, and is written
+back as `CO[IH](=O)O`, which on the next read has valence 5 and is rewritten
+to `CO[IH+]([O-])O`. zchem counts the hydrogen the valence model is about to
+add, so both spellings give the charge-separated form at once.
+
 ## Known gaps (not intended)
 
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
@@ -141,3 +176,9 @@ does not assign.
 - Descriptors that need substructure patterns beyond the hand-ported ones
   (Crippen logP and molar refractivity, feature-based Morgan invariants) are
   not available.
+
+- Contradictory bond directions (`C\C(=C/F)/C`, both substituents on the same
+  side) are resolved by taking the first mark on each atom, without a
+  warning. RDKit resolves them differently.
+- Canonical ranking is quadratic for long symmetric chains: a 20,000-atom
+  alkane takes about six seconds.
