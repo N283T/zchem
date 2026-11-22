@@ -11,6 +11,8 @@ const rings = @import("rings.zig");
 
 pub const AtomIdx = u32;
 pub const BondIdx = u32;
+/// Cartesian position (x, y, z) in angstroms.
+pub const Coord = [3]f64;
 
 /// Tetrahedral chirality relative to the atom's bond order.
 ///
@@ -126,6 +128,12 @@ pub const Mol = struct {
     adjacency: std.ArrayList(std.ArrayList(BondIdx)) = .empty,
     /// Ring perception cache; see `ringInfo`. Dropped when the graph changes.
     ring_cache: ?rings.RingInfo = null,
+    /// One position per atom, or null when the molecule has none. A single
+    /// set of coordinates, not a conformer list. Adding an atom drops them,
+    /// since a partial set would describe a different molecule.
+    coords: ?[]Coord = null,
+    /// Whether `coords` is a 3D geometry rather than a 2D depiction (z = 0).
+    coords_3d: bool = false,
 
     pub fn init(allocator: Allocator) Mol {
         return .{ .allocator = allocator };
@@ -133,6 +141,7 @@ pub const Mol = struct {
 
     pub fn deinit(self: *Mol) void {
         self.invalidateRings();
+        self.clearCoords();
         for (self.adjacency.items) |*list| list.deinit(self.allocator);
         self.adjacency.deinit(self.allocator);
         self.bonds.deinit(self.allocator);
@@ -152,7 +161,26 @@ pub const Mol = struct {
             try copy.appendSlice(allocator, list.items);
             out.adjacency.appendAssumeCapacity(copy);
         }
+        if (self.coords) |c| {
+            out.coords = try allocator.dupe(Coord, c);
+            out.coords_3d = self.coords_3d;
+        }
         return out;
+    }
+
+    /// Stores a copy of `coords`, one position per atom.
+    pub fn setCoords(self: *Mol, coords: []const Coord, is_3d: bool) Allocator.Error!void {
+        std.debug.assert(coords.len == self.atoms.items.len);
+        const copy = try self.allocator.dupe(Coord, coords);
+        self.clearCoords();
+        self.coords = copy;
+        self.coords_3d = is_3d;
+    }
+
+    pub fn clearCoords(self: *Mol) void {
+        if (self.coords) |c| self.allocator.free(c);
+        self.coords = null;
+        self.coords_3d = false;
     }
 
     /// Ring information, computed on first use and cached until the graph
@@ -179,6 +207,7 @@ pub const Mol = struct {
         try self.adjacency.ensureUnusedCapacity(self.allocator, 1);
         try self.atoms.append(self.allocator, atom);
         self.invalidateRings();
+        self.clearCoords();
         self.adjacency.appendAssumeCapacity(.empty);
         return @intCast(self.atoms.items.len - 1);
     }
@@ -248,4 +277,21 @@ test "build ethanol" {
     var copy = try m.clone(std.testing.allocator);
     defer copy.deinit();
     try std.testing.expectEqual(@as(u32, 2), copy.numBonds());
+}
+
+test "coordinates are copied and dropped with the atoms they describe" {
+    var m = Mol.init(std.testing.allocator);
+    defer m.deinit();
+    _ = try m.addAtom(.{ .atomic_num = 6 });
+    _ = try m.addAtom(.{ .atomic_num = 8 });
+    try m.setCoords(&.{ .{ 0, 0, 0 }, .{ 1.2, 0, 0.5 } }, true);
+
+    var copy = try m.clone(std.testing.allocator);
+    defer copy.deinit();
+    try std.testing.expect(copy.coords_3d);
+    try std.testing.expectEqual(@as(f64, 1.2), copy.coords.?[1][0]);
+    try std.testing.expect(copy.coords.?.ptr != m.coords.?.ptr);
+
+    _ = try m.addAtom(.{ .atomic_num = 7 });
+    try std.testing.expectEqual(@as(?[]Coord, null), m.coords);
 }
