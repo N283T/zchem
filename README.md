@@ -172,13 +172,6 @@ On 2,000 CCD molecules (4.6 million pattern-molecule pairs) the two agree on
 all but 13 pairs. Using 800 small CCD molecules as patterns with stereo gives
 no disagreement in 1.6 million pairs.
 
-## Performance
-
-Reading, perceiving and writing canonical SMILES for the 49,540 CCD
-components takes 1.2 s on an Apple M2 Max (single thread, `ReleaseFast`),
-about 40,000 molecules per second. RDKit 2026.09.2 needs 5.6 s for the same
-work from Python (`scripts/bench.py`).
-
 `scripts/compare_molfile.py` does the same for Molfiles: RDKit draws every
 molecule as a 2D Mol block with wedge bonds (and embeds a subset in 3D),
 zchem reads it and writes it back, and RDKit and InChI judge both steps.
@@ -192,6 +185,13 @@ block, and RDKit reads every 2D block zchem writes as the same molecule.
 zchem's reading differs from RDKit's for 32 2D and 13 3D blocks, in the
 classes described in the differences document (lone-pair centres in SMILES,
 non-tetrahedral metal centres, cage atoms in 3D).
+
+## Performance
+
+Reading, perceiving and writing canonical SMILES for the 49,540 CCD
+components takes 1.2 s on an Apple M2 Max (single thread, `ReleaseFast`),
+about 40,000 molecules per second. RDKit 2026.09.2 needs 5.6 s for the same
+work from Python (`scripts/bench.py`).
 
 ## License
 
