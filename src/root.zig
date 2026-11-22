@@ -7,6 +7,8 @@
 //! defer mol.deinit();
 //! const smiles = try zchem.writeSmiles(allocator, &mol, .{});
 //! defer allocator.free(smiles);
+//!
+//! const weight = zchem.descriptors.molWeight(&mol);
 //! ```
 
 const std = @import("std");
@@ -23,6 +25,7 @@ pub const canon = @import("canon.zig");
 pub const stereo = @import("stereo.zig");
 pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
+pub const descriptors = @import("descriptors.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
