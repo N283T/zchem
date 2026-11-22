@@ -29,7 +29,9 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
 - `src/stereo.zig` — stereo perception and clean-up
 - `src/hydrogens.zig` — explicit hydrogen removal
 - `src/sanitize.zig` — clean-up and the sanitization pipeline
-- `src/tests.zig` — end-to-end round-trip tests
+- `src/tests.zig` — end-to-end round-trip tests, including a golden test over
+  `src/testdata/ccd_sample.tsv` (regenerate with `scripts/update_golden.py`
+  after a deliberate change to the canonical form, and review the diff)
 - `scripts/compare_rdkit.py` — differential test against RDKit and InChI
 - `scripts/compare_ccd_inchi.py` — ground-truth check against InChI stored in the CCD
 - `docs/rdkit-differences.md` — where zchem disagrees with RDKit and why

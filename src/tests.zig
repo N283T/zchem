@@ -186,6 +186,50 @@ test "reading zchem output again changes nothing" {
     }
 }
 
+test "CCD sample: canonical form is stable and order independent" {
+    // `component<TAB>input SMILES<TAB>canonical SMILES`, a spread of the wwPDB
+    // Chemical Component Dictionary chosen for stereo, metals, charges and
+    // ring systems. The canonical column pins zchem's output: when a change
+    // alters it on purpose, regenerate the file with
+    // `scripts/update_golden.py` and review the diff.
+    const data = @embedFile("testdata/ccd_sample.tsv");
+    // Leak checking is covered by the smaller tests; the checking allocator
+    // is far too slow for a thousand molecules.
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    var n: usize = 0;
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        const id = fields.next().?;
+        const input = fields.next().?;
+        const expected = fields.next().?;
+        n += 1;
+        _ = arena.reset(.retain_capacity);
+
+        var m = try zchem.parseSmiles(allocator, input, .{});
+        const got = try zchem.writeSmiles(allocator, &m, .{});
+        testing.expectEqualStrings(expected, got) catch |err| {
+            std.debug.print("component {s}: {s}\n", .{ id, input });
+            return err;
+        };
+
+        for (0..2) |seed| {
+            const shuffled = try zchem.writeSmiles(allocator, &m, .{ .shuffle_seed = seed });
+            var again = try zchem.parseSmiles(allocator, shuffled, .{});
+            const back = try zchem.writeSmiles(allocator, &again, .{});
+            testing.expectEqualStrings(expected, back) catch |err| {
+                std.debug.print("component {s}: {s} shuffled to {s}\n", .{ id, input, shuffled });
+                return err;
+            };
+        }
+    }
+    try testing.expect(n > 900);
+}
+
 test "errors" {
     try testing.expectError(error.InvalidSmiles, canon("C1CC"));
     try testing.expectError(error.InvalidValence, canon("C(C)(C)(C)(C)C"));
