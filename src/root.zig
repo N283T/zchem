@@ -8,6 +8,9 @@
 //! const smiles = try zchem.writeSmiles(allocator, &mol, .{});
 //! defer allocator.free(smiles);
 //! ```
+//!
+//! Molfiles work the same way through `parseMolfile` and `writeMolfile`; SD
+//! files are read with `SdfReader` and written with `SdfWriter`.
 
 const std = @import("std");
 
@@ -25,6 +28,7 @@ pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
 pub const coord_stereo = @import("coord_stereo.zig");
 pub const molfile = @import("molfile.zig");
+pub const sdf = @import("sdf.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
@@ -38,7 +42,9 @@ pub const ParseError = smiles_parser.ParseError || sanitize_mod.SanitizeError;
 pub const Diagnostic = struct {
     /// Byte offset into the SMILES for syntax errors.
     pos: ?usize = null,
-    /// Offending atom for chemistry errors, indexed as written in the SMILES
+    /// Line of the Molfile, starting at 1, for format errors.
+    line: ?usize = null,
+    /// Offending atom for chemistry errors, indexed as written in the input
     /// with explicit hydrogens already folded away.
     atom: ?AtomIdx = null,
     message: []const u8 = "",
@@ -89,6 +95,38 @@ pub const WriteOptions = smiles_writer.Options;
 pub fn writeSmiles(allocator: std.mem.Allocator, m: *Mol, options: WriteOptions) std.mem.Allocator.Error![]u8 {
     return smiles_writer.write(allocator, m, options);
 }
+
+pub const MolfileParseError = molfile.Error;
+
+/// Parses an MDL Molfile (V2000 or V3000) into a molecule owned by
+/// `allocator`. Coordinates are kept on the molecule; chirality is read from
+/// wedge bonds (2D) or from the geometry (3D), cis/trans from the atom
+/// positions.
+pub fn parseMolfile(allocator: std.mem.Allocator, text: []const u8, options: ParseOptions) MolfileParseError!Mol {
+    var mdiag: molfile.Diagnostic = .{};
+    return molfile.parse(allocator, text, .{
+        .sanitize = options.sanitize,
+        .remove_hs = options.remove_hs,
+        .diagnostic = &mdiag,
+    }) catch |err| {
+        if (options.diagnostic) |d| d.* = .{ .line = mdiag.line, .atom = mdiag.atom, .message = mdiag.message };
+        return err;
+    };
+}
+
+pub const MolfileWriteOptions = molfile.WriteOptions;
+pub const MolfileWriteError = molfile.WriteError;
+
+/// Writes a molecule as an MDL Molfile; see `molfile.write` for what is and
+/// is not preserved. The caller owns the returned text.
+pub fn writeMolfile(allocator: std.mem.Allocator, m: *Mol, options: MolfileWriteOptions) MolfileWriteError![]u8 {
+    return molfile.write(allocator, m, options);
+}
+
+pub const SdfReader = sdf.Reader;
+pub const SdfWriter = sdf.Writer;
+pub const SdfRecord = sdf.Record;
+pub const SdfField = sdf.Field;
 
 test {
     std.testing.refAllDecls(@This());
