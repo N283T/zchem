@@ -32,6 +32,25 @@ pub fn outerElectrons(atomic_num: u8) u8 {
     return get(atomic_num).n_outer;
 }
 
+/// Standard atomic weight.
+pub fn atomicWeight(atomic_num: u8) f64 {
+    return get(atomic_num).mass;
+}
+
+/// Exact mass of the most abundant isotope.
+pub fn commonIsotopeMass(atomic_num: u8) f64 {
+    return get(atomic_num).common_isotope_mass;
+}
+
+/// Exact mass of one isotope, or null when the table does not know it.
+pub fn isotopeMass(atomic_num: u8, mass_number: u16) ?f64 {
+    std.debug.assert(atomic_num <= max_atomic_num);
+    for (data.isotopes[atomic_num]) |iso| {
+        if (iso.mass_number == mass_number) return iso.mass;
+    }
+    return null;
+}
+
 /// Looks up an element by its case-sensitive symbol ("Cl", not "CL").
 pub fn fromSymbol(sym: []const u8) ?u8 {
     if (sym.len == 0 or sym.len > 2) return null;
@@ -68,6 +87,14 @@ test "symbol round trip" {
     try std.testing.expectEqual(@as(?u8, 0), fromSymbol("*"));
     try std.testing.expectEqual(@as(?u8, null), fromSymbol("Xx"));
     try std.testing.expectEqualStrings("Og", symbol(118));
+}
+
+test "isotope masses" {
+    try std.testing.expectEqual(@as(?f64, 13.00335484), isotopeMass(6, 13));
+    try std.testing.expectEqual(@as(?f64, 2.014101778), isotopeMass(1, 2));
+    try std.testing.expectEqual(@as(?f64, null), isotopeMass(6, 99));
+    try std.testing.expectEqual(@as(?f64, null), isotopeMass(0, 1));
+    try std.testing.expectEqual(commonIsotopeMass(17), isotopeMass(17, 35).?);
 }
 
 test "valence lists" {

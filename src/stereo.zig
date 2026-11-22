@@ -399,6 +399,35 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
     }
 }
 
+/// Counts atoms without a chirality mark that would be stereocentres if they
+/// had one: the coordination allows a tetrahedral centre and all neighbours
+/// are in different symmetry classes. Expects a molecule that went through
+/// `cleanup`.
+///
+/// Unmarked ring stereo (the two substituted atoms of
+/// 1,4-dimethylcyclohexane) is not counted: whether such an atom is a
+/// centre depends on its partners having a configuration too.
+pub fn countUnspecifiedCenters(allocator: Allocator, mol: *Mol) Allocator.Error!u32 {
+    const info = try mol.ringInfo();
+    const conjugated = try allocator.alloc(bool, mol.numBonds());
+    defer allocator.free(conjugated);
+    findConjugatedBonds(mol, conjugated);
+
+    var class: ?[]u32 = null;
+    defer if (class) |c| allocator.free(c);
+    var n: u32 = 0;
+    for (mol.atoms.items, 0..) |a, i| {
+        const atom: AtomIdx = @intCast(i);
+        // Two hydrogens are two equal neighbours.
+        if (a.chiral_tag != .none or a.totalHs() > 1) continue;
+        if (!isSp3(mol, conjugated, atom) or !isPotentialCenter(mol, info, conjugated, atom)) continue;
+        // Ranking is the expensive part; most molecules get here rarely.
+        if (class == null) class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false });
+        if (try classifyTies(allocator, mol, info, class.?, atom, null) == .none) n += 1;
+    }
+    return n;
+}
+
 const testing = std.testing;
 const parseRaw = @import("smiles_parser.zig").parseRaw;
 
@@ -436,4 +465,28 @@ test "ring closure directions" {
     assignBondStereoFromDirections(&b);
     try testing.expect(a.bonds.items[1].stereo != .none);
     try testing.expect(b.bonds.items[1].stereo != .none);
+}
+
+test "unspecified centres" {
+    const parseSmiles = @import("root.zig").parseSmiles;
+    const cases = [_]struct { smi: []const u8, n: u32 }{
+        .{ .smi = "CC(F)Cl", .n = 1 },
+        .{ .smi = "C[C@H](F)Cl", .n = 0 },
+        .{ .smi = "CC(C)(F)Cl", .n = 0 },
+        .{ .smi = "CCC", .n = 0 },
+        .{ .smi = "CC(F)C(O)C(F)C", .n = 2 },
+        // The middle carbon becomes a centre once its two arms differ.
+        .{ .smi = "C[C@H](F)C(O)[C@H](F)C", .n = 1 },
+        .{ .smi = "CS(=O)CC", .n = 1 },
+        .{ .smi = "CN(CC)C(C)C", .n = 0 },
+        .{ .smi = "CC1CCC(C)CC1", .n = 0 },
+    };
+    for (cases) |c| {
+        var m = try parseSmiles(testing.allocator, c.smi, .{});
+        defer m.deinit();
+        testing.expectEqual(c.n, try countUnspecifiedCenters(testing.allocator, &m)) catch |err| {
+            std.debug.print("smiles: {s}\n", .{c.smi});
+            return err;
+        };
+    }
 }
