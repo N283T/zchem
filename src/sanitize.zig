@@ -153,6 +153,9 @@ fn hasMetalToFix(mol: *const Mol, idx: AtomIdx) bool {
 /// `[OH2][Ca+2]` becomes `[OH2]->[Ca+2]`. With several metals to choose
 /// from, the one with the fewest dative bonds so far is taken, then the
 /// highest canonical rank, so the result does not depend on atom order.
+///
+/// Unlike RDKit, which converts one bond per atom and call, this repeats
+/// until the atom is no longer overvalent, so sanitizing is idempotent.
 fn cleanUpOrganometallics(allocator: Allocator, mol: *Mol) Allocator.Error!void {
     var needed = false;
     for (0..mol.numAtoms()) |i| {
@@ -172,7 +175,15 @@ fn cleanUpOrganometallics(allocator: Allocator, mol: *Mol) Allocator.Error!void 
     for (rank, 0..) |r, i| by_rank[r] = @intCast(i);
 
     for (by_rank) |idx| {
-        if (!hasMetalToFix(mol, idx)) continue;
+        // Keep converting until the atom fits its valence: stopping after one
+        // bond (as RDKit does) would convert another each time the molecule
+        // is read again.
+        while (hasMetalToFix(mol, idx)) convertOne(mol, rank, idx);
+    }
+}
+
+fn convertOne(mol: *Mol, rank: []const u32, idx: AtomIdx) void {
+    {
         var best: ?mol_mod.BondIdx = null;
         for (mol.bondsOf(idx)) |bi| {
             const b = mol.bonds.items[bi];
@@ -259,6 +270,15 @@ test "bonds from overvalent atoms to metals become dative" {
     try testing.expectEqual(mol_mod.BondOrder.dative, b.order);
     try testing.expectEqual(@as(AtomIdx, 0), b.begin);
     try testing.expectEqual(@as(AtomIdx, 1), b.end);
+}
+
+test "dative conversion is idempotent" {
+    var m = try parseRaw(testing.allocator, "C[S-]([Au]Cl)[Au]Cl", null);
+    defer m.deinit();
+    try sanitize(testing.allocator, &m, null);
+    var n_dative: usize = 0;
+    for (m.bonds.items) |b| n_dative += @intFromBool(b.order == .dative);
+    try testing.expectEqual(@as(usize, 2), n_dative);
 }
 
 test "pyrrole keeps its hydrogen" {

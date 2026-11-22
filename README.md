@@ -14,6 +14,36 @@ instead of copying it.
 
 > Status: early development. Nothing here is stable yet.
 
+## What works
+
+- SMILES reading (OpenSMILES plus dative bonds and `%(n)` ring closures)
+- Valence checking and implicit hydrogens (RDKit's model)
+- Ring perception, kekulization, aromaticity (RDKit's default model)
+- Tetrahedral and cis/trans stereo, including ring and spiro stereo
+- Canonical SMILES writing
+
+## Command line
+
+```bash
+zig build -Doptimize=ReleaseFast
+echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
+# C[C@H](N)C(=O)O alanine
+```
+
+`zchem canon` reads one SMILES per line and copies the rest of each line
+through. See `zchem --help` for options.
+
+## Library
+
+```zig
+const zchem = @import("zchem");
+
+var mol = try zchem.parseSmiles(allocator, "c1ccccc1O", .{});
+defer mol.deinit();
+const smiles = try zchem.writeSmiles(allocator, &mol, .{});
+defer allocator.free(smiles);
+```
+
 ## Build
 
 Requires Zig 0.16.
@@ -23,6 +53,23 @@ zig build                          # debug build, binary in zig-out/bin/zchem
 zig build -Doptimize=ReleaseFast   # optimized build
 zig build test --summary all       # unit tests
 ```
+
+## Validation
+
+`scripts/compare_rdkit.py` runs zchem and RDKit side by side on a SMILES file
+and checks that they accept the same input, that RDKit and InChI read zchem's
+output as the same molecule, and that zchem's canonical SMILES does not depend
+on atom order.
+
+```bash
+uv run scripts/compare_rdkit.py molecules.smi
+```
+
+On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
+(RDKit 2026.09.2): zchem rejects nothing RDKit accepts, InChI reports no
+changed molecule, and no canonical SMILES depends on atom order. The
+remaining disagreements are listed in
+[docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 ## License
 
