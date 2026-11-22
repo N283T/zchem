@@ -13,6 +13,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
+const element = @import("element.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -130,7 +131,9 @@ fn tagFromWedge(
             // displacement: a wedged bond may point straight at the viewer.
             return null;
         }
-        if (mol.bonds.items[bi].order != .single) all_single = false;
+        // A dative bond occupies a coordination site like a single bond.
+        const order = mol.bonds.items[bi].order;
+        if (order != .single and order != .dative) all_single = false;
         v[i] = normalized(sub(p, center));
     }
 
@@ -310,30 +313,47 @@ pub fn assignChiralTagsFromWedges(allocator: Allocator, mol: *Mol, wedges: []con
 /// Assigns chiral tags from a 3D geometry, by the sign of the volume spanned
 /// by the bonds of each atom. Valences must be current (`valence.update`).
 ///
-/// Every atom with three or four neighbours in total is looked at, and
+/// Atoms with three or four neighbours in total are looked at, and
 /// `stereo.cleanup` decides afterwards which of them can be stereocentres.
-/// RDKit instead skips three-coordinate atoms other than S and Se here, so
-/// that a phosphine is chiral when read from a wedged 2D drawing but not
-/// from 3D coordinates.
+/// Two kinds of atom are left out because their geometry says nothing about
+/// configuration:
+///
+/// - three-coordinate nitrogen, which is pyramidal in any 3D structure but
+///   inverts freely, or sits at a bridgehead where the ring system leaves it
+///   no choice;
+/// - four-coordinate metals that are closer to square planar than to
+///   tetrahedral.
+///
+/// RDKit skips every three-coordinate atom except S and Se here, so that a
+/// phosphine is chiral when read from a wedged 2D drawing but not from 3D
+/// coordinates; zchem reads P and As from both.
 pub fn assignChiralTagsFrom3D(mol: *Mol, wedges: ?[]const Wedge) void {
     // Below this volume (in cubic angstroms) the atom is treated as planar.
     const zero_volume_tol = 0.1;
+    // Cosine of the widest angle a tetrahedral metal centre is allowed:
+    // about 135 degrees, halfway between tetrahedral and trans ligands.
+    const max_ligand_cos = -0.7;
     const coords = mol.coords.?;
     for (mol.atoms.items, 0..) |*a, i| {
         const atom: AtomIdx = @intCast(i);
         a.chiral_tag = .none;
         const bonds = mol.bondsOf(atom);
-        if (bonds.len < 3 or bonds.len + a.totalHs() > 4) continue;
-        var bonded = true;
-        for (bonds) |bi| {
-            const b = mol.bonds.items[bi];
-            // Zero-order bonds and donated pairs are not substituents; the
-            // tag would refer to a bond list that includes them.
-            if (b.order == .zero or (b.order == .dative and b.begin == atom)) bonded = false;
-        }
-        if (!bonded) continue;
+        const total = bonds.len + a.totalHs();
+        if (bonds.len < 3 or total > 4) continue;
+        if (a.atomic_num == 7 and total == 3) continue;
         if (wedges) |w| {
             if (hasWavyBond(mol, w, atom)) continue;
+        }
+        if (bonds.len == 4 and element.isMetal(a.atomic_num)) {
+            var planar = false;
+            for (bonds, 0..) |b1, k| {
+                const u = normalized(sub(coords[mol.neighbor(atom, b1)], coords[atom]));
+                for (bonds[k + 1 ..]) |b2| {
+                    const w = normalized(sub(coords[mol.neighbor(atom, b2)], coords[atom]));
+                    planar = planar or dot(u, w) < max_ligand_cos;
+                }
+            }
+            if (planar) continue;
         }
 
         const p0 = coords[atom];
@@ -633,4 +653,33 @@ test "double bond geometry from coordinates" {
     m.coords.?[3] = .{ 2.6, 0, 0 };
     assignBondStereoFromCoords(&m, null);
     try testing.expectEqual(mol_mod.BondStereo.none, m.bonds.items[db].stereo);
+}
+
+test "3D reading of lone-pair centres and metals" {
+    // A pyramid of three different substituents: a centre for phosphorus,
+    // not for nitrogen.
+    const pyramid = [_]Coord{ .{ 0, 0, 0.6 }, .{ 0, 1.4, 0 }, .{ 1.2, -0.7, 0 }, .{ -1.2, -0.7, 0 } };
+    for ([_]u8{ 15, 7 }) |atomic_num| {
+        var m = Mol.init(testing.allocator);
+        defer m.deinit();
+        const c = try m.addAtom(.{ .atomic_num = atomic_num, .implicit_hs = 0 });
+        for ([_]u8{ 9, 17, 35 }) |z| _ = try m.addBond(c, try m.addAtom(.{ .atomic_num = z }), .single);
+        try m.setCoords(&pyramid, true);
+        assignChiralTagsFrom3D(&m, null);
+        try testing.expectEqual(atomic_num == 15, m.atoms.items[0].chiral_tag != .none);
+    }
+
+    // Four ligands around a metal: tetrahedral gives a tag, a slightly
+    // buckled square does not.
+    const tetrahedron = [_]Coord{ .{ 0, 0, 0 }, .{ 1, 1, 1 }, .{ 1, -1, -1 }, .{ -1, 1, -1 }, .{ -1, -1, 1 } };
+    const square = [_]Coord{ .{ 0, 0, 0 }, .{ 2, 0, 0.3 }, .{ 0, 2, -0.3 }, .{ -2, 0, 0.3 }, .{ 0, -2, -0.3 } };
+    for ([_][]const Coord{ &tetrahedron, &square }, [_]bool{ true, false }) |shape, expected| {
+        var m = Mol.init(testing.allocator);
+        defer m.deinit();
+        const c = try m.addAtom(.{ .atomic_num = 30, .implicit_hs = 0 });
+        for ([_]u8{ 9, 17, 35, 53 }) |z| _ = try m.addBond(c, try m.addAtom(.{ .atomic_num = z }), .single);
+        try m.setCoords(shape, true);
+        assignChiralTagsFrom3D(&m, null);
+        try testing.expectEqual(expected, m.atoms.items[0].chiral_tag != .none);
+    }
 }

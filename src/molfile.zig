@@ -664,8 +664,14 @@ fn atomRecords(allocator: Allocator, kekule: *Mol) Allocator.Error![]AtomRecord 
         if (rec.radical == 0) atom.radical_electrons = 0;
         const drawn = valence.calcExplicit(kekule, idx, false) catch 0;
         const implied = valence.calcImplicit(kekule, idx, drawn, false) catch 0;
-        if (implied == total_hs) continue;
         const total = @as(u32, @intCast(@max(drawn, 0))) + total_hs;
+        // Besides the cases where the count would come out wrong, state the
+        // valence where the atom was given one and it is unusual (a metal,
+        // a bridging hydride): other readers reject or reinterpret such
+        // atoms otherwise.
+        const unusual = saved.no_implicit and saved.atomic_num != 0 and
+            total != @max(valence.defaultValenceOf(saved), 0);
+        if (implied == total_hs and !unusual) continue;
         rec.total_valence = if (total == 0 or total >= valence_zero) valence_zero else @intCast(total);
     }
     return records;
