@@ -56,7 +56,11 @@ When a stereocentre has two equivalent ring neighbours (cis/trans ring
 substitution, spiro atoms), zchem explores every way of breaking the symmetry
 and keeps the smallest result, so equivalent spellings always give one
 canonical SMILES. It also uses that machinery to decide whether a mark means
-anything: a mark is dropped iff inverting it gives the same molecule.
+anything: a mark is dropped if inverting it never changes the molecule,
+whatever the other doubtful marks are set to. (Inverting it once is not
+enough: in r-1,c-3,t-5-cyclohexanetriol either cis centre can be inverted
+without changing the molecule, yet without both marks the all-cis isomer
+could not be told apart.)
 
 RDKit uses heuristics here. Known consequences:
 
@@ -317,8 +321,26 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
 - Contradictory bond directions (`C\C(=C/F)/C`, both substituents on the same
   side) are resolved by taking the first mark on each atom, without a
   warning. RDKit resolves them differently.
-- Canonical ranking is quadratic for long symmetric chains: a 20,000-atom
-  alkane takes about six seconds.
+- Canonical ranking is quadratic for long symmetric chains and for many
+  identical fragments: a 20,000-atom alkane takes about six seconds, 20,000
+  methane molecules in one SMILES about a minute.
+- Other inputs that cost far more than their length suggests: ring
+  perception keeps every candidate ring of a fused system in memory (a
+  1,000-ring polyacene needs over a gigabyte), and aromaticity perception
+  tries every combination of up to six fused rings (a ladder of 120
+  non-aromatic four-electron rings takes most of a minute; RDKit is slower
+  still). Limit input size when reading untrusted data.
+- Refinement cannot separate every pair of non-equivalent atoms. Where it
+  fails (the 24 atoms of a D6d C24 cage form two orbits but one class),
+  canonical SMILES can depend on atom order.
+- With more than eight doubtful ring-stereo marks that each look removable
+  on their own, all are kept without the joint test.
+- A double bond left unspecified between specified ones cannot always be
+  written so that every reader agrees. zchem moves marks to other bonds, and
+  as a last resort onto a hydrogen written as an atom (`C(/[H])`). RDKit
+  moves such a hydrogen's mark onto the neighbouring bond again, so in a few
+  densely conjugated molecules it reads the unspecified bond as specified
+  from zchem's output; zchem reads its own output correctly.
 - A molecule read from SMILES has no coordinates, and zchem cannot generate
   them. Its Molfile has every atom at the origin and carries no stereo; only
   the chiral flag in the counts line says that there was some.

@@ -18,9 +18,10 @@
 //! configuration is real. Breaking ties arbitrarily would then write the same
 //! molecule in different ways. When such marks are present, every way of
 //! breaking the ties is explored and the one giving the smallest stereo
-//! certificate wins. The same certificate tells `stereo.cleanup` whether a
-//! mark means anything: if inverting it leaves the certificate unchanged, the
-//! molecule is the same and the mark is dropped.
+//! certificate wins. The search only branches where a tie leaves a mark
+//! undetermined; once every mark is determined the remaining ties are broken
+//! along a single path. `stereo.cleanup` uses the same certificate to decide
+//! whether a mark means anything.
 //!
 //! Limitations: refinement cannot separate every pair of non-equivalent atoms
 //! (it is the 1-dimensional Weisfeiler-Leman test), and breaking a tie
