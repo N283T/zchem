@@ -291,6 +291,39 @@ const Ranker = struct {
         return target;
     }
 
+    /// Lowest class containing two neighbours of one centre (or two
+    /// substituents of one double-bond end) whose tie leaves a stereo mark
+    /// undetermined, or null when every mark is determined.
+    fn unresolvedClass(self: *const Ranker) ?u32 {
+        var best: ?u32 = null;
+        const mol = self.mol;
+        for (mol.atoms.items, 0..) |a, i| {
+            if (a.chiral_tag == .none) continue;
+            if (atomParity(mol, self.class, @intCast(i)) != null) continue;
+            self.tiedNeighborClass(@intCast(i), null, &best);
+        }
+        for (mol.bonds.items, 0..) |b, i| {
+            if (b.stereo == .none) continue;
+            if (bondDescriptor(mol, self.class, @intCast(i)) != null) continue;
+            self.tiedNeighborClass(b.begin, @intCast(i), &best);
+            self.tiedNeighborClass(b.end, @intCast(i), &best);
+        }
+        return best;
+    }
+
+    fn tiedNeighborClass(self: *const Ranker, atom: AtomIdx, skip: ?BondIdx, best: *?u32) void {
+        const bonds = self.mol.bondsOf(atom);
+        for (bonds, 0..) |b1, k| {
+            if (skip != null and skip.? == b1) continue;
+            const c1 = self.class[self.mol.neighbor(atom, b1)];
+            for (bonds[k + 1 ..]) |b2| {
+                if (skip != null and skip.? == b2) continue;
+                if (self.class[self.mol.neighbor(atom, b2)] != c1) continue;
+                if (best.* == null or c1 < best.*.?) best.* = c1;
+            }
+        }
+    }
+
     const Search = struct {
         best_class: []u32,
         best_cert: []u8,
@@ -314,7 +347,22 @@ const Ranker = struct {
             }
             return;
         }
-        const target = self.lowestTiedClass();
+        // Once every mark is determined by the classes, further tie breaking
+        // cannot change a parity: finish along a single path. Until then,
+        // branch only on a class whose members are what keeps a mark
+        // undetermined. Unrelated symmetric groups (tert-butyl, phenyl, a
+        // thousand water molecules) then cost nothing.
+        //
+        // Marks that the last split made determinate are folded into the
+        // classes first. Without that, two atoms that differ only in such a
+        // mark would still look tied, and breaking that tie blindly would
+        // make the result depend on atom order.
+        try self.refineStereo();
+        if (self.n_classes == self.n) return self.explore(search);
+        const target = self.unresolvedClass() orelse {
+            self.breakTies();
+            return self.explore(search);
+        };
         const saved = try self.allocator.dupe(u32, self.class);
         defer self.allocator.free(saved);
         const saved_count = self.n_classes;

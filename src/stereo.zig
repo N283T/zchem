@@ -374,36 +374,103 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
         if (changed) continue;
         if (uncertain_atoms.items.len == 0 and uncertain_bonds.items.len == 0) break;
 
-        // The decisive test: a mark is meaningless iff inverting it gives
-        // the same molecule.
+        // A mark is a candidate for removal if inverting it alone gives the
+        // same molecule.
         const reference = try canon.stereoCertificate(allocator, mol, info);
         defer allocator.free(reference);
-        var drop_atoms: std.ArrayList(AtomIdx) = .empty;
-        defer drop_atoms.deinit(allocator);
-        var drop_bonds: std.ArrayList(BondIdx) = .empty;
-        defer drop_bonds.deinit(allocator);
-        for (uncertain_atoms.items) |ai| {
-            const a = &mol.atoms.items[ai];
-            a.chiral_tag = a.chiral_tag.flipped();
+        var candidates: std.ArrayList(Mark) = .empty;
+        defer candidates.deinit(allocator);
+        for (uncertain_atoms.items) |ai| try candidates.append(allocator, .{ .atom = ai });
+        for (uncertain_bonds.items) |bi| try candidates.append(allocator, .{ .bond = bi });
+        var n_kept: usize = 0;
+        for (candidates.items) |mark| {
+            mark.flip(mol);
             const flipped = try canon.stereoCertificate(allocator, mol, info);
             defer allocator.free(flipped);
-            a.chiral_tag = a.chiral_tag.flipped();
-            if (std.mem.eql(u8, reference, flipped)) try drop_atoms.append(allocator, ai);
+            mark.flip(mol);
+            if (std.mem.eql(u8, reference, flipped)) {
+                candidates.items[n_kept] = mark;
+                n_kept += 1;
+            }
         }
-        for (uncertain_bonds.items) |bi| {
-            const b = &mol.bonds.items[bi];
-            const original = b.stereo;
-            b.stereo = if (original == .cis) .trans else .cis;
-            const flipped = try canon.stereoCertificate(allocator, mol, info);
-            defer allocator.free(flipped);
-            b.stereo = original;
-            if (std.mem.eql(u8, reference, flipped)) try drop_bonds.append(allocator, bi);
+        candidates.shrinkRetainingCapacity(n_kept);
+        if (candidates.items.len == 0) break;
+        // With this many interdependent candidates the joint test below is
+        // too expensive; keeping the marks is the safe side.
+        if (candidates.items.len > max_joint_candidates) break;
+
+        // That is not enough to remove it. In r-1,c-3,t-5-cyclohexanetriol
+        // inverting either of the two cis centres gives the same molecule,
+        // yet removing both marks would leave the all-cis isomer
+        // indistinguishable. A mark goes only if inverting it never matters,
+        // whatever the other candidates are set to.
+        const k = candidates.items.len;
+        const n_masks = @as(usize, 1) << @intCast(k);
+        const certs = try allocator.alloc([]u8, n_masks);
+        var n_certs: usize = 0;
+        defer {
+            for (certs[0..n_certs]) |c| allocator.free(c);
+            allocator.free(certs);
         }
-        if (drop_atoms.items.len == 0 and drop_bonds.items.len == 0) break;
-        for (drop_atoms.items) |ai| mol.atoms.items[ai].chiral_tag = .none;
-        for (drop_bonds.items) |bi| mol.bonds.items[bi].stereo = .none;
+        for (0..n_masks) |mask| {
+            for (candidates.items, 0..) |mark, bit| {
+                if ((mask >> @intCast(bit)) & 1 == 1) mark.flip(mol);
+            }
+            const cert = canon.stereoCertificate(allocator, mol, info);
+            for (candidates.items, 0..) |mark, bit| {
+                if ((mask >> @intCast(bit)) & 1 == 1) mark.flip(mol);
+            }
+            certs[mask] = try cert;
+            n_certs += 1;
+        }
+        var dropped = false;
+        for (candidates.items, 0..) |mark, bit| {
+            const flag = @as(usize, 1) << @intCast(bit);
+            var matters = false;
+            for (0..n_masks) |mask| {
+                if (mask & flag != 0) continue;
+                if (!std.mem.eql(u8, certs[mask], certs[mask | flag])) {
+                    matters = true;
+                    break;
+                }
+            }
+            if (matters) continue;
+            mark.clear(mol);
+            dropped = true;
+        }
+        if (!dropped) break;
     }
 }
+
+/// Beyond this many candidate marks they are all kept without the joint test
+/// (which needs two to this power canonicalizations).
+const max_joint_candidates = 8;
+
+/// A stereo mark on an atom or a double bond.
+const Mark = union(enum) {
+    atom: AtomIdx,
+    bond: BondIdx,
+
+    fn flip(self: Mark, mol: *Mol) void {
+        switch (self) {
+            .atom => |a| {
+                const atom = &mol.atoms.items[a];
+                atom.chiral_tag = atom.chiral_tag.flipped();
+            },
+            .bond => |b| {
+                const bond = &mol.bonds.items[b];
+                bond.stereo = if (bond.stereo == .cis) .trans else .cis;
+            },
+        }
+    }
+
+    fn clear(self: Mark, mol: *Mol) void {
+        switch (self) {
+            .atom => |a| mol.atoms.items[a].chiral_tag = .none,
+            .bond => |b| mol.bonds.items[b].stereo = .none,
+        }
+    }
+};
 
 /// Counts atoms without a chirality mark that would be stereocentres if they
 /// had one: the coordination allows a tetrahedral centre and all neighbours
