@@ -232,9 +232,9 @@ const Ties = enum {
     /// All different: a stereocentre.
     none,
     /// The mark cannot mean anything: two equivalent neighbours on acyclic
-    /// bonds (swapping the branches is a symmetry), or three or more
-    /// equivalent neighbours (as at an adamantane bridgehead, where the cage
-    /// allows only one arrangement).
+    /// bonds (swapping the branches is a symmetry), or three equivalent
+    /// neighbours held together by rings (an adamantane bridgehead, where
+    /// the cage allows only one arrangement).
     symmetric,
     /// Pairs of equivalent neighbours through ring bonds: may still be
     /// stereogenic relative to other centres (cis/trans ring substitution,
@@ -242,9 +242,44 @@ const Ties = enum {
     ring,
 };
 
-fn classifyTies(mol: *const Mol, info: *const RingInfo, class: []const u32, atom: AtomIdx, skip: ?BondIdx) Ties {
+/// Labels the neighbours of `atom` by the connected component they fall in
+/// once `atom` is removed. A spiro atom splits its neighbours into two
+/// rings; a cage atom keeps them together.
+fn neighborComponents(allocator: Allocator, mol: *const Mol, atom: AtomIdx, out: []u32) Allocator.Error!void {
+    const unset = std.math.maxInt(u32);
+    const label = try allocator.alloc(u32, mol.numAtoms());
+    defer allocator.free(label);
+    @memset(label, unset);
+    var queue: std.ArrayList(AtomIdx) = .empty;
+    defer queue.deinit(allocator);
+
+    var next: u32 = 0;
+    for (mol.bondsOf(atom), 0..) |bi, k| {
+        const start = mol.neighbor(atom, bi);
+        if (label[start] == unset) {
+            label[start] = next;
+            queue.clearRetainingCapacity();
+            try queue.append(allocator, start);
+            var head: usize = 0;
+            while (head < queue.items.len) : (head += 1) {
+                const cur = queue.items[head];
+                for (mol.bondsOf(cur)) |nb| {
+                    const nbr = mol.neighbor(cur, nb);
+                    if (nbr == atom or label[nbr] != unset) continue;
+                    label[nbr] = next;
+                    try queue.append(allocator, nbr);
+                }
+            }
+            next += 1;
+        }
+        out[k] = label[start];
+    }
+}
+
+fn classifyTies(allocator: Allocator, mol: *const Mol, info: *const RingInfo, class: []const u32, atom: AtomIdx, skip: ?BondIdx) Allocator.Error!Ties {
     const bonds = mol.bondsOf(atom);
     var result: Ties = .none;
+    var crowded = false;
     for (bonds, 0..) |b1, i| {
         if (skip != null and skip.? == b1) continue;
         var same: usize = 1;
@@ -254,6 +289,20 @@ fn classifyTies(mol: *const Mol, info: *const RingInfo, class: []const u32, atom
             same += 1;
             if (!info.isBondInRing(b1) and !info.isBondInRing(b2)) return .symmetric;
             result = .ring;
+        }
+        if (same >= 3) crowded = true;
+    }
+    if (!crowded) return result;
+
+    // Three or more equivalent neighbours: fine if they belong to different
+    // rings (spiro), meaningless if one ring system holds three of them.
+    var comp: [16]u32 = undefined;
+    if (bonds.len > comp.len) return .symmetric;
+    try neighborComponents(allocator, mol, atom, comp[0..bonds.len]);
+    for (bonds, 0..) |b1, i| {
+        var same: usize = 1;
+        for (bonds[i + 1 ..], i + 1..) |b2, j| {
+            if (comp[i] == comp[j] and class[mol.neighbor(atom, b1)] == class[mol.neighbor(atom, b2)]) same += 1;
         }
         if (same >= 3) return .symmetric;
     }
@@ -295,7 +344,7 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
 
         for (mol.atoms.items, 0..) |*a, i| {
             if (a.chiral_tag == .none) continue;
-            switch (classifyTies(mol, info, class, @intCast(i), null)) {
+            switch (try classifyTies(allocator, mol, info, class, @intCast(i), null)) {
                 .none => {},
                 .symmetric => {
                     a.chiral_tag = .none;
@@ -307,8 +356,8 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
         for (mol.bonds.items, 0..) |*b, i| {
             if (b.stereo == .none) continue;
             const bi: BondIdx = @intCast(i);
-            const ta = classifyTies(mol, info, class, b.begin, bi);
-            const tb = classifyTies(mol, info, class, b.end, bi);
+            const ta = try classifyTies(allocator, mol, info, class, b.begin, bi);
+            const tb = try classifyTies(allocator, mol, info, class, b.end, bi);
             if (ta == .symmetric or tb == .symmetric) {
                 b.stereo = .none;
                 changed = true;

@@ -11,33 +11,185 @@ const mol_mod = @import("mol.zig");
 const valence = @import("valence.zig");
 const kekulize = @import("kekulize.zig");
 const aromaticity = @import("aromaticity.zig");
+const element = @import("element.zig");
+const canon = @import("canon.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
 
 pub const SanitizeError = valence.ValenceError || kekulize.KekulizeError;
 
+fn explicitValence(mol: *const Mol, idx: AtomIdx) i32 {
+    return valence.calcExplicit(mol, idx, false) catch 0;
+}
+
 /// Rewrites neutral five-valent nitrogens in their charge-separated form:
 /// `CN(=O)=O` becomes `C[N+](=O)[O-]`, `CN=N#N` becomes `CN=[N+]=[N-]`.
+/// Oxygens are handled for every nitrogen before any N#N triple bond, so a
+/// nitro group next to an azide resolves the same way in any atom order.
 fn cleanUpNitrogens(mol: *Mol) void {
-    for (mol.atoms.items, 0..) |*atom, i| {
-        if (atom.atomic_num != 7 or atom.formal_charge != 0) continue;
-        const idx: AtomIdx = @intCast(i);
-        const ev = valence.calcExplicit(mol, idx, false) catch continue;
-        if (ev != 5) continue;
-        for (mol.bondsOf(idx)) |bi| {
-            const b = &mol.bonds.items[bi];
-            const nbr = &mol.atoms.items[b.other(idx)];
-            if (nbr.formal_charge != 0) continue;
-            if (nbr.atomic_num == 8 and b.order == .double) {
-                b.order = .single;
-            } else if (nbr.atomic_num == 7 and b.order == .triple) {
-                b.order = .double;
-            } else continue;
-            atom.formal_charge = 1;
-            nbr.formal_charge = -1;
+    const Pass = struct { partner: u8, from: mol_mod.BondOrder, to: mol_mod.BondOrder };
+    const passes = [_]Pass{
+        .{ .partner = 8, .from = .double, .to = .single },
+        .{ .partner = 7, .from = .triple, .to = .double },
+    };
+    for (passes) |pass| {
+        for (mol.atoms.items, 0..) |*atom, i| {
+            if (atom.atomic_num != 7 or atom.formal_charge != 0) continue;
+            const idx: AtomIdx = @intCast(i);
+            if (explicitValence(mol, idx) != 5) continue;
+            for (mol.bondsOf(idx)) |bi| {
+                const b = &mol.bonds.items[bi];
+                const nbr = &mol.atoms.items[b.other(idx)];
+                if (nbr.atomic_num != pass.partner or nbr.formal_charge != 0 or b.order != pass.from) continue;
+                b.order = pass.to;
+                atom.formal_charge = 1;
+                nbr.formal_charge = -1;
+                break;
+            }
+        }
+    }
+}
+
+/// `C=P(=O)X` type phosphorus (five-valent, three neighbours, one double bond
+/// to oxygen and one to carbon or nitrogen) becomes `C=[P+]([O-])X`.
+fn cleanUpPhosphorus(mol: *Mol, idx: AtomIdx) void {
+    const atom = &mol.atoms.items[idx];
+    if (atom.formal_charge != 0) return;
+    if (explicitValence(mol, idx) != 5 or mol.degree(idx) != 3) return;
+    var to_oxygen: ?mol_mod.BondIdx = null;
+    var has_double_to_c_or_n = false;
+    for (mol.bondsOf(idx)) |bi| {
+        const b = mol.bonds.items[bi];
+        if (b.order != .double) continue;
+        const nbr_idx = b.other(idx);
+        const nbr = mol.atoms.items[nbr_idx];
+        if (nbr.atomic_num == 8 and nbr.formal_charge == 0) {
+            to_oxygen = bi;
+        } else if ((nbr.atomic_num == 6 or nbr.atomic_num == 7) and mol.degree(nbr_idx) >= 2) {
+            has_double_to_c_or_n = true;
+        }
+    }
+    const bi = to_oxygen orelse return;
+    if (!has_double_to_c_or_n) return;
+    const b = &mol.bonds.items[bi];
+    mol.atoms.items[b.other(idx)].formal_charge = -1;
+    b.order = .single;
+    atom.formal_charge = 1;
+}
+
+/// Halogen oxoacids and oxoanions are written with separated charges:
+/// `OCl(=O)(=O)=O` becomes `O[Cl+3]([O-])([O-])[O-]`.
+fn cleanUpHalogen(mol: *Mol, idx: AtomIdx) void {
+    const atom = &mol.atoms.items[idx];
+    if (atom.formal_charge != 0) return;
+    const ev = explicitValence(mol, idx);
+    if (ev != 7 and ev != 5 and ev != 3) return;
+    for (mol.bondsOf(idx)) |bi| {
+        if (mol.atoms.items[mol.neighbor(idx, bi)].atomic_num != 8) return;
+    }
+    var charge: i8 = 0;
+    for (mol.bondsOf(idx)) |bi| {
+        const b = &mol.bonds.items[bi];
+        if (b.order != .double) continue;
+        b.order = .single;
+        mol.atoms.items[b.other(idx)].formal_charge = -1;
+        charge += 1;
+    }
+    atom.formal_charge = charge;
+}
+
+fn cleanUp(mol: *Mol) void {
+    cleanUpNitrogens(mol);
+    for (0..mol.numAtoms()) |i| {
+        switch (mol.atoms.items[i].atomic_num) {
+            15 => cleanUpPhosphorus(mol, @intCast(i)),
+            17, 35, 53 => cleanUpHalogen(mol, @intCast(i)),
+            else => {},
+        }
+    }
+}
+
+/// A non-metal with more bonds than any valence allows, such as the oxygen
+/// of water bound to a metal ion.
+fn isHypervalentNonMetal(mol: *const Mol, idx: AtomIdx) bool {
+    const atom = mol.atoms.items[idx];
+    if (element.isMetal(atom.atomic_num)) return false;
+    const eff = @as(i32, atom.atomic_num) - atom.formal_charge;
+    if (eff <= 0 or eff > element.max_atomic_num) return false;
+    const vals = element.valences(@intCast(eff));
+    const max_valence: i32 = vals[vals.len - 1];
+    if (max_valence <= 0) return false;
+    const ev = explicitValence(mol, idx);
+    if (ev > max_valence) return true;
+    const total_degree = @as(i32, @intCast(mol.degree(idx))) + atom.explicit_hs;
+    return ev == max_valence and atom.is_aromatic and total_degree == 4;
+}
+
+fn canDonate(atomic_num: u8) bool {
+    return switch (atomic_num) {
+        1, 2, 9, 10 => false,
+        else => true,
+    };
+}
+
+fn dativeCount(mol: *const Mol, idx: AtomIdx) usize {
+    var n: usize = 0;
+    for (mol.bondsOf(idx)) |bi| n += @intFromBool(mol.bonds.items[bi].order == .dative);
+    return n;
+}
+
+fn hasMetalToFix(mol: *const Mol, idx: AtomIdx) bool {
+    if (!canDonate(mol.atoms.items[idx].atomic_num) or !isHypervalentNonMetal(mol, idx)) return false;
+    for (mol.bondsOf(idx)) |bi| {
+        const b = mol.bonds.items[bi];
+        if (b.order == .single and element.isMetal(mol.atoms.items[b.other(idx)].atomic_num)) return true;
+    }
+    return false;
+}
+
+/// Turns one single bond from each overvalent non-metal to a metal into a
+/// dative bond, following the IUPAC picture of ligand-to-metal coordination:
+/// `[OH2][Ca+2]` becomes `[OH2]->[Ca+2]`. With several metals to choose
+/// from, the one with the fewest dative bonds so far is taken, then the
+/// highest canonical rank, so the result does not depend on atom order.
+fn cleanUpOrganometallics(allocator: Allocator, mol: *Mol) Allocator.Error!void {
+    var needed = false;
+    for (0..mol.numAtoms()) |i| {
+        if (hasMetalToFix(mol, @intCast(i))) {
+            needed = true;
             break;
         }
+    }
+    if (!needed) return;
+
+    valence.update(mol, false, null) catch unreachable;
+    const info = try mol.ringInfo();
+    const rank = try canon.rankAtoms(allocator, mol, info, .{ .stereo = false });
+    defer allocator.free(rank);
+    const by_rank = try allocator.alloc(AtomIdx, rank.len);
+    defer allocator.free(by_rank);
+    for (rank, 0..) |r, i| by_rank[r] = @intCast(i);
+
+    for (by_rank) |idx| {
+        if (!hasMetalToFix(mol, idx)) continue;
+        var best: ?mol_mod.BondIdx = null;
+        for (mol.bondsOf(idx)) |bi| {
+            const b = mol.bonds.items[bi];
+            const metal = b.other(idx);
+            if (b.order != .single or !element.isMetal(mol.atoms.items[metal].atomic_num)) continue;
+            if (best) |cur| {
+                const cur_metal = mol.bonds.items[cur].other(idx);
+                const nd = dativeCount(mol, metal);
+                const cur_nd = dativeCount(mol, cur_metal);
+                if (nd < cur_nd or (nd == cur_nd and rank[metal] > rank[cur_metal])) best = bi;
+            } else best = bi;
+        }
+        const b = &mol.bonds.items[best.?];
+        const metal = b.other(idx);
+        b.order = .dative;
+        b.begin = idx;
+        b.end = metal;
     }
 }
 
@@ -62,7 +214,8 @@ pub const Diagnostic = struct {
 };
 
 pub fn sanitize(allocator: Allocator, mol: *Mol, diag: ?*Diagnostic) SanitizeError!void {
-    cleanUpNitrogens(mol);
+    cleanUp(mol);
+    try cleanUpOrganometallics(allocator, mol);
     var vdiag: valence.Diagnostic = .{};
     valence.update(mol, true, &vdiag) catch |err| {
         if (diag) |d| d.atom = vdiag.atom;
@@ -89,6 +242,23 @@ test "nitro groups are charge separated" {
     try testing.expectEqual(@as(i8, 1), m.atoms.items[1].formal_charge);
     const charges = m.atoms.items[2].formal_charge + m.atoms.items[3].formal_charge;
     try testing.expectEqual(@as(i8, -1), charges);
+}
+
+test "halogen oxoacids are charge separated" {
+    var m = try parseRaw(testing.allocator, "OCl(=O)(=O)=O", null);
+    defer m.deinit();
+    try sanitize(testing.allocator, &m, null);
+    try testing.expectEqual(@as(i8, 3), m.atoms.items[1].formal_charge);
+}
+
+test "bonds from overvalent atoms to metals become dative" {
+    var m = try parseRaw(testing.allocator, "[OH2][Ca+2]", null);
+    defer m.deinit();
+    try sanitize(testing.allocator, &m, null);
+    const b = m.bonds.items[0];
+    try testing.expectEqual(mol_mod.BondOrder.dative, b.order);
+    try testing.expectEqual(@as(AtomIdx, 0), b.begin);
+    try testing.expectEqual(@as(AtomIdx, 1), b.end);
 }
 
 test "pyrrole keeps its hydrogen" {

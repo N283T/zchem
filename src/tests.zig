@@ -115,6 +115,21 @@ test "dependent ring centres" {
     try expectSame(&.{ "C[C@H]1[C@@H](C[C@@H](C1)C)C", "CC1C[C@@H](C)[C@H](C)C1" });
 }
 
+test "spiro stereo" {
+    // 2,6-dichlorospiro[3.3]heptane is axially chiral although the four
+    // neighbours of the spiro atom are equivalent.
+    const a = try canon("Cl[C@H]1C[C@]2(C1)C[C@H](C2)Cl");
+    defer testing.allocator.free(a);
+    const b = try canon("Cl[C@H]1C[C@@]2(C1)C[C@H](C2)Cl");
+    defer testing.allocator.free(b);
+    try testing.expect(!std.mem.eql(u8, a, b));
+    try testing.expect(std.mem.indexOfScalar(u8, a, '@') != null);
+    // Inverting two of the three marks describes the same molecule.
+    try expectSame(&.{ "Cl[C@H]1C[C@]2(C1)C[C@H](C2)Cl", "Cl[C@@H]1C[C@@]2(C1)C[C@H](C2)Cl", "Cl[C@@H]1C[C@]2(C1)C[C@@H](C2)Cl" });
+    // Without substituents there is nothing to tell apart.
+    try expectCanon("C1CC2(C1)CCC2", "C1C[C@]2(C1)CCC2");
+}
+
 test "cage atoms are not stereocentres" {
     try expectCanon("C1C2CC3CC1CC(C2)C3", "C1[C@H]2C[C@H]3C[C@@H]1C[C@@H](C2)C3");
 }

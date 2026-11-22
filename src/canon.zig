@@ -50,7 +50,10 @@ const Invariant = struct {
     isotope: u16,
     charge: i8,
     total_hs: u8,
-    n_rings: u16,
+    /// Number of ring bonds at the atom. (Not the number of rings: with
+    /// several equally small rings to choose from, as around a cyclodextrin
+    /// macrocycle, the perceived ring set depends on atom order.)
+    ring_bonds: u8,
     min_ring: u16,
     aromatic: bool,
     radicals: u8,
@@ -175,7 +178,11 @@ const Ranker = struct {
                 .isotope = a.isotope,
                 .charge = a.formal_charge,
                 .total_hs = a.totalHs(),
-                .n_rings = info.atom_ring_count[i],
+                .ring_bonds = ring_bonds: {
+                    var count: u8 = 0;
+                    for (self.mol.bondsOf(idx)) |bi| count +|= @intFromBool(info.isBondInRing(bi));
+                    break :ring_bonds count;
+                },
                 .min_ring = @intCast(@min(info.minAtomRingSize(idx), std.math.maxInt(u16))),
                 .aromatic = a.is_aromatic,
                 .radicals = a.radical_electrons,
