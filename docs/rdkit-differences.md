@@ -78,6 +78,21 @@ makes the result stable. Some metal clusters RDKit rejects as overvalent are
 accepted by zchem for this reason. When several metals qualify, the choice
 depends on canonical rank, which differs between the toolkits.
 
+### Stricter SMILES syntax
+
+zchem rejects an aromatic bond written with `:` outside a ring (`CC:C`),
+which RDKit keeps as an aromatic bond between non-aromatic atoms. A bond that
+is aromatic only by default, as between the two rings of `c1ccccc1c1ccccc1`,
+is read as single by both.
+
+### Halogen oxoacids with implicit hydrogen
+
+RDKit separates charges in halogen oxoacids when the halogen's explicit
+valence is 3, 5 or 7. `COI(=O)O` has valence 4, is left alone, and is written
+back as `CO[IH](=O)O`, which on the next read has valence 5 and is rewritten
+to `CO[IH+]([O-])O`. zchem counts the hydrogen the valence model is about to
+add, so both spellings give the charge-separated form at once.
+
 ## Known gaps (not intended)
 
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
@@ -90,3 +105,8 @@ depends on canonical rank, which differs between the toolkits.
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
+- Contradictory bond directions (`C\C(=C/F)/C`, both substituents on the same
+  side) are resolved by taking the first mark on each atom, without a
+  warning. RDKit resolves them differently.
+- Canonical ranking is quadratic for long symmetric chains: a 20,000-atom
+  alkane takes about six seconds.
