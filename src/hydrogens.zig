@@ -29,7 +29,8 @@ fn isRemovable(mol: *const Mol, h: AtomIdx) bool {
 /// Hydrogens that carry information of their own stay: isotopes, charged or
 /// mapped hydrogens, bridging hydrogens, H2, and a hydrogen that is the only
 /// substituent defining the geometry of a stereo double bond. Chirality tags
-/// and double-bond stereo references of the neighbours are adjusted.
+/// and double-bond stereo references of the neighbours are adjusted, and
+/// coordinates of the remaining atoms are kept.
 pub fn removeHs(mol: *Mol) Allocator.Error!void {
     const allocator = mol.allocator;
     const n = mol.numAtoms();
@@ -100,6 +101,14 @@ pub fn removeHs(mol: *Mol) Allocator.Error!void {
         if (b.stereo != .none) copy.stereo_atoms = .{ map[b.stereo_atoms[0]], map[b.stereo_atoms[1]] };
         out.bonds.items[nb] = copy;
     }
+    if (mol.coords) |coords| {
+        const kept = try allocator.alloc(mol_mod.Coord, out.numAtoms());
+        for (coords, 0..) |c, i| {
+            if (!remove[i]) kept[map[i]] = c;
+        }
+        out.coords = kept;
+        out.coords_3d = mol.coords_3d;
+    }
     mol.deinit();
     mol.* = out;
 }
@@ -140,4 +149,12 @@ test "chirality survives hydrogen removal" {
     var d = try parseRaw(testing.allocator, "F[C@H](Cl)Br", null);
     defer d.deinit();
     try testing.expectEqual(d.atoms.items[1].chiral_tag, c.atoms.items[1].chiral_tag);
+}
+
+test "coordinates follow the remaining atoms" {
+    var m = try parseRaw(testing.allocator, "[H]C([H])([H])O[H]", null);
+    defer m.deinit();
+    try m.setCoords(&.{ .{ 9, 0, 0 }, .{ 1, 0, 0 }, .{ 9, 1, 0 }, .{ 9, 2, 0 }, .{ 2, 0, 0 }, .{ 9, 3, 0 } }, false);
+    try removeHs(&m);
+    try testing.expectEqualSlices(mol_mod.Coord, &.{ .{ 1, 0, 0 }, .{ 2, 0, 0 } }, m.coords.?);
 }

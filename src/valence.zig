@@ -37,6 +37,12 @@ fn effectiveAtomicNum(atom: Atom) u8 {
     return @intCast(std.math.clamp(eff, 0, @as(i32, element.max_atomic_num)));
 }
 
+/// Default valence of an atom in its charge state, -1 when its element has
+/// no valence model.
+pub fn defaultValenceOf(atom: Atom) i8 {
+    return element.defaultValence(effectiveAtomicNum(atom));
+}
+
 /// Negatively charged P, S, As and Se keep their own hypervalent states even
 /// though they are isoelectronic with halogens and noble gases.
 fn canBeHypervalent(atom: Atom, eff: u8) bool {
