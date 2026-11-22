@@ -468,7 +468,9 @@ test "unkekulizable input" {
     try testing.expectError(error.CannotKekulize, countDoubles("c1cccc1"));
     try testing.expectError(error.CannotKekulize, countDoubles("c1ccnc1"));
     try testing.expectError(error.AromaticOutsideRing, countDoubles("cc"));
-    try testing.expectError(error.CannotKekulize, countDoubles("C1=sCCCC1"));
+    // Rejected before kekulization: the sulfur has three bonds' worth of
+    // valence in any Kekule form.
+    try testing.expectError(error.InvalidValence, countDoubles("C1=sCCCC1"));
 }
 
 test "aromatic dummies are optional" {

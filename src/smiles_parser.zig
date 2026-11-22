@@ -65,6 +65,8 @@ const Parser = struct {
     /// Byte offset of the pending bond symbol, for error reporting.
     pending_pos: usize = 0,
     branch_stack: std.ArrayList(AtomIdx) = .empty,
+    /// Bonds written with an explicit ':' and where, for the ring check.
+    explicit_aromatic: std.ArrayList(struct { bond: BondIdx, pos: usize }) = .empty,
     rings: std.AutoHashMapUnmanaged(u32, RingOpen) = .empty,
     /// Neighbour sequence, in SMILES order, of every atom carrying a chiral
     /// mark. Entries are bond indices or the negative slot markers above.
@@ -72,6 +74,7 @@ const Parser = struct {
 
     fn deinit(self: *Parser) void {
         self.branch_stack.deinit(self.allocator);
+        self.explicit_aromatic.deinit(self.allocator);
         self.rings.deinit(self.allocator);
         for (self.chiral_slots.values()) |*list| list.deinit(self.allocator);
         self.chiral_slots.deinit(self.allocator);
@@ -150,6 +153,11 @@ const Parser = struct {
                     if (self.prev == null) return self.fail(self.pos, "'.' without a preceding atom");
                     self.prev = null;
                     self.pos += 1;
+                    // Only an atom can follow: `C(C.)C` is not SMILES.
+                    switch (self.peek() orelse 0) {
+                        '[', '*', 'A'...'Z', 'a'...'z' => {},
+                        else => return self.fail(self.pos, "'.' must be followed by an atom"),
+                    }
                 },
                 '0'...'9', '%' => try self.ringClosure(),
                 else => return self.fail(self.pos, "unexpected character"),
@@ -158,7 +166,15 @@ const Parser = struct {
         if (self.hasPendingBond()) return self.fail(self.pending_pos, "dangling bond symbol");
         if (self.branch_stack.items.len != 0) return self.fail(self.input.len, "unclosed '('");
         if (self.rings.count() != 0) return self.fail(self.input.len, "unclosed ring");
-        if (self.prev == null and self.mol.numAtoms() != 0) return self.fail(self.input.len, "trailing '.'");
+        // An aromatic bond written out with ':' has to be in a ring. (Bonds
+        // that are aromatic only by default, as between the rings of
+        // c1ccccc1c1ccccc1, are sorted out during kekulization.)
+        if (self.explicit_aromatic.items.len != 0) {
+            const info = try self.mol.ringInfo();
+            for (self.explicit_aromatic.items) |e| {
+                if (!info.isBondInRing(e.bond)) return self.fail(e.pos, "aromatic bond outside a ring");
+            }
+        }
         try self.resolveChirality();
     }
 
@@ -197,6 +213,7 @@ const Parser = struct {
             const order = pb.order orelse self.defaultOrder(p, idx);
             const bi = if (pb.reversed) try self.mol.addBond(idx, p, order) else try self.mol.addBond(p, idx, order);
             self.mol.bonds.items[bi].dir = pb.dir;
+            if (pb.order == .aromatic) try self.explicit_aromatic.append(self.allocator, .{ .bond = bi, .pos = self.pending_pos });
             if (self.chiral_slots.getPtr(p)) |list| try list.append(self.allocator, bi);
             if (chiral) try slots.append(self.allocator, bi);
         }
@@ -425,6 +442,7 @@ const Parser = struct {
                 .down => .up,
             };
             self.mol.bonds.items[bi].dir = if (open.dir != .none) open.dir else closing_dir;
+            if (open.order == .aromatic or pb.order == .aromatic) try self.explicit_aromatic.append(self.allocator, .{ .bond = bi, .pos = start });
 
             if (self.chiral_slots.getPtr(open.atom)) |list| {
                 for (list.items) |*slot| {
@@ -657,6 +675,8 @@ test "invalid input" {
     try expectInvalid("C12CC12");
     try expectInvalid("C(C)(=)C");
     try expectInvalid("C()C");
+    try expectInvalid("C(C.)C");
+    try expectInvalid("CC:C");
     try expectInvalid("C((C))C");
     try expectInvalid("C1CC(1)");
     try expectInvalid("X");

@@ -347,6 +347,23 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
             if (!seen[a]) {
                 seen[a] = true;
                 donors[a] = donorType(mol, info, a);
+                // In a large ring an ether oxygen or thioether sulfur does
+                // not hold the ring planar enough to share its lone pair.
+                // (RDKit applies this to the first ring it meets the atom
+                // in; the smallest ring is the order-independent reading.)
+                if (donors[a] == .two and info.minAtomRingSize(a) >= 9) {
+                    const atom = mol.atoms.items[a];
+                    if ((atom.atomic_num == 8 or atom.atomic_num == 16) and
+                        mol.degree(a) == 2 and atom.formal_charge == 0)
+                    {
+                        var multiple = false;
+                        for (mol.bondsOf(a)) |bi| {
+                            const o = mol.bonds.items[bi].order;
+                            if (o == .double or o == .triple) multiple = true;
+                        }
+                        if (!multiple) donors[a] = .none;
+                    }
+                }
                 is_cand[a] = isCandidate(mol, a, donors[a]);
             }
             if (!is_cand[a]) all_ok = false;
