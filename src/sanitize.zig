@@ -83,7 +83,11 @@ fn cleanUpPhosphorus(mol: *Mol, idx: AtomIdx) void {
 fn cleanUpHalogen(mol: *Mol, idx: AtomIdx) void {
     const atom = &mol.atoms.items[idx];
     if (atom.formal_charge != 0) return;
-    const ev = explicitValence(mol, idx);
+    // Count the hydrogens the valence model is about to add: `COI(=O)O` is
+    // written back as `CO[IH](=O)O`, and both must be treated alike.
+    const bonded = explicitValence(mol, idx);
+    const implicit = valence.calcImplicit(mol, idx, std.math.cast(i8, bonded) orelse return, false) catch 0;
+    const ev = bonded + implicit;
     if (ev != 7 and ev != 5 and ev != 3) return;
     for (mol.bondsOf(idx)) |bi| {
         if (mol.atoms.items[mol.neighbor(idx, bi)].atomic_num != 8) return;
