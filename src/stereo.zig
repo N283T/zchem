@@ -1,0 +1,380 @@
+//! Stereochemistry perception and clean-up.
+//!
+//! Two kinds of stereo are handled: tetrahedral centres (`Atom.chiral_tag`)
+//! and cis/trans double bonds (`Bond.stereo`). After parsing, stereo marks
+//! that cannot mean anything are removed, so that two inputs describing the
+//! same molecule end up with the same marks:
+//!
+//! - a centre must be able to be tetrahedral (sp3, right coordination; the
+//!   rules for nitrogen, phosphorus and sulfur follow RDKit and InChI);
+//! - its neighbours must be distinguishable, with an exception for ring
+//!   stereo such as cis/trans-1,4-dimethylcyclohexane, where two ring
+//!   neighbours are equivalent but the relative configuration is real;
+//! - a double bond needs distinguishable substituents on both ends and must
+//!   not sit in a ring smaller than eight atoms.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const mol_mod = @import("mol.zig");
+const element = @import("element.zig");
+const rings_mod = @import("rings.zig");
+const canon = @import("canon.zig");
+const aromaticity = @import("aromaticity.zig");
+
+const Mol = mol_mod.Mol;
+const AtomIdx = mol_mod.AtomIdx;
+const BondIdx = mol_mod.BondIdx;
+const BondDir = mol_mod.BondDir;
+const RingInfo = rings_mod.RingInfo;
+
+/// Double bonds in rings smaller than this cannot be cis/trans isomers.
+pub const min_ring_size_for_bond_stereo = 8;
+
+fn flip(dir: BondDir) BondDir {
+    return switch (dir) {
+        .none => .none,
+        .up => .down,
+        .down => .up,
+    };
+}
+
+/// Direction of the first marked single bond at `atom` other than `skip`,
+/// read from `atom` towards the substituent.
+fn markedSubstituent(mol: *const Mol, atom: AtomIdx, skip: BondIdx) ?struct { atom: AtomIdx, dir: BondDir } {
+    for (mol.bondsOf(atom)) |bi| {
+        if (bi == skip) continue;
+        const b = mol.bonds.items[bi];
+        if (b.dir == .none) continue;
+        if (b.order != .single and b.order != .aromatic) continue;
+        return .{ .atom = b.other(atom), .dir = if (b.begin == atom) b.dir else flip(b.dir) };
+    }
+    return null;
+}
+
+/// Converts `/` and `\` bond directions into cis/trans marks on the double
+/// bonds between them, then clears the directions.
+pub fn assignBondStereoFromDirections(mol: *Mol) void {
+    for (mol.bonds.items, 0..) |*b, i| {
+        if (b.order != .double) continue;
+        const bi: BondIdx = @intCast(i);
+        const deg_a = mol.degree(b.begin);
+        const deg_b = mol.degree(b.end);
+        if (deg_a < 2 or deg_a > 3 or deg_b < 2 or deg_b > 3) continue;
+        const x = markedSubstituent(mol, b.begin, bi) orelse continue;
+        const y = markedSubstituent(mol, b.end, bi) orelse continue;
+        b.stereo = if (x.dir == y.dir) .cis else .trans;
+        b.stereo_atoms = .{ x.atom, y.atom };
+    }
+    for (mol.bonds.items) |*b| b.dir = .none;
+}
+
+fn totalValence(a: mol_mod.Atom) i32 {
+    const implicit: i32 = if (a.implicit_hs > 0) a.implicit_hs else 0;
+    return @as(i32, a.explicit_valence) + implicit;
+}
+
+fn totalDegree(mol: *const Mol, atom: AtomIdx) i32 {
+    return @as(i32, @intCast(mol.degree(atom))) + mol.atoms.items[atom].totalHs();
+}
+
+fn isConjugationCandidate(mol: *const Mol, atom: AtomIdx) bool {
+    const a = mol.atoms.items[atom];
+    const vals = element.valences(a.atomic_num);
+    // Hypervalent neutral atoms do not conjugate.
+    if (a.formal_charge == 0 and vals[0] >= 0 and totalValence(a) > vals[0]) return false;
+    const n_outer = element.outerElectrons(a.atomic_num);
+    // Beyond the first row, group 15/16 atoms only count when terminal
+    // chalcogens (the P in Pc1ccccc1 is not sp2).
+    const allowed = a.atomic_num <= 10 or (n_outer != 5 and n_outer != 6) or
+        (n_outer == 6 and totalDegree(mol, atom) < 2);
+    return allowed and aromaticity.countElectrons(mol, atom) > 0;
+}
+
+/// Marks conjugated bonds: aromatic bonds, and bonds around an atom that
+/// joins a multiple bond to another pi-capable atom.
+fn findConjugatedBonds(mol: *const Mol, conjugated: []bool) void {
+    for (mol.bonds.items, conjugated) |b, *c| c.* = b.is_aromatic;
+    for (0..mol.numAtoms()) |i| {
+        const atom: AtomIdx = @intCast(i);
+        if (!isConjugationCandidate(mol, atom)) continue;
+        const sbo = totalDegree(mol, atom);
+        if (sbo < 2 or sbo > 3) continue;
+        for (mol.bondsOf(atom)) |b1| {
+            if (mol.bonds.items[b1].valenceTwiceFor(atom) < 3) continue;
+            if (!isConjugationCandidate(mol, mol.neighbor(atom, b1))) continue;
+            for (mol.bondsOf(atom)) |b2| {
+                if (b1 == b2) continue;
+                const at2 = mol.neighbor(atom, b2);
+                if (totalDegree(mol, at2) > 3) continue;
+                if (isConjugationCandidate(mol, at2)) {
+                    conjugated[b1] = true;
+                    conjugated[b2] = true;
+                }
+            }
+        }
+    }
+}
+
+fn hasConjugatedBond(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
+    for (mol.bondsOf(atom)) |bi| {
+        if (conjugated[bi]) return true;
+    }
+    return false;
+}
+
+/// Sigma bonds plus lone pairs (plus radicals when below an octet).
+fn stericNumber(mol: *const Mol, atom: AtomIdx) i32 {
+    const a = mol.atoms.items[atom];
+    var deg = totalDegree(mol, atom);
+    for (mol.bondsOf(atom)) |bi| {
+        const b = mol.bonds.items[bi];
+        if (b.order == .zero or (b.order == .dative and b.end != atom)) deg -= 1;
+    }
+    if (a.atomic_num <= 1) return deg;
+    const n_outer: i32 = element.outerElectrons(a.atomic_num);
+    const tv = totalValence(a);
+    const chg: i32 = a.formal_charge;
+    const free = n_outer - (tv + chg);
+    if (tv + n_outer - chg < 8) {
+        const radicals: i32 = a.radical_electrons;
+        return deg + @divTrunc(free - radicals, 2) + radicals;
+    }
+    return deg + @divTrunc(free, 2);
+}
+
+fn isSp3(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
+    const a = mol.atoms.items[atom];
+    if (a.atomic_num == 0) return false;
+    const td = totalDegree(mol, atom);
+    // A tetrahedral mark on a four-coordinate atom is taken at face value.
+    if (a.chiral_tag != .none and td == 4) return true;
+    const norbs = if (a.atomic_num < 89) stericNumber(mol, atom) else td;
+    if (norbs != 4) return false;
+    return td > 3 or !hasConjugatedBond(mol, conjugated, atom);
+}
+
+/// Three or more ring bonds, each in a ring that shares at least two bonds
+/// with another ring through this atom.
+fn isBridgehead(mol: *const Mol, info: *const RingInfo, atom: AtomIdx) bool {
+    var ring_bonds: [8]BondIdx = undefined;
+    var n_ring_bonds: usize = 0;
+    for (mol.bondsOf(atom)) |bi| {
+        if (!info.isBondInRing(bi)) continue;
+        if (n_ring_bonds == ring_bonds.len) return false;
+        ring_bonds[n_ring_bonds] = bi;
+        n_ring_bonds += 1;
+    }
+    if (n_ring_bonds < 3) return false;
+
+    var covered: [8]bool = @splat(false);
+    for (info.bond_rings, info.atom_rings, 0..) |ring_i, atoms_i, i| {
+        if (std.mem.indexOfScalar(AtomIdx, atoms_i, atom) == null) continue;
+        for (info.bond_rings[i + 1 ..], info.atom_rings[i + 1 ..]) |ring_j, atoms_j| {
+            if (std.mem.indexOfScalar(AtomIdx, atoms_j, atom) == null) continue;
+            var shared: usize = 0;
+            for (ring_i) |b| {
+                if (std.mem.indexOfScalar(BondIdx, ring_j, b) != null) shared += 1;
+            }
+            if (shared < 2) continue;
+            for (ring_bonds[0..n_ring_bonds], 0..) |rb, k| {
+                if (std.mem.indexOfScalar(BondIdx, ring_i, rb) != null or
+                    std.mem.indexOfScalar(BondIdx, ring_j, rb) != null) covered[k] = true;
+            }
+        }
+    }
+    for (covered[0..n_ring_bonds]) |c| {
+        if (!c) return false;
+    }
+    return true;
+}
+
+/// Whether the atom's coordination allows a tetrahedral stereocentre at all.
+fn isPotentialCenter(mol: *const Mol, info: *const RingInfo, conjugated: []const bool, atom: AtomIdx) bool {
+    const a = mol.atoms.items[atom];
+    const degree: i32 = @intCast(mol.degree(atom));
+    const hs: i32 = a.totalHs();
+    const total = degree + hs;
+    if (total > 4 or total < 3) return false;
+    const is_pnictogen = a.atomic_num == 15 or a.atomic_num == 33;
+    if (degree < 3 and !is_pnictogen) return false;
+    if (degree != 3) return true;
+    if (hs == 1) return true;
+
+    // Truly three-coordinate: only with a configurationally stable lone pair.
+    switch (a.atomic_num) {
+        7 => return isSp3(mol, conjugated, atom) and !hasConjugatedBond(mol, conjugated, atom) and
+            (info.minAtomRingSize(atom) == 3 or isBridgehead(mol, info, atom)),
+        15, 33 => return true,
+        16, 34 => return a.explicit_valence == 4 or (a.explicit_valence == 3 and a.formal_charge == 1),
+        else => return false,
+    }
+}
+
+/// Removes chirality marks from atoms that cannot be tetrahedral centres.
+/// Does not look at whether the neighbours differ; see `cleanup`.
+pub fn removeImpossibleCenters(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocator.Error!void {
+    var any = false;
+    for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
+    if (!any) return;
+
+    const conjugated = try allocator.alloc(bool, mol.numBonds());
+    defer allocator.free(conjugated);
+    findConjugatedBonds(mol, conjugated);
+    for (mol.atoms.items, 0..) |*a, i| {
+        if (a.chiral_tag == .none) continue;
+        const atom: AtomIdx = @intCast(i);
+        if (!isSp3(mol, conjugated, atom) or !isPotentialCenter(mol, info, conjugated, atom)) a.chiral_tag = .none;
+    }
+}
+
+/// Number of pairs of neighbours sharing a class, and whether the single tied
+/// pair (if exactly one) consists of two ring neighbours.
+const Ties = struct { pairs: usize, ring_pair: bool };
+
+fn neighborTies(mol: *const Mol, info: *const RingInfo, class: []const u32, atom: AtomIdx) Ties {
+    const bonds = mol.bondsOf(atom);
+    var out: Ties = .{ .pairs = 0, .ring_pair = false };
+    for (bonds, 0..) |b1, i| {
+        for (bonds[i + 1 ..]) |b2| {
+            if (class[mol.neighbor(atom, b1)] != class[mol.neighbor(atom, b2)]) continue;
+            out.pairs += 1;
+            out.ring_pair = info.isBondInRing(b1) and info.isBondInRing(b2);
+        }
+    }
+    return out;
+}
+
+fn substituentsDiffer(mol: *const Mol, class: []const u32, atom: AtomIdx, double_bond: BondIdx) bool {
+    var first: ?u32 = null;
+    var count: usize = 0;
+    for (mol.bondsOf(atom)) |bi| {
+        if (bi == double_bond) continue;
+        count += 1;
+        const c = class[mol.neighbor(atom, bi)];
+        if (first) |f| {
+            if (f == c) return false;
+        } else first = c;
+    }
+    return count >= 1 and count <= 2;
+}
+
+/// Removes stereo marks that do not describe real stereoisomerism. Valences
+/// must be current and bond stereo already derived from directions.
+pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
+    var any = false;
+    for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
+    for (mol.bonds.items) |b| any = any or b.stereo != .none;
+    if (!any) return;
+
+    const info = try mol.ringInfo();
+    try removeImpossibleCenters(allocator, mol, info);
+
+    // Double bonds in small rings have only one possible geometry.
+    for (mol.bonds.items, 0..) |*b, i| {
+        if (b.stereo == .none) continue;
+        const ring_size = info.minBondRingSize(@intCast(i));
+        if (ring_size != 0 and ring_size < min_ring_size_for_bond_stereo) b.stereo = .none;
+    }
+
+    const n = mol.numAtoms();
+    const keep = try allocator.alloc(bool, n);
+    defer allocator.free(keep);
+    const ring_dependent = try allocator.alloc(bool, n);
+    defer allocator.free(ring_dependent);
+
+    // Removing one mark can make other atoms equivalent, so repeat until
+    // nothing changes.
+    while (true) {
+        const class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false });
+        defer allocator.free(class);
+        var changed = false;
+
+        @memset(keep, false);
+        @memset(ring_dependent, false);
+        for (mol.atoms.items, 0..) |a, i| {
+            if (a.chiral_tag == .none) continue;
+            const ties = neighborTies(mol, info, class, @intCast(i));
+            if (ties.pairs == 0) {
+                keep[i] = true;
+            } else if (ties.pairs == 1 and ties.ring_pair) {
+                ring_dependent[i] = true;
+            }
+        }
+        // A ring-dependent centre is real only relative to another centre in
+        // one of its rings.
+        var progress = true;
+        while (progress) {
+            progress = false;
+            for (0..n) |i| {
+                if (!ring_dependent[i]) continue;
+                var supported = false;
+                for (info.atom_rings) |ring| {
+                    if (std.mem.indexOfScalar(AtomIdx, ring, @intCast(i)) == null) continue;
+                    var n_marked: usize = 0;
+                    for (ring) |a| n_marked += @intFromBool(keep[a] or ring_dependent[a]);
+                    if (n_marked >= 2) {
+                        supported = true;
+                        break;
+                    }
+                }
+                if (!supported) {
+                    ring_dependent[i] = false;
+                    progress = true;
+                }
+            }
+        }
+        for (mol.atoms.items, 0..) |*a, i| {
+            if (a.chiral_tag == .none or keep[i] or ring_dependent[i]) continue;
+            a.chiral_tag = .none;
+            changed = true;
+        }
+
+        for (mol.bonds.items, 0..) |*b, i| {
+            if (b.stereo == .none) continue;
+            const bi: BondIdx = @intCast(i);
+            if (substituentsDiffer(mol, class, b.begin, bi) and substituentsDiffer(mol, class, b.end, bi)) continue;
+            b.stereo = .none;
+            changed = true;
+        }
+        if (!changed) break;
+    }
+}
+
+const testing = std.testing;
+const parseRaw = @import("smiles_parser.zig").parseRaw;
+
+test "bond stereo from directions" {
+    const cases = [_]struct { smi: []const u8, stereo: mol_mod.BondStereo }{
+        .{ .smi = "F/C=C/F", .stereo = .trans },
+        .{ .smi = "F\\C=C\\F", .stereo = .trans },
+        .{ .smi = "F/C=C\\F", .stereo = .cis },
+        .{ .smi = "F\\C=C/F", .stereo = .cis },
+        .{ .smi = "C(\\F)=C/F", .stereo = .trans },
+        .{ .smi = "C(/F)=C/F", .stereo = .cis },
+        .{ .smi = "FC=CF", .stereo = .none },
+        .{ .smi = "F/C=CF", .stereo = .none },
+    };
+    for (cases) |c| {
+        var m = try parseRaw(testing.allocator, c.smi, null);
+        defer m.deinit();
+        assignBondStereoFromDirections(&m);
+        var found: mol_mod.BondStereo = .none;
+        for (m.bonds.items) |b| {
+            if (b.order == .double) found = b.stereo;
+            try testing.expectEqual(BondDir.none, b.dir);
+        }
+        try testing.expectEqual(c.stereo, found);
+    }
+}
+
+test "ring closure directions" {
+    // The ring bond carries the direction at either end.
+    var a = try parseRaw(testing.allocator, "F/C=C/1CCCCCCCCC1", null);
+    defer a.deinit();
+    assignBondStereoFromDirections(&a);
+    var b = try parseRaw(testing.allocator, "F/C=C1/CCCCCCCCC1", null);
+    defer b.deinit();
+    assignBondStereoFromDirections(&b);
+    try testing.expect(a.bonds.items[1].stereo != .none);
+    try testing.expect(b.bonds.items[1].stereo != .none);
+}

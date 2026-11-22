@@ -52,6 +52,16 @@ pub fn isEarly(atomic_num: u8) bool {
     };
 }
 
+/// Metals in the sense used for SMILES output (Marvin's "M" query): every
+/// element except hydrogen, the nonmetals, the metalloids B, Si, As, Se, Te
+/// and At, the noble gases and the dummy atom.
+pub fn isMetal(atomic_num: u8) bool {
+    return switch (atomic_num) {
+        0...2, 5...10, 14...18, 33...36, 52...54, 85, 86 => false,
+        else => true,
+    };
+}
+
 test "symbol round trip" {
     try std.testing.expectEqual(@as(?u8, 6), fromSymbol("C"));
     try std.testing.expectEqual(@as(?u8, 17), fromSymbol("Cl"));

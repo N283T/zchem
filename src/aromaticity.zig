@@ -77,7 +77,7 @@ fn hasMultipleBond(mol: *const Mol, atom: AtomIdx) bool {
 
 /// Electrons the atom can donate to a pi system, or -1 if it cannot take
 /// part at all.
-fn countElectrons(mol: *const Mol, atom: AtomIdx) i32 {
+pub fn countElectrons(mol: *const Mol, atom: AtomIdx) i32 {
     const a = mol.atoms.items[atom];
     const dv: i32 = element.defaultValence(a.atomic_num);
     // Univalent elements are never aromatic or conjugated.

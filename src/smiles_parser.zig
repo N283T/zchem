@@ -46,6 +46,8 @@ const RingOpen = struct {
     atom: AtomIdx,
     order: ?BondOrder,
     dir: BondDir,
+    /// Dative bond written `<-` at the opening atom.
+    reversed: bool,
 };
 
 const Parser = struct {
@@ -58,6 +60,8 @@ const Parser = struct {
     prev: ?AtomIdx = null,
     pending_order: ?BondOrder = null,
     pending_dir: BondDir = .none,
+    /// `<-`: the bond is stored from the later atom to the earlier one.
+    pending_reversed: bool = false,
     /// Byte offset of the pending bond symbol, for error reporting.
     pending_pos: usize = 0,
     branch_stack: std.ArrayList(AtomIdx) = .empty,
@@ -113,7 +117,8 @@ const Parser = struct {
                 },
                 '<' => {
                     if (self.peekAt(1) != '-') return self.fail(self.pos, "expected '<-'");
-                    return self.unsupported(self.pos, "'<-' dative bonds are not supported yet");
+                    try self.setBond(.dative, .none, 2);
+                    self.pending_reversed = true;
                 },
                 '=' => try self.setBond(.double, .none, 1),
                 '#' => try self.setBond(.triple, .none, 1),
@@ -158,11 +163,14 @@ const Parser = struct {
         self.pos += len;
     }
 
-    fn takeBond(self: *Parser) struct { order: ?BondOrder, dir: BondDir } {
-        const out = .{ .order = self.pending_order, .dir = self.pending_dir };
+    const PendingBond = struct { order: ?BondOrder, dir: BondDir, reversed: bool };
+
+    fn takeBond(self: *Parser) PendingBond {
+        const out: PendingBond = .{ .order = self.pending_order, .dir = self.pending_dir, .reversed = self.pending_reversed };
         self.pending_order = null;
         self.pending_dir = .none;
-        return .{ .order = out.order, .dir = out.dir };
+        self.pending_reversed = false;
+        return out;
     }
 
     fn defaultOrder(self: *const Parser, a: AtomIdx, b: AtomIdx) BondOrder {
@@ -179,7 +187,7 @@ const Parser = struct {
         if (self.prev) |p| {
             const pb = self.takeBond();
             const order = pb.order orelse self.defaultOrder(p, idx);
-            const bi = try self.mol.addBond(p, idx, order);
+            const bi = if (pb.reversed) try self.mol.addBond(idx, p, order) else try self.mol.addBond(p, idx, order);
             self.mol.bonds.items[bi].dir = pb.dir;
             if (self.chiral_slots.getPtr(p)) |list| try list.append(self.allocator, bi);
             if (chiral) try slots.append(self.allocator, bi);
@@ -389,7 +397,14 @@ const Parser = struct {
             } else {
                 order = open.order orelse pb.order orelse self.defaultOrder(open.atom, atom);
             }
-            const bi = try self.mol.addBond(open.atom, atom, order);
+            // For a dative bond the arrow fixes donor and acceptor: `->` at
+            // the opening atom or `<-` at the closing atom both mean the
+            // opening atom donates.
+            const opening_donates = if (open.order == .dative) !open.reversed else pb.reversed;
+            const bi = if (order == .dative and !opening_donates)
+                try self.mol.addBond(atom, open.atom, order)
+            else
+                try self.mol.addBond(open.atom, atom, order);
             // A direction written at the closing atom reads closing -> opening,
             // so it is flipped for the stored opening -> closing bond.
             const closing_dir: BondDir = switch (pb.dir) {
@@ -406,7 +421,7 @@ const Parser = struct {
             }
             if (self.chiral_slots.getPtr(atom)) |list| try list.append(self.allocator, bi);
         } else {
-            try self.rings.put(self.allocator, ring, .{ .atom = atom, .order = pb.order, .dir = pb.dir });
+            try self.rings.put(self.allocator, ring, .{ .atom = atom, .order = pb.order, .dir = pb.dir, .reversed = pb.reversed });
             if (self.chiral_slots.getPtr(atom)) |list| try list.append(self.allocator, pendingRingSlot(ring));
         }
     }
@@ -588,6 +603,16 @@ test "bond directions" {
     try testing.expectEqual(BondDir.up, m.bonds.items[0].dir);
     try testing.expectEqual(BondDir.none, m.bonds.items[1].dir);
     try testing.expectEqual(BondDir.up, m.bonds.items[2].dir);
+}
+
+test "dative bonds" {
+    var m = try parseRaw(testing.allocator, "N->[Cu]<-N", null);
+    defer m.deinit();
+    try testing.expectEqual(@as(AtomIdx, 0), m.bonds.items[0].begin);
+    try testing.expectEqual(@as(AtomIdx, 1), m.bonds.items[0].end);
+    try testing.expectEqual(@as(AtomIdx, 2), m.bonds.items[1].begin);
+    try testing.expectEqual(@as(AtomIdx, 1), m.bonds.items[1].end);
+    try testing.expectEqual(BondOrder.dative, m.bonds.items[1].order);
 }
 
 test "invalid input" {

@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const element = @import("element.zig");
+const rings = @import("rings.zig");
 
 pub const AtomIdx = u32;
 pub const BondIdx = u32;
@@ -122,12 +123,15 @@ pub const Mol = struct {
     bonds: std.ArrayList(Bond) = .empty,
     /// Per-atom bond indices in insertion order.
     adjacency: std.ArrayList(std.ArrayList(BondIdx)) = .empty,
+    /// Ring perception cache; see `ringInfo`. Dropped when the graph changes.
+    ring_cache: ?rings.RingInfo = null,
 
     pub fn init(allocator: Allocator) Mol {
         return .{ .allocator = allocator };
     }
 
     pub fn deinit(self: *Mol) void {
+        self.invalidateRings();
         for (self.adjacency.items) |*list| list.deinit(self.allocator);
         self.adjacency.deinit(self.allocator);
         self.bonds.deinit(self.allocator);
@@ -150,6 +154,18 @@ pub const Mol = struct {
         return out;
     }
 
+    /// Ring information, computed on first use and cached until the graph
+    /// changes.
+    pub fn ringInfo(self: *Mol) Allocator.Error!*const rings.RingInfo {
+        if (self.ring_cache == null) self.ring_cache = try rings.find(self.allocator, self);
+        return &self.ring_cache.?;
+    }
+
+    pub fn invalidateRings(self: *Mol) void {
+        if (self.ring_cache) |*info| info.deinit();
+        self.ring_cache = null;
+    }
+
     pub fn numAtoms(self: *const Mol) u32 {
         return @intCast(self.atoms.items.len);
     }
@@ -161,6 +177,7 @@ pub const Mol = struct {
     pub fn addAtom(self: *Mol, atom: Atom) Allocator.Error!AtomIdx {
         try self.adjacency.ensureUnusedCapacity(self.allocator, 1);
         try self.atoms.append(self.allocator, atom);
+        self.invalidateRings();
         self.adjacency.appendAssumeCapacity(.empty);
         return @intCast(self.atoms.items.len - 1);
     }
@@ -179,6 +196,7 @@ pub const Mol = struct {
         });
         self.adjacency.items[begin].appendAssumeCapacity(idx);
         self.adjacency.items[end].appendAssumeCapacity(idx);
+        self.invalidateRings();
         return idx;
     }
 
