@@ -133,6 +133,12 @@ const Parser = struct {
                     if (self.hasPendingBond()) return self.fail(self.pos, "bond symbol before '('");
                     try self.branch_stack.append(self.allocator, p);
                     self.pos += 1;
+                    // A branch starts with a bond or an atom: `C()C`, `C((C))C`
+                    // and `C1CC(1)` are not SMILES.
+                    switch (self.peek() orelse 0) {
+                        '(', ')', '0'...'9', '%', '.' => return self.fail(self.pos, "branch must start with a bond or an atom"),
+                        else => {},
+                    }
                 },
                 ')' => {
                     if (self.hasPendingBond()) return self.fail(self.pos, "bond symbol before ')'");
@@ -650,6 +656,9 @@ test "invalid input" {
     try expectInvalid("C11");
     try expectInvalid("C12CC12");
     try expectInvalid("C(C)(=)C");
+    try expectInvalid("C()C");
+    try expectInvalid("C((C))C");
+    try expectInvalid("C1CC(1)");
     try expectInvalid("X");
 }
 

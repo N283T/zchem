@@ -168,6 +168,24 @@ test "lone pair centres" {
     try expectSame(&.{ "C1CS[S@@](=O)O1", "[S@@]1(SCCO1)=O" });
 }
 
+test "reading zchem output again changes nothing" {
+    // Each of these once came back different on the second pass.
+    const inputs = [_][]const u8{
+        "COI(=O)O",
+        "C[S-]([Au]Cl)[Au]Cl",
+        "c1ccc#cc1",
+        "CN(=O)=O",
+        "OCl(=O)(=O)=O",
+    };
+    for (inputs) |smi| {
+        const once = try canon(smi);
+        defer testing.allocator.free(once);
+        const twice = try canon(once);
+        defer testing.allocator.free(twice);
+        try testing.expectEqualStrings(once, twice);
+    }
+}
+
 test "errors" {
     try testing.expectError(error.InvalidSmiles, canon("C1CC"));
     try testing.expectError(error.InvalidValence, canon("C(C)(C)(C)(C)C"));

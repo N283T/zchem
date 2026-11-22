@@ -17,6 +17,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const rings_mod = @import("rings.zig");
+const valence = @import("valence.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -274,13 +275,23 @@ pub fn kekulize(allocator: Allocator, mol: *Mol, ring_info: *const rings_mod.Rin
         }
     }
     for (mol.atoms.items, 0..) |a, i| {
-        if (a.is_aromatic and !ring_info.isAtomInRing(@intCast(i))) return error.AromaticOutsideRing;
+        if (!a.is_aromatic) continue;
+        if (!ring_info.isAtomInRing(@intCast(i))) return error.AromaticOutsideRing;
+        // An aromatic atom still has to be checked even when all its bonds
+        // are written out (`C1=sCCCC1` must fail).
+        any_aromatic = true;
     }
     if (!any_aromatic) {
         for (mol.atoms.items) |*a| a.is_aromatic = false;
         for (mol.bonds.items) |*b| b.is_aromatic = false;
         return;
     }
+
+    // Total valence of every atom in the aromatic form, to verify afterwards
+    // that kekulization did not change it.
+    const before = try allocator.alloc(i16, n_atoms);
+    defer allocator.free(before);
+    for (mol.atoms.items, before) |a, *v| v.* = @as(i16, a.explicit_valence) + @max(a.implicit_hs, 0);
 
     // Vertices: one per candidate atom, plus a private partner for each
     // optional (dummy) atom.
@@ -399,11 +410,22 @@ pub fn kekulize(allocator: Allocator, mol: *Mol, ring_info: *const rings_mod.Rin
             a.explicit_hs = 0;
         }
     }
+
+    // An aromatic atom is allowed a looser valence than the Kekule form it
+    // stands for. If the valence changed, the input did not describe a real
+    // Kekule structure (`C1=sCCCC1`: the sulfur would need three bonds).
+    for (before, 0..) |v, i| {
+        const idx: AtomIdx = @intCast(i);
+        // Dummy atoms have no valence model and may gain a double bond.
+        if (mol.atoms.items[i].atomic_num == 0) continue;
+        const ev = valence.calcExplicit(mol, idx, false) catch return error.CannotKekulize;
+        const ih = valence.calcImplicit(mol, idx, ev, false) catch return error.CannotKekulize;
+        if (@as(i16, ev) + ih != v) return error.CannotKekulize;
+    }
 }
 
 const testing = std.testing;
 const parseRaw = @import("smiles_parser.zig").parseRaw;
-const valence = @import("valence.zig");
 
 fn countDoubles(smiles: []const u8) !u32 {
     var m = try parseRaw(testing.allocator, smiles, null);
@@ -446,6 +468,7 @@ test "unkekulizable input" {
     try testing.expectError(error.CannotKekulize, countDoubles("c1cccc1"));
     try testing.expectError(error.CannotKekulize, countDoubles("c1ccnc1"));
     try testing.expectError(error.AromaticOutsideRing, countDoubles("cc"));
+    try testing.expectError(error.CannotKekulize, countDoubles("C1=sCCCC1"));
 }
 
 test "aromatic dummies are optional" {

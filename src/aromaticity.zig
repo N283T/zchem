@@ -335,6 +335,13 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
     for (info.atom_rings, info.bond_rings) |ring, bring| {
         var all_ok = true;
         var all_dummy = true;
+        // A dative or zero-order bond is not part of a conjugated ring.
+        for (bring) |bi| {
+            switch (mol.bonds.items[bi].order) {
+                .dative, .zero => all_ok = false,
+                else => {},
+            }
+        }
         for (ring) |a| {
             if (mol.atoms.items[a].atomic_num != 0) all_dummy = false;
             if (!seen[a]) {
