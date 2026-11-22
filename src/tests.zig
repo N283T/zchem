@@ -92,6 +92,9 @@ test "double bond stereo" {
     try expectCanon("C=CF", "C=C/F");
     try expectCanon("CC(C)=CF", "C/C(C)=C/F");
     try expectSame(&.{ "C/C=C/C=C/C", "C\\C=C\\C=C\\C", "C(/C=C/C)=C\\C" });
+    // [18]annulene from a Kekule form: the bonds become aromatic and the
+    // marks, which sat on one of two equivalent sets of bonds, go.
+    try expectCanon("c1ccccccccccccccccc1", "C1=C/C=C\\C=C/C=C/C=C\\C=C/C=C/C=C\\C=C/1");
 }
 
 test "ring stereo" {

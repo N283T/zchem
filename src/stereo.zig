@@ -324,6 +324,12 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
     // end needs one or two substituents.
     for (mol.bonds.items, 0..) |*b, i| {
         if (b.stereo == .none) continue;
+        // A mark on a bond that turned out aromatic was read from one Kekule
+        // form; the other form would carry it on different bonds.
+        if (b.is_aromatic or b.order == .aromatic) {
+            b.stereo = .none;
+            continue;
+        }
         const ring_size = info.minBondRingSize(@intCast(i));
         if (ring_size != 0 and ring_size < min_ring_size_for_bond_stereo) b.stereo = .none;
     }
