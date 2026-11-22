@@ -23,6 +23,8 @@ pub const canon = @import("canon.zig");
 pub const stereo = @import("stereo.zig");
 pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
+pub const coord_stereo = @import("coord_stereo.zig");
+pub const molfile = @import("molfile.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
