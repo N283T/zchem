@@ -31,6 +31,7 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
 - `src/sanitize.zig` — clean-up and the sanitization pipeline
 - `src/tests.zig` — end-to-end round-trip tests
 - `scripts/compare_rdkit.py` — differential test against RDKit and InChI
+- `scripts/compare_ccd_inchi.py` — ground-truth check against InChI stored in the CCD
 - `docs/rdkit-differences.md` — where zchem disagrees with RDKit and why
 
 ## Validation
