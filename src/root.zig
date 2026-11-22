@@ -11,6 +11,8 @@
 //! var phenol = try zchem.parseSmarts(allocator, "c[OX2H]", .{});
 //! defer phenol.deinit();
 //! const found = try zchem.hasSubstructMatch(allocator, &mol, &phenol, .{});
+//! const weight = zchem.descriptors.molWeight(&mol);
+//! const fp = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{});
 //! ```
 
 const std = @import("std");
@@ -30,6 +32,8 @@ pub const sanitize_mod = @import("sanitize.zig");
 pub const query = @import("query.zig");
 pub const smarts = @import("smarts.zig");
 pub const substructure = @import("substructure.zig");
+pub const descriptors = @import("descriptors.zig");
+pub const fingerprint = @import("fingerprint.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

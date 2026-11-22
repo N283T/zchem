@@ -9,9 +9,32 @@ import sys
 from pathlib import Path
 
 
+def brace_list(items: list[str]) -> str:
+    """Formats an initializer list the way `zig fmt` does."""
+    if len(items) > 1:
+        return ".{ " + ", ".join(items) + " }"
+    return ".{" + "".join(items) + "}"
+
+
+def read_isotopes(text: str) -> dict[int, list[tuple[int, float]]]:
+    """Mass number and exact mass of every isotope in `isotopesAtomData`."""
+    start = text.index("const std::string isotopesAtomData")
+    end = text.index('"EOS"', start)
+    isotopes: dict[int, list[tuple[int, float]]] = {}
+    for chunk in re.findall(r'R"DAT\((.*?)\)DAT"', text[start:end], flags=re.S):
+        for line in chunk.splitlines():
+            f = line.split()
+            # atomic number, symbol, mass number, mass, abundance
+            if len(f) < 5:
+                continue
+            isotopes.setdefault(int(f[0]), []).append((int(f[2]), float(f[3])))
+    return isotopes
+
+
 def main() -> None:
     src = Path(sys.argv[1]) / "Code" / "GraphMol" / "atomic_data.cpp"
     text = src.read_text()
+    isotopes = read_isotopes(text)
     start = text.index("const std::string periodicTableAtomData")
     end = text.index(')DAT";', start) + len(')DAT"')
     block = text[start:end]
@@ -60,19 +83,37 @@ def main() -> None:
         "    valences: []const i8,",
         "};",
         "",
+        "pub const Isotope = struct {",
+        "    mass_number: u16,",
+        "    /// Exact mass.",
+        "    mass: f64,",
+        "};",
+        "",
         f"pub const count = {n};",
         "",
         f"pub const table = [{n}]Element{{",
     ]
     for z in range(n):
         r = rows[z]
-        vals = ", ".join(str(v) for v in r["valences"])
+        vals = brace_list([str(v) for v in r["valences"]])
         out.append(
             f'    .{{ .symbol = "{r["symbol"]}", .rcov = {r["rcov"]}, .rb0 = {r["rb0"]}, '
             f'.rvdw = {r["rvdw"]}, .mass = {r["mass"]}, .n_outer = {r["nouter"]}, '
             f'.common_isotope = {r["iso"]}, .common_isotope_mass = {r["iso_mass"]}, '
-            f".valences = &.{{{vals}}} }}, // {z}"
+            f".valences = &{vals} }}, // {z}"
         )
+    out.append("};")
+    out += [
+        "",
+        "/// Known isotopes of each element, by increasing mass number.",
+        f"pub const isotopes = [{n}][]const Isotope{{",
+    ]
+    for z in range(n):
+        items = [
+            f".{{ .mass_number = {a}, .mass = {mass} }}"
+            for a, mass in sorted(isotopes.get(z, []))
+        ]
+        out.append(f"    &{brace_list(items)}, // {z} {rows[z]['symbol']}")
     out.append("};")
     print("\n".join(out))
 

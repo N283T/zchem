@@ -7,22 +7,44 @@ const usage_text =
     \\
     \\Usage:
     \\  zchem canon [options] [FILE]
+    \\  zchem desc [FILE]
+    \\  zchem fp [options] [FILE]
+    \\  zchem sim [options] QUERY_SMILES [FILE]
     \\  zchem match [options] SMARTS [FILE]
     \\  zchem match [options] -f PATTERNS [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
-    \\           Text after the first whitespace on a line (a name or other
-    \\           columns) is copied through unchanged.
-    \\  match    Read SMILES, one per line, and print the lines whose
-    \\           molecule contains the SMARTS pattern.
+    \\  desc     Write a tab-separated table of molecular descriptors, with a
+    \\           header line: the input SMILES followed by one column per
+    \\           descriptor.
+    \\  fp       Write the Morgan fingerprint of each molecule.
+    \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
+    \\           Morgan fingerprint, followed by a tab and the input line.
+    \\  match    Print the lines whose molecule contains the SMARTS pattern.
+    \\
+    \\Every command reads one SMILES per line. Text after the first whitespace
+    \\on a line (a name or other columns) is copied through unchanged after
+    \\the output for that line.
     \\
     \\Options for canon:
     \\  --no-isomeric   Leave out isotopes and stereochemistry
     \\  --no-canonical  Keep the input atom order
     \\  --no-sanitize   Skip valence, aromaticity and stereo perception
     \\  --shuffle SEED  Write atoms in a pseudo-random order (for testing)
-    \\  -h, --help      Show this help
+    \\
+    \\Options for fp and sim:
+    \\  --radius N      Radius of the atom environments (default 2)
+    \\  --size N        Number of bits (default 2048)
+    \\
+    \\Options for fp:
+    \\  --format FMT    hex     bit vector as hexadecimal, bit 0 first (default)
+    \\                  bits    comma-separated list of the bits that are set
+    \\                  counts  unfolded count fingerprint as CODE:COUNT,...
+    \\
+    \\Options for sim:
+    \\  --dice          Dice instead of Tanimoto similarity
+    \\  --counts        Compare unfolded count fingerprints instead of bits
     \\
     \\Options for match:
     \\  -c, --count         Print every line, preceded by its number of matches
@@ -41,9 +63,9 @@ const usage_text =
     \\  -h, --help          Show this help
     \\
     \\FILE defaults to standard input ("-"). Lines that fail to parse are
-    \\reported on standard error and written as an empty SMILES (canon) or
-    \\skipped (match; with --count the count is left empty). The exit status
-    \\is 2 if any line or pattern failed.
+    \\reported on standard error and written with empty output fields (match
+    \\skips them; with --count the count is left empty). The exit status is 2
+    \\if any line or pattern failed.
     \\
 ;
 
@@ -54,6 +76,8 @@ pub fn main(init: std.process.Init) void {
     };
     std.process.exit(code);
 }
+
+const Command = enum { canon, desc, fp, sim };
 
 fn run(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
@@ -72,121 +96,404 @@ fn run(init: std.process.Init) !u8 {
         try stderr.writeAll(usage_text);
         return 1;
     }
-    const command = args[1];
-    if (std.mem.eql(u8, command, "-h") or std.mem.eql(u8, command, "--help") or std.mem.eql(u8, command, "help")) {
+    const name = args[1];
+    if (std.mem.eql(u8, name, "-h") or std.mem.eql(u8, name, "--help") or std.mem.eql(u8, name, "help")) {
         try stdout.writeAll(usage_text);
         return 0;
     }
-    if (std.mem.eql(u8, command, "canon")) return canon(init, args[2..], stdout, stderr);
-    if (std.mem.eql(u8, command, "match")) return match(init, args[2..], stdout, stderr);
-
-    try stderr.print("zchem: unknown command '{s}'\n\n", .{command});
-    try stderr.writeAll(usage_text);
-    return 1;
+    if (std.mem.eql(u8, name, "match")) return match(init, args[2..], stdout, stderr);
+    const command = std.meta.stringToEnum(Command, name) orelse {
+        try stderr.print("zchem: unknown command '{s}'\n\n", .{name});
+        try stderr.writeAll(usage_text);
+        return 1;
+    };
+    var cli: Cli = .{
+        .init = init,
+        .name = name,
+        .args = args[2..],
+        .stdout = stdout,
+        .stderr = stderr,
+    };
+    const result = switch (command) {
+        .canon => canon(&cli),
+        .desc => desc(&cli),
+        .fp => fp(&cli),
+        .sim => sim(&cli),
+    };
+    return result catch |err| switch (err) {
+        // Already reported; the usage error or help text is the output.
+        error.Usage => 1,
+        error.Help => 0,
+        else => err,
+    };
 }
 
-fn canon(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
-    var parse_options: zchem.ParseOptions = .{};
-    var write_options: zchem.WriteOptions = .{};
-    var path: ?[]const u8 = null;
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-        if (std.mem.eql(u8, arg, "--shuffle")) {
-            i += 1;
-            if (i >= args.len) {
-                try stderr.writeAll("zchem canon: --shuffle needs a seed\n");
-                return 1;
+/// What every command needs: its arguments, the output streams and the loop
+/// over input lines.
+const Cli = struct {
+    init: std.process.Init,
+    /// Command name, for messages.
+    name: []const u8,
+    args: []const []const u8,
+    stdout: *Io.Writer,
+    stderr: *Io.Writer,
+    next_arg: usize = 0,
+    /// Positional arguments seen so far.
+    positional: [2][]const u8 = undefined,
+    n_positional: usize = 0,
+
+    const Error = error{ Usage, Help } || Io.Writer.Error;
+
+    /// Next option (an argument starting with `-`), collecting positional
+    /// arguments on the way. Returns null when the arguments are used up.
+    fn nextOption(self: *Cli, max_positional: usize) Error!?[]const u8 {
+        while (self.next_arg < self.args.len) {
+            const arg = self.args[self.next_arg];
+            self.next_arg += 1;
+            if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+                try self.stdout.writeAll(usage_text);
+                return error.Help;
             }
-            write_options.shuffle_seed = std.fmt.parseInt(u64, args[i], 10) catch {
-                try stderr.print("zchem canon: invalid seed '{s}'\n", .{args[i]});
-                return 1;
+            if (arg.len > 1 and arg[0] == '-') return arg;
+            if (self.n_positional == max_positional) {
+                return self.fail("more than one input file", .{});
+            }
+            self.positional[self.n_positional] = arg;
+            self.n_positional += 1;
+        }
+        return null;
+    }
+
+    fn fail(self: *Cli, comptime fmt: []const u8, values: anytype) Error {
+        try self.stderr.print("zchem {s}: " ++ fmt ++ "\n", .{self.name} ++ values);
+        return error.Usage;
+    }
+
+    fn unknownOption(self: *Cli, option: []const u8) Error {
+        return self.fail("unknown option '{s}'", .{option});
+    }
+
+    /// The value following an option, as text.
+    fn value(self: *Cli, comptime what: []const u8, option: []const u8) Error![]const u8 {
+        if (self.next_arg >= self.args.len) return self.fail("{s} needs {s}", .{ option, what });
+        defer self.next_arg += 1;
+        return self.args[self.next_arg];
+    }
+
+    /// The value following an option, as an integer.
+    fn intValue(self: *Cli, comptime T: type, comptime what: []const u8, option: []const u8) Error!T {
+        const text = try self.value("a " ++ what, option);
+        return std.fmt.parseInt(T, text, 10) catch self.fail("invalid " ++ what ++ " '{s}'", .{text});
+    }
+
+    /// Reads SMILES lines from `path` (standard input when null or "-"),
+    /// parses each and hands it to `handler`:
+    ///
+    ///     fn molecule(handler, allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void
+    ///     fn failed(handler, line: Line, out: *Io.Writer) !void
+    ///     fn begin(handler, out: *Io.Writer) !void   (optional)
+    ///
+    /// `failed` writes the placeholder for a line that did not parse; the
+    /// reason goes to standard error here. `begin` runs once the input is
+    /// open. Returns the exit status.
+    fn forEachLine(self: *Cli, path: ?[]const u8, parse_options: zchem.ParseOptions, handler: anytype) !u8 {
+        const io = self.init.io;
+        var file: Io.File = .stdin();
+        var close_file = false;
+        if (path) |p| {
+            if (!std.mem.eql(u8, p, "-")) {
+                file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| {
+                    return self.fail("cannot open '{s}': {s}", .{ p, @errorName(err) });
+                };
+                close_file = true;
+            }
+        }
+        defer if (close_file) file.close(io);
+
+        const gpa = self.init.gpa;
+        const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
+        defer gpa.free(read_buffer);
+        var file_reader = file.readerStreaming(io, read_buffer);
+        const reader = &file_reader.interface;
+
+        // Per-line allocations are released together after each line.
+        var line_arena = std.heap.ArenaAllocator.init(gpa);
+        defer line_arena.deinit();
+
+        if (@hasDecl(@TypeOf(handler.*), "begin")) try handler.begin(self.stdout);
+
+        var options = parse_options;
+        var failures: usize = 0;
+        var line_no: usize = 0;
+        while (true) {
+            const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
+                error.StreamTooLong => {
+                    try self.stderr.print("zchem {s}: line {d} is too long\n", .{ self.name, line_no + 1 });
+                    return 1;
+                },
+                else => return err,
+            } orelse break;
+            line_no += 1;
+            const text = std.mem.trimEnd(u8, raw, "\r");
+            const smiles_end = std.mem.indexOfAny(u8, text, " \t") orelse text.len;
+            const line: Line = .{
+                .number = line_no,
+                .text = text,
+                .smiles = text[0..smiles_end],
+                .rest = text[smiles_end..],
             };
-        } else if (std.mem.eql(u8, arg, "--no-isomeric")) {
-            write_options.isomeric = false;
-        } else if (std.mem.eql(u8, arg, "--no-canonical")) {
-            write_options.canonical = false;
-        } else if (std.mem.eql(u8, arg, "--no-sanitize")) {
+
+            _ = line_arena.reset(.retain_capacity);
+            const allocator = line_arena.allocator();
+            var diag: zchem.Diagnostic = .{};
+            options.diagnostic = &diag;
+            if (zchem.parseSmiles(allocator, line.smiles, options)) |parsed| {
+                var m = parsed;
+                try handler.molecule(allocator, &m, line, self.stdout);
+            } else |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    failures += 1;
+                    try self.stderr.print("line {d}: {s}", .{ line_no, @errorName(err) });
+                    if (diag.pos) |pos| try self.stderr.print(" at position {d}", .{pos + 1});
+                    if (diag.atom) |atom| try self.stderr.print(" at atom {d}", .{atom + 1});
+                    if (diag.message.len > 0) try self.stderr.print(": {s}", .{diag.message});
+                    try self.stderr.print(": {s}\n", .{line.smiles});
+                    try handler.failed(line, self.stdout);
+                },
+            }
+        }
+        return if (failures > 0) 2 else 0;
+    }
+};
+
+const Line = struct {
+    /// One-based line number.
+    number: usize,
+    /// The whole line without its line ending.
+    text: []const u8,
+    smiles: []const u8,
+    /// Everything after the SMILES, starting with the separating whitespace.
+    rest: []const u8,
+};
+
+// ---------------------------------------------------------------------------
+
+const Canon = struct {
+    options: zchem.WriteOptions = .{},
+
+    fn molecule(self: *const Canon, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var options = self.options;
+        // A different order for every line.
+        if (options.shuffle_seed) |seed| options.shuffle_seed = seed +% line.number *% 0x9E3779B97F4A7C15;
+        try out.writeAll(try zchem.writeSmiles(allocator, m, options));
+        try self.failed(line, out);
+    }
+
+    fn failed(_: *const Canon, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn canon(cli: *Cli) !u8 {
+    var parse_options: zchem.ParseOptions = .{};
+    var handler: Canon = .{};
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--shuffle")) {
+            const text = try cli.value("a seed", option);
+            handler.options.shuffle_seed = std.fmt.parseInt(u64, text, 10) catch
+                return cli.fail("invalid seed '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--no-isomeric")) {
+            handler.options.isomeric = false;
+        } else if (std.mem.eql(u8, option, "--no-canonical")) {
+            handler.options.canonical = false;
+        } else if (std.mem.eql(u8, option, "--no-sanitize")) {
             parse_options.sanitize = false;
-        } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            try stdout.writeAll(usage_text);
-            return 0;
-        } else if (arg.len > 1 and arg[0] == '-') {
-            try stderr.print("zchem canon: unknown option '{s}'\n", .{arg});
-            return 1;
-        } else if (path == null) {
-            path = arg;
+        } else return cli.unknownOption(option);
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, parse_options, &handler);
+}
+
+// ---------------------------------------------------------------------------
+
+const desc_header = "smiles\tformula\tmol_weight\texact_mass\tformal_charge\theavy_atoms\theteroatoms\trings" ++
+    "\taromatic_rings\trotatable_bonds\th_bond_donors\th_bond_acceptors\tlipinski_donors\tlipinski_acceptors" ++
+    "\tfraction_csp3\tstereocenters\tunspecified_stereocenters\ttpsa\n";
+const desc_columns = std.mem.count(u8, desc_header, "\t") + 1;
+
+const Desc = struct {
+    fn begin(_: *const Desc, out: *Io.Writer) !void {
+        try out.writeAll(desc_header);
+    }
+
+    fn molecule(_: *const Desc, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const d = try zchem.descriptors.calcAll(allocator, m);
+        try out.print("{s}\t{s}\t{d:.3}\t{d:.6}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d}\t{d}\t{d:.2}{s}\n", .{
+            line.smiles,                 d.formula,
+            d.mol_weight,                d.exact_mass,
+            d.formal_charge,             d.heavy_atoms,
+            d.heteroatoms,               d.rings,
+            d.aromatic_rings,            d.rotatable_bonds,
+            d.h_bond_donors,             d.h_bond_acceptors,
+            d.lipinski_donors,           d.lipinski_acceptors,
+            d.fraction_csp3,             d.stereocenters,
+            d.unspecified_stereocenters, d.tpsa,
+            line.rest,
+        });
+    }
+
+    fn failed(_: *const Desc, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.smiles);
+        try out.splatByteAll('\t', desc_columns - 1);
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn desc(cli: *Cli) !u8 {
+    while (try cli.nextOption(1)) |option| return cli.unknownOption(option);
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &Desc{});
+}
+
+// ---------------------------------------------------------------------------
+
+const max_fp_size = 1 << 24;
+
+const FpOptions = struct {
+    morgan: zchem.fingerprint.MorganOptions = .{},
+    size: usize = 2048,
+
+    /// Handles the options shared by `fp` and `sim`; false if `option` is
+    /// not one of them.
+    fn parse(self: *FpOptions, cli: *Cli, option: []const u8) Cli.Error!bool {
+        if (std.mem.eql(u8, option, "--radius")) {
+            self.morgan.radius = try cli.intValue(u8, "radius", option);
+        } else if (std.mem.eql(u8, option, "--size")) {
+            self.size = try cli.intValue(usize, "size", option);
+            if (self.size == 0 or self.size > max_fp_size) {
+                return cli.fail("size must be between 1 and {d}", .{max_fp_size});
+            }
+        } else return false;
+        return true;
+    }
+};
+
+const Fp = struct {
+    options: FpOptions = .{},
+    format: Format = .hex,
+
+    const Format = enum { hex, bits, counts };
+
+    fn molecule(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const fingerprint = zchem.fingerprint;
+        if (self.format == .counts) {
+            const counts = try fingerprint.morganCounts(allocator, m, self.options.morgan);
+            for (counts.items, 0..) |item, i| {
+                if (i > 0) try out.writeByte(',');
+                try out.print("{d}:{d}", .{ item.code, item.count });
+            }
         } else {
-            try stderr.writeAll("zchem canon: more than one input file\n");
-            return 1;
+            const words = try allocator.alloc(u64, fingerprint.wordCount(self.options.size));
+            try fingerprint.morganBits(allocator, m, self.options.morgan, self.options.size, words);
+            if (self.format == .hex) {
+                try fingerprint.writeHex(out, words, self.options.size);
+            } else {
+                var first = true;
+                for (words, 0..) |word, w| {
+                    var rest = word;
+                    while (rest != 0) : (rest &= rest - 1) {
+                        if (!first) try out.writeByte(',');
+                        first = false;
+                        try out.print("{d}", .{w * 64 + @ctz(rest)});
+                    }
+                }
+            }
         }
+        try self.failed(line, out);
     }
 
-    var file: Io.File = .stdin();
-    var close_file = false;
-    if (path) |p| {
-        if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(init.io, p, .{}) catch |err| {
-                try stderr.print("zchem canon: cannot open '{s}': {s}\n", .{ p, @errorName(err) });
-                return 1;
-            };
-            close_file = true;
-        }
+    fn failed(_: *const Fp, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
     }
-    defer if (close_file) file.close(init.io);
+};
 
-    const gpa = init.gpa;
-    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
-    defer gpa.free(read_buffer);
-    var file_reader = file.readerStreaming(init.io, read_buffer);
-    const reader = &file_reader.interface;
-
-    // Per-line allocations are released together after each line.
-    var line_arena = std.heap.ArenaAllocator.init(gpa);
-    defer line_arena.deinit();
-
-    var failures: usize = 0;
-    var line_no: usize = 0;
-    while (true) {
-        const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
-            error.StreamTooLong => {
-                try stderr.print("zchem canon: line {d} is too long\n", .{line_no + 1});
-                return 1;
-            },
-            else => return err,
-        } orelse break;
-        line_no += 1;
-        const line = std.mem.trimEnd(u8, raw, "\r");
-        const smiles_end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
-        const smiles = line[0..smiles_end];
-        const rest = line[smiles_end..];
-
-        _ = line_arena.reset(.retain_capacity);
-        const allocator = line_arena.allocator();
-        var diag: zchem.Diagnostic = .{};
-        parse_options.diagnostic = &diag;
-        if (zchem.parseSmiles(allocator, smiles, parse_options)) |parsed| {
-            var m = parsed;
-            var line_options = write_options;
-            // A different order for every line.
-            if (line_options.shuffle_seed) |seed| line_options.shuffle_seed = seed +% line_no *% 0x9E3779B97F4A7C15;
-            const out = try zchem.writeSmiles(allocator, &m, line_options);
-            try stdout.writeAll(out);
-        } else |err| switch (err) {
-            error.OutOfMemory => return err,
-            else => {
-                failures += 1;
-                try stderr.print("line {d}: {s}", .{ line_no, @errorName(err) });
-                if (diag.pos) |pos| try stderr.print(" at position {d}", .{pos + 1});
-                if (diag.atom) |atom| try stderr.print(" at atom {d}", .{atom + 1});
-                if (diag.message.len > 0) try stderr.print(": {s}", .{diag.message});
-                try stderr.print(": {s}\n", .{smiles});
-            },
-        }
-        try stdout.writeAll(rest);
-        try stdout.writeByte('\n');
+fn fp(cli: *Cli) !u8 {
+    var handler: Fp = .{};
+    while (try cli.nextOption(1)) |option| {
+        if (try handler.options.parse(cli, option)) continue;
+        if (std.mem.eql(u8, option, "--format")) {
+            const text = try cli.value("a format", option);
+            handler.format = std.meta.stringToEnum(Fp.Format, text) orelse
+                return cli.fail("unknown format '{s}'", .{text});
+        } else return cli.unknownOption(option);
     }
-    return if (failures > 0) 2 else 0;
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
+}
+
+// ---------------------------------------------------------------------------
+
+const Sim = struct {
+    options: FpOptions = .{},
+    use_dice: bool = false,
+    use_counts: bool = false,
+    query_bits: []const u64 = &.{},
+    query_counts: zchem.fingerprint.CountFingerprint = undefined,
+
+    fn molecule(self: *const Sim, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const fingerprint = zchem.fingerprint;
+        var similarity: f64 = undefined;
+        if (self.use_counts) {
+            const counts = try fingerprint.morganCounts(allocator, m, self.options.morgan);
+            similarity = if (self.use_dice) self.query_counts.dice(counts) else self.query_counts.tanimoto(counts);
+        } else {
+            const words = try allocator.alloc(u64, self.query_bits.len);
+            try fingerprint.morganBits(allocator, m, self.options.morgan, self.options.size, words);
+            similarity = if (self.use_dice)
+                fingerprint.dice(self.query_bits, words)
+            else
+                fingerprint.tanimoto(self.query_bits, words);
+        }
+        try out.print("{d:.4}\t{s}\n", .{ similarity, line.text });
+    }
+
+    fn failed(_: *const Sim, line: Line, out: *Io.Writer) !void {
+        try out.print("\t{s}\n", .{line.text});
+    }
+};
+
+fn sim(cli: *Cli) !u8 {
+    var handler: Sim = .{};
+    while (try cli.nextOption(2)) |option| {
+        if (try handler.options.parse(cli, option)) continue;
+        if (std.mem.eql(u8, option, "--dice")) {
+            handler.use_dice = true;
+        } else if (std.mem.eql(u8, option, "--counts")) {
+            handler.use_counts = true;
+        } else return cli.unknownOption(option);
+    }
+    if (cli.n_positional == 0) return cli.fail("missing query SMILES", .{});
+    const query = cli.positional[0];
+    const path = if (cli.n_positional > 1) cli.positional[1] else null;
+
+    const arena = cli.init.arena.allocator();
+    var diag: zchem.Diagnostic = .{};
+    var m = zchem.parseSmiles(arena, query, .{ .diagnostic = &diag }) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return cli.fail("cannot parse query '{s}': {s}", .{ query, diag.message }),
+    };
+    if (handler.use_counts) {
+        handler.query_counts = try zchem.fingerprint.morganCounts(arena, &m, handler.options.morgan);
+    } else {
+        const words = try arena.alloc(u64, zchem.fingerprint.wordCount(handler.options.size));
+        try zchem.fingerprint.morganBits(arena, &m, handler.options.morgan, handler.options.size, words);
+        handler.query_bits = words;
+    }
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 const MatchPattern = struct {
