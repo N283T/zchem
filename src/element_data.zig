@@ -27,7 +27,7 @@ pub const table = [119]Element{
     .{ .symbol = "*", .rcov = 0.0, .rb0 = 0.0, .rvdw = 0.0, .mass = 0.0, .n_outer = 0, .common_isotope = 0, .common_isotope_mass = 0.0, .valences = &.{-1} }, // 0
     .{ .symbol = "H", .rcov = 0.31, .rb0 = 0.33, .rvdw = 1.2, .mass = 1.008, .n_outer = 1, .common_isotope = 1, .common_isotope_mass = 1.007825032, .valences = &.{1} }, // 1
     .{ .symbol = "He", .rcov = 0.28, .rb0 = 0.7, .rvdw = 1.4, .mass = 4.003, .n_outer = 2, .common_isotope = 4, .common_isotope_mass = 4.002603254, .valences = &.{0} }, // 2
-    .{ .symbol = "Li", .rcov = 1.28, .rb0 = 1.23, .rvdw = 2.2, .mass = 6.941, .n_outer = 1, .common_isotope = 7, .common_isotope_mass = 7.01600455, .valences = &.{1, -1} }, // 3
+    .{ .symbol = "Li", .rcov = 1.28, .rb0 = 1.23, .rvdw = 2.2, .mass = 6.941, .n_outer = 1, .common_isotope = 7, .common_isotope_mass = 7.01600455, .valences = &.{ 1, -1 } }, // 3
     .{ .symbol = "Be", .rcov = 0.96, .rb0 = 0.9, .rvdw = 1.9, .mass = 9.012, .n_outer = 2, .common_isotope = 9, .common_isotope_mass = 9.0121822, .valences = &.{2} }, // 4
     .{ .symbol = "B", .rcov = 0.84, .rb0 = 0.82, .rvdw = 1.8, .mass = 10.812, .n_outer = 3, .common_isotope = 11, .common_isotope_mass = 11.0093054, .valences = &.{3} }, // 5
     .{ .symbol = "C", .rcov = 0.76, .rb0 = 0.77, .rvdw = 1.7, .mass = 12.011, .n_outer = 4, .common_isotope = 12, .common_isotope_mass = 12.0, .valences = &.{4} }, // 6
@@ -35,16 +35,16 @@ pub const table = [119]Element{
     .{ .symbol = "O", .rcov = 0.66, .rb0 = 0.66, .rvdw = 1.55, .mass = 15.999, .n_outer = 6, .common_isotope = 16, .common_isotope_mass = 15.99491462, .valences = &.{2} }, // 8
     .{ .symbol = "F", .rcov = 0.57, .rb0 = 0.611, .rvdw = 1.5, .mass = 18.998, .n_outer = 7, .common_isotope = 19, .common_isotope_mass = 18.99840322, .valences = &.{1} }, // 9
     .{ .symbol = "Ne", .rcov = 0.58, .rb0 = 0.7, .rvdw = 1.54, .mass = 20.18, .n_outer = 8, .common_isotope = 20, .common_isotope_mass = 19.99244018, .valences = &.{0} }, // 10
-    .{ .symbol = "Na", .rcov = 1.66, .rb0 = 1.54, .rvdw = 2.4, .mass = 22.99, .n_outer = 1, .common_isotope = 23, .common_isotope_mass = 22.98976928, .valences = &.{1, -1} }, // 11
-    .{ .symbol = "Mg", .rcov = 1.41, .rb0 = 1.36, .rvdw = 2.2, .mass = 24.305, .n_outer = 2, .common_isotope = 24, .common_isotope_mass = 23.9850417, .valences = &.{2, -1} }, // 12
+    .{ .symbol = "Na", .rcov = 1.66, .rb0 = 1.54, .rvdw = 2.4, .mass = 22.99, .n_outer = 1, .common_isotope = 23, .common_isotope_mass = 22.98976928, .valences = &.{ 1, -1 } }, // 11
+    .{ .symbol = "Mg", .rcov = 1.41, .rb0 = 1.36, .rvdw = 2.2, .mass = 24.305, .n_outer = 2, .common_isotope = 24, .common_isotope_mass = 23.9850417, .valences = &.{ 2, -1 } }, // 12
     .{ .symbol = "Al", .rcov = 1.21, .rb0 = 1.18, .rvdw = 2.1, .mass = 26.982, .n_outer = 3, .common_isotope = 27, .common_isotope_mass = 26.98153863, .valences = &.{3} }, // 13
     .{ .symbol = "Si", .rcov = 1.11, .rb0 = 0.937, .rvdw = 2.1, .mass = 28.086, .n_outer = 4, .common_isotope = 28, .common_isotope_mass = 27.97692653, .valences = &.{4} }, // 14
-    .{ .symbol = "P", .rcov = 1.07, .rb0 = 0.89, .rvdw = 1.95, .mass = 30.974, .n_outer = 5, .common_isotope = 31, .common_isotope_mass = 30.97376163, .valences = &.{3, 5} }, // 15
-    .{ .symbol = "S", .rcov = 1.05, .rb0 = 1.04, .rvdw = 1.8, .mass = 32.067, .n_outer = 6, .common_isotope = 32, .common_isotope_mass = 31.972071, .valences = &.{2, 4, 6} }, // 16
+    .{ .symbol = "P", .rcov = 1.07, .rb0 = 0.89, .rvdw = 1.95, .mass = 30.974, .n_outer = 5, .common_isotope = 31, .common_isotope_mass = 30.97376163, .valences = &.{ 3, 5 } }, // 15
+    .{ .symbol = "S", .rcov = 1.05, .rb0 = 1.04, .rvdw = 1.8, .mass = 32.067, .n_outer = 6, .common_isotope = 32, .common_isotope_mass = 31.972071, .valences = &.{ 2, 4, 6 } }, // 16
     .{ .symbol = "Cl", .rcov = 1.02, .rb0 = 0.997, .rvdw = 1.8, .mass = 35.453, .n_outer = 7, .common_isotope = 35, .common_isotope_mass = 34.96885268, .valences = &.{1} }, // 17
     .{ .symbol = "Ar", .rcov = 1.06, .rb0 = 1.74, .rvdw = 1.88, .mass = 39.948, .n_outer = 8, .common_isotope = 40, .common_isotope_mass = 39.96238312, .valences = &.{0} }, // 18
-    .{ .symbol = "K", .rcov = 2.03, .rb0 = 2.03, .rvdw = 2.8, .mass = 39.098, .n_outer = 1, .common_isotope = 39, .common_isotope_mass = 38.96370668, .valences = &.{1, -1} }, // 19
-    .{ .symbol = "Ca", .rcov = 1.76, .rb0 = 1.74, .rvdw = 2.4, .mass = 40.078, .n_outer = 2, .common_isotope = 40, .common_isotope_mass = 39.96259098, .valences = &.{2, -1} }, // 20
+    .{ .symbol = "K", .rcov = 2.03, .rb0 = 2.03, .rvdw = 2.8, .mass = 39.098, .n_outer = 1, .common_isotope = 39, .common_isotope_mass = 38.96370668, .valences = &.{ 1, -1 } }, // 19
+    .{ .symbol = "Ca", .rcov = 1.76, .rb0 = 1.74, .rvdw = 2.4, .mass = 40.078, .n_outer = 2, .common_isotope = 40, .common_isotope_mass = 39.96259098, .valences = &.{ 2, -1 } }, // 20
     .{ .symbol = "Sc", .rcov = 1.7, .rb0 = 1.44, .rvdw = 2.3, .mass = 44.956, .n_outer = 3, .common_isotope = 45, .common_isotope_mass = 44.9559119, .valences = &.{-1} }, // 21
     .{ .symbol = "Ti", .rcov = 1.6, .rb0 = 1.32, .rvdw = 2.15, .mass = 47.867, .n_outer = 4, .common_isotope = 48, .common_isotope_mass = 47.9479463, .valences = &.{-1} }, // 22
     .{ .symbol = "V", .rcov = 1.52, .rb0 = 1.22, .rvdw = 2.05, .mass = 50.944, .n_outer = 5, .common_isotope = 51, .common_isotope_mass = 50.9439595, .valences = &.{-1} }, // 23
@@ -57,12 +57,12 @@ pub const table = [119]Element{
     .{ .symbol = "Zn", .rcov = 1.22, .rb0 = 1.25, .rvdw = 2.1, .mass = 65.39, .n_outer = 2, .common_isotope = 64, .common_isotope_mass = 63.9291422, .valences = &.{-1} }, // 30
     .{ .symbol = "Ga", .rcov = 1.22, .rb0 = 1.26, .rvdw = 2.1, .mass = 69.723, .n_outer = 3, .common_isotope = 69, .common_isotope_mass = 68.9255736, .valences = &.{3} }, // 31
     .{ .symbol = "Ge", .rcov = 1.2, .rb0 = 1.188, .rvdw = 2.1, .mass = 72.61, .n_outer = 4, .common_isotope = 74, .common_isotope_mass = 73.9211778, .valences = &.{4} }, // 32
-    .{ .symbol = "As", .rcov = 1.19, .rb0 = 1.2, .rvdw = 2.05, .mass = 74.922, .n_outer = 5, .common_isotope = 75, .common_isotope_mass = 74.9215965, .valences = &.{3, 5} }, // 33
-    .{ .symbol = "Se", .rcov = 1.2, .rb0 = 1.17, .rvdw = 1.9, .mass = 78.96, .n_outer = 6, .common_isotope = 80, .common_isotope_mass = 79.9165213, .valences = &.{2, 4, 6} }, // 34
+    .{ .symbol = "As", .rcov = 1.19, .rb0 = 1.2, .rvdw = 2.05, .mass = 74.922, .n_outer = 5, .common_isotope = 75, .common_isotope_mass = 74.9215965, .valences = &.{ 3, 5 } }, // 33
+    .{ .symbol = "Se", .rcov = 1.2, .rb0 = 1.17, .rvdw = 1.9, .mass = 78.96, .n_outer = 6, .common_isotope = 80, .common_isotope_mass = 79.9165213, .valences = &.{ 2, 4, 6 } }, // 34
     .{ .symbol = "Br", .rcov = 1.2, .rb0 = 1.167, .rvdw = 1.9, .mass = 79.904, .n_outer = 7, .common_isotope = 79, .common_isotope_mass = 78.9183371, .valences = &.{1} }, // 35
     .{ .symbol = "Kr", .rcov = 1.16, .rb0 = 1.91, .rvdw = 2.02, .mass = 83.8, .n_outer = 8, .common_isotope = 84, .common_isotope_mass = 83.911507, .valences = &.{0} }, // 36
-    .{ .symbol = "Rb", .rcov = 2.2, .rb0 = 2.16, .rvdw = 2.9, .mass = 85.468, .n_outer = 1, .common_isotope = 85, .common_isotope_mass = 84.91178974, .valences = &.{1, -1} }, // 37
-    .{ .symbol = "Sr", .rcov = 1.95, .rb0 = 1.91, .rvdw = 2.55, .mass = 87.62, .n_outer = 2, .common_isotope = 88, .common_isotope_mass = 87.9056121, .valences = &.{2, -1} }, // 38
+    .{ .symbol = "Rb", .rcov = 2.2, .rb0 = 2.16, .rvdw = 2.9, .mass = 85.468, .n_outer = 1, .common_isotope = 85, .common_isotope_mass = 84.91178974, .valences = &.{ 1, -1 } }, // 37
+    .{ .symbol = "Sr", .rcov = 1.95, .rb0 = 1.91, .rvdw = 2.55, .mass = 87.62, .n_outer = 2, .common_isotope = 88, .common_isotope_mass = 87.9056121, .valences = &.{ 2, -1 } }, // 38
     .{ .symbol = "Y", .rcov = 1.9, .rb0 = 1.62, .rvdw = 2.4, .mass = 88.906, .n_outer = 3, .common_isotope = 89, .common_isotope_mass = 88.9058483, .valences = &.{-1} }, // 39
     .{ .symbol = "Zr", .rcov = 1.75, .rb0 = 1.45, .rvdw = 2.3, .mass = 91.224, .n_outer = 4, .common_isotope = 90, .common_isotope_mass = 89.9047044, .valences = &.{-1} }, // 40
     .{ .symbol = "Nb", .rcov = 1.64, .rb0 = 1.34, .rvdw = 2.15, .mass = 92.906, .n_outer = 5, .common_isotope = 93, .common_isotope_mass = 92.9063781, .valences = &.{-1} }, // 41
@@ -74,13 +74,13 @@ pub const table = [119]Element{
     .{ .symbol = "Ag", .rcov = 1.45, .rb0 = 1.34, .rvdw = 2.1, .mass = 107.868, .n_outer = 11, .common_isotope = 107, .common_isotope_mass = 106.905097, .valences = &.{-1} }, // 47
     .{ .symbol = "Cd", .rcov = 1.44, .rb0 = 1.48, .rvdw = 2.2, .mass = 112.412, .n_outer = 2, .common_isotope = 114, .common_isotope_mass = 113.9033585, .valences = &.{-1} }, // 48
     .{ .symbol = "In", .rcov = 1.42, .rb0 = 1.44, .rvdw = 2.2, .mass = 114.818, .n_outer = 3, .common_isotope = 115, .common_isotope_mass = 114.903878, .valences = &.{3} }, // 49
-    .{ .symbol = "Sn", .rcov = 1.39, .rb0 = 1.385, .rvdw = 2.25, .mass = 118.711, .n_outer = 4, .common_isotope = 120, .common_isotope_mass = 119.9021947, .valences = &.{2, 4} }, // 50
-    .{ .symbol = "Sb", .rcov = 1.39, .rb0 = 1.4, .rvdw = 2.2, .mass = 121.76, .n_outer = 5, .common_isotope = 121, .common_isotope_mass = 120.9038157, .valences = &.{3, 5} }, // 51
-    .{ .symbol = "Te", .rcov = 1.38, .rb0 = 1.378, .rvdw = 2.1, .mass = 127.6, .n_outer = 6, .common_isotope = 130, .common_isotope_mass = 129.9062244, .valences = &.{2, 4, 6} }, // 52
-    .{ .symbol = "I", .rcov = 1.39, .rb0 = 1.387, .rvdw = 2.1, .mass = 126.904, .n_outer = 7, .common_isotope = 127, .common_isotope_mass = 126.904473, .valences = &.{1, 3, 5} }, // 53
-    .{ .symbol = "Xe", .rcov = 1.4, .rb0 = 1.98, .rvdw = 2.16, .mass = 131.29, .n_outer = 8, .common_isotope = 132, .common_isotope_mass = 131.9041535, .valences = &.{0, 2, 4, 6} }, // 54
+    .{ .symbol = "Sn", .rcov = 1.39, .rb0 = 1.385, .rvdw = 2.25, .mass = 118.711, .n_outer = 4, .common_isotope = 120, .common_isotope_mass = 119.9021947, .valences = &.{ 2, 4 } }, // 50
+    .{ .symbol = "Sb", .rcov = 1.39, .rb0 = 1.4, .rvdw = 2.2, .mass = 121.76, .n_outer = 5, .common_isotope = 121, .common_isotope_mass = 120.9038157, .valences = &.{ 3, 5 } }, // 51
+    .{ .symbol = "Te", .rcov = 1.38, .rb0 = 1.378, .rvdw = 2.1, .mass = 127.6, .n_outer = 6, .common_isotope = 130, .common_isotope_mass = 129.9062244, .valences = &.{ 2, 4, 6 } }, // 52
+    .{ .symbol = "I", .rcov = 1.39, .rb0 = 1.387, .rvdw = 2.1, .mass = 126.904, .n_outer = 7, .common_isotope = 127, .common_isotope_mass = 126.904473, .valences = &.{ 1, 3, 5 } }, // 53
+    .{ .symbol = "Xe", .rcov = 1.4, .rb0 = 1.98, .rvdw = 2.16, .mass = 131.29, .n_outer = 8, .common_isotope = 132, .common_isotope_mass = 131.9041535, .valences = &.{ 0, 2, 4, 6 } }, // 54
     .{ .symbol = "Cs", .rcov = 2.44, .rb0 = 2.35, .rvdw = 3.0, .mass = 132.905, .n_outer = 1, .common_isotope = 133, .common_isotope_mass = 132.9054519, .valences = &.{1} }, // 55
-    .{ .symbol = "Ba", .rcov = 2.15, .rb0 = 1.98, .rvdw = 2.7, .mass = 137.328, .n_outer = 2, .common_isotope = 138, .common_isotope_mass = 137.9052472, .valences = &.{2, -1} }, // 56
+    .{ .symbol = "Ba", .rcov = 2.15, .rb0 = 1.98, .rvdw = 2.7, .mass = 137.328, .n_outer = 2, .common_isotope = 138, .common_isotope_mass = 137.9052472, .valences = &.{ 2, -1 } }, // 56
     .{ .symbol = "La", .rcov = 2.07, .rb0 = 1.69, .rvdw = 2.5, .mass = 138.906, .n_outer = 3, .common_isotope = 139, .common_isotope_mass = 138.9063533, .valences = &.{-1} }, // 57
     .{ .symbol = "Ce", .rcov = 2.04, .rb0 = 1.83, .rvdw = 2.48, .mass = 140.116, .n_outer = 4, .common_isotope = 140, .common_isotope_mass = 139.9054387, .valences = &.{-1} }, // 58
     .{ .symbol = "Pr", .rcov = 2.03, .rb0 = 1.82, .rvdw = 2.47, .mass = 140.908, .n_outer = 3, .common_isotope = 141, .common_isotope_mass = 140.9076528, .valences = &.{-1} }, // 59
@@ -106,13 +106,13 @@ pub const table = [119]Element{
     .{ .symbol = "Au", .rcov = 1.36, .rb0 = 1.34, .rvdw = 2.1, .mass = 196.967, .n_outer = 11, .common_isotope = 197, .common_isotope_mass = 196.9665687, .valences = &.{-1} }, // 79
     .{ .symbol = "Hg", .rcov = 1.32, .rb0 = 1.49, .rvdw = 2.05, .mass = 200.59, .n_outer = 2, .common_isotope = 202, .common_isotope_mass = 201.970643, .valences = &.{-1} }, // 80
     .{ .symbol = "Tl", .rcov = 1.45, .rb0 = 1.48, .rvdw = 2.2, .mass = 204.383, .n_outer = 3, .common_isotope = 205, .common_isotope_mass = 204.9744275, .valences = &.{-1} }, // 81
-    .{ .symbol = "Pb", .rcov = 1.46, .rb0 = 1.48, .rvdw = 2.3, .mass = 207.2, .n_outer = 4, .common_isotope = 208, .common_isotope_mass = 207.9766521, .valences = &.{2, 4} }, // 82
-    .{ .symbol = "Bi", .rcov = 1.48, .rb0 = 1.45, .rvdw = 2.3, .mass = 208.98, .n_outer = 5, .common_isotope = 209, .common_isotope_mass = 208.9803987, .valences = &.{3, 5} }, // 83
-    .{ .symbol = "Po", .rcov = 1.4, .rb0 = 1.46, .rvdw = 2.0, .mass = 209.0, .n_outer = 6, .common_isotope = 209, .common_isotope_mass = 208.9824304, .valences = &.{2, 4, 6} }, // 84
-    .{ .symbol = "At", .rcov = 1.5, .rb0 = 1.45, .rvdw = 2.0, .mass = 210.0, .n_outer = 7, .common_isotope = 210, .common_isotope_mass = 209.987148, .valences = &.{1, 3, 5} }, // 85
+    .{ .symbol = "Pb", .rcov = 1.46, .rb0 = 1.48, .rvdw = 2.3, .mass = 207.2, .n_outer = 4, .common_isotope = 208, .common_isotope_mass = 207.9766521, .valences = &.{ 2, 4 } }, // 82
+    .{ .symbol = "Bi", .rcov = 1.48, .rb0 = 1.45, .rvdw = 2.3, .mass = 208.98, .n_outer = 5, .common_isotope = 209, .common_isotope_mass = 208.9803987, .valences = &.{ 3, 5 } }, // 83
+    .{ .symbol = "Po", .rcov = 1.4, .rb0 = 1.46, .rvdw = 2.0, .mass = 209.0, .n_outer = 6, .common_isotope = 209, .common_isotope_mass = 208.9824304, .valences = &.{ 2, 4, 6 } }, // 84
+    .{ .symbol = "At", .rcov = 1.5, .rb0 = 1.45, .rvdw = 2.0, .mass = 210.0, .n_outer = 7, .common_isotope = 210, .common_isotope_mass = 209.987148, .valences = &.{ 1, 3, 5 } }, // 85
     .{ .symbol = "Rn", .rcov = 1.5, .rb0 = 2.4, .rvdw = 2.0, .mass = 222.0, .n_outer = 8, .common_isotope = 222, .common_isotope_mass = 222.0175706, .valences = &.{0} }, // 86
     .{ .symbol = "Fr", .rcov = 2.6, .rb0 = 2.0, .rvdw = 2.0, .mass = 223.0, .n_outer = 1, .common_isotope = 223, .common_isotope_mass = 223.0197359, .valences = &.{1} }, // 87
-    .{ .symbol = "Ra", .rcov = 2.2, .rb0 = 1.9, .rvdw = 2.0, .mass = 226.0, .n_outer = 2, .common_isotope = 226, .common_isotope_mass = 226.0254026, .valences = &.{2, -1} }, // 88
+    .{ .symbol = "Ra", .rcov = 2.2, .rb0 = 1.9, .rvdw = 2.0, .mass = 226.0, .n_outer = 2, .common_isotope = 226, .common_isotope_mass = 226.0254026, .valences = &.{ 2, -1 } }, // 88
     .{ .symbol = "Ac", .rcov = 2.15, .rb0 = 1.88, .rvdw = 2.0, .mass = 227.0, .n_outer = 3, .common_isotope = 227, .common_isotope_mass = 227.0277521, .valences = &.{-1} }, // 89
     .{ .symbol = "Th", .rcov = 2.06, .rb0 = 1.79, .rvdw = 2.4, .mass = 232.038, .n_outer = 4, .common_isotope = 232, .common_isotope_mass = 232.0380553, .valences = &.{-1} }, // 90
     .{ .symbol = "Pa", .rcov = 2.0, .rb0 = 1.61, .rvdw = 2.0, .mass = 231.036, .n_outer = 3, .common_isotope = 231, .common_isotope_mass = 231.035884, .valences = &.{-1} }, // 91
