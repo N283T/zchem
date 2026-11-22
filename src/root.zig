@@ -7,6 +7,10 @@
 //! defer mol.deinit();
 //! const smiles = try zchem.writeSmiles(allocator, &mol, .{});
 //! defer allocator.free(smiles);
+//!
+//! var phenol = try zchem.parseSmarts(allocator, "c[OX2H]", .{});
+//! defer phenol.deinit();
+//! const found = try zchem.hasSubstructMatch(allocator, &mol, &phenol, .{});
 //! ```
 
 const std = @import("std");
@@ -23,18 +27,24 @@ pub const canon = @import("canon.zig");
 pub const stereo = @import("stereo.zig");
 pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
+pub const query = @import("query.zig");
+pub const smarts = @import("smarts.zig");
+pub const substructure = @import("substructure.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
 pub const Bond = mol.Bond;
 pub const AtomIdx = mol.AtomIdx;
 pub const BondIdx = mol.BondIdx;
+pub const Query = query.Query;
+pub const MatchOptions = substructure.Options;
+pub const MatchList = substructure.MatchList;
 
 pub const ParseError = smiles_parser.ParseError || sanitize_mod.SanitizeError;
 
 /// Why parsing failed, when it did.
 pub const Diagnostic = struct {
-    /// Byte offset into the SMILES for syntax errors.
+    /// Byte offset into the SMILES or SMARTS for syntax errors.
     pos: ?usize = null,
     /// Offending atom for chemistry errors, indexed as written in the SMILES
     /// with explicit hydrogens already folded away.
@@ -86,6 +96,47 @@ pub const WriteOptions = smiles_writer.Options;
 /// returned string.
 pub fn writeSmiles(allocator: std.mem.Allocator, m: *Mol, options: WriteOptions) std.mem.Allocator.Error![]u8 {
     return smiles_writer.write(allocator, m, options);
+}
+
+pub const SmartsOptions = struct {
+    diagnostic: ?*Diagnostic = null,
+};
+
+/// Parses a SMARTS string into a substructure query owned by `allocator`.
+pub fn parseSmarts(allocator: std.mem.Allocator, pattern: []const u8, options: SmartsOptions) smarts.ParseError!Query {
+    var diag: smarts.Diagnostic = .{};
+    return smarts.parse(allocator, pattern, &diag) catch |err| {
+        if (options.diagnostic) |d| d.* = .{ .pos = diag.pos, .message = diag.message };
+        return err;
+    };
+}
+
+/// Turns a molecule into a query the way RDKit treats a molecule passed as
+/// a substructure pattern; see `query.fromMol` for what is compared.
+pub fn queryFromMol(allocator: std.mem.Allocator, m: *const Mol) std.mem.Allocator.Error!Query {
+    return query.fromMol(allocator, m);
+}
+
+/// Whether the query occurs in the sanitized molecule. To run several
+/// queries against one molecule, build a `substructure.Target` once.
+pub fn hasSubstructMatch(allocator: std.mem.Allocator, m: *Mol, q: *const Query, options: MatchOptions) std.mem.Allocator.Error!bool {
+    return substructure.hasMatch(allocator, m, q, options);
+}
+
+/// Target atoms of one match, indexed by query atom, or null when there is
+/// none. The caller owns the slice.
+pub fn getSubstructMatch(allocator: std.mem.Allocator, m: *Mol, q: *const Query, options: MatchOptions) std.mem.Allocator.Error!?[]AtomIdx {
+    return substructure.firstMatch(allocator, m, q, options);
+}
+
+/// All matches, at most `options.max_matches`; unique atom sets by default.
+pub fn getSubstructMatches(allocator: std.mem.Allocator, m: *Mol, q: *const Query, options: MatchOptions) std.mem.Allocator.Error!MatchList {
+    return substructure.allMatches(allocator, m, q, options);
+}
+
+/// Number of matches, at most `options.max_matches`.
+pub fn countSubstructMatches(allocator: std.mem.Allocator, m: *Mol, q: *const Query, options: MatchOptions) std.mem.Allocator.Error!usize {
+    return substructure.countMatches(allocator, m, q, options);
 }
 
 test {
