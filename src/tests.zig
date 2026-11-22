@@ -94,6 +94,65 @@ test "double bond stereo" {
     try expectSame(&.{ "C/C=C/C=C/C", "C\\C=C\\C=C\\C", "C(/C=C/C)=C\\C" });
 }
 
+test "ring stereo" {
+    // cis- and trans-1,4-dimethylcyclohexane: no centre has four different
+    // neighbours, but the relative configuration is real.
+    try expectSame(&.{ "C[C@H]1CC[C@@H](C)CC1", "C[C@@H]1CC[C@H](C)CC1", "[C@H]1(C)CC[C@@H](C)CC1" });
+    try expectSame(&.{ "C[C@H]1CC[C@H](C)CC1", "C[C@@H]1CC[C@@H](C)CC1" });
+    const cis = try canon("C[C@H]1CC[C@@H](C)CC1");
+    defer testing.allocator.free(cis);
+    const trans = try canon("C[C@H]1CC[C@H](C)CC1");
+    defer testing.allocator.free(trans);
+    try testing.expect(!std.mem.eql(u8, cis, trans));
+    // A single mark says nothing.
+    try expectCanon("CC1CCC(C)CC1", "C[C@H]1CCC(C)CC1");
+    try expectCanon("CC1CCCCC1", "C[C@H]1CCCCC1");
+}
+
+test "dependent ring centres" {
+    // 1,2,4-trimethylcyclopentane: C4 is a stereocentre only when the
+    // methyls on C1 and C2 are cis.
+    try expectSame(&.{ "C[C@H]1[C@@H](C[C@@H](C1)C)C", "CC1C[C@@H](C)[C@H](C)C1" });
+}
+
+test "cage atoms are not stereocentres" {
+    try expectCanon("C1C2CC3CC1CC(C2)C3", "C1[C@H]2C[C@H]3C[C@@H]1C[C@@H](C2)C3");
+}
+
+test "shuffled output reads back as the same molecule" {
+    const inputs = [_][]const u8{
+        "CC(=O)Oc1ccccc1C(=O)O",
+        "C[C@H]1CC[C@@H](C)CC1",
+        "N[C@@H](Cc1ccccc1)C(=O)N[C@@H](C)C(=O)O",
+        "C/C=C/C=C\\C(=O)O",
+        "Cl[C@H]1[C@@H]([C@H]([C@@H]([C@@H]([C@H]1Cl)Cl)Cl)Cl)Cl",
+        "C[P@H]C[P@@H]CS(=O)(=O)[O-]",
+        "C1[C@@]2(CC[C@]13CCCC3)C[C@@]4(CC2)CCCC4",
+        "CC[C@@H]1CC/C(/CC1)=C\\2/CC[C@H](CC2)CC",
+    };
+    for (inputs) |smi| {
+        var m = try zchem.parseSmiles(testing.allocator, smi, .{});
+        defer m.deinit();
+        const reference = try zchem.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(reference);
+        for (0..20) |seed| {
+            const shuffled = try zchem.writeSmiles(testing.allocator, &m, .{ .shuffle_seed = seed });
+            defer testing.allocator.free(shuffled);
+            const back = try canon(shuffled);
+            defer testing.allocator.free(back);
+            testing.expectEqualStrings(reference, back) catch |err| {
+                std.debug.print("input {s}, shuffled {s}\n", .{ smi, shuffled });
+                return err;
+            };
+        }
+    }
+}
+
+test "lone pair centres" {
+    try expectSame(&.{ "C[P@@](C=1C=CC=CC1)CCC", "[P@](C)(CCC)c1ccccc1" });
+    try expectSame(&.{ "C1CS[S@@](=O)O1", "[S@@]1(SCCO1)=O" });
+}
+
 test "errors" {
     try testing.expectError(error.InvalidSmiles, canon("C1CC"));
     try testing.expectError(error.InvalidValence, canon("C(C)(C)(C)(C)C"));

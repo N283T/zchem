@@ -125,7 +125,9 @@ const Parser = struct {
                 '$' => try self.setBond(.quadruple, .none, 1),
                 ':' => try self.setBond(.aromatic, .none, 1),
                 '/' => try self.setBond(null, .up, 1),
-                '\\' => try self.setBond(null, .down, 1),
+                // Data exported from string literals often carries escaped
+                // backslashes; like RDKit, read `\\\\` as one.
+                '\\' => try self.setBond(null, .down, if (self.peekAt(1) == '\\') 2 else 1),
                 '(' => {
                     const p = self.prev orelse return self.fail(self.pos, "branch before any atom");
                     if (self.hasPendingBond()) return self.fail(self.pos, "bond symbol before '('");
@@ -193,7 +195,11 @@ const Parser = struct {
             if (chiral) try slots.append(self.allocator, bi);
         }
         if (chiral) {
-            try slots.append(self.allocator, slot_implicit);
+            // A written hydrogen sits right after the preceding atom in the
+            // neighbour sequence. A lone pair (three neighbours, no H) is
+            // taken as the last neighbour instead, as RDKit does, which only
+            // differs when the atom starts the SMILES.
+            if (atom.explicit_hs > 0) try slots.append(self.allocator, slot_implicit);
             try self.chiral_slots.put(self.allocator, idx, slots);
         }
         self.prev = idx;
@@ -436,11 +442,13 @@ const Parser = struct {
             const atom = &self.mol.atoms.items[idx];
             const bonds = self.mol.bondsOf(idx);
 
-            // The implicit slot stands for a hydrogen or a lone pair; it is
-            // only a real neighbour when the atom has three explicit ones.
-            const n_real = slots.len - 1;
-            if (n_real != bonds.len) unreachable;
-            if (n_real < 3 or n_real > 4 or (n_real == 4 and atom.explicit_hs > 0) or atom.explicit_hs > 1) {
+            const has_h = std.mem.indexOfScalar(i64, slots, slot_implicit) != null;
+            const n_real = slots.len - @intFromBool(has_h);
+            std.debug.assert(n_real == bonds.len);
+            const n_total = n_real + @intFromBool(has_h);
+            // Three or four positions; a lone pair, when there is one, is
+            // the implied last position.
+            if (n_total < 3 or n_total > 4 or atom.explicit_hs > 1) {
                 atom.chiral_tag = .none;
                 continue;
             }
@@ -449,12 +457,10 @@ const Parser = struct {
             var ref: [5]usize = undefined;
             var n: usize = 0;
             for (slots) |slot| {
-                if (slot == slot_implicit) {
-                    if (n_real == 4) continue;
-                    ref[n] = bonds.len;
-                } else {
-                    ref[n] = std.mem.indexOfScalar(BondIdx, bonds, @intCast(slot)).?;
-                }
+                ref[n] = if (slot == slot_implicit)
+                    bonds.len
+                else
+                    std.mem.indexOfScalar(BondIdx, bonds, @intCast(slot)).?;
                 n += 1;
             }
             var inversions: usize = 0;
@@ -595,6 +601,21 @@ test "chirality with ring closures" {
     defer b.deinit();
     // Bond lists differ (ring bond is always added last), tags must agree.
     try testing.expectEqual(a.atoms.items[1].chiral_tag, b.atoms.items[1].chiral_tag);
+}
+
+test "lone pair chirality at the start of a SMILES" {
+    // Same sulfoxide, written from the sulfur or from a carbon.
+    var a = try parseRaw(testing.allocator, "C[S@@](=O)CC", null);
+    defer a.deinit();
+    var b = try parseRaw(testing.allocator, "[S@@](C)(=O)CC", null);
+    defer b.deinit();
+    try testing.expectEqual(a.atoms.items[1].chiral_tag, b.atoms.items[0].chiral_tag);
+}
+
+test "escaped backslash" {
+    var m = try parseRaw(testing.allocator, "F\\\\C=C/F", null);
+    defer m.deinit();
+    try testing.expectEqual(BondDir.down, m.bonds.items[0].dir);
 }
 
 test "bond directions" {

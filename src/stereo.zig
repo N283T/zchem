@@ -227,35 +227,37 @@ pub fn removeImpossibleCenters(allocator: Allocator, mol: *Mol, info: *const Rin
     }
 }
 
-/// Number of pairs of neighbours sharing a class, and whether the single tied
-/// pair (if exactly one) consists of two ring neighbours.
-const Ties = struct { pairs: usize, ring_pair: bool };
+/// How the neighbours of a marked centre compare under the symmetry classes.
+const Ties = enum {
+    /// All different: a stereocentre.
+    none,
+    /// The mark cannot mean anything: two equivalent neighbours on acyclic
+    /// bonds (swapping the branches is a symmetry), or three or more
+    /// equivalent neighbours (as at an adamantane bridgehead, where the cage
+    /// allows only one arrangement).
+    symmetric,
+    /// Pairs of equivalent neighbours through ring bonds: may still be
+    /// stereogenic relative to other centres (cis/trans ring substitution,
+    /// spiro atoms).
+    ring,
+};
 
-fn neighborTies(mol: *const Mol, info: *const RingInfo, class: []const u32, atom: AtomIdx) Ties {
+fn classifyTies(mol: *const Mol, info: *const RingInfo, class: []const u32, atom: AtomIdx, skip: ?BondIdx) Ties {
     const bonds = mol.bondsOf(atom);
-    var out: Ties = .{ .pairs = 0, .ring_pair = false };
+    var result: Ties = .none;
     for (bonds, 0..) |b1, i| {
+        if (skip != null and skip.? == b1) continue;
+        var same: usize = 1;
         for (bonds[i + 1 ..]) |b2| {
+            if (skip != null and skip.? == b2) continue;
             if (class[mol.neighbor(atom, b1)] != class[mol.neighbor(atom, b2)]) continue;
-            out.pairs += 1;
-            out.ring_pair = info.isBondInRing(b1) and info.isBondInRing(b2);
+            same += 1;
+            if (!info.isBondInRing(b1) and !info.isBondInRing(b2)) return .symmetric;
+            result = .ring;
         }
+        if (same >= 3) return .symmetric;
     }
-    return out;
-}
-
-fn substituentsDiffer(mol: *const Mol, class: []const u32, atom: AtomIdx, double_bond: BondIdx) bool {
-    var first: ?u32 = null;
-    var count: usize = 0;
-    for (mol.bondsOf(atom)) |bi| {
-        if (bi == double_bond) continue;
-        count += 1;
-        const c = class[mol.neighbor(atom, bi)];
-        if (first) |f| {
-            if (f == c) return false;
-        } else first = c;
-    }
-    return count >= 1 and count <= 2;
+    return result;
 }
 
 /// Removes stereo marks that do not describe real stereoisomerism. Valences
@@ -269,18 +271,18 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
     const info = try mol.ringInfo();
     try removeImpossibleCenters(allocator, mol, info);
 
-    // Double bonds in small rings have only one possible geometry.
+    // Double bonds in small rings have only one possible geometry, and each
+    // end needs one or two substituents.
     for (mol.bonds.items, 0..) |*b, i| {
         if (b.stereo == .none) continue;
         const ring_size = info.minBondRingSize(@intCast(i));
         if (ring_size != 0 and ring_size < min_ring_size_for_bond_stereo) b.stereo = .none;
     }
 
-    const n = mol.numAtoms();
-    const keep = try allocator.alloc(bool, n);
-    defer allocator.free(keep);
-    const ring_dependent = try allocator.alloc(bool, n);
-    defer allocator.free(ring_dependent);
+    var uncertain_atoms: std.ArrayList(AtomIdx) = .empty;
+    defer uncertain_atoms.deinit(allocator);
+    var uncertain_bonds: std.ArrayList(BondIdx) = .empty;
+    defer uncertain_bonds.deinit(allocator);
 
     // Removing one mark can make other atoms equivalent, so repeat until
     // nothing changes.
@@ -288,55 +290,63 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
         const class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false });
         defer allocator.free(class);
         var changed = false;
+        uncertain_atoms.clearRetainingCapacity();
+        uncertain_bonds.clearRetainingCapacity();
 
-        @memset(keep, false);
-        @memset(ring_dependent, false);
-        for (mol.atoms.items, 0..) |a, i| {
-            if (a.chiral_tag == .none) continue;
-            const ties = neighborTies(mol, info, class, @intCast(i));
-            if (ties.pairs == 0) {
-                keep[i] = true;
-            } else if (ties.pairs == 1 and ties.ring_pair) {
-                ring_dependent[i] = true;
-            }
-        }
-        // A ring-dependent centre is real only relative to another centre in
-        // one of its rings.
-        var progress = true;
-        while (progress) {
-            progress = false;
-            for (0..n) |i| {
-                if (!ring_dependent[i]) continue;
-                var supported = false;
-                for (info.atom_rings) |ring| {
-                    if (std.mem.indexOfScalar(AtomIdx, ring, @intCast(i)) == null) continue;
-                    var n_marked: usize = 0;
-                    for (ring) |a| n_marked += @intFromBool(keep[a] or ring_dependent[a]);
-                    if (n_marked >= 2) {
-                        supported = true;
-                        break;
-                    }
-                }
-                if (!supported) {
-                    ring_dependent[i] = false;
-                    progress = true;
-                }
-            }
-        }
         for (mol.atoms.items, 0..) |*a, i| {
-            if (a.chiral_tag == .none or keep[i] or ring_dependent[i]) continue;
-            a.chiral_tag = .none;
-            changed = true;
+            if (a.chiral_tag == .none) continue;
+            switch (classifyTies(mol, info, class, @intCast(i), null)) {
+                .none => {},
+                .symmetric => {
+                    a.chiral_tag = .none;
+                    changed = true;
+                },
+                .ring => try uncertain_atoms.append(allocator, @intCast(i)),
+            }
         }
-
         for (mol.bonds.items, 0..) |*b, i| {
             if (b.stereo == .none) continue;
             const bi: BondIdx = @intCast(i);
-            if (substituentsDiffer(mol, class, b.begin, bi) and substituentsDiffer(mol, class, b.end, bi)) continue;
-            b.stereo = .none;
-            changed = true;
+            const ta = classifyTies(mol, info, class, b.begin, bi);
+            const tb = classifyTies(mol, info, class, b.end, bi);
+            if (ta == .symmetric or tb == .symmetric) {
+                b.stereo = .none;
+                changed = true;
+            } else if (ta == .ring or tb == .ring) {
+                try uncertain_bonds.append(allocator, bi);
+            }
         }
-        if (!changed) break;
+        if (changed) continue;
+        if (uncertain_atoms.items.len == 0 and uncertain_bonds.items.len == 0) break;
+
+        // The decisive test: a mark is meaningless iff inverting it gives
+        // the same molecule.
+        const reference = try canon.stereoCertificate(allocator, mol, info);
+        defer allocator.free(reference);
+        var drop_atoms: std.ArrayList(AtomIdx) = .empty;
+        defer drop_atoms.deinit(allocator);
+        var drop_bonds: std.ArrayList(BondIdx) = .empty;
+        defer drop_bonds.deinit(allocator);
+        for (uncertain_atoms.items) |ai| {
+            const a = &mol.atoms.items[ai];
+            a.chiral_tag = a.chiral_tag.flipped();
+            const flipped = try canon.stereoCertificate(allocator, mol, info);
+            defer allocator.free(flipped);
+            a.chiral_tag = a.chiral_tag.flipped();
+            if (std.mem.eql(u8, reference, flipped)) try drop_atoms.append(allocator, ai);
+        }
+        for (uncertain_bonds.items) |bi| {
+            const b = &mol.bonds.items[bi];
+            const original = b.stereo;
+            b.stereo = if (original == .cis) .trans else .cis;
+            const flipped = try canon.stereoCertificate(allocator, mol, info);
+            defer allocator.free(flipped);
+            b.stereo = original;
+            if (std.mem.eql(u8, reference, flipped)) try drop_bonds.append(allocator, bi);
+        }
+        if (drop_atoms.items.len == 0 and drop_bonds.items.len == 0) break;
+        for (drop_atoms.items) |ai| mol.atoms.items[ai].chiral_tag = .none;
+        for (drop_bonds.items) |bi| mol.bonds.items[bi].stereo = .none;
     }
 }
 

@@ -13,6 +13,15 @@
 //! independent of the input order and is added to the invariants. This
 //! repeats until no further centre becomes resolvable.
 //!
+//! Some stereo cannot be resolved that way: in cis-1,4-dimethylcyclohexane
+//! each centre has two equivalent ring neighbours, yet the relative
+//! configuration is real. Breaking ties arbitrarily would then write the same
+//! molecule in different ways. When such marks are present, every way of
+//! breaking the ties is explored and the one giving the smallest stereo
+//! certificate wins. The same certificate tells `stereo.cleanup` whether a
+//! mark means anything: if inverting it leaves the certificate unchanged, the
+//! molecule is the same and the mark is dropped.
+//!
 //! Limitations: refinement cannot separate every pair of non-equivalent atoms
 //! (it is the 1-dimensional Weisfeiler-Leman test), and breaking a tie
 //! between such atoms makes the result depend on atom order. Ring membership
@@ -64,6 +73,8 @@ const Invariant = struct {
 /// Class used for an implicit hydrogen when comparing neighbours: lower than
 /// any real atom.
 const h_class: i64 = -1;
+/// Class used for a lone pair, below the hydrogen.
+const lone_pair_class: i64 = -2;
 
 const Ranker = struct {
     allocator: Allocator,
@@ -223,6 +234,110 @@ const Ranker = struct {
         }
     }
 
+    /// True when some stereo mark is not determined by the current classes.
+    fn hasUnresolvedStereo(self: *const Ranker) bool {
+        for (self.mol.atoms.items, 0..) |a, i| {
+            if (a.chiral_tag != .none and atomParity(self.mol, self.class, @intCast(i)) == null) return true;
+        }
+        for (self.mol.bonds.items, 0..) |b, i| {
+            if (b.stereo != .none and bondDescriptor(self.mol, self.class, @intCast(i)) == null) return true;
+        }
+        return false;
+    }
+
+    /// Stereo marks expressed relative to a complete ranking, listed in rank
+    /// order. Two rankings of the same molecule related by a symmetry give
+    /// the same certificate iff that symmetry preserves the stereo.
+    fn certificate(self: *const Ranker, out: []u8) void {
+        @memset(out, 0);
+        for (self.mol.atoms.items, 0..) |a, i| {
+            if (a.chiral_tag == .none) continue;
+            out[self.class[i]] = atomParity(self.mol, self.class, @intCast(i)) orelse 0;
+        }
+        for (self.mol.bonds.items, 0..) |b, i| {
+            if (b.stereo == .none) continue;
+            const d = bondDescriptor(self.mol, self.class, @intCast(i)) orelse continue;
+            out[self.class[b.begin]] = d + 2;
+            out[self.class[b.end]] = d + 2;
+        }
+    }
+
+    /// Splits `target` by moving `chosen` below its other members.
+    fn individualize(self: *Ranker, target: u32, chosen: usize) void {
+        for (self.class, 0..) |*c, i| {
+            const in_target = c.* == target;
+            c.* = c.* * 2;
+            if (in_target and i != chosen) c.* += 1;
+        }
+        self.n_classes = 0;
+        self.refine();
+    }
+
+    fn lowestTiedClass(self: *Ranker) u32 {
+        @memset(self.scratch, 0);
+        for (self.class) |c| self.scratch[c] += 1;
+        var target: u32 = 0;
+        while (self.scratch[target] < 2) target += 1;
+        return target;
+    }
+
+    const Search = struct {
+        best_class: []u32,
+        best_cert: []u8,
+        cert: []u8,
+        have_best: bool = false,
+        leaves: usize = 0,
+    };
+
+    /// Upper bound on complete rankings examined before falling back to the
+    /// first choice at every remaining tie.
+    const max_leaves = 4096;
+
+    fn explore(self: *Ranker, search: *Search) Allocator.Error!void {
+        if (self.n_classes == self.n) {
+            search.leaves += 1;
+            self.certificate(search.cert);
+            if (!search.have_best or std.mem.order(u8, search.cert, search.best_cert) == .lt) {
+                search.have_best = true;
+                @memcpy(search.best_cert, search.cert);
+                @memcpy(search.best_class, self.class);
+            }
+            return;
+        }
+        const target = self.lowestTiedClass();
+        const saved = try self.allocator.dupe(u32, self.class);
+        defer self.allocator.free(saved);
+        const saved_count = self.n_classes;
+        var first = true;
+        for (saved, 0..) |c, i| {
+            if (c != target) continue;
+            if (!first and search.leaves >= max_leaves) break;
+            first = false;
+            @memcpy(self.class, saved);
+            self.n_classes = saved_count;
+            self.individualize(target, i);
+            try self.explore(search);
+        }
+    }
+
+    /// Breaks ties so that the stereo certificate is minimal.
+    fn breakTiesExhaustive(self: *Ranker, cert_out: ?[]u8) Allocator.Error!void {
+        var search: Search = .{
+            .best_class = try self.allocator.alloc(u32, self.n),
+            .best_cert = &.{},
+            .cert = &.{},
+        };
+        defer self.allocator.free(search.best_class);
+        search.best_cert = try self.allocator.alloc(u8, self.n);
+        defer self.allocator.free(search.best_cert);
+        search.cert = try self.allocator.alloc(u8, self.n);
+        defer self.allocator.free(search.cert);
+        try self.explore(&search);
+        @memcpy(self.class, search.best_class);
+        self.n_classes = self.n;
+        if (cert_out) |out| @memcpy(out, search.best_cert);
+    }
+
     fn breakTies(self: *Ranker) void {
         while (self.n_classes < self.n) {
             // Lowest class with more than one member; its first atom by index
@@ -257,11 +372,17 @@ pub fn atomParity(mol: *const Mol, class: []const u32, atom: AtomIdx) ?u8 {
         nbr_class[n] = class[mol.neighbor(atom, bi)];
         n += 1;
     }
-    // One implicit hydrogen or lone pair takes the last reference position.
-    if (n < 4) {
+    // Implicit positions come after the bonds: a hydrogen, then a lone pair
+    // (a phosphine PH has both).
+    if (n < 4 and a.totalHs() > 0) {
         nbr_class[n] = h_class;
         n += 1;
     }
+    if (n < 4) {
+        nbr_class[n] = lone_pair_class;
+        n += 1;
+    }
+    if (n != 4) return null;
     var inversions: usize = 0;
     for (0..n) |i| {
         for (i + 1..n) |j| {
@@ -317,8 +438,34 @@ pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, o
     try ranker.initialClasses(info);
     ranker.refine();
     if (options.stereo) try ranker.refineStereo();
-    if (options.break_ties) ranker.breakTies();
+    if (options.break_ties) {
+        if (options.stereo and ranker.hasUnresolvedStereo()) {
+            try ranker.breakTiesExhaustive(null);
+        } else {
+            ranker.breakTies();
+        }
+    }
     return allocator.dupe(u32, ranker.class);
+}
+
+/// Canonical description of the molecule's stereo marks: equal for two
+/// molecules with the same constitution iff they are the same stereoisomer.
+/// The caller owns the returned slice.
+pub fn stereoCertificate(allocator: Allocator, mol: *const Mol, info: *const RingInfo) Allocator.Error![]u8 {
+    var ranker = try Ranker.init(allocator, mol);
+    defer ranker.deinit();
+    try ranker.initialClasses(info);
+    ranker.refine();
+    try ranker.refineStereo();
+    const cert = try allocator.alloc(u8, ranker.n);
+    errdefer allocator.free(cert);
+    if (ranker.hasUnresolvedStereo()) {
+        try ranker.breakTiesExhaustive(cert);
+    } else {
+        ranker.breakTies();
+        ranker.certificate(cert);
+    }
+    return cert;
 }
 
 const testing = std.testing;

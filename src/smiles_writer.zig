@@ -26,6 +26,10 @@ pub const Options = struct {
     canonical: bool = true,
     /// Include isotopes, chirality and double-bond geometry.
     isomeric: bool = true,
+    /// Write the atoms in a pseudo-random order derived from this seed
+    /// instead. Meant for testing that reading does not depend on how a
+    /// molecule is written.
+    shuffle_seed: ?u64 = null,
 };
 
 const none = std.math.maxInt(u32);
@@ -347,7 +351,8 @@ const Writer = struct {
         const a = self.mol.atoms.items[idx];
         if (!self.options.isomeric or a.chiral_tag == .none) return .none;
         const bonds = self.mol.bondsOf(idx);
-        if (bonds.len < 3 or bonds.len > 4) return .none;
+        const hs = a.totalHs();
+        if (hs > 1 or bonds.len + hs < 3 or bonds.len + hs > 4) return .none;
 
         // Reference positions in the order neighbours appear in the output:
         // preceding atom, implicit hydrogen, ring closures, branches.
@@ -357,7 +362,9 @@ const Writer = struct {
             ref[n] = std.mem.indexOfScalar(BondIdx, bonds, self.parent_bond[idx]).?;
             n += 1;
         }
-        if (bonds.len == 3) {
+        // A written hydrogen follows the preceding atom; a lone pair counts
+        // as the last neighbour and so needs no entry (see the parser).
+        if (hs == 1) {
             ref[n] = bonds.len;
             n += 1;
         }
@@ -486,7 +493,12 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
     const arena = arena_state.allocator();
 
     var rank: []u32 = undefined;
-    if (options.canonical) {
+    if (options.shuffle_seed) |seed| {
+        rank = try arena.alloc(u32, n);
+        for (rank, 0..) |*r, i| r.* = @intCast(i);
+        var prng = std.Random.DefaultPrng.init(seed);
+        prng.random().shuffle(u32, rank);
+    } else if (options.canonical) {
         const info = try mol.ringInfo();
         rank = try canon.rankAtoms(arena, mol, info, .{ .stereo = options.isomeric });
     } else {
@@ -510,7 +522,7 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         try writer.writeFragment(root);
         try fragments.append(arena, writer.out.items);
     }
-    if (options.canonical) {
+    if (options.canonical and options.shuffle_seed == null) {
         std.mem.sort([]const u8, fragments.items, {}, struct {
             fn f(_: void, a: []const u8, b: []const u8) bool {
                 return std.mem.order(u8, a, b) == .lt;

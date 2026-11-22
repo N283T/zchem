@@ -17,6 +17,7 @@ const usage_text =
     \\  --no-isomeric   Leave out isotopes and stereochemistry
     \\  --no-canonical  Keep the input atom order
     \\  --no-sanitize   Skip valence, aromaticity and stereo perception
+    \\  --shuffle SEED  Write atoms in a pseudo-random order (for testing)
     \\  -h, --help      Show this help
     \\
     \\FILE defaults to standard input ("-"). Lines that fail to parse are
@@ -66,8 +67,20 @@ fn canon(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
     var parse_options: zchem.ParseOptions = .{};
     var write_options: zchem.WriteOptions = .{};
     var path: ?[]const u8 = null;
-    for (args) |arg| {
-        if (std.mem.eql(u8, arg, "--no-isomeric")) {
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--shuffle")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.writeAll("zchem canon: --shuffle needs a seed\n");
+                return 1;
+            }
+            write_options.shuffle_seed = std.fmt.parseInt(u64, args[i], 10) catch {
+                try stderr.print("zchem canon: invalid seed '{s}'\n", .{args[i]});
+                return 1;
+            };
+        } else if (std.mem.eql(u8, arg, "--no-isomeric")) {
             write_options.isomeric = false;
         } else if (std.mem.eql(u8, arg, "--no-canonical")) {
             write_options.canonical = false;
@@ -132,7 +145,10 @@ fn canon(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
         parse_options.diagnostic = &diag;
         if (zchem.parseSmiles(allocator, smiles, parse_options)) |parsed| {
             var m = parsed;
-            const out = try zchem.writeSmiles(allocator, &m, write_options);
+            var line_options = write_options;
+            // A different order for every line.
+            if (line_options.shuffle_seed) |seed| line_options.shuffle_seed = seed +% line_no *% 0x9E3779B97F4A7C15;
+            const out = try zchem.writeSmiles(allocator, &m, line_options);
             try stdout.writeAll(out);
         } else |err| switch (err) {
             error.OutOfMemory => return err,

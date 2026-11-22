@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["rdkit"]
+# ///
+"""Differential test of `zchem canon` against RDKit.
+
+For every SMILES in the input file this checks:
+
+1. parse agreement   - zchem and RDKit accept or reject the same input;
+2. round trip        - RDKit reads zchem's output as the same molecule as the
+                       input, judged twice: by RDKit canonical SMILES and by
+                       InChI (which has its own stereo perception);
+3. self invariance   - zchem writes the molecule in shuffled atom orders
+                       (`--shuffle`) and must canonicalize each back to the
+                       same string;
+4. RDKit invariance  - the same with RDKit's randomized SMILES. Informational:
+                       RDKit drops stereo marks it does not recognise and its
+                       randomized output can invert ring stereo.
+
+Usage:
+    uv run scripts/compare_rdkit.py FILE.smi [--limit N] [--random K]
+                                    [--zchem PATH] [--out DIR] [--no-isomeric]
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+from rdkit import Chem, RDLogger
+
+RDLogger.DisableLog("rdApp.*")
+
+
+def read_smiles(path: Path, limit: int | None) -> list[str]:
+    out: list[str] = []
+    with path.open() as fh:
+        for line in fh:
+            parts = line.split()
+            if not parts or parts[0].lower() in {"smiles", "smi"}:
+                continue
+            out.append(parts[0])
+            if limit and len(out) >= limit:
+                break
+    return out
+
+
+def run_zchem(zchem: str, smiles: list[str], extra: list[str]) -> list[str]:
+    """Runs `zchem canon` on a batch; a failed line comes back as ''."""
+    with tempfile.NamedTemporaryFile("w", suffix=".smi", delete=False) as fh:
+        # A trailing marker column keeps empty SMILES lines distinguishable.
+        fh.write("".join(f"{s}\tx\n" for s in smiles))
+        tmp = fh.name
+    try:
+        proc = subprocess.run(
+            [zchem, "canon", *extra, tmp], capture_output=True, text=True, check=False
+        )
+    finally:
+        Path(tmp).unlink()
+    if proc.returncode not in (0, 2):
+        sys.exit(f"zchem failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
+    lines = proc.stdout.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if len(lines) != len(smiles):
+        sys.exit(f"zchem returned {len(lines)} lines for {len(smiles)} inputs")
+    failed: set[int] = set()
+    for err in proc.stderr.splitlines():
+        if err.startswith("line "):
+            failed.add(int(err.split(":")[0][5:]) - 1)
+    return [None if i in failed else ln.rsplit("\t", 1)[0] for i, ln in enumerate(lines)]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("file", type=Path)
+    ap.add_argument("--limit", type=int)
+    ap.add_argument("--random", type=int, default=3, help="randomized SMILES per molecule")
+    ap.add_argument("--zchem", default="zig-out/bin/zchem")
+    ap.add_argument("--out", type=Path, default=Path("work/compare"))
+    ap.add_argument("--no-isomeric", action="store_true")
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--brief", action="store_true", help="one summary line")
+    args = ap.parse_args()
+
+    iso = not args.no_isomeric
+    extra = [] if iso else ["--no-isomeric"]
+    smiles = read_smiles(args.file, args.limit)
+    z_out = run_zchem(args.zchem, smiles, extra)
+
+    stats: Counter[str] = Counter()
+    kinds = ("zchem_rejects", "zchem_accepts", "roundtrip", "inchi", "self_invariance", "rdkit_invariance")
+    failures: dict[str, list[str]] = {k: [] for k in kinds}
+    random_inputs: list[str] = []
+    random_owner: list[int] = []
+    parsed: list[int] = []
+
+    def inchi(m: Chem.Mol | None) -> str | None:
+        if m is None:
+            return None
+        try:
+            return Chem.MolToInchi(m) or None
+        except Exception:  # noqa: BLE001 - InChI can fail on odd inputs
+            return None
+
+    Chem.rdBase.SeedRandomNumberGenerator(args.seed)
+    for i, (smi, zc) in enumerate(zip(smiles, z_out)):
+        mol = Chem.MolFromSmiles(smi)
+        stats["total"] += 1
+        if mol is None:
+            stats["rdkit_rejects"] += 1
+            if zc is not None:
+                stats["zchem_accepts"] += 1
+                failures["zchem_accepts"].append(f"{smi}\t{zc}")
+            continue
+        if zc is None:
+            stats["zchem_rejects"] += 1
+            failures["zchem_rejects"].append(smi)
+            continue
+        stats["both_parse"] += 1
+        parsed.append(i)
+        ref = Chem.MolToSmiles(mol, isomericSmiles=iso)
+        back = Chem.MolFromSmiles(zc)
+        got = Chem.MolToSmiles(back, isomericSmiles=iso) if back is not None else None
+        if got != ref:
+            stats["roundtrip_fail"] += 1
+            failures["roundtrip"].append(f"{smi}\t{zc}\t{ref}\t{got}")
+        if iso:
+            ref_inchi = inchi(mol)
+            got_inchi = inchi(back)
+            if ref_inchi is not None and ref_inchi != got_inchi:
+                stats["inchi_fail"] += 1
+                failures["inchi"].append(f"{smi}\t{zc}\t{ref_inchi}\t{got_inchi}")
+        for _ in range(args.random):
+            random_inputs.append(Chem.MolToSmiles(mol, doRandom=True, isomericSmiles=iso))
+            random_owner.append(i)
+
+    # Self invariance: shuffle with zchem, canonicalize again.
+    bad_self: set[int] = set()
+    good = [smiles[i] for i in parsed]
+    for seed in range(1, args.random + 1):
+        shuffled = run_zchem(args.zchem, good, [*extra, "--shuffle", str(seed)])
+        again = run_zchem(args.zchem, [s or "" for s in shuffled], extra)
+        for i, sh, ag in zip(parsed, shuffled, again):
+            if i not in bad_self and ag != z_out[i]:
+                bad_self.add(i)
+                failures["self_invariance"].append(f"{smiles[i]}\t{z_out[i]}\t{sh}\t{ag}")
+    stats["self_fail"] = len(bad_self)
+
+    if random_inputs:
+        r_out = run_zchem(args.zchem, random_inputs, extra)
+        bad: set[int] = set()
+        for rs, owner, rz in zip(random_inputs, random_owner, r_out):
+            if owner not in bad and rz != z_out[owner]:
+                bad.add(owner)
+                failures["rdkit_invariance"].append(f"{smiles[owner]}\t{z_out[owner]}\t{rs}\t{rz}")
+        stats["rdkit_inv_fail"] = len(bad)
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, rows in failures.items():
+        (args.out / f"{args.file.stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
+
+    if args.brief:
+        print(
+            f"{args.file.name}: n={stats['total']} both={stats['both_parse']} "
+            f"zrej={stats['zchem_rejects']} zacc={stats['zchem_accepts']} "
+            f"rt={stats['roundtrip_fail']} inchi={stats['inchi_fail']} "
+            f"self={stats['self_fail']} rdinv={stats['rdkit_inv_fail']}"
+        )
+        return
+    n = stats["both_parse"] or 1
+    print(f"file                  {args.file}")
+    print(f"molecules             {stats['total']}")
+    print(f"rdkit rejects         {stats['rdkit_rejects']}")
+    print(f"zchem rejects         {stats['zchem_rejects']}  (RDKit accepts)")
+    print(f"zchem accepts         {stats['zchem_accepts']}  (RDKit rejects)")
+    print(f"both parse            {stats['both_parse']}")
+    print(f"round trip fail       {stats['roundtrip_fail']}  ({100 * stats['roundtrip_fail'] / n:.3f}%)")
+    print(f"InChI round trip fail {stats['inchi_fail']}  ({100 * stats['inchi_fail'] / n:.3f}%)")
+    print(f"self invariance fail  {stats['self_fail']}  ({100 * stats['self_fail'] / n:.3f}%)")
+    print(f"RDKit invariance fail {stats['rdkit_inv_fail']}  ({100 * stats['rdkit_inv_fail'] / n:.3f}%)")
+    print(f"details               {args.out}/{args.file.stem}.*.tsv")
+
+
+if __name__ == "__main__":
+    main()

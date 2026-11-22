@@ -262,10 +262,16 @@ pub fn kekulize(allocator: Allocator, mol: *Mol, ring_info: *const rings_mod.Rin
     const n_atoms = mol.numAtoms();
 
     var any_aromatic = false;
-    for (mol.bonds.items, 0..) |b, i| {
+    for (mol.bonds.items, 0..) |*b, i| {
         if (b.order != .aromatic) continue;
-        any_aromatic = true;
-        if (!ring_info.isBondInRing(@intCast(i))) return error.AromaticOutsideRing;
+        if (ring_info.isBondInRing(@intCast(i))) {
+            any_aromatic = true;
+        } else {
+            // Two aromatic rings joined without a bond symbol (c1ccccc1c1ccccc1):
+            // the link is a single bond.
+            b.order = .single;
+            b.is_aromatic = false;
+        }
     }
     for (mol.atoms.items, 0..) |a, i| {
         if (a.is_aromatic and !ring_info.isAtomInRing(@intCast(i))) return error.AromaticOutsideRing;
