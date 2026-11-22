@@ -47,29 +47,6 @@ fn bondInvariant(order: mol_mod.BondOrder) u32 {
     };
 }
 
-/// Ring membership the way RDKit perceives it: dative and zero-order bonds
-/// do not close rings, so the atoms of a chelate ring are not ring atoms.
-/// zchem's own ring perception counts such rings; the fingerprint follows
-/// RDKit here to keep the bits interchangeable.
-fn covalentRingAtoms(allocator: Allocator, mol: *Mol, in_ring: []bool) Allocator.Error!void {
-    var any_excluded = false;
-    for (mol.bonds.items) |b| any_excluded = any_excluded or b.order == .dative or b.order == .zero;
-    if (!any_excluded) {
-        const info = try mol.ringInfo();
-        for (in_ring, 0..) |*r, i| r.* = info.isAtomInRing(@intCast(i));
-        return;
-    }
-    // Rare (metal complexes): perceive rings again on the covalent skeleton.
-    var skeleton = Mol.init(allocator);
-    defer skeleton.deinit();
-    for (0..mol.numAtoms()) |_| _ = try skeleton.addAtom(.{});
-    for (mol.bonds.items) |b| {
-        if (b.order != .dative and b.order != .zero) _ = try skeleton.addBond(b.begin, b.end, .single);
-    }
-    const info = try skeleton.ringInfo();
-    for (in_ring, 0..) |*r, i| r.* = info.isAtomInRing(@intCast(i));
-}
-
 /// Initial atom identifiers (RDKit `getConnectivityInvariants`): a hash of
 /// atomic number, number of neighbours including hydrogens, hydrogen count,
 /// formal charge, isotope mass difference and ring membership. The caller
@@ -77,7 +54,8 @@ fn covalentRingAtoms(allocator: Allocator, mol: *Mol, in_ring: []bool) Allocator
 pub fn connectivityInvariants(allocator: Allocator, mol: *Mol) Allocator.Error![]u32 {
     const in_ring = try allocator.alloc(bool, mol.numAtoms());
     defer allocator.free(in_ring);
-    try covalentRingAtoms(allocator, mol, in_ring);
+    const info = try mol.ringInfo();
+    for (in_ring, 0..) |*r, i| r.* = info.isAtomInRing(@intCast(i));
 
     const out = try allocator.alloc(u32, mol.numAtoms());
     for (mol.atoms.items, out, in_ring, 0..) |a, *inv, ring, i| {

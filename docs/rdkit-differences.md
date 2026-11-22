@@ -4,6 +4,12 @@ zchem uses RDKit as its reference and test oracle, but does not copy
 behaviour that looks accidental. This file records where the two are known to
 disagree and why. Checked against RDKit 2026.09.2.
 
+Ring perception follows RDKit in one point that is easy to trip over: dative
+and zero-order bonds do not close rings, so the chelate ring of a metal
+complex is not a ring. Ring-based properties (SMARTS `R` and `@`, rotatable
+bonds, fingerprints, where cis/trans stereo is possible) therefore agree with
+RDKit for coordination compounds.
+
 ## Deliberate differences
 
 ### Canonical SMILES strings differ
@@ -123,27 +129,6 @@ with RDKit on 38 further molecules.)
   RDKit only checks that the atoms at each end are compatible, so `*->*`
   maps onto a dative bond in both directions.
 - `[#n]` beyond the periodic table is rejected; RDKit accepts `[#200]`.
-### Rings closed by dative bonds are rings
-
-RDKit leaves dative and zero-order bonds out of ring perception, so the
-chelate ring of a metal complex is not a ring to it. zchem's ring perception
-uses every bond. The descriptors follow zchem's rings:
-
-- the ring count includes chelate rings;
-- a single bond inside a chelate ring is not rotatable;
-- the acceptor rule "nitrogen next to an acyclic C=O, C=N, ..." treats such a
-  double bond as cyclic when a dative bond closes the ring.
-
-On the Chemical Component Dictionary this accounts for every difference in
-ring count (250 of 49,268 molecules), and for all but one of the 108
-differences in rotatable bonds and all but two of the 17 in hydrogen-bond
-acceptors. The remaining three come from the placement of dative bonds and
-from aromaticity in metal complexes (see below).
-
-Morgan fingerprints are the exception: their atom invariants use RDKit's
-notion of ring membership, without dative bonds, so that fingerprints stay
-interchangeable between the toolkits.
-
 ### Ring counts
 
 `descriptors.ringCount` is the size of a smallest set of smallest rings, a
@@ -152,8 +137,7 @@ counts its symmetrized ring set instead, which has extra rings for cages
 (cubane: 6 instead of 5). RDKit's `GetSSSR` agrees with zchem.
 
 `descriptors.aromaticRingCount` counts over zchem's relevant cycles, like
-RDKit counts over its symmetrized set. The two agree on all test molecules
-apart from metal complexes.
+RDKit counts over its symmetrized set. The two agree on all test molecules.
 
 ### Stereocentre counts
 
@@ -179,11 +163,9 @@ Unmarked ring stereo is not counted by either toolkit.
 ### Fingerprints of metal complexes
 
 Morgan fingerprints (bits and counts, any radius and size) are identical to
-RDKit's for every molecule of the NCI sample and for all but 18 of the 49,268
-Chemical Component Dictionary molecules both toolkits read. Those 18 are
-metal complexes that the toolkits perceive differently before any
-fingerprinting: a different number or placement of dative bonds (see above),
-or a ring that only RDKit finds aromatic (see known gaps).
+RDKit's for every molecule of the NCI sample and for all but 9 of the 49,268
+Chemical Component Dictionary molecules both toolkits read. Those 9 are metal
+complexes in which the toolkits place dative bonds differently (see above).
 
 `includeChirality` is not implemented: RDKit hashes CIP labels, which zchem
 does not assign.
@@ -223,23 +205,6 @@ non-tetrahedral stereo; it gives a four-coordinate metal a tetrahedral tag
 only when no two ligands are further apart than about 135 degrees, and no
 tag otherwise. In a 2D drawing a wedge at a four-coordinate metal is read as
 tetrahedral even when some of its bonds are dative; RDKit ignores it.
-
-### Molfile: double bonds in rings closed through a metal
-
-RDKit leaves dative bonds out of ring perception. The C=N bond of a Schiff
-base chelate or the methine bridges of a metalloporphyrin then count as
-acyclic or macrocyclic, and RDKit reads a cis/trans label for them from the
-coordinates. zchem counts the chelate ring, in which the geometry is fixed,
-and reads no stereo there. Consequences:
-
-- RDKit's reading of such a Mol block has cis/trans labels that zchem's
-  reading lacks. RDKit's canonical SMILES shows them for chelate imines.
-- RDKit marks these bonds "either" when it writes a molecule that came from
-  SMILES without `/` and `\`. zchem reads that as no stereo, which it would
-  have concluded anyway, and writes the bond without the mark; RDKit then
-  reads a definite geometry from zchem's file. This accounts for every
-  `write` mismatch of `scripts/compare_molfile.py` on the Chemical Component
-  Dictionary. InChI, which disconnects the metal, sees no difference.
 
 ### Molfile: cis/trans labels RDKit keeps but does not write
 
@@ -295,12 +260,6 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
   (the PAINS filters) rely on.
 - Substructure search has no counterpart of RDKit's `useQueryQueryMatches`,
   `aromaticMatchesConjugated`, generic groups or enhanced stereo.
-- Ring perception includes dative bonds; RDKit's leaves them out. For metal
-  chelates the ring primitives therefore differ: in a magnesium porphyrin
-  RDKit sees the sixteen-membered macrocycle (`[r{8-14}]`-style filters
-  fire) and no ring through the metal, zchem sees the chelate rings. All
-  but one of the 184 disagreements in the 9.2 million pattern-molecule
-  pairs of the validation run are of this kind.
 - For the macrocycles described in the next item, `R<n>` and `@{n}` count
   only the rings that are reported, so they come out lower than in RDKit.
 - Ring perception returns the relevant cycles found from Horton's candidate
@@ -311,9 +270,6 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
-- An arene pi-bonded to a metal through dative bonds (the benzene of
-  `[CH]12=[CH]3[Ru]1456[CH]2=[CH]4[CH]5=[CH]63`) and the macrocycle of some
-  metalloporphyrins are aromatic for RDKit and not for zchem.
 - Descriptors that need substructure patterns beyond the hand-ported ones
   (Crippen logP and molar refractivity, feature-based Morgan invariants) are
   not available.

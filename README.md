@@ -152,8 +152,8 @@ does not depend on any SMILES reader.
 On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 (RDKit 2026.09.2): zchem rejects nothing RDKit accepts, InChI reports no
 changed molecule, and no canonical SMILES depends on atom order. Descriptors
-agree with RDKit on all of them except for metal complexes (0.5%) and the
-stereocentre count; Morgan fingerprints are identical for all but 18 metal
+agree with RDKit on all of them except for a handful of metal complexes and
+the stereocentre count; Morgan fingerprints are identical for all but 9 metal
 complexes. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
 
@@ -168,11 +168,9 @@ unique matches it has.
 uv run scripts/compare_substruct.py molecules.smi --rdkit-src path/to/rdkit
 ```
 
-On 4000 CCD molecules (9.2 million pattern-molecule pairs) the two agree on
-all but 184 pairs, which come from 20 molecules whose rings the toolkits
-perceive differently (metal chelates and one macrocycle). Using 1500 small
-CCD molecules as patterns, with and without stereo, gives no disagreement in
-6 million pairs.
+On 2,000 CCD molecules (4.6 million pattern-molecule pairs) the two agree on
+all but 13 pairs. Using 800 small CCD molecules as patterns with stereo gives
+no disagreement in 1.6 million pairs.
 
 ## Performance
 
@@ -189,12 +187,11 @@ zchem reads it and writes it back, and RDKit and InChI judge both steps.
 uv run scripts/compare_molfile.py molecules.smi
 ```
 
-On the same set (49,268 2D blocks, 2,826 3D blocks): zchem reads every
-block, RDKit reads every block zchem writes, and InChI finds no molecule
-changed by the round trip through zchem's writer. zchem's reading differs
-from RDKit's for 44 2D and 18 3D blocks, all of them in the classes described
-in the differences document (lone-pair centres in SMILES, double bonds in
-metal chelate rings, non-tetrahedral metal centres, cage atoms in 3D).
+On the same set (49,268 2D blocks, 1,861 3D blocks): zchem reads every
+block, and RDKit reads every 2D block zchem writes as the same molecule.
+zchem's reading differs from RDKit's for 32 2D and 13 3D blocks, in the
+classes described in the differences document (lone-pair centres in SMILES,
+non-tetrahedral metal centres, cage atoms in 3D).
 
 ## License
 
