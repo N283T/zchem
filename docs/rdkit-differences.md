@@ -336,4 +336,9 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
   atom parity field, S-groups and atom aliases are not read; the first means
   every wedge is read as absolute configuration.
 - With 3D coordinates there is no way to write an unspecified centre: the
-  geometry always shows one configuration.
+  geometry always shows one configuration. This can also bring back stereo
+  that was unspecified on reading: a double bond marked "either" next to a
+  spiro atom is read without stereo, the spiro atom alone then means nothing
+  and is dropped, but zchem's own 3D block shows both and reading it again
+  finds a pair of marks that do mean something. Seen once in 1,861 embedded
+  CCD molecules.
