@@ -16,8 +16,9 @@ pub const BondIdx = u32;
 ///
 /// Looking from the first neighbour towards the atom, the remaining
 /// neighbours run counter-clockwise (`ccw`, SMILES `@`) or clockwise (`cw`,
-/// SMILES `@@`). The neighbour order is the atom's bond list, with a single
-/// implicit hydrogen (if present) counted as the last neighbour.
+/// SMILES `@@`). The neighbour order is the atom's bond list, followed by an
+/// implicit hydrogen if the atom has one, followed by a lone pair if that
+/// still leaves fewer than four positions.
 pub const ChiralTag = enum(u2) {
     none,
     ccw,
