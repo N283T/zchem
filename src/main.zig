@@ -10,6 +10,8 @@ const usage_text =
     \\  zchem desc [FILE]
     \\  zchem fp [options] [FILE]
     \\  zchem sim [options] QUERY_SMILES [FILE]
+    \\  zchem match [options] SMARTS [FILE]
+    \\  zchem match [options] -f PATTERNS [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -19,6 +21,7 @@ const usage_text =
     \\  fp       Write the Morgan fingerprint of each molecule.
     \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
     \\           Morgan fingerprint, followed by a tab and the input line.
+    \\  match    Print the lines whose molecule contains the SMARTS pattern.
     \\
     \\Every command reads one SMILES per line. Text after the first whitespace
     \\on a line (a name or other columns) is copied through unchanged after
@@ -43,11 +46,26 @@ const usage_text =
     \\  --dice          Dice instead of Tanimoto similarity
     \\  --counts        Compare unfolded count fingerprints instead of bits
     \\
-    \\  -h, --help      Show this help
+    \\Options for match:
+    \\  -c, --count         Print every line, preceded by its number of matches
+    \\                      and a tab, instead of selecting lines
+    \\  -v, --invert-match  Print the lines that do not match
+    \\  -f, --file PATTERNS Read patterns from a file, one per line (text after
+    \\                      whitespace, blank lines and lines starting with
+    \\                      '#' are ignored). A line is selected if any pattern
+    \\                      matches; --count prints one column per pattern
+    \\  --smiles            Patterns are SMILES, used as queries the way RDKit
+    \\                      uses a molecule (element, charge and bond order)
+    \\  --chirality         Stereo written in the pattern must match
+    \\  --no-uniquify       Count every mapping, not every set of atoms
+    \\  --max-matches N     Stop counting at N matches (default 1000)
+    \\  --timing            Report the time spent matching on standard error
+    \\  -h, --help          Show this help
     \\
     \\FILE defaults to standard input ("-"). Lines that fail to parse are
-    \\reported on standard error and written with empty output fields; the
-    \\exit status is 2 if any line failed.
+    \\reported on standard error and written with empty output fields (match
+    \\skips them; with --count the count is left empty). The exit status is 2
+    \\if any line or pattern failed.
     \\
 ;
 
@@ -83,6 +101,7 @@ fn run(init: std.process.Init) !u8 {
         try stdout.writeAll(usage_text);
         return 0;
     }
+    if (std.mem.eql(u8, name, "match")) return match(init, args[2..], stdout, stderr);
     const command = std.meta.stringToEnum(Command, name) orelse {
         try stderr.print("zchem: unknown command '{s}'\n\n", .{name});
         try stderr.writeAll(usage_text);
@@ -475,4 +494,215 @@ fn sim(cli: *Cli) !u8 {
         handler.query_bits = words;
     }
     return cli.forEachLine(path, .{}, &handler);
+}
+
+const MatchPattern = struct {
+    text: []const u8,
+    /// Null when the pattern failed to parse.
+    query: ?zchem.Query,
+};
+
+fn parsePattern(gpa: std.mem.Allocator, text: []const u8, as_smiles: bool, diag: *zchem.Diagnostic) !zchem.Query {
+    if (!as_smiles) return zchem.parseSmarts(gpa, text, .{ .diagnostic = diag });
+    var m = try zchem.parseSmiles(gpa, text, .{ .diagnostic = diag });
+    defer m.deinit();
+    return zchem.queryFromMol(gpa, &m);
+}
+
+fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
+    const arena = init.arena.allocator();
+    var options: zchem.MatchOptions = .{};
+    var count = false;
+    var invert = false;
+    var as_smiles = false;
+    var timing = false;
+    var pattern_file: ?[]const u8 = null;
+    var positional: [2]?[]const u8 = .{ null, null };
+    var n_positional: usize = 0;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "-c") or std.mem.eql(u8, arg, "--count")) {
+            count = true;
+        } else if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--invert-match")) {
+            invert = true;
+        } else if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--file")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.writeAll("zchem match: --file needs a path\n");
+                return 1;
+            }
+            pattern_file = args[i];
+        } else if (std.mem.eql(u8, arg, "--smiles")) {
+            as_smiles = true;
+        } else if (std.mem.eql(u8, arg, "--chirality")) {
+            options.use_chirality = true;
+        } else if (std.mem.eql(u8, arg, "--no-uniquify")) {
+            options.uniquify = false;
+        } else if (std.mem.eql(u8, arg, "--max-matches")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.writeAll("zchem match: --max-matches needs a number\n");
+                return 1;
+            }
+            options.max_matches = std.fmt.parseInt(usize, args[i], 10) catch {
+                try stderr.print("zchem match: invalid number '{s}'\n", .{args[i]});
+                return 1;
+            };
+        } else if (std.mem.eql(u8, arg, "--timing")) {
+            timing = true;
+        } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+            try stdout.writeAll(usage_text);
+            return 0;
+        } else if (arg.len > 1 and arg[0] == '-') {
+            try stderr.print("zchem match: unknown option '{s}'\n", .{arg});
+            return 1;
+        } else if (n_positional < positional.len) {
+            positional[n_positional] = arg;
+            n_positional += 1;
+        } else {
+            try stderr.writeAll("zchem match: too many arguments\n");
+            return 1;
+        }
+    }
+    if (count and invert) {
+        try stderr.writeAll("zchem match: --count and --invert-match cannot be combined\n");
+        return 1;
+    }
+
+    const gpa = init.gpa;
+    var failures: usize = 0;
+    var patterns: std.ArrayList(MatchPattern) = .empty;
+    defer {
+        for (patterns.items) |*p| if (p.query) |*q| q.deinit();
+        patterns.deinit(gpa);
+    }
+    var path: ?[]const u8 = null;
+    if (pattern_file) |pf| {
+        if (n_positional > 1) {
+            try stderr.writeAll("zchem match: more than one input file\n");
+            return 1;
+        }
+        path = positional[0];
+        const text = Io.Dir.cwd().readFileAlloc(init.io, pf, arena, .unlimited) catch |err| {
+            try stderr.print("zchem match: cannot read '{s}': {s}\n", .{ pf, @errorName(err) });
+            return 1;
+        };
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t\r");
+            if (line.len == 0 or line[0] == '#') continue;
+            const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+            try patterns.append(gpa, .{ .text = line[0..end], .query = null });
+        }
+    } else {
+        const text = positional[0] orelse {
+            try stderr.writeAll("zchem match: missing pattern\n");
+            return 1;
+        };
+        path = positional[1];
+        try patterns.append(gpa, .{ .text = text, .query = null });
+    }
+    for (patterns.items, 0..) |*p, pi| {
+        var diag: zchem.Diagnostic = .{};
+        p.query = parsePattern(gpa, p.text, as_smiles, &diag) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => blk: {
+                failures += 1;
+                try stderr.print("pattern {d}: {s}", .{ pi + 1, @errorName(err) });
+                if (diag.pos) |pos| try stderr.print(" at position {d}", .{pos + 1});
+                if (diag.message.len > 0) try stderr.print(": {s}", .{diag.message});
+                try stderr.print(": {s}\n", .{p.text});
+                break :blk null;
+            },
+        };
+    }
+    // A single pattern that does not parse leaves nothing to search for.
+    if (pattern_file == null and failures > 0) return 1;
+
+    var file: Io.File = .stdin();
+    var close_file = false;
+    if (path) |p| {
+        if (!std.mem.eql(u8, p, "-")) {
+            file = Io.Dir.cwd().openFile(init.io, p, .{}) catch |err| {
+                try stderr.print("zchem match: cannot open '{s}': {s}\n", .{ p, @errorName(err) });
+                return 1;
+            };
+            close_file = true;
+        }
+    }
+    defer if (close_file) file.close(init.io);
+
+    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
+    defer gpa.free(read_buffer);
+    var file_reader = file.readerStreaming(init.io, read_buffer);
+    const reader = &file_reader.interface;
+
+    var line_arena = std.heap.ArenaAllocator.init(gpa);
+    defer line_arena.deinit();
+
+    var match_time: Io.Duration = .{ .nanoseconds = 0 };
+    var n_pairs: usize = 0;
+    var line_no: usize = 0;
+    while (true) {
+        const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
+            error.StreamTooLong => {
+                try stderr.print("zchem match: line {d} is too long\n", .{line_no + 1});
+                return 1;
+            },
+            else => return err,
+        } orelse break;
+        line_no += 1;
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const smiles_end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+        const smiles = line[0..smiles_end];
+
+        _ = line_arena.reset(.retain_capacity);
+        const allocator = line_arena.allocator();
+        var diag: zchem.Diagnostic = .{};
+        var m = zchem.parseSmiles(allocator, smiles, .{ .diagnostic = &diag }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try stderr.print("line {d}: {s}", .{ line_no, @errorName(err) });
+                if (diag.pos) |pos| try stderr.print(" at position {d}", .{pos + 1});
+                if (diag.atom) |atom| try stderr.print(" at atom {d}", .{atom + 1});
+                if (diag.message.len > 0) try stderr.print(": {s}", .{diag.message});
+                try stderr.print(": {s}\n", .{smiles});
+                if (count) {
+                    for (patterns.items) |_| try stdout.writeByte('\t');
+                    try stdout.writeAll(line);
+                    try stdout.writeByte('\n');
+                }
+                continue;
+            },
+        };
+
+        const start: Io.Timestamp = if (timing) .now(init.io, .awake) else .zero;
+        var target = try zchem.substructure.Target.init(allocator, &m);
+        var any = false;
+        for (patterns.items) |*p| {
+            const q = if (p.query) |*q| q else {
+                if (count) try stdout.writeByte('\t');
+                continue;
+            };
+            if (count) {
+                try stdout.print("{d}\t", .{try target.countMatches(q, options)});
+            } else if (!any) {
+                any = try target.hasMatch(q, options);
+            } else continue;
+            n_pairs += 1;
+        }
+        if (timing) match_time.nanoseconds += start.untilNow(init.io, .awake).nanoseconds;
+        if (count or any != invert) {
+            try stdout.writeAll(line);
+            try stdout.writeByte('\n');
+        }
+    }
+    if (timing) {
+        const seconds = @as(f64, @floatFromInt(match_time.nanoseconds)) / 1e9;
+        const rate = if (seconds > 0) @as(f64, @floatFromInt(n_pairs)) / seconds else 0;
+        try stderr.print("matched {d} pattern-molecule pairs in {d:.3} s ({d:.0} pairs/s)\n", .{ n_pairs, seconds, rate });
+    }
+    return if (failures > 0) 2 else 0;
 }

@@ -92,7 +92,7 @@ fn isConjugationCandidate(mol: *const Mol, atom: AtomIdx) bool {
 
 /// Marks conjugated bonds: aromatic bonds, and bonds around an atom that
 /// joins a multiple bond to another pi-capable atom.
-fn findConjugatedBonds(mol: *const Mol, conjugated: []bool) void {
+pub fn findConjugatedBonds(mol: *const Mol, conjugated: []bool) void {
     for (mol.bonds.items, conjugated) |b, *c| c.* = b.is_aromatic;
     for (0..mol.numAtoms()) |i| {
         const atom: AtomIdx = @intCast(i);
@@ -115,7 +115,7 @@ fn findConjugatedBonds(mol: *const Mol, conjugated: []bool) void {
     }
 }
 
-fn hasConjugatedBond(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
+pub fn hasConjugatedBond(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
     for (mol.bondsOf(atom)) |bi| {
         if (conjugated[bi]) return true;
     }
@@ -123,7 +123,7 @@ fn hasConjugatedBond(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) b
 }
 
 /// Sigma bonds plus lone pairs (plus radicals when below an octet).
-fn stericNumber(mol: *const Mol, atom: AtomIdx) i32 {
+pub fn stericNumber(mol: *const Mol, atom: AtomIdx) i32 {
     const a = mol.atoms.items[atom];
     var deg = totalDegree(mol, atom);
     for (mol.bondsOf(atom)) |bi| {
