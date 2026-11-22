@@ -131,21 +131,18 @@ fn findRingBonds(allocator: Allocator, mol: *const Mol, in_ring: []bool) Allocat
                 if (stack.items.len > 0) {
                     const parent = stack.items[stack.items.len - 1].atom;
                     low[parent] = @min(low[parent], low[done.atom]);
-                    // The tree edge to `done` is a bridge iff nothing below
-                    // reaches back to the parent or above.
+                    // The tree edge to `done` is a bridge unless something
+                    // at or below `done` reaches back to the parent or above.
                     if (low[done.atom] <= disc[parent]) in_ring[done.parent_bond] = true;
                 }
             }
         }
     }
-    // Back edges are always in a ring; tree edges were handled above. A back
-    // edge is any bond joining two visited atoms that is not a bridge, and
-    // every non-tree edge closes a cycle with tree edges already marked, so
-    // mark the remaining ones by checking the bridge condition symmetrically.
+    // Non-tree edges close a cycle by definition. In an undirected DFS they
+    // always join a vertex to one of its ancestors, so the same test holds
+    // for them with the deeper endpoint in the role of the child.
     for (mol.bonds.items, 0..) |b, i| {
         if (in_ring[i]) continue;
-        // A bridge is a tree edge with low[child] > disc[parent]. Anything
-        // else is cyclic.
         const child: AtomIdx = if (disc[b.begin] > disc[b.end]) b.begin else b.end;
         const parent = b.other(child);
         if (low[child] <= disc[parent]) in_ring[i] = true;

@@ -65,11 +65,22 @@ on atom order.
 uv run scripts/compare_rdkit.py molecules.smi
 ```
 
+`scripts/compare_ccd_inchi.py` goes one step further and compares both
+toolkits against the InChI stored in the Chemical Component Dictionary, which
+does not depend on any SMILES reader.
+
 On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 (RDKit 2026.09.2): zchem rejects nothing RDKit accepts, InChI reports no
 changed molecule, and no canonical SMILES depends on atom order. The
 remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
+
+## Performance
+
+Reading, perceiving and writing canonical SMILES for the 49,540 CCD
+components takes 1.2 s on an Apple M2 Max (single thread, `ReleaseFast`),
+about 40,000 molecules per second. RDKit 2026.09.2 needs 5.6 s for the same
+work from Python (`scripts/bench.py`).
 
 ## License
 

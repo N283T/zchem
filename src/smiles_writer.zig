@@ -17,7 +17,6 @@ const element = @import("element.zig");
 const canon = @import("canon.zig");
 
 const Mol = mol_mod.Mol;
-const Atom = mol_mod.Atom;
 const AtomIdx = mol_mod.AtomIdx;
 const BondIdx = mol_mod.BondIdx;
 
@@ -217,7 +216,7 @@ const Writer = struct {
         };
         std.mem.sort(BondIdx, stereo_bonds.items, KeyCtx{ .w = self }, KeyCtx.lessThan);
 
-        const Constraint = struct { a: BondIdx, b: BondIdx, differ: bool, source: BondIdx };
+        const Constraint = struct { a: BondIdx, b: BondIdx, differ: bool };
         var constraints: std.ArrayList(Constraint) = .empty;
         var is_var = std.AutoArrayHashMapUnmanaged(BondIdx, void).empty;
 
@@ -264,7 +263,7 @@ const Writer = struct {
             // bond atom the sense flips when the bond is written towards it.
             const fx = self.bond_from[bx] != b.begin;
             const fy = self.bond_from[by] != b.end;
-            try constraints.append(self.arena, .{ .a = bx, .b = by, .differ = (!cis) != (fx != fy), .source = db });
+            try constraints.append(self.arena, .{ .a = bx, .b = by, .differ = (!cis) != (fx != fy) });
         }
         // Two marked substituents on the same atom point to opposite sides.
         for (stereo_bonds.items) |db| {
@@ -276,7 +275,7 @@ const Writer = struct {
                     if (first) |f| {
                         const ff = self.bond_from[f] != end;
                         const fb = self.bond_from[bi] != end;
-                        try constraints.append(self.arena, .{ .a = f, .b = bi, .differ = !(ff != fb), .source = db });
+                        try constraints.append(self.arena, .{ .a = f, .b = bi, .differ = !(ff != fb) });
                     } else first = bi;
                 }
             }
