@@ -113,9 +113,9 @@ const Parser = struct {
                 },
                 'A'...'Z', 'a'...'z' => try self.organicAtom(),
                 '-' => {
+                    // `A->B`: A donates to B, stored with begin = A.
                     if (self.peekAt(1) == '>') {
                         try self.setBond(.dative, .none, 2);
-                        // `A->B`: A donates to B, stored begin=A.
                     } else try self.setBond(.single, .none, 1);
                 },
                 '<' => {
