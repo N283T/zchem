@@ -75,6 +75,13 @@ changed molecule, and no canonical SMILES depends on atom order. The
 remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
 
+## Performance
+
+Reading, perceiving and writing canonical SMILES for the 49,540 CCD
+components takes 1.2 s on an Apple M2 Max (single thread, `ReleaseFast`),
+about 40,000 molecules per second. RDKit 2026.09.2 needs 5.6 s for the same
+work from Python (`scripts/bench.py`).
+
 ## License
 
 MIT. Element data and several algorithms are derived from RDKit (BSD-3-Clause);

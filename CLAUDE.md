@@ -33,6 +33,7 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
   `src/testdata/ccd_sample.tsv` (regenerate with `scripts/update_golden.py`
   after a deliberate change to the canonical form, and review the diff)
 - `scripts/compare_rdkit.py` — differential test against RDKit and InChI
+- `scripts/bench.py` — throughput against RDKit
 - `scripts/compare_ccd_inchi.py` — ground-truth check against InChI stored in the CCD
 - `docs/rdkit-differences.md` — where zchem disagrees with RDKit and why
 
