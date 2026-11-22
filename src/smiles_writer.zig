@@ -73,7 +73,10 @@ const Writer = struct {
     sorted_start: []u32,
     sorted: []BondIdx,
 
+    /// Written direction of each bond, followed by one entry per atom for a
+    /// hydrogen written out to carry a mark.
     dir: []Dir,
+    info: ?*const @import("rings.zig").RingInfo = null,
     digit_of: []u32,
     digit_used: std.ArrayList(bool) = .empty,
 
@@ -95,7 +98,7 @@ const Writer = struct {
             .openings = try arena.alloc(std.ArrayList(BondIdx), n),
             .sorted_start = try arena.alloc(u32, n + 1),
             .sorted = try arena.alloc(BondIdx, nb * 2),
-            .dir = try arena.alloc(Dir, nb),
+            .dir = try arena.alloc(Dir, nb + n),
             .digit_of = try arena.alloc(u32, nb),
         };
         @memset(self.visited, false);
@@ -185,6 +188,67 @@ const Writer = struct {
         return o == .single or o == .aromatic;
     }
 
+    /// A double bond that could be cis or trans but carries no mark. Direction
+    /// marks must not end up on both of its ends, or a reader would take it
+    /// as specified.
+    fn isOpenDoubleBond(self: *const Writer, bi: BondIdx) bool {
+        const b = self.mol.bonds.items[bi];
+        if (b.order != .double or b.stereo != .none) return false;
+        if (self.info) |info| {
+            const size = info.minBondRingSize(bi);
+            if (size != 0 and size < 8) return false;
+        }
+        for ([_]AtomIdx{ b.begin, b.end }) |end| {
+            const d = self.mol.degree(end);
+            if (d < 2 or d > 3) return false;
+        }
+        return true;
+    }
+
+    /// Variable index of the hydrogen written out on `atom` to carry a mark.
+    fn hydrogenVar(self: *const Writer, atom: AtomIdx) u32 {
+        return self.mol.numBonds() + atom;
+    }
+
+    fn isHydrogenVar(self: *const Writer, v: u32) bool {
+        return v >= self.mol.numBonds();
+    }
+
+    /// Atom a direction variable is written from.
+    fn varFrom(self: *const Writer, v: u32) AtomIdx {
+        return if (self.isHydrogenVar(v)) v - self.mol.numBonds() else self.bond_from[v];
+    }
+
+    /// Position of a direction variable in the output.
+    fn varKey(self: *const Writer, v: u32) u64 {
+        if (!self.isHydrogenVar(v)) return self.bondKey(v);
+        return (@as(u64, self.preorder[v - self.mol.numBonds()]) << 33) | 0x1_FFFF_FFFF;
+    }
+
+    const StereoEnd = struct {
+        bond: BondIdx,
+        atom: AtomIdx,
+        /// Direction variable chosen to carry this end's mark.
+        carrier: u32 = none,
+        /// Carriers found to cause trouble and not to be chosen again.
+        banned: [3]u32 = @splat(none),
+
+        fn isBanned(self: StereoEnd, v: u32) bool {
+            return std.mem.indexOfScalar(u32, &self.banned, v) != null;
+        }
+
+        fn ban(self: *StereoEnd, v: u32) void {
+            for (&self.banned) |*slot| {
+                if (slot.* == none) {
+                    slot.* = v;
+                    return;
+                }
+            }
+        }
+    };
+
+    const Constraint = struct { a: u32, b: u32, differ: bool };
+
     fn hasMultipleBond(self: *const Writer, atom: AtomIdx) bool {
         for (self.mol.bondsOf(atom)) |bi| {
             switch (self.mol.bonds.items[bi].order) {
@@ -195,116 +259,221 @@ const Writer = struct {
         return false;
     }
 
+    /// Picks the carrier for one end: a bond already carrying a mark for
+    /// another double bond (it must be shared), then any other single bond,
+    /// then a hydrogen written out for the purpose.
+    fn chooseCarrier(self: *const Writer, end: StereoEnd, used: *const std.AutoArrayHashMapUnmanaged(u32, void)) u32 {
+        var best: u32 = none;
+        var best_score: u8 = 0;
+        for (self.mol.bondsOf(end.atom)) |bi| {
+            if (bi == end.bond or !self.isDirectionCandidate(bi) or end.isBanned(bi)) continue;
+            // A bond leading to another multiple bond is the last choice
+            // among the single bonds: it is the one that can clash.
+            const score: u8 = if (used.contains(bi))
+                3
+            else if (!self.hasMultipleBond(self.mol.neighbor(end.atom, bi)))
+                2
+            else
+                1;
+            if (score > best_score or (score == best_score and self.bondKey(bi) < self.bondKey(best))) {
+                best = bi;
+                best_score = score;
+            }
+        }
+        if (best != none) return best;
+        const h = self.hydrogenVar(end.atom);
+        if (self.mol.atoms.items[end.atom].totalHs() == 1 and !end.isBanned(h)) return h;
+        return none;
+    }
+
+    /// Moves an end to another carrier: another single bond, or with
+    /// `allow_hydrogen` a hydrogen written out for the purpose. Returns
+    /// false if there is none.
+    fn recarry(self: *const Writer, end: *StereoEnd, allow_hydrogen: bool) bool {
+        if (end.carrier == none) return false;
+        var trial = end.*;
+        trial.ban(end.carrier);
+        if (!allow_hydrogen) trial.ban(self.hydrogenVar(end.atom));
+        const empty: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
+        const next = self.chooseCarrier(trial, &empty);
+        if (next == none) return false;
+        end.ban(end.carrier);
+        end.carrier = next;
+        return true;
+    }
+
+    /// Repairs a clash by moving the mark of one of the ends carried by `a`
+    /// or `b`. Another bond is tried before a hydrogen: other readers move a
+    /// hydrogen's mark onto the neighbouring bond, which may be the very bond
+    /// being avoided.
+    fn moveOneOf(self: *const Writer, ends: []StereoEnd, a: u32, b: u32) bool {
+        for ([_]bool{ false, true }) |allow_hydrogen| {
+            for (ends) |*end| {
+                if (end.carrier != a and end.carrier != b) continue;
+                if (self.recarry(end, allow_hydrogen)) return true;
+            }
+        }
+        return false;
+    }
+
     /// Chooses `/` and `\` marks realising every stereo double bond among
-    /// `atoms`. Each chosen single bond is a boolean unknown (its written
-    /// direction) and each double bond relates two of them, so this is a
-    /// system of parity constraints solved by propagation.
+    /// `atoms`. Each marked bond is a boolean unknown (its written direction)
+    /// and each double bond relates two of them, so this is a system of
+    /// parity constraints solved by propagation.
+    ///
+    /// Two things can go wrong with a first choice of bonds to mark, and both
+    /// are repaired by moving a mark elsewhere, in the last resort onto a
+    /// hydrogen written out as an atom:
+    /// - an unmarked double bond gets marks on both ends and would be read as
+    ///   specified;
+    /// - the constraints contradict each other, as around a conjugated ring
+    ///   with an odd number of trans bonds.
     fn assignDirections(self: *Writer, atoms: []const AtomIdx) Allocator.Error!void {
         const bonds = self.mol.bonds.items;
         var stereo_bonds: std.ArrayList(BondIdx) = .empty;
+        var open_bonds: std.ArrayList(BondIdx) = .empty;
         for (atoms) |a| {
             for (self.mol.bondsOf(a)) |bi| {
-                if (bonds[bi].stereo != .none and bonds[bi].begin == a) try stereo_bonds.append(self.arena, bi);
+                if (bonds[bi].begin != a) continue;
+                if (bonds[bi].stereo != .none) try stereo_bonds.append(self.arena, bi);
+                if (self.isOpenDoubleBond(bi)) try open_bonds.append(self.arena, bi);
             }
         }
         if (stereo_bonds.items.len == 0) return;
         const KeyCtx = struct {
             w: *const Writer,
-            fn lessThan(c: @This(), a: BondIdx, b: BondIdx) bool {
-                return c.w.bondKey(a) < c.w.bondKey(b);
+            fn lessThan(c: @This(), a: u32, b: u32) bool {
+                return c.w.varKey(a) < c.w.varKey(b);
             }
         };
         std.mem.sort(BondIdx, stereo_bonds.items, KeyCtx{ .w = self }, KeyCtx.lessThan);
 
-        const Constraint = struct { a: BondIdx, b: BondIdx, differ: bool };
+        const ends = try self.arena.alloc(StereoEnd, stereo_bonds.items.len * 2);
+        for (stereo_bonds.items, 0..) |db, i| {
+            ends[2 * i] = .{ .bond = db, .atom = bonds[db].begin };
+            ends[2 * i + 1] = .{ .bond = db, .atom = bonds[db].end };
+        }
+        {
+            var used: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
+            for (ends) |*end| {
+                end.carrier = self.chooseCarrier(end.*, &used);
+                if (end.carrier != none) try used.put(self.arena, end.carrier, {});
+            }
+        }
+
         var constraints: std.ArrayList(Constraint) = .empty;
-        var is_var = std.AutoArrayHashMapUnmanaged(BondIdx, void).empty;
-
-        // One marked substituent per double-bond end. Prefer a bond already
-        // marked for a neighbouring double bond (it has to be shared), then
-        // one that does not lead to another multiple bond, so that unrelated
-        // double bonds are not given a geometry by accident.
-        var chosen = std.AutoHashMapUnmanaged(u64, BondIdx).empty;
-        for (stereo_bonds.items) |db| {
-            const ends = [2]AtomIdx{ bonds[db].begin, bonds[db].end };
+        var vars: std.ArrayList(u32) = .empty;
+        var queue: std.ArrayList(u32) = .empty;
+        var attempts: usize = 0;
+        while (true) : (attempts += 1) {
+            constraints.clearRetainingCapacity();
+            vars.clearRetainingCapacity();
+            @memset(self.dir, .unset);
             for (ends) |end| {
-                var best: ?BondIdx = null;
-                var best_score: u8 = 0;
-                for (self.mol.bondsOf(end)) |bi| {
-                    if (bi == db or !self.isDirectionCandidate(bi)) continue;
-                    var score: u8 = 1;
-                    if (is_var.contains(bi)) {
-                        score = 3;
-                    } else if (!self.hasMultipleBond(self.mol.neighbor(end, bi))) {
-                        score = 2;
-                    }
-                    if (best == null or score > best_score or
-                        (score == best_score and self.bondKey(bi) < self.bondKey(best.?)))
-                    {
-                        best = bi;
-                        best_score = score;
-                    }
+                if (end.carrier != none and std.mem.indexOfScalar(u32, vars.items, end.carrier) == null) {
+                    try vars.append(self.arena, end.carrier);
                 }
-                const pick = best orelse continue;
-                try is_var.put(self.arena, pick, {});
-                try chosen.put(self.arena, (@as(u64, db) << 32) | end, pick);
             }
-        }
+            std.mem.sort(u32, vars.items, KeyCtx{ .w = self }, KeyCtx.lessThan);
 
-        for (stereo_bonds.items) |db| {
-            const b = bonds[db];
-            const bx = chosen.get((@as(u64, db) << 32) | b.begin) orelse continue;
-            const by = chosen.get((@as(u64, db) << 32) | b.end) orelse continue;
-            // Stereo relative to the chosen substituents.
-            var cis = b.stereo == .cis;
-            if (self.mol.neighbor(b.begin, bx) != b.stereo_atoms[0]) cis = !cis;
-            if (self.mol.neighbor(b.end, by) != b.stereo_atoms[1]) cis = !cis;
-            // Directions are written from `bond_from`; seen from the double
-            // bond atom the sense flips when the bond is written towards it.
-            const fx = self.bond_from[bx] != b.begin;
-            const fy = self.bond_from[by] != b.end;
-            try constraints.append(self.arena, .{ .a = bx, .b = by, .differ = (!cis) != (fx != fy) });
-        }
-        // Two marked substituents on the same atom point to opposite sides.
-        for (stereo_bonds.items) |db| {
-            const ends = [2]AtomIdx{ bonds[db].begin, bonds[db].end };
+            // Across each double bond.
+            for (stereo_bonds.items, 0..) |db, i| {
+                const b = bonds[db];
+                const cx = ends[2 * i].carrier;
+                const cy = ends[2 * i + 1].carrier;
+                if (cx == none or cy == none) continue;
+                // Stereo relative to the carriers; a hydrogen is never the
+                // stored reference atom, so it counts as "the other one".
+                var cis = b.stereo == .cis;
+                if (self.isHydrogenVar(cx) or self.mol.neighbor(b.begin, cx) != b.stereo_atoms[0]) cis = !cis;
+                if (self.isHydrogenVar(cy) or self.mol.neighbor(b.end, cy) != b.stereo_atoms[1]) cis = !cis;
+                // Directions are written from `varFrom`; seen from the double
+                // bond atom the sense flips when the bond is written towards it.
+                const fx = self.varFrom(cx) != b.begin;
+                const fy = self.varFrom(cy) != b.end;
+                try constraints.append(self.arena, .{ .a = cx, .b = cy, .differ = (!cis) != (fx != fy) });
+            }
+            // Two marks on the same atom point to opposite sides.
             for (ends) |end| {
-                var first: ?BondIdx = null;
-                for (self.mol.bondsOf(end)) |bi| {
-                    if (bi == db or !is_var.contains(bi)) continue;
-                    if (first) |f| {
-                        const ff = self.bond_from[f] != end;
-                        const fb = self.bond_from[bi] != end;
-                        try constraints.append(self.arena, .{ .a = f, .b = bi, .differ = !(ff != fb) });
-                    } else first = bi;
-                }
-            }
-        }
-
-        // Propagate, starting each component from its first written bond.
-        const vars = try self.arena.dupe(BondIdx, is_var.keys());
-        std.mem.sort(BondIdx, vars, KeyCtx{ .w = self }, KeyCtx.lessThan);
-        var queue: std.ArrayList(BondIdx) = .empty;
-        for (vars) |seed| {
-            if (self.dir[seed] != .unset) continue;
-            self.dir[seed] = .up;
-            queue.clearRetainingCapacity();
-            try queue.append(self.arena, seed);
-            var head: usize = 0;
-            while (head < queue.items.len) : (head += 1) {
-                const cur = queue.items[head];
-                for (constraints.items) |c| {
-                    const other = if (c.a == cur) c.b else if (c.b == cur) c.a else continue;
-                    const want: Dir = if (c.differ == (self.dir[cur] == .up)) .down else .up;
-                    if (self.dir[other] == .unset) {
-                        self.dir[other] = want;
-                        try queue.append(self.arena, other);
+                var first: u32 = none;
+                for (vars.items) |v| {
+                    const at_end = if (self.isHydrogenVar(v))
+                        self.varFrom(v) == end.atom
+                    else
+                        v != end.bond and (bonds[v].begin == end.atom or bonds[v].end == end.atom);
+                    if (!at_end) continue;
+                    if (first == none) {
+                        first = v;
+                        continue;
                     }
-                    // A conflicting requirement would need marks on other
-                    // substituents; the first assignment wins.
+                    const ff = self.varFrom(first) != end.atom;
+                    const fb = self.varFrom(v) != end.atom;
+                    try constraints.append(self.arena, .{ .a = first, .b = v, .differ = !(ff != fb) });
                 }
             }
+
+            // Propagate, starting each component from its first written mark.
+            var conflict: ?Constraint = null;
+            for (vars.items) |seed| {
+                if (self.dir[seed] != .unset) continue;
+                self.dir[seed] = .up;
+                queue.clearRetainingCapacity();
+                try queue.append(self.arena, seed);
+                var head: usize = 0;
+                while (head < queue.items.len) : (head += 1) {
+                    const cur = queue.items[head];
+                    for (constraints.items) |c| {
+                        const other = if (c.a == cur) c.b else if (c.b == cur) c.a else continue;
+                        const want: Dir = if (c.differ == (self.dir[cur] == .up)) .down else .up;
+                        if (self.dir[other] == .unset) {
+                            self.dir[other] = want;
+                            try queue.append(self.arena, other);
+                        } else if (self.dir[other] != want and conflict == null) {
+                            conflict = c;
+                        }
+                    }
+                }
+            }
+
+            // Bounded: every repair bans one carrier of one end for good.
+            if (attempts > ends.len * 3) break;
+            var repaired = false;
+            if (conflict) |c| {
+                repaired = self.moveOneOf(ends, c.a, c.b);
+                if (!repaired) {
+                    // Any mark in the molecule may be part of the cycle.
+                    for ([_]bool{ false, true }) |allow_hydrogen| {
+                        for (ends) |*end| {
+                            if (self.isHydrogenVar(end.carrier)) continue;
+                            if (self.recarry(end, allow_hydrogen)) {
+                                repaired = true;
+                                break;
+                            }
+                        }
+                        if (repaired) break;
+                    }
+                }
+            } else {
+                for (open_bonds.items) |ob| {
+                    const marked_a = self.markedAt(bonds[ob].begin, ob);
+                    const marked_b = self.markedAt(bonds[ob].end, ob);
+                    if (marked_a == none or marked_b == none) continue;
+                    if (self.moveOneOf(ends, marked_a, marked_b)) {
+                        repaired = true;
+                        break;
+                    }
+                }
+            }
+            if (!repaired) break;
         }
+    }
+
+    /// A marked single bond at `atom` other than `skip`, or `none`.
+    fn markedAt(self: *const Writer, atom: AtomIdx, skip: BondIdx) u32 {
+        for (self.mol.bondsOf(atom)) |bi| {
+            if (bi != skip and self.dir[bi] != .unset) return bi;
+        }
+        return none;
     }
 
     fn bondSymbol(self: *const Writer, bi: BondIdx) []const u8 {
@@ -404,7 +573,9 @@ const Writer = struct {
             .cw => try self.out.appendSlice(gpa, "@@"),
         }
         if (bracket) {
-            const hs = a.totalHs();
+            // A hydrogen written out as an atom is not counted again.
+            const written: u8 = @intFromBool(self.dir[self.hydrogenVar(idx)] != .unset);
+            const hs = a.totalHs() - written;
             if (hs > 0) {
                 try self.out.append(gpa, 'H');
                 if (hs > 1) try self.out.print(gpa, "{d}", .{hs});
@@ -455,6 +626,11 @@ const Writer = struct {
         // Digits closed here become free only after this atom, so the same
         // digit is never closed and reopened on one atom.
         for (self.closings[idx].items) |bi| self.digit_used.items[self.digit_of[bi] - 1] = false;
+        switch (self.dir[self.hydrogenVar(idx)]) {
+            .unset => {},
+            .up => try self.out.appendSlice(self.arena, "(/[H])"),
+            .down => try self.out.appendSlice(self.arena, "(\\[H])"),
+        }
     }
 
     fn writeFragment(self: *Writer, root: AtomIdx) Allocator.Error!void {
@@ -506,6 +682,13 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
     }
 
     var writer = try Writer.init(arena, mol, rank, options);
+    if (options.isomeric) {
+        for (mol.bonds.items) |b| {
+            if (b.stereo == .none) continue;
+            writer.info = try mol.ringInfo();
+            break;
+        }
+    }
 
     // Roots in rank order: each unvisited atom starts a new fragment.
     const by_rank = try arena.alloc(AtomIdx, n);
