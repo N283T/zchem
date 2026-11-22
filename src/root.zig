@@ -9,6 +9,7 @@
 //! defer allocator.free(smiles);
 //!
 //! const weight = zchem.descriptors.molWeight(&mol);
+//! const fp = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{});
 //! ```
 
 const std = @import("std");
@@ -26,6 +27,7 @@ pub const stereo = @import("stereo.zig");
 pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
 pub const descriptors = @import("descriptors.zig");
+pub const fingerprint = @import("fingerprint.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
