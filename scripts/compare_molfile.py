@@ -31,7 +31,8 @@ SMILES they were made from (informational).
 
 Usage:
     uv run scripts/compare_molfile.py FILE.smi [--limit N] [--embed N]
-                                      [--zchem PATH] [--out DIR] [--brief]
+                                      [--hs] [--v3000] [--zchem PATH]
+                                      [--out DIR] [--brief]
 """
 
 from __future__ import annotations
@@ -74,21 +75,21 @@ def inchi(mol: Chem.Mol | None) -> str | None:
         return None
 
 
-def block_2d(mol: Chem.Mol) -> str | None:
-    m = Chem.Mol(mol)
+def block_2d(mol: Chem.Mol, explicit_hs: bool, v3000: bool) -> str | None:
+    m = Chem.AddHs(mol) if explicit_hs else Chem.Mol(mol)
     try:
         AllChem.Compute2DCoords(m)
-        return Chem.MolToMolBlock(m)
+        return Chem.MolToMolBlock(m, forceV3000=v3000)
     except Exception:  # noqa: BLE001
         return None
 
 
-def block_3d(mol: Chem.Mol, seed: int) -> str | None:
+def block_3d(mol: Chem.Mol, seed: int, v3000: bool) -> str | None:
     m = Chem.AddHs(mol)
     try:
         if AllChem.EmbedMolecule(m, randomSeed=seed, maxAttempts=20) != 0:
             return None
-        return Chem.MolToMolBlock(m)
+        return Chem.MolToMolBlock(m, forceV3000=v3000)
     except Exception:  # noqa: BLE001
         return None
 
@@ -240,6 +241,8 @@ def main() -> None:
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--out", type=Path, default=Path("work/compare_molfile"))
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--hs", action="store_true", help="draw the 2D blocks with explicit hydrogens")
+    ap.add_argument("--v3000", action="store_true", help="have RDKit write V3000 blocks")
     ap.add_argument("--brief", action="store_true", help="one summary line per kind")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -260,7 +263,7 @@ def main() -> None:
 
     items_2d = []
     for i, m in enumerate(mols):
-        block = block_2d(m)
+        block = block_2d(m, args.hs, args.v3000)
         if block is not None:
             items_2d.append((i, str(i), block))
     compare("2d", items_2d, smiles, z_smi, r_smi, args, stats, failures)
@@ -276,7 +279,7 @@ def main() -> None:
         ]
         step = max(1, len(candidates) // args.embed)
         for i in candidates[::step][: args.embed]:
-            block = block_3d(mols[i], args.seed)
+            block = block_3d(mols[i], args.seed, args.v3000)
             if block is not None:
                 items_3d.append((i, str(i), block))
         compare("3d", items_3d, smiles, z_smi, r_smi, args, stats, failures)

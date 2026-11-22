@@ -310,6 +310,17 @@ pub fn assignChiralTagsFromWedges(allocator: Allocator, mol: *Mol, wedges: []con
     }
 }
 
+/// Whether two neighbours of `atom` are bonded to each other.
+fn inThreeRing(mol: *const Mol, atom: AtomIdx) bool {
+    const bonds = mol.bondsOf(atom);
+    for (bonds, 0..) |b1, i| {
+        for (bonds[i + 1 ..]) |b2| {
+            if (mol.bondBetween(mol.neighbor(atom, b1), mol.neighbor(atom, b2)) != null) return true;
+        }
+    }
+    return false;
+}
+
 /// Assigns chiral tags from a 3D geometry, by the sign of the volume spanned
 /// by the bonds of each atom. Valences must be current (`valence.update`).
 ///
@@ -318,9 +329,10 @@ pub fn assignChiralTagsFromWedges(allocator: Allocator, mol: *Mol, wedges: []con
 /// Two kinds of atom are left out because their geometry says nothing about
 /// configuration:
 ///
-/// - three-coordinate nitrogen, which is pyramidal in any 3D structure but
-///   inverts freely, or sits at a bridgehead where the ring system leaves it
-///   no choice;
+/// - three-coordinate nitrogen outside three-membered rings, which is
+///   pyramidal in any 3D structure but inverts freely, or sits at a
+///   bridgehead where the ring system leaves it no choice (InChI draws the
+///   same line; RDKit reads no nitrogen lone-pair centre from 3D at all);
 /// - four-coordinate metals that are closer to square planar than to
 ///   tetrahedral.
 ///
@@ -340,7 +352,7 @@ pub fn assignChiralTagsFrom3D(mol: *Mol, wedges: ?[]const Wedge) void {
         const bonds = mol.bondsOf(atom);
         const total = bonds.len + a.totalHs();
         if (bonds.len < 3 or total > 4) continue;
-        if (a.atomic_num == 7 and total == 3) continue;
+        if (a.atomic_num == 7 and total == 3 and !inThreeRing(mol, atom)) continue;
         if (wedges) |w| {
             if (hasWavyBond(mol, w, atom)) continue;
         }
