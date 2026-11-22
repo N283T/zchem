@@ -18,9 +18,10 @@
 //! configuration is real. Breaking ties arbitrarily would then write the same
 //! molecule in different ways. When such marks are present, every way of
 //! breaking the ties is explored and the one giving the smallest stereo
-//! certificate wins. The same certificate tells `stereo.cleanup` whether a
-//! mark means anything: if inverting it leaves the certificate unchanged, the
-//! molecule is the same and the mark is dropped.
+//! certificate wins. The search only branches where a tie leaves a mark
+//! undetermined; once every mark is determined the remaining ties are broken
+//! along a single path. `stereo.cleanup` uses the same certificate to decide
+//! whether a mark means anything.
 //!
 //! Limitations: refinement cannot separate every pair of non-equivalent atoms
 //! (it is the 1-dimensional Weisfeiler-Leman test), and breaking a tie
@@ -42,6 +43,9 @@ pub const Options = struct {
     stereo: bool = true,
     /// Break remaining ties so every atom gets a distinct rank.
     break_ties: bool = true,
+    /// Let isotope labels separate atoms. Off for non-isomeric output, which
+    /// must not depend on them.
+    isotopes: bool = true,
 };
 
 const Invariant = struct {
@@ -167,7 +171,7 @@ const Ranker = struct {
         }
     }
 
-    fn initialClasses(self: *Ranker, info: *const RingInfo) Allocator.Error!void {
+    fn initialClasses(self: *Ranker, info: *const RingInfo, use_isotopes: bool) Allocator.Error!void {
         const invs = try self.allocator.alloc(Invariant, self.n);
         defer self.allocator.free(invs);
         for (self.mol.atoms.items, 0..) |a, i| {
@@ -175,7 +179,7 @@ const Ranker = struct {
             invs[i] = .{
                 .degree = @intCast(@min(self.mol.degree(idx), 255)),
                 .atomic_num = a.atomic_num,
-                .isotope = a.isotope,
+                .isotope = if (use_isotopes) a.isotope else 0,
                 .charge = a.formal_charge,
                 .total_hs = a.totalHs(),
                 .ring_bonds = ring_bonds: {
@@ -288,6 +292,39 @@ const Ranker = struct {
         return target;
     }
 
+    /// Lowest class containing two neighbours of one centre (or two
+    /// substituents of one double-bond end) whose tie leaves a stereo mark
+    /// undetermined, or null when every mark is determined.
+    fn unresolvedClass(self: *const Ranker) ?u32 {
+        var best: ?u32 = null;
+        const mol = self.mol;
+        for (mol.atoms.items, 0..) |a, i| {
+            if (a.chiral_tag == .none) continue;
+            if (atomParity(mol, self.class, @intCast(i)) != null) continue;
+            self.tiedNeighborClass(@intCast(i), null, &best);
+        }
+        for (mol.bonds.items, 0..) |b, i| {
+            if (b.stereo == .none) continue;
+            if (bondDescriptor(mol, self.class, @intCast(i)) != null) continue;
+            self.tiedNeighborClass(b.begin, @intCast(i), &best);
+            self.tiedNeighborClass(b.end, @intCast(i), &best);
+        }
+        return best;
+    }
+
+    fn tiedNeighborClass(self: *const Ranker, atom: AtomIdx, skip: ?BondIdx, best: *?u32) void {
+        const bonds = self.mol.bondsOf(atom);
+        for (bonds, 0..) |b1, k| {
+            if (skip != null and skip.? == b1) continue;
+            const c1 = self.class[self.mol.neighbor(atom, b1)];
+            for (bonds[k + 1 ..]) |b2| {
+                if (skip != null and skip.? == b2) continue;
+                if (self.class[self.mol.neighbor(atom, b2)] != c1) continue;
+                if (best.* == null or c1 < best.*.?) best.* = c1;
+            }
+        }
+    }
+
     const Search = struct {
         best_class: []u32,
         best_cert: []u8,
@@ -311,7 +348,22 @@ const Ranker = struct {
             }
             return;
         }
-        const target = self.lowestTiedClass();
+        // Once every mark is determined by the classes, further tie breaking
+        // cannot change a parity: finish along a single path. Until then,
+        // branch only on a class whose members are what keeps a mark
+        // undetermined. Unrelated symmetric groups (tert-butyl, phenyl, a
+        // thousand water molecules) then cost nothing.
+        //
+        // Marks that the last split made determinate are folded into the
+        // classes first. Without that, two atoms that differ only in such a
+        // mark would still look tied, and breaking that tie blindly would
+        // make the result depend on atom order.
+        try self.refineStereo();
+        if (self.n_classes == self.n) return self.explore(search);
+        const target = self.unresolvedClass() orelse {
+            self.breakTies();
+            return self.explore(search);
+        };
         const saved = try self.allocator.dupe(u32, self.class);
         defer self.allocator.free(saved);
         const saved_count = self.n_classes;
@@ -442,7 +494,7 @@ pub fn bondDescriptor(mol: *const Mol, class: []const u32, bond: BondIdx) ?u8 {
 pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, options: Options) Allocator.Error![]u32 {
     var ranker = try Ranker.init(allocator, mol);
     defer ranker.deinit();
-    try ranker.initialClasses(info);
+    try ranker.initialClasses(info, options.isotopes);
     ranker.refine();
     if (options.stereo) try ranker.refineStereo();
     if (options.break_ties) {
@@ -461,7 +513,7 @@ pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, o
 pub fn stereoCertificate(allocator: Allocator, mol: *const Mol, info: *const RingInfo) Allocator.Error![]u8 {
     var ranker = try Ranker.init(allocator, mol);
     defer ranker.deinit();
-    try ranker.initialClasses(info);
+    try ranker.initialClasses(info, true);
     ranker.refine();
     try ranker.refineStereo();
     const cert = try allocator.alloc(u8, ranker.n);

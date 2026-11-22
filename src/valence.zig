@@ -112,7 +112,9 @@ pub fn calcExplicit(mol: *const Mol, idx: AtomIdx, strict: bool) ValenceError!i8
             return error.InvalidValence;
         }
     }
-    return std.math.cast(i8, res) orelse error.InvalidValence;
+    // Absurd valences only matter to the strict check; elsewhere saturate so
+    // that non-strict callers never fail.
+    return std.math.cast(i8, res) orelse if (strict) error.InvalidValence else std.math.maxInt(i8);
 }
 
 /// Number of implicit hydrogens, given `explicit_valence` (bond orders plus

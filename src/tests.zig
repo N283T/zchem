@@ -112,6 +112,19 @@ test "ring stereo" {
     try expectCanon("CC1CCCCC1", "C[C@H]1CCCCC1");
 }
 
+test "ring marks that only matter together are kept" {
+    // r-1,c-3,t-5-cyclohexanetriol: inverting one of the two cis centres
+    // gives the same molecule, but the marks still tell it from all-cis.
+    const mixed = try canon("O[C@H]1C[C@@H](O)C[C@H](O)C1");
+    defer testing.allocator.free(mixed);
+    const all_cis = try canon("O[C@H]1C[C@@H](O)C[C@@H](O)C1");
+    defer testing.allocator.free(all_cis);
+    try testing.expect(!std.mem.eql(u8, mixed, all_cis));
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, mixed, "[C@"));
+    try expectSame(&.{ "O[C@H]1C[C@@H](O)C[C@H](O)C1", "O[C@@H]1C[C@@H](O)C[C@H](O)C1", "O[C@H]1C[C@H](O)C[C@@H](O)C1" });
+    try expectSame(&.{ "C[C@H]1[C@H](C)[C@H]1C", "C[C@@H]1[C@H](C)[C@H]1C" });
+}
+
 test "dependent ring centres" {
     // 1,2,4-trimethylcyclopentane: C4 is a stereocentre only when the
     // methyls on C1 and C2 are cis.
@@ -231,6 +244,59 @@ test "CCD sample: canonical form is stable and order independent" {
         }
     }
     try testing.expect(n > 900);
+}
+
+test "unspecified double bonds stay unspecified" {
+    // Outer bonds specified, the central one not: no spelling may fix it.
+    const inputs = [_][]const u8{
+        "C/C=C(/C(=O)O)C=CC(/C(=O)O)=C/C",
+        "C/C=C(/[H])C=CC(/[H])=C/C",
+        "C/C=C(/C#N)C(C)=C(F)C(/C#N)=C/C",
+    };
+    for (inputs) |smi| {
+        var m = try zchem.parseSmiles(testing.allocator, smi, .{});
+        defer m.deinit();
+        var n_stereo: usize = 0;
+        for (m.bonds.items) |b| n_stereo += @intFromBool(b.stereo != .none);
+        try testing.expectEqual(@as(usize, 2), n_stereo);
+        const reference = try zchem.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(reference);
+        for (0..30) |seed| {
+            const shuffled = try zchem.writeSmiles(testing.allocator, &m, .{ .shuffle_seed = seed });
+            defer testing.allocator.free(shuffled);
+            var again = try zchem.parseSmiles(testing.allocator, shuffled, .{});
+            defer again.deinit();
+            var n_again: usize = 0;
+            for (again.bonds.items) |b| n_again += @intFromBool(b.stereo != .none);
+            testing.expectEqual(@as(usize, 2), n_again) catch |err| {
+                std.debug.print("{s} shuffled to {s}\n", .{ smi, shuffled });
+                return err;
+            };
+            const back = try zchem.writeSmiles(testing.allocator, &again, .{});
+            defer testing.allocator.free(back);
+            try testing.expectEqualStrings(reference, back);
+        }
+    }
+}
+
+test "conjugated ring with an odd number of trans bonds" {
+    // Marks on ring bonds alone cannot express this; a hydrogen is written
+    // out to carry one.
+    const smi = "C1(/[H])=C(/[H])C(/[H])=C(/[H])C(/[H])=C(/[H])C(/[H])=C(\\[H])1";
+    var m = try zchem.parseSmiles(testing.allocator, smi, .{});
+    defer m.deinit();
+    const reference = try zchem.writeSmiles(testing.allocator, &m, .{});
+    defer testing.allocator.free(reference);
+    for (0..30) |seed| {
+        const shuffled = try zchem.writeSmiles(testing.allocator, &m, .{ .shuffle_seed = seed });
+        defer testing.allocator.free(shuffled);
+        const back = try canon(shuffled);
+        defer testing.allocator.free(back);
+        testing.expectEqualStrings(reference, back) catch |err| {
+            std.debug.print("shuffled to {s}\n", .{shuffled});
+            return err;
+        };
+    }
 }
 
 test "errors" {

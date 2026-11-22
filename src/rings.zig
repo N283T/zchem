@@ -501,11 +501,15 @@ pub fn find(allocator: Allocator, mol: *const Mol) Allocator.Error!RingInfo {
         for (ring) |b| bond_ring_count[b] +|= 1;
     }
 
-    const atom_rings = try out.atom_rings.toOwnedSlice(allocator);
-    errdefer allocator.free(atom_rings);
-    const bond_rings = try out.bond_rings.toOwnedSlice(allocator);
-    errdefer allocator.free(bond_rings);
-    const in_sssr = try out.in_sssr.toOwnedSlice(allocator);
+    // Shrink in place first: once a list has been turned into a slice its
+    // rings are no longer covered by `out.deinit`, so nothing may fail
+    // between the conversions.
+    try out.atom_rings.ensureTotalCapacityPrecise(allocator, out.atom_rings.items.len);
+    try out.bond_rings.ensureTotalCapacityPrecise(allocator, out.bond_rings.items.len);
+    try out.in_sssr.ensureTotalCapacityPrecise(allocator, out.in_sssr.items.len);
+    const atom_rings = out.atom_rings.toOwnedSlice(allocator) catch unreachable;
+    const bond_rings = out.bond_rings.toOwnedSlice(allocator) catch unreachable;
+    const in_sssr = out.in_sssr.toOwnedSlice(allocator) catch unreachable;
 
     return .{
         .allocator = allocator,
