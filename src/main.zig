@@ -56,7 +56,10 @@ fn run(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(arena);
 
     var stdout_buffer: [64 * 1024]u8 = undefined;
-    var stdout_writer: Io.File.Writer = .init(.stdout(), init.io, &stdout_buffer);
+    // Streaming, not positional: standard output may be opened for appending
+    // or share its file with standard error, and positional writes would
+    // start at offset zero regardless.
+    var stdout_writer: Io.File.Writer = .initStreaming(.stdout(), init.io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
     defer stdout.flush() catch {};
     var stderr_buffer: [4096]u8 = undefined;
