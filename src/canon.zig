@@ -42,6 +42,9 @@ pub const Options = struct {
     stereo: bool = true,
     /// Break remaining ties so every atom gets a distinct rank.
     break_ties: bool = true,
+    /// Let isotope labels separate atoms. Off for non-isomeric output, which
+    /// must not depend on them.
+    isotopes: bool = true,
 };
 
 const Invariant = struct {
@@ -167,7 +170,7 @@ const Ranker = struct {
         }
     }
 
-    fn initialClasses(self: *Ranker, info: *const RingInfo) Allocator.Error!void {
+    fn initialClasses(self: *Ranker, info: *const RingInfo, use_isotopes: bool) Allocator.Error!void {
         const invs = try self.allocator.alloc(Invariant, self.n);
         defer self.allocator.free(invs);
         for (self.mol.atoms.items, 0..) |a, i| {
@@ -175,7 +178,7 @@ const Ranker = struct {
             invs[i] = .{
                 .degree = @intCast(@min(self.mol.degree(idx), 255)),
                 .atomic_num = a.atomic_num,
-                .isotope = a.isotope,
+                .isotope = if (use_isotopes) a.isotope else 0,
                 .charge = a.formal_charge,
                 .total_hs = a.totalHs(),
                 .ring_bonds = ring_bonds: {
@@ -442,7 +445,7 @@ pub fn bondDescriptor(mol: *const Mol, class: []const u32, bond: BondIdx) ?u8 {
 pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, options: Options) Allocator.Error![]u32 {
     var ranker = try Ranker.init(allocator, mol);
     defer ranker.deinit();
-    try ranker.initialClasses(info);
+    try ranker.initialClasses(info, options.isotopes);
     ranker.refine();
     if (options.stereo) try ranker.refineStereo();
     if (options.break_ties) {
@@ -461,7 +464,7 @@ pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, o
 pub fn stereoCertificate(allocator: Allocator, mol: *const Mol, info: *const RingInfo) Allocator.Error![]u8 {
     var ranker = try Ranker.init(allocator, mol);
     defer ranker.deinit();
-    try ranker.initialClasses(info);
+    try ranker.initialClasses(info, true);
     ranker.refine();
     try ranker.refineStereo();
     const cert = try allocator.alloc(u8, ranker.n);

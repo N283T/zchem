@@ -60,9 +60,19 @@ pub fn removeHs(mol: *Mol) Allocator.Error!void {
             if (other) |o| {
                 b.stereo_atoms[k] = o;
                 b.stereo = if (b.stereo == .cis) .trans else .cis;
-            } else {
-                remove[ref] = false;
+                continue;
             }
+            // No other substituent. With a second hydrogen on this end
+            // (`[H]/C([H])=C/F`) there is no geometry to keep.
+            var hydrogens: usize = mol.atoms.items[end].explicit_hs;
+            for (mol.bondsOf(end)) |obi| {
+                if (obi != bi and mol.atoms.items[mol.neighbor(end, obi)].atomic_num == 1) hydrogens += 1;
+            }
+            if (hydrogens >= 2) {
+                b.stereo = .none;
+                break;
+            }
+            remove[ref] = false;
         }
     }
 
@@ -132,6 +142,15 @@ test "special hydrogens are kept" {
     const before = m.numAtoms();
     try removeHs(&m);
     try testing.expectEqual(before, m.numAtoms());
+}
+
+test "two hydrogens on a double bond end leave no stereo" {
+    var m = try parseRaw(testing.allocator, "[H]/C([H])=C/F", null);
+    defer m.deinit();
+    @import("stereo.zig").assignBondStereoFromDirections(&m);
+    try removeHs(&m);
+    try testing.expectEqual(@as(u32, 3), m.numAtoms());
+    try testing.expectEqual(mol_mod.BondStereo.none, m.bonds.items[0].stereo);
 }
 
 test "chirality survives hydrogen removal" {

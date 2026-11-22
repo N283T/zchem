@@ -121,6 +121,10 @@ const Matcher = struct {
     used: []bool,
     blossom: []bool,
     lca_mark: []bool,
+    /// Vertices from here on are the private partners of optional vertices.
+    first_partner: u32 = std.math.maxInt(u32),
+    /// When set, private partners are not used as path ends.
+    skip_partners: bool = false,
 
     const none = std.math.maxInt(u32);
 
@@ -220,9 +224,17 @@ const Matcher = struct {
                         }
                     }
                 } else if (self.parent[to] == none) {
+                    if (to >= self.first_partner and self.skip_partners) continue;
                     self.parent[to] = v;
                     if (self.match[to] == none) return to;
                     const m = self.match[to];
+                    // A dummy paired with its private partner is only parked
+                    // there: it is as good as free.
+                    if (m >= self.first_partner) {
+                        self.match[m] = none;
+                        self.match[to] = none;
+                        return to;
+                    }
                     self.used[m] = true;
                     self.queue[tail] = m;
                     tail += 1;
@@ -389,8 +401,22 @@ pub fn kekulize(allocator: Allocator, mol: *Mol, ring_info: *const rings_mod.Rin
 
     var matcher = try Matcher.init(allocator, n_total, adj_start, adj);
     defer matcher.deinit();
+    matcher.first_partner = n_vertices;
     for (required.items) |v| {
         if (!matcher.augment(v)) return error.CannotKekulize;
+    }
+    // Then give as many dummies as possible a double bond, so that the
+    // result (and the aromaticity perceived from it) depends as little as
+    // possible on the order in which the atoms were visited.
+    matcher.skip_partners = true;
+    for (partner_of, 0..) |p, v| {
+        if (p == none) continue;
+        if (matcher.match[v] != none and matcher.match[v] != p) continue;
+        if (matcher.match[v] == p) {
+            matcher.match[p] = none;
+            matcher.match[v] = none;
+        }
+        _ = matcher.augment(@intCast(v));
     }
 
     for (mol.bonds.items, 0..) |*b, bi| {
@@ -479,6 +505,12 @@ test "aromatic dummies are optional" {
     try testing.expectEqual(@as(u32, 2), try countDoubles("c1cc*c1"));
     // Dummies in a ring without aromatic atoms of its own stay single-bonded.
     try testing.expectEqual(@as(u32, 6), try countDoubles("c1ccc2c(c1)**c1ccccc12"));
+}
+
+test "dummies do not block a required atom" {
+    // Same molecule in two atom orders; the second used to fail.
+    try testing.expectEqual(@as(u32, 5), try countDoubles("c1ccc2*cccc2c1"));
+    try testing.expectEqual(@as(u32, 5), try countDoubles("c1c*c2c(cccc2)c1"));
 }
 
 test "kekule input is left alone" {

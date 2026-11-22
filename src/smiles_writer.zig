@@ -499,7 +499,7 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         prng.random().shuffle(u32, rank);
     } else if (options.canonical) {
         const info = try mol.ringInfo();
-        rank = try canon.rankAtoms(arena, mol, info, .{ .stereo = options.isomeric });
+        rank = try canon.rankAtoms(arena, mol, info, .{ .stereo = options.isomeric, .isotopes = options.isomeric });
     } else {
         rank = try arena.alloc(u32, n);
         for (rank, 0..) |*r, i| r.* = @intCast(i);
