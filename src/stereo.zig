@@ -189,7 +189,7 @@ fn isBridgehead(mol: *const Mol, info: *const RingInfo, atom: AtomIdx) bool {
 }
 
 /// Whether the atom's coordination allows a tetrahedral stereocentre at all.
-fn isPotentialCenter(mol: *const Mol, info: *const RingInfo, conjugated: []const bool, atom: AtomIdx) bool {
+pub fn isPotentialCenter(mol: *const Mol, info: *const RingInfo, conjugated: []const bool, atom: AtomIdx) bool {
     const a = mol.atoms.items[atom];
     const degree: i32 = @intCast(mol.degree(atom));
     const hs: i32 = a.totalHs();
@@ -255,7 +255,7 @@ pub fn removeImpossibleCenters(allocator: Allocator, mol: *Mol, info: *const Rin
 }
 
 /// How the neighbours of a marked centre compare under the symmetry classes.
-const Ties = enum {
+pub const Ties = enum {
     /// All different: a stereocentre.
     none,
     /// The mark cannot mean anything: two equivalent neighbours on acyclic
@@ -303,7 +303,7 @@ fn neighborComponents(allocator: Allocator, mol: *const Mol, atom: AtomIdx, out:
     }
 }
 
-fn classifyTies(allocator: Allocator, mol: *const Mol, info: *const RingInfo, class: []const u32, atom: AtomIdx, skip: ?BondIdx) Allocator.Error!Ties {
+pub fn classifyTies(allocator: Allocator, mol: *const Mol, info: *const RingInfo, class: []const u32, atom: AtomIdx, skip: ?BondIdx) Allocator.Error!Ties {
     const bonds = mol.bondsOf(atom);
     var result: Ties = .none;
     var crowded = false;
