@@ -205,6 +205,9 @@ const usage_text =
     \\                      atoms, as RDKit does (the result can then
     \\                      depend on the atom order); also for
     \\                      standardize --tautomer and --parent
+    \\  --all-kekule        Match the transforms against every Kekule
+    \\                      structure (alternating rings flipped), not only
+    \\                      the canonical one: a diagnostic, not RDKit
     \\
     \\Options for react:
     \\  --no-sanitize     Write the products as the reaction leaves them: no
@@ -1771,6 +1774,8 @@ fn tautomers(cli: *Cli) !u8 {
             options.max_transforms = try cli.intValue(u32, "number", option);
         } else if (std.mem.eql(u8, option, "--keep-sp3-stereo")) {
             options.remove_sp3_stereo = false;
+        } else if (std.mem.eql(u8, option, "--all-kekule")) {
+            options.all_kekule = true;
         } else if (std.mem.eql(u8, option, "--unique-matches")) {
             options.all_mappings = false;
         } else if (std.mem.eql(u8, option, "--keep-bond-stereo")) {

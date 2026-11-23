@@ -101,6 +101,10 @@ KINDS = (
     "rank",
     "tie",
     "truncated",
+    "kekule",
+    "unsanitized",
+    "rd_stereo",
+    "both_fail",
     "z_fail",
     "self",
 )
@@ -388,12 +392,12 @@ OPERATIONS: list[tuple[str, list[str], Callable[[Chem.Mol], Chem.Mol], str]] = [
     ("no_stereo", ["--no-stereo"], rd_no_stereo, ""),
     ("no_isotopes", ["--no-isotopes"], rd_isotope_parent, ""),
     ("no_atom_maps", ["--no-atom-maps"], rd_no_atom_maps, ""),
-    ("metal", ["--disconnect-metals"], METALS.Disconnect, ""),
+    ("metal", ["--disconnect-metals"], METALS.Disconnect, "c"),
     (
         "metal_split",
         ["--disconnect-metals", "--split-grignards", "--split-aromatic-c"],
         METALS_SPLIT.Disconnect,
-        "",
+        "c",
     ),
     ("reionize", ["--reionize"], REIONIZER.reionize, "c"),
     ("reionize_input", ["--reionize", "--no-canonical-order"], REIONIZER.reionize, "c"),
@@ -518,12 +522,29 @@ def tautomer_tie(source: Chem.Mol, zmol: Chem.Mol, rmol: Chem.Mol) -> str | None
     return None
 
 
+def cip_labels(mol: Chem.Mol) -> Counter[str]:
+    return Counter(label for _, label in Chem.FindMolChiralCenters(mol, useLegacyImplementation=False))
+
+
+def rd_inverted(source: Chem.Mol, zmol: Chem.Mol, rmol: Chem.Mol) -> bool:
+    """The two results are the same tautomer and differ in stereo only, and
+    zchem's centres keep the descriptors of the input while RDKit's do not:
+    RDKit's canonical tautomer inverts a centre the tautomerism does not
+    touch."""
+    if Chem.MolToSmiles(zmol, isomericSmiles=False) != Chem.MolToSmiles(rmol, isomericSmiles=False):
+        return False
+    src = cip_labels(source)
+    return cip_labels(zmol) <= src and not cip_labels(rmol) <= src
+
+
 def classify(choices: str, source: Chem.Mol, zmol: Chem.Mol, rmol: Chem.Mol) -> str:
     """The column for two results whose canonical SMILES differ."""
     if "t" in choices:
         kind = tautomer_tie(source, zmol, rmol)
         if kind is not None:
             return kind
+        if rd_inverted(source, zmol, rmol):
+            return "rd_stereo"
     if "f" in choices:
         if "c" in choices:
             # The fragments that tie with the one RDKit neutralized.
@@ -552,6 +573,100 @@ def classify(choices: str, source: Chem.Mol, zmol: Chem.Mol, rmol: Chem.Mol) -> 
     if z_inchi is not None and z_inchi == inchi(rmol):
         return "smiles_only"
     return "differ"
+
+
+def rd_cleanup_sanitized(mol: Chem.Mol) -> Chem.Mol:
+    """RDKit's Cleanup with the molecule sanitized after each step, as zchem
+    keeps it."""
+    out = METALS.Disconnect(Chem.RemoveHs(mol))
+    Chem.SanitizeMol(out)
+    rw = Chem.RWMol(out)
+    rdMolStandardize.Normalizer().normalizeInPlace(rw)
+    Chem.SanitizeMol(rw)
+    out = REIONIZER.reionize(rw)
+    Chem.SanitizeMol(out)
+    Chem.AssignStereochemistry(out, cleanIt=True, force=True)
+    return out
+
+
+def rd_sanitized_parent(name: str, mol: Chem.Mol) -> Chem.Mol:
+    """An operation of WITH_CLEANUP composed of RDKit's parts with
+    `rd_cleanup_sanitized` as the clean-up."""
+    clean = rd_cleanup_sanitized
+    full = not name.endswith("_skip")
+    if name == "cleanup":
+        return clean(mol)
+    if name == "fragment_parent_full":
+        return CHOOSER.choose(clean(mol))
+    if name.startswith("charge_parent"):
+        return clean(UNCHARGERS["default"].uncharge(CHOOSER.choose(clean(mol) if full else mol)))
+    if name == "isotope_parent_full":
+        return rdMolStandardize.IsotopeParent(clean(mol), skipStandardize=True)
+    if name == "stereo_parent_full":
+        return rdMolStandardize.StereoParent(clean(mol), skipStandardize=True)
+    if name.startswith("tautomer_parent"):
+        return clean(TAUTOMERS.Canonicalize(clean(mol) if full else mol))
+    # The super parent.
+    out = rd_sanitized_parent("charge_parent_skip", clean(mol) if full else mol)
+    out = rdMolStandardize.IsotopeParent(out, skipStandardize=True)
+    out = rdMolStandardize.StereoParent(out, skipStandardize=True)
+    return rd_sanitized_parent("tautomer_parent_skip", out)
+
+
+def kekule_choice(source: Chem.Mol, zs: str, r_key: str, z_line: str, full_line: str) -> bool:
+    """The canonical tautomers differ because the enumerations went through
+    different Kekule structures: both lie in zchem's enumeration over every
+    Kekule structure of the input, and one toolkit never saw the other's."""
+    z, r = plain(zs), plain(r_key)
+    full = {plain(t) for t in full_line.partition("\t")[0].split()}
+    z_set = {plain(t) for t in z_line.partition("\t")[0].split()}
+    r_set, _ = rd_tautomers(source)
+    return z in full and r in full and (z not in r_set or r not in z_set)
+
+
+def settle_differ(
+    zchem: str,
+    command: list[str],
+    name: str,
+    choices: str,
+    smiles: list[str],
+    mols: dict[int, Chem.Mol],
+    pending: list[tuple[int, str, str | None, str | None, str]],
+    record: Callable[[str, int, str | None, str | None], None],
+) -> None:
+    """Results that differ for no reason `classify` knows are checked twice
+    more. `rank`: zchem's result in input order (`--no-canonical-order`) is
+    RDKit's, so the difference is a choice RDKit makes in atom order (which
+    site, which metal). `unsanitized`: RDKit's own steps give zchem's result
+    when the molecule is sanitized between them, as zchem keeps it; RDKit's
+    clean-up reionizes the rings of a metallocene in the Kekule form the
+    input had, zchem in their aromatic form."""
+    if not pending:
+        return
+    in_order: list[str | None] = [None] * len(pending)
+    if "c" in choices:
+        in_order = run_zchem(zchem, [*command, "--no-canonical-order"], [smiles[i] for i, *_ in pending])
+    z_sets: list[str | None] = [None] * len(pending)
+    full_sets: list[str | None] = [None] * len(pending)
+    if "t" in choices:
+        dialect = command[command.index("--smiles-dialect") :][:2]
+        inputs = [smiles[i] for i, *_ in pending]
+        z_sets = run_zchem(zchem, ["tautomers", *dialect], inputs)
+        full_sets = run_zchem(zchem, ["tautomers", "--all-kekule", *dialect], inputs)
+    for (i, zs, z_key, r_key, r_written), again, z_set, full in zip(pending, in_order, z_sets, full_sets):
+        kind = "differ"
+        if again is not None and canonical(again)[0] == r_key:
+            kind = "rank"
+        elif z_set is not None and full is not None and kekule_choice(mols[i], zs, r_key or "", z_set, full):
+            kind = "kekule"
+        elif name in WITH_CLEANUP:
+            try:
+                alt = settle(rd_sanitized_parent(name, mols[i]))[0]
+            except Exception:  # noqa: BLE001 - RDKit's failure
+                alt = None
+            if alt is not None and alt == z_key:
+                kind = "unsanitized"
+        record(kind, i, zs, r_written)
 
 
 def compare_tautomer_sets(
@@ -586,12 +701,33 @@ def compare_tautomer_sets(
         return
     only_z = " ".join(sorted(z_set - r_set))
     only_r = " ".join(sorted(r_set - z_set))
-    record(
-        "differ",
-        i,
-        f"{z_text} (only zchem: {only_z})",
-        f"{r_written} (only RDKit: {only_r})",
-    )
+    # Decided once zchem has enumerated over every Kekule structure.
+    KEKULE_PENDING.append((i, z_set | r_set, f"{z_text} (only zchem: {only_z})", f"{r_written} (only RDKit: {only_r})"))
+
+
+# Sets that differ, to be checked against zchem's enumeration over every
+# Kekule structure: (index, union of both sets, zchem text, RDKit text).
+KEKULE_PENDING: list[tuple[int, set[str], str, str]] = []
+
+
+def settle_kekule(
+    zchem: str, dialect: list[str], smiles: list[str], record: Callable[[str, int, str | None, str | None], None]
+) -> None:
+    """`kekule` when both sets lie within zchem's enumeration over every
+    Kekule structure (`--all-kekule`): the toolkits only matched the
+    transforms against different Kekule structures, each its own canonical
+    one. `differ` otherwise."""
+    if not KEKULE_PENDING:
+        return
+    lines = run_zchem(zchem, ["tautomers", "--all-kekule", *dialect], [smiles[i] for i, _, _, _ in KEKULE_PENDING])
+    for (i, union, z_text, r_text), line in zip(KEKULE_PENDING, lines):
+        full = set()
+        if line is not None:
+            text, _, status = line.partition("\t")
+            if status == "completed":
+                full = {plain(t) for t in text.split()}
+        record("kekule" if union <= full else "differ", i, z_text, r_text)
+    KEKULE_PENDING.clear()
 
 
 def main() -> None:
@@ -670,6 +806,7 @@ def main() -> None:
         z_out = run_zchem(args.zchem, [*command, *dialect], inputs)
         stats: Counter[str] = Counter()
         rows: list[str] = []
+        pending: list[tuple[int, str, str | None, str | None, str]] = []
 
         def record(kind: str, i: int, z: str | None, r: str | None) -> None:
             stats[kind] += 1  # noqa: B023 - used within the iteration only
@@ -693,7 +830,7 @@ def main() -> None:
             except Exception as err:  # noqa: BLE001 - reported as RDKit's failure
                 r_key, rmol, r_written = None, None, f"({type(err).__name__})"
             if zs is None:
-                record("z_fail", i, None, r_written)
+                record("both_fail" if rmol is None and r_written.startswith("(") else "z_fail", i, None, r_written)
                 continue
             z_key, zmol = canonical(zs)
             if r_key is not None and r_key != key(mol):
@@ -708,7 +845,15 @@ def main() -> None:
                 # RDKit cannot read what zchem wrote.
                 record("differ", i, zs, r_written)
             else:
-                record(classify(choices, mol, zmol, rmol), i, zs, r_written)
+                kind = classify(choices, mol, zmol, rmol)
+                if kind == "differ":
+                    pending.append((i, zs, z_key, r_key, r_written))
+                else:
+                    record(kind, i, zs, r_written)
+        settle_differ(args.zchem, [*command, *dialect, *cx], name, choices, smiles, mols, pending, record)
+
+        if name == "tautomers":
+            settle_kekule(args.zchem, dialect, smiles, record)
 
         # Self check: the same operation on other atom orders, results
         # compared as zchem writes them.
