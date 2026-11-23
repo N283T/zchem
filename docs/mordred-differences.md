@@ -15,8 +15,27 @@ through a sum of logarithms (1.2 multiplies the distances and overflows on
 large molecules), `DetourMatrix` uses `networkx.biconnected_components`, and
 `np.float` became `float`. zchem follows the fork.
 
+mordred's values depend on the RDKit release under it. Running
+mordredcommunity on the same 1,000 CCD molecules with RDKit 2024.09.6 and
+2026.09.2 changes `nHBAcc` for 249 of them (RDKit's `CalcNumHBA` changed),
+InformationContent for 68 (the Kekulé structure, below), `BertzCT` for 4 and
+`Lipinski` for 1. zchem follows 2026.09.2.
+
 `scripts/compare_mordred.py` is the differential test; see CLAUDE.md for how
-to run it and what to expect.
+to run it and what to expect. Measured on the OpenEye SMILES of the CCD:
+
+| run | molecules | descriptors | differing (molecule, descriptor) pairs |
+| --- | ---: | ---: | --- |
+| random sample, seed 2 | 9,953 | 1,613 | InformationContent 12,757 (771 molecules), ExtendedTopochemicalAtom 38 (11), RingCount 64 (4), Framework 17, AdjacencyMatrix 6 (2), AtomCount 3, BondCount 2, VdwVolumeABC 2; all other 37 families 0 |
+| whole file, 37 cheaper families | 49,268 | 713 | Framework 77, RingCount 192 (17), AdjacencyMatrix 58 (23), VdwVolumeABC 12, BondCount 8, AtomCount 6, RotatableBond 2; the other 30 families 0 |
+
+Every one of these falls under one of the sections below: the Kekulé
+structure (InformationContent, `ETA_epsilon_4`), ring perception of
+macrocycles (cyclodextrins, cyclic peptides), metal complexes, and the
+leading eigenvector of long or nearly symmetric chains (`VR*_A`, `VE*_A`).
+Among the values that agree, the largest relative difference is below 1e-11
+for every family except AdjacencyMatrix (9e-7, the eigenvectors again) and
+Autocorrelation (1e-8, centred sums that cancel).
 
 ## Missing values
 
@@ -106,8 +125,11 @@ long chains: they sum `(v_i v_j)^-1/2` over bonds, where `v` is the leading
 eigenvector, whose entries at the far end of a chain fall below 1e-12 of the
 largest. Neither solver resolves such entries to more than a few digits,
 and the sum is dominated by them; mordred's value for these molecules
-(`VR1_A` of 1e16 to 1e25) is itself a numerical accident. The comparison
-reports them as mismatches.
+(`VR1_A` of 1e16 to 1e25) is itself a numerical accident. Similarly, a
+molecule of two nearly identical halves joined by a long chain has two
+leading eigenvalues a hair apart, and the eigenvector (`VE1_A` to `VE3_A`)
+is whichever mixture of the two the solver returns. The comparison reports
+both kinds as mismatches.
 
 ## Detour matrix
 
