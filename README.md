@@ -45,6 +45,12 @@ instead of copying it.
   zigzag, cis/trans double bonds drawn as marked, a clean-up pass for
   collisions. A molecule without coordinates (read from SMILES) is drawn
   when it is written to a Molfile, so its stereo survives
+- Standardization for compound registration (`zchem.standardize`):
+  splitting into fragments, the largest fragment, neutralizing charges,
+  fragment and charge parents, and removal of stereo, isotope labels and
+  atom maps, following RDKit's `rdMolStandardize`. Functional-group
+  normalization, metal disconnection and tautomer canonicalization are not
+  there yet
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A PostgreSQL extension: `mol`, `qmol` and `bfp` types, substructure search
   (`@>`, `<@`) and similarity search (`%`, nearest neighbours) with GiST
@@ -104,6 +110,26 @@ SD output, with wedge bonds for their stereocentres; stereo the drawing
 cannot show is reported on standard error, and `--no-coords` writes all atoms
 at the origin instead. See `zchem --help` for options.
 
+`standardize` writes the canonical SMILES of a standardized form of each
+molecule:
+
+```bash
+echo 'C[C@H]([NH3+])C(=O)[O-].[Na+].[Cl-] salt' | zig-out/bin/zchem standardize --parent charge
+# C[C@H](N)C(=O)O salt
+zig-out/bin/zchem standardize --largest-fragment molecules.smi   # strip counter-ions and solvents
+zig-out/bin/zchem standardize --uncharge molecules.smi           # neutralize, keep every fragment
+zig-out/bin/zchem standardize --parent charge --no-stereo --no-isotopes molecules.smi
+```
+
+`--largest-fragment` and `--uncharge` are RDKit's `LargestFragmentChooser`
+and `Uncharger`; `--parent fragment` and `--parent charge` are its
+`FragmentParent` and `ChargeParent` without the clean-up RDKit runs around
+them (no normalization of functional groups, no metal disconnection, no
+reionization). `--prefer-organic`, `--force` and `--protonation-only` are
+the options of the same names in RDKit. The largest fragment is the one with
+the most atoms *counting hydrogens*, as in RDKit, so ethylamine beats
+trifluoroacetic acid.
+
 `ccd` builds every component of a file in the wwPDB Chemical Component
 Dictionary format from its atom and bond tables, with stereo read from the
 ideal (or model) coordinates:
@@ -152,6 +178,12 @@ if (try zchem.hasSubstructMatch(allocator, &mol, &phenol, .{})) {
     var matches = try zchem.getSubstructMatches(allocator, &mol, &phenol, .{});
     defer matches.deinit();
     for (0..matches.len()) |i| std.debug.print("{any}\n", .{matches.get(i)});
+
+// Standardization: the neutral form of the largest fragment.
+var uncharger = try zchem.standardize.Uncharger.init(allocator);
+defer uncharger.deinit();
+var parent = try zchem.standardize.chargeParent(&uncharger, allocator, &mol, .{});
+defer parent.deinit();
 
 var from_file = try zchem.parseMolfile(allocator, molfile_text, .{});
 defer from_file.deinit();
@@ -269,6 +301,30 @@ toolkits disagree about the SMILES or where RDKit's own drawing does not
 survive the round trip either. No drawing has two atoms closer than 0.3 bond
 lengths; in 334, mostly bridged ring systems and metal clusters, an atom
 lies on a bond it does not belong to.
+
+`scripts/compare_standardize.py` runs every standardization operation in
+zchem and in RDKit's `rdMolStandardize` and compares the results, on the
+input as given and on shuffled atom orders. `scripts/gen_salt_set.py` makes
+the second test set from the first: salts, ionized acids and bases,
+quaternary amines, N-oxides, racemates.
+
+```bash
+uv run scripts/compare_standardize.py molecules.smi
+uv run scripts/gen_salt_set.py molecules.smi > salts.smi
+uv run scripts/compare_standardize.py --smiles-dialect rdkit salts.smi
+```
+
+On the CCD (49,230 molecules) and on 36,726 salts and charged variants made
+from it, fragments, largest fragments and the removal of stereo, isotopes
+and atom maps give the same molecules throughout, except that of two
+fragments that tie (the enantiomers of a racemate) each toolkit keeps the
+one that comes first in its own canonical SMILES. The uncharger agrees for
+every molecule when it neutralizes all sites or works in input order. In its
+default mode the toolkits leave different sites charged for 4 CCD molecules
+and 331 of the salts, where the choice is made by canonical atom rank. One
+CCD molecule and 264 salts (hexafluorophosphates) are molecules RDKit's
+uncharger turns into something with an impossible valence and zchem leaves
+charged. No zchem result depends on the atom order.
 
 ## Performance
 
