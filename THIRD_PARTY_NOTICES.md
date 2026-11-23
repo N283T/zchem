@@ -197,7 +197,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 J. Cheminform. 2018, 10, 4) and of its maintained fork
 [mordredcommunity](https://github.com/JacksonBurns/mordred-community): the
 descriptor definitions, their names and order, and which values are missing
-follow mordred's source. The atomic property tables under
+follow mordred's source, as do the 3D descriptors and the solvent
+accessible surface area of `src/mordred/surface_area.zig` (a port of
+mordred's `surface_area` subpackage). The atomic property tables under
 `src/mordred/data/` are mordred's `mordred/data` files, unchanged.
 
 mordred and mordredcommunity are distributed under the BSD 3-Clause License:
