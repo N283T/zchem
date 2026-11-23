@@ -490,3 +490,56 @@ test "oriented distance ignores rotation and translation" {
     }
     try testing.expectApproxEqAbs(@as(f64, 0), try orientedTanimotoDist(testing.allocator, &a, &b, .{}, true), 1e-12);
 }
+
+// Expected values: RDKit 2026.09.2 on the same coordinates (`GetUSR`,
+// `GetUSRCAT`, `GetUSRScore`, `ShapeTanimotoDist`, `ShapeTverskyIndex`,
+// `ShapeProtrudeDist`, `CanonicalizeConformer`).
+test "USR, shape distances and canonical coordinates agree with RDKit" {
+    const coords = [_]Coord{
+        .{ 0, 0, 0 },   .{ 1.5, 0, 0 },    .{ 2.2, 1.2, 0 },    .{ 3.6, 1.2, 0.1 },
+        .{ 4.3, 0, 0 }, .{ 3.6, -1.2, 0 }, .{ 2.2, -1.2, 0.2 }, .{ 1.5, -2.4, 0 },
+    };
+    var a = try root.parseSmiles(testing.allocator, "Cc1ccccc1O", .{});
+    defer a.deinit();
+    try a.setCoords(&coords, true);
+    var b = try a.clone(testing.allocator);
+    defer b.deinit();
+    for (b.coords.?) |*c| c.* = .{ c[0] + 0.7, c[1] - 0.4, c[2] + 0.3 };
+    var other = try root.parseSmiles(testing.allocator, "Cc1ccccc1N", .{});
+    defer other.deinit();
+    var moved: [coords.len]Coord = undefined;
+    for (&moved, coords) |*m, c| m.* = .{ c[0] * 0.9, c[1] + 0.2, -c[2] };
+    try other.setCoords(&moved, true);
+
+    const usr_mod = @import("usr.zig");
+    const v = try usr_mod.usr(testing.allocator, &a);
+    const want_usr = [_]f64{ 1.68019142, 0.523587903, -0.63240537, 1.791529037, 0.850249205, -0.945141541, 2.655116493, 1.311623577, -0.892744058, 2.301938819, 1.282020933, -0.558953636 };
+    for (want_usr, v) |w, g| try testing.expectApproxEqAbs(w, g, 1e-8);
+
+    var model = try usr_mod.Model.init(testing.allocator);
+    defer model.deinit();
+    const cat_a = try usr_mod.usrcat(testing.allocator, &model, &a, null);
+    defer testing.allocator.free(cat_a);
+    const cat_o = try usr_mod.usrcat(testing.allocator, &model, &other, null);
+    defer testing.allocator.free(cat_o);
+    // The donor and acceptor blocks of RDKit's result.
+    const want_tail = [_]f64{ 2.270531325, 0, 0, 2.4, 0, 0, 2.83019434, 0, 0, 3.687817783, 0, 0 };
+    for (want_tail, cat_a[48..60]) |w, g| try testing.expectApproxEqAbs(w, g, 1e-8);
+    try testing.expectApproxEqAbs(@as(f64, 0.48350612278257066), try usr_mod.score(cat_a, cat_o, null), 1e-12);
+
+    try testing.expectApproxEqAbs(@as(f64, 0.40833008952899963), try tanimotoDist(testing.allocator, &a, &b, .{}), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.19982038616973508), try tanimotoDist(testing.allocator, &a, &other, .{}), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.7422237413936227), try tverskyIndex(testing.allocator, &a, &b, 0.7, 0.3, .{}), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.25343811394891946), try protrudeDist(testing.allocator, &a, &b, .{}), 1e-12);
+
+    try mol_transforms.canonicalizeConformer(&a, .{});
+    const want_canon = [_]Coord{
+        .{ -1.982585613, 1.319770939, -0.019273208 }, .{ -0.639180633, 0.652577635, -0.030050767 },
+        .{ 0.52153767, 1.415947152, -0.030076928 },   .{ 1.775840357, 0.79254037, 0.059860566 },
+        .{ 1.868508662, -0.592849866, -0.050168878 }, .{ 0.707790359, -1.356219383, -0.050142718 },
+        .{ -0.54513821, -0.734891696, 0.159909436 },  .{ -1.706772592, -1.49687515, -0.040057503 },
+    };
+    for (want_canon, a.coords.?) |w, g| {
+        for (0..3) |k| try testing.expectApproxEqAbs(w[k], g[k], 1e-8);
+    }
+}

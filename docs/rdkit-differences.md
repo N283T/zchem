@@ -2054,6 +2054,83 @@ Notes on single descriptors:
   already had; the E-state indices use the same breadth-first distances
   RDKit takes from `GetDistanceMatrix`, with hydrogens as counts.
 
+### USR, shape comparison, molecule transforms and scaffold networks
+
+`zchem.usr`, `zchem.shape`, `zchem.mol_transforms` and
+`zchem.scaffold_network` follow `USRDescriptor.cpp`, `ShapeHelpers`
+(with `UniformGrid3D.cpp` and `GridUtils.cpp`), `MolTransforms.cpp` and
+`ScaffoldNetwork.cpp`. `scripts/compare_shape.py` compares them with RDKit
+on 1,500 organic molecules (conformers embedded by RDKit, hydrogens as
+atoms, both toolkits reading the same SD files) and on 400 sets of five
+molecules. The deliberate differences and what the comparison still shows:
+
+- **USR skewness of nearly constant distributions.** The third moment is
+  the cube root of `m3 / s^3`. When the standard deviation `s` is below
+  about 0.01 (a feature class of two atoms at nearly the same distance from
+  a reference point) the value is rounding noise divided by `s`, and RDKit,
+  built with fused multiply-add, and zchem round differently: they differ
+  by up to 1e-3 in such entries. The script counts them apart
+  (`usr_ill_conditioned`, `usrcat_ill_conditioned`).
+- **USRCAT and a sulfur with four single bonds.** RDKit sets hybridization
+  while it sanitizes a Mol block, when the chiral tag that the 3D geometry
+  gave the atom is still there, and keeps it afterwards; a neutral sulfur
+  with three substituents and a hydrogen (or four substituents, all single
+  bonds) is then `SP3` and the `S^3` of the hydrophobic pattern matches it.
+  zchem computes hybridization from the finished molecule, where the mark
+  is gone and such a sulfur is `SP3D`. It only matters for these sulfurs
+  read from 3D files (`usrcat_hypervalent_s`).
+- **Van der Waals radii** come from the table in `element_data.zig`, stored
+  as single precision; `shape` rounds them to the decimals of the table so
+  the doubles are those of RDKit (a radius of 1.55 would otherwise be
+  1.5499999523 and move a grid point).
+- **`ShapeProtrudeDist` always uses a grid spacing of 0.5**, as RDKit's
+  molecule overload does (it assigns `gridSpacing = 0.5` before the call).
+- **The principal axes of `computeCanonicalTransform`** are the
+  eigenvectors of Eigen's `SelfAdjointEigenSolver` in RDKit; the sign of
+  each axis is whatever that algorithm produces. `mol_transforms.zig` repeats
+  it (Householder tridiagonalization of the 3 x 3 matrix, implicit QL
+  steps with Wilkinson shifts), so the transformed coordinates agree with
+  RDKit's to the 4 decimals of an SD file (largest difference 5e-5 over
+  1,499 molecules, with and without hydrogens), signs included. The grids
+  of the shape comparison depend on the same transform. RDKit builds
+  without Eigen use a power iteration and may differ.
+- **Setters** (`setBondLength`, `setAngleDeg`, `setDihedralDeg`) move the
+  atoms on the far side of the bond, as RDKit does: the side of `j` for a
+  length, of `k` for an angle and of `k` for a dihedral, whatever its
+  size. They raise on bonds in rings in the same cases.
+- **`shape.orientedTanimotoDist`**, putting each molecule on its principal
+  axes first, has no RDKit counterpart.
+- **Scaffold networks** are compared with RDKit 2025.9.1: `MurckoDecompose`
+  of 2026.09.2 raises ("bad any cast"), which breaks every network that
+  prunes before fragmenting. Nodes are compared as RDKit-canonical SMILES
+  (zchem writes its own canonical text), with counts, molCounts and the
+  edge multiset: the default, BRICS, generic bond, no-prune, attachments
+  only, without attachments only and all-fragments parameter sets agree for
+  every set. What differs:
+  - With `generic_bonds`, RDKit sometimes holds one all-dummy molecule
+    under two spellings (its canonical SMILES of such a molecule depends on
+    how it was made), which makes two nodes where zchem has one:
+    `network_rdkit_two_spellings` (4 of 50 sets).
+  - With `flattenChirality = false` the Murcko step of zchem
+    (`scaffold.murckoScaffold`) ends with `stereo.cleanup`, which drops
+    marks that say nothing and leaves the hydrogen the mark came with as
+    an explicit one; RDKit keeps both, and `MolToSmiles` later removes the
+    mark and the hydrogen. A ring atom that was `[C@H]` in the input can
+    therefore be written `[CH]` by zchem (1 of 50 sets). Nothing differs
+    with the default `flattenChirality = true`.
+  - `LargestFragmentChooser` is zchem's (its weight is summed exactly, see
+    "Standardization").
+  - `includeNames` takes the name from `Generator.Input.name` (there is no
+    molecule name property); `zchem network --names` reads it from the text
+    after the SMILES.
+  - Generic nodes are written with their dummy atoms aromatic and with
+    `:` bonds (`*:1:*:*:*:*:*1`), which RDKit reads back as the same
+    molecule.
+
+Not implemented: the grid operators (`|`, `&`, `+`, `-`), grid pickles
+and the grid file writer, `findGridTerminalPoints`; Gaussian shape overlays
+and `O3A`; the Boost serialization of `ScaffoldNetwork`.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no

@@ -57,6 +57,8 @@ pub const tautomer = @import("tautomer.zig");
 pub const cxsmiles = @import("cxsmiles.zig");
 pub const reaction = @import("reaction.zig");
 pub const scaffold = @import("scaffold.zig");
+/// Scaffold networks (RDKit's `rdScaffoldNetwork`).
+pub const scaffold_network = @import("scaffold_network.zig");
 pub const topological = @import("topological.zig");
 pub const qed = @import("qed.zig");
 pub const gasteiger = @import("gasteiger.zig");

@@ -99,6 +99,14 @@ instead of copying it.
   RDKit's `AlignMol`, `GetBestRMS` and `CalcRMS`, RDKit's 3D descriptors
   (PMI, NPR, radius of gyration, PBF and the rest), and hydrogens placed on
   existing coordinates (`hydrogens.addHsWithCoords`)
+- Shape and scaffold networks (`zchem.usr`, `zchem.shape`,
+  `zchem.mol_transforms`, `zchem.scaffold_network`; `zchem usr`,
+  `usrscore`, `shape`, `orient`, `setgeom`, `network`): USR and USRCAT
+  descriptors and scores, shape Tanimoto, Tversky and protrusion distances
+  on a 3D grid as RDKit's `ShapeHelpers` computes them, principal-axes
+  orientation and bond length, angle and dihedral setters as
+  `MolTransforms`, and scaffold networks (`CreateScaffoldNetwork`, with the
+  BRICS parameters)
 - The Universal Force Field (`zchem.forcefield.uff`, `zchem uff`): RDKit's
   atom typing and terms, with energies that agree with RDKit's to 10^-3
   kcal/mol, analytic gradients and a BFGS minimizer
@@ -244,6 +252,11 @@ zig-out/bin/zchem embed --conformers 20 --all --prune-rms 0.5 molecules.smi  # a
 zig-out/bin/zchem desc3d conformers.sdf            # PMI1-3, NPR1-2, ..., PBF as TSV
 zig-out/bin/zchem rms --heavy ref.sdf probe.sdf    # best RMSD over the symmetries, record by record
 zig-out/bin/zchem addhs heavy_atoms.sdf            # hydrogens placed on existing coordinates
+zig-out/bin/zchem usr --cat conformers.sdf         # USRCAT, 60 numbers per record
+zig-out/bin/zchem shape a.sdf b.sdf                # shape Tanimoto distance of two placed conformers
+zig-out/bin/zchem orient conformers.sdf            # records on their principal axes
+zig-out/bin/zchem setgeom --dihedral 0 1 2 3 60 conformers.sdf
+zig-out/bin/zchem network --brics mols.smi         # scaffold network: node and edge lines
 ```
 
 The same seed gives the same coordinates. A conformer is only written when

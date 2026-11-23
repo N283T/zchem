@@ -522,6 +522,7 @@ def network_checks(rep, zchem, out, smiles, n_sets, seed):
         "network_edges",
         "network_failed",
         "network_rdkit_error",
+        "network_rdkit_two_spellings",
     ):
         rep.touch(name)
     totals = {"nodes": 0, "edges": 0}
@@ -530,22 +531,8 @@ def network_checks(rep, zchem, out, smiles, n_sets, seed):
         if "error" in ref:
             rep.add("network_rdkit_error", f"{label}\t{ref['error']}")
             continue
-        flags = []
-        for k, v in job["params"].items():
-            if k == "brics":
-                flags += NETWORK_FLAGS[k]
-            elif k in (
-                "includeScaffoldsWithoutAttachments",
-                "includeScaffoldsWithAttachments",
-                "pruneBeforeFragmenting",
-            ):
-                flags += NETWORK_FLAGS[k] if not v else []
-            elif k in ("keepOnlyFirstFragment", "includeGenericBondScaffolds"):
-                flags += (
-                    NETWORK_FLAGS[k] if v is not (k == "keepOnlyFirstFragment") else []
-                )
-            else:  # flatten* set to False
-                flags += NETWORK_FLAGS[k] if not v else []
+        # Every entry of NETWORK_PARAMS is a value other than the default.
+        flags = [f for k in job["params"] for f in NETWORK_FLAGS[k]]
         text = run_zchem(
             zchem,
             ["network", "--smiles-dialect", "rdkit", *flags],
@@ -562,6 +549,12 @@ def network_checks(rep, zchem, out, smiles, n_sets, seed):
         if sorted(r_nodes) != sorted(z_names):
             only_r = sorted(set(r_nodes) - set(z_names))
             only_z = sorted(set(z_names) - set(r_nodes))
+            if not only_r and not only_z:
+                # The same molecules, but RDKit holds one of them under two
+                # spellings (its canonical SMILES of an all-dummy molecule
+                # with single bonds can depend on how it was made).
+                rep.counts["network_rdkit_two_spellings"] += 1
+                continue
             rep.add(
                 "network_nodes",
                 f"{label}\trdkit_only={only_r[:3]}\tzchem_only={only_z[:3]}",

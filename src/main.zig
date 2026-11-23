@@ -40,6 +40,7 @@ const usage_text =
     \\  zchem shape [options] REF.sdf PROBE.sdf
     \\  zchem orient [--with-hs] [FILE.sdf]
     \\  zchem setgeom OPTIONS [FILE.sdf]
+    \\  zchem network [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -172,6 +173,17 @@ const usage_text =
     \\           records of an SD file: --length I J A, --angle I J K DEG,
     \\           --dihedral I J K L DEG, atoms numbered from 0, repeatable.
     \\           The far side of the bond moves, as in RDKit.
+    \\  network  Build the scaffold network of all the molecules of the input
+    \\           (RDKit's CreateScaffoldNetwork) and write a line per node
+    \\           (node, index, SMILES, count, number of molecules) and per
+    \\           edge (edge, begin, end, Fragment, Generic, GenericBond,
+    \\           RemoveAttachment or Initialize), tab-separated. --brics cuts
+    \\           at BRICS bonds; --breaker SMARTS gives other bond-breaking
+    \\           reactions; --no-generic, --generic-bonds, --no-prune,
+    \\           --no-with-attachments, --no-without-attachments,
+    \\           --all-fragments, --keep-isotopes, --keep-chirality,
+    \\           --keep-fragments, --no-mol-counts and --names switch the
+    \\           matching ScaffoldNetworkParams.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -463,7 +475,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs, brics, recap, stereoisomers, usr, usrscore, shape, orient, setgeom };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs, brics, recap, stereoisomers, usr, usrscore, shape, orient, setgeom, network };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -559,6 +571,7 @@ fn run(init: std.process.Init) !u8 {
         .shape => shapeCommand(&cli),
         .orient => orientCommand(&cli),
         .setgeom => setgeomCommand(&cli),
+        .network => networkCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -3120,6 +3133,108 @@ fn applyGeometry(allocator: std.mem.Allocator, m: *zchem.Mol, orient: Reorient, 
             .dihedral => try mt.setDihedralDeg(allocator, m, a[0], a[1], a[2], a[3], op.value),
         }
     }
+}
+
+/// The molecules of the whole input with their names, for `zchem network`.
+const NetworkInput = struct {
+    gpa: std.mem.Allocator,
+    mols: std.ArrayList(*zchem.Mol) = .empty,
+    names: std.ArrayList([]const u8) = .empty,
+
+    fn molecule(self: *NetworkInput, _: std.mem.Allocator, m: *zchem.Mol, line: Line, _: *Io.Writer) !void {
+        const copy = try self.gpa.create(zchem.Mol);
+        errdefer self.gpa.destroy(copy);
+        copy.* = try m.clone(self.gpa);
+        errdefer copy.deinit();
+        const name = try self.gpa.dupe(u8, std.mem.trim(u8, line.rest, " \t"));
+        errdefer self.gpa.free(name);
+        try self.mols.append(self.gpa, copy);
+        errdefer _ = self.mols.pop();
+        try self.names.append(self.gpa, name);
+    }
+
+    fn failed(_: *NetworkInput, _: Line, _: *Io.Writer) !void {}
+
+    fn deinit(self: *NetworkInput) void {
+        for (self.mols.items) |m| {
+            m.deinit();
+            self.gpa.destroy(m);
+        }
+        self.mols.deinit(self.gpa);
+        for (self.names.items) |n| self.gpa.free(n);
+        self.names.deinit(self.gpa);
+    }
+};
+
+/// `zchem network`: the scaffold network of all the molecules of the input
+/// (RDKit's CreateScaffoldNetwork). One `node` line per node (index, SMILES,
+/// count, number of molecules) and one `edge` line per edge (begin and end
+/// index, type), tab-separated.
+fn networkCommand(cli: *Cli) !u8 {
+    var params: zchem.scaffold_network.Params = .{};
+    var breakers: std.ArrayList([]const u8) = .empty;
+    defer breakers.deinit(cli.init.gpa);
+    var brics = false;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--brics")) {
+            brics = true;
+        } else if (std.mem.eql(u8, option, "--breaker")) {
+            try breakers.append(cli.init.gpa, try cli.value("a reaction SMARTS", option));
+        } else if (std.mem.eql(u8, option, "--no-generic")) {
+            params.include_generic_scaffolds = false;
+        } else if (std.mem.eql(u8, option, "--generic-bonds")) {
+            params.include_generic_bond_scaffolds = true;
+        } else if (std.mem.eql(u8, option, "--no-with-attachments")) {
+            params.include_scaffolds_with_attachments = false;
+        } else if (std.mem.eql(u8, option, "--no-without-attachments")) {
+            params.include_scaffolds_without_attachments = false;
+        } else if (std.mem.eql(u8, option, "--all-fragments")) {
+            params.keep_only_first_fragment = false;
+        } else if (std.mem.eql(u8, option, "--no-prune")) {
+            params.prune_before_fragmenting = false;
+        } else if (std.mem.eql(u8, option, "--keep-isotopes")) {
+            params.flatten_isotopes = false;
+        } else if (std.mem.eql(u8, option, "--keep-chirality")) {
+            params.flatten_chirality = false;
+        } else if (std.mem.eql(u8, option, "--keep-fragments")) {
+            params.flatten_keep_largest = false;
+        } else if (std.mem.eql(u8, option, "--no-mol-counts")) {
+            params.collect_mol_counts = false;
+        } else if (std.mem.eql(u8, option, "--names")) {
+            params.include_names = true;
+        } else return cli.unknownOption(option);
+    }
+    if (brics) {
+        // RDKit's BRICS parameters: the BRICS reactions, both fragments kept.
+        params.bond_breakers = &zchem.scaffold_network.brics_definitions;
+        params.keep_only_first_fragment = false;
+    }
+    if (breakers.items.len > 0) params.bond_breakers = breakers.items;
+
+    const gpa = cli.init.gpa;
+    var input: NetworkInput = .{ .gpa = gpa };
+    defer input.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &input);
+
+    var generator = zchem.scaffold_network.Generator.init(gpa, params) catch |err|
+        return cli.fail("invalid bond breaker ({s})", .{@errorName(err)});
+    defer generator.deinit();
+    const items = try gpa.alloc(zchem.scaffold_network.Generator.Input, input.mols.items.len);
+    defer gpa.free(items);
+    for (items, input.mols.items, input.names.items) |*item, m, name| {
+        item.* = .{ .mol = m, .name = if (name.len > 0) name else null };
+    }
+    var net = generator.create(gpa, items) catch |err|
+        return cli.fail("cannot build the network ({s})", .{@errorName(err)});
+    defer net.deinit();
+    for (net.nodes.items, 0..) |smi, i| {
+        try cli.stdout.print("node\t{d}\t{s}\t{d}\t{d}\n", .{ i, smi, if (i < net.counts.items.len) net.counts.items[i] else 0, net.molCount(i) });
+    }
+    for (net.edges.items) |e| {
+        try cli.stdout.print("edge\t{d}\t{d}\t{s}\n", .{ e.begin, e.end, e.type.name() });
+    }
+    return status;
 }
 
 /// Collects the molecules of the whole input.
