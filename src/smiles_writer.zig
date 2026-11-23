@@ -586,11 +586,27 @@ const Writer = struct {
         return none;
     }
 
+    fn writtenLowercase(self: *const Writer, idx: AtomIdx) bool {
+        const a = self.mol.atoms.items[idx];
+        return a.is_aromatic and writesLowercase(a.atomic_num);
+    }
+
     fn bondSymbol(self: *const Writer, bi: BondIdx) []const u8 {
         const b = self.mol.bonds.items[bi];
         const atoms = self.mol.atoms.items;
-        const both_aromatic = atoms[b.begin].is_aromatic and atoms[b.end].is_aromatic and
-            (atoms[b.begin].atomic_num != 0 or atoms[b.end].atomic_num != 0);
+        // Whether the reader takes the bond for aromatic when it has no
+        // symbol: between two aromatic atoms, and between an aromatic atom
+        // and a dummy. In the second case a bond outside any ring needs no
+        // symbol to be read as single (`*c1ccccc1`).
+        const dummy_a = atoms[b.begin].atomic_num == 0;
+        const dummy_b = atoms[b.end].atomic_num == 0;
+        const both_aromatic = if (dummy_a and dummy_b)
+            false
+        else if (dummy_a or dummy_b)
+            self.writtenLowercase(if (dummy_a) b.end else b.begin) and
+                (b.order == .aromatic or self.info.?.isBondInRing(bi))
+        else
+            atoms[b.begin].is_aromatic and atoms[b.end].is_aromatic;
         switch (self.dir[bi]) {
             .up => return "/",
             .down => return "\\",
@@ -805,6 +821,14 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
     if (options.isomeric) {
         for (mol.bonds.items) |b| {
             if (b.stereo == .none) continue;
+            writer.info = try mol.ringInfo();
+            break;
+        }
+    }
+    // Ring membership decides how a bond to a dummy atom is written.
+    if (writer.info == null) {
+        for (mol.atoms.items) |a| {
+            if (a.atomic_num != 0) continue;
             writer.info = try mol.ringInfo();
             break;
         }

@@ -11,6 +11,10 @@
 //! in RDKit, a fused system of more than 300 rings is only tested one ring
 //! at a time and in pairs.
 //!
+//! A dummy atom (`*`) gives one electron if it has a ring double bond in
+//! every Kekule structure, and one or two otherwise; RDKit goes by the
+//! Kekule structure it happens to have (see `forcedDummies`).
+//!
 //! Input must be kekulized with valences computed. Written with reference to
 //! RDKit's `Aromaticity.cpp`.
 
@@ -19,6 +23,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const rings_mod = @import("rings.zig");
+const kekulize_mod = @import("kekulize.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -38,7 +43,8 @@ const Donor = enum {
     vacant,
     one,
     two,
-    /// Dummy atom: contributes one or two electrons, whichever fits.
+    /// Dummy atom that can do without a ring double bond: contributes one
+    /// or two electrons, whichever fits.
     any,
     none,
 };
@@ -102,9 +108,134 @@ pub fn countElectrons(mol: *const Mol, atom: AtomIdx) i32 {
     return res;
 }
 
-fn donorType(mol: *const Mol, info: *const RingInfo, atom: AtomIdx) Donor {
+/// Marks the dummy atoms that have a ring double bond in every Kekule
+/// structure of the molecule: without the dummy, some neighbour would be left
+/// without the double bond it has now.
+///
+/// Which Kekule structure the molecule is in must not matter, because that
+/// depends on the atom order and on how the input was written (`C1=*C=CC=*1`,
+/// `*1=C*=CC=C1` and `*1c*ccc1` are one molecule). So the question is put to
+/// the graph of all ring bonds that could hold a double bond, which is the
+/// same for all of them: can the atoms that have a ring double bond be paired
+/// up without this dummy?
+fn forcedDummies(allocator: Allocator, mol: *const Mol, info: *const RingInfo, forced: []bool) Allocator.Error!void {
+    @memset(forced, false);
+    const atoms = mol.atoms.items;
+    const bonds = mol.bonds.items;
+    const none = kekulize_mod.Matcher.none;
+
+    var any_dummy = false;
+    for (atoms, 0..) |a, i| {
+        if (a.atomic_num == 0 and info.isAtomInRing(@intCast(i))) any_dummy = true;
+    }
+    if (!any_dummy) return;
+
+    // Vertices: dummies, and atoms with one ring double bond. An atom with
+    // any other multiple bond is not aromatic and stays as it is written.
+    const partner = try allocator.alloc(u32, atoms.len);
+    defer allocator.free(partner);
+    const vertex = try allocator.alloc(u32, atoms.len);
+    defer allocator.free(vertex);
+    const usable = try allocator.alloc(bool, atoms.len);
+    defer allocator.free(usable);
+    for (atoms, 0..) |a, i| {
+        const idx: AtomIdx = @intCast(i);
+        partner[i] = none;
+        usable[i] = false;
+        if (!info.isAtomInRing(idx)) continue;
+        var ring_doubles: u32 = 0;
+        var other: u32 = 0;
+        for (mol.bondsOf(idx)) |bi| {
+            switch (bonds[bi].order) {
+                .double => if (info.isBondInRing(bi)) {
+                    ring_doubles += 1;
+                    partner[i] = mol.neighbor(idx, bi);
+                } else {
+                    other += 1;
+                },
+                .triple, .quadruple => other += 1,
+                else => {},
+            }
+        }
+        if (other != 0 or ring_doubles > 1) continue;
+        usable[i] = ring_doubles == 1 or a.atomic_num == 0;
+    }
+    // Numbered with the dummies last, to tell the two kinds apart.
+    @memset(vertex, none);
+    var n_vertices: u32 = 0;
+    var n_required: u32 = 0;
+    for ([_]bool{ false, true }) |dummies| {
+        for (atoms, 0..) |a, i| {
+            if (!usable[i] or (a.atomic_num == 0) != dummies) continue;
+            // A double bond to an atom that is left out cannot move either.
+            if (partner[i] != none and !usable[partner[i]]) continue;
+            vertex[i] = n_vertices;
+            n_vertices += 1;
+        }
+        if (!dummies) n_required = n_vertices;
+    }
+
+    const adj_start = try allocator.alloc(u32, n_vertices + 1);
+    defer allocator.free(adj_start);
+    @memset(adj_start, 0);
+    for (bonds, 0..) |b, bi| {
+        if ((b.order != .single and b.order != .double) or !info.isBondInRing(@intCast(bi))) continue;
+        const u = vertex[b.begin];
+        const v = vertex[b.end];
+        if (u == none or v == none) continue;
+        adj_start[u + 1] += 1;
+        adj_start[v + 1] += 1;
+    }
+    for (1..adj_start.len) |k| adj_start[k] += adj_start[k - 1];
+    const adj = try allocator.alloc(u32, adj_start[n_vertices]);
+    defer allocator.free(adj);
+    const fill = try allocator.dupe(u32, adj_start[0..n_vertices]);
+    defer allocator.free(fill);
+    for (bonds, 0..) |b, bi| {
+        if ((b.order != .single and b.order != .double) or !info.isBondInRing(@intCast(bi))) continue;
+        const u = vertex[b.begin];
+        const v = vertex[b.end];
+        if (u == none or v == none) continue;
+        adj[fill[u]] = v;
+        fill[u] += 1;
+        adj[fill[v]] = u;
+        fill[v] += 1;
+    }
+
+    var matcher = try kekulize_mod.Matcher.init(allocator, n_vertices, adj_start, adj);
+    defer matcher.deinit();
+    matcher.first_optional = n_required;
+    matcher.release_optional = true;
+    for (0..atoms.len) |i| {
+        if (vertex[i] != none and partner[i] != none) matcher.match[vertex[i]] = vertex[partner[i]];
+    }
+    for (atoms, 0..) |a, i| {
+        if (a.atomic_num != 0 or vertex[i] == none) continue;
+        const d = vertex[i];
+        const r = matcher.match[d];
+        // Free, or paired with another dummy, which does not need the bond.
+        if (r == none or r >= n_required) continue;
+        // Take the bond away and look for another partner for the neighbour
+        // (which may take that partner from another dummy). If there is
+        // one, the next test starts from the new pairing: the answer does
+        // not depend on the pairing.
+        matcher.match[d] = none;
+        matcher.match[r] = none;
+        matcher.banned = d;
+        if (!matcher.augment(r)) {
+            matcher.match[d] = r;
+            matcher.match[r] = d;
+            forced[i] = true;
+        }
+        matcher.banned = none;
+    }
+}
+
+fn donorType(mol: *const Mol, info: *const RingInfo, forced_dummy: []const bool, atom: AtomIdx) Donor {
     const a = mol.atoms.items[atom];
-    if (a.atomic_num == 0) return if (cyclicMultipleBond(mol, info, atom)) .one else .any;
+    // Whether a dummy has a double bond after kekulization is an accident of
+    // the atom order, unless it has one in every Kekule structure.
+    if (a.atomic_num == 0) return if (forced_dummy[atom]) .one else .any;
 
     var nelec = countElectrons(mol, atom);
     if (nelec < 0) return .none;
@@ -197,7 +328,6 @@ const Search = struct {
         }
         var lower: u32 = 0;
         var upper: u32 = 0;
-        var n_any: u32 = 0;
         for (comb) |r| {
             for (self.atom_rings[r]) |a| {
                 const count = self.in_system[a];
@@ -208,7 +338,6 @@ const Search = struct {
                 self.in_system[a] |= counted;
                 switch (self.donors[a]) {
                     .any => {
-                        n_any += 1;
                         lower += 1;
                         upper += 2;
                     },
@@ -227,7 +356,6 @@ const Search = struct {
         for (comb) |r| {
             for (self.atom_rings[r]) |a| self.in_system[a] = 0;
         }
-        if (n_any > 1) return false;
         if (upper >= 6) {
             var e = lower;
             while (e <= upper) : (e += 1) {
@@ -354,6 +482,9 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
     defer allocator.free(seen);
     const is_cand = try allocator.alloc(bool, n_atoms);
     defer allocator.free(is_cand);
+    const forced = try allocator.alloc(bool, n_atoms);
+    defer allocator.free(forced);
+    try forcedDummies(allocator, mol, info, forced);
     @memset(donors, .none);
     @memset(seen, false);
     @memset(is_cand, false);
@@ -377,7 +508,7 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
             if (mol.atoms.items[a].atomic_num != 0) all_dummy = false;
             if (!seen[a]) {
                 seen[a] = true;
-                donors[a] = donorType(mol, info, a);
+                donors[a] = donorType(mol, info, forced, a);
                 // In a large ring an ether oxygen or thioether sulfur does
                 // not hold the ring planar enough to share its lone pair.
                 // (RDKit applies this to the first ring it meets the atom
@@ -527,7 +658,6 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
 const testing = std.testing;
 const parseRaw = @import("smiles_parser.zig").parseRaw;
 const valence = @import("valence.zig");
-const kekulize = @import("kekulize.zig");
 
 /// Parses, kekulizes and re-perceives; returns the number of aromatic atoms.
 fn aromaticAtoms(smiles: []const u8) !u32 {
@@ -536,7 +666,7 @@ fn aromaticAtoms(smiles: []const u8) !u32 {
     try valence.update(&m, true, null);
     var info = try rings_mod.find(testing.allocator, &m);
     defer info.deinit();
-    try kekulize.kekulize(testing.allocator, &m, &info);
+    try kekulize_mod.kekulize(testing.allocator, &m, &info);
     try valence.update(&m, true, null);
     valence.assignRadicals(&m);
     _ = try perceive(testing.allocator, &m, &info);
@@ -583,6 +713,33 @@ test "heteroaromatic carbonyls and charges" {
 
 test "aromaticity survives a kekulize round trip" {
     try testing.expectEqual(@as(u32, 9), try aromaticAtoms("Cn1cnc2c1c(=O)n(C)c(=O)n2C"));
+}
+
+test "dummy atoms give one or two electrons, whichever fits" {
+    try testing.expectEqual(@as(u32, 6), try aromaticAtoms("C1=*C=CC=C1"));
+    try testing.expectEqual(@as(u32, 5), try aromaticAtoms("C1=CC=C*1"));
+    try testing.expectEqual(@as(u32, 0), try aromaticAtoms("C1=CC=CC=C*1"));
+    // The same ring whichever way its Kekule structure is written: the
+    // aromatic form `c1cc**c1` does not say where the double bonds were.
+    try testing.expectEqual(@as(u32, 6), try aromaticAtoms("C1=CC=C*=*1"));
+    try testing.expectEqual(@as(u32, 6), try aromaticAtoms("C1=CC=C**1"));
+    try testing.expectEqual(@as(u32, 6), try aromaticAtoms("C1=*C=*C=C1"));
+    try testing.expectEqual(@as(u32, 6), try aromaticAtoms("C1=C*C=C*1"));
+    try testing.expectEqual(@as(u32, 6), try aromaticAtoms("c1c*c*c1"));
+    try testing.expectEqual(@as(u32, 14), try aromaticAtoms("c1ccc2*c3ccccc3*c2c1"));
+    // A dummy the ring cannot do without gives one electron: with nine
+    // carbons, each with a double bond, it has one in every Kekule structure.
+    // The lactam ring next to it would need two from it to be aromatic.
+    try testing.expectEqual(@as(u32, 10), try aromaticAtoms("c1cc2cccc3c2*(c1)C(=O)N3"));
+    try testing.expectEqual(@as(u32, 10), try aromaticAtoms("C1=CC2=CC=CC3=C2*(=C1)C(=O)N3"));
+    // With a second dummy that can take the double bond instead, it is
+    // free, wherever the double bond is in the structure at hand.
+    try testing.expectEqual(@as(u32, 12), try aromaticAtoms("c1cc2cc*c3c2*(c1)C(=O)N3"));
+    try testing.expectEqual(@as(u32, 12), try aromaticAtoms("C1=CC2=CC=*C3=C2*(=C1)C(=O)N3"));
+    // Not a ring of dummies alone, and not a dummy with two multiple bonds.
+    try testing.expectEqual(@as(u32, 0), try aromaticAtoms("*1*****1"));
+    try testing.expectEqual(@as(u32, 0), try aromaticAtoms("O=*1(=O)C=CC=C1"));
+    try testing.expectEqual(@as(u32, 5), try aromaticAtoms("C=*1C=CC=C1"));
 }
 
 test "large fused system with a ring that is never aromatic" {

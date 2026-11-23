@@ -229,8 +229,16 @@ const Parser = struct {
     }
 
     fn defaultOrder(self: *const Parser, a: AtomIdx, b: AtomIdx) BondOrder {
+        // A dummy atom has no aromatic spelling of its own: next to an
+        // aromatic atom it is read like one, so that the neighbour has the
+        // same valence (and hydrogens) as between two aromatic atoms.
+        // Kekulization turns the bond into a single bond if it is not in a
+        // ring, and aromaticity perception decides about the rest.
         const atoms = self.mol.atoms.items;
-        return if (atoms[a].is_aromatic and atoms[b].is_aromatic) .aromatic else .single;
+        const dummy_a = atoms[a].atomic_num == 0;
+        const dummy_b = atoms[b].atomic_num == 0;
+        if (dummy_a and dummy_b) return .single;
+        return if ((atoms[a].is_aromatic or dummy_a) and (atoms[b].is_aromatic or dummy_b)) .aromatic else .single;
     }
 
     /// Adds `atom` and bonds it to the previous atom, if any.

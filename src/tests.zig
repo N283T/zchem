@@ -161,6 +161,12 @@ test "shuffled output reads back as the same molecule" {
         "C1[C@@]2(CC[C@]13CCCC3)C[C@@]4(CC2)CCCC4",
         "CC[C@@H]1CC/C(/CC1)=C\\2/CC[C@H](CC2)CC",
     };
+    try expectShuffleStable(&inputs);
+}
+
+/// Every input, written in shuffled atom orders, must read back as the
+/// canonical SMILES of the input.
+fn expectShuffleStable(inputs: []const []const u8) !void {
     for (inputs) |smi| {
         var m = try zchem.parseSmiles(testing.allocator, smi, .{});
         defer m.deinit();
@@ -169,7 +175,10 @@ test "shuffled output reads back as the same molecule" {
         for (0..20) |seed| {
             const shuffled = try zchem.writeSmiles(testing.allocator, &m, .{ .shuffle_seed = seed });
             defer testing.allocator.free(shuffled);
-            const back = try canon(shuffled);
+            const back = canon(shuffled) catch |err| {
+                std.debug.print("input {s}, shuffled {s}\n", .{ smi, shuffled });
+                return err;
+            };
             defer testing.allocator.free(back);
             testing.expectEqualStrings(reference, back) catch |err| {
                 std.debug.print("input {s}, shuffled {s}\n", .{ smi, shuffled });
@@ -177,6 +186,57 @@ test "shuffled output reads back as the same molecule" {
             };
         }
     }
+}
+
+test "dummy atoms in aromatic rings: one molecule, one canonical form" {
+    // Each of these came back different, or not at all, from some atom order.
+    const inputs = [_][]const u8{
+        // A dummy next to an aromatic atom is read like an aromatic atom, so
+        // the carbon between two of them has one hydrogen however the ring
+        // is written.
+        "*1c*ccc1",
+        "*1cnccc1c2*nc*2",
+        "c1*n*c2c1c(n*2)Br",
+        "*1cc(**c1n2cncn2)O",
+        "c1cs*2*1c(n*c2Cl)N",
+        "*1cc*2*(c1)cc(cn2)N",
+        "c1c*c2*(c1)c*c(n2)N",
+        "c1c*2cnc3*(c2n1)nc*3",
+        "C#CCCCCn1cn*2*1nc*c2N",
+        // Which dummy of several gets the double bond is not part of the
+        // molecule.
+        "CNCc1cccc(c1)c2*cc*2",
+        "c1ccc2*c3ccccc3*c2c1",
+        "c1ccc2c(c1)**c1ccccc12",
+        // Nor is it when the bond is on a dummy with another multiple bond.
+        "C*1*=C*(=*)O1",
+        "O=*1C=**=CN1",
+        "*1=C*(=O)N*1=O",
+        "NC*1=C*(=*)**1",
+        // A single bond between a dummy and an aromatic atom in a ring that
+        // is not aromatic is written out.
+        "c1ccc2c(c1)*CC2",
+        "c1ccccc*1",
+        "CC1=C(C(=O)N(C=C1)c2*c%93c3c(NCC3(C)C)[n+]2)c4ccc5nc(N%93)ncc5c4",
+    };
+    try expectShuffleStable(&inputs);
+
+    // The same molecule from different atom orders and Kekule structures.
+    try expectSame(&.{ "*1c*ccc1", "c1cc*c*1", "C1=*C=CC=*1", "*1=C*=CC=C1", "C1(=*C=CC=*1)" });
+    try expectSame(&.{ "*1cnccc1c2*nc*2", "c1(*nc*1)c1ccnc*1", "n1c*c(c2ccnc*2)*1" });
+    try expectSame(&.{ "c1cc**c1", "C1=CC=C*=*1", "C1=CC=C**1", "*1:*cccc1" });
+    try expectSame(&.{ "c1ccc2*c3ccccc3*c2c1", "*1c2ccccc2*c2c1cccc2" });
+    try expectSame(&.{ "*c1ccccc1", "c1ccc(*)cc1", "*C1=CC=CC=C1" });
+
+    try expectCanon("*1c*ccc1", "c1cc*c*1");
+    try expectCanon("*1ccccc1", "C1=*C=CC=C1");
+    try expectCanon("*1cccc1", "C1=CC=C*1");
+    try expectCanon("*c1ccccc1", "c1ccccc1*");
+    try expectCanon("*-1CCc2ccccc12", "c1ccc2c(c1)*CC2");
+    try expectCanon("*1C=CC=CC=C1", "c1ccccc*1");
+    // A dummy that has a double bond in every Kekule structure gives one
+    // electron: the lactam ring is not part of an aromatic system.
+    try expectCanon("O=C1Nc2cccc3ccc*1c23", "c1cc2cccc3c2*(c1)C(=O)N3");
 }
 
 test "lone pair centres" {
