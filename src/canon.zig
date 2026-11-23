@@ -55,6 +55,11 @@ pub const Options = struct {
     /// Let isotope labels separate atoms. Off for non-isomeric output, which
     /// must not depend on them.
     isotopes: bool = true,
+    /// Let enhanced stereo groups separate atoms (with `stereo`): the kind of
+    /// group an atom is in and the classes of the other members, but not
+    /// the group numbers. Off for plain SMILES, which says nothing about
+    /// groups; a molecule without groups ranks the same either way.
+    stereo_groups: bool = false,
 };
 
 const Invariant = struct {
@@ -71,6 +76,8 @@ const Invariant = struct {
     aromatic: bool,
     radicals: u8,
     atom_map: u32,
+    /// Stereo group description (see `groupKeys`), 0 outside any group.
+    group: u64,
 
     fn order(a: Invariant, b: Invariant) std.math.Order {
         inline for (std.meta.fields(Invariant)) |f| {
@@ -159,6 +166,9 @@ const Ranker = struct {
     rep: []u32,
     scratch: []u32,
     flag: []bool,
+
+    /// Per molecule atom: stereo group description, or null without groups.
+    group_key: ?[]const u64 = null,
 
     /// Marked centres (positions in `atoms`) and marked double bonds.
     stereo_atoms: []u32 = &.{},
@@ -546,6 +556,7 @@ const Ranker = struct {
                 .aromatic = a.is_aromatic,
                 .radicals = a.radical_electrons,
                 .atom_map = a.atom_map,
+                .group = if (self.group_key) |k| k[idx] else 0,
             };
         }
         const order = self.scratch;
@@ -993,6 +1004,7 @@ fn rankFragment(
     fragments: *const Fragments,
     f: usize,
     use_isotopes: bool,
+    group_key: ?[]const u64,
     ranks_out: ?[]u32,
     cert: []u8,
 ) Allocator.Error!usize {
@@ -1000,6 +1012,7 @@ fn rankFragment(
     const atoms = fragments.atoms[lo..fragments.offsets[f + 1]];
     var ranker = try Ranker.init(allocator, mol, atoms, fragments.local_of, true);
     defer ranker.deinit();
+    ranker.group_key = group_key;
     try ranker.initialClasses(info, use_isotopes);
     ranker.refine();
     ranker.refineStereo();
@@ -1020,6 +1033,65 @@ fn rankFragment(
 /// classes (equal value = indistinguishable); with tie breaking it is a
 /// permutation of 0..n-1. The caller owns the returned slice.
 pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, options: Options) Allocator.Error![]u32 {
+    if (!options.stereo or !options.stereo_groups or mol.stereo_groups.items.len == 0) {
+        return rankAtomsKeyed(allocator, mol, info, options, null);
+    }
+    const key = try groupKeys(allocator, mol, info, options);
+    defer allocator.free(key);
+    return rankAtomsKeyed(allocator, mol, info, options, key);
+}
+
+/// Describes every atom's stereo group in a way that does not depend on atom
+/// order or group numbers: the kind of group, then, refined round by round,
+/// the classes of all members of the group. Two groups of the same kind
+/// over the same atoms are thus told apart from one group over all of them,
+/// and atoms that are symmetric in the graph but play different parts in
+/// the groups get different classes. The rounds stop when the number of
+/// classes no longer grows.
+fn groupKeys(allocator: Allocator, mol: *const Mol, info: *const RingInfo, options: Options) Allocator.Error![]u64 {
+    const n = mol.numAtoms();
+    const key = try allocator.alloc(u64, n);
+    errdefer allocator.free(key);
+    @memset(key, 0);
+    for (mol.stereo_groups.items) |g| {
+        for (g.atoms) |a| key[a] = @as(u64, @intFromEnum(g.kind)) + 1;
+    }
+    const seen = try allocator.alloc(bool, n);
+    defer allocator.free(seen);
+    var members: std.ArrayList(u32) = .empty;
+    defer members.deinit(allocator);
+    var unbroken = options;
+    unbroken.break_ties = false;
+    var n_classes: usize = 0;
+    var rounds: usize = 0;
+    while (rounds <= n) : (rounds += 1) {
+        const class = try rankAtomsKeyed(allocator, mol, info, unbroken, key);
+        defer allocator.free(class);
+        // Classes are numbered by the atoms below them, so distinct values
+        // count the classes.
+        @memset(seen, false);
+        var count: usize = 0;
+        for (class) |c| {
+            if (!seen[c]) count += 1;
+            seen[c] = true;
+        }
+        if (rounds > 0 and count <= n_classes) break;
+        n_classes = count;
+        for (mol.stereo_groups.items) |g| {
+            members.clearRetainingCapacity();
+            for (g.atoms) |a| try members.append(allocator, class[a]);
+            std.mem.sort(u32, members.items, {}, std.sort.asc(u32));
+            var h = std.hash.Wyhash.init(@intFromEnum(g.kind));
+            h.update(std.mem.sliceAsBytes(members.items));
+            // Never 0, which marks atoms outside any group.
+            const value = h.final() | 1;
+            for (g.atoms) |a| key[a] = value;
+        }
+    }
+    return key;
+}
+
+fn rankAtomsKeyed(allocator: Allocator, mol: *const Mol, info: *const RingInfo, options: Options, group_key: ?[]const u64) Allocator.Error![]u32 {
     const n = mol.numAtoms();
     const out = try allocator.alloc(u32, n);
     errdefer allocator.free(out);
@@ -1029,6 +1101,7 @@ pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, o
 
     var ranker = try Ranker.init(allocator, mol, out, out, options.stereo);
     defer ranker.deinit();
+    ranker.group_key = group_key;
     try ranker.initialClasses(info, options.isotopes);
     ranker.refine();
     if (options.stereo) ranker.refineStereo();
@@ -1041,7 +1114,7 @@ pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, o
                 defer allocator.free(cert);
                 for (0..fragments.count()) |f| {
                     const size = fragments.offsets[f + 1] - fragments.offsets[f];
-                    _ = try rankFragment(allocator, mol, info, &fragments, f, options.isotopes, out, cert[0 .. size + cert_tail]);
+                    _ = try rankFragment(allocator, mol, info, &fragments, f, options.isotopes, group_key, out, cert[0 .. size + cert_tail]);
                 }
                 return out;
             }
@@ -1102,7 +1175,7 @@ pub const Certifier = struct {
     /// examined, a measure of the cost that does not depend on atom order.
     pub fn certificate(self: *Certifier, f: usize, out: []u8) Allocator.Error!usize {
         defer _ = self.scratch.reset(.retain_capacity);
-        return rankFragment(self.scratch.allocator(), self.mol, self.info, &self.fragments, f, true, null, out);
+        return rankFragment(self.scratch.allocator(), self.mol, self.info, &self.fragments, f, true, null, null, out);
     }
 };
 

@@ -25,6 +25,12 @@ instead of copying it.
 - CIP descriptors (R/S, r/s, E/Z) by the hierarchical-digraph algorithm with
   sequence rules 1a to 6, as in RDKit's new CIP labeler
 - Canonical SMILES writing
+- CXSMILES (`C[C@H](O)[C@@H](C)F |&1:1,3|`): coordinates, enhanced stereo
+  groups (absolute, OR, AND), radicals, coordinate and zero-order bonds and
+  wedges are read; coordinates, radicals and stereo groups are written, in
+  a canonical form that tells molecules apart by their groups. Stereo groups
+  are also read from and written to V3000 Molfiles and kept in the binary
+  form
 - Descriptors: formula, average and monoisotopic mass, atom and ring counts,
   rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
   carbons, stereocentres, TPSA, Crippen logP and molar refractivity; amide,
@@ -106,10 +112,14 @@ zig-out/bin/zchem sim 'OC(=O)c1ccccc1O' mols.smi
 # 0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
 echo 'C/C=C/[C@H](N)C(=O)O' | zig-out/bin/zchem cip
 # 3:S 1-2:E	C/C=C/[C@H](N)C(=O)O
+echo 'C[C@@H](O)[C@@H](F)C |o1:1,o1:3| rac' | zig-out/bin/zchem canon --cx
+# C[C@@H](O)[C@H](C)F |o1:1,3| rac
 ```
 
 Every command reads one SMILES per line and copies the rest of each line
-through. For SMILES written by RDKit, add `--smiles-dialect rdkit`: RDKit and
+through; a CXSMILES block `|...|` right after the SMILES is read as part of
+the molecule, and `canon --cx` (or `convert --cx`) writes one. For SMILES
+written by RDKit, add `--smiles-dialect rdkit`: RDKit and
 OpenSMILES disagree on a stereocentre with a lone pair and one ring-closure
 digit (`C[S@+]1CCCC1C`), and zchem follows OpenSMILES unless told otherwise
 (`ParseOptions.smiles_dialect` in the library; see
@@ -254,6 +264,12 @@ var uncharger = try zchem.standardize.Uncharger.init(allocator);
 defer uncharger.deinit();
 var parent = try zchem.standardize.chargeParent(&uncharger, allocator, &mol, .{});
 defer parent.deinit();
+
+// CXSMILES: coordinates, enhanced stereo groups (mol.stereo_groups), ...
+var racemate = try zchem.parseSmiles(allocator, "C[C@H](N)C(=O)O |&1:1|", .{});
+defer racemate.deinit();
+const cx = try zchem.writeSmiles(allocator, &racemate, .{ .cx = true });
+defer allocator.free(cx);
 
 // Reactions: every product set of an amide coupling.
 var rxn = try zchem.reaction.Reaction.parse(allocator, "[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]", null);
@@ -414,6 +430,24 @@ block, and RDKit reads every 2D block zchem writes as the same molecule.
 zchem's reading differs from RDKit's for 32 2D and 13 3D blocks, in the
 classes described in the differences document (lone-pair centres in SMILES,
 non-tetrahedral metal centres, cage atoms in 3D).
+
+`scripts/compare_cxsmiles.py` gives every molecule random enhanced stereo
+groups (ABS, OR, AND over a subset of its stereocentres), has RDKit write it
+as CXSMILES in a random atom order, without coordinates, with a 2D drawing
+and (for a subset) with a 3D geometry, and lets zchem read it and write
+canonical CXSMILES for RDKit to read back.
+
+```bash
+uv run scripts/compare_cxsmiles.py molecules.smi
+```
+
+On the CCD (49,268 molecules each without coordinates and in 2D, 1,884 in
+3D) RDKit reads zchem's output with the same stereo groups and coordinates
+throughout, and zchem's canonical CXSMILES does not depend on atom order.
+zchem refuses 11 blocks RDKit writes malformed (radical counts above three);
+the other differences, 2 molecules without coordinates, 2 in 2D and 4 in 3D,
+are metal clusters, ring stereo and RDKit's own reading of 3D stereo,
+described in the differences document.
 
 `scripts/compare_depict.py` tests the 2D layout: every SMILES is drawn by
 zchem and written as a Mol block, which zchem and RDKit read back.

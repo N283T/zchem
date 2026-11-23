@@ -602,6 +602,83 @@ several (`Cc1ccc*c*1`, a seven-membered ring); that is no different for a
 ring without dummies, such as a substituted pentalene. Once written by
 zchem the double bonds are explicit.
 
+### CXSMILES and enhanced stereo
+
+`src/cxsmiles.zig` lists what is read, skipped and refused. Where the
+toolkits differ:
+
+- **Strictness.** RDKit's strict mode (its default, and zchem's) only fails
+  on text it cannot parse. It silently ignores atom and bond numbers out of
+  range, puts an atom named in two groups into both, pads a coordinate list
+  that is too short with zeros and drops the surplus of one that is too
+  long. zchem refuses all of these: each means the block does not describe
+  the SMILES it is attached to. Query features (`u:`, `s:`, `rb:`, `LN:`,
+  `m:`), S-groups and hydrogen bonds, which RDKit turns into query atoms,
+  substance groups and bonds of type `HYDROGEN`, are refused in strict mode
+  and end the block in lenient mode. Atom labels and values (`$...$`,
+  `$_AV:`) are skipped: a `Mol` has no per-atom text. RDKit turns some
+  labels into query atoms or R-group numbers.
+- **Ring double bonds** `c:`, `t:` and `ctu:` are read past and ignored,
+  the `/` and `\` of the SMILES decide. RDKit does not apply them either in
+  the cases tested (`C1CCCCCC=CCCC1 |t:7|` loses the mark there too).
+- **Coordinates and stereo**, as RDKit: a 3D geometry decides the
+  chirality of every atom (with the reading differences of "Molfile:
+  chirality from 3D coordinates"), a wedge in a 2D drawing decides that of
+  its atom, cis/trans comes from the SMILES alone, and a wavy bond clears
+  both kinds at its atoms. A bond that carries a wedge and also a `/` or
+  `\` keeps its cis/trans mark in zchem; RDKit drops the mark when it reads
+  its own output for an epoxide next to a double bond
+  (`C1O[C@@]1([C@@H](O)C)/C=C/C(O)=O` with a 2D drawing).
+- **Writing.** zchem writes coordinates (four decimals; RDKit six
+  significant digits), radicals and stereo groups. It writes no wedges: the
+  `@` and `@@` say the same, and RDKit keeps them when a drawing has no
+  wedges. A hydrogen written out to carry a cis/trans mark has an empty
+  coordinate entry. Group numbers are assigned afresh, per kind in the
+  order of each group's first atom; RDKit numbers them the same way by
+  default. Absolute groups are merged into one.
+- **Canonical form of OR and AND groups.** A group stands for the
+  configuration drawn and the one with all of its marks inverted. RDKit
+  ranks the atoms of such a group without their chirality and inverts the
+  group if its lowest-ranked atom is not `@` in the output. zchem ranks with
+  the chirality, tries every combination of inverted groups (up to 10
+  groups, see "Limits on large input") and keeps the smallest text, so the
+  two toolkits draw different representatives and their strings differ.
+  Both take the kind of group and the classes of the other members into
+  the ranking. RDKit's `MolToCXSmiles` is not canonical for every molecule
+  with groups; after its `CanonicalizeStereoGroups` its strings for zchem's
+  output and for the original agree (`scripts/compare_cxsmiles.py`, columns
+  `groups` and `rdcx`).
+- **Absolute groups** stay distinct from marks outside any group, in the
+  ranking and in the output, as in RDKit: `C[C@H](O)F |a:1|` and
+  `C[C@H](O)F` are written differently although they mean the same
+  configuration.
+- **Malformed RDKit output.** RDKit writes a radical count above three
+  without its `^n:` prefix, as a bare list of atom numbers
+  (`[OH2][Mg+2] |1,C:0.0|`; RDKit gives that magnesium seven radical
+  electrons). Its own reader steps over characters it does not know, so it
+  reads the block back without the radicals. zchem refuses the block in
+  strict mode ("unknown extension field"). This is the `zfail` column of
+  `scripts/compare_cxsmiles.py`: 11 CCD molecules, magnesium and gallium
+  complexes and sodium sulfonates written with dative bonds.
+
+`scripts/compare_cxsmiles.py` on the CCD: the rows left in the `smiles` and
+`groups` columns are cases described elsewhere in this document. RDKit
+places dative bonds in iron and tungsten clusters differently when it reads
+zchem's SMILES ("Dative bonds to metals are assigned until the valence
+fits"). From 3D coordinates, zchem keeps a ring centre RDKit drops (an
+exo/endo bicyclo[3.1.0]hexane substituent, see "Ring stereo is canonicalized
+exactly"), RDKit's canonical SMILES of a meso 3,5-dimethylpiperidine
+depends on how the ring was written, a magnesium porphyrin gets a
+different tetrahedral tag in RDKit depending on how its dative bonds are
+written, and RDKit rearranges the stereo groups of an inositol phosphate
+when it adds the centres it perceives from 3D (zchem's output keeps the
+groups of the input). The `rdkit_loss` column counts molecules RDKit reads
+back from its own CXSMILES with other stereo than it wrote: in 2D, wedges at
+metals and bridgeheads that it does not read, and a cis/trans mark next to a
+wedged bond (above); in 3D, centres the SMILES left open that the geometry
+decides. Apart from the four 3D molecules above, zchem's output agrees with
+one of the two in every such case.
+
 ### Stricter SMILES syntax
 
 zchem rejects an aromatic bond written with `:` outside a ring (`CC:C`),
@@ -624,8 +701,9 @@ writes it can read (the SMARTS reader is unchanged). RDKit reads `~` in
 SMILES as a query bond that matches any bond, with unspecified type; that
 bond adds no valence either and is written as `~` again, so hydrogen counts
 and SMILES round-trip there too, but the bond is a zero-order bond again
-only when the string comes with RDKit's CXSMILES extension (`|Z:0|`), which
-zchem does not parse.
+only when the string comes with RDKit's CXSMILES extension (`|Z:0|`). zchem
+reads that extension too; it does not write it, since its `~` already says
+the same.
 
 One case differs: RDKit ignores a `~` written before a ring-closure digit
 and reads a single bond (`C~1CC1` is cyclopropane), zchem reads the
@@ -1117,7 +1195,15 @@ guanidine above and a cyclic one of the same kind.
 - CIP descriptors exist for tetrahedral centres and double bonds only: no
   M/P for allenes and atropisomers, no descriptors for other geometries.
   The `zchem cip` command reads SMILES only.
-- CXSMILES extensions and reaction SMILES are not parsed.
+- Reaction SMILES are not parsed (reaction SMARTS are, see "Reactions"). Of
+  the CXSMILES extensions, query features, link nodes, S-groups and hydrogen
+  bonds are refused, and atom labels and values skipped (see "CXSMILES and
+  enhanced stereo").
+- Stereo groups are kept by every reader and writer, by hydrogen removal and
+  by `Mol.clone`, but not yet by the functions that build new molecules
+  (standardization fragments and parents, scaffolds, reaction products):
+  their results have no groups. `Mol.remapStereoGroups` is what they would
+  call.
 - SMARTS: component-level grouping (`(C).(C)`) is only supported for the
   templates of a reaction (RDKit does not support it outside reactions
   either). Non-tetrahedral chirality
@@ -1250,6 +1336,11 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   centres in one fragment to get there, a ring of 2,000 `CH(OH)` groups;
   1,000 molecules of 1,4-dimethylcyclohexane in one SMILES are 1,000 small
   searches.
+- **Canonical CXSMILES** of a molecule with k OR and AND stereo groups
+  writes the molecule 2^k times, once for each combination of inverted
+  groups, and keeps the smallest text. Up to 10 groups (1,024 writes); with
+  more, the groups are settled one at a time in their stored order, and the
+  result can depend on how the groups were numbered on input.
 - **Stereo clean-up** tests each doubtful ring-stereo mark by inverting it
   and ranking the fragment again. When marks times rankings times atoms of a
   fragment exceeds 2^22 the test is skipped and the marks are kept, also
