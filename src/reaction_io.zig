@@ -147,6 +147,10 @@ pub const BondInfo = struct {
     rxn_center: i8 = 0,
     /// A double bond drawn crossed in a Molfile: configuration unknown.
     crossed: bool = false,
+    /// RDKit's `hasComplexBondTypeQuery`: the query constrains the bond
+    /// order in more than one plain way (an unwritten SMARTS bond, `-,=`,
+    /// `!-`). Such bonds add nothing to the valence of their atoms.
+    complex_type: bool = false,
 };
 
 pub const Template = struct {
@@ -949,6 +953,12 @@ const PropParser = struct {
                 return p;
             }
             switch (c) {
+                'a' => {
+                    // Any aromatic atom: RDKit flags the query atom aromatic.
+                    self.pos += 1;
+                    p.aromatic = true;
+                    return p;
+                },
                 'c', 'n', 'o', 's', 'p', 'b' => {
                     var buf: [1]u8 = .{std.ascii.toUpper(c)};
                     p.atomic_num = element.fromSymbol(&buf) orelse 0;
@@ -1259,7 +1269,7 @@ fn bondNode(q: *const Query, e: ExprIdx) BondNode {
 
 fn classifyBond(q: *const Query, e: ExprIdx) BondInfo {
     const n = bondNode(q, e);
-    var info: BondInfo = .{ .negated = n.negated };
+    var info: BondInfo = .{ .negated = n.negated, .complex_type = complexBondType(q, e, false) };
     info.kind = switch (q.bond_exprs[n.expr]) {
         .order => .order,
         .single_or_aromatic => .single_or_aromatic,
@@ -1314,6 +1324,25 @@ fn classifyBond(q: *const Query, e: ExprIdx) BondInfo {
         };
     }
     return info;
+}
+
+/// RDKit's `hasComplexBondTypeQueryHelper`.
+fn complexBondType(q: *const Query, e: ExprIdx, seen_order: bool) bool {
+    const n = bondNode(q, e);
+    const expr = q.bond_exprs[n.expr];
+    const is_order = expr == .order;
+    if (is_order or expr == .single_or_aromatic) {
+        if (seen_order or !is_order or n.negated) return true;
+    }
+    var seen = seen_order;
+    switch (expr) {
+        .both, .either => |c| for (c) |child| {
+            if (complexBondType(q, child, seen or is_order)) return true;
+            if (q.bond_exprs[bondNode(q, child).expr] == .order) seen = true;
+        },
+        else => {},
+    }
+    return false;
 }
 
 fn isRingQuery(q: *const Query, e: ExprIdx) bool {

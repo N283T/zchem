@@ -223,15 +223,15 @@ fn bondFromType(info: *BondInfo, bond: *mol_mod.Bond, t: i32) bool {
         },
         5 => {
             bond.order = .zero;
-            info.* = .{ .query = "-,=", .kind = .single_or_double, .mdl_type = 5 };
+            info.* = .{ .query = "-,=", .kind = .single_or_double, .mdl_type = 5, .complex_type = true };
         },
         6 => {
             bond.order = .zero;
-            info.* = .{ .query = "-,:", .kind = .single_or_aromatic, .mdl_type = 6 };
+            info.* = .{ .query = "-,:", .kind = .single_or_aromatic, .mdl_type = 6, .complex_type = true };
         },
         7 => {
             bond.order = .zero;
-            info.* = .{ .query = "=,:", .kind = .double_or_aromatic, .mdl_type = 7 };
+            info.* = .{ .query = "=,:", .kind = .double_or_aromatic, .mdl_type = 7, .complex_type = true };
         },
         8 => {
             bond.order = .zero;
@@ -552,10 +552,11 @@ fn setHCount(a: Allocator, info: *AtomInfo, atom: *Atom, n: i32) Allocator.Error
     const base = if (info.query) |q| try std.fmt.allocPrint(a, "{s}&", .{q}) else if (atom.atomic_num == 0) "" else try std.fmt.allocPrint(a, "#{d}&", .{atom.atomic_num});
     info.query = try std.fmt.allocPrint(a, "{s}h{{{d}-}}", .{ base, n });
     info.kind = .other;
-    info.complex = true;
+    // An element and a hydrogen count: not a complex query for RDKit.
+    info.complex = atom.atomic_num == 0;
     info.mdl_complex = true;
     info.smartsq = true;
-    info.pattern_query = true;
+    info.pattern_query = info.complex;
 }
 
 /// The atom's query becomes the SMARTS of a SMARTSQ S-group (brackets and

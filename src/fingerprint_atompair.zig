@@ -50,6 +50,9 @@ pub const Options = struct {
     /// Count bounds for count simulation in `bits`; null folds each pair
     /// into one bit.
     count_bounds: ?[]const u32 = &fingerprint.default_count_bounds,
+    /// Pi electrons of each atom, used instead of `piElectrons` (reaction
+    /// templates, whose hybridization RDKit leaves unperceived).
+    pi_electrons: ?[]const u32 = null,
 };
 
 /// Data the atom codes need beyond the graph.
@@ -57,6 +60,8 @@ pub const CodeContext = struct {
     allocator: Allocator,
     conjugated: []bool,
     labels: ?legacy_cip.Labels = null,
+    /// Overrides `piElectrons` when set (see `Options.pi_electrons`).
+    pi_electrons: ?[]const u32 = null,
 
     pub fn init(allocator: Allocator, mol: *Mol, include_chirality: bool) Allocator.Error!CodeContext {
         const conjugated = try allocator.alloc(bool, mol.numBonds());
@@ -93,7 +98,8 @@ pub fn atomCode(mol: *const Mol, context: *const CodeContext, atom: AtomIdx, bra
     const degree = mol.degree(atom);
     const branches = if (degree > branch_subtract) degree - branch_subtract else 0;
     var code: u32 = branches % max_num_branches;
-    code |= (piElectrons(mol, context.conjugated, atom) % max_num_pi) << num_branch_bits;
+    const pi = if (context.pi_electrons) |p| p[atom] else piElectrons(mol, context.conjugated, atom);
+    code |= (pi % max_num_pi) << num_branch_bits;
     const type_index: u32 = for (atom_number_types, 0..) |n, i| {
         if (n == a.atomic_num) break @intCast(i);
     } else atom_number_types.len;
@@ -125,6 +131,7 @@ fn forEachPair(allocator: Allocator, mol: *Mol, options: Options, sink: anytype)
     if (n < 2 or options.min_distance > max_distance) return;
     var context = try CodeContext.init(allocator, mol, options.include_chirality);
     defer context.deinit();
+    context.pi_electrons = options.pi_electrons;
     const codes = try allocator.alloc(u32, n);
     defer allocator.free(codes);
     for (codes, 0..) |*c, i| c.* = atomCode(mol, &context, @intCast(i), 0);

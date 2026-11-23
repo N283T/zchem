@@ -875,6 +875,78 @@ def part_utils(args, eq: Equivalence, reactions, files, tmp: Path) -> list[Tally
 
 
 # ---------------------------------------------------------------------------
+# Fingerprints
+
+FP_TYPES = {
+    "atompair": "AtomPairFP",
+    "torsion": "TopologicalTorsion",
+    "morgan": "MorganFP",
+    "rdkit": "RDKitFP",
+    "pattern": "PatternFP",
+}
+
+
+def rdkit_fp(rxn, structural: bool, fp_type: str | None):
+    if fp_type is None:
+        fp = R.CreateStructuralFingerprintForReaction(rxn) if structural else R.CreateDifferenceFingerprintForReaction(rxn)
+    else:
+        base = (True, 0.2, 1, 1, 4096) if structural else (True, 0.0, 10, 1, 2048)
+        params = R.ReactionFingerprintParams(*base, getattr(R.FingerprintType, FP_TYPES[fp_type]))
+        fp = R.CreateStructuralFingerprintForReaction(rxn, params) if structural else R.CreateDifferenceFingerprintForReaction(rxn, params)
+    if structural:
+        return " ".join(str(b) for b in fp.GetOnBits())
+    return " ".join(f"{k}:{v}" for k, v in sorted(fp.GetNonzeroElements().items()))
+
+
+def part_fp(args, reactions: list[str], smiles_list: list[str], files, tmp: Path) -> list[Tally]:
+    variants = [
+        ("difference", False, None),
+        ("structural", True, None),
+        ("difference_torsion", False, "torsion"),
+        ("difference_morgan", False, "morgan"),
+        ("structural_atompair", True, "atompair"),
+        ("structural_torsion", True, "torsion"),
+        ("structural_morgan", True, "morgan"),
+        ("structural_rdkit", True, "rdkit"),
+    ]
+    inputs = [("smarts", reactions), ("smiles", smiles_list)]
+    tallies = []
+    for name, structural, fp_type in variants:
+        tally = Tally("fp_" + name)
+        flags = ["fp"] + (["--structural"] if structural else []) + (["--fp-type", fp_type] if fp_type else [])
+        for kind, texts in inputs:
+            outs = zchem_lines(args, flags + (["--from", "smiles"] if kind == "smiles" else []), texts, tmp)
+            for text, out in zip(texts, outs):
+                try:
+                    rxn = R.ReactionFromSmarts(text, useSmiles=kind == "smiles")
+                    ref = rdkit_fp(rxn, structural, fp_type)
+                except Exception:
+                    tally.add("rd_error")
+                    continue
+                if out == ref:
+                    tally.add("same")
+                else:
+                    tally.add("differ", f"{kind} {text}")
+        if files:
+            blocks = [t for _, t in files]
+            res = zchem_rxn(args.zchem, flags + ["--from", "rdf"], make_rdf(blocks), tmp)
+            outs = res.stdout.split("\n")
+            for i, (fname, block) in enumerate(files):
+                try:
+                    ref = rdkit_fp(R.ReactionFromRxnBlock(block), structural, fp_type)
+                except Exception:
+                    tally.add("rd_error")
+                    continue
+                out = outs[i] if i < len(outs) else ""
+                if out == ref:
+                    tally.add("same")
+                else:
+                    tally.add("differ", f"file {fname}")
+        tallies.append(tally)
+    return tallies
+
+
+# ---------------------------------------------------------------------------
 
 
 def main() -> int:
@@ -893,7 +965,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--rdkit-src", type=Path, default=None)
     parser.add_argument(
-        "--parts", default="io,utils", help="comma-separated: io, utils"
+        "--parts", default="io,utils,fp", help="comma-separated: io, utils, fp"
     )
     parser.add_argument("--zchem", default="zig-out/bin/zchem")
     args = parser.parse_args()
@@ -935,6 +1007,14 @@ def main() -> int:
                     and t.c["z_fail"] == 0
                     and t.c["rd_fail"] == 0
                 )
+        if "fp" in parts:
+            for t in part_fp(args, [s for _, s in reactions], smiles_list, files, tmp):
+                print(t.line(["same", "differ", "rd_error"]))
+                if not args.brief:
+                    for e in t.examples:
+                        print("   ", e)
+                if t.name in ("fp_difference", "fp_structural"):
+                    ok = ok and t.c["differ"] == 0
         if "utils" in parts:
             for t in part_utils(args, eq, reactions, files, tmp):
                 print(

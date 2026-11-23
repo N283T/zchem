@@ -9,6 +9,7 @@ const zchem = @import("zchem");
 const rio = zchem.reaction_io;
 const mdl = zchem.reaction_mdl;
 const utils = zchem.reaction_utils;
+const rfp = zchem.reaction_fingerprint;
 
 pub const usage_text =
     \\Usage: zchem rxn COMMAND [options] [FILE]
@@ -22,6 +23,9 @@ pub const usage_text =
     \\              templates the molecule matches ("r=0,1 p=")
     \\  has-match   Lines "REACTION<TAB>QUERY_REACTION": 1 when the query
     \\              reaction's templates are found in the reaction's
+    \\  fp          Reaction fingerprints, one line per reaction: the
+    \\              difference fingerprint as "index:value" pairs, or the
+    \\              structural fingerprint as the indices of its set bits
     \\  side-chains Lines "REACTION<TAB>SMILES<TAB>SMILES...": runs the
     \\              reaction and writes the side chains of every product:
     \\              "{A|B} {C|D}", one brace pair per product set
@@ -55,6 +59,15 @@ pub const usage_text =
     \\
     \\Options for has-match:
     \\  --agents        Agents must match too
+    \\
+    \\Options for fp (defaults: RDKit's ReactionFingerprintParams for each):
+    \\  --structural    Structural fingerprint (default: difference)
+    \\  --fp-type atompair|torsion|morgan|rdkit|pattern
+    \\  --size N        Number of bits
+    \\  --no-agents     Leave the agents out
+    \\  --bit-ratio F   Share of the structural fingerprint for agents
+    \\  --weights N,M   Weights of reactants and products, and of agents,
+    \\                  in the difference fingerprint
     \\
     \\Options for side-chains:
     \\  --no-dummies    Do not mark attachment points with dummy atoms
@@ -432,6 +445,65 @@ const SideChains = struct {
     }
 };
 
+const Fingerprint = struct {
+    structural: bool = false,
+    fp_type: ?rfp.FingerprintType = null,
+    size: ?u32 = null,
+    no_agents: bool = false,
+    bit_ratio: ?f64 = null,
+    weights: ?[2]i64 = null,
+
+    fn params(self: *const Fingerprint) rfp.Params {
+        var p = if (self.structural) rfp.default_structural else rfp.default_difference;
+        if (self.fp_type) |t| p.fp_type = t;
+        if (self.size) |n| p.fp_size = n;
+        if (self.no_agents) p.include_agents = false;
+        if (self.bit_ratio) |r| p.bit_ratio_agents = r;
+        if (self.weights) |w| {
+            p.non_agent_weight = w[0];
+            p.agent_weight = w[1];
+        }
+        return p;
+    }
+
+    fn reaction(self: *Fingerprint, ctx: *Context, item: *Item) !void {
+        const out = ctx.stdout;
+        const rxn = if (item.rxn) |*r| r else return out.writeByte('\n');
+        const p = self.params();
+        if (self.structural) {
+            var fp = rfp.structuralFingerprint(ctx.gpa, rxn, p) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.UnsupportedFingerprintType => return self.unsupported(ctx),
+            };
+            defer fp.deinit();
+            var first = true;
+            for (0..fp.n_bits) |bit| {
+                if (!fp.isSet(bit)) continue;
+                if (!first) try out.writeByte(' ');
+                first = false;
+                try out.print("{d}", .{bit});
+            }
+        } else {
+            var fp = rfp.differenceFingerprint(ctx.gpa, rxn, p) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.UnsupportedFingerprintType => return self.unsupported(ctx),
+            };
+            defer fp.deinit();
+            for (fp.items, 0..) |e, k| {
+                if (k > 0) try out.writeByte(' ');
+                try out.print("{d}:{d}", .{ e.index, e.value });
+            }
+        }
+        try out.writeByte('\n');
+    }
+
+    fn unsupported(_: *Fingerprint, ctx: *Context) !void {
+        ctx.failures += 1;
+        try ctx.stderr.writeAll("zchem rxn fp: the difference fingerprint takes atompair, torsion or morgan\n");
+        try ctx.stdout.writeByte('\n');
+    }
+};
+
 fn parseFormat(text: []const u8) ?Format {
     return std.meta.stringToEnum(Format, text);
 }
@@ -452,6 +524,7 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var roles: Roles = .{};
     var has_match: HasMatch = .{};
     var side_chains: SideChains = .{};
+    var fp: Fingerprint = .{};
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -482,6 +555,37 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             has_match.agents = true;
         } else if (std.mem.eql(u8, arg, "--no-dummies")) {
             side_chains.dummies = false;
+        } else if (std.mem.eql(u8, arg, "--structural")) {
+            fp.structural = true;
+        } else if (std.mem.eql(u8, arg, "--no-agents")) {
+            fp.no_agents = true;
+        } else if (std.mem.eql(u8, arg, "--fp-type")) {
+            const names = [_]struct { name: []const u8, t: rfp.FingerprintType }{
+                .{ .name = "atompair", .t = .atom_pair },
+                .{ .name = "torsion", .t = .topological_torsion },
+                .{ .name = "morgan", .t = .morgan },
+                .{ .name = "rdkit", .t = .rdkit },
+                .{ .name = "pattern", .t = .pattern },
+            };
+            const v = value orelse "";
+            fp.fp_type = for (names) |n| {
+                if (std.mem.eql(u8, n.name, v)) break n.t;
+            } else return usage(stderr, "--fp-type needs atompair, torsion, morgan, rdkit or pattern");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--size")) {
+            fp.size = std.fmt.parseInt(u32, value orelse "", 10) catch return usage(stderr, "--size needs a number");
+            if (fp.size.? == 0) return usage(stderr, "--size must be positive");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--bit-ratio")) {
+            fp.bit_ratio = std.fmt.parseFloat(f64, value orelse "") catch return usage(stderr, "--bit-ratio needs a number");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--weights")) {
+            const v = value orelse "";
+            const comma = std.mem.indexOfScalar(u8, v, ',') orelse return usage(stderr, "--weights needs N,M");
+            const w0 = std.fmt.parseInt(i64, v[0..comma], 10) catch return usage(stderr, "--weights needs N,M");
+            const w1 = std.fmt.parseInt(i64, v[comma + 1 ..], 10) catch return usage(stderr, "--weights needs N,M");
+            fp.weights = .{ w0, w1 };
+            i += 1;
         } else if (arg.len > 1 and arg[0] == '-') {
             try stderr.print("zchem rxn: unknown option '{s}'\n", .{arg});
             return 1;
@@ -498,6 +602,8 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         try forEachLine(&ctx, input.path, &roles);
     } else if (std.mem.eql(u8, command, "has-match")) {
         try forEachLine(&ctx, input.path, &has_match);
+    } else if (std.mem.eql(u8, command, "fp")) {
+        try ctx.forEachReaction(input, &fp);
     } else if (std.mem.eql(u8, command, "side-chains")) {
         try forEachLine(&ctx, input.path, &side_chains);
     } else {
