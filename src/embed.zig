@@ -50,6 +50,7 @@ const coord_stereo = @import("coord_stereo.zig");
 const rings = @import("rings.zig");
 const uff = @import("forcefield/uff.zig");
 const bfgs = @import("forcefield/bfgs.zig");
+const alignment = @import("align.zig");
 /// Platform-independent sin, cos, exp and log: see `detmath.zig`.
 const dm = @import("forcefield/detmath.zig");
 
@@ -1755,6 +1756,134 @@ fn placeFragments(fragments: []const []AtomIdx, coords: []Coord) void {
     }
 }
 
+/// State shared by the rounds of one embedding: the molecule with its
+/// hydrogens, its topology and fragments, and the buffers a round fills.
+/// Initialized in place (`topo` points at `out`).
+const Run = struct {
+    out: Mol,
+    arena_state: std.heap.ArenaAllocator,
+    scratch_state: std.heap.ArenaAllocator,
+    topo: Topology,
+    fragments: [][]AtomIdx,
+    all_atoms: []AtomIdx,
+    local: []u32,
+    /// Distance-geometry coordinates of the last round, fragments placed.
+    coords: []Coord,
+    /// UFF coordinates of the last round, when it returned `.optimized`.
+    optimized: []Coord,
+    options: Options,
+    diag: *Diagnostic,
+
+    /// What a round gave.
+    const Outcome = union(enum) {
+        /// Distance geometry found no conformer for some fragment.
+        failed,
+        /// `coords` holds the conformer; no optimization was asked for or
+        /// the molecule has no complete UFF description.
+        unoptimized,
+        /// `coords` holds a conformer that the UFF step spoiled (stereo or
+        /// geometry); `optimized` is not to be used.
+        spoiled,
+        /// `optimized` holds the UFF conformer.
+        optimized: struct { energy: f64, converged: bool },
+    };
+
+    /// Takes ownership of `out` (the molecule with hydrogens as atoms): on
+    /// failure it is freed.
+    fn init(self: *Run, allocator: Allocator, out: Mol, options: Options, diag: *Diagnostic) Allocator.Error!void {
+        self.out = out;
+        self.options = options;
+        self.diag = diag;
+        self.arena_state = std.heap.ArenaAllocator.init(allocator);
+        self.scratch_state = std.heap.ArenaAllocator.init(allocator);
+        errdefer self.deinit();
+        const arena = self.arena_state.allocator();
+        const n = self.out.numAtoms();
+        self.topo = try buildTopology(arena, &self.out);
+        self.fragments = try findFragments(arena, &self.out);
+        self.all_atoms = try arena.alloc(AtomIdx, n);
+        for (self.all_atoms, 0..) |*a, i| a.* = @intCast(i);
+        self.local = try arena.alloc(u32, n);
+        self.coords = try arena.alloc(Coord, n);
+        self.optimized = try arena.alloc(Coord, n);
+    }
+
+    /// Frees the buffers and the molecule unless it was taken with
+    /// `takeMol`.
+    fn deinit(self: *Run) void {
+        self.scratch_state.deinit();
+        self.arena_state.deinit();
+        self.out.deinit();
+    }
+
+    fn takeMol(self: *Run) Mol {
+        const m = self.out;
+        self.out = Mol.init(m.allocator);
+        return m;
+    }
+
+    /// One conformer from the random numbers of round `r`: a function of
+    /// the seed and `r` only.
+    fn round(self: *Run, r: u32) Allocator.Error!Outcome {
+        const arena = self.arena_state.allocator();
+        for (self.fragments, 0..) |atoms, fi| {
+            @memset(self.local, Topology.none);
+            for (atoms, 0..) |a, i| self.local[a] = @intCast(i);
+            const frag: Fragment = .{ .atoms = atoms, .local = self.local };
+            const seed = self.options.seed +% 0x9e3779b97f4a7c15 *% @as(u64, fi) +% 0x2545f4914f6cdd1d *% @as(u64, r);
+            if (!try embedFragment(arena, &self.scratch_state, &self.topo, &frag, seed, self.options.max_attempts, self.coords, self.diag)) return .failed;
+        }
+        placeFragments(self.fragments, self.coords);
+        if (!self.options.optimize) return .unoptimized;
+
+        _ = self.scratch_state.reset(.retain_capacity);
+        const scratch = self.scratch_state.allocator();
+        var field = uff.ForceField.initAt(scratch, &self.out, self.coords, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // No force field for this molecule: the geometry from distance
+            // geometry is the result.
+            error.NoCoordinates, error.UnsupportedBond => return .unoptimized,
+        };
+        // An atom without a UFF type takes part in no term: its bonds would
+        // be free to stretch. Such molecules keep their geometry too.
+        if (!field.fullyTyped()) return .unoptimized;
+        const flat = try uff.flatten(scratch, self.coords);
+        const result = try field.minimize(scratch, flat, .{ .max_iterations = self.options.max_iterations });
+        for (self.optimized, 0..) |*c, i| c.* = flat[3 * i ..][0..3].*;
+        if (!geometrySane(&self.topo, self.all_atoms, self.optimized)) {
+            self.diag.failed_geometry += 1;
+            return .spoiled;
+        }
+        if (!try stereoMatches(scratch, &self.out, self.all_atoms, self.optimized)) {
+            self.diag.failed_stereo_check += 1;
+            return .spoiled;
+        }
+        const energy = field.energy(flat);
+        // An energy this far up is a geometry the minimizer could not get
+        // out of (ligands of a metal centre pushed into each other).
+        if (!(energy < 1000.0 * @as(f64, @floatFromInt(self.out.numAtoms())))) {
+            self.diag.failed_geometry += 1;
+            return .spoiled;
+        }
+        return .{ .optimized = .{ .energy = energy, .converged = result.status != .max_iterations } };
+    }
+};
+
+/// The input with its hydrogens as atoms and no coordinates: the molecule
+/// every conformer belongs to.
+fn withHydrogens(allocator: Allocator, mol: *const Mol) Allocator.Error!Mol {
+    var out = try mol.clone(allocator);
+    errdefer out.deinit();
+    try hydrogens.addHs(&out);
+    out.clearCoords();
+    return out;
+}
+
+/// A conformer whose stereo the UFF step spoils is thrown away and the
+/// whole molecule embedded again, at most this many times (for
+/// `embedMultiple`, this many on top of the conformers asked for).
+const max_spoiled: u32 = 5;
+
 /// Generates a 3D conformer of a sanitized molecule. The result is a new
 /// molecule owned by `allocator`: the input with its hydrogens as atoms
 /// (after the atoms of the input, which keep their indices) and 3D
@@ -1764,102 +1893,205 @@ pub fn embed(allocator: Allocator, mol: *const Mol, options: Options) Error!Mol 
     defer if (options.diagnostic) |d| {
         d.* = diag;
     };
-    var out = try mol.clone(allocator);
-    errdefer out.deinit();
-    try hydrogens.addHs(&out);
-    out.clearCoords();
+    const out = try withHydrogens(allocator, mol);
     const n = out.numAtoms();
     if (n == 0) return out;
+    var run: Run = undefined;
+    try run.init(allocator, out, options, &diag);
+    defer run.deinit();
+    const arena = run.arena_state.allocator();
 
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var scratch_state = std.heap.ArenaAllocator.init(allocator);
-    defer scratch_state.deinit();
-    const scratch = scratch_state.allocator();
-
-    const topo = try buildTopology(arena, &out);
-    const fragments = try findFragments(arena, &out);
-    const all_atoms = try arena.alloc(AtomIdx, n);
-    for (all_atoms, 0..) |*a, i| a.* = @intCast(i);
-    const local = try arena.alloc(u32, n);
-    const coords = try arena.alloc(Coord, n);
-    const optimized = try arena.alloc(Coord, n);
     // The first geometry that passed the checks, kept in case the UFF step
     // never preserves the stereo.
     const fallback = try arena.alloc(Coord, n);
     var have_fallback = false;
 
-    // A conformer whose stereo the UFF step spoils is thrown away and the
-    // whole molecule embedded again, a few times. With `conformers` above
-    // one, embedding goes on after a success and the best one is kept.
-    const max_spoiled: u32 = 5;
+    // With `conformers` above one, embedding goes on after a success and
+    // the best one is kept.
     const wanted: u32 = @max(1, options.conformers);
     const best = try arena.alloc(Coord, n);
     var kept: u32 = 0;
     var spoiled: u32 = 0;
-    var round: u32 = 0;
-    rounds: while (kept < wanted and spoiled < max_spoiled) : (round += 1) {
-        for (fragments, 0..) |atoms, fi| {
-            @memset(local, Topology.none);
-            for (atoms, 0..) |a, i| local[a] = @intCast(i);
-            const frag: Fragment = .{ .atoms = atoms, .local = local };
-            const seed = options.seed +% 0x9e3779b97f4a7c15 *% @as(u64, fi) +% 0x2545f4914f6cdd1d *% @as(u64, round);
-            if (!try embedFragment(arena, &scratch_state, &topo, &frag, seed, options.max_attempts, coords, &diag)) break :rounds;
-        }
-        placeFragments(fragments, coords);
+    var r: u32 = 0;
+    while (kept < wanted and spoiled < max_spoiled) : (r += 1) {
+        const outcome = try run.round(r);
+        if (outcome == .failed) break;
         if (!have_fallback) {
-            @memcpy(fallback, coords);
+            @memcpy(fallback, run.coords);
             have_fallback = true;
         }
-        if (!options.optimize) break;
+        switch (outcome) {
+            .failed => unreachable,
+            .unoptimized => break,
+            .spoiled => spoiled += 1,
+            .optimized => |o| {
+                if (kept == 0 or o.energy < diag.energy) {
+                    @memcpy(best, run.optimized);
+                    diag.optimized = true;
+                    diag.converged = o.converged;
+                    diag.energy = o.energy;
+                }
+                kept += 1;
+            },
+        }
+    }
+    if (kept == 0 and !have_fallback) return error.EmbedFailed;
+    try run.out.setCoords(if (kept > 0) best else fallback, true);
+    return run.takeMol();
+}
 
-        _ = scratch_state.reset(.retain_capacity);
-        var field = uff.ForceField.initAt(scratch, &out, coords, .{}) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            // No force field for this molecule: the geometry from distance
-            // geometry is the result.
-            error.NoCoordinates, error.UnsupportedBond => break,
-        };
-        // An atom without a UFF type takes part in no term: its bonds would
-        // be free to stretch. Such molecules keep their geometry too.
-        if (!field.fullyTyped()) break;
-        const flat = try uff.flatten(scratch, coords);
-        const result = try field.minimize(scratch, flat, .{ .max_iterations = options.max_iterations });
-        for (optimized, 0..) |*c, i| c.* = flat[3 * i ..][0..3].*;
-        if (!geometrySane(&topo, all_atoms, optimized)) {
-            diag.failed_geometry += 1;
-            spoiled += 1;
-            continue;
-        }
-        if (!try stereoMatches(scratch, &out, all_atoms, optimized)) {
-            diag.failed_stereo_check += 1;
-            spoiled += 1;
-            continue;
-        }
-        const energy = field.energy(flat);
-        // An energy this far up is a geometry the minimizer could not get
-        // out of (ligands of a metal centre pushed into each other).
-        if (!(energy < 1000.0 * @as(f64, @floatFromInt(n)))) {
-            diag.failed_geometry += 1;
-            spoiled += 1;
-            continue;
-        }
-        if (kept == 0 or energy < diag.energy) {
-            @memcpy(best, optimized);
-            diag.optimized = true;
-            diag.converged = result.status != .max_iterations;
-            diag.energy = energy;
-        }
-        kept += 1;
+pub const MultipleOptions = struct {
+    /// Conformers to generate before pruning. Conformer k comes from the
+    /// random numbers of round k (see `Conformer.round`), so the first
+    /// conformers do not change when more are asked for.
+    num_conformers: u32 = 10,
+    /// Drop a conformer whose heavy-atom RMSD to a conformer already kept
+    /// is below this (Angstrom), after superposition and over the
+    /// symmetries of the molecule (RDKit's `pruneRmsThresh` with
+    /// `useSymmetryForPruning`). Conformers are considered in order of
+    /// increasing energy, so the one of lowest energy represents each
+    /// group. 0 or less keeps everything.
+    prune_rms_thresh: f64 = 0,
+    /// Symmetries considered by the pruning, at most (RDKit uses 1000).
+    max_matches: usize = 1000,
+};
+
+pub const Conformer = struct {
+    /// One position per atom of `ConformerSet.mol`.
+    coords: []Coord,
+    /// UFF energy in kcal/mol; null when the conformer was not optimized
+    /// (no optimization asked for, no complete UFF description, or the
+    /// optimization spoiled the stereo every time).
+    energy: ?f64,
+    /// Whether the optimization converged within `max_iterations`.
+    converged: bool,
+    /// The round whose random numbers gave the conformer: the same seed
+    /// and round give the same conformer.
+    round: u32,
+};
+
+/// Conformers of one molecule.
+pub const ConformerSet = struct {
+    allocator: Allocator,
+    /// The input with its hydrogens as atoms (after the atoms of the input,
+    /// which keep their indices), without coordinates.
+    mol: Mol,
+    /// Lowest energy first; unoptimized conformers keep the order of their
+    /// rounds.
+    conformers: []Conformer,
+
+    pub fn deinit(self: *ConformerSet) void {
+        for (self.conformers) |c| self.allocator.free(c.coords);
+        self.allocator.free(self.conformers);
+        self.mol.deinit();
+        self.* = undefined;
     }
-    if (kept > 0) {
-        try out.setCoords(best, true);
-        return out;
+
+    /// Copies conformer `i` into `mol.coords`.
+    pub fn select(self: *ConformerSet, i: usize) Allocator.Error!void {
+        try self.mol.setCoords(self.conformers[i].coords, true);
     }
-    if (!have_fallback) return error.EmbedFailed;
-    try out.setCoords(fallback, true);
-    return out;
+};
+
+fn conformerLess(_: void, a: Conformer, b: Conformer) bool {
+    if (a.energy) |ea| {
+        if (b.energy) |eb| {
+            if (ea != eb) return ea < eb;
+        } else return true;
+    } else if (b.energy != null) return false;
+    return a.round < b.round;
+}
+
+/// Generates up to `multi.num_conformers` conformers of a sanitized
+/// molecule, each embedded and optimized as `embed` does one, then pruned
+/// by RMSD. `options.conformers` is not used. Fails only when not one
+/// conformer is found.
+pub fn embedMultiple(allocator: Allocator, mol: *const Mol, options: Options, multi: MultipleOptions) Error!ConformerSet {
+    var diag: Diagnostic = .{};
+    defer if (options.diagnostic) |d| {
+        d.* = diag;
+    };
+    var list: std.ArrayList(Conformer) = .empty;
+    defer {
+        for (list.items) |c| allocator.free(c.coords);
+        list.deinit(allocator);
+    }
+    const out = try withHydrogens(allocator, mol);
+    var run: Run = undefined;
+    try run.init(allocator, out, options, &diag);
+    defer run.deinit();
+    const n = run.out.numAtoms();
+    if (n == 0) {
+        try list.append(allocator, .{ .coords = &.{}, .energy = null, .converged = false, .round = 0 });
+    } else {
+        const wanted: u32 = @max(1, multi.num_conformers);
+        var fallback: ?[]Coord = null;
+        defer if (fallback) |f| allocator.free(f);
+        var fallback_round: u32 = 0;
+        var spoiled: u32 = 0;
+        var r: u32 = 0;
+        while (list.items.len < wanted and spoiled < max_spoiled + wanted) : (r += 1) {
+            switch (try run.round(r)) {
+                .failed => break,
+                .unoptimized => {
+                    try list.ensureUnusedCapacity(allocator, 1);
+                    list.appendAssumeCapacity(.{ .coords = try allocator.dupe(Coord, run.coords), .energy = null, .converged = false, .round = r });
+                },
+                .spoiled => {
+                    spoiled += 1;
+                    if (fallback == null) {
+                        fallback = try allocator.dupe(Coord, run.coords);
+                        fallback_round = r;
+                    }
+                },
+                .optimized => |o| {
+                    try list.ensureUnusedCapacity(allocator, 1);
+                    list.appendAssumeCapacity(.{ .coords = try allocator.dupe(Coord, run.optimized), .energy = o.energy, .converged = o.converged, .round = r });
+                },
+            }
+        }
+        if (list.items.len == 0) {
+            const f = fallback orelse return error.EmbedFailed;
+            try list.ensureUnusedCapacity(allocator, 1);
+            fallback = null;
+            list.appendAssumeCapacity(.{ .coords = f, .energy = null, .converged = false, .round = fallback_round });
+        }
+    }
+    std.mem.sort(Conformer, list.items, {}, conformerLess);
+
+    if (multi.prune_rms_thresh > 0 and list.items.len > 1) {
+        var matches = try alignment.findMatches(allocator, &run.out, &run.out, .{ .heavy_atoms_only = true, .max_matches = multi.max_matches });
+        defer matches.deinit();
+        var kept: usize = 0;
+        for (0..list.items.len) |i| {
+            const c = list.items[i];
+            var far = true;
+            for (list.items[0..kept]) |k| {
+                // A molecule always matches itself; with no match (nothing
+                // but hydrogens) nothing is pruned.
+                const best = alignment.bestAlignment(k.coords, c.coords, &matches, null) orelse continue;
+                if (best.rmsd < multi.prune_rms_thresh) {
+                    far = false;
+                    break;
+                }
+            }
+            if (far) {
+                list.items[kept] = c;
+                kept += 1;
+            } else {
+                allocator.free(c.coords);
+            }
+        }
+        list.shrinkRetainingCapacity(kept);
+    }
+
+    if (list.items[0].energy) |e| {
+        diag.optimized = true;
+        diag.energy = e;
+        diag.converged = list.items[0].converged;
+    }
+    const conformers = try list.toOwnedSlice(allocator);
+    return .{ .allocator = allocator, .mol = run.takeMol(), .conformers = conformers };
 }
 
 const testing = std.testing;
@@ -2001,6 +2233,64 @@ test "the best of several conformers is no worse than the first" {
     try testing.expect(one.optimized and several.optimized);
     try testing.expect(several.energy <= one.energy + 1e-9);
     try testing.expectApproxEqAbs(several.energy, try uff.energy(allocator, &b, .{}), 1e-6);
+}
+
+test "several conformers: energies sorted, rounds reproducible, pruning by RMSD" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "OCC[C@H](C)CCCCN", .{});
+    defer m.deinit();
+    var set = try embedMultiple(allocator, &m, .{}, .{ .num_conformers = 6 });
+    defer set.deinit();
+    try testing.expectEqual(@as(usize, 6), set.conformers.len);
+    for (set.conformers[1..], 0..) |c, i| try testing.expect(c.energy.? >= set.conformers[i].energy.?);
+    // A conformer is its round's, whatever else is generated: the first
+    // round is what `embed` returns for the same seed.
+    var single = try embed(allocator, &m, .{});
+    defer single.deinit();
+    for (set.conformers) |c| {
+        if (c.round != 0) continue;
+        try testing.expectEqualSlices(Coord, single.coords.?, c.coords);
+    }
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const all = try arena_state.allocator().alloc(AtomIdx, set.mol.numAtoms());
+    for (all, 0..) |*a, i| a.* = @intCast(i);
+    for (set.conformers) |c| {
+        try set.mol.setCoords(c.coords, true);
+        try testing.expectApproxEqAbs(c.energy.?, try uff.energy(allocator, &set.mol, .{}), 1e-6);
+        try testing.expect(try stereoMatches(arena_state.allocator(), &set.mol, all, c.coords));
+    }
+
+    var pruned = try embedMultiple(allocator, &m, .{}, .{ .num_conformers = 6, .prune_rms_thresh = 0.5 });
+    defer pruned.deinit();
+    try testing.expect(pruned.conformers.len >= 1 and pruned.conformers.len <= 6);
+    try testing.expectEqual(set.conformers[0].round, pruned.conformers[0].round);
+    var matches = try alignment.findMatches(allocator, &pruned.mol, &pruned.mol, .{ .heavy_atoms_only = true });
+    defer matches.deinit();
+    for (pruned.conformers, 0..) |a, i| {
+        for (pruned.conformers[0..i]) |b| {
+            try testing.expect(alignment.bestAlignment(b.coords, a.coords, &matches, null).?.rmsd >= 0.5);
+        }
+    }
+    // A threshold nothing passes leaves one conformer.
+    var one = try embedMultiple(allocator, &m, .{}, .{ .num_conformers = 4, .prune_rms_thresh = 100 });
+    defer one.deinit();
+    try testing.expectEqual(@as(usize, 1), one.conformers.len);
+}
+
+test "several conformers without optimization keep their rounds' order" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "CCOC(=O)C", .{});
+    defer m.deinit();
+    var set = try embedMultiple(allocator, &m, .{ .optimize = false }, .{ .num_conformers = 3 });
+    defer set.deinit();
+    try testing.expectEqual(@as(usize, 3), set.conformers.len);
+    for (set.conformers, 0..) |c, i| {
+        try testing.expectEqual(@as(?f64, null), c.energy);
+        try testing.expectEqual(@as(u32, @intCast(i)), c.round);
+    }
+    try set.select(2);
+    try testing.expect(set.mol.coords_3d);
 }
 
 test "a molecule without UFF types keeps the distance geometry result" {

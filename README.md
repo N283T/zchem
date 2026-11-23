@@ -82,6 +82,13 @@ instead of copying it.
   atoms, distance geometry with the stereo of the input enforced and
   checked, then a UFF optimization; what RDKit's `EmbedMolecule` and
   `UFFOptimizeMolecule` do, without the torsion-angle preferences of ETKDG
+- Conformer sets, alignment and shape (`zchem.embed.embedMultiple`,
+  `zchem.alignment`, `zchem.descriptors3d`, `zchem embed --all`,
+  `zchem rms`, `zchem desc3d`, `zchem addhs`): several conformers per
+  molecule pruned by symmetry-aware RMSD, superposition and RMSD as in
+  RDKit's `AlignMol`, `GetBestRMS` and `CalcRMS`, RDKit's 3D descriptors
+  (PMI, NPR, radius of gyration, PBF and the rest), and hydrogens placed on
+  existing coordinates (`hydrogens.addHsWithCoords`)
 - The Universal Force Field (`zchem.forcefield.uff`, `zchem uff`): RDKit's
   atom typing and terms, with energies that agree with RDKit's to 10^-3
   kcal/mol, analytic gradients and a BFGS minimizer
@@ -108,6 +115,21 @@ instead of copying it.
   with wedges, charges, isotopes and an optional substructure highlight
 
   ![estradiol, drawn by zchem](docs/estradiol.svg)
+- Filter catalogs (`zchem.filter_catalog`, `zchem filter`): RDKit's built-in
+  PAINS, BRENK, NIH, ZINC and ChEMBL structural-alert sets, compiled once
+  and matched against many molecules, with the matched atoms
+- Diversity picking and clustering (`zchem.diversity`, `zchem pick`,
+  `zchem cluster`): the MaxMin picker (random or given first picks) and
+  Butina clustering, over fingerprints or any distance, with bulk Tanimoto
+  and Dice similarity and condensed distance matrices
+- Chemical features (`zchem.features`, `zchem features`): RDKit's feature
+  definition files, with `BaseFeatures.fdef` built in (donors, acceptors,
+  ionizable groups, aromatic rings, hydrophobes), their atoms and, with
+  coordinates, their positions
+- Drug-likeness rules (`zchem.rules`, `zchem rules`): Lipinski, Veber,
+  Ghose, Egan, Muegge, lead-like and the rule of three, each with the
+  criteria it fails; and the synthetic accessibility score of Ertl and
+  Schuffenhauer (`zchem.sascore`, `zchem sascore`)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
@@ -128,6 +150,9 @@ zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file
+zig-out/bin/zchem filter --catalog pains,brenk mols.smi   # matched filter entries, | separated
+zig-out/bin/zchem pick --n 100 --seed 1 mols.smi      # MaxMin diverse subset (Morgan, 1 - Tanimoto)
+zig-out/bin/zchem cluster --cutoff 0.4 mols.smi       # Butina clusters, one per line
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
 zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
 zig-out/bin/zchem fp --features --chirality mols.smi  # FCFP4 with stereo
@@ -201,6 +226,10 @@ zig-out/bin/zchem embed --seed 7 --conformers 10 molecules.smi   # the best of t
 zig-out/bin/zchem embed --no-optimize molecules.smi              # distance geometry only
 zig-out/bin/zchem uff alanine.sdf                  # energy, its terms and the atom types, as TSV
 zig-out/bin/zchem uff --optimize ligands.sdf       # the records with their geometry optimized
+zig-out/bin/zchem embed --conformers 20 --all --prune-rms 0.5 molecules.smi  # a pruned conformer set
+zig-out/bin/zchem desc3d conformers.sdf            # PMI1-3, NPR1-2, ..., PBF as TSV
+zig-out/bin/zchem rms --heavy ref.sdf probe.sdf    # best RMSD over the symmetries, record by record
+zig-out/bin/zchem addhs heavy_atoms.sdf            # hydrogens placed on existing coordinates
 ```
 
 The same seed gives the same coordinates. A conformer is only written when
@@ -480,6 +509,14 @@ one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
 scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
 `MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
 
+`scripts/compare_filters.py` compares the 13 built-in filter sets with RDKit
+2026.09.2's `FilterCatalog` on the 47,885 organic CCD molecules of up to 70
+heavy atoms (no metals): the entry names matched by every molecule are
+identical for every set (1,585 patterns, all parsed). MaxMin picks from a
+pool of 20,000 (several seeds, with and without given first picks) and
+Butina clusters of 3,000 (three cutoffs, with and without `reordering`) are
+identical to RDKit's `LazyBitVectorPick` and `Butina.ClusterData`.
+
 `scripts/compare_mordred.py` compares `zchem mordred` with mordredcommunity
 2.0.7 (RDKit 2026.09.2). On a random sample of 10,000 CCD molecules all 1,613
 descriptors agree to 1e-9 (eigenvalue-based ones and the centred
@@ -608,6 +645,11 @@ average). zchem took 50 to 60% of the time of RDKit's `EmbedMolecule` plus
 [docs/rdkit-differences.md](docs/rdkit-differences.md) for what differs by
 design: no torsion-angle preferences as in ETKDG, chairs and stretched
 chains instead.
+
+`scripts/compare_3d.py` checks the 3D descriptors, RMSD and hydrogen
+placement on conformers RDKit makes, and zchem's conformer sets for
+determinism, pruning and stereo (see "Alignment, RMSD, conformer sets and
+3D descriptors" in [docs/rdkit-differences.md](docs/rdkit-differences.md)).
 
 `scripts/compare_standardize.py` runs every standardization operation in
 zchem and in RDKit's `rdMolStandardize` and compares the results, on the
