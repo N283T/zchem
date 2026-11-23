@@ -83,8 +83,10 @@ uv run scripts/compare_rdkit.py --brief work/ccd_openeye.smi
 uv run scripts/compare_descriptors.py work/ccd_openeye.smi
 ```
 
-`self` (order independence) and `inchi` (round trip) must stay at 0. `rt` and
-`rdinv` include known RDKit quirks; check new entries against
+`self` (order independence) and `inchi` (round trip) must stay at 0.
+`lonepair` counts inputs RDKit reads differently from zchem (lone-pair
+centres with a ring-closure digit). `rt` and `rdinv` include known RDKit
+quirks; check new entries against
 `docs/rdkit-differences.md`. `work/` is git-ignored.
 
 `compare_descriptors.py` lists mismatches per descriptor and for fingerprints.

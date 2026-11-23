@@ -36,6 +36,29 @@ zchem reads both the same way. SMILES written by RDKit for such atoms are
 therefore read by zchem with the other configuration. Sulfoxides are not
 affected (the S=O bond exempts them in RDKit).
 
+RDKit does not make this exception when the fourth position is a hydrogen
+(`C[P@H+]1CCC(C)C1` and `C[P@H+](C1)CCC1C` are the same molecule for it), so
+it reads a lone pair and a hydrogen in the same place differently. The
+Chemical Component Dictionary settles which reading describes the molecule:
+for sulfonium and selenonium centres in rings, the configuration zchem reads
+from the 3D coordinates is the one it reads from the OpenEye SMILES of the
+component (all 10 components where the digit is on the centre and the two
+can be compared), and the opposite of what it reads from most CACTVS SMILES
+(11 of 15). Without a digit on the centre all three agree. So OpenEye writes the reading zchem uses, and RDKit
+and usually CACTVS the other.
+
+Because readers disagree, zchem does not write the construct: the SMILES
+writer arranges the ring closures so that such a centre carries no digit
+(`C[S@+](C1)CCC1C`, not `C[S@+]1CCC(C)C1`). Its output is then read the same
+way by both camps: with it, RDKit derives the InChI stored in the CCD for all
+11 sulfonium and selenonium components where it did not before. Only two
+such centres next to each other in a three- or four-membered ring can still
+end up with a digit.
+
+`scripts/compare_rdkit.py` counts inputs that RDKit reads differently for
+this reason as `lonepair`: 28 of the OpenEye SMILES of the CCD and 33 of the
+CACTVS ones.
+
 ### Bond directions on ring-closure digits
 
 A `/` or `\` may be written before a ring-closure digit at the opening atom,
@@ -106,11 +129,11 @@ and with the InChI stored for the component (49,613 components, CCD of
 
 | | components |
 | --- | ---: |
-| both match the stored InChI | 46,959 |
-| both give the same InChI, which is not the stored one | 1,860 |
-| only ccd2rdmol matches | 132 |
-| only zchem matches | 13 |
-| all three differ | 21 |
+| both match the stored InChI | 46,970 |
+| both give the same InChI, which is not the stored one | 1,861 |
+| only ccd2rdmol matches | 121 |
+| only zchem matches | 17 |
+| all three differ | 16 |
 | zchem builds it, ccd2rdmol does not sanitize it | 57 |
 | neither builds it | 209 |
 | no standard InChI stored | 362 |
@@ -120,16 +143,12 @@ agree with each other but not with the stored InChI, the coordinates and the
 descriptor of the component say different things (stereo present in one and
 not the other, another protonation state, a metal complex).
 
-The 132 where only ccd2rdmol matches:
+The 121 where only ccd2rdmol matches:
 
 - 116 are cage atoms. InChI and RDKit keep every mark the geometry gives a
   bridgehead of an adamantane or a bicyclo[1.1.1]pentane; zchem drops those
   whose inversion gives the same molecule (see "Ring stereo is canonicalized
   exactly"). Reading RDKit's SMILES for these gives zchem's.
-- 11 are sulfonium and selenonium centres written with a ring-closure
-  digit, where RDKit reads zchem's SMILES with the other
-  configuration (see "Lone-pair stereocentres with a ring-closure digit").
-  The molecule is the same; the InChI differs because RDKit computes it.
 - 5 are fragments such as `CH2` and `NH2`. A component lists all of its
   hydrogens, so zchem reads a carbon with two hydrogens as `[CH2]`. ccd2rdmol
   lets RDKit add hydrogens to any atom that already has one, which turns

@@ -193,7 +193,7 @@
 804	c1cc(ccc1c2ccc(cc2)C3=NCCCN3)c4cc5ccc(cc5[nH]4)C6=NCCCN6	c1c([nH]c2cc(ccc12)C1=NCCCN1)-c1ccc(cc1)-c1ccc(cc1)C1=NCCCN1
 80V	CC1(CCN(c2c1cc(cc2)C#Cc3ccc(cc3)OS(=O)(=O)F)C(=O)CCC(=O)O)C	CC1(C)CCN(C(=O)CCC(=O)O)c2ccc(C#Cc3ccc(cc3)OS(=O)(=O)F)cc21
 82H	C[C@@H]([C@@H](c1ccc2c(c1)OCCO2)Oc3ccc4c(c3)cnn4c5cccc(c5)C(=O)N[C@@H]6CCOC6)NC(=O)C(C)(F)F	C[C@H](NC(=O)C(C)(F)F)[C@H](Oc1ccc2c(cnn2-c2cccc(c2)C(=O)N[C@@H]2CCOC2)c1)c1ccc2OCCOc2c1
-82N	C(#N)[Ni]12[S@+]3[Fe]1456[S@@+]2[Fe]478[Fe]53([S+]67)S8	N#[C][Ni]12[S@+]3[Fe]456[S][Fe]678[S@@+]1[Fe]3258[S+]47
+82N	C(#N)[Ni]12[S@+]3[Fe]1456[S@@+]2[Fe]478[Fe]53([S+]67)S8	N#[C][Ni]1([S@@+]([Fe]234[S][Fe]356[S+]23)[Fe]36412)[S@+]52
 86V	C[C@H]1CCN(C1)CCOc2ccc(cc2)[C@H]3C(=C(c4ccc(cc4O3)O)C)c5ccc(cc5)O	CC1=C(c2ccc(O)cc2)[C@@H](Oc2cc(O)ccc12)c1ccc(cc1)OCCN1CC[C@H](C)C1
 8A2	c1c(c(cc(c1F)Br)F)CCC=O	O=CCCc1cc(F)c(Br)cc1F
 8BG	CC(C)CN(C1(CC1)[C@H]([C@H](Cc2ccccc2)NC(=O)O[C@H]3CO[C@@H]4[C@H]3CCO4)O)S(=O)(=O)c5ccc(cc5)N	CC(C)CN(C1(CC1)[C@@H](O)[C@H](Cc1ccccc1)NC(=O)O[C@H]1CO[C@H]2OCC[C@@H]12)S(=O)(=O)c1ccc(N)cc1
