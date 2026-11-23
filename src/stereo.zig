@@ -419,7 +419,7 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
 /// ring neighbours, and removes those that turn out to say nothing. Returns
 /// whether any was removed.
 fn dropMeaninglessMarks(allocator: Allocator, mol: *Mol, certifier: *canon.Certifier, f: usize, marks: []Mark) Allocator.Error!bool {
-    const size = certifier.fragmentSize(f);
+    const size = certifier.certificateSize(f);
     const reference = try allocator.alloc(u8, size);
     defer allocator.free(reference);
     const flipped = try allocator.alloc(u8, size);
@@ -427,7 +427,7 @@ fn dropMeaninglessMarks(allocator: Allocator, mol: *Mol, certifier: *canon.Certi
     const rankings = try certifier.certificate(f, reference);
     // Each mark costs about as much again. Past the limit the marks are
     // kept: the safe side.
-    if (marks.len * rankings * size > max_flip_work) return false;
+    if (marks.len * rankings * certifier.fragmentSize(f) > max_flip_work) return false;
 
     // A mark is a candidate for removal if inverting it alone gives the
     // same molecule.

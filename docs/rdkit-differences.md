@@ -494,12 +494,6 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
 - Very large or very symmetric input is bounded by the limits listed under
   "Limits on large input" below; past them the result is still a valid
   molecule but can be incomplete or depend on atom order.
-- In a ring of seven, eight or twelve `CH(OH)` centres that all carry the
-  same mark (`O[C@H]1[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H]1O`), the
-  clean-up of ring stereo drops one mark although inverting it gives another
-  stereoisomer; RDKit and InChI then read the output as partly unspecified.
-  Rings of five and six centres are right. Found by `scripts/stress.py`; the
-  cause has not been looked into.
 - Refinement cannot separate every pair of non-equivalent atoms. Where it
   fails (the 24 atoms of a D6d C24 cage form two orbits but one class),
   canonical SMILES can depend on atom order.
