@@ -14,6 +14,7 @@ const usage_text =
     \\  zchem match [options] SMARTS [FILE]
     \\  zchem match [options] -f PATTERNS [FILE]
     \\  zchem convert [options] [FILE]
+    \\  zchem standardize [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -30,6 +31,9 @@ const usage_text =
     \\           Morgan fingerprint, followed by a tab and the input line.
     \\  match    Print the lines whose molecule contains the SMARTS pattern.
     \\  convert  Convert between SMILES and SD/Mol files.
+    \\  standardize
+    \\           Write the canonical SMILES of a standardized form of each
+    \\           molecule: its largest fragment, its neutral form, or both.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -90,6 +94,35 @@ const usage_text =
     \\are reported on standard error and left out; the exit status is 2 if
     \\any failed.
     \\
+    \\Options for standardize, applied in this order:
+    \\  --fragments         Write the fragments as separate molecules, in
+    \\                      input order, joined by "."; the options below
+    \\                      then apply to each fragment on its own
+    \\  --largest-fragment  Keep the largest fragment: most atoms (hydrogens
+    \\                      included), then heaviest, then first by SMILES
+    \\  --prefer-organic    With --largest-fragment or --parent: a fragment
+    \\                      with carbon beats any fragment without
+    \\  --uncharge          Neutralize charges by adding and removing
+    \\                      hydrogens where that is possible
+    \\  --force             With --uncharge: neutralize every site that can
+    \\                      be, even if a net charge remains
+    \\  --protonation-only  With --uncharge: move protons only, no hydrides
+    \\  --no-canonical-order
+    \\                      With --uncharge: where some sites keep their
+    \\                      charge, choose them by input order instead of
+    \\                      canonical rank
+    \\  --parent KIND       fragment  same as --largest-fragment
+    \\                      charge    --largest-fragment and --uncharge
+    \\  --no-isotopes       Remove isotope labels
+    \\  --no-stereo         Remove stereochemistry
+    \\  --no-atom-maps      Remove atom-map numbers
+    \\
+    \\These follow RDKit's rdMolStandardize (LargestFragmentChooser,
+    \\Uncharger, FragmentParent and ChargeParent with skipStandardize).
+    \\Functional groups are not normalized and metals are not disconnected.
+    \\A molecule that cannot be standardized is reported on standard error
+    \\and written with an empty SMILES.
+    \\
     \\Options for ccd:
     \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
     \\                  or best (default: ideal, else model, else none)
@@ -134,7 +167,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, cip, fp, sim, ccd };
+const Command = enum { canon, desc, cip, fp, sim, ccd, standardize };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -197,6 +230,7 @@ fn run(init: std.process.Init) !u8 {
         .fp => fp(&cli),
         .sim => sim(&cli),
         .ccd => ccd(&cli),
+        .standardize => standardize(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -1224,4 +1258,109 @@ fn ccd(cli: *Cli) !u8 {
         try cli.stdout.print("\t{s}\n", .{comp.id});
     }
     return if (failures > 0) 2 else 0;
+}
+
+// ---------------------------------------------------------------------------
+
+const Standardize = struct {
+    uncharger: zchem.standardize.Uncharger,
+    stderr: *Io.Writer,
+    split: bool = false,
+    largest_fragment: bool = false,
+    fragment_options: zchem.standardize.LargestFragmentOptions = .{},
+    uncharge: bool = false,
+    uncharge_options: zchem.standardize.UnchargeOptions = .{},
+    no_isotopes: bool = false,
+    no_stereo: bool = false,
+    no_atom_maps: bool = false,
+    failures: usize = 0,
+
+    fn apply(self: *const Standardize, allocator: std.mem.Allocator, m: *zchem.Mol) zchem.standardize.Error!void {
+        const ops = zchem.standardize;
+        if (self.largest_fragment) {
+            const largest = try ops.largestFragment(allocator, m, self.fragment_options);
+            m.deinit();
+            m.* = largest;
+        }
+        if (self.uncharge) _ = try self.uncharger.unchargeInPlace(allocator, m, self.uncharge_options);
+        if (self.no_isotopes) try ops.removeIsotopes(allocator, m);
+        if (self.no_stereo) try ops.removeStereo(m);
+        if (self.no_atom_maps) try ops.clearAtomMaps(allocator, m);
+    }
+
+    fn molecule(self: *Standardize, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        if (self.split) {
+            const frags = try zchem.standardize.fragments(allocator, m);
+            // All or nothing: the line is only written once every fragment
+            // has come through.
+            const smiles = try allocator.alloc([]const u8, frags.len);
+            for (frags, smiles) |*frag, *text| {
+                self.apply(allocator, frag) catch |err| return self.report(err, line, out);
+                text.* = try zchem.writeSmiles(allocator, frag, .{});
+            }
+            for (smiles, 0..) |text, i| {
+                if (i > 0) try out.writeByte('.');
+                try out.writeAll(text);
+            }
+        } else {
+            self.apply(allocator, m) catch |err| return self.report(err, line, out);
+            try out.writeAll(try zchem.writeSmiles(allocator, m, .{}));
+        }
+        try self.failed(line, out);
+    }
+
+    fn report(self: *Standardize, err: zchem.standardize.Error, line: Line, out: *Io.Writer) !void {
+        if (err == error.OutOfMemory) return err;
+        self.failures += 1;
+        try self.stderr.print("line {d}: cannot standardize ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+        try self.failed(line, out);
+    }
+
+    fn failed(_: *const Standardize, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn standardize(cli: *Cli) !u8 {
+    var handler: Standardize = .{ .uncharger = undefined, .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--fragments")) {
+            handler.split = true;
+        } else if (std.mem.eql(u8, option, "--largest-fragment")) {
+            handler.largest_fragment = true;
+        } else if (std.mem.eql(u8, option, "--prefer-organic")) {
+            handler.fragment_options.prefer_organic = true;
+        } else if (std.mem.eql(u8, option, "--uncharge")) {
+            handler.uncharge = true;
+        } else if (std.mem.eql(u8, option, "--force")) {
+            handler.uncharge_options.force = true;
+        } else if (std.mem.eql(u8, option, "--protonation-only")) {
+            handler.uncharge_options.protonation_only = true;
+        } else if (std.mem.eql(u8, option, "--no-canonical-order")) {
+            handler.uncharge_options.canonical_order = false;
+        } else if (std.mem.eql(u8, option, "--parent")) {
+            const kind = try cli.value("fragment or charge", option);
+            if (std.mem.eql(u8, kind, "fragment")) {
+                handler.largest_fragment = true;
+            } else if (std.mem.eql(u8, kind, "charge")) {
+                handler.largest_fragment = true;
+                handler.uncharge = true;
+            } else return cli.fail("unknown parent '{s}' (fragment or charge)", .{kind});
+        } else if (std.mem.eql(u8, option, "--no-isotopes")) {
+            handler.no_isotopes = true;
+        } else if (std.mem.eql(u8, option, "--no-stereo")) {
+            handler.no_stereo = true;
+        } else if (std.mem.eql(u8, option, "--no-atom-maps")) {
+            handler.no_atom_maps = true;
+        } else return cli.unknownOption(option);
+    }
+    if (handler.split and handler.largest_fragment) {
+        return cli.fail("--fragments cannot be combined with --largest-fragment or --parent", .{});
+    }
+    handler.uncharger = try .init(cli.init.gpa);
+    defer handler.uncharger.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
 }
