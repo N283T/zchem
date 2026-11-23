@@ -22,6 +22,7 @@ const usage_text =
     \\  zchem depict [options] [FILE]
     \\  zchem embed [options] [FILE]
     \\  zchem uff [options] [FILE.sdf]
+    \\  zchem mmff [options] [FILE.sdf]
     \\  zchem mcs [options] [FILE]
     \\  zchem filter [--catalog NAMES] [FILE]
     \\  zchem pick --n N [options] [FILE]
@@ -76,6 +77,9 @@ const usage_text =
     \\           total and by kind of term, with the atom types (a type
     \\           followed by "?" has no parameters), as a tab-separated
     \\           table with a header line.
+    \\  mmff     The same with MMFF94 (or MMFF94s): energies by kind of term,
+    \\           numeric MMFF atom types (0 where there is none) and MMFF
+    \\           partial charges.
     \\  mcs      Find the maximum common substructure of all molecules of the
     \\           file and write it as one line: SMARTS, number of atoms and
     \\           number of bonds, separated by tabs.
@@ -339,6 +343,18 @@ const usage_text =
     \\                    UFF_CONVERGED, instead of the table
     \\  --max-iters N     Iterations of the optimization (default 200)
     \\
+    \\Options for mmff:
+    \\  --variant NAME    mmff94 (default) or mmff94s
+    \\  --dielectric-model constant|distance
+    \\                    Electrostatics with a constant (default) or a
+    \\                    distance-dependent dielectric
+    \\  --dielectric X    Dielectric constant (default 1)
+    \\  --interfragment   Non-bonded terms between fragments too
+    \\  --optimize        Write the records with their geometry optimized as
+    \\                    an SD file, with the fields MMFF_ENERGY and
+    \\                    MMFF_CONVERGED, instead of the table
+    \\  --max-iters N     Iterations of the optimization (default 200)
+    \\
     \\Options for rms:
     \\  --heavy           Leave hydrogens out (as RDKit after RemoveHs)
     \\  --no-symmetry     Pair atom i with atom i instead of trying every map
@@ -410,7 +426,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mmff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -488,6 +504,7 @@ fn run(init: std.process.Init) !u8 {
         .depict => depictCommand(&cli),
         .embed => embedCommand(&cli),
         .uff => uffCommand(&cli),
+        .mmff => mmffCommand(&cli),
         .mcs => mcs(&cli),
         .filter => filterCommand(&cli),
         .pick => pickCommand(&cli),
@@ -536,7 +553,7 @@ const Cli = struct {
                 return error.Help;
             }
             if (std.mem.eql(u8, arg, dialect_option)) {
-                if (std.mem.eql(u8, self.name, "ccd") or std.mem.eql(u8, self.name, "uff")) return self.unknownOption(arg);
+                if (std.mem.eql(u8, self.name, "ccd") or std.mem.eql(u8, self.name, "uff") or std.mem.eql(u8, self.name, "mmff")) return self.unknownOption(arg);
                 const text = if (self.next_arg < self.args.len) self.args[self.next_arg] else null;
                 self.dialect = try dialectValue(self.stderr, self.name, text) orelse return error.Usage;
                 self.next_arg += 1;
@@ -2252,6 +2269,115 @@ fn uffCommand(cli: *Cli) !u8 {
         try cli.stdout.print("\t{s}\n", .{record.name});
     }
     return if (failures > 0) 2 else 0;
+}
+
+/// `zchem mmff`: MMFF energies, atom types and partial charges of the
+/// records of an SD file, or the records with their geometry optimized.
+fn mmffCommand(cli: *Cli) !u8 {
+    const mmff = zchem.forcefield.mmff;
+    var optimize = false;
+    var max_iterations: u32 = 200;
+    var options: mmff.Options = .{};
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--optimize")) {
+            optimize = true;
+        } else if (std.mem.eql(u8, option, "--max-iters")) {
+            max_iterations = try cli.intValue(u32, "number of iterations", option);
+        } else if (std.mem.eql(u8, option, "--variant")) {
+            const text = try cli.value("mmff94 or mmff94s", option);
+            options.variant = std.meta.stringToEnum(mmff.Variant, text) orelse
+                return cli.fail("unknown variant '{s}' (mmff94 or mmff94s)", .{text});
+        } else if (std.mem.eql(u8, option, "--dielectric-model")) {
+            const text = try cli.value("constant or distance", option);
+            options.dielectric_model = std.meta.stringToEnum(mmff.DielectricModel, text) orelse
+                return cli.fail("unknown dielectric model '{s}' (constant or distance)", .{text});
+        } else if (std.mem.eql(u8, option, "--interfragment")) {
+            options.ignore_interfragment = false;
+        } else if (std.mem.eql(u8, option, "--dielectric")) {
+            const text = try cli.value("a dielectric constant", option);
+            options.dielectric_constant = std.fmt.parseFloat(f64, text) catch
+                return cli.fail("invalid dielectric constant '{s}'", .{text});
+            if (!(options.dielectric_constant > 0)) return cli.fail("invalid dielectric constant '{s}'", .{text});
+        } else return cli.unknownOption(option);
+    }
+    const io = cli.init.io;
+    var close_file = false;
+    const file = try openInput(cli, if (cli.n_positional > 0) cli.positional[0] else null, &close_file);
+    defer if (close_file) file.close(io);
+
+    const gpa = cli.init.gpa;
+    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
+    defer gpa.free(read_buffer);
+    var file_reader = file.readerStreaming(io, read_buffer);
+    var record_arena = std.heap.ArenaAllocator.init(gpa);
+    defer record_arena.deinit();
+    const allocator = record_arena.allocator();
+
+    var sdf_reader = zchem.SdfReader.init(gpa, &file_reader.interface, .{ .remove_hs = false });
+    defer sdf_reader.deinit();
+    var sdf_writer = zchem.SdfWriter.init(allocator, cli.stdout);
+    sdf_writer.generate_coords = false;
+
+    if (!optimize) try cli.stdout.writeAll("energy\tbond\tangle\tstretch_bend\toop\ttorsion\tvdw\telectrostatic\ttypes\tcharges\tname\n");
+    var failures: usize = 0;
+    var number: usize = 0;
+    while (true) {
+        _ = record_arena.reset(.retain_capacity);
+        number += 1;
+        var record = sdf_reader.next() catch |err| switch (err) {
+            error.OutOfMemory, error.ReadFailed => return err,
+            error.StreamTooLong => return cli.fail("a line of the input is too long", .{}),
+            else => {
+                failures += 1;
+                const d = sdf_reader.diagnostic;
+                try reportFailure(cli.stderr, "record", number, err, .{ .line = d.line, .atom = d.atom, .message = d.message }, "");
+                if (!optimize) try cli.stdout.writeAll("\t\t\t\t\t\t\t\t\t\t\n");
+                continue;
+            },
+        } orelse break;
+        defer record.deinit();
+        const mol = &record.mol;
+        const props = try mmff.Properties.init(allocator, mol);
+        var field = mmff.ForceField.init(allocator, mol, options) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", number, err, .{}, record.name);
+                if (!optimize) {
+                    try cli.stdout.writeAll("\t\t\t\t\t\t\t\t");
+                    try writeList(u8, cli.stdout, props.types, "{d}");
+                    try cli.stdout.print("\t\t{s}\n", .{record.name});
+                }
+                continue;
+            },
+        };
+        const pos = try mmff.flatten(allocator, mol.coords.?);
+        if (optimize) {
+            const result = try field.minimize(allocator, pos, .{ .max_iterations = max_iterations });
+            for (mol.coords.?, 0..) |*c, i| c.* = pos[3 * i ..][0..3].*;
+            const energy_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{field.energy(pos)});
+            const fields = [_]zchem.SdfField{
+                .{ .name = "MMFF_ENERGY", .value = energy_text },
+                .{ .name = "MMFF_CONVERGED", .value = if (result.status != .max_iterations) "1" else "0" },
+            };
+            try sdf_writer.write(mol, record.name, &fields);
+            continue;
+        }
+        const t = field.terms(pos);
+        try cli.stdout.print("{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t", .{ t.total(), t.bond, t.angle, t.stretch_bend, t.oop, t.torsion, t.vdw, t.electrostatic });
+        try writeList(u8, cli.stdout, props.types, "{d}");
+        try cli.stdout.writeByte('\t');
+        try writeList(f64, cli.stdout, props.partial_charges, "{d:.5}");
+        try cli.stdout.print("\t{s}\n", .{record.name});
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+fn writeList(comptime T: type, out: *Io.Writer, values: []const T, comptime fmt: []const u8) !void {
+    for (values, 0..) |v, i| {
+        if (i > 0) try out.writeByte(',');
+        try out.print(fmt, .{v});
+    }
 }
 
 const Embed = struct {
