@@ -80,6 +80,15 @@ zig-out/bin/zchem convert --in smi --out sdf < molecules.smi > molecules.sdf
 `.mol`) or from `--in` and `--out`. Records that cannot be read are reported
 on standard error and skipped. See `zchem --help` for options.
 
+`ccd` builds every component of a file in the wwPDB Chemical Component
+Dictionary format from its atom and bond tables, with stereo read from the
+ideal (or model) coordinates:
+
+```bash
+zig-out/bin/zchem ccd components.cif.gz > components.smi   # "SMILES<TAB>id" per component
+zig-out/bin/zchem ccd --keep-invalid prdcc-all.cif.gz      # bare graph where valences fail
+```
+
 ## Library
 
 ```zig
@@ -95,6 +104,10 @@ const tpsa = try zchem.descriptors.tpsa(&mol, .{});
 
 const a = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .radius = 2 });
 const similarity = a.tanimoto(&a);
+
+// From tables: atoms, bonds and optional 3D coordinates for stereo.
+var water = try zchem.buildMol(allocator, &.{.{ .atomic_num = 8, .hydrogens = 2 }}, &.{}, .{});
+defer water.deinit();
 
 var phenol = try zchem.parseSmarts(allocator, "c[OX2H]", .{});
 defer phenol.deinit();
