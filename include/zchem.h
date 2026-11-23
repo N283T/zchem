@@ -125,6 +125,28 @@ int zchem_mol_cip_labels(zchem_mol *mol, char *atoms, char *bonds);
  * first; the molecule itself is not changed. */
 char *zchem_mol_to_svg(zchem_mol *mol, const uint32_t *highlight, size_t n_highlight);
 
+/* --- 3D coordinates ------------------------------------------------------ */
+
+#define ZCHEM_EMBED_NO_OPTIMIZE 1 /* leave the conformer as distance geometry gives it */
+/* A 3D conformer as a new molecule: the atoms of the input in their order,
+ * then its hydrogens as atoms, with 3D coordinates that have the stereo of
+ * the input. Distance geometry followed by UFF; the same seed gives the same
+ * coordinates. With conformers > 1 the one of lowest UFF energy is returned.
+ * *energy (may be NULL) receives the UFF energy in kcal/mol, NaN when the
+ * conformer was not optimized (an atom UFF has no type for). NULL when no
+ * conformer was found. */
+zchem_mol *zchem_mol_embed(const zchem_mol *mol, uint64_t seed, uint32_t conformers, int flags, double *energy);
+/* Makes every implicit hydrogen an atom, in place, after the existing atoms;
+ * coordinates are dropped. 0 on success. */
+int zchem_mol_add_hs(zchem_mol *mol);
+/* UFF energy in kcal/mol of a molecule with explicit hydrogens and 3D
+ * coordinates (as zchem_mol_embed returns). 0 on success. */
+int zchem_mol_uff_energy(zchem_mol *mol, double *out);
+/* Moves the atoms to a nearby minimum of the UFF energy. Returns 0 when
+ * converged, 1 when max_iterations were not enough (call again to go on),
+ * -1 on error; *energy (may be NULL) receives the final energy. */
+int zchem_mol_uff_optimize(zchem_mol *mol, uint32_t max_iterations, double *energy);
+
 /* --- standardization ---------------------------------------------------- */
 
 enum {

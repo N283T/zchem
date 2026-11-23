@@ -359,6 +359,33 @@ class Mol:
         """The largest fragment, neutralized."""
         return Mol(lib.zchem_mol_charge_parent(self._handle))
 
+    def embed(self, *, seed: int = 42, conformers: int = 1, optimize: bool = True) -> Mol:
+        """A 3D conformer: a new molecule with the hydrogens as atoms (after
+        the atoms of this one) and 3D coordinates that have its stereo.
+        Distance geometry followed by UFF; the same seed gives the same
+        coordinates, and of several `conformers` the one of lowest UFF
+        energy is returned. Raises ZchemError when none is found."""
+        return Mol(lib.zchem_mol_embed(self._handle, seed, conformers, 0 if optimize else 1, None))
+
+    def add_hs(self) -> None:
+        """Makes every implicit hydrogen an atom, in place; coordinates are dropped."""
+        _check(lib.zchem_mol_add_hs(self._handle))
+
+    def uff_energy(self) -> float:
+        """UFF energy in kcal/mol; needs explicit hydrogens and 3D
+        coordinates, as `embed` returns them."""
+        out = ctypes.c_double()
+        _check(lib.zchem_mol_uff_energy(self._handle, ctypes.byref(out)))
+        return out.value
+
+    def uff_optimize(self, *, max_iterations: int = 200) -> tuple[bool, float]:
+        """Moves the atoms to a nearby minimum of the UFF energy, in place.
+        Returns whether it converged and the final energy."""
+        out = ctypes.c_double()
+        status = lib.zchem_mol_uff_optimize(self._handle, max_iterations, ctypes.byref(out))
+        _check(status)
+        return status == 0, out.value
+
     def cleanup(self) -> Mol:
         """RDKit's `Cleanup`: metals disconnected, functional groups
         normalized, acids reionized."""

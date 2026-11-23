@@ -284,6 +284,38 @@ export fn zpg_mol_to_ctab(ptr: [*]const u8, len: usize, v3000: c_int, out: *Byte
     return emit(out);
 }
 
+/// Embedding cannot be interrupted, so its cost is bounded here: by the
+/// size of the molecule and by the attempts a hopeless one gets.
+const max_embed_atoms = 150;
+const max_embed_attempts = 20;
+
+/// A 3D conformer (explicit hydrogens, UFF-optimized) as a Mol block.
+export fn zpg_mol_embed(ptr: [*]const u8, len: usize, seed: u64, out: *Bytes) c_int {
+    const a = scratch();
+    const mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    if (mol.numAtoms() > max_embed_atoms) {
+        setError("molecule has more than {d} atoms, too many to embed here", .{max_embed_atoms});
+        return status(.unsupported);
+    }
+    var conformer = zchem.embed.embed(a, &mol, .{ .seed = seed, .max_attempts = max_embed_attempts }) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        error.EmbedFailed => {
+            setError("no 3D conformer found in {d} attempts", .{max_embed_attempts});
+            return status(.unsupported);
+        },
+    };
+    const text = zchem.writeMolfile(a, &conformer, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        else => {
+            setError("molecule cannot be written as a Molfile: {s}", .{@errorName(err)});
+            return status(.unsupported);
+        },
+    };
+    result.clearRetainingCapacity();
+    result.appendSlice(gpa, text) catch return oom();
+    return emit(out);
+}
+
 /// A drawing of the molecule; with a pattern (`query_len` > 0, SMARTS or a
 /// stored molecule by `kind`), the atoms it matches are marked.
 export fn zpg_mol_to_svg(

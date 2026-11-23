@@ -247,6 +247,38 @@ static void test_standardize(void) {
     zchem_mol_free(empty);
 }
 
+static void test_embed(void) {
+    zchem_mol *alanine = mol("C[C@H](N)C(=O)O");
+    double energy = -1, again = -1;
+    zchem_mol *conformer = zchem_mol_embed(alanine, 42, 1, 0, &energy);
+    CHECK(conformer && zchem_mol_num_atoms(conformer) == 13 && energy == energy && energy > 0 && energy < 50);
+    double xyz[39];
+    CHECK(zchem_mol_coords(conformer, xyz) == 3);
+    CHECK(zchem_mol_uff_energy(conformer, &again) == 0 && fabs(again - energy) < 1e-6);
+    CHECK(zchem_mol_uff_optimize(conformer, 200, &again) == 0 && again <= energy + 1e-6);
+    /* The stereo survives the trip through a 3D Mol block. */
+    char *block = zchem_mol_to_molblock(conformer, 0);
+    zchem_mol *back = block ? zchem_mol_from_molblock(block, strlen(block)) : NULL;
+    char *smi = back ? zchem_mol_to_smiles(back, 0) : NULL;
+    CHECK(smi && strcmp(smi, "C[C@H](N)C(=O)O") == 0);
+    zchem_free(smi);
+    zchem_free(block);
+    zchem_mol_free(back);
+    /* The same seed gives the same coordinates. */
+    zchem_mol *twin = zchem_mol_embed(alanine, 42, 1, 0, NULL);
+    double twin_xyz[39];
+    CHECK(twin && zchem_mol_coords(twin, twin_xyz) == 3);
+    zchem_mol_free(conformer);
+    conformer = zchem_mol_embed(alanine, 42, 1, 0, NULL);
+    CHECK(conformer && zchem_mol_coords(conformer, xyz) == 3 && memcmp(xyz, twin_xyz, sizeof xyz) == 0);
+    zchem_mol_free(twin);
+    zchem_mol_free(conformer);
+
+    CHECK(zchem_mol_uff_energy(alanine, &again) == -1 && strstr(zchem_last_error(), "3D"));
+    CHECK(zchem_mol_add_hs(alanine) == 0 && zchem_mol_num_atoms(alanine) == 13);
+    zchem_mol_free(alanine);
+}
+
 static void check_standardized(const char *input, int which, const char *expected) {
     zchem_mol *in = mol(input);
     zchem_mol *out = zchem_mol_standardize(in, which);
@@ -335,6 +367,7 @@ int main(void) {
     test_fingerprints();
     test_standardize();
     test_standardize_pipeline();
+    test_embed();
     test_reactions_and_cx();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;

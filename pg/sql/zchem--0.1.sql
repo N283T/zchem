@@ -145,6 +145,11 @@ CREATE FUNCTION mol_to_cxsmiles(mol) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION mol_to_ctab(mol, v3000 boolean DEFAULT false) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+-- A 3D conformer as a Mol block with explicit hydrogens: distance geometry
+-- and UFF, the same for the same seed. For molecules of up to 150 atoms;
+-- the call cannot be cancelled while it runs.
+CREATE FUNCTION mol_embed(mol, seed bigint DEFAULT 42) RETURNS text
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000000;
 
 -- A structure drawing as an SVG element; with a pattern, the atoms it
 -- matches are marked.

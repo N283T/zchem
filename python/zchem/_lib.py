@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
-from ctypes import POINTER, c_char_p, c_double, c_int, c_long, c_size_t, c_uint8, c_uint32, c_void_p
+from ctypes import POINTER, c_char_p, c_double, c_int, c_long, c_size_t, c_uint8, c_uint32, c_uint64, c_void_p
 from pathlib import Path
 
 
@@ -99,6 +99,10 @@ def _load() -> ctypes.CDLL:
         "zchem_reaction_run": (c_long, [c_void_p, POINTER(c_void_p), c_size_t, POINTER(POINTER(c_void_p))]),
         "zchem_mol_charge_parent": (c_void_p, [c_void_p]),
         "zchem_mol_standardize": (c_void_p, [c_void_p, c_int]),
+        "zchem_mol_embed": (c_void_p, [c_void_p, c_uint64, c_uint32, c_int, POINTER(c_double)]),
+        "zchem_mol_add_hs": (c_int, [c_void_p]),
+        "zchem_mol_uff_energy": (c_int, [c_void_p, POINTER(c_double)]),
+        "zchem_mol_uff_optimize": (c_int, [c_void_p, c_uint32, POINTER(c_double)]),
         "zchem_mol_tautomers": (c_long, [c_void_p, POINTER(POINTER(c_void_p)), POINTER(c_int)]),
         "zchem_mol_remove_stereo": (c_int, [c_void_p]),
         "zchem_mol_remove_isotopes": (c_int, [c_void_p]),

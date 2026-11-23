@@ -74,6 +74,7 @@ extern int	zpg_reaction_check(const char *text, size_t len, uint32 *n_reactants)
 extern int	zpg_react(const char *text, size_t text_len, const uint8 *a, size_t a_len,
 					  const uint8 *b, size_t b_len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_to_ctab(const uint8 *mol, size_t len, int v3000, ZBytes *out);
+extern int	zpg_mol_embed(const uint8 *mol, size_t len, uint64 seed, ZBytes *out);
 extern int	zpg_mol_to_svg(const uint8 *mol, size_t len, const uint8 *query, size_t query_len, int kind, ZBytes *out);
 extern int	zpg_smarts_check(const char *text, size_t len);
 extern int	zpg_mol_counts(const uint8 *mol, size_t len, uint32 *atoms, uint32 *bonds);
@@ -421,6 +422,18 @@ mol_to_ctab(PG_FUNCTION_ARGS)
 	ZBytes		out;
 
 	ZPG_CHECK(zpg_mol_to_ctab(V_DATA(mol), V_LEN(mol), v3000, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_embed);
+Datum
+mol_embed(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	uint64		seed = (uint64) PG_GETARG_INT64(1);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_embed(V_DATA(mol), V_LEN(mol), seed, &out));
 	PG_RETURN_TEXT_P(to_varlena(out));
 }
 
