@@ -14,7 +14,7 @@ different objects can be.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -193,6 +193,17 @@ class Mol:
     def to_molblock(self, *, v3000: bool = False, generate_coords: bool = True) -> str:
         flags = (1 if v3000 else 0) | (0 if generate_coords else 2)
         return take_string(lib.zchem_mol_to_molblock(self._handle, flags))
+
+    def to_svg(self, *, highlight: Iterable[int] = ()) -> str:
+        """A drawing of the molecule as an SVG element. `highlight` marks atoms
+        (a row of `substruct_matches`, say) and the bonds between them."""
+        atoms = list(highlight)
+        array = (ctypes.c_uint32 * len(atoms))(*atoms)
+        return take_string(lib.zchem_mol_to_svg(self._handle, array, len(atoms)))
+
+    def _repr_svg_(self) -> str:
+        """Lets Jupyter show the molecule as its drawing."""
+        return self.to_svg()
 
     def to_bytes(self) -> bytes:
         size = ctypes.c_size_t()

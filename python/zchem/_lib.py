@@ -75,6 +75,7 @@ def _load() -> ctypes.CDLL:
         "zchem_mol_free": (None, [c_void_p]),
         "zchem_mol_to_smiles": (c_void_p, [c_void_p, c_int]),
         "zchem_mol_to_molblock": (c_void_p, [c_void_p, c_int]),
+        "zchem_mol_to_svg": (c_void_p, [c_void_p, POINTER(c_uint32), c_size_t]),
         "zchem_mol_to_bytes": (c_void_p, [c_void_p, POINTER(c_size_t)]),
         "zchem_mol_num_atoms": (c_uint32, [c_void_p]),
         "zchem_mol_num_bonds": (c_uint32, [c_void_p]),

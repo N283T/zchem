@@ -22,6 +22,11 @@ SELECT mol_from_ctab(:'ctab'), is_valid_ctab(:'ctab'), is_valid_ctab('nonsense')
 SELECT split_part(mol_to_ctab('C[C@H](N)O'::mol, v3000 => true), E'\n', 4);
 SELECT try_mol_from_ctab('nonsense') IS NULL;
 
+-- Drawings.
+SELECT left(mol_to_svg('CCO'::mol), 40) AS svg, mol_to_svg('CCO'::mol) LIKE '%</svg>%' AS complete,
+       (length(mol_to_svg('c1ccccc1O'::mol, 'c[OH]'::qmol)) - length(replace(mol_to_svg('c1ccccc1O'::mol, 'c[OH]'::qmol), '<circle', ''))) / 7 AS marked_atoms,
+       mol_to_svg('CCO'::mol, 'CO'::mol) LIKE '%<circle%' AS marked_by_molecule;
+
 -- Comparison is on the canonical form.
 SELECT 'OCC'::mol = 'CCO'::mol AS same, 'OCC'::mol = 'CCN'::mol AS different,
        'C1=CC=CC=C1'::mol = 'c1ccccc1'::mol AS kekule,

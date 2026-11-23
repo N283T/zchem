@@ -252,6 +252,37 @@ export fn zpg_mol_to_ctab(ptr: [*]const u8, len: usize, v3000: c_int, out: *Byte
     return emit(out);
 }
 
+/// A drawing of the molecule; with a pattern (`query_len` > 0, SMARTS or a
+/// stored molecule by `kind`), the atoms it matches are marked.
+export fn zpg_mol_to_svg(
+    ptr: [*]const u8,
+    len: usize,
+    query_ptr: [*]const u8,
+    query_len: usize,
+    kind: c_int,
+    out: *Bytes,
+) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    var options: zchem.svg.Options = .{};
+    if (query_len != 0) {
+        const query_kind = std.enums.fromInt(QueryKind, kind) orelse {
+            setError("unknown pattern kind", .{});
+            return status(.corrupt);
+        };
+        const query = query_cache.get(query_kind, query_ptr[0..query_len]) catch |err| switch (err) {
+            error.Unsupported => return status(.unsupported),
+            error.Failed, error.OutOfMemory => |e| return loadFailure(e),
+        };
+        const matches = zchem.getSubstructMatches(a, &mol, query, .{ .max_matches = max_counted_matches }) catch return oom();
+        options.highlight_atoms = matches.atoms;
+    }
+    const text = zchem.svg.write(a, &mol, options) catch return oom();
+    result.clearRetainingCapacity();
+    result.appendSlice(gpa, text) catch return oom();
+    return emit(out);
+}
+
 export fn zpg_smarts_check(text: [*]const u8, len: usize) c_int {
     const a = scratch();
     if (!checkSmartsLen(len)) return status(.invalid_input);
