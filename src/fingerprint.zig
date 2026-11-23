@@ -1,6 +1,12 @@
-//! Morgan (circular, ECFP-like) fingerprints and similarity measures.
+//! Fingerprints and similarity measures.
 //!
-//! The fingerprints are meant to be identical to those of RDKit's
+//! This file holds the Morgan (circular, ECFP-like) fingerprint, the bit
+//! vector and count fingerprint types and the similarity measures. Three
+//! more fingerprints live in files of their own and are reachable from
+//! here: `pattern` (substructure screening), `rdkit` (hashed subgraphs) and
+//! `maccs` (MACCS keys).
+//!
+//! The Morgan fingerprints are meant to be identical to those of RDKit's
 //! `rdFingerprintGenerator.GetMorganGenerator(radius, fpSize)` with default
 //! settings: same atom invariants, same hash function, same handling of
 //! duplicate environments. That makes fingerprints interchangeable between
@@ -18,12 +24,20 @@ const descriptors = @import("descriptors.zig");
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
 
+/// Pattern fingerprint for substructure screening (RDKit
+/// `PatternFingerprint`).
+pub const pattern = @import("fingerprint_pattern.zig");
+/// Hashed-subgraph fingerprint (RDKit `RDKFingerprint`).
+pub const rdkit = @import("fingerprint_rdkit.zig");
+/// MACCS keys.
+pub const maccs = @import("fingerprint_maccs.zig");
+
 // ---------------------------------------------------------------------------
 // Hashing.
 
 /// `boost::hash_combine` as vendored by RDKit (`RDGeneral/hash/hash.hpp`),
 /// where the seed is 32 bits wide on every platform and overflow wraps.
-fn hashCombine(seed: u32, value: u32) u32 {
+pub fn hashCombine(seed: u32, value: u32) u32 {
     return seed ^ (value +% 0x9e3779b9 +% (seed << 6) +% (seed >> 2));
 }
 
@@ -45,6 +59,12 @@ fn bondInvariant(order: mol_mod.BondOrder) u32 {
         .dative => 17,
         .zero => 21,
     };
+}
+
+/// What RDKit's pattern and path fingerprints hash for a bond: its type,
+/// with every aromatic bond counting as aromatic whatever its order says.
+pub fn bondTypeCode(bond: mol_mod.Bond) u32 {
+    return if (bond.is_aromatic) bondInvariant(.aromatic) else bondInvariant(bond.order);
 }
 
 /// Initial atom identifiers (RDKit `getConnectivityInvariants`): a hash of
@@ -449,6 +469,13 @@ pub fn writeHex(writer: *std.Io.Writer, words: []const u64, n_bits: usize) std.I
 
 const testing = std.testing;
 const parseSmiles = @import("root.zig").parseSmiles;
+
+test {
+    // Pull in the tests of the files that are only reachable from here.
+    _ = pattern;
+    _ = rdkit;
+    _ = maccs;
+}
 
 fn expectCounts(smiles: []const u8, radius: u32, expected: []const CountFingerprint.Item) !void {
     var m = try parseSmiles(testing.allocator, smiles, .{});

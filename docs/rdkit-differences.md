@@ -36,6 +36,29 @@ zchem reads both the same way. SMILES written by RDKit for such atoms are
 therefore read by zchem with the other configuration. Sulfoxides are not
 affected (the S=O bond exempts them in RDKit).
 
+RDKit does not make this exception when the fourth position is a hydrogen
+(`C[P@H+]1CCC(C)C1` and `C[P@H+](C1)CCC1C` are the same molecule for it), so
+it reads a lone pair and a hydrogen in the same place differently. The
+Chemical Component Dictionary settles which reading describes the molecule:
+for sulfonium and selenonium centres in rings, the configuration zchem reads
+from the 3D coordinates is the one it reads from the OpenEye SMILES of the
+component (all 10 components where the digit is on the centre and the two
+can be compared), and the opposite of what it reads from most CACTVS SMILES
+(11 of 15). Without a digit on the centre all three agree. So OpenEye writes the reading zchem uses, and RDKit
+and usually CACTVS the other.
+
+Because readers disagree, zchem does not write the construct: the SMILES
+writer arranges the ring closures so that such a centre carries no digit
+(`C[S@+](C1)CCC1C`, not `C[S@+]1CCC(C)C1`). Its output is then read the same
+way by both camps: with it, RDKit derives the InChI stored in the CCD for all
+11 sulfonium and selenonium components where it did not before. Only two
+such centres next to each other in a three- or four-membered ring can still
+end up with a digit.
+
+`scripts/compare_rdkit.py` counts inputs that RDKit reads differently for
+this reason as `lonepair`: 28 of the OpenEye SMILES of the CCD and 33 of the
+CACTVS ones.
+
 ### Bond directions on ring-closure digits
 
 A `/` or `\` may be written before a ring-closure digit at the opening atom,
@@ -87,6 +110,59 @@ can convert another. zchem converts as many as needed in one pass, which
 makes the result stable. Some metal clusters RDKit rejects as overvalent are
 accepted by zchem for this reason. When several metals qualify, the choice
 depends on canonical rank, which differs between the toolkits.
+
+zchem also converts two cases RDKit rejects as valence errors, both common in
+the Chemical Component Dictionary:
+
+- an ion with a closed shell bonded to a metal: `[Br-][Pt]` becomes
+  `[Br-]->[Pt]` (fluoride is left alone, as RDKit never lets fluorine donate);
+- a double or triple bond from an overvalent atom to a metal: a pyridine
+  nitrogen drawn as `N=[V]` becomes `N->[V]`.
+
+### Building from the CCD
+
+`zchem ccd` and `ccd.Component.toMol` build a component from its atom and
+bond tables, with stereo from the ideal coordinates. ccd2rdmol does the same
+on top of RDKit. `scripts/compare_ccd.py` compares the two with each other
+and with the InChI stored for the component (49,613 components, CCD of
+2026-02-28; ccd2rdmol 0.2.2, which runs on RDKit 2025.09.6):
+
+| | components |
+| --- | ---: |
+| both match the stored InChI | 46,970 |
+| both give the same InChI, which is not the stored one | 1,861 |
+| only ccd2rdmol matches | 121 |
+| only zchem matches | 17 |
+| all three differ | 16 |
+| zchem builds it, ccd2rdmol does not sanitize it | 57 |
+| neither builds it | 209 |
+| no standard InChI stored | 362 |
+
+There is no component that ccd2rdmol sanitizes and zchem rejects. Where both
+agree with each other but not with the stored InChI, the coordinates and the
+descriptor of the component say different things (stereo present in one and
+not the other, another protonation state, a metal complex).
+
+The 121 where only ccd2rdmol matches:
+
+- 116 are cage atoms. InChI and RDKit keep every mark the geometry gives a
+  bridgehead of an adamantane or a bicyclo[1.1.1]pentane; zchem drops those
+  whose inversion gives the same molecule (see "Ring stereo is canonicalized
+  exactly"). Reading RDKit's SMILES for these gives zchem's.
+- 5 are fragments such as `CH2` and `NH2`. A component lists all of its
+  hydrogens, so zchem reads a carbon with two hydrogens as `[CH2]`. ccd2rdmol
+  lets RDKit add hydrogens to any atom that already has one, which turns
+  these into methane and ammonia, as the stored InChI does.
+
+Other points:
+
+- zchem reads stereo only from atoms that have coordinates. When a component
+  has positions for some atoms and not for others, ccd2rdmol puts the others
+  at the origin and reads stereo from the result.
+- Chirality marks on aromatic atoms are dropped. A ring carbon of a
+  cyclopentadienyl ligand has four neighbours, one of them the metal, and
+  the geometry gives it a handedness that only says on which face the metal
+  is. RDKit drops these as well.
 
 ### SMARTS chirality reads the same wherever it is written
 
@@ -260,6 +336,41 @@ switches to the new labeler when legacy stereo perception is turned off
 (`Chem.SetUseLegacyStereoPerception(False)`); matching that mode would be
 possible but has not been done.
 
+The other fingerprints differ on the same molecules and for the same reason:
+
+- The pattern fingerprint (`fingerprint.pattern`, RDKit `PatternFingerprint`)
+  differs for those 9 and no others.
+- The hashed-subgraph fingerprint (`fingerprint.rdkit`, RDKit
+  `RDKFingerprint`, folded bits and unfolded counts) differs for those 9 and
+  for one polyoxovanadate, in which the toolkits choose a different vanadium
+  as the acceptor for two of sixteen three-coordinate oxygens. Its Morgan
+  fingerprint happens to agree because no environment of radius 2 tells the
+  two placements apart; subgraphs of up to seven bonds do.
+- MACCS keys (`fingerprint.maccs`) differ for 3 of the 9: the dative bonds
+  decide which rings exist, and with them the ring keys.
+
+MACCS key 125 (more than one aromatic ring) counts rings over zchem's relevant
+cycles, like `descriptors.aromaticRingCount`, where RDKit counts over its
+symmetrized ring set. No test molecule tells them apart.
+
+### Crippen logP and MR of very large molecules
+
+`crippen.Model.calc` assigns every atom the first Wildman-Crippen type whose
+pattern matches it. RDKit does the same through `SubstructMatch` with its
+default limit of 1000 matches per pattern, counting every mapping (the
+central carbon of neopentane uses up 24). Whatever comes after the first
+1000 mappings of a pattern falls through to a later, more generic type, or
+to none at all: for the alkane with 1200 carbon atoms RDKit types 502 atoms
+as C1, 499 as generic carbon and leaves 199 without a contribution, and the
+same happens to its hydrogens. Already 1001 hydrogens on carbon are enough,
+so `MolLogP` of the alkane C502 is 195.34 in RDKit and 196.08 in zchem. zchem
+has no such limit. Nothing in the Chemical Component Dictionary is large
+enough to show the difference: logP and MR agree for all 49,268 molecules.
+
+Below that size the values are RDKit's to the last bit of the double: the
+contributions are added in the same order. `zchem desc` prints four
+decimals; see the note on rounding under known gaps.
+
 ### Stricter SMILES syntax
 
 zchem rejects an aromatic bond written with `:` outside a ring (`CC:C`),
@@ -363,9 +474,19 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
-- Descriptors that need substructure patterns beyond the hand-ported ones
-  (Crippen logP and molar refractivity, feature-based Morgan invariants) are
-  not available.
+- Feature-based Morgan invariants (FCFP) are not available.
+- Of RDKit's other fingerprint options these are missing: the tautomer
+  variant of the pattern fingerprint and its treatment of query molecules;
+  for the hashed-subgraph fingerprint linear paths only
+  (`branchedPaths=False`), paths from given atoms, custom atom invariants,
+  count simulation and density-driven folding. Atom-pair, topological
+  torsion, layered and Avalon fingerprints do not exist. `zchem sim` compares
+  Morgan fingerprints only.
+- `zchem desc` prints floating-point columns by rounding the shortest decimal
+  that identifies the double, not the double itself. A logP of
+  2.51544999999999996 (shortest form 2.51545) is printed as 2.5155 where
+  Python's `'%.4f'` gives 2.5154. One Crippen value in the Chemical Component
+  Dictionary is affected; the numbers themselves are equal.
 
 - Contradictory bond directions (`C\C(=C/F)/C`, both substituents on the same
   side) are resolved by taking the first mark on each atom, without a

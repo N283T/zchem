@@ -15,6 +15,7 @@ const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const valence = @import("valence.zig");
 const kekulize = @import("kekulize.zig");
+const builder = @import("builder.zig");
 const hydrogens = @import("hydrogens.zig");
 const sanitize_mod = @import("sanitize.zig");
 const stereo = @import("stereo.zig");
@@ -552,44 +553,20 @@ pub const ParseOptions = struct {
 
 pub const Error = ParseError || sanitize_mod.SanitizeError;
 
-fn sanitizeMessage(err: sanitize_mod.SanitizeError) []const u8 {
-    return switch (err) {
-        error.InvalidValence => "atom has more bonds than its valence allows",
-        error.CannotKekulize => "aromatic system cannot be kekulized",
-        error.AromaticOutsideRing => "aromatic atom or bond outside a ring",
-        error.OutOfMemory => "out of memory",
-    };
-}
-
-/// Runs perception on a freshly parsed Molfile: stereo from the drawing or
-/// the 3D geometry, hydrogen removal, sanitization and stereo clean-up.
+/// Runs perception on a freshly parsed Molfile; see `builder.perceive`.
 pub fn perceive(allocator: Allocator, raw: *Raw, options: ParseOptions) sanitize_mod.SanitizeError!void {
     if (!options.sanitize) return;
-    const m = &raw.mol;
-
-    // Stereo has to be read while the explicit hydrogens and the bonds drawn
-    // to them are still there: a wedge often sits on the bond to a hydrogen.
-    if (m.numAtoms() > 0) {
-        var vdiag: valence.Diagnostic = .{};
-        valence.update(m, false, &vdiag) catch |err| {
-            if (options.diagnostic) |d| d.* = .{ .atom = vdiag.atom, .message = sanitizeMessage(err) };
-            return err;
-        };
-        if (m.coords_3d) {
-            coord_stereo.assignChiralTagsFrom3D(m, raw.wedges);
-        } else {
-            try coord_stereo.assignChiralTagsFromWedges(allocator, m, raw.wedges);
-        }
-        coord_stereo.assignBondStereoFromCoords(m, raw.wedges);
-    }
-
-    if (options.remove_hs) try hydrogens.removeHs(m);
-    var sdiag: sanitize_mod.Diagnostic = .{};
-    sanitize_mod.sanitize(allocator, m, &sdiag) catch |err| {
-        if (options.diagnostic) |d| d.* = .{ .atom = sdiag.atom, .message = sanitizeMessage(err) };
+    var atom: ?AtomIdx = null;
+    var message: []const u8 = "";
+    builder.perceive(allocator, &raw.mol, .{
+        .remove_hs = options.remove_hs,
+        .wedges = raw.wedges,
+        .atom = &atom,
+        .message = &message,
+    }) catch |err| {
+        if (options.diagnostic) |d| d.* = .{ .atom = atom, .message = message };
         return err;
     };
-    try stereo.cleanup(allocator, m);
 }
 
 /// Parses a Molfile into a molecule owned by `allocator`.
