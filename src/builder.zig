@@ -63,6 +63,9 @@ pub const Options = struct {
     /// One 3D position per atom. Tetrahedral and double-bond stereo are read
     /// from them; without coordinates the molecule has no stereo.
     coords: ?[]const Coord = null,
+    /// The coordinates are a 2D drawing (z = 0): cis/trans is read from
+    /// them, chirality is not.
+    coords_2d: bool = false,
     /// Which atoms have a real position, when not all do. No stereo is read
     /// at an atom or double bond that would need an unknown position, and
     /// the molecule keeps no coordinates.
@@ -240,7 +243,7 @@ pub fn build(allocator: Allocator, atoms: []const AtomSpec, bonds: []const BondS
         }
         // Placeholder positions are of no use without the perception that
         // knows which they are.
-        if (options.sanitize or !partial) try m.setCoords(coords, true);
+        if (options.sanitize or !partial) try m.setCoords(coords, !options.coords_2d);
     }
 
     const origin = try allocator.alloc(AtomIdx, atoms.len);

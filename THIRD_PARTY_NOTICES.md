@@ -107,6 +107,16 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   Cancer Research below).
 - `hydrogens.addHsWithCoords` is a port of `setTerminalAtomCoords` in
   `Code/GraphMol/AddHs.cpp`.
+- The distance rule of `src/determine_bonds.zig` (`connect`) is that of
+  `ConnectTheDots` in `Code/GraphMol/FileParsers/ProximityBonds.cpp` and of
+  `connectivityVdW` in `Code/GraphMol/DetermineBonds/DetermineBonds.cpp`
+  (Copyright (C) 2022 Sreya Gogineni and other RDKit contributors). The
+  readers in `src/xyz.zig`, `src/mol2.zig` and `src/pdb.zig` follow the
+  record layouts and conventions of `XYZFileParser.cpp`,
+  `Mol2FileParser.cpp` (Copyright (c) 2008-2023, Novartis Institutes for
+  BioMedical Research Inc. and other RDKit contributors) and `PDBParser.cpp`
+  (element and charge columns, alternate locations, bond orders from
+  repeated `CONECT` entries).
 
 RDKit is distributed under the BSD 3-Clause License:
 
@@ -222,4 +232,39 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## xyz2mol
+
+The bond-order problem solved in `src/determine_bonds.zig` and the valence
+and charge rules it starts from are those of xyz2mol by Jan H. Jensen's
+group (<https://github.com/jensengroup/xyz2mol>; Kim and Kim, Bull. Korean
+Chem. Soc. 2015, 36, 1769-1777), which RDKit's `DetermineBondOrders` ports.
+The search in zchem is written anew (states with costs, iterative
+deepening in canonical atom order, a b-matching per conjugated system), but
+the problem statement and its valence tables come from there. xyz2mol is
+distributed under the MIT License:
+
+```
+MIT License
+
+Copyright (c) 2018 Jensen Group
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```

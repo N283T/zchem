@@ -71,6 +71,9 @@ instead of copying it.
   geometry, cis/trans from atom positions, SD data fields
 - Molfile and SD file writing (V2000, V3000 where needed), kekulized, with
   wedge bonds derived from the stereo
+- XYZ, Tripos Mol2 and PDB (small molecules) reading and writing; bonds,
+  bond orders and charges from 3D coordinates (`zchem.determine_bonds`,
+  after RDKit's `rdDetermineBonds` and xyz2mol, independent of atom order)
 - 2D coordinate generation: ring systems from regular polygons, chains as a
   zigzag, cis/trans double bonds drawn as marked, a clean-up pass for
   collisions. A molecule without coordinates (read from SMILES) is drawn
@@ -192,8 +195,23 @@ zig-out/bin/zchem convert ligands.sdf -o clean.sdf    # read, perceive, write ba
 zig-out/bin/zchem convert --in smi --out sdf < molecules.smi > molecules.sdf
 ```
 
+XYZ, Tripos Mol2 and PDB files (small molecules: `HETATM`/`ATOM` and
+`CONECT` records) are read and written too. XYZ files have no bonds: they
+are found from the distances, and bond orders and charges for the net
+charge given with `--charge` (default 0, `auto` for as few charges as
+possible), as RDKit's `rdDetermineBonds` does; stereo comes from the
+geometry. Mol2 aromatic bonds and charged groups and PDB files without bond
+orders go through the same solver. To write every hydrogen, keep them with
+`--keep-hs`:
+
+```bash
+zig-out/bin/zchem convert --charge -1 ligand.xyz          # XYZ to canonical SMILES
+zig-out/bin/zchem convert docked.mol2 -o docked.sdf       # every molecule of a Mol2 file
+zig-out/bin/zchem embed molecules.smi | zig-out/bin/zchem convert --in sdf --keep-hs -o molecules.mol2
+```
+
 `zchem convert` picks the formats from the file extensions (`.smi`, `.sdf`,
-`.mol`) or from `--in` and `--out`. Records that cannot be read are reported
+`.mol`, `.xyz`, `.mol2`, `.pdb`) or from `--in` and `--out`. Records that cannot be read are reported
 on standard error and skipped. Molecules read from SMILES are drawn in 2D for
 SD output, with wedge bonds for their stereocentres; stereo the drawing
 cannot show is reported on standard error, and `--no-coords` writes all atoms
@@ -552,6 +570,21 @@ block, and RDKit reads every 2D block zchem writes as the same molecule.
 zchem's reading differs from RDKit's for 32 2D and 13 3D blocks, in the
 classes described in the differences document (lone-pair centres in SMILES,
 non-tetrahedral metal centres, cage atoms in 3D).
+
+`scripts/compare_formats.py` embeds organic molecules with RDKit and has
+zchem read them back as XYZ (bonds perceived from the geometry), PDB and
+Mol2 (written by zchem and by Open Babel):
+
+```bash
+uv run scripts/compare_formats.py molecules.smi
+```
+
+On 3,904 molecules of the CCD (904 of them charged), zchem's XYZ reading
+has the InChI of the embedded molecule for all but 34 (16 of them another
+resonance form, 16 stereo at cage atoms and resonance-dependent double
+bonds) and never depends on the atom order but for one sulfuranide;
+RDKit's `DetermineBonds` fails on 154 and differs on 166 more. PDB and
+Mol2 reading differ on 11.
 
 `scripts/compare_cxsmiles.py` gives every molecule random enhanced stereo
 groups (ABS, OR, AND over a subset of its stereocentres), has RDKit write it
