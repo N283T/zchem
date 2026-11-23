@@ -92,6 +92,8 @@ used as a pattern. Stereochemistry of the pattern counts only with
   `mol_numrings`, `mol_numaromaticrings`, `mol_fractioncsp3`,
   `mol_formal_charge`, `mol_numstereocenters`,
   `mol_numunspecifiedstereocenters`
+- mordred: `mol_mordred(mol)` returns the 1,613 2D descriptors of mordred as
+  an array parallel to `mordred_names()`; `mol_mordred(mol, name)` one of them
 - Scaffolds: `mol_murckoscaffold(mol, generic)`
 - More descriptors: `mol_qed`, `mol_labuteasa`, `mol_balabanj`, `mol_bertzct`,
   `mol_hallkieralpha`, `mol_kappa1` to `mol_kappa3`, `mol_numspiroatoms`,

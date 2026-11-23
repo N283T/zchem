@@ -19,6 +19,8 @@
 #include "miscadmin.h"
 #include "nodes/miscnodes.h"
 #include "port/pg_bitutils.h"
+#include "catalog/pg_type.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/memutils.h"
@@ -81,6 +83,9 @@ extern int	zpg_query_signature(const uint8 *query, size_t len, int kind, int int
 extern int	zpg_mol_cmp(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len, int *out);
 extern int	zpg_mol_hash(const uint8 *mol, size_t len, uint32 *out);
 extern int	zpg_descriptor(const uint8 *mol, size_t len, int which, double *out);
+extern size_t zpg_mordred_count(void);
+extern void zpg_mordred_name(size_t index, ZBytes *out);
+extern int	zpg_mol_mordred(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_standardize(const uint8 *mol, size_t len, int which, int flags, ZBytes *out);
 extern int	zpg_mol_formula(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_fingerprint(const uint8 *mol, size_t len, int kind, int param, int n_bits,
@@ -843,6 +848,55 @@ mol_cip(PG_FUNCTION_ARGS)
 
 	ZPG_CHECK(zpg_mol_cip(V_DATA(mol), V_LEN(mol), &out));
 	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+/* mordred_names(): text[] of the descriptor names, in mordred's order. */
+PG_FUNCTION_INFO_V1(mordred_names);
+Datum
+mordred_names(PG_FUNCTION_ARGS)
+{
+	int			n = (int) zpg_mordred_count();
+	Datum	   *values = (Datum *) palloc(sizeof(Datum) * n);
+
+	for (int i = 0; i < n; i++)
+	{
+		ZBytes		name;
+
+		zpg_mordred_name((size_t) i, &name);
+		values[i] = PointerGetDatum(cstring_to_text_with_len((const char *) name.ptr, (int) name.len));
+	}
+	PG_RETURN_ARRAYTYPE_P(construct_array_builtin(values, n, TEXTOID));
+}
+
+/* mol_mordred(mol): float8[] parallel to mordred_names(), NULL where
+ * mordred has no value. */
+PG_FUNCTION_INFO_V1(mol_mordred);
+Datum
+mol_mordred(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+	int			n;
+	Datum	   *values;
+	bool	   *nulls;
+	int			dims[1];
+	int			lbs[1] = {1};
+
+	ZPG_CHECK(zpg_mol_mordred(V_DATA(mol), V_LEN(mol), &out));
+	n = (int) (out.len / sizeof(double));
+	values = (Datum *) palloc(sizeof(Datum) * n);
+	nulls = (bool *) palloc(sizeof(bool) * n);
+	for (int i = 0; i < n; i++)
+	{
+		double		x;
+
+		memcpy(&x, out.ptr + (size_t) i * sizeof(double), sizeof(double));
+		nulls[i] = isnan(x);
+		values[i] = Float8GetDatum(nulls[i] ? 0.0 : x);
+	}
+	dims[0] = n;
+	PG_RETURN_ARRAYTYPE_P(construct_md_array(values, nulls, 1, dims, lbs, FLOAT8OID,
+											 sizeof(float8), FLOAT8PASSBYVAL, TYPALIGN_DOUBLE));
 }
 
 /* --- descriptors -------------------------------------------------------- */

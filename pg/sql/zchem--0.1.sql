@@ -383,6 +383,16 @@ CREATE FUNCTION mol_numbridgeheadatoms(mol) RETURNS integer
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION mol_numamidebonds(mol) RETURNS integer
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
+-- The 1,613 2D descriptors of mordred: mol_mordred(m) is parallel to
+-- mordred_names(), with NULL where mordred has no value for the molecule.
+CREATE FUNCTION mordred_names() RETURNS text[]
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mol_mordred(mol) RETURNS double precision[]
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100000;
+-- One descriptor by name.
+CREATE FUNCTION mol_mordred(m mol, name text) RETURNS double precision
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$ SELECT (mol_mordred(m))[array_position(mordred_names(), name)] $$;
 CREATE FUNCTION mol_formula(mol) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 10;
 

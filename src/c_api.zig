@@ -80,6 +80,15 @@ var crippen_model: Shared(zchem.crippen.Model) = .{};
 var uncharger: Shared(zchem.standardize.Uncharger) = .{};
 var qed_model: Shared(zchem.qed.Model) = .{};
 var normalizer: Shared(zchem.standardize.Normalizer) = .{};
+var mordred_calculator: Shared(zchem.mordred.Calculator) = .{};
+
+/// NUL-terminated copies of the descriptor names.
+const mordred_names_z = blk: {
+    @setEvalBranchQuota(100_000);
+    var out: [zchem.mordred.names.len][*:0]const u8 = undefined;
+    for (zchem.mordred.names, &out) |name, *z| z.* = name ++ "";
+    break :blk out;
+};
 var feature_patterns: Shared(fp.feature.Patterns) = .{};
 
 fn wrapMol(mol: Mol) ?*MolHandle {
@@ -554,6 +563,33 @@ export fn zchem_mol_formula(handle: *const MolHandle) ?[*:0]u8 {
     };
     defer gpa.free(text);
     return dupeString(text);
+}
+
+// ---------------------------------------------------------------------------
+// mordred descriptors.
+
+export fn zchem_mordred_count() usize {
+    return zchem.mordred.names.len;
+}
+
+export fn zchem_mordred_name(index: usize) ?[*:0]const u8 {
+    if (index >= mordred_names_z.len) return null;
+    return mordred_names_z[index];
+}
+
+export fn zchem_mol_mordred(handle: *MolHandle, out: [*]f64) c_int {
+    clearError();
+    const calculator = mordred_calculator.get() catch return failOom();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const values = calculator.calcAll(arena.allocator(), &handle.mol) catch return failOom();
+    for (values, 0..) |value, i| {
+        out[i] = switch (value) {
+            .value => |x| x,
+            .missing => std.math.nan(f64),
+        };
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------------------
