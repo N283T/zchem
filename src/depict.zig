@@ -49,7 +49,17 @@ pub const Options = struct {
     bond_length: f64 = 1.5,
     /// Resolve collisions by flipping and rotating substituents.
     cleanup: bool = true,
+    /// Atoms that must end up at the given coordinates (in the units of
+    /// `bond_length`); the rest of their fragment is laid out around them.
+    /// Used to draw a molecule on top of a reference depiction (see
+    /// `depict_align`). Atoms in other fragments than the first one listed
+    /// are ignored. A ring system with some atoms fixed is a rigid body
+    /// fitted to them, so the fit is exact only when the reference has the
+    /// ring system's shape.
+    fixed: []const FixedAtom = &.{},
 };
+
+pub const FixedAtom = struct { atom: AtomIdx, x: f64, y: f64 };
 
 pub const Report = struct {
     /// Stereo double bonds whose drawn geometry does not show their
@@ -135,6 +145,78 @@ fn mix(x: u64) u64 {
 }
 
 /// A ring used for the layout: atoms in walk order.
+/// A rotation, optionally preceded by a mirror image (y -> -y), and a
+/// translation: `p -> R * m(p - from_centre) + to_centre`.
+pub const Fit = struct {
+    mirror: bool,
+    cos: f64,
+    sin: f64,
+    from_centre: Vec,
+    to_centre: Vec,
+    rms: f64,
+
+    pub fn apply(self: Fit, p: Vec) Vec {
+        var d = vsub(p, self.from_centre);
+        if (self.mirror) d[1] = -d[1];
+        return vadd(self.to_centre, .{ self.cos * d[0] - self.sin * d[1], self.sin * d[0] + self.cos * d[1] });
+    }
+};
+
+/// Least-squares fit of `from` onto `to` with a rotation and translation,
+/// or with a mirror image as well when that fits better by more than
+/// rounding. Equal-length slices of at least one point.
+pub fn fitSimilarity(from: []const Vec, to: []const Vec) Fit {
+    return fitWith(from, to, true);
+}
+
+pub fn fitRigid(from: []const Vec, to: []const Vec, allow_mirror: bool) Fit {
+    return fitWith(from, to, allow_mirror);
+}
+
+fn fitWith(from: []const Vec, to: []const Vec, allow_mirror: bool) Fit {
+    const n: f64 = @floatFromInt(from.len);
+    var cf: Vec = .{ 0, 0 };
+    var ct: Vec = .{ 0, 0 };
+    for (from, to) |p, q| {
+        cf = vadd(cf, p);
+        ct = vadd(ct, q);
+    }
+    cf = vscale(cf, 1 / n);
+    ct = vscale(ct, 1 / n);
+    var best: Fit = undefined;
+    var have = false;
+    const modes: []const bool = if (allow_mirror) &.{ false, true } else &.{false};
+    for (modes) |mirror| {
+        var dot_sum: f64 = 0;
+        var cross_sum: f64 = 0;
+        for (from, to) |p, q| {
+            var a = vsub(p, cf);
+            if (mirror) a[1] = -a[1];
+            const b = vsub(q, ct);
+            dot_sum += a[0] * b[0] + a[1] * b[1];
+            cross_sum += a[0] * b[1] - a[1] * b[0];
+        }
+        const norm = @sqrt(dot_sum * dot_sum + cross_sum * cross_sum);
+        var fit: Fit = .{
+            .mirror = mirror,
+            .cos = if (norm < 1e-12) 1 else dot_sum / norm,
+            .sin = if (norm < 1e-12) 0 else cross_sum / norm,
+            .from_centre = cf,
+            .to_centre = ct,
+            .rms = 0,
+        };
+        var sq: f64 = 0;
+        for (from, to) |p, q| {
+            const d = vsub(fit.apply(p), q);
+            sq += d[0] * d[0] + d[1] * d[1];
+        }
+        fit.rms = @sqrt(sq / n);
+        if (!have or fit.rms < best.rms - 1e-9) best = fit;
+        have = true;
+    }
+    return best;
+}
+
 const Ring = struct {
     atoms: []AtomIdx,
     /// Order-independent key for choosing between rings.
@@ -178,6 +260,8 @@ const Layout = struct {
     placed_by: []u32,
     sys_of: []u32,
     frag_of: []u32,
+    /// Atoms with positions that clean-up must not move (`Options.fixed`).
+    frozen: []bool,
     rings: []Ring,
     systems: []System,
     queue: std.ArrayList(AtomIdx) = .empty,
@@ -1372,6 +1456,46 @@ const Layout = struct {
         }
     }
 
+    /// Lays out a fragment around atoms with given positions: ring systems
+    /// that contain some are fitted to them as rigid bodies, the others
+    /// are placed outwards from there like in `layoutFragment`.
+    fn layoutFixed(self: *Layout, targets: []const ?Vec) Allocator.Error!void {
+        self.queue.clearRetainingCapacity();
+        for (self.systems) |sys| {
+            var n_fixed: usize = 0;
+            for (sys.atoms) |a| n_fixed += @intFromBool(targets[a] != null);
+            if (n_fixed == 0) continue;
+            const from = try self.arena.alloc(Vec, n_fixed);
+            const to = try self.arena.alloc(Vec, n_fixed);
+            var k: usize = 0;
+            for (sys.atoms) |a| {
+                if (targets[a]) |t| {
+                    from[k] = self.pos[a];
+                    to[k] = t;
+                    k += 1;
+                }
+            }
+            const fit = fitSimilarity(from, to);
+            for (sys.atoms) |a| {
+                self.pos[a] = if (targets[a]) |t| t else fit.apply(self.pos[a]);
+                self.placed[a] = true;
+                self.frozen[a] = true;
+            }
+            try self.queue.appendSlice(self.arena, sys.atoms);
+        }
+        for (targets, 0..) |t, i| {
+            if (t == null or self.placed[i]) continue;
+            self.pos[i] = t.?;
+            self.placed[i] = true;
+            self.frozen[i] = true;
+            try self.queue.append(self.arena, @intCast(i));
+        }
+        var head: usize = 0;
+        while (head < self.queue.items.len) : (head += 1) {
+            try self.processAtom(self.queue.items[head]);
+        }
+    }
+
     fn farthestFrom(self: *Layout, root: AtomIdx) Allocator.Error!AtomIdx {
         const mark = self.nextStamp();
         self.side.clearRetainingCapacity();
@@ -1482,6 +1606,13 @@ const Layout = struct {
         }
     }
 
+    fn sideHasFrozen(self: *const Layout) bool {
+        for (self.side.items) |s| {
+            if (self.frozen[s]) return true;
+        }
+        return false;
+    }
+
     /// Number of stereo double bonds at either atom whose configuration the
     /// drawing does not show.
     fn wrongStereoAt(self: *const Layout, a: AtomIdx, b: AtomIdx) usize {
@@ -1578,6 +1709,7 @@ const Layout = struct {
                         if (mol.degree(moving) < 2 and angle == 0) continue;
                         budget -= 1;
                         try self.collectSide(moving, pivot);
+                        if (self.sideHasFrozen()) continue;
                         const move: Move = .{ .pivot = pivot, .moving = moving, .angle = angle };
                         try self.saved.resize(self.arena, self.side.items.len);
                         for (self.side.items, self.saved.items) |s, *keep| keep.* = self.pos[s];
@@ -1639,6 +1771,10 @@ const Layout = struct {
                     if (mol.degree(a) < mol.degree(b) or (mol.degree(a) == mol.degree(b) and a > b)) {
                         mover = a;
                         keeper = b;
+                    }
+                    if (self.frozen[mover]) {
+                        if (self.frozen[keeper]) continue;
+                        std.mem.swap(AtomIdx, &mover, &keeper);
                     }
                     var dir = vsub(self.pos[mover], self.pos[keeper]);
                     if (d < 1e-6) {
@@ -1717,6 +1853,7 @@ pub fn compute2DCoords(allocator: Allocator, mol: *Mol, options: Options) Alloca
         .placed_by = try arena.alloc(u32, n),
         .sys_of = try arena.alloc(u32, n),
         .frag_of = try arena.alloc(u32, n),
+        .frozen = try arena.alloc(bool, n),
         .rings = &.{},
         .systems = &.{},
         .stamp = try arena.alloc(u32, n),
@@ -1725,6 +1862,7 @@ pub fn compute2DCoords(allocator: Allocator, mol: *Mol, options: Options) Alloca
     @memset(layout.pos, .{ 0, 0 });
     @memset(layout.placed, false);
     @memset(layout.local, false);
+    @memset(layout.frozen, false);
     @memset(layout.stamp, 0);
     @memset(layout.placed_by, none);
 
@@ -1733,6 +1871,20 @@ pub fn compute2DCoords(allocator: Allocator, mol: *Mol, options: Options) Alloca
     const n_frags = try layout.findFragments();
     try layout.findSystems(info);
     for (layout.systems) |*sys| try layout.layoutSystem(sys);
+
+    // Fixed atoms: only those in the fragment of the first one count.
+    var fixed_frag: u32 = none;
+    var targets: []?Vec = &.{};
+    if (options.fixed.len > 0 and options.fixed[0].atom < n) {
+        fixed_frag = layout.frag_of[options.fixed[0].atom];
+        targets = try arena.alloc(?Vec, n);
+        @memset(targets, null);
+        for (options.fixed) |f| {
+            if (f.atom < n and layout.frag_of[f.atom] == fixed_frag) {
+                targets[f.atom] = .{ f.x / options.bond_length, f.y / options.bond_length };
+            }
+        }
+    }
 
     // Atoms of each fragment, by priority.
     const frag_atoms = try arena.alloc(std.ArrayList(AtomIdx), n_frags);
@@ -1744,10 +1896,14 @@ pub fn compute2DCoords(allocator: Allocator, mol: *Mol, options: Options) Alloca
     for (frag_atoms, boxes, 0..) |*f, *box, fi| {
         const atoms = f.items;
         layout.sortByPriority(atoms);
-        try layout.layoutFragment(atoms);
+        if (fi == fixed_frag) {
+            try layout.layoutFixed(targets);
+        } else {
+            try layout.layoutFragment(atoms);
+        }
         if (options.cleanup) try layout.resolveClashes(atoms);
         try layout.separate(atoms);
-        layout.orient(atoms);
+        if (fi != fixed_frag) layout.orient(atoms);
         var min: Vec = layout.pos[atoms[0]];
         var max: Vec = min;
         var key: u64 = 0;
@@ -1794,6 +1950,21 @@ pub fn compute2DCoords(allocator: Allocator, mol: *Mol, options: Options) Alloca
         for (frag_atoms[box.frag].items) |a| layout.pos[a] = vadd(layout.pos[a], shift);
         cursor[0] += w;
         row_height = @max(row_height, h);
+    }
+
+    if (fixed_frag != none) {
+        // Fragments were moved as boxes; move everything back so that the
+        // fixed atoms are where they were asked to be.
+        for (targets, 0..) |t, i| {
+            if (t) |want| {
+                const d = vsub(want, layout.pos[i]);
+                for (layout.pos) |*p| p.* = vadd(p.*, d);
+                break;
+            }
+        }
+        for (targets, 0..) |t, i| {
+            if (t) |want| layout.pos[i] = want;
+        }
     }
 
     @memset(layout.placed, true);

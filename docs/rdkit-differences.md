@@ -2491,6 +2491,52 @@ stereo `either` and the atropisomer values are ignored. Bond stereo is
 `cis`/`trans` relative to `stereoAtoms`, which zchem writes as stored, RDKit
 as CIP-ranked references; both read each other's.
 
+### Drawing: reference depictions, annotations, grids and reactions
+
+There is no oracle for drawings: RDKit's `MolDraw2D` has its own layout and
+text engine and zchem does not reproduce either. What is checked is
+structure (`svg.zig` tests, `scripts/compare_depict_align.py`) and what
+looks wrong when rendered.
+
+- Matching a reference (`depict_align`, `depict.Options.fixed`): atoms
+  paired with reference atoms get exactly the reference coordinates. A ring
+  system that contains some of them is moved as a rigid body, fitted to
+  them by least squares (a mirror image allowed), so the fit is exact only
+  where the reference has the shape of the ring system; RDKit places ring
+  atoms one by one from the coordinate map. The rest of the fragment is
+  laid out around the fixed atoms by zchem's own assembly, so the
+  coordinates of the substituents differ from RDKit's. Where the reference
+  shows a double bond of the core the other way round than the molecule
+  has it, RDKit keeps the reference geometry (the stereo is then wrong in
+  the drawing); `zchem depict --align-to` instead draws that molecule with
+  its own layout and says so. The pairs come from the first match of the
+  reference read as a pattern (`Query.fromMol`, no chirality); RDKit takes
+  a match the caller supplies or the first one of `GetSubstructMatch`.
+- `alignDepiction` allows a mirror image by default (`allow_mirror`): a
+  depiction is coordinates plus wedges drawn from the chiral tags, so a
+  mirrored drawing is the same molecule. `AlignDepict` is a rigid
+  alignment.
+- `straighten` turns the depiction by the smallest rotation that puts the
+  bonds on multiples of 30 degrees, by the circular mean over all bonds
+  (RDKit's `StraightenDepiction` has the option `minimizeRotation`; zchem
+  always minimizes).
+- Labels: CIP labels use zchem's new labeler (`cip.zig`), as RDKit's
+  `addStereoAnnotation` does in recent releases; enhanced stereo groups are
+  written `abs`, `or1`, `and1`, numbered by their id or in order. Notes are placed by a simple search over 24 directions that
+  avoids bonds, labels and other notes; RDKit's annotation placement
+  differs and may overlap where zchem's does not (and the reverse).
+- A fixed image size scales the drawing, text included, and keeps the legend
+  in a band of constant size below it; `MolsToGridImage` scales molecules to
+  one common size, zchem leaves small molecules at their natural size
+  (`GridOptions.scale_up`).
+- Reactions are drawn from their components' SMILES: query-only features of
+  reaction SMARTS (`[C;H2:1]`, `~`, `*` with logic) cannot be drawn. Agents
+  are written above the arrow at 0.7 of the size; atom maps are off unless
+  asked for.
+- `weightHighlights` draws a circle per atom (radius and opacity grow with
+  the weight); RDKit's `GetSimilarityMapFromWeights` draws a contour plot
+  over the whole molecule.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no

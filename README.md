@@ -166,6 +166,35 @@ instead of copying it.
   with wedges, charges, isotopes and an optional substructure highlight
 
   ![estradiol, drawn by zchem](docs/estradiol.svg)
+
+  Drawing options (all off by default, so a plain drawing is unchanged):
+  atom and bond indices, atom maps, custom atom labels and notes, CIP
+  (R/S, E/Z) and enhanced stereo (abs/or/and) labels, wavy bonds on
+  unspecified stereocentres, highlights with colours and radii of their own,
+  a legend and a fixed image size. `zchem depict --indices --stereo --legend`:
+
+  ![L-tryptophan with indices and CIP labels](docs/depict-annotations.svg)
+
+  Depictions that follow a reference (`zchem.depict_align`, `zchem depict
+  --align-to SMILES_or_SMARTS`): the atoms that match a scaffold get exactly
+  its coordinates (RDKit's `GenerateDepictionMatching2DStructure`), the rest
+  is laid out around them, so a series is drawn in one orientation. Also
+  rigid alignment of a finished depiction (`AlignDepict`) and straightening
+  to multiples of 30 degrees (`--straighten`). `svg.writeGrid` / `--grid`
+  puts molecules into one image with legends:
+
+  ![purine nucleosides aligned on their scaffold](docs/depict-aligned.svg)
+
+  `svg.writeReaction` / `--reaction` draws reactants, agents above the arrow
+  and products from a reaction SMILES:
+
+  ![Fischer esterification](docs/depict-reaction.svg)
+
+  `svg.weightHighlights` / `--weights crippen|gasteiger` turns per-atom
+  values into circles (a simplified similarity map, red positive, blue
+  negative; here the Crippen logP contributions):
+
+  ![Crippen contributions](docs/depict-weights.svg)
 - Filter catalogs (`zchem.filter_catalog`, `zchem filter`): RDKit's built-in
   PAINS, BRENK, NIH, ZINC and ChEMBL structural-alert sets, compiled once
   and matched against many molecules, with the matched atoms
@@ -738,6 +767,21 @@ toolkits disagree about the SMILES or where RDKit's own drawing does not
 survive the round trip either. No drawing has two atoms closer than 0.3 bond
 lengths; in 334, mostly bridged ring systems and metal clusters, an atom
 lies on a bond it does not belong to.
+
+`scripts/compare_depict_align.py` tests `--align-to`: molecules that share a
+Murcko scaffold are drawn on the scaffold's own depiction, and the atoms of
+the scaffold have to be at exactly the reference coordinates in the Mol
+block, with the InChI of the block read by RDKit unchanged.
+
+```bash
+uv run scripts/compare_depict_align.py molecules.smi
+```
+
+On 4,243 ordinary organic molecules in 400 scaffold groups (CCD): all but 2
+sit on the reference (those two have a stereo double bond in the scaffold
+that the reference draws the other way round and are drawn on their own
+instead), no InChI changes, and 12 blocks (aromaticity in rhodamine-like
+cations) are not matched by RDKit at all.
 
 `scripts/compare_embed.py` tests the force field and the 3D coordinates:
 zchem computes the UFF energy of conformers made by RDKit, then embeds the

@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="220" viewBox="0 0 600 220">
+<svg x="0.00" y="0.00" width="300.00" height="197.00" viewBox="0.00 -25.42 314.49 206.85">
+<g stroke-linecap="round">
+<circle cx="287.15" cy="69.29" r="13.34" fill="rgba(224,49,49,0.45)"/>
+<circle cx="243.80" cy="114.11" r="13.34" fill="rgba(224,49,49,0.45)"/>
+<circle cx="226.66" cy="54.16" r="9.23" fill="rgba(47,111,224,0.29)"/>
+<circle cx="192.05" cy="64.06" r="12.98" fill="rgba(224,49,49,0.44)"/>
+<circle cx="166.17" cy="39.03" r="13.96" fill="rgba(224,49,49,0.47)"/>
+<circle cx="131.56" cy="48.93" r="13.96" fill="rgba(224,49,49,0.47)"/>
+<circle cx="122.82" cy="83.85" r="12.98" fill="rgba(224,49,49,0.44)"/>
+<circle cx="148.70" cy="108.88" r="13.96" fill="rgba(224,49,49,0.47)"/>
+<circle cx="183.31" cy="98.98" r="13.96" fill="rgba(224,49,49,0.47)"/>
+<circle cx="88.21" cy="93.75" r="12.24" fill="rgba(224,49,49,0.41)"/>
+<circle cx="79.47" cy="128.68" r="13.34" fill="rgba(224,49,49,0.45)"/>
+<circle cx="62.33" cy="68.72" r="19.31" fill="rgba(47,111,224,0.68)"/>
+<circle cx="27.72" cy="78.62" r="13.72" fill="rgba(47,111,224,0.46)"/>
+<circle cx="71.07" cy="33.80" r="19.80" fill="rgba(47,111,224,0.70)"/>
+</g>
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="1.62" stroke-linecap="round">
+<line x1="287.15" y1="69.29" x2="252.54" y2="79.19"/>
+<line x1="252.54" y1="79.19" x2="243.80" y2="114.11"/>
+<line x1="252.54" y1="79.19" x2="226.66" y2="54.16"/>
+<line x1="226.66" y1="54.16" x2="192.05" y2="64.06"/>
+<line x1="192.05" y1="64.06" x2="166.17" y2="39.03"/>
+<line x1="183.83" y1="65.73" x2="164.78" y2="47.31"/>
+<line x1="166.17" y1="39.03" x2="131.56" y2="48.93"/>
+<line x1="131.56" y1="48.93" x2="122.82" y2="83.85"/>
+<line x1="137.11" y1="55.22" x2="130.68" y2="80.92"/>
+<line x1="122.82" y1="83.85" x2="148.70" y2="108.88"/>
+<line x1="148.70" y1="108.88" x2="183.31" y2="98.98"/>
+<line x1="151.37" y1="100.93" x2="176.84" y2="93.65"/>
+<line x1="192.05" y1="64.06" x2="183.31" y2="98.98"/>
+<line x1="122.82" y1="83.85" x2="88.21" y2="93.75"/>
+<polygon points="88.21,93.75 76.51,127.93 82.44,129.42" stroke-linejoin="round"/>
+<line x1="88.21" y1="93.75" x2="62.33" y2="68.72"/>
+<line x1="61.38" y1="65.40" x2="34.80" y2="73.00"/>
+<line x1="63.28" y1="72.05" x2="36.70" y2="79.65"/>
+<line x1="62.33" y1="68.72" x2="69.04" y2="41.90"/>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="14.4">
+<text x="32.18" y="83.81" text-anchor="end" fill="#d6291f">O</text>
+<text x="66.60" y="38.98" text-anchor="start" fill="#d6291f">OH</text>
+</g>
+</svg>
+<text x="150.00" y="212.42" font-family="Helvetica, Arial, sans-serif" font-size="15.1" text-anchor="middle" fill="#1a1a1a">ibuprofen_crippen</text>
+<rect x="0.50" y="0.50" width="299.00" height="219.00" fill="none" stroke-width="1" stroke="currentColor" stroke-opacity="0.35"/>
+<svg x="300.00" y="0.00" width="300.00" height="197.00" viewBox="-24.18 -35.97 300.00 197.32">
+<g stroke-linecap="round">
+<circle cx="183.01" cy="101.04" r="10.34" fill="rgba(224,49,49,0.33)"/>
+<circle cx="192.33" cy="66.27" r="13.52" fill="rgba(47,111,224,0.46)"/>
+<circle cx="227.10" cy="56.95" r="10.54" fill="rgba(47,111,224,0.34)"/>
+<circle cx="166.87" cy="40.81" r="19.21" fill="rgba(47,111,224,0.68)"/>
+<circle cx="132.10" cy="50.13" r="17.86" fill="rgba(224,49,49,0.62)"/>
+<circle cx="106.64" cy="24.67" r="10.67" fill="rgba(224,49,49,0.35)"/>
+<circle cx="71.87" cy="33.99" r="10.67" fill="rgba(224,49,49,0.35)"/>
+<circle cx="62.55" cy="68.76" r="19.80" fill="rgba(224,49,49,0.70)"/>
+<circle cx="27.78" cy="78.08" r="13.78" fill="rgba(47,111,224,0.47)"/>
+<circle cx="88.01" cy="94.22" r="10.67" fill="rgba(224,49,49,0.35)"/>
+<circle cx="122.78" cy="84.90" r="10.67" fill="rgba(224,49,49,0.35)"/>
+</g>
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="1.62" stroke-linecap="round">
+<line x1="183.01" y1="101.04" x2="192.33" y2="66.27"/>
+<line x1="193.22" y1="69.60" x2="219.93" y2="62.45"/>
+<line x1="191.43" y1="62.93" x2="218.14" y2="55.77"/>
+<line x1="192.33" y1="66.27" x2="172.78" y2="46.72"/>
+<line x1="158.80" y1="42.97" x2="132.10" y2="50.13"/>
+<line x1="132.10" y1="50.13" x2="106.64" y2="24.67"/>
+<line x1="123.85" y1="51.66" x2="105.11" y2="32.92"/>
+<line x1="106.64" y1="24.67" x2="71.87" y2="33.99"/>
+<line x1="71.87" y1="33.99" x2="62.55" y2="68.76"/>
+<line x1="77.32" y1="40.37" x2="70.46" y2="65.96"/>
+<line x1="62.55" y1="68.76" x2="35.85" y2="75.92"/>
+<line x1="62.55" y1="68.76" x2="88.01" y2="94.22"/>
+<line x1="88.01" y1="94.22" x2="122.78" y2="84.90"/>
+<line x1="90.81" y1="86.31" x2="116.40" y2="79.46"/>
+<line x1="132.10" y1="50.13" x2="122.78" y2="84.90"/>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="14.4">
+<text x="222.64" y="62.13" text-anchor="start" fill="#d6291f">O</text>
+<text x="162.41" y="45.99" text-anchor="start" fill="#2b4fd8">NH</text>
+<text x="32.24" y="83.26" text-anchor="end" fill="#d6291f">HO</text>
+</g>
+</svg>
+<text x="450.00" y="212.42" font-family="Helvetica, Arial, sans-serif" font-size="15.1" text-anchor="middle" fill="#1a1a1a">paracetamol_crippen</text>
+<rect x="300.50" y="0.50" width="299.00" height="219.00" fill="none" stroke-width="1" stroke="currentColor" stroke-opacity="0.35"/>
+</svg>

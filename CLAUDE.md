@@ -128,9 +128,25 @@ as relevant.
   writers; each has a `Reader` for files with several records and is
   wired into `zchem convert` (`--charge` for XYZ, `--keep-hs`)
 - `src/depict.zig` — 2D coordinate generation (`compute2DCoords`); the
-  Molfile writer uses it for molecules without coordinates
+  Molfile writer uses it for molecules without coordinates.
+  `depict.Options.fixed` lays a fragment out around atoms with given
+  coordinates (ring systems containing some are fitted to them as rigid
+  bodies; clean-up never moves them)
+- `src/depict_align.zig` — depictions that follow a reference:
+  `generateMatching` (RDKit's `GenerateDepictionMatching2DStructure`),
+  `matchStructure`/`matchQuery`, `alignDepiction` (`AlignDepict`),
+  `straighten` (`StraightenDepiction`, bonds on multiples of 30 degrees)
 - `src/svg.zig` — structure drawings as SVG (`svg.write`): Kekule bonds,
-  wedges from `coord_stereo.wedgesFromChiralTags`, labels, highlight
+  wedges from `coord_stereo.wedgesFromChiralTags`, labels, highlight.
+  Optional (default off, plain output byte-identical): atom/bond indices,
+  notes, CIP and enhanced stereo labels, wavy bonds, per-atom highlights,
+  legend, fixed size (`render` is the one place that lays a drawing out;
+  a fixed size puts the legend in a band of its own, `emitFixed`).
+  `writeGrid` (`MolsToGridImage`), `writeReaction` (`ReactionToImage`),
+  `weightHighlights` (circles for per-atom weights)
+- `src/depict_cli.zig` — what `zchem depict` does with each input line
+  (drawing, `--align-to`, `--grid`, `--reaction`, `--molfile`, `--weights`);
+  `main.zig` only reads the options
 - `src/coord_stereo.zig` — stereo from wedges and coordinates, and wedges
   from chiral tags
 - `src/builder.zig` — `build`: molecule from atom and bond tables (and 3D
@@ -371,6 +387,8 @@ as relevant.
 - `scripts/compare_molfile.py` — the same for Molfile reading and writing
 - `scripts/compare_formats.py` — XYZ, PDB and Mol2 reading (and bond
   perception) against RDKit-embedded molecules and `rdDetermineBonds`
+- `scripts/compare_depict_align.py` — `--align-to`: scaffold atoms at the
+  reference coordinates, InChI unchanged (see "Validation")
 - `scripts/compare_cxsmiles.py` — CXSMILES with random stereo groups and 2D
   or 3D coordinates, written by RDKit, read and written back by zchem
 - `scripts/compare_ccd.py` — `zchem ccd` against ccd2rdmol + RDKit and the
@@ -671,6 +689,23 @@ shape comparison, molecule transforms and scaffold networks" in
 `docs/rdkit-differences.md`). The scaffold networks are compared with
 RDKit 2025.9.1, run in a child process, because 2026.09.2's
 `MurckoDecompose` raises.
+
+```bash
+uv run scripts/compare_depict_align.py work/ccd_openeye.smi --groups 400 --max-group 12 --min-group 2
+```
+
+Molecules that share a Murcko scaffold are drawn with `zchem depict
+--molfile --align-to SCAFFOLD`. `core` (scaffold atoms not at the reference
+coordinates), `rd_fail` and `inchi` must stay at 0, except that `core` lists
+the molecules whose scaffold has a stereo double bond drawn the other way
+round in the reference (2 on the CCD: they get their own layout, and their
+InChI is right). `no_match` is RDKit not finding the scaffold in the block
+(aromaticity differences, 12 on the CCD). `close_atoms` counts bridged cages
+(adamantane substituents, 5) and is informational. `svg.zig` tests include a
+byte-exact drawing of ethanol: a plain drawing must not change, so check
+`zchem depict` output of a few hundred molecules before and after a change
+to it. There is no oracle for drawings; render some to PNG
+(`uv run --with resvg-py`, `svg_string=`) and look at them.
 
 ```bash
 uv run scripts/compare_cxsmiles.py --brief work/ccd_openeye.smi
