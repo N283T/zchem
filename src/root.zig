@@ -64,6 +64,10 @@ pub const forcefield = @import("forcefield.zig");
 pub const embed = @import("embed.zig");
 pub const mordred = @import("mordred.zig");
 pub const mcs = @import("mcs.zig");
+pub const fragment = @import("fragment.zig");
+pub const brics = @import("brics.zig");
+pub const recap = @import("recap.zig");
+pub const stereoisomers = @import("stereoisomers.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

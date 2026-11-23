@@ -23,6 +23,9 @@ const usage_text =
     \\  zchem embed [options] [FILE]
     \\  zchem uff [options] [FILE.sdf]
     \\  zchem mcs [options] [FILE]
+    \\  zchem brics [options] [FILE]
+    \\  zchem recap [--all] [--min-size N] [FILE]
+    \\  zchem stereoisomers [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -70,6 +73,24 @@ const usage_text =
     \\  mcs      Find the maximum common substructure of all molecules of the
     \\           file and write it as one line: SMARTS, number of atoms and
     \\           number of bonds, separated by tabs.
+    \\  brics    Write the BRICS fragments of each molecule (dummy atoms
+    \\           labelled with their environment, [16*]c1ccccc1) as
+    \\           canonical SMILES separated by spaces, sorted. --all-nodes
+    \\           also writes the molecule and every intermediate fragment,
+    \\           --single-pass only cuts one bond at a time, --min-size N
+    \\           skips cuts that leave fragments of fewer than N atoms.
+    \\           --break instead writes the molecule with every BRICS bond
+    \\           cut, as one SMILES.
+    \\  recap    Write the RECAP fragments of each molecule (the leaves of
+    \\           the hierarchy; --all: every fragment) as canonical SMILES
+    \\           separated by spaces, sorted; nothing when no bond is cut.
+    \\  stereoisomers
+    \\           Write the stereoisomers of each molecule (its unassigned
+    \\           centres, double bonds and OR/AND groups enumerated) as
+    \\           canonical SMILES separated by spaces, sorted.
+    \\           --all-centres also enumerates assigned ones, --not-unique
+    \\           keeps duplicates, --max-isomers N (default 1024, 0 for no
+    \\           limit) stops after N.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -344,7 +365,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, brics, recap, stereoisomers };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -423,6 +444,9 @@ fn run(init: std.process.Init) !u8 {
         .embed => embedCommand(&cli),
         .uff => uffCommand(&cli),
         .mcs => mcs(&cli),
+        .brics => bricsCommand(&cli),
+        .recap => recapCommand(&cli),
+        .stereoisomers => stereoisomersCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -2324,4 +2348,146 @@ fn mcs(cli: *Cli) !u8 {
     if (result.canceled) try cli.stdout.writeAll("\tcanceled");
     try cli.stdout.writeByte('\n');
     return status;
+}
+
+// ---------------------------------------------------------------------------
+// Fragmentation and stereoisomers
+
+fn writeSpaced(out: *Io.Writer, list: []const []const u8) !void {
+    for (list, 0..) |text, i| {
+        if (i > 0) try out.writeByte(' ');
+        try out.writeAll(text);
+    }
+}
+
+fn endLine(line: Line, out: *Io.Writer) !void {
+    try out.writeAll(line.rest);
+    try out.writeByte('\n');
+}
+
+const Brics = struct {
+    brics: zchem.brics.Brics,
+    options: zchem.brics.DecomposeOptions = .{},
+    break_bonds: bool = false,
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn molecule(self: *Brics, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        if (self.break_bonds) {
+            var broken = self.brics.breakBonds(allocator, m, null) catch |err| return self.report(err, line, out);
+            try out.writeAll(try zchem.writeSmiles(allocator, &broken, .{}));
+        } else {
+            const frags = self.brics.decompose(allocator, m, self.options) catch |err| return self.report(err, line, out);
+            try writeSpaced(out, frags);
+        }
+        try endLine(line, out);
+    }
+
+    fn report(self: *Brics, err: zchem.brics.Error, line: Line, out: *Io.Writer) !void {
+        if (err == error.OutOfMemory) return err;
+        self.failures += 1;
+        try self.stderr.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+        try endLine(line, out);
+    }
+
+    fn failed(_: *const Brics, line: Line, out: *Io.Writer) !void {
+        try endLine(line, out);
+    }
+};
+
+fn bricsCommand(cli: *Cli) !u8 {
+    var handler: Brics = .{ .brics = undefined, .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--all-nodes")) {
+            handler.options.keep_non_leaf_nodes = true;
+        } else if (std.mem.eql(u8, option, "--single-pass")) {
+            handler.options.single_pass = true;
+        } else if (std.mem.eql(u8, option, "--min-size")) {
+            handler.options.min_fragment_size = try cli.intValue(u32, "number", option);
+        } else if (std.mem.eql(u8, option, "--break")) {
+            handler.break_bonds = true;
+        } else return cli.unknownOption(option);
+    }
+    handler.brics = try .init(cli.init.gpa);
+    defer handler.brics.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
+}
+
+const Recap = struct {
+    recap: zchem.recap.Recap,
+    options: zchem.recap.Options = .{},
+    all: bool = false,
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn molecule(self: *Recap, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const tree = self.recap.decompose(allocator, m, self.options) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            self.failures += 1;
+            try self.stderr.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+            return endLine(line, out);
+        };
+        const frags = if (self.all) try tree.allChildren(allocator) else try tree.leaves(allocator);
+        try writeSpaced(out, frags);
+        try endLine(line, out);
+    }
+
+    fn failed(_: *const Recap, line: Line, out: *Io.Writer) !void {
+        try endLine(line, out);
+    }
+};
+
+fn recapCommand(cli: *Cli) !u8 {
+    var handler: Recap = .{ .recap = undefined, .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--all")) {
+            handler.all = true;
+        } else if (std.mem.eql(u8, option, "--min-size")) {
+            handler.options.min_fragment_size = try cli.intValue(u32, "number", option);
+        } else return cli.unknownOption(option);
+    }
+    handler.recap = try .init(cli.init.gpa);
+    defer handler.recap.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
+}
+
+const Stereoisomers = struct {
+    options: zchem.stereoisomers.Options = .{},
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn molecule(self: *Stereoisomers, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const result = zchem.stereoisomers.enumerate(allocator, m, self.options) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            self.failures += 1;
+            try self.stderr.print("line {d}: cannot enumerate stereoisomers ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+            return endLine(line, out);
+        };
+        try writeSpaced(out, result.smiles);
+        try endLine(line, out);
+    }
+
+    fn failed(_: *const Stereoisomers, line: Line, out: *Io.Writer) !void {
+        try endLine(line, out);
+    }
+};
+
+fn stereoisomersCommand(cli: *Cli) !u8 {
+    var handler: Stereoisomers = .{ .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--all-centres")) {
+            handler.options.only_unassigned = false;
+        } else if (std.mem.eql(u8, option, "--not-unique")) {
+            handler.options.unique = false;
+        } else if (std.mem.eql(u8, option, "--max-isomers")) {
+            handler.options.max_isomers = try cli.intValue(u32, "number", option);
+        } else return cli.unknownOption(option);
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
 }
