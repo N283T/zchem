@@ -1,3 +1,4 @@
+import math
 import pickle
 
 import pytest
@@ -218,4 +219,4 @@ def test_mordred() -> None:
     assert values["ABC"] == pytest.approx(9.549067125350073)
     assert values["nAcid"] == 1.0
     lone = Mol.from_smiles("[Na+]").mordred()
-    assert any(v != v for v in lone.values())  # some are missing for a single atom
+    assert any(math.isnan(v) for v in lone.values())  # some are missing for a single atom
