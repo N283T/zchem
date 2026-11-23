@@ -7,29 +7,33 @@
 //!   does.
 //! - `Uncharger` neutralizes charges by adding and removing hydrogens: a
 //!   port of RDKit's `Uncharger` (`MolStandardize/Charge.cpp`).
-//! - `fragmentParent` and `chargeParent` combine the two.
+//! - `fragmentParent` and `chargeParent` combine the two without RDKit's
+//!   clean-up (see `Standardizer` for RDKit's parents).
 //! - `Normalizer` rewrites functional groups into a preferred form with
 //!   reaction transforms (`reaction.zig`): RDKit's `Normalizer` with its
 //!   default transforms.
+//! - `MetalDisconnector`, `Reionizer` and `FragmentRemover` are RDKit's
+//!   (`Metal.cpp`, `Charge.cpp`, `Fragment.cpp`) with their default
+//!   patterns and tables.
+//! - `Standardizer` holds all of them and runs RDKit's `Cleanup` and its
+//!   parents: fragment, charge, isotope, stereo, tautomer (with
+//!   `tautomer.zig`) and super, each with or without `skipStandardize`.
 //! - `removeStereo`, `removeIsotopes` and `clearAtomMaps` drop one kind of
 //!   information each.
 //!
-//! Everything takes sanitized molecules and gives back sanitized molecules.
+//! Everything takes sanitized molecules and gives back sanitized molecules,
+//! and enhanced stereo groups go with their atoms.
 //!
-//! What is not here: of RDKit's `cleanup`, which its parent functions run
-//! first unless told to skip it, `MetalDisconnector` and `Reionizer` are
-//! not implemented, and the parents here do not run the normalizer on
-//! their own. They correspond to RDKit's with `skipStandardize=True`; see
-//! `chargeParent` for the one step that differs even then.
-//!
-//! Three choices depend on zchem's canonical ranks or canonical SMILES,
+//! Some choices depend on zchem's canonical ranks or canonical SMILES,
 //! which are not RDKit's: which sites the uncharger leaves charged when it
 //! does not neutralize all of them, which of several fragments of equal
-//! size and weight is the largest, and which product the normalizer takes
-//! when a transform fits at several places. None of them depends on the
-//! input atom order, but RDKit can pick differently; see "Standardization"
-//! in `docs/rdkit-differences.md`, which also lists the deliberate
-//! differences.
+//! size and weight is the largest, which product the normalizer takes when
+//! a transform fits at several places, which acid the reionizer ionizes
+//! when a pattern fits at several, and how the charge of a ligand bound to
+//! several metals is shared out. None of them depends on the input atom
+//! order (RDKit's last two do), but RDKit can pick differently; see
+//! "Standardization" in `docs/rdkit-differences.md`, which also lists the
+//! deliberate differences.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -672,8 +676,7 @@ pub const ParentOptions = struct {
 
 /// The fragment parent: the largest fragment. RDKit:
 /// `rdMolStandardize.FragmentParent(mol, skipStandardize=True)`; without
-/// `skipStandardize` RDKit runs its `cleanup` first, which is not
-/// implemented here (see the top of this file).
+/// `skipStandardize` RDKit runs its `cleanup` first: `Standardizer.parent`.
 pub fn fragmentParent(allocator: Allocator, mol: *const Mol, options: ParentOptions) Allocator.Error!Mol {
     return largestFragment(allocator, mol, .{ .prefer_organic = options.prefer_organic });
 }
@@ -685,7 +688,8 @@ pub fn fragmentParent(allocator: Allocator, mol: *const Mol, options: ParentOpti
 /// `Reionizer`, `AssignStereochemistry`). Of that only the hydrogen removal
 /// and the stereo clean-up are done here, as part of every `uncharge`. The
 /// exact RDKit equivalent is therefore
-/// `Uncharger().uncharge(LargestFragmentChooser().choose(mol))`.
+/// `Uncharger().uncharge(LargestFragmentChooser().choose(mol))`; RDKit's
+/// parent itself is `Standardizer.parent(.charge, true)`.
 pub fn chargeParent(uncharger: *const Uncharger, allocator: Allocator, mol: *const Mol, options: ParentOptions) Error!Mol {
     var parent = try fragmentParent(allocator, mol, options);
     errdefer parent.deinit();
@@ -1550,7 +1554,9 @@ pub const Reionizer = struct {
                 const match = (try target.firstMatch(scratch, q, .{})) orelse continue;
                 return .{ .pos = pos, .atom = match[match.len - 1] };
             }
-            const matches = try target.allMatches(scratch, q, .{});
+            // Every mapping: a ring pattern maps onto the same atoms with any
+            // of them last, and the last atom is the site.
+            const matches = try target.allMatches(scratch, q, .{ .uniquify = false, .max_matches = 10_000 });
             if (matches.len() == 0) continue;
             var atom = matches.get(0)[q.numAtoms() - 1];
             var ranks: ?[]u32 = null;
