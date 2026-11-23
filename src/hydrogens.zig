@@ -137,8 +137,79 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
     return removed;
 }
 
+/// A copy of a sanitized molecule with every hydrogen count turned into
+/// hydrogen atoms, the inverse of `removeHs`.
+///
+/// The new atoms come after the existing ones, grouped by the atom they are
+/// bonded to, so atom indices of the input stay valid. The bond to a new
+/// hydrogen goes to the end of its neighbour's bond list, the place the
+/// implicit hydrogen has in the chirality convention (`mol.ChiralTag`), so
+/// chirality tags stay as they are; double-bond stereo refers to atoms that
+/// do not change. Coordinates are not carried over: the copy has none.
+pub fn addHs(allocator: Allocator, mol: *const Mol) Allocator.Error!Mol {
+    var out = try mol.clone(allocator);
+    errdefer out.deinit();
+    out.clearCoords();
+    const n = mol.numAtoms();
+    for (0..n) |i| {
+        const count = mol.atoms.items[i].totalHs();
+        if (count == 0) continue;
+        for (0..count) |_| {
+            const h = try out.addAtom(.{ .atomic_num = 1, .explicit_valence = 1, .implicit_hs = 0 });
+            _ = try out.addBond(@intCast(i), h, .single);
+        }
+        const heavy = &out.atoms.items[i];
+        if (heavy.explicit_valence >= 0 and heavy.implicit_hs > 0) heavy.explicit_valence += heavy.implicit_hs;
+        heavy.explicit_hs = 0;
+        heavy.implicit_hs = 0;
+    }
+    return out;
+}
+
 const testing = std.testing;
 const parseRaw = @import("smiles_parser.zig").parseRaw;
+
+test "hydrogen counts become atoms and back" {
+    const root = @import("root.zig");
+    const cases = [_][]const u8{
+        "C[C@H](N)C(=O)O",
+        "C[C@@H](N)C(=O)O",
+        "F/C=C/Cl",
+        "F/C=C\\Cl",
+        "c1cc[nH]c1",
+        "[CH3]",
+        "[NH4+]",
+        "C[S@](=O)CC",
+        "C[C@H]1CC[C@@H](O)CC1",
+        "[2H]C(Cl)Br",
+    };
+    for (cases) |smi| {
+        var m = try root.parseSmiles(testing.allocator, smi, .{});
+        defer m.deinit();
+        const before = try root.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(before);
+        var total: u32 = m.numAtoms();
+        for (m.atoms.items) |a| total += a.totalHs();
+
+        var h = try addHs(testing.allocator, &m);
+        defer h.deinit();
+        try testing.expectEqual(total, h.numAtoms());
+        for (h.atoms.items) |a| try testing.expectEqual(@as(u8, 0), a.totalHs());
+        // The valences the copy carries are the ones a fresh perception gives.
+        var again = try h.clone(testing.allocator);
+        defer again.deinit();
+        try @import("valence.zig").update(&again, true, null);
+        for (h.atoms.items, again.atoms.items) |a, b| {
+            try testing.expectEqual(a.explicit_valence, b.explicit_valence);
+            try testing.expectEqual(@as(i8, 0), b.implicit_hs);
+        }
+
+        try removeHs(&h);
+        const after = try root.writeSmiles(testing.allocator, &h, .{});
+        defer testing.allocator.free(after);
+        try testing.expectEqualStrings(before, after);
+    }
+}
 
 test "explicit hydrogens become counts" {
     var m = try parseRaw(testing.allocator, "[H]C([H])([H])O[H]", null);
