@@ -73,8 +73,35 @@ as relevant.
   with chirality constraints, a 3D stage with chair and staggered torsions,
   UFF, and a check of the stereo read back from the result
 - `scripts/compare_embed.py` — UFF energies and conformers against RDKit
+- `embed.embedMultiple` — a `ConformerSet`: conformer k from round k of the
+  embedder (its own seed), each optimized, sorted by energy, pruned by
+  heavy-atom RMSD over the symmetries; `zchem embed --all --prune-rms T`.
+  `embed` must stay byte-identical for a given seed
+- `src/align.zig` — superposition (`zchem.alignment`; `align` is a keyword):
+  `alignPoints` (RDKit's quaternion `AlignPoints`), `alignMol`,
+  `findMatches` (probe as a substructure of the reference, all maps,
+  terminal groups symmetrized), `bestAlignment` / `bestRms` (`GetBestRMS`),
+  `bestRmsInPlace` (`CalcRMS`); `zchem rms`
+- `src/small_eigen.zig` — Jacobi eigen-solver for 3 x 3 and 4 x 4 symmetric
+  matrices
+- `src/descriptors3d.zig` — RDKit's `Descriptors3D` (PMI, NPR, radius of
+  gyration, inertial shape factor, eccentricity, asphericity, spherocity,
+  PBF); `zchem desc3d`
+- `hydrogens.addHsWithCoords` — `addHs` with each hydrogen placed from the
+  coordinates (RDKit's `setTerminalAtomCoords`); `zchem addhs`
+- `scripts/compare_3d.py` — 3D descriptors, RMSD, hydrogen placement and
+  conformer sets against RDKit
 - `src/molfile.zig` — MDL Molfile reader and writer (V2000, V3000)
 - `src/sdf.zig` — SD file record reader and writer
+- `src/determine_bonds.zig` — bonds from 3D coordinates (RDKit's
+  `rdDetermineBonds`): `connect` (distance rule), `assignOrders` (bond
+  orders and charges for a net charge: costed valence states, iterative
+  deepening in canonical order, b-matching per conjugated system; capped
+  by `max_steps`), `determineBonds` on a `Mol`, `clearResonanceStereo`
+- `src/xyz.zig`, `src/mol2.zig`, `src/pdb.zig` — XYZ (frames; bonds from
+  `determine_bonds`), Tripos Mol2 and PDB small-molecule readers and
+  writers; each has a `Reader` for files with several records and is
+  wired into `zchem convert` (`--charge` for XYZ, `--keep-hs`)
 - `src/depict.zig` — 2D coordinate generation (`compute2DCoords`); the
   Molfile writer uses it for molecules without coordinates
 - `src/svg.zig` — structure drawings as SVG (`svg.write`): Kekule bonds,
@@ -118,6 +145,15 @@ as relevant.
   structural-alert SMARTS (RDKit's `QED.py`)
 - `src/gasteiger.zig`, `src/surface.zig` — Gasteiger charges (12 iterations)
   and Labute ASA with the PEOE/SMR/SlogP VSA families (`MolSurf.cpp`)
+- `src/descriptor_list.zig` — every descriptor of RDKit's
+  `Descriptors.CalcMolDescriptors` (`zchem.rdkit_descriptors`: `names` in
+  `_descList` order, `Calculator`, `calcAll`, NaN where RDKit gives `None`);
+  the CLI is `zchem desc --rdkit`. Wires `descriptors`, `crippen`, `qed`,
+  `surface`, `topological` (also `ipc`, `phi`), and the modules below
+- `src/estate.zig` — RDKit's E-state indices and the `EState_VSA`/`VSA_EState`
+  families; `src/bcut.zig` — `BCUT2D_*`; `src/spacial_score.zig` — `SPS`;
+  `src/fragments.zig` — the 85 `fr_*` counts (SMARTS table embedded from
+  `src/fragments_data/FragmentDescriptors.csv`)
 - `src/mordred.zig` — mordred's 1,613 2D descriptors (`zchem.mordred`):
   `families` in mordred's module order, `names`, `Calculator` (holds the
   compiled patterns), `Value` (a number or missing with a `Reason`); the CLI
@@ -136,6 +172,9 @@ as relevant.
 - `src/mordred/tests.zig` — every descriptor against mordred's values for
   the SMILES of `src/mordred/testdata/reference.smi` (regenerate with
   `scripts/compare_mordred.py FILE --write-reference TSV`)
+- `scripts/compare_descriptor_list.py` — `zchem desc --rdkit` against
+  `CalcMolDescriptors` (`--write-reference` makes
+  `src/testdata/descriptor_list.tsv` from `descriptor_list.smi`)
 - `scripts/compare_mordred.py` — differential test against mordredcommunity
 - `docs/mordred-differences.md` — where zchem disagrees with mordred and why
 - `src/scaffold.zig` — Murcko scaffold (`MurckoDecompose` plus the repairs of
@@ -233,6 +272,21 @@ as relevant.
   rank first, so the answer does not depend on input order
 - `scripts/compare_mcs.py` — differential test of `zchem mcs` against
   `FindMCS` on pairs and sets of CCD molecules under several options
+- `src/fragment.zig` — `fragmentOnBonds` (RDKit `FragmentOnBonds`: cut
+  bonds, labelled dummies in the partners' places, configuration kept)
+- `src/brics.zig` — BRICS (`Brics`: `findBonds`, `breakBonds`, `decompose`
+  as `BRICS.py`, the bond types run as reactions through `reaction.zig`);
+  CLI `zchem brics [--all-nodes|--single-pass|--min-size N|--break]`
+- `src/recap.zig` — RECAP (`Recap.decompose`, a `Hierarchy` with `leaves`
+  and `allChildren`, as `Recap.py`); CLI `zchem recap [--all]`
+- `src/stereoisomers.zig` — `enumerate` and `count`
+  (`EnumerateStereoisomers`): potential centres and double bonds, OR/AND
+  groups, every setting cleaned up by `stereo.cleanup`; canonical element
+  order, so isomers and truncation do not depend on atom order; CLI
+  `zchem stereoisomers`
+- `scripts/compare_fragmentation.py` — differential test of `brics`,
+  `recap` and `stereoisomers` against RDKit on organic molecules, with an
+  atom-order check
 - `src/cip.zig` — CIP descriptors (R/S, r/s, E/Z): port of RDKit's new
   labeler (`Code/GraphMol/CIPLabeler`), one hierarchical digraph per stereo
   mark, sequence rules 1a to 6
@@ -253,6 +307,8 @@ as relevant.
 - `scripts/compare_substruct.py` — differential test of substructure search
   against RDKit over the SMARTS collections RDKit ships
 - `scripts/compare_molfile.py` — the same for Molfile reading and writing
+- `scripts/compare_formats.py` — XYZ, PDB and Mol2 reading (and bond
+  perception) against RDKit-embedded molecules and `rdDetermineBonds`
 - `scripts/compare_cxsmiles.py` — CXSMILES with random stereo groups and 2D
   or 3D coordinates, written by RDKit, read and written back by zchem
 - `scripts/compare_ccd.py` — `zchem ccd` against ccd2rdmol + RDKit and the
@@ -303,6 +359,19 @@ in `docs/rdkit-differences.md`.
 The columns appended later (ring kinds, topological indices, QED, Labute ASA,
 the VSA families) are compared with a tolerance of the printed four decimals
 and must stay at 0 on organic molecules.
+
+```bash
+uv run scripts/compare_descriptor_list.py work/ccd_openeye.smi
+```
+
+All 217 descriptors of `CalcMolDescriptors` on ordinary organic molecules
+(H, B, C, N, O, F, Si, P, S, Cl, Br, I, at most 70 heavy atoms; 47,892 of the
+CCD), relative tolerance 1e-6. Only these may list molecules: `SPS` (about
+1.6%: RDKit's new stereo perception counts ring and bridgehead centres),
+`RingCount` and the ring-kind counts, `fr_bicyclic` (macrocycles and cages),
+`NumAtomStereoCenters` and `NumUnspecifiedAtomStereoCenters` (the
+three-coordinate phosphorus cases of "Stereocentre counts"). See "RDKit's descriptor list" in
+`docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/compare_scaffold.py work/ccd_openeye.smi
@@ -384,6 +453,21 @@ must stay at 0. The other columns are explained in the script and their known
 entries in `docs/rdkit-differences.md`.
 
 ```bash
+uv run scripts/compare_formats.py --brief work/ccd_openeye.smi
+```
+
+RDKit embeds 3,000 neutral and up to 1,000 charged organic molecules with
+hydrogens and writes XYZ and PDB blocks; zchem writes Mol2 from RDKit's Mol
+blocks, Open Babel (`uv run --with openbabel-wheel`) writes a second Mol2;
+zchem reads all back, judged by InChI against the embedded molecule.
+`self` must stay at 1 and `fail` at 0 (XYZ) and 1 (the others); the `diff`
+columns (34 XYZ, 11 PDB and Mol2, 24 and 26 for PDB without CONECT orders
+or without CONECT) and the cross table against RDKit's `DetermineBonds`
+(`z_right` 301, `rd_right` 15) are explained in `docs/rdkit-differences.md`
+("Bonds from 3D coordinates; XYZ, Mol2 and PDB files"). About five
+minutes.
+
+```bash
 uv run scripts/compare_ccd.py ~/pdb/data/monomers/components.cif.gz
 ```
 
@@ -447,6 +531,20 @@ run are in `docs/rdkit-differences.md` ("3D
 coordinates"). The unit tests of `forcefield/uff.zig` compare against
 RDKit's energies in `src/testdata/uff_reference.sdf`; that file only needs
 regenerating for a new RDKit release.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_3d.py --brief work/ccd_openeye.smi
+```
+
+2,000 organic molecules (H, B, C, N, O, F, Si, P, S, Cl, Br, I; at most 50
+heavy atoms; about five minutes). Every descriptor column and
+`identity_all`, `identity_heavy`, `h_layout` must stay at 0;
+`best_heavy`, `inplace_heavy` and `h_coords` at 1 (a P(V)-H whose hydrogen
+RDKit's `RemoveHs` keeps and zchem places again; see "Alignment, RMSD, conformer sets and 3D descriptors"
+in `docs/rdkit-differences.md`). For the conformer sets (200 molecules,
+`--conformers 10 --prune-rms 0.5`) `nondeterministic`, `prune_violations`,
+`stereo_changed` and `embed_failed` must stay at 0.
 
 ```bash
 uv run scripts/compare_cxsmiles.py --brief work/ccd_openeye.smi
@@ -544,6 +642,19 @@ molecule shares no bond). Details in `work/mcs.COMBO.tsv`. RDKit
 looks at its timeout only between seeds, so the script kills a run at
 twice `--rdkit-timeout` and counts it as `rd_cancel`; with `--rdkit-timeout
 20` the whole run takes about forty minutes, almost all of it RDKit.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_fragmentation.py work/ccd_openeye.smi --shuffles 2
+```
+
+BRICS, RECAP and stereoisomers on the organic CCD molecules (up to 60
+heavy atoms; `--sample 5000` takes two minutes). `z_fail`, `rd_fail` and
+`order_dep` must stay at 0, and so must `differ` for every `brics` and
+`recap` item. `stereo` and `stereo_all` (and their "by InChI" lines) may
+only list the cases of "Fragmentation and stereoisomers" in
+`docs/rdkit-differences.md`: cage bridgeheads RDKit enumerates,
+pseudo-asymmetric centres and ring stereo of bridged systems.
 
 ## Conventions
 

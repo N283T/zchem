@@ -10,9 +10,11 @@
 //! the same bonds are one path. Bonds to hydrogen atoms (isotopes and the
 //! like) are not part of any path.
 //!
-//! `Ipc`, the information content of the characteristic polynomial of the
-//! adjacency matrix, is not implemented: RDKit evaluates it in floating
-//! point and it overflows for large molecules.
+//! `Ipc` and `AvgIpc` follow `GraphDescriptors.Ipc` of RDKit 2026.09.2: the
+//! characteristic polynomial of the adjacency matrix is expanded from its
+//! eigenvalues, multiplied out in order of increasing magnitude (the older
+//! Le Verrier-Faddeev recursion lost every digit beyond about 80 atoms).
+//! `phi` is Kier's flexibility index (`Phi`).
 //!
 //! All functions expect a sanitized molecule.
 
@@ -21,6 +23,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const stereo = @import("stereo.zig");
+const eigen = @import("mordred/eigen.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -492,6 +495,72 @@ fn bertzOrder(mol: *const Mol, a: AtomIdx, b: AtomIdx) f64 {
     const bond = mol.bonds.items[mol.bondBetween(a, b).?];
     if (bond.is_aromatic) return 1.5;
     return bondOrderValue(bond.order);
+}
+
+// ---------------------------------------------------------------------------
+// Ipc, AvgIpc and Phi.
+
+/// Kier flexibility (`Phi`): Kappa1 times Kappa2 over the heavy atoms; 0 for
+/// a molecule without heavy atoms.
+pub fn phi(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
+    const n_heavy = heavyAtomCount(mol);
+    if (n_heavy == 0) return 0;
+    return try kappa1(allocator, mol) * try kappa2(allocator, mol) / @as(f64, @floatFromInt(n_heavy));
+}
+
+/// `InfoEntropy` of the coefficients: the Shannon entropy, in bits, of their
+/// shares of the total.
+fn coefficientEntropy(values: []const f64) f64 {
+    var total: f64 = 0;
+    for (values) |v| total += v;
+    if (total == 0) return 0;
+    var accum: f64 = 0;
+    for (values) |v| {
+        const d = v / total;
+        if (d != 0) accum += -d * @log(d);
+    }
+    return accum / @log(2.0);
+}
+
+fn absLess(_: void, a: f64, b: f64) bool {
+    return @abs(a) < @abs(b);
+}
+
+/// Information content of the characteristic polynomial of the adjacency
+/// matrix (`Ipc`); with `avg` the entropy alone (`AvgIpc`). NaN for a
+/// molecule without atoms, where RDKit raises.
+pub fn ipc(allocator: Allocator, mol: *const Mol, avg: bool) (Allocator.Error || error{NoConvergence})!f64 {
+    const n = mol.numAtoms();
+    if (n == 0) return std.math.nan(f64);
+    const a = try allocator.alloc(f64, n * n);
+    defer allocator.free(a);
+    @memset(a, 0);
+    for (mol.bonds.items) |b| {
+        a[b.begin * n + b.end] = 1;
+        a[b.end * n + b.begin] = 1;
+    }
+    const roots = try allocator.alloc(f64, n);
+    defer allocator.free(roots);
+    try eigen.symmetric(allocator, a, n, roots, false);
+    std.mem.sort(f64, roots, {}, absLess);
+
+    // Multiply out (x - r) for every root: after k roots the polynomial has
+    // k + 1 coefficients, highest power first.
+    const poly = try allocator.alloc(f64, n + 1);
+    defer allocator.free(poly);
+    poly[0] = 1;
+    for (roots, 0..) |r, k| {
+        poly[k + 1] = 0;
+        var j: usize = k + 1;
+        while (j >= 1) : (j -= 1) poly[j] -= r * poly[j - 1];
+    }
+    var sum: f64 = 0;
+    for (poly) |*c| {
+        c.* = @abs(c.*);
+        sum += c.*;
+    }
+    const entropy = coefficientEntropy(poly);
+    return if (avg) entropy else sum * entropy;
 }
 
 // ---------------------------------------------------------------------------
