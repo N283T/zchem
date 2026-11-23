@@ -8,6 +8,11 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
 - Valence, aromaticity, kekulization and ring perception follow the behaviour
   of the corresponding RDKit routines and were written with reference to their
   source.
+- `src/cip.zig` is a port of `Code/GraphMol/CIPLabeler` (Copyright (C) 2020
+  Schrödinger, LLC), which is itself a C++ port of
+  [Centres](https://github.com/SiMolecule/centres) by John Mayfield. The
+  algorithm is described in Hanson et al., J. Chem. Inf. Model. 2018, 58,
+  1755-1765.
 - The atom-type table of `src/crippen.zig` is `defaultParamData` of
   `Code/GraphMol/Descriptors/Crippen.cpp`; the patterns of
   `src/fingerprint_pattern.zig` and the key definitions of

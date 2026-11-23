@@ -8,6 +8,7 @@ const usage_text =
     \\Usage:
     \\  zchem canon [options] [FILE]
     \\  zchem desc [FILE]
+    \\  zchem cip [FILE]
     \\  zchem fp [options] [FILE]
     \\  zchem sim [options] QUERY_SMILES [FILE]
     \\  zchem match [options] SMARTS [FILE]
@@ -19,6 +20,11 @@ const usage_text =
     \\  desc     Write a tab-separated table of molecular descriptors, with a
     \\           header line: the input SMILES followed by one column per
     \\           descriptor.
+    \\  cip      Write the CIP stereo descriptors of each molecule, followed by
+    \\           a tab and the input line: ATOM:LABEL for centres and
+    \\           BEGIN-END:LABEL for double bonds, separated by spaces, atoms
+    \\           numbered from 0 in input order. Labels are R, S, r, s, E, Z,
+    \\           e (seqTrans), z (seqCis) and ? where none could be determined.
     \\  fp       Write a fingerprint of each molecule (Morgan by default).
     \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
     \\           Morgan fingerprint, followed by a tab and the input line.
@@ -115,7 +121,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, fp, sim, ccd };
+const Command = enum { canon, desc, cip, fp, sim, ccd };
 
 fn run(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
@@ -159,6 +165,7 @@ fn run(init: std.process.Init) !u8 {
     const result = switch (command) {
         .canon => canon(&cli),
         .desc => desc(&cli),
+        .cip => cip(&cli),
         .fp => fp(&cli),
         .sim => sim(&cli),
         .ccd => ccd(&cli),
@@ -405,6 +412,40 @@ fn desc(cli: *Cli) !u8 {
     var handler: Desc = .{ .crippen = try .init(cli.init.gpa) };
     defer handler.crippen.deinit();
     return cli.forEachLine(path, .{}, &handler);
+}
+
+// ---------------------------------------------------------------------------
+
+const Cip = struct {
+    fn molecule(self: *const Cip, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const labels = try zchem.cip.assign(allocator, m, .{});
+        var first = true;
+        for (labels.atoms, 0..) |label, i| {
+            if (label == .none) continue;
+            if (!first) try out.writeByte(' ');
+            first = false;
+            try out.print("{d}:{s}", .{ i, label.text() });
+        }
+        for (labels.bonds, m.bonds.items) |label, b| {
+            if (label == .none) continue;
+            if (!first) try out.writeByte(' ');
+            first = false;
+            try out.print("{d}-{d}:{s}", .{ b.begin, b.end, label.text() });
+        }
+        try self.failed(line, out);
+    }
+
+    fn failed(_: *const Cip, line: Line, out: *Io.Writer) !void {
+        try out.writeByte('\t');
+        try out.writeAll(line.text);
+        try out.writeByte('\n');
+    }
+};
+
+fn cip(cli: *Cli) !u8 {
+    while (try cli.nextOption(1)) |option| return cli.unknownOption(option);
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &Cip{});
 }
 
 // ---------------------------------------------------------------------------
