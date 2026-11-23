@@ -270,6 +270,42 @@ counts its symmetrized ring set instead, which has extra rings for cages
 `descriptors.aromaticRingCount` counts over zchem's relevant cycles, like
 RDKit counts over its symmetrized set. The two agree on all test molecules.
 
+The ring-kind counts of RDKit's `Lipinski` module (`descriptors.ringKinds`),
+`spiroAtomCount` and `bridgeheadAtomCount` read the same relevant cycles and
+agree with RDKit's symmetrized set on every molecule of the Chemical
+Component Dictionary.
+
+### Scaffolds and the new descriptors
+
+`scaffold.murckoScaffold` follows `MurckoDecompose` and the repairs of
+`GetScaffoldForMol`, and `scaffold.genericScaffold` `MakeScaffoldGeneric`.
+
+- RDKit 2026.09.2 cannot be the oracle for the Murcko scaffold: its
+  `MurckoDecompose` raises "bad any cast" for every molecule that has atoms
+  (it asks the molecule for a path matrix that `getDistanceMat` no longer
+  caches under that name). `scripts/compare_scaffold.py` takes the RDKit
+  scaffolds from release 2025.9.1, whose code is the same, and canonicalizes
+  them with the newer toolkit.
+- Scaffolds of metal complexes can differ: a metal is part of the scaffold
+  when it lies in a ring or on a path between two rings, and which of its
+  bonds are dative (so close no ring) is where the toolkits differ, see "Dative
+  bonds to metals are assigned until the valence fits".
+- A stereocentre RDKit's legacy perception keeps in a scaffold and zchem's
+  `stereo.cleanup` does not: the ring carbon carrying the substituent of a
+  bicyclo[3.1.1]heptane whose bridgeheads are marked
+  (`N[C@H]1C[C@H]3C[C@H](C3)C1`). The two bridges are equivalent, so zchem
+  takes the mark for meaningless. This is a difference of stereo perception
+  rather than of scaffolds, and is not specific to them.
+
+`topological.zig` implements `BalabanJ`, `BertzCT`, `Chi0` to `Chi4` (all
+three forms), `HallKierAlpha` and `Kappa1` to `3`. `Ipc` and `AvgIpc` are
+not: RDKit evaluates the characteristic polynomial of the adjacency matrix in
+floating point and the coefficients overflow for large molecules. Balaban J
+and Bertz CT build an all-pairs distance matrix, so they need time and memory
+quadratic to cubic in the number of atoms; a molecule of several thousand
+atoms is slow. The valence indices give NaN where RDKit does, for an atom
+with more hydrogens than outer electrons (`[BH4-]`).
+
 ### Stereocentre counts
 
 `descriptors.stereocenterCount` counts what zchem's stereo perception keeps or

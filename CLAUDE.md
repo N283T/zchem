@@ -70,6 +70,19 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
   backtracking matcher
 - `src/descriptors.zig` — formula, masses, counts, rotatable bonds, H-bond
   donors/acceptors, TPSA (RDKit SMARTS patterns ported by hand)
+  Also the Lipinski-module counts (amide bonds, spiro and bridgehead atoms,
+  `ringKinds`), valence and radical electrons, `heavyAtomMolWeight`, and
+  re-exports `gasteigerCharges`
+- `src/topological.zig` — `GraphDescriptors`: Balaban J, Bertz CT, Chi0 to
+  Chi4 (simple, `v` and `n`), Hall-Kier alpha, Kappa1 to 3. Path counting
+  follows `findAllPathsOfLengthN`; `Ipc` is not implemented
+- `src/qed.zig` — QED: `qed.Model` holds the compiled acceptor and
+  structural-alert SMARTS (RDKit's `QED.py`)
+- `src/gasteiger.zig`, `src/surface.zig` — Gasteiger charges (12 iterations)
+  and Labute ASA with the PEOE/SMR/SlogP VSA families (`MolSurf.cpp`)
+- `src/scaffold.zig` — Murcko scaffold (`MurckoDecompose` plus the repairs of
+  `GetScaffoldForMol`) and `genericScaffold` (`MakeScaffoldGeneric`); the CLI
+  is `zchem scaffold [--generic]`
 - `src/crippen.zig` — Crippen logP and molar refractivity: RDKit's atom-type
   table run through the SMARTS matcher for heavy atoms, the hydrogen types
   ported by hand; `crippen.Model` holds the compiled table

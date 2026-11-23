@@ -206,18 +206,25 @@ fn pathCount(allocator: Allocator, mol: *const Mol, bonds: usize) Allocator.Erro
 // ---------------------------------------------------------------------------
 // Connectivity indices.
 
+/// The outer electrons of an element minus the hydrogens on an atom, as
+/// RDKit computes it: in unsigned arithmetic, so that an atom with more
+/// hydrogens than outer electrons (`[BH4-]`) gets about 4.3e9 and not a
+/// negative number.
+fn outerMinusHydrogens(a: mol_mod.Atom) f64 {
+    const outer: u32 = element.outerElectrons(a.atomic_num);
+    return @floatFromInt(outer -% a.totalHs());
+}
+
 /// Per-atom delta of the valence indices (`hkDeltas`).
 fn valenceDeltas(mol: *const Mol, out: []f64) void {
     for (mol.atoms.items, out) |a, *d| {
-        const n = a.atomic_num;
-        const n_outer: f64 = @floatFromInt(element.outerElectrons(n));
-        const h: f64 = @floatFromInt(a.totalHs());
+        const n: u32 = a.atomic_num;
         d.* = if (n <= 1)
             0
         else if (n <= 10)
-            n_outer - h
+            outerMinusHydrogens(a)
         else
-            (n_outer - h) / @as(f64, @floatFromInt(@as(i32, n) - @as(i32, element.outerElectrons(n)) - 1));
+            outerMinusHydrogens(a) / @as(f64, @floatFromInt(n -% @as(u32, element.outerElectrons(a.atomic_num)) -% 1));
         if (d.* != 0) d.* = 1.0 / @sqrt(d.*);
     }
 }
@@ -225,7 +232,7 @@ fn valenceDeltas(mol: *const Mol, out: []f64) void {
 /// Per-atom value of the simple indices (`nVals`).
 fn simpleDeltas(mol: *const Mol, out: []f64) void {
     for (mol.atoms.items, out) |a, *d| {
-        d.* = @as(f64, @floatFromInt(element.outerElectrons(a.atomic_num))) - @as(f64, @floatFromInt(a.totalHs()));
+        d.* = outerMinusHydrogens(a);
         if (d.* != 0) d.* = 1.0 / @sqrt(d.*);
     }
 }
@@ -531,6 +538,7 @@ const references = [_]Reference{
     .{ .smi = "C1CC2CCC1C2", .balaban_j = 2.1190715162660227, .bertz_ct = 58.10749561002055, .chi0 = 4.690234444311989, .chi1 = 3.4494897427831783, .chi0v = 4.690234444311988, .chi1v = 3.4494897427831783, .chi2v = 3.1224536063436448, .chi3v = 2.632993161855452, .chi4v = 2.174293217758939, .chi0n = 4.690234444311988, .chi1n = 3.4494897427831783, .chi2n = 3.1224536063436448, .chi3n = 2.632993161855452, .chi4n = 2.174293217758939, .kappa1 = 3.9375, .kappa2 = 1.2396694214876034, .kappa3 = 0.4897959183673469, .alpha = 0.0 },
     .{ .smi = "[SiH4]", .balaban_j = 0.0, .bertz_ct = 0.0, .chi0 = 0.0, .chi1 = 0.0, .chi0v = 0.0, .chi1v = 0.0, .chi2v = 0.0, .chi3v = 0.0, .chi4v = 0.0, .chi0n = 0.0, .chi1n = 0.0, .chi2n = 0.0, .chi3n = 0.0, .chi4n = 0.0, .kappa1 = 1.216883116883117, .kappa2 = 2.827661559996889, .kappa3 = 14.659996889338204, .alpha = 0.2168831168831169 },
     .{ .smi = "c1ccccc1", .balaban_j = 3.000000000000001, .bertz_ct = 71.96100505779535, .chi0 = 4.242640687119286, .chi1 = 3.0, .chi0v = 3.464101615137755, .chi1v = 2.0000000000000004, .chi2v = 1.1547005383792521, .chi3v = 0.6666666666666671, .chi4v = 0.38490017945975075, .chi0n = 3.464101615137755, .chi1n = 2.0000000000000004, .chi2n = 1.1547005383792521, .chi3n = 0.6666666666666671, .chi4n = 0.38490017945975075, .kappa1 = 3.4115708812260532, .kappa2 = 1.6057694396735218, .kappa3 = 0.5823992601400448, .alpha = -0.78 },
+    .{ .smi = "[BH4-]", .balaban_j = 0.0, .bertz_ct = 0.0, .chi0 = 0.0, .chi1 = 0.0, .chi0v = 1.5258789064276357e-05, .chi1v = 0.0, .chi2v = 0.0, .chi3v = 0.0, .chi4v = 0.0, .chi0n = 1.5258789064276357e-05, .chi1n = 0.0, .chi2n = 0.0, .chi3n = 0.0, .chi4n = 0.0, .kappa1 = 1.064935064935065, .kappa2 = 13.464935064935087, .kappa3 = 57.66493506493515, .alpha = 0.06493506493506485 },
 };
 
 test "topological indices agree with RDKit" {

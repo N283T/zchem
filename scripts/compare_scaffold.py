@@ -66,11 +66,11 @@ def rdkit_scaffolds(smiles: str) -> tuple[str, str]:
     try:
         scaffold = MurckoScaffold.GetScaffoldForMol(mol)
         murcko = Chem.MolToSmiles(scaffold)
-    except Exception:
+    except (RuntimeError, ValueError):
         return "ERR", "ERR"
     try:
         generic = Chem.MolToSmiles(MurckoScaffold.MakeScaffoldGeneric(scaffold))
-    except Exception:
+    except (RuntimeError, ValueError):
         generic = "ERR"
     return murcko, generic
 
@@ -130,22 +130,16 @@ def run_zchem(zchem: str, args: list[str], smiles: list[str]) -> list[str]:
         fh.write("".join(f"{s}\tx\n" for s in smiles))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *args, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *args, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     lines = proc.stdout.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     if len(lines) != len(smiles):
-        sys.exit(
-            f"zchem {' '.join(args)} returned {len(lines)} lines for {len(smiles)} inputs"
-        )
+        sys.exit(f"zchem {' '.join(args)} returned {len(lines)} lines for {len(smiles)} inputs")
     return [ln.removesuffix("\tx") for ln in lines]
 
 
@@ -153,9 +147,7 @@ def main() -> None:
     if len(sys.argv) == 4 and sys.argv[1] == "--helper":
         helper(Path(sys.argv[2]), Path(sys.argv[3]))
         return
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
@@ -196,9 +188,7 @@ def main() -> None:
     print(f"compared   {compared}  (parsed by RDKit; {skipped} not)")
     print("mismatches")
     for name, rows in mismatches.items():
-        (args.out / f"{args.file.stem}.{name}.tsv").write_text(
-            "".join(r + "\n" for r in rows)
-        )
+        (args.out / f"{args.file.stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
         print(f"  {name:28s}{len(rows):7d}")
     print(f"details    {args.out}/{args.file.stem}.*.tsv")
 

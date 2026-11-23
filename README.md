@@ -27,7 +27,16 @@ instead of copying it.
 - Canonical SMILES writing
 - Descriptors: formula, average and monoisotopic mass, atom and ring counts,
   rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
-  carbons, stereocentres, TPSA, Crippen logP and molar refractivity
+  carbons, stereocentres, TPSA, Crippen logP and molar refractivity; amide,
+  spiro and bridgehead counts, the ring-kind counts of RDKit's `Lipinski`
+  module (aromatic, saturated and aliphatic carbo- and heterocycles),
+  valence and radical electrons; the topological indices of
+  `GraphDescriptors` (Balaban J, Bertz CT, Chi0 to Chi4 in simple, valence
+  and `n` form, Kappa1 to 3, Hall-Kier alpha); QED; Gasteiger charges, Labute
+  ASA and the PEOE, SMR and SlogP VSA families (`Ipc` is not implemented)
+- Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
+  exocyclic double bonds, and the generic scaffold with every atom carbon
+  and every bond single
 - Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
   to RDKit's, with Tanimoto and Dice similarity
 - Screening bits for a SMARTS (what every match must have in its pattern
@@ -70,6 +79,7 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
+zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
 zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs
 zig-out/bin/zchem sim 'OC(=O)c1ccccc1O' mols.smi
@@ -163,6 +173,14 @@ const similarity = a.tanimoto(&a);
 var crippen = try zchem.crippen.Model.init(allocator);
 defer crippen.deinit();
 const logp = (try crippen.calc(allocator, &mol)).logp;
+var qed_model = try zchem.qed.Model.init(allocator);
+defer qed_model.deinit();
+const qed = try qed_model.calc(allocator, &mol, &crippen, zchem.qed.weights_mean);
+const balaban = try zchem.topological.balabanJ(allocator, &mol);
+const asa = try zchem.surface.labuteAsa(allocator, &mol);
+
+var scaffold = try zchem.scaffold.murckoScaffold(allocator, &mol);
+defer scaffold.deinit();
 
 var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
 defer screen.deinit();
