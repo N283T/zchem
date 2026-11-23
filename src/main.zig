@@ -18,6 +18,7 @@ const usage_text =
     \\  zchem standardize [options] [FILE]
     \\  zchem tautomers [options] [FILE]
     \\  zchem react [options] REACTION_SMARTS [FILE]
+    \\  zchem rxn COMMAND [options] [FILE...]  (see zchem rxn --help)
     \\  zchem scaffold [--generic] [FILE]
     \\  zchem depict [options] [FILE]
     \\  zchem embed [options] [FILE]
@@ -482,6 +483,7 @@ fn run(init: std.process.Init) !u8 {
     }
     if (std.mem.eql(u8, name, "match")) return match(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "convert")) return convert(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "rxn")) return @import("cli_rxn.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {
