@@ -178,8 +178,8 @@ const Writer = struct {
     /// neighbours that is visited and is visited before that neighbour's
     /// other children, and it takes all of its own unvisited neighbours as
     /// children. Its rings then close between two other atoms, as in
-    /// `C[S@+](C1)CCC1C` rather than `C[S@+]1CCC(C)C1`. Two such atoms in
-    /// one small ring can still leave a digit on one of them.
+    /// `C[S@+](C1)CCC1C` rather than `C[S@+]1CCC(C)C1`. Where two such atoms
+    /// share a neighbour or a small ring, one of them can still get a digit.
     fn walk(self: *Writer, root: AtomIdx, counter: *u32) Allocator.Error![]AtomIdx {
         // `claimed` counts the children that were set aside when the atom
         // was entered; `child` runs over them, `next` over all neighbours.

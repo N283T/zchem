@@ -281,7 +281,7 @@ const Parser = struct {
         self.pos += 1; // '['
         var atom: Atom = .{ .no_implicit = true };
 
-        if (self.number(4)) |iso| {
+        if (self.number(5)) |iso| {
             if (iso > std.math.maxInt(u16)) return self.fail(start, "isotope out of range");
             atom.isotope = @intCast(iso);
         }

@@ -86,7 +86,8 @@ const usage_text =
     \\                  of an empty SMILES
     \\  --no-isomeric, --no-canonical   As for canon
     \\
-    \\The input is CIF text, plain or gzip-compressed (components.cif.gz).
+    \\The input is CIF text. Decompress a .gz file first:
+    \\gzip -dc components.cif.gz | zchem ccd
     \\Components that fail are reported on standard error and written with
     \\an empty SMILES.
     \\
@@ -1082,17 +1083,13 @@ fn ccd(cli: *Cli) !u8 {
     const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
     defer gpa.free(read_buffer);
     var file_reader = file.readerStreaming(io, read_buffer);
-    var reader = &file_reader.interface;
+    const reader = &file_reader.interface;
 
-    // Gzip is recognized by its magic number, so that it works on standard
-    // input too. The decompressor's window doubles as the line buffer.
-    const window = try gpa.alloc(u8, 4 * 1024 * 1024);
-    defer gpa.free(window);
-    var gunzip: std.compress.flate.Decompress = undefined;
+    // Compressed input is recognized so that it gets a useful message
+    // rather than a complaint about CIF syntax.
     const magic = reader.peek(2) catch "";
     if (magic.len == 2 and magic[0] == 0x1f and magic[1] == 0x8b) {
-        gunzip = .init(reader, .gzip, window);
-        reader = &gunzip.reader;
+        return cli.fail("the input is gzip-compressed; decompress it first: gzip -dc FILE | zchem ccd", .{});
     }
 
     var splitter: zchem.ccd.BlockSplitter = .{ .allocator = gpa };
