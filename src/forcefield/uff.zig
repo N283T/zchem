@@ -18,6 +18,8 @@ const stereo = @import("../stereo.zig");
 const topological = @import("../topological.zig");
 const params_mod = @import("uff_params.zig");
 const bfgs = @import("bfgs.zig");
+/// Platform-independent sin, cos, exp and log: see `detmath.zig`.
+const dm = @import("detmath.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -158,7 +160,7 @@ fn bondOrderValue(order: mol_mod.BondOrder) f64 {
 pub fn bondRestLength(bond_order: f64, p1: *const Params, p2: *const Params) f64 {
     const ri = p1.r1;
     const rj = p2.r1;
-    const r_bo = -lambda * (ri + rj) * @log(bond_order);
+    const r_bo = -lambda * (ri + rj) * dm.log(bond_order);
     const xi = p1.gmp_xi;
     const xj = p2.gmp_xi;
     const d = @sqrt(xi) - @sqrt(xj);
@@ -171,7 +173,7 @@ fn bondForceConstant(rest: f64, p1: *const Params, p2: *const Params) f64 {
 }
 
 fn angleForceConstant(theta0: f64, bo12: f64, bo23: f64, p1: *const Params, p2: *const Params, p3: *const Params) f64 {
-    const cos0 = @cos(theta0);
+    const cos0 = dm.cos(theta0);
     const r12 = bondRestLength(bo12, p1, p2);
     const r23 = bondRestLength(bo23, p2, p3);
     const r13 = @sqrt(r12 * r12 + r23 * r23 - 2.0 * r12 * r23 * cos0);
@@ -188,7 +190,7 @@ fn isGroup6(z: u8) bool {
 }
 
 fn equation17(bond_order: f64, p2: *const Params, p3: *const Params) f64 {
-    return 5.0 * @sqrt(p2.u1 * p3.u1) * (1.0 + 4.18 * @log(bond_order));
+    return 5.0 * @sqrt(p2.u1 * p3.u1) * (1.0 + 4.18 * dm.log(bond_order));
 }
 
 const BondTerm = struct { i: u32, j: u32, r0: f64, k: f64 };
@@ -710,8 +712,8 @@ fn makeAngle(
         .force = angleForceConstant(theta0, bo12, bo23, pi, pj, pk),
     };
     if (order == 0) {
-        const sin0 = @sin(theta0);
-        const cos0 = @cos(theta0);
+        const sin0 = dm.sin(theta0);
+        const cos0 = dm.cos(theta0);
         term.c2 = 1.0 / (4.0 * @max(sin0 * sin0, 1e-8));
         term.c1 = -4.0 * term.c2 * cos0;
         term.c0 = term.c2 * (2.0 * cos0 * cos0 + 1.0);
@@ -858,8 +860,8 @@ fn inversionCoefficients(z: u8, c_bound_to_o: bool) InversionCoefficients {
             else => 1.0,
         });
         const c2: f64 = 1.0;
-        const c1 = -4.0 * @cos(w0);
-        const c0 = -(c1 * @cos(w0) + c2 * @cos(2.0 * w0));
+        const c1 = -4.0 * dm.cos(w0);
+        const c0 = -(c1 * dm.cos(w0) + c2 * dm.cos(2.0 * w0));
         res = .{ .c0 = c0, .c1 = c1, .c2 = c2, .force = 22.0 / (c0 + c1 + c2) };
     }
     res.force /= 3.0;
@@ -895,7 +897,7 @@ fn angleEnergy(a: AngleTerm, pos: []const f64) f64 {
     if (a.order != 0 and cos_t > angle_correction_threshold) {
         // Keeps the periodic forms from folding the angle shut.
         const theta = std.math.acos(cos_t);
-        res += @exp(-20.0 * (theta - a.theta0 + 0.25));
+        res += dm.exp(-20.0 * (theta - a.theta0 + 0.25));
     }
     return res;
 }
@@ -927,7 +929,7 @@ fn angleGradient(a: AngleTerm, pos: []const f64, grad: []f64) void {
         de *= a.force / @as(f64, @floatFromInt(a.order));
         if (cos_t > angle_correction_threshold) {
             const theta = std.math.acos(cos_t);
-            de += -20.0 * @exp(-20.0 * (theta - a.theta0 + 0.25));
+            de += -20.0 * dm.exp(-20.0 * (theta - a.theta0 + 0.25));
         }
     }
     const f = de / (-sin_t);

@@ -48,6 +48,8 @@ const coord_stereo = @import("coord_stereo.zig");
 const rings = @import("rings.zig");
 const uff = @import("forcefield/uff.zig");
 const bfgs = @import("forcefield/bfgs.zig");
+/// Platform-independent sin, cos, exp and log: see `detmath.zig`.
+const dm = @import("forcefield/detmath.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -281,14 +283,14 @@ const Topology = struct {
 };
 
 fn compute13(d1: f64, d2: f64, ang: f64) f64 {
-    return @sqrt(d1 * d1 + d2 * d2 - 2.0 * d1 * d2 * @cos(ang));
+    return @sqrt(d1 * d1 + d2 * d2 - 2.0 * d1 * d2 * dm.cos(ang));
 }
 
 /// 1-4 distance at torsion `tau` (0 is cis).
 fn compute14(d1: f64, d2: f64, d3: f64, ang12: f64, ang23: f64, tau: f64) f64 {
-    const dx = d2 - d3 * @cos(ang23) - d1 * @cos(ang12);
-    const dy = d3 * @sin(ang23) * @cos(tau) - d1 * @sin(ang12);
-    const dz = d3 * @sin(ang23) * @sin(tau);
+    const dx = d2 - d3 * dm.cos(ang23) - d1 * dm.cos(ang12);
+    const dy = d3 * dm.sin(ang23) * dm.cos(tau) - d1 * dm.sin(ang12);
+    const dz = d3 * dm.sin(ang23) * dm.sin(tau);
     return @sqrt(dx * dx + dy * dy + dz * dz);
 }
 
@@ -332,7 +334,7 @@ fn buildTopology(arena: Allocator, mol: *Mol) Allocator.Error!Topology {
             // No UFF type: covalent radii, shortened for multiple bonds.
             const sum: f64 = @as(f64, element.get(mol.atoms.items[b.begin].atomic_num).rcov) +
                 @as(f64, element.get(mol.atoms.items[b.end].atomic_num).rcov);
-            bond_length[i] = @max(sum - 0.1332 * @log(order) * sum, 0.5);
+            bond_length[i] = @max(sum - 0.1332 * dm.log(order) * sum, 0.5);
         }
     }
 
@@ -1496,8 +1498,9 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
 }
 
 /// Whether a geometry is free of the gross faults a minimization can end
-/// in: a bond far from its length, or an sp2 or sp3 atom with two
-/// neighbours on top of each other or opposite each other.
+/// in: a bond far from its length, an atom with two neighbours on top of
+/// each other, or an sp2 or sp3 atom with two neighbours opposite each
+/// other.
 fn geometrySane(topo: *const Topology, atoms: []const AtomIdx, coords: []const Coord) bool {
     const mol = topo.mol;
     for (atoms) |a| {
@@ -1507,13 +1510,28 @@ fn geometrySane(topo: *const Topology, atoms: []const AtomIdx, coords: []const C
             const ratio = @sqrt(dot3(d, d)) / topo.bond_length[bi];
             if (!(ratio > 0.75 and ratio < 1.3)) return false;
         }
-        if ((topo.hyb[a] != Hyb.sp2 and topo.hyb[a] != Hyb.sp3) or nbrs.len > 4) continue;
+        // A metal with four neighbours may be flat whatever its
+        // hybridization is called (the magnesium of a chlorin).
+        const metal = element.isMetal(mol.atoms.items[a].atomic_num);
+        if ((topo.hyb[a] != Hyb.sp2 and topo.hyb[a] != Hyb.sp3) or nbrs.len > 4 or metal) {
+            // Any other centre: no two neighbours in nearly the same
+            // direction (within 25 degrees).
+            for (nbrs, 0..) |b1, x| {
+                const v1 = unit3(sub3(coords[mol.neighbor(a, b1)], coords[a]));
+                for (nbrs[x + 1 ..]) |b2| {
+                    const v2 = unit3(sub3(coords[mol.neighbor(a, b2)], coords[a]));
+                    if (dot3(v1, v2) > 0.906) return false;
+                }
+            }
+            continue;
+        }
         // An sp3 atom outside small rings does not open an angle beyond
-        // 135 degrees; a chain caught on something does. Three- and
-        // four-membered rings (a spiro atom between two of them) and sp2
-        // atoms get 155.
+        // 135 degrees; a chain caught on something does. An sp2 atom gets
+        // 155, and an atom in a three- or four-membered ring 170: the
+        // spiro atom between two such rings, or the nitrogen of a bicyclic
+        // beta-lactam, which the bounds take for flat.
         const small_ring = topo.info.atom_min_ring[a] != 0 and topo.info.atom_min_ring[a] < 5;
-        const widest: f64 = if (topo.hyb[a] == Hyb.sp3 and !small_ring) -0.707 else -0.906;
+        const widest: f64 = if (small_ring) -0.985 else if (topo.hyb[a] == Hyb.sp3) -0.707 else -0.906;
         for (nbrs, 0..) |b1, x| {
             const v1 = unit3(sub3(coords[mol.neighbor(a, b1)], coords[a]));
             for (nbrs[x + 1 ..]) |b2| {
@@ -1816,6 +1834,13 @@ pub fn embed(allocator: Allocator, mol: *const Mol, options: Options) Error!Mol 
             continue;
         }
         const energy = field.energy(flat);
+        // An energy this far up is a geometry the minimizer could not get
+        // out of (ligands of a metal centre pushed into each other).
+        if (!(energy < 1000.0 * @as(f64, @floatFromInt(n)))) {
+            diag.failed_geometry += 1;
+            spoiled += 1;
+            continue;
+        }
         if (kept == 0 or energy < diag.energy) {
             @memcpy(best, optimized);
             diag.optimized = true;

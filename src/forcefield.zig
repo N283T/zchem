@@ -3,8 +3,10 @@
 
 pub const uff = @import("forcefield/uff.zig");
 pub const bfgs = @import("forcefield/bfgs.zig");
+pub const detmath = @import("forcefield/detmath.zig");
 
 test {
     _ = uff;
     _ = bfgs;
+    _ = detmath;
 }
