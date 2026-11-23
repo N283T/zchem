@@ -47,6 +47,13 @@ instead of copying it.
 - Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
   exocyclic double bonds, and the generic scaffold with every atom carbon
   and every bond single
+- Fragmentation: BRICS (`zchem.brics`, `zchem brics`: `BRICSDecompose`,
+  `FindBRICSBonds`, `BreakBRICSBonds`), RECAP (`zchem.recap`, `zchem recap`:
+  the `RecapDecompose` hierarchy) and cutting chosen bonds with labelled
+  dummy atoms (`zchem.fragment.fragmentOnBonds`, RDKit's `FragmentOnBonds`)
+- Stereoisomer enumeration (`zchem.stereoisomers`, `zchem stereoisomers`):
+  RDKit's `EnumerateStereoisomers` with `onlyUnassigned`, `unique`,
+  `maxIsomers` and OR/AND stereo groups, the same isomers for any atom order
 - Maximum common substructure (`zchem.mcs.findMcs`, `zchem mcs`): what
   RDKit's `rdFMCS.FindMCS` answers, with its atom, bond and ring options and
   the threshold, as a SMARTS that is the same for any atom and molecule order
@@ -153,6 +160,9 @@ zig-out/bin/zchem mcs mols.smi                        # maximum common substruct
 zig-out/bin/zchem filter --catalog pains,brenk mols.smi   # matched filter entries, | separated
 zig-out/bin/zchem pick --n 100 --seed 1 mols.smi      # MaxMin diverse subset (Morgan, 1 - Tanimoto)
 zig-out/bin/zchem cluster --cutoff 0.4 mols.smi       # Butina clusters, one per line
+zig-out/bin/zchem brics mols.smi                      # BRICS fragments; --all-nodes, --break
+zig-out/bin/zchem recap mols.smi                      # RECAP leaves; --all
+zig-out/bin/zchem stereoisomers mols.smi              # unassigned stereo enumerated
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
 zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
 zig-out/bin/zchem fp --features --chirality mols.smi  # FCFP4 with stereo
@@ -338,6 +348,13 @@ defer allocator.free(values);
 var scaffold = try zchem.scaffold.murckoScaffold(allocator, &mol);
 defer scaffold.deinit();
 
+var brics = try zchem.brics.Brics.init(allocator);
+defer brics.deinit();
+const fragments = try brics.decompose(allocator, &mol, .{}); // sorted SMILES
+defer zchem.brics.freeSmiles(allocator, fragments);
+var isomers = try zchem.stereoisomers.enumerate(allocator, &mol, .{});
+defer isomers.deinit();
+
 var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
 defer screen.deinit();
 const pattern_fp = try screen.bitVector(2048, allocator, &mol);
@@ -516,6 +533,13 @@ identical for every set (1,585 patterns, all parsed). MaxMin picks from a
 pool of 20,000 (several seeds, with and without given first picks) and
 Butina clusters of 3,000 (three cutoffs, with and without `reordering`) are
 identical to RDKit's `LazyBitVectorPick` and `Butina.ClusterData`.
+
+`scripts/compare_fragmentation.py` compares BRICS, RECAP and stereoisomer
+enumeration with RDKit on the 47,490 organic CCD molecules: the BRICS and
+RECAP fragments agree for all (three intermediate BRICS nodes are written
+with ring stereo marks on other atoms), the stereoisomers for all but 124,
+nearly all cages whose bridgeheads RDKit enumerates; see
+[docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 `scripts/compare_mordred.py` compares `zchem mordred` with mordredcommunity
 2.0.7 (RDKit 2026.09.2). On a random sample of 10,000 CCD molecules all 1,613

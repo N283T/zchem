@@ -117,6 +117,19 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   BioMedical Research Inc. and other RDKit contributors) and `PDBParser.cpp`
   (element and charge columns, alternate locations, bond orders from
   repeated `CONECT` entries).
+- The BRICS environments and bond types of `src/brics.zig` are those of
+  `rdkit/Chem/BRICS.py` (Copyright (c) 2009, Novartis Institutes for
+  BioMedical Research Inc.; after Degen et al., ChemMedChem 2008, 3,
+  1503-1507) and of `Code/GraphMol/ChemTransforms/MolFragmenter.cpp`
+  (Copyright (C) 2013-2025 Greg Landrum and other RDKit contributors), and
+  its procedures follow those files; `src/fragment.zig` follows
+  `fragmentOnBonds` of the latter. The RECAP reactions of `src/recap.zig`
+  are those of `rdkit/Chem/Recap.py` (Copyright (c) 2007, Novartis
+  Institutes for BioMedical Research Inc.; after Lewell et al., J. Chem.
+  Inf. Comput. Sci. 1998, 38, 511-522), whose decomposition it follows. The
+  Novartis files are distributed under the same three-clause BSD terms.
+  `src/stereoisomers.zig` follows the options and procedure of
+  `rdkit/Chem/EnumerateStereoisomers.py`.
 
 RDKit is distributed under the BSD 3-Clause License:
 
