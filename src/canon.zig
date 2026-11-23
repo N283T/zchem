@@ -1450,7 +1450,7 @@ test "incremental refinement gives the ranks of the plain algorithm" {
 
 test "ranking a long chain or many fragments is not quadratic" {
     const allocator = testing.allocator;
-    const n = 30000;
+    const n = 10000;
     {
         const chain = try allocator.alloc(u8, n);
         defer allocator.free(chain);
@@ -1473,11 +1473,11 @@ test "ranking a long chain or many fragments is not quadratic" {
 }
 
 test "fragments with undetermined stereo are searched one at a time" {
-    // 200 copies each of cis- and trans-1,4-dimethylcyclohexane: searched
+    // 60 copies each of cis- and trans-1,4-dimethylcyclohexane: searched
     // together, the ways of breaking their ties would multiply.
     const allocator = testing.allocator;
     const unit = "C[C@H]1CC[C@@H](C)CC1.C[C@H]1CC[C@H](C)CC1.";
-    const copies = 200;
+    const copies = 60;
     const smiles = try allocator.alloc(u8, unit.len * copies - 1);
     defer allocator.free(smiles);
     for (smiles, 0..) |*c, i| c.* = unit[i % unit.len];

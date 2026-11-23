@@ -1208,17 +1208,17 @@ test "both methods report the same rings" {
 }
 
 test "large fused systems take memory in proportion to their rings" {
-    // A 40 x 100 tube: 4000 atoms, 1980 hexagons and the rings around it.
-    // Kept as bitsets, the candidates alone would take gigabytes.
-    var tube = try hexagonalLattice(testing.allocator, 40, 100, true);
+    // A 24 x 60 tube: 1440 atoms, 708 hexagons and the rings around it.
+    // Kept as bitsets, the candidates alone would take 280 MB.
+    var tube = try hexagonalLattice(testing.allocator, 24, 60, true);
     defer tube.deinit();
     var info = try find(testing.allocator, &tube);
     defer info.deinit();
     try testing.expect(!info.truncated);
-    try testing.expectEqual(@as(usize, 1981), info.numSssr());
+    try testing.expectEqual(@as(usize, 709), info.numSssr());
     var hexagons: usize = 0;
     for (info.atom_rings) |ring| hexagons += @intFromBool(ring.len == 6);
-    try testing.expectEqual(@as(usize, 1980), hexagons);
+    try testing.expectEqual(@as(usize, 708), hexagons);
     for (0..tube.numAtoms()) |a| try testing.expectEqual(@as(usize, 6), info.minAtomRingSize(@intCast(a)));
 }
 

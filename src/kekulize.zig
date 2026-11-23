@@ -121,6 +121,14 @@ const Matcher = struct {
     used: []bool,
     blossom: []bool,
     lca_mark: []bool,
+    /// Vertices whose `used`, `parent` or `base` entry the current search
+    /// has changed, flagged in `is_touched`. A search only looks at part of
+    /// the graph, and only that part is reset before the next one.
+    touched: std.ArrayList(u32),
+    is_touched: []bool,
+    /// Scratch list of vertices: blossom flags set, vertices joining a
+    /// blossom.
+    marked: std.ArrayList(u32),
     /// Vertices from here on are the private partners of optional vertices.
     first_partner: u32 = std.math.maxInt(u32),
     /// When set, private partners are not used as path ends.
@@ -141,6 +149,9 @@ const Matcher = struct {
             .used = &.{},
             .blossom = &.{},
             .lca_mark = &.{},
+            .touched = .empty,
+            .is_touched = &.{},
+            .marked = .empty,
         };
         errdefer self.deinit();
         self.match = try allocator.alloc(u32, n);
@@ -151,6 +162,15 @@ const Matcher = struct {
         self.used = try allocator.alloc(bool, n);
         self.blossom = try allocator.alloc(bool, n);
         self.lca_mark = try allocator.alloc(bool, n);
+        self.is_touched = try allocator.alloc(bool, n);
+        self.touched = try .initCapacity(allocator, n);
+        self.marked = try .initCapacity(allocator, 2 * n);
+        @memset(self.parent, none);
+        for (self.base, 0..) |*b, i| b.* = @intCast(i);
+        @memset(self.used, false);
+        @memset(self.blossom, false);
+        @memset(self.lca_mark, false);
+        @memset(self.is_touched, false);
         return self;
     }
 
@@ -162,10 +182,18 @@ const Matcher = struct {
         self.allocator.free(self.used);
         self.allocator.free(self.blossom);
         self.allocator.free(self.lca_mark);
+        self.allocator.free(self.is_touched);
+        self.touched.deinit(self.allocator);
+        self.marked.deinit(self.allocator);
+    }
+
+    fn touch(self: *Matcher, v: u32) void {
+        if (self.is_touched[v]) return;
+        self.is_touched[v] = true;
+        self.touched.appendAssumeCapacity(v);
     }
 
     fn lca(self: *Matcher, a_in: u32, b_in: u32) u32 {
-        @memset(self.lca_mark, false);
         var a = a_in;
         while (true) {
             a = self.base[a];
@@ -174,19 +202,34 @@ const Matcher = struct {
             a = self.parent[self.match[a]];
         }
         var b = b_in;
-        while (true) {
+        const found = while (true) {
             b = self.base[b];
-            if (self.lca_mark[b]) return b;
+            if (self.lca_mark[b]) break b;
             b = self.parent[self.match[b]];
+        };
+        a = a_in;
+        while (true) {
+            a = self.base[a];
+            self.lca_mark[a] = false;
+            if (self.match[a] == none) break;
+            a = self.parent[self.match[a]];
         }
+        return found;
+    }
+
+    fn markBlossom(self: *Matcher, v: u32) void {
+        if (self.blossom[v]) return;
+        self.blossom[v] = true;
+        self.marked.appendAssumeCapacity(v);
     }
 
     fn markPath(self: *Matcher, v_in: u32, b: u32, child_in: u32) void {
         var v = v_in;
         var child = child_in;
         while (self.base[v] != b) {
-            self.blossom[self.base[v]] = true;
-            self.blossom[self.base[self.match[v]]] = true;
+            self.markBlossom(self.base[v]);
+            self.markBlossom(self.base[self.match[v]]);
+            self.touch(v);
             self.parent[v] = child;
             child = self.match[v];
             v = self.parent[self.match[v]];
@@ -196,9 +239,14 @@ const Matcher = struct {
     /// Breadth-first search for an augmenting path from `root`; returns its
     /// far end.
     fn findPath(self: *Matcher, root: u32) ?u32 {
-        @memset(self.used, false);
-        @memset(self.parent, none);
-        for (self.base, 0..) |*b, i| b.* = @intCast(i);
+        for (self.touched.items) |v| {
+            self.used[v] = false;
+            self.parent[v] = none;
+            self.base[v] = v;
+            self.is_touched[v] = false;
+        }
+        self.touched.clearRetainingCapacity();
+        self.touch(root);
         self.used[root] = true;
         var head: usize = 0;
         var tail: usize = 0;
@@ -211,20 +259,28 @@ const Matcher = struct {
                 if (to == root or (self.match[to] != none and self.parent[self.match[to]] != none)) {
                     // Odd cycle: contract the blossom.
                     const cur_base = self.lca(v, to);
-                    @memset(self.blossom, false);
                     self.markPath(v, cur_base, to);
                     self.markPath(to, cur_base, v);
-                    for (0..self.n) |i| {
+                    const n_flags = self.marked.items.len;
+                    // Everything in the blossom has been touched. Its
+                    // vertices join the queue in index order.
+                    for (self.touched.items) |i| {
                         if (!self.blossom[self.base[i]]) continue;
                         self.base[i] = cur_base;
-                        if (!self.used[i]) {
-                            self.used[i] = true;
-                            self.queue[tail] = @intCast(i);
-                            tail += 1;
-                        }
+                        if (!self.used[i]) self.marked.appendAssumeCapacity(i);
                     }
+                    for (self.marked.items[0..n_flags]) |i| self.blossom[i] = false;
+                    const joining = self.marked.items[n_flags..];
+                    std.mem.sort(u32, joining, {}, std.sort.asc(u32));
+                    for (joining) |i| {
+                        self.used[i] = true;
+                        self.queue[tail] = i;
+                        tail += 1;
+                    }
+                    self.marked.clearRetainingCapacity();
                 } else if (self.parent[to] == none) {
                     if (to >= self.first_partner and self.skip_partners) continue;
+                    self.touch(to);
                     self.parent[to] = v;
                     if (self.match[to] == none) return to;
                     const m = self.match[to];
@@ -235,6 +291,7 @@ const Matcher = struct {
                         self.match[to] = none;
                         return to;
                     }
+                    self.touch(m);
                     self.used[m] = true;
                     self.queue[tail] = m;
                     tail += 1;
