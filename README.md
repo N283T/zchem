@@ -48,6 +48,8 @@ instead of copying it.
   collisions. A molecule without coordinates (read from SMILES) is drawn
   when it is written to a Molfile, so its stereo survives
 - A compact binary form of a molecule for storage (`zchem.serialize`)
+- A C interface (`include/zchem.h`, `libzchem`) for use from other
+  languages
 - A PostgreSQL extension: `mol`, `qmol` and `bfp` types, substructure search
   (`@>`, `<@`) and similarity search (`%`, nearest neighbours) with GiST
   indexes, descriptors and fingerprints as SQL functions; see
@@ -172,6 +174,34 @@ while (true) {
 }
 ```
 
+## C interface
+
+`zig build lib` installs `libzchem.a`, the shared library and `zchem.h`
+under `zig-out`. Handles are opaque, strings come back `malloc`ed, and
+errors are a NULL or negative return plus `zchem_last_error()`:
+
+```c
+#include <zchem.h>
+
+zchem_mol *mol = zchem_mol_from_smiles("OC(=O)c1ccccc1OC(C)=O", 21);
+if (!mol) { fprintf(stderr, "%s\n", zchem_last_error()); return 1; }
+char *smiles = zchem_mol_to_smiles(mol, ZCHEM_SMILES_DEFAULT); /* canonical */
+double logp;
+zchem_mol_descriptor(mol, ZCHEM_CRIPPEN_LOGP, &logp);
+
+zchem_query *acid = zchem_query_from_smarts("C(=O)[OH]", 9);
+int found = zchem_has_substruct_match(mol, acid, ZCHEM_MATCH_DEFAULT);
+
+zchem_free(smiles);
+zchem_query_free(acid);
+zchem_mol_free(mol);
+```
+
+The header documents every function: conversion (SMILES, Molfile, binary),
+atom and bond tables, coordinates, CIP labels, descriptors, substructure
+search, fingerprints and similarity. Any language with a C FFI can load the
+shared library; `capi/test.c` is a complete example.
+
 ## Build
 
 Requires Zig 0.16.
@@ -181,6 +211,8 @@ zig build                          # debug build, binary in zig-out/bin/zchem
 zig build -Doptimize=ReleaseFast   # optimized build
 zig build test --summary all       # unit tests
 zig build pg -Dpg-config=$(which pg_config)   # PostgreSQL extension, see pg/README.md
+zig build lib                      # libzchem and zchem.h (C interface)
+zig build test-c                   # tests of the C interface
 ```
 
 ## Validation

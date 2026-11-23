@@ -30,6 +30,39 @@ pub fn build(b: *std.Build) void {
     b.step("test", "Run library tests").dependOn(&b.addRunArtifact(tests).step);
 
     addPgExtension(b, library, target, optimize);
+    addCLibrary(b, target, optimize);
+}
+
+/// `zig build lib`: `libzchem` as a static and a shared library with the C
+/// interface of `include/zchem.h`. `zig build test-c` runs `capi/test.c`
+/// against the static one.
+fn addCLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const step = b.step("lib", "Build libzchem (C interface) and install it with include/zchem.h");
+    var static: ?*std.Build.Step.Compile = null;
+    for ([_]std.builtin.LinkMode{ .static, .dynamic }) |linkage| {
+        const lib = b.addLibrary(.{
+            .name = "zchem",
+            .linkage = linkage,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/c_api.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+                // A static library may end up in a shared one.
+                .pic = true,
+            }),
+        });
+        step.dependOn(&b.addInstallArtifact(lib, .{}).step);
+        if (linkage == .static) static = lib;
+    }
+    step.dependOn(&b.addInstallHeaderFile(b.path("include/zchem.h"), "zchem.h").step);
+
+    const test_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    test_module.addCSourceFile(.{ .file = b.path("capi/test.c"), .flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" } });
+    test_module.addIncludePath(b.path("include"));
+    test_module.linkLibrary(static.?);
+    const test_exe = b.addExecutable(.{ .name = "zchem-c-test", .root_module = test_module });
+    b.step("test-c", "Run the tests of the C interface").dependOn(&b.addRunArtifact(test_exe).step);
 }
 
 /// `zig build pg -Dpg-config=/path/to/pg_config`: the PostgreSQL extension

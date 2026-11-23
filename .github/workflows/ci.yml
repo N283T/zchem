@@ -15,6 +15,7 @@ jobs:
           version: 0.16.0
       - run: zig fmt --check src pg/src build.zig
       - run: zig build test --summary all
+      - run: zig build test-c
       - run: zig build -Doptimize=ReleaseSafe
 
   pg:

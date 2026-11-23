@@ -1,0 +1,197 @@
+/*
+ * zchem: C interface.
+ *
+ * Molecules and queries are opaque handles owned by the caller and released
+ * with zchem_mol_free / zchem_query_free. Strings and buffers the library
+ * returns are allocated with malloc and released with zchem_free (or free).
+ * A function that can fail returns NULL or a negative number;
+ * zchem_last_error() then describes the failure of the calling thread's
+ * last call.
+ *
+ * Threads: different handles can be used from different threads at the
+ * same time. One handle must not be used by two threads at once, not even
+ * through functions taking it as const: a molecule caches its ring
+ * information on first use.
+ */
+#ifndef ZCHEM_H
+#define ZCHEM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct zchem_mol zchem_mol;
+typedef struct zchem_query zchem_query;
+
+/* Library version, e.g. "0.1.0". */
+const char *zchem_version(void);
+/* Message for the last failed call on this thread; "" if there was none.
+ * Valid until the thread's next call into the library. */
+const char *zchem_last_error(void);
+/* Releases anything the library returned as a pointer other than a handle. */
+void zchem_free(void *ptr);
+
+/* --- molecules --------------------------------------------------------- */
+
+/* Reads SMILES, checks valences and perceives aromaticity and stereo. */
+zchem_mol *zchem_mol_from_smiles(const char *smiles, size_t len);
+/* Like zchem_mol_from_smiles for SMILES written by RDKit: lone-pair
+ * stereocentres with a ring-closure digit are read as RDKit means them. */
+zchem_mol *zchem_mol_from_rdkit_smiles(const char *smiles, size_t len);
+/* Reads an MDL Molfile (V2000 or V3000); coordinates are kept. */
+zchem_mol *zchem_mol_from_molblock(const char *text, size_t len);
+/* Reads what zchem_mol_to_bytes wrote. Not for untrusted input: the bytes
+ * are checked for consistency, not for chemistry. */
+zchem_mol *zchem_mol_from_bytes(const uint8_t *bytes, size_t len);
+zchem_mol *zchem_mol_clone(const zchem_mol *mol);
+void zchem_mol_free(zchem_mol *mol);
+
+enum {
+    ZCHEM_SMILES_DEFAULT = 0,      /* canonical, with stereo and isotopes */
+    ZCHEM_SMILES_NOT_CANONICAL = 1, /* atoms in their own order */
+    ZCHEM_SMILES_NOT_ISOMERIC = 2   /* without stereo and isotopes */
+};
+/* NUL-terminated SMILES. */
+char *zchem_mol_to_smiles(zchem_mol *mol, int flags);
+
+enum {
+    ZCHEM_MOLBLOCK_DEFAULT = 0,
+    ZCHEM_MOLBLOCK_V3000 = 1,     /* V3000 even where V2000 would do */
+    ZCHEM_MOLBLOCK_NO_COORDS = 2  /* do not draw a molecule without coordinates */
+};
+/* NUL-terminated Molfile. A molecule without coordinates is drawn in 2D. */
+char *zchem_mol_to_molblock(zchem_mol *mol, int flags);
+/* Compact binary form for storage; *len receives its size. */
+uint8_t *zchem_mol_to_bytes(const zchem_mol *mol, size_t *len);
+
+uint32_t zchem_mol_num_atoms(const zchem_mol *mol);
+uint32_t zchem_mol_num_bonds(const zchem_mol *mol);
+
+typedef struct zchem_atom {
+    uint8_t atomic_num;
+    int8_t formal_charge;
+    uint16_t isotope;          /* mass number, 0 if unspecified */
+    uint8_t hydrogens;         /* hydrogens that are not atoms of the graph */
+    uint8_t radical_electrons;
+    uint8_t is_aromatic;
+    uint8_t degree;            /* bonds to atoms of the graph */
+    uint32_t atom_map;
+} zchem_atom;
+
+typedef struct zchem_bond {
+    uint32_t begin;
+    uint32_t end;
+    uint8_t order;             /* ZCHEM_BOND_* */
+    uint8_t is_aromatic;
+} zchem_bond;
+
+enum {
+    ZCHEM_BOND_ZERO = 0,
+    ZCHEM_BOND_SINGLE = 1,
+    ZCHEM_BOND_DOUBLE = 2,
+    ZCHEM_BOND_TRIPLE = 3,
+    ZCHEM_BOND_QUADRUPLE = 4,
+    ZCHEM_BOND_AROMATIC = 5,
+    ZCHEM_BOND_DATIVE = 6      /* from begin (donor) to end */
+};
+
+/* 0 on success, -1 if the index is out of range. */
+int zchem_mol_atom(const zchem_mol *mol, uint32_t index, zchem_atom *out);
+int zchem_mol_bond(const zchem_mol *mol, uint32_t index, zchem_bond *out);
+/* Copies x, y, z of every atom into out (3 * num_atoms doubles). Returns 3
+ * for a 3D geometry, 2 for a 2D depiction, 0 if the molecule has no
+ * coordinates (out untouched). */
+int zchem_mol_coords(const zchem_mol *mol, double *out);
+/* Generates a 2D depiction, replacing any coordinates. 0 on success. */
+int zchem_mol_compute_2d_coords(zchem_mol *mol);
+
+/* CIP descriptors. One character per atom into atoms (num_atoms bytes) and
+ * per bond into bonds (num_bonds bytes), either may be NULL: 'R' 'S' 'r'
+ * 's' for centres, 'E' 'Z' 'e' 'z' for double bonds, '?' for a stereo mark
+ * whose descriptor could not be determined, ' ' where there is none.
+ * 0 on success. */
+int zchem_mol_cip_labels(zchem_mol *mol, char *atoms, char *bonds);
+
+/* --- descriptors ------------------------------------------------------- */
+
+typedef enum zchem_descriptor {
+    ZCHEM_MOL_WEIGHT = 0,
+    ZCHEM_EXACT_MASS = 1,
+    ZCHEM_CRIPPEN_LOGP = 2,
+    ZCHEM_CRIPPEN_MR = 3,
+    ZCHEM_TPSA = 4,
+    ZCHEM_HBOND_ACCEPTORS = 5,
+    ZCHEM_HBOND_DONORS = 6,
+    ZCHEM_HEAVY_ATOMS = 7,
+    ZCHEM_HETEROATOMS = 8,
+    ZCHEM_ROTATABLE_BONDS = 9,
+    ZCHEM_RINGS = 10,
+    ZCHEM_AROMATIC_RINGS = 11,
+    ZCHEM_FRACTION_CSP3 = 12,
+    ZCHEM_FORMAL_CHARGE = 13,
+    ZCHEM_STEREOCENTERS = 14,
+    ZCHEM_UNSPECIFIED_STEREOCENTERS = 15
+} zchem_descriptor;
+
+/* 0 on success with the value in *out (counts as whole numbers). */
+int zchem_mol_descriptor(zchem_mol *mol, zchem_descriptor which, double *out);
+/* NUL-terminated molecular formula in Hill order, e.g. "C9H8O4". */
+char *zchem_mol_formula(const zchem_mol *mol);
+
+/* --- substructure search ----------------------------------------------- */
+
+/* A pattern written as SMARTS. */
+zchem_query *zchem_query_from_smarts(const char *smarts, size_t len);
+/* A molecule used as a pattern, compared the way RDKit compares one. */
+zchem_query *zchem_query_from_mol(const zchem_mol *mol);
+void zchem_query_free(zchem_query *query);
+uint32_t zchem_query_num_atoms(const zchem_query *query);
+
+enum {
+    ZCHEM_MATCH_DEFAULT = 0,
+    ZCHEM_MATCH_CHIRALITY = 1,   /* stereo written in the pattern must match */
+    ZCHEM_MATCH_ALL_MAPPINGS = 2 /* do not merge matches on the same atoms */
+};
+
+/* 1 if the pattern occurs in the molecule, 0 if not, -1 on failure. */
+int zchem_has_substruct_match(zchem_mol *mol, const zchem_query *query, int flags);
+/* Finds up to max_matches matches. Returns their number, or -1. *atoms
+ * receives a malloc'ed array of that many rows of
+ * zchem_query_num_atoms(query) atom indices of the molecule, one per
+ * pattern atom (NULL when there is no match). */
+long zchem_substruct_matches(zchem_mol *mol, const zchem_query *query, int flags,
+                             size_t max_matches, uint32_t **atoms);
+
+/* --- fingerprints ------------------------------------------------------ */
+
+typedef enum zchem_fingerprint_type {
+    ZCHEM_FP_MORGAN = 0,  /* param: radius (2 = ECFP4) */
+    ZCHEM_FP_RDKIT = 1,   /* param: longest path in bonds (RDKit: 7) */
+    ZCHEM_FP_PATTERN = 2, /* param unused */
+    ZCHEM_FP_MACCS = 3    /* param and n_bits unused; 167 bits */
+} zchem_fingerprint_type;
+
+/* Bytes a fingerprint of this type and size takes: (n_bits + 7) / 8, or 21
+ * for MACCS keys. 0 if n_bits is not acceptable. */
+size_t zchem_fingerprint_bytes(zchem_fingerprint_type type, uint32_t n_bits);
+/* Writes the fingerprint into out, zchem_fingerprint_bytes(type, n_bits)
+ * bytes: bit i is bit i % 8 of byte i / 8. 0 on success. */
+int zchem_mol_fingerprint(zchem_mol *mol, zchem_fingerprint_type type, uint32_t param,
+                          uint32_t n_bits, uint8_t *out);
+/* Bits every molecule matching the query has in its pattern fingerprint of
+ * n_bits bits: a molecule lacking one of them cannot match. 0 on success. */
+int zchem_query_screen(const zchem_query *query, uint32_t n_bits, uint8_t *out);
+
+double zchem_tanimoto(const uint8_t *a, const uint8_t *b, size_t len);
+double zchem_dice(const uint8_t *a, const uint8_t *b, size_t len);
+/* 1 if every bit of sub is set in super. */
+int zchem_bits_subset(const uint8_t *sub, const uint8_t *super, size_t len);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ZCHEM_H */
