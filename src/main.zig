@@ -8,7 +8,7 @@ const usage_text =
     \\Usage:
     \\  zchem canon [options] [FILE]
     \\  zchem desc [FILE]
-    \\  zchem mordred [--names] [FILE]
+    \\  zchem mordred [--names] [--3d] [FILE]
     \\  zchem cip [FILE]
     \\  zchem fp [options] [FILE]
     \\  zchem sim [options] QUERY_SMILES [FILE]
@@ -42,7 +42,10 @@ const usage_text =
     \\           header line (smiles and the mordred names), then the input
     \\           SMILES and one column per descriptor. A descriptor mordred
     \\           reports as missing (or NaN) is an empty cell. --names
-    \\           prints the names, one per line, and exits.
+    \\           prints the names, one per line, and exits. --3d reads an
+    \\           SD file with 3D coordinates and hydrogen atoms and adds
+    \\           mordred's 213 3D descriptors (ignore_3D=False order),
+    \\           with the record name as the last column.
     \\  cip      Write the CIP stereo descriptors of each molecule, followed by
     \\           a tab and the input line: ATOM:LABEL for centres and
     \\           BEGIN-END:LABEL for double bonds, separated by spaces, atoms
@@ -889,15 +892,20 @@ const Mordred = struct {
 
 fn mordred(cli: *Cli) !u8 {
     var list_names = false;
+    var with_3d = false;
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--names")) {
             list_names = true;
+        } else if (std.mem.eql(u8, option, "--3d")) {
+            with_3d = true;
         } else return cli.unknownOption(option);
     }
     if (list_names) {
-        for (zchem.mordred.names) |name| try cli.stdout.print("{s}\n", .{name});
+        const list = if (with_3d) zchem.mordred.names_3d else zchem.mordred.names;
+        for (list) |name| try cli.stdout.print("{s}\n", .{name});
         return 0;
     }
+    if (with_3d) return mordred3D(cli);
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const gpa = cli.init.gpa;
     var handler: Mordred = .{ .calculator = try .init(gpa), .values = undefined };
@@ -905,6 +913,51 @@ fn mordred(cli: *Cli) !u8 {
     handler.values = try gpa.alloc(zchem.mordred.Value, zchem.mordred.names.len);
     defer gpa.free(handler.values);
     return cli.forEachLine(path, .{}, &handler);
+}
+
+/// `zchem mordred --3d`: the 2D and 3D descriptors of the records of an SD
+/// file, read with their hydrogen atoms; the first column is the SMILES of
+/// the record, the last its name.
+fn mordred3D(cli: *Cli) !u8 {
+    const gpa = cli.init.gpa;
+    const names = zchem.mordred.names_3d;
+    var calculator = try zchem.mordred.Calculator.init(gpa);
+    defer calculator.deinit();
+    const values = try gpa.alloc(zchem.mordred.Value, names.len);
+    defer gpa.free(values);
+    var input: SdInput = undefined;
+    try input.open(cli, if (cli.n_positional > 0) cli.positional[0] else null);
+    defer input.deinit(gpa);
+    try cli.stdout.writeAll("smiles");
+    for (names) |name| try cli.stdout.print("\t{s}", .{name});
+    try cli.stdout.writeByte('\n');
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var failures: usize = 0;
+    while (true) {
+        _ = arena_state.reset(.retain_capacity);
+        var record = (input.next(cli) catch |err| switch (err) {
+            error.BadRecord => {
+                failures += 1;
+                try cli.stdout.splatByteAll('\t', names.len);
+                try cli.stdout.writeAll("\t\n");
+                continue;
+            },
+            else => return err,
+        }) orelse break;
+        defer record.deinit();
+        const arena = arena_state.allocator();
+        var heavy = try record.mol.clone(arena);
+        try zchem.hydrogens.removeHs(&heavy);
+        try cli.stdout.writeAll(try zchem.writeSmiles(arena, &heavy, .{}));
+        try calculator.calc3D(gpa, &record.mol, values);
+        for (values) |v| {
+            try cli.stdout.writeByte('\t');
+            if (v.get()) |x| try cli.stdout.print("{d}", .{x});
+        }
+        try cli.stdout.print("\t{s}\n", .{record.name});
+    }
+    return if (failures > 0) 2 else 0;
 }
 
 // ---------------------------------------------------------------------------

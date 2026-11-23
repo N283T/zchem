@@ -42,7 +42,10 @@ instead of copying it.
   ASA and the PEOE, SMR and SlogP VSA families (`Ipc` is not implemented)
 - mordred's 1,613 2D descriptors (`zchem.mordred`, `zchem mordred`): every
   family of `Calculator(descriptors, ignore_3D=True)` under mordred's names
-  and in its order, with mordred's missing values; see
+  and in its order, with mordred's missing values, and with `--3d` (an SD
+  file with 3D coordinates and hydrogens) the 213 3D descriptors of
+  `ignore_3D=False` (CPSA, GeometricalIndex, GravitationalIndex, MoRSE,
+  MomentOfInertia, PBF); see
   [docs/mordred-differences.md](docs/mordred-differences.md)
 - Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
   exocyclic double bonds, and the generic scaffold with every atom carbon
@@ -148,6 +151,7 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
+zig-out/bin/zchem mordred --3d confs.sdf              # and the 213 3D ones
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file
 zig-out/bin/zchem filter --catalog pains,brenk mols.smi   # matched filter entries, | separated

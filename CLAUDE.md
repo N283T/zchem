@@ -148,10 +148,14 @@ as relevant.
 - `src/mordred.zig` — mordred's 1,613 2D descriptors (`zchem.mordred`):
   `families` in mordred's module order, `names`, `Calculator` (holds the
   compiled patterns), `Value` (a number or missing with a `Reason`); the CLI
-  is `zchem mordred [--names]`
+  is `zchem mordred [--names]`. `Calculator.calc3D` and `names_3d` add the
+  213 3D descriptors (`ignore_3D=False` order) for a molecule read with its
+  hydrogen atoms and 3D coordinates (`zchem mordred --3d FILE.sdf`)
 - `src/mordred/context.zig` — per-molecule `Context`: mordred's four views
   (explicit hydrogens or not, Kekulized or not; `hydrogens.addHs` on a copy)
-  as a compact `Graph` with cached distances; `Family`, `Value`
+  as a compact `Graph` with cached distances; `Family`, `Value`; `Geometry`,
+  the 3D coordinates with and without hydrogens as mordred's `require_3D`
+  descriptors see them
 - `src/mordred/properties.zig` — mordred's atomic property tables
   (`src/mordred/data/*.txt`, mordred's files read at compile time)
 - `src/mordred/simple.zig`, `moe.zig`, `graph_indices.zig`, `paths.zig`
@@ -159,11 +163,18 @@ as relevant.
   `information.zig`, `autocorrelation.zig`, `estate.zig` (RDKit's E-state
   types and indices), `eta.zig`, `matrices.zig` — the families, one or a few
   mordred modules per file
+- `src/mordred/geometry.zig` — the 3D families (CPSA surface areas,
+  GeometricalIndex, GravitationalIndex, MoRSE, MomentOfInertia, PBF);
+  `surface_area.zig`, mordred's sphere-mesh surface areas bit for bit
 - `src/mordred/eigen.zig` — symmetric eigen-solver (Householder + QL)
 - `src/mordred/tests.zig` — every descriptor against mordred's values for
   the SMILES of `src/mordred/testdata/reference.smi` (regenerate with
-  `scripts/compare_mordred.py FILE --write-reference TSV`)
+  `scripts/compare_mordred.py FILE --write-reference TSV`), and all 1,826
+  for the records of `testdata/reference3d.sdf`
+  (`scripts/compare_mordred_3d.py SDF --write-reference TSV`)
 - `scripts/compare_mordred.py` — differential test against mordredcommunity
+- `scripts/compare_mordred_3d.py` — the same for the 3D descriptors, on
+  molecules RDKit embeds
 - `docs/mordred-differences.md` — where zchem disagrees with mordred and why
 - `src/scaffold.zig` — Murcko scaffold (`MurckoDecompose` plus the repairs of
   `GetScaffoldForMol`) and `genericScaffold` (`MakeScaffoldGeneric`); the CLI
@@ -509,6 +520,20 @@ ETA composite indices), `ETA_epsilon_4` with N=N in an aromatic ring, and
 `VR1_A` to `VR3_A` of long chains (ill-conditioned eigenvectors); see
 `docs/mordred-differences.md`. `max_rel` should stay below 1e-11 except for
 AdjacencyMatrix and Autocorrelation.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_mordred_3d.py --brief work/ccd_openeye.smi --sample 2000 --seed 1
+```
+
+RDKit embeds a sample of organic molecules (no metals, at most 50 heavy
+atoms) with hydrogens into `work/mordred3d/*.sdf`; mordred and `zchem
+mordred --3d` read that file (about a minute the first time). Every 3D
+family must show 0 mismatches except molecules counted as `rdkit_reread`
+(RDKit's stale sp3 hybridization from a Mol block; 1 molecule, 39 CPSA
+values on this sample). `max_rel` should stay below 1e-11. `--families all`
+compares all 1,826 descriptors; the 2D families then show what
+`compare_mordred.py` does (InformationContent).
 
 ```bash
 cd pg && pixi run test
