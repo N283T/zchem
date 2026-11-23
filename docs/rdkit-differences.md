@@ -317,9 +317,8 @@ printed four decimals.
   rather than of scaffolds, and is not specific to them.
 
 `topological.zig` implements `BalabanJ`, `BertzCT`, `Chi0` to `Chi4` (all
-three forms), `HallKierAlpha` and `Kappa1` to `3`. `Ipc` and `AvgIpc` are
-not: RDKit evaluates the characteristic polynomial of the adjacency matrix in
-floating point and the coefficients overflow for large molecules. Balaban J
+three forms), `HallKierAlpha`, `Kappa1` to `3`, `Phi`, `Ipc` and `AvgIpc`
+(see "RDKit's descriptor list"). Balaban J
 and Bertz CT build an all-pairs distance matrix, so they need time and memory
 quadratic to cubic in the number of atoms; a molecule of several thousand
 atoms is slow. The valence indices give NaN where RDKit does, for an atom
@@ -881,8 +880,84 @@ differs is around it:
   scaling of the gradient), 200 iterations unless told otherwise. From the
   same start it reaches the same minimum: the reference molecules of the
   unit tests end within 0.02 kcal/mol of RDKit's optimized energy.
-- No MMFF94, no electrostatics (RDKit's UFF has none either), no
-  constraints, no fixed atoms.
+- No electrostatics (RDKit's UFF has none either), no constraints, no fixed
+  atoms. MMFF94 is `forcefield.mmff` (next section).
+
+### MMFF94
+
+`forcefield.mmff` is a port of RDKit's MMFF94 and MMFF94s: the MMFF
+aromaticity model (`setMMFFAromaticity`), the typer and the charges of
+`AtomTyper.cpp` (with its empirical rules for missing bond, angle,
+stretch-bend and torsion parameters), the terms `Builder.cpp` sets up and
+the energy expressions of `Code/ForceField/MMFF`. The parameter tables are
+generated from RDKit's `Params.cpp`, with RDKit's lookups reproduced
+(binary searches over the columns in RDKit's order, the equivalence levels
+of the atom types, the retry of a torsion lookup with the secondary
+torsion type). Results:
+
+- **The MMFF94 validation suite** (RDKit's copy: `MMFF94_dative.sdf`,
+  `MMFF94_hypervalent.sdf`, 761 molecules each, and the 265 of each
+  `MMFF94s_*.sdf`): atom types, partial charges (10^-4) and the energy of
+  every kind of term (10^-3 kcal/mol) agree with RDKit's for every
+  molecule. Against the suite's reference log the totals agree within
+  0.01 kcal/mol (the SD files keep four decimals of the coordinates; RDKit
+  is off from the log by the same amounts).
+- **CCD molecules** (`scripts/compare_mmff.py`, a sample of ordinary
+  organic molecules, 2,991 of them embedded by RDKit): for each variant
+  types, charges and every kind of term agree except for 5 molecules, all
+  explained below: 3 indolocarbazoles (staurosporine and relatives) whose
+  types depend on the Kekule structure, and 2 with a four-coordinate
+  hypervalent sulfur, whose torsions depend on how RDKit read the molecule.
+  Minimized from the same start (2,000 iterations at most), the same 5
+  end apart, and 1 more under MMFF94 (a carbohydrate with 43 heavy atoms)
+  reaches another local minimum, 1.4 kcal/mol above RDKit's; every other
+  molecule ends within 0.05 kcal/mol of RDKit's energy.
+
+What differs is around it:
+
+- **Hybridization is that of the molecule as it stands**, as for UFF
+  (above): the aromaticity model and the torsion terms look at RDKit's
+  hybridization, and zchem computes it from the molecule when asked. RDKit
+  takes a four-coordinate hypervalent sulfur (`CS(O)(O)C`, `C[SH](C)C`)
+  read from a 3D block for sp3 and gets torsions about its bonds; from
+  SMILES it is sp3d, with no torsions, which is zchem's answer from either.
+  `compare_mmff.py` counts these as `rdkit_reread` (2 of 2,991).
+- **The Kekule structure** that MMFF's aromaticity starts from is zchem's
+  (`kekulize`), which can be another one than RDKit's where there are
+  several. The aromaticity model counts exocyclic double bonds to rings
+  found aromatic before, so that for most fused systems any Kekule
+  structure gives the same result, but not for all: in an indolocarbazole
+  RDKit itself gives the pyrrole rings aromatic types (NPYL, C5A, C5B) for
+  some of its Kekule structures and benzene-like ones (NC=C, CB) for others.
+  zchem's matching and RDKit's backtracking pick different structures for 3
+  of 2,991 CCD molecules (`compare_mmff.py` marks such molecules `kekule`).
+  Neither answer is more right than the other.
+- **Rings** are zchem's relevant cycles, RDKit's its symmetrized SSSR, in
+  another order. The order matters only for the charge of N5M nitrogens (an
+  aromatic five-membered anion), shared among the N5M atoms of the first
+  ring through the atom. No difference was seen.
+- **Hydrogen counts are not adjusted.** RDKit's `setMMFFAromaticity` ends by
+  turning the implicit hydrogens of aromatic heteroatoms into explicit
+  counts; with hydrogens as atoms there are none, and zchem leaves the
+  counts alone.
+- **A molecule MMFF cannot type** gets no field (`error.MissingAtomTypes`);
+  RDKit returns no properties (`MMFFGetMoleculeProperties` gives `None`).
+  `zchem mmff` writes its types, with 0 for the atoms without one.
+- **Corner cases of RDKit's code**: where RDKit's torsion lookup, retried
+  with the secondary torsion type of a five-membered ring, reads past the
+  four equivalence levels of an atom type, zchem stops (no parameters, so
+  the empirical rule). When two atoms of a non-bonded pair sit on the same
+  point RDKit's gradient returns at once, leaving out every pair after it;
+  zchem pushes the pair apart and goes on.
+- `optimize` and `ForceField.minimize` use the same BFGS as RDKit; from
+  the same start they reach the same minimum (`compare_mmff.py --optimize`
+  compares the final energies at 0.05 kcal/mol, the unit tests at 0.02).
+- No constraints, no fixed atoms, no custom parameter files, no verbose
+  output (RDKit's `MMFFVerbosity`).
+- `embed.embed` can optimize with MMFF instead of UFF
+  (`Options.force_field`, `zchem embed --force-field mmff94`). A molecule
+  MMFF cannot type is then not optimized at all (RDKit's users choose UFF
+  themselves in that case); the default stays UFF.
 
 ### 3D coordinates
 
@@ -1904,6 +1979,365 @@ xyz cross: z_right 301, rd_right 15, both_wrong 19; self 1
   molecules, the reverse on 15 (the cage, resonance and perchlorate cases
   above).
 
+### Fragmentation and stereoisomers
+
+`zchem.brics` and `zchem.recap` follow `BRICS.py` and `Recap.py` step by
+step: the same environments, bond types and reactions (run through
+`reaction.zig`), the same pools of fragments keyed by canonical SMILES and
+the same order of reaction groups. `scripts/compare_fragmentation.py`
+compares them, and `zchem.stereoisomers` against `EnumerateStereoisomers`,
+on the organic molecules of the CCD (elements H, B, C, N, O, F, Si, P, S,
+Cl, Br, I; at most 60 heavy atoms). The deliberate differences:
+
+- **BRICS labels of a bond whose atoms both fit both environments.** A ring
+  carbon with ring neighbours C, C and N is both `L13` and `L15`; joined to
+  another such carbon, the bond is type 13-15 read either way round. RDKit
+  labels it by whichever mapping its matcher finds first, so
+  `BreakBRICSBonds` of `C1CCN2CCCC2(C1)C34CCCN3CCC(C)C4` puts `[13*]` on
+  one ring or the other depending on the atom order (16 and 24 of 40
+  shuffles). zchem gives `L13` to the atom of lower canonical rank.
+  `BRICSDecompose` is not affected: its reactions apply both mappings.
+- **Fragments RDKit cannot sanitize.** `BRICSDecompose` and
+  `RecapDecompose` skip such a product and then fail on it (the product
+  has no SMILES); zchem leaves the product (BRICS) or the cut (RECAP) out.
+- **RECAP's small-fragment rule** is a test on RDKit's SMILES text (with
+  `*` and then `()` removed, the text is `C`, `CC` or `CCC`), which
+  depends on where RDKit starts writing. zchem tests the structure, with
+  the four placements of dummies on a three-carbon chain that RDKit writes
+  as `*C(C)C...` taken from RDKit 2026.09.2.
+- **`FragmentOnBonds` without dummies.** The atoms of the cut bond get a
+  hydrogen; zchem puts it where the partner was. RDKit gives the mirror
+  image: `CC[C@](F)(Cl)Br` cut between the carbons is `F[C@H](Cl)Br` in
+  RDKit and `F[C@@H](Cl)Br` (the same as `[H][C@](F)(Cl)Br`) in zchem.
+  With dummies (the default, and what BRICS uses) both keep the
+  configuration.
+
+Like RDKit, a fragment keeps the stereo marks of its parent while it is
+cut further, even where they mean nothing for the fragment itself (the
+glycerol carbon of a diester after both esters are cut): the next cut can
+make them mean something again. Only the SMILES written for a fragment
+leaves them out.
+
+Stereoisomers: RDKit finds the stereo elements with `FindPotentialStereo`
+and cleans each isomer with the legacy `AssignStereochemistry`; zchem takes
+every atom that `stereo.isPotentialCenter` allows and every double bond
+outside small rings whose neighbours are distinct, tied through rings, or
+tied through branches that hold stereo, and cleans each isomer with
+`stereo.cleanup`. Elements are ordered and set relative to canonical ranks,
+so the isomers, and the subset `max_isomers` keeps, are the same for any
+atom order; RDKit draws a random subset past `maxIsomers` and yields in an
+order that depends on the input. Differences, which also show as different
+sets of standard InChI:
+
+- **Cages.** RDKit enumerates both configurations of cage atoms that have
+  only one (1- and 2-substituted adamantanes, 1,3-disubstituted
+  bicyclo[1.1.1]pentanes, bicyclo[2.2.2]octanes), so it reports two or
+  four times as many isomers; zchem's clean-up finds that inverting such a
+  mark gives the same molecule. With more than eight such marks in one
+  cage zchem's clean-up keeps them all (its limit on the joint test, see
+  `stereo.zig`), and the isomers are no longer all distinct: a cubane
+  carboxamide gives 12 (RDKit 24, truly one), a 4-amino spiro
+  adamantane-cyclohexane 8 strings for 5 molecules.
+- **Pseudo-asymmetric centres and double bonds.** The middle carbon of
+  2,3,4-trihydroxyglutaric acid is a centre (r or s) when the ends are R
+  and S, and not when they are R and R. RDKit's legacy perception has it
+  the other way round: with the ends given it writes the meso forms
+  without the mark and the chiral pair with one, and with every centre
+  enumerated (`onlyUnassigned=False`) it finds 3 isomers where there are
+  4. The same holds for a double bond whose ends are tied through
+  branches of opposite configuration (the exocyclic double bond of
+  vitamin D's A ring with its 1,3-diol enumerated: RDKit 96 isomers,
+  zchem 128, all with distinct InChI).
+- **Ring stereo of bridged systems** (9-substituted
+  bicyclo[3.3.1]nonanes, noradamantanes, phosphorylated inositols): the
+  same isomers, written with marks on different atoms (see "Ring stereo is
+  canonicalized exactly").
+
+On the 47,490 organic molecules of the CCD (2026-11), with at most 256
+isomers by RDKit's count: BRICS (leaves, `--break`), RECAP (leaves and all
+nodes) agree everywhere; BRICS with every node differs for 3 molecules
+(inositol phosphates, ring stereo written differently, same InChI once the
+dummies are replaced); stereoisomers differ for 124 of 47,482 (122 by
+InChI), all but two of them cages: in 103 RDKit counts more isomers, in
+the others the count agrees and the cage or bridged ring carries marks on
+different atoms; the two left are the cubane and spiro cases above. With
+every centre enumerated 162 of 46,005 differ (155 by InChI), the same
+classes plus 47 pseudo-asymmetric cases where zchem finds more isomers. No
+result depends on the atom order (two shuffles per molecule).
+
+Not implemented: `tryEmbedding`, `onlyStereoGroups`, the `rand` option,
+atropisomers and non-tetrahedral stereo, `BRICSBuild`.
+
+### RDKit's descriptor list
+
+`rdkit_descriptors` (`src/descriptor_list.zig`, `zchem desc --rdkit`) gives
+the 217 descriptors of `Descriptors.CalcMolDescriptors` of RDKit 2026.09.2
+under their names and in the order of `Descriptors._descList`; 88 of them
+existed before (one by one, in `descriptors`, `crippen`, `topological`, `qed`
+and `surface`) and 129 are new: the 85 `fr_*` counts, `MaxEStateIndex` and
+its three relatives, `EState_VSA1` to `11`, `VSA_EState1` to `10`,
+`BCUT2D_*`, the four partial-charge extremes, `FpDensityMorgan1` to `3`,
+`Ipc`, `AvgIpc`, `Phi` and `SPS`. A descriptor RDKit cannot compute (it
+raises, and `CalcMolDescriptors` returns `None`) is NaN, an empty cell in the
+table.
+
+`scripts/compare_descriptor_list.py` compares all of them on the ordinary
+organic molecules of the CCD (47,892: H, B, C, N, O, F, Si, P, S, Cl, Br, I,
+at most 70 heavy atoms) with a relative tolerance of 1e-6. 207 of 217 agree
+on every molecule. The rest:
+
+- `SPS` (about 750 molecules, 1.6%). RDKit's `FindMolChiralCenters` is called
+  with `useLegacyImplementation=False`, the new stereo perception, which
+  flags ring and bridgehead atoms that are centres only together with
+  another atom of the ring (1,4-disubstituted cyclohexanes, the CH and the
+  substituted atoms of an adamantane). zchem counts the centres of its own
+  perception, as in "Stereocentre counts", and does not flag these. Run on
+  RDKit's legacy perception the same function agrees with zchem on all of
+  them. Potential stereo double bonds (`FindPotentialStereoBonds`) are found
+  from symmetry classes where RDKit compares CIP ranks, and no difference
+  shows.
+- `RingCount`, `NumAliphaticRings`, `NumAliphaticHeterocycles`,
+  `NumHeterocycles`, `NumSaturatedRings`, `NumSaturatedHeterocycles` and
+  `fr_bicyclic`: cages and macrocycles whose relevant cycles differ from
+  RDKit's symmetrized set, see "Ring counts" (432 + 7 + 7 + 7 + 1 + 1 + 6
+  molecules, the same few hundred cages and cyclic peptides).
+- `NumAtomStereoCenters` (7) and `NumUnspecifiedAtomStereoCenters` (3):
+  `[PH2]`, `[P+]` groups and the ring atoms of "Stereocentre counts".
+
+Notes on single descriptors:
+
+- `BCUT2D_*` run on the heavy atoms only: hydrogen atoms that zchem's reader
+  keeps (the geometry of a double bond, an isotope, a lone `[H]` or `[H+]`)
+  are removed before the Burden matrix is built, as `removeAllHs` does.
+
+- `Ipc` and `AvgIpc` expand the characteristic polynomial of the adjacency
+  matrix from its eigenvalues, multiplied out in order of increasing
+  magnitude, which is what RDKit 2026.09.2 does (the older Faddeev-LeVerrier
+  recursion lost every digit beyond about 80 atoms and is gone). The
+  eigenvalues come from `mordred/eigen.zig`, not LAPACK; the coefficients agree
+  to better than 1e-9 relative on all molecules tried, chains of 120 and 200
+  atoms included.
+- `MaxPartialCharge` and friends take Python's `min` and `max` over the
+  Gasteiger charges, which lets a NaN charge through only when it comes last
+  (boron compounds).
+- `BCUT2D` raises in RDKit for bonds that are not single, double, triple or
+  aromatic (dative, zero-order); zchem returns NaN for the eight values.
+- `fr_*` counts are unique matches limited to 1000 per pattern, as
+  `GetSubstructMatches` does by default.
+- `FpDensityMorgan` is the number of distinct environments of the unfolded
+  Morgan count fingerprint over the heavy atoms.
+- `qed`, `MolLogP` and the VSA families are the ones the `desc` command
+  already had; the E-state indices use the same breadth-first distances
+  RDKit takes from `GetDistanceMatrix`, with hydrogens as counts.
+
+### Core replacement
+
+`rgroup.zig` (`ReplaceCore`, `ReplaceSidechains`, `DeleteSubstructs`,
+`ReplaceSubstructs`); `scripts/compare_rgroups.py --only replace` checks
+them.
+
+- RDKit's `ReplaceCore` and `ReplaceSidechains` use the first match its
+  search finds, and number the dummies of several side chains on one core
+  atom in atom order; both depend on the atom order. zchem tries every
+  match and keeps the result with the smallest canonical SMILES, and
+  orders side chains on one core atom by canonical rank. The script
+  accepts any result RDKit gives for some match or some renumbering of the
+  molecule; the rest (the `core` and `sidechains` columns) are results with
+  the same pieces but other label numbers, mostly gem substituents and
+  symmetric cores whose other labellings no renumbering tried produced
+  (`core_nolabel` is 0, `sidechains_nolabel` lists matches of a symmetric
+  core that put a charged side chain on another ring position).
+- `ReplaceSubstructs` bonds the replacement's connection point to the
+  neighbours of the first matched atom. RDKit appends that bond to each
+  neighbour's bond list, which inverts a stereocentre whenever the old bond
+  was not the neighbour's last; zchem puts the new bond where the old one
+  was, so the configuration is kept (`[C@H](Cl)` replaced by `*` stays the
+  same centre). The script's `subst_all_stereo` and `subst_stereo` are
+  these; where an RDKit reaction can express the same replacement it agrees
+  with zchem (`subst_all_stereo_confirmed`), except for a few methoxy
+  replacements where the reaction itself loses the configuration. Of
+  several mappings of one set of matched atoms, zchem uses the one whose
+  first atom has the lowest canonical rank (RDKit: the first found), and
+  products are sorted by SMILES.
+- A bracket atom (hydrogen count fixed) that loses a neighbour keeps its
+  hydrogens and gets an unpaired electron, as in RDKit (`[C@H]` without its
+  chlorine is `[CH]`). Cis/trans marks whose reference atom is removed are
+  dropped, as RDKit's `removeAtom` drops them; a reference atom replaced by
+  a dummy keeps the mark.
+- The results are not sanitized (as in RDKit): an aromatic atom cut out of
+  its ring stays aromatic. zchem's writer leaves the bond between such an
+  atom and a dummy unmarked, which zchem reads back as aromatic and RDKit
+  as single.
+
+### R-group decomposition
+
+`rgroup_decomp.zig` follows RDKit's `RGroupDecompose` with its defaults
+(automatic labels, `GreedyChunks` with chunks of five, `Match` score,
+`removeAllHydrogenRGroups`, chirality used in matching): the candidate
+matches (the fewest new labels first), the score of `RGroupScorer::
+matchScore` including its linker term and the way its statistics carry
+from chunk to chunk, the tie breaks of `breakTies` (user labels filled,
+fewest new labels, heavy groups at the earlier labels, including RDKit's
+reading of its per-label counts in map order), and the final numbering of
+new labels. `scripts/compare_rgroups.py --only rgd` runs both on groups of
+molecules that share a Murcko scaffold, the scaffold being the core.
+
+- RDKit's last tie break prefers the combination of matches its search
+  found last, which depends on the atom order of the molecules (RDKit puts
+  O at R1 for `OC1CCC(N)C1` but at R2 for `NC1CCC(O)C1`). zchem takes the
+  combination whose R groups, as canonical SMILES label by label, sort
+  first. The script's `rd_order` lists groups where RDKit changes its
+  answer when its molecules are renumbered; most of the remaining `rows`
+  differences are ties of the same kind that renumbering did not show
+  (symmetric cores, which substituent goes to which of two equivalent
+  positions). `rgroups`, the R groups of each molecule without their
+  labels, is 0.
+- Identical decompositions from different matches are merged, but RDKit's
+  count of matches is kept for its decisions (when a chunk is processed
+  early, whether there is a tie).
+- The fragments of one R group are scored in the order of their SMILES,
+  not in the order RDKit's fragment search returns them.
+- The core in each row is built from the molecule's atoms. A cis/trans mark
+  of a core double bond is kept relative to a core atom (or a user
+  attachment point) on each side, whichever is present; RDKit keeps it only
+  if its own reference atom is such an atom, which depends on how the SMILES
+  was written (`core_stereo` in the script).
+- Molecules are matched without explicit hydrogens; an attachment point on
+  a core atom with several hydrogens has one way to take one. A substituent
+  bonded twice to the same core atom keeps one label (RDKit adds labels).
+  Atom maps on core atoms other than terminal dummies are ignored, unlabelled
+  terminal dummies are numbered after the labelled ones, and the bond to an
+  attachment point is not checked. Multiple cores, tautomer cores, MCS
+  alignment, the `Exhaustive` and `GA` strategies and the fingerprint
+  variance score are not implemented.
+
+### Matched molecular pairs
+
+`mmpa.zig` follows `rdMMPA.FragmentMol` (`MMPA.cpp`);
+`scripts/compare_rgroups.py --only mmpa` compares the sets of (core, side
+chains) per molecule, with labels renamed so that each attachment point is
+named by its side chain.
+
+- RDKit drops a fragmentation whose pieces (by a hash of atoms and bonds,
+  without labels or stereo) equal those of one found before, even when the
+  pieces are joined differently (in `CC(=O)C(F)(F)C(F)(F)F` with two
+  fluorines cut, the acyl group on the CF2 or on the CF carbon). It keeps
+  whichever came first, which depends on the atom order. zchem keeps both
+  (`rd_dedup` in the script: zchem has more, and nothing RDKit lacks).
+- Labels are numbered in the order of zchem's canonical SMILES of the side
+  chains (RDKit: its own canonical order), so `[*:1]` and `[*:2]` can be
+  swapped, on core and side chains alike.
+- The remaining differences are stereo marks on phosphorus and sulfur
+  (`stereo`): marks RDKit writes on tetrahedral P and S of phosphates and
+  sulfinic acids, which the two toolkits read back differently.
+
+### Resonance structures
+
+`resonance.zig` is a port of `ResonanceMolSupplier` (`Resonance.cpp`):
+conjugated groups, the walk over bond orders with RDKit's octet and charge
+rules (`canAddBondWithOrder`, `finalizeAtom`), the placement of non-bonded
+electrons, `checkChargesAndBondOrders` and the metric filters, with the
+four flags. `scripts/compare_rgroups.py --only resonance` compares the sets
+of structures as canonical SMILES.
+
+- RDKit starts its walk at one atom of each group, and updates the
+  statistics behind its filters (is there a structure without charge
+  separation, without a cation right of N) as structures come, never taking
+  them back when the structure that set them is later dropped for an
+  incomplete octet. Both make the result depend on the atom order: RDKit
+  gives no structure at all for `[N-]=[N+]=CC(C)=O` and two for
+  `CC(=O)C=[N+]=[N-]`. zchem walks from every atom and applies the filters
+  once all structures are known, so it gives the two for either.
+- When no structure survives (RDKit returns none for diazomethane), zchem
+  returns the molecule itself.
+- Structures that are the same molecule (the two oxygens of a carboxylate)
+  are returned once, aromaticity perceived again; they are sorted by
+  RDKit's measures (missing electrons, number of charges, charges weighted
+  by electronegativity, distances between charges) and then by SMILES,
+  not by RDKit's sums of atom and bond indices. A structure whose rings are
+  aromatic in no form (a charged fused system) is written in the Kekulé
+  form the walk stored first; that form, and so its SMILES, can still
+  depend on the atom order (one CCD molecule in 20,000). `KEKULE_ALL` is not
+  implemented, and beyond `max_structs` combinations the first in that
+  order are kept instead of RDKit's breadth-first selection.
+
+### USR, shape comparison, molecule transforms and scaffold networks
+
+`zchem.usr`, `zchem.shape`, `zchem.mol_transforms` and
+`zchem.scaffold_network` follow `USRDescriptor.cpp`, `ShapeHelpers`
+(with `UniformGrid3D.cpp` and `GridUtils.cpp`), `MolTransforms.cpp` and
+`ScaffoldNetwork.cpp`. `scripts/compare_shape.py` compares them with RDKit
+on 1,500 organic molecules (conformers embedded by RDKit, hydrogens as
+atoms, both toolkits reading the same SD files) and on 400 sets of five
+molecules. The deliberate differences and what the comparison still shows:
+
+- **USR skewness of nearly constant distributions.** The third moment is
+  the cube root of `m3 / s^3`. When the standard deviation `s` is below
+  about 0.01 (a feature class of two atoms at nearly the same distance from
+  a reference point) the value is rounding noise divided by `s`, and RDKit,
+  built with fused multiply-add, and zchem round differently: they differ
+  by up to 1e-3 in such entries. The script counts them apart
+  (`usr_ill_conditioned`, `usrcat_ill_conditioned`).
+- **USRCAT and a sulfur with four single bonds.** RDKit sets hybridization
+  while it sanitizes a Mol block, when the chiral tag that the 3D geometry
+  gave the atom is still there, and keeps it afterwards; a neutral sulfur
+  with three substituents and a hydrogen (or four substituents, all single
+  bonds) is then `SP3` and the `S^3` of the hydrophobic pattern matches it.
+  zchem computes hybridization from the finished molecule, where the mark
+  is gone and such a sulfur is `SP3D`. It only matters for these sulfurs
+  read from 3D files (`usrcat_hypervalent_s`).
+- **Van der Waals radii** come from the table in `element_data.zig`, stored
+  as single precision; `shape` rounds them to the decimals of the table so
+  the doubles are those of RDKit (a radius of 1.55 would otherwise be
+  1.5499999523 and move a grid point).
+- **`ShapeProtrudeDist` always uses a grid spacing of 0.5**, as RDKit's
+  molecule overload does (it assigns `gridSpacing = 0.5` before the call).
+- **The principal axes of `computeCanonicalTransform`** are the
+  eigenvectors of Eigen's `SelfAdjointEigenSolver` in RDKit; the sign of
+  each axis is whatever that algorithm produces. `mol_transforms.zig` repeats
+  it (Householder tridiagonalization of the 3 x 3 matrix, implicit QL
+  steps with Wilkinson shifts), so the transformed coordinates agree with
+  RDKit's to the 4 decimals of an SD file (largest difference 5e-5 over
+  1,499 molecules, with and without hydrogens), signs included. The grids
+  of the shape comparison depend on the same transform. RDKit builds
+  without Eigen use a power iteration and may differ.
+- **Setters** (`setBondLength`, `setAngleDeg`, `setDihedralDeg`) move the
+  atoms on the far side of the bond, as RDKit does: the side of `j` for a
+  length, of `k` for an angle and of `k` for a dihedral, whatever its
+  size. They raise on bonds in rings in the same cases.
+- **`shape.orientedTanimotoDist`**, putting each molecule on its principal
+  axes first, has no RDKit counterpart.
+- **Scaffold networks** are compared with RDKit 2025.9.1: `MurckoDecompose`
+  of 2026.09.2 raises ("bad any cast"), which breaks every network that
+  prunes before fragmenting. Nodes are compared as RDKit-canonical SMILES
+  (zchem writes its own canonical text), with counts, molCounts and the
+  edge multiset: the default, BRICS, generic bond, no-prune, attachments
+  only, without attachments only and all-fragments parameter sets agree for
+  every set. What differs:
+  - With `generic_bonds`, RDKit sometimes holds one all-dummy molecule
+    under two spellings (its canonical SMILES of such a molecule depends on
+    how it was made), which makes two nodes where zchem has one:
+    `network_rdkit_two_spellings` (4 of 50 sets).
+  - With `flattenChirality = false` the Murcko step of zchem
+    (`scaffold.murckoScaffold`) ends with `stereo.cleanup`, which drops
+    marks that say nothing and leaves the hydrogen the mark came with as
+    an explicit one; RDKit keeps both, and `MolToSmiles` later removes the
+    mark and the hydrogen. A ring atom that was `[C@H]` in the input can
+    therefore be written `[CH]` by zchem (1 of 50 sets). Nothing differs
+    with the default `flattenChirality = true`.
+  - `LargestFragmentChooser` is zchem's (its weight is summed exactly, see
+    "Standardization").
+  - `includeNames` takes the name from `Generator.Input.name` (there is no
+    molecule name property); `zchem network --names` reads it from the text
+    after the SMILES.
+  - Generic nodes are written with their dummy atoms aromatic and with
+    `:` bonds (`*:1:*:*:*:*:*1`), which RDKit reads back as the same
+    molecule.
+
+Not implemented: the grid operators (`|`, `&`, `+`, `-`), grid pickles
+and the grid file writer, `findGridTerminalPoints`; Gaussian shape overlays
+and `O3A`; the Boost serialization of `ScaffoldNetwork`.
+
 ### Molecular hashes, registration hash and JSON interchange
 
 `zchem.molhash` ports RDKit's `rdMolHash` (all 19 functions), `zchem.reghash`
@@ -2308,3 +2742,82 @@ penem-like triazolium compounds where zchem marks one more centre (a CH whose
 two ring arms end in a neutral and a charged aromatic nitrogen, which
 RDKit's ranking apparently does not tell apart; score 0.09 to 0.11 higher).
 A macrocycle is a ring of the SSSR zchem picked with more than eight atoms.
+
+### Layered, ErG, 2D pharmacophore and MinHash fingerprints
+
+`scripts/compare_fingerprints.py` compares these with RDKit 2026.09.2 on the
+organic molecules of the CCD (47,892; no metals, at most 70 heavy atoms),
+which both toolkits read from the same SMILES in the same atom order.
+
+- **Layered** (`fingerprint.layered`, `Chem.LayeredFingerprint`, 2048 bits):
+  identical for every molecule. Layer 5 hashes the size of the smallest ring
+  through each bond, taken from zchem's relevant cycles where RDKit uses its
+  symmetrized SSSR; the SSSR can miss the smallest ring through a bond only
+  in cages, and none of the test set shows it. Linear paths only
+  (`branchedPaths=False`), `fromAtoms`, `atomCounts`, `setOnlyBits` and query
+  molecules are not supported.
+- **ErG** (`fingerprint.erg`, `rdReducedGraphs.GetErGFingerprint`, 315
+  values): identical for every molecule (within 1e-6). The ring nodes come
+  from the relevant cycles, RDKit's from the symmetrized SSSR: one node per
+  ring of fewer than eight atoms, so a cage where the two sets differ would
+  get a different number of nodes (none in the test set). Custom atom types
+  are not supported.
+- **2D pharmacophores** (`fingerprint.pharm2d`, `Generate.Gen2DFingerprint`):
+  Gobbi-Poppinger (`Gobbi_Pharm2D.factory`, 39,972 bits) identical for every
+  molecule, as bits and as counts; the factory over `BaseFeatures.fdef`
+  (bins (0,2), (2,5), (5,8), no pruning) identical as well. Bit ids are RDKit's numbering (family combinations of
+  the sorted family names, then scaffolds of distance bins). One deliberate
+  difference: with features of several atoms (`Aromatic`,
+  `LumpedHydrophobe`), the shortest distances between three features need
+  not satisfy the triangle inequality, and with `trianglePruneBins` (the
+  default) their scaffold may have no bit. RDKit then raises `IndexError` for
+  the whole molecule (the RDKit Book's example factory, bins (0,2), (2,5),
+  (5,8), fails on dopamine); zchem leaves that one pharmacophore out.
+  `pharm2d.base` therefore builds the `BaseFeatures` factory without pruning,
+  and the comparison uses `trianglePruneBins=False` on both sides.
+  Only shortest-path distances exist (RDKit has no other), without bond
+  orders (`includeBondOrder`).
+- **MHFP and SECFP** (`fingerprint.mhfp`, `rdMHFPFingerprint.MHFPEncoder`):
+  these hash SMILES strings (rings, and atom environments of radius 1 to 3
+  written from their centre atom), so they agree only if every string is
+  RDKit's character for character. zchem's own canonical SMILES are not
+  (see "Canonical SMILES strings differ"); `fingerprint_mhfp_smiles.zig`
+  ports RDKit's canonical ranking (`new_canon`), canonical traversal and atom
+  and bond writers for these fragments, with RDKit's fragment conventions:
+  atoms keep stale properties (a bracket hydrogen stays explicit, other
+  hydrogen counts are recomputed for the fragment), aromatic flags stay on
+  atoms whose ring was cut, and charges compare as unsigned numbers in the
+  ranking. RDKit's fragment SMILES are not independent of atom order: the
+  ranking ignores aromaticity, so a `C` and a `c` that are otherwise alike
+  tie and are told apart by their position in the fragment, which is their
+  position in RDKit's copy of the molecule renumbered by its own canonical
+  ranks (with chirality and legacy E/Z labels). zchem reproduces that order.
+  Remaining differences, by class (MHFP: 406 of 47,892 molecules, SECFP
+  405):
+  - Ring double bonds with E/Z stereo in rings of eight or more atoms. RDKit
+    writes ring shingles isomeric and puts `/` and `\` on such rings
+    (`C1/C=C\CCCCC1`); zchem writes them without directions. Porting
+    `Canon::canonicalizeDoubleBonds` and the legacy stereo clean-up of the
+    fragment would close this. 401 molecules (natural-product macrocycles,
+    macrocyclic peptides and the like); their other shingles agree.
+  - Atoms whose stereo marks RDKit and zchem treat differently, through the
+    hydrogen convention: RDKit's clean-up makes the bracket hydrogen of a
+    removed mark implicit (`C[C@H](C)C` reads as `CC(C)C`). zchem does not
+    keep that distinction, so MHFP treats every unmarked uncharged,
+    non-aromatic atom with exactly one bracket hydrogen and no radical that
+    way, which also catches a `[CH]` written without a mark (RDKit keeps
+    that one in brackets). Elements outside the organic subset keep their
+    bracket hydrogens (`[SiH]`). Where the two toolkits keep different
+    marks the shingles differ: 4 molecules, the charged bicyclic
+    triazolium carbon of "Stereocentre counts".
+  - Rings: the ring shingles come from the relevant cycles, RDKit's from the
+    symmetrized SSSR. One molecule, a cyclodextrin whose macrocycle has
+    many alternative rings of the same size.
+  Isomeric and Kekule shingles and `min_radius` 0 are not supported.
+- **Similarity**: Tversky, cosine, Kulczynski, McConnaughey, Sokal, Russel
+  and Braun-Blanquet on bit vectors and Tversky on counts agree with
+  `DataStructs` within 1e-9 on every pair of the comparison (each molecule
+  against the first, Morgan radius 2, 2048 bits and unfolded counts). RDKit
+  defines no other measure on count vectors. The count Tversky returns 0
+  for a (nearly) zero denominator where the bit version returns 1, as in
+  RDKit.
