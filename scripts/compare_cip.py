@@ -23,6 +23,17 @@ Molecules on which RDKit raises (digraph too large, iteration limit) or does
 not return within `--timeout` seconds are counted as `rdkit_error` and left
 out of the categories above.
 
+Order independence, zchem against itself: every atom gets an atom-map number
+(RDKit rewrites the SMILES for that), `zchem canon --shuffle` writes the
+molecule in other atom orders, and `zchem cip` must give the atom or bond
+with the same map numbers the same descriptor in each of them.
+`order_dependent` counts the molecules where it does not and must stay at 0.
+`not_read_back` counts shuffled SMILES that zchem cannot read again, which is
+a fault of the SMILES writer or reader and not of the descriptors.
+Map numbers keep marks alive that stereo perception would otherwise drop
+(two ligands that differ in nothing else), so this sees a few more units,
+reported as `?`, than the comparison with RDKit.
+
 Oracle 2, with `--ccd components.cif.gz`: the wwPDB Chemical Component
 Dictionary. The SMILES file must carry the component id in its second column,
 as `scripts/extract_ccd_smiles.py` writes it. The dictionary holds three
@@ -51,7 +62,7 @@ Usage:
     uv run scripts/compare_cip.py FILE.smi [--ccd components.cif.gz]
                                   [--limit N] [--zchem PATH] [--out DIR]
                                   [--rdkit-budget N] [--timeout SECONDS]
-                                  [--jobs N]
+                                  [--jobs N] [--shuffle SEEDS]
 """
 
 from __future__ import annotations
@@ -107,9 +118,7 @@ def run_zchem(zchem: Path, smiles: list[str]) -> list[Units | None]:
     )
     if proc.returncode not in (0, 2):
         sys.exit(f"zchem cip failed:\n{proc.stderr[:2000]}")
-    failed = {
-        int(m.group(1)) for m in re.finditer(r"^line (\d+):", proc.stderr, re.MULTILINE)
-    }
+    failed = {int(m.group(1)) for m in re.finditer(r"^line (\d+):", proc.stderr, re.MULTILINE)}
     lines = proc.stdout.split("\n")[: len(smiles)]
     if len(lines) != len(smiles):
         sys.exit(f"zchem cip wrote {len(lines)} lines for {len(smiles)} molecules")
@@ -124,6 +133,79 @@ def run_zchem(zchem: Path, smiles: list[str]) -> list[Units | None]:
             labels[unit_key(unit)] = label
         out.append(labels)
     return out
+
+
+MAPPED_ATOM = re.compile(r"\[[^\]]*:(\d+)\]")
+
+
+def run_shuffle(zchem: Path, smiles: list[str], seed: str) -> list[str]:
+    """The molecules rewritten in another atom order; "" where zchem failed."""
+    proc = subprocess.run(
+        [str(zchem), "canon", "--shuffle", seed],
+        input="\n".join(smiles) + "\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode not in (0, 2):
+        sys.exit(f"zchem canon --shuffle failed:\n{proc.stderr[:2000]}")
+    lines = proc.stdout.split("\n")[: len(smiles)]
+    if len(lines) != len(smiles):
+        sys.exit(f"zchem canon wrote {len(lines)} lines for {len(smiles)} molecules")
+    return [line.split("\t", 1)[0].strip() for line in lines]
+
+
+def by_map_number(smiles: str, labels: Units) -> Units | None:
+    """Labels keyed by atom-map numbers instead of atom indices; None when
+    the atoms of the SMILES and the indices do not correspond."""
+    maps = MAPPED_ATOM.findall(smiles)
+    out: Units = {}
+    try:
+        for key, label in labels.items():
+            if key[0] == "a":
+                out[f"a{maps[int(key[1:])]}"] = label
+            else:
+                a, b = sorted(int(maps[int(x)]) for x in key[1:].split("-"))
+                out[f"b{a}-{b}"] = label
+    except IndexError:
+        return None
+    return out
+
+
+def order_dependence(zchem: Path, mapped: list[str | None], seeds: list[str]) -> tuple[int, list[str], list[str]]:
+    """Molecules checked, a line for each molecule whose descriptors change
+    with the atom order, and a line for each molecule that zchem cannot read
+    back from its own shuffled SMILES (a fault of the writer or the reader,
+    not of the descriptors)."""
+    smiles = [s for s in mapped if s]
+    variants = [smiles] + [run_shuffle(zchem, smiles, seed) for seed in seeds]
+    labels = [run_zchem(zchem, [s or "?" for s in variant]) for variant in variants]
+    checked = 0
+    dependent = []
+    unreadable = []
+    for i, smi in enumerate(smiles):
+        reference = labels[0][i]
+        if reference is None:
+            continue
+        reference = by_map_number(smi, reference)
+        if reference is None:
+            continue
+        checked += 1
+        for variant, got in zip(variants[1:], labels[1:]):
+            units = by_map_number(variant[i], got[i]) if got[i] is not None else None
+            if units == reference:
+                continue
+            if units is None:
+                unreadable.append(f"{smi}\t{variant[i]}")
+                break
+            diff = " ".join(
+                f"{k}:{reference.get(k, '-')}/{units.get(k, '-')}"
+                for k in sorted(set(reference) | set(units))
+                if reference.get(k) != units.get(k)
+            )
+            dependent.append(f"{smi}\t{variant[i]}\t{diff}")
+            break
+    return checked, dependent, unreadable
 
 
 def rdkit_units(mol: Chem.Mol, budget: int) -> tuple[Units, str]:
@@ -298,9 +380,7 @@ def smiles_skeleton(mol: Chem.Mol) -> Chem.Mol:
         copy.SetNoImplicit(True)
         skeleton.AddAtom(copy)
     for bond in mol.GetBonds():
-        skeleton.AddBond(
-            bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), Chem.BondType.SINGLE
-        )
+        skeleton.AddBond(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), Chem.BondType.SINGLE)
     return skeleton.GetMol()
 
 
@@ -315,18 +395,14 @@ def with_symmetry_classes(skeleton: Chem.Mol) -> Chem.Mol:
     return skeleton
 
 
-def mappings(
-    mol: Chem.Mol, skeleton: Chem.Mol, max_matches: int
-) -> list[tuple[int, ...]]:
+def mappings(mol: Chem.Mol, skeleton: Chem.Mol, max_matches: int) -> list[tuple[int, ...]]:
     """Ways of laying the SMILES atoms onto the component's atoms."""
     query = smiles_skeleton(mol)
     if query.GetNumAtoms() != skeleton.GetNumAtoms():
         return []
     query = with_symmetry_classes(query)
     target = with_symmetry_classes(Chem.Mol(skeleton))
-    return list(
-        target.GetSubstructMatches(query, uniquify=False, maxMatches=max_matches)
-    )
+    return list(target.GetSubstructMatches(query, uniquify=False, maxMatches=max_matches))
 
 
 def remap(units: Units, mapping: tuple[int, ...]) -> Units:
@@ -350,9 +426,7 @@ def agreement(mapped: Units, reference: Units) -> int:
     return sum(reference.get(k) == v for k, v in mapped.items())
 
 
-def best_mapping(
-    units: Units, reference: Units, matches: list[tuple[int, ...]]
-) -> Units:
+def best_mapping(units: Units, reference: Units, matches: list[tuple[int, ...]]) -> Units:
     best: Units = {}
     best_score = -1
     for mapping in matches:
@@ -409,6 +483,21 @@ def label_task(smiles: str) -> dict | None:
     return {"units": units, "error": error}
 
 
+def map_number_task(smiles: str) -> str | None:
+    """The SMILES with an atom-map number on every atom; None when RDKit
+    cannot read it or it has hydrogen atoms (which zchem may remove, shifting
+    the indices)."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None or any(atom.GetAtomicNum() == 1 for atom in mol.GetAtoms()):
+        return None
+    for atom in mol.GetAtoms():
+        atom.SetAtomMapNum(atom.GetIdx() + 1)
+    try:
+        return Chem.MolToSmiles(mol, canonical=False)
+    except Exception:  # noqa: BLE001 - not a molecule this check can use
+        return None
+
+
 def mapping_task(smiles: str, z: Units, units: Units, comp: Component) -> dict:
     """Descriptors of both toolkits in the component's atom numbering."""
     built = ccd_skeleton(comp)
@@ -462,16 +551,21 @@ def main() -> None:
         help="seconds RDKit gets per molecule before it is given up on (default 60)",
     )
     parser.add_argument("--jobs", type=int, default=multiprocessing.cpu_count())
+    parser.add_argument(
+        "--shuffle",
+        default="1,2",
+        help="seeds of the atom orders for the order-independence check, '' to skip it (default 1,2)",
+    )
     args = parser.parse_args()
+    seeds = [s for s in args.shuffle.split(",") if s]
 
     records = read_smiles(args.file, args.limit)
     smiles = [s for s, _ in records]
     zchem = run_zchem(args.zchem, smiles)
     components = read_ccd(args.ccd, {name for _, name in records}) if args.ccd else {}
-    pool = multiprocessing.Pool(
-        args.jobs, init_worker, (args.rdkit_budget, args.max_matches)
-    )
+    pool = multiprocessing.Pool(args.jobs, init_worker, (args.rdkit_budget, args.max_matches))
     try:
+        with_maps = pool.map(map_number_task, smiles, chunksize=256) if seeds else []
         results = collect(
             [pool.apply_async(label_task, (smi,)) for smi in smiles],
             args.timeout,
@@ -480,20 +574,11 @@ def main() -> None:
         jobs = []
         for (smi, name), z, result in zip(records, zchem, results):
             comp = components.get(name)
-            if (
-                comp is None
-                or z is None
-                or result is None
-                or result["error"] == "timeout"
-            ):
+            if comp is None or z is None or result is None or result["error"] == "timeout":
                 jobs.append(None)
             else:
-                jobs.append(
-                    pool.apply_async(mapping_task, (smi, z, result["units"], comp))
-                )
-        for result, mapped in zip(
-            results, collect(jobs, args.timeout, {"mapping_timeout": True})
-        ):
+                jobs.append(pool.apply_async(mapping_task, (smi, z, result["units"], comp)))
+        for result, mapped in zip(results, collect(jobs, args.timeout, {"mapping_timeout": True})):
             if result is not None and mapped is not None:
                 result.update(mapped)
     finally:
@@ -557,6 +642,18 @@ def main() -> None:
     ):
         mols = "" if category == "same" else f" / {molecules[category]}"
         print(f"  {category:14s} {units[category]}{mols}")
+
+    # -- atom order --------------------------------------------------------
+    if seeds:
+        checked, dependent, unreadable = order_dependence(args.zchem, with_maps, seeds)
+        print(f"order independence over {len(seeds)} shuffled atom orders (molecules):")
+        print(f"  checked         {checked}")
+        print(f"  order_dependent {len(dependent)}")
+        print(f"  not_read_back   {len(unreadable)}")
+        for line in dependent:
+            note("order_dependent", line)
+        for line in unreadable:
+            note("not_read_back", line)
 
     # -- CCD ---------------------------------------------------------------
     if args.ccd:
@@ -636,12 +733,8 @@ def main() -> None:
                 else:
                     verdict = "ccd_undecided"
                 tiebreak[verdict] += 1
-                pairs = " ".join(
-                    f"{k}:{a}/{b}" for k, (a, b) in sorted(disagreements[i].items())
-                )
-                note(
-                    verdict, f"{smi}\t{name}\t{pairs}\tzchem={z_score}\trdkit={r_score}"
-                )
+                pairs = " ".join(f"{k}:{a}/{b}" for k, (a, b) in sorted(disagreements[i].items()))
+                note(verdict, f"{smi}\t{name}\t{pairs}\tzchem={z_score}\trdkit={r_score}")
 
         print(f"components found in the CCD: {n_ccd}")
         print("CCD atom and bond tables, unit by unit")
@@ -657,9 +750,7 @@ def main() -> None:
         )
         print("CCD tables, descriptor counts per component equal:")
         print(f"  zchem {counts['zchem']}, RDKit {counts['rdkit']} of {n_ccd}")
-        print(
-            "systematic names with as many descriptors as the SMILES has marks, counts equal:"
-        )
+        print("systematic names with as many descriptors as the SMILES has marks, counts equal:")
         for program in sorted({k.split("_")[0] for k in names}):
             print(
                 f"  {program}: zchem {names[f'{program}_zchem']}, RDKit {names[f'{program}_rdkit']} "

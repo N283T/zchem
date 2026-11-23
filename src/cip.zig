@@ -11,7 +11,8 @@
 //! Sequence rules, applied in this order:
 //!
 //! - 1a: higher atomic number first; duplicate atoms in mancude rings carry
-//!   the averaged atomic number of their neighbours
+//!   the averaged atomic number of their neighbours, so that the result does
+//!   not depend on the Kekule structure
 //! - 1b: a ring-closure duplicate whose original is closer to the root first
 //!   (the 2018 proposal, not the wording of the 2013 recommendations)
 //! - 2: higher atomic mass first, where an atom without mass number has its
@@ -94,7 +95,8 @@ pub const Options = struct {
     max_nodes: u32 = 100_000,
     /// Ligand comparisons that the stereo marks of one molecule may use
     /// together, not counting the first `preliminary_comparisons` of each.
-    /// When they are used up the remaining marks are reported as `unknown`.
+    /// They are split evenly among the marks that need them; a mark that
+    /// cannot be settled within its share is reported as `unknown`.
     /// Highly symmetric cages need a number that grows exponentially with
     /// their size. The default is about a second of work; of 98,000 CCD
     /// SMILES, 50 need more than 100,000 comparisons and the costliest
@@ -214,6 +216,9 @@ const MancudeType = enum {
     cv3d3_minus,
     /// -[O+]=
     ov3d2_plus,
+    /// Not in RDKit's table: any other atom whose double bond was placed by
+    /// kekulization (see `fractionalAtomicNumbers`).
+    kekule,
     other,
 };
 
@@ -222,6 +227,16 @@ const MancudeType = enum {
 /// depend on the Kekule structure chosen, so it gets the mean of the atom's
 /// ring-system neighbours instead; an anionic system (cyclopentadienide)
 /// spreads its extra bond over all members.
+///
+/// Deliberate deviation from RDKit, whose table of atom types stops at C, N
+/// and O+ environments (and their heavier congeners). An aromatic atom it
+/// leaves out and that holds a double bond of the Kekule structure (`[s+]`,
+/// `[se+]`, aromatic boron, `*`) keeps a whole ring out of the averaging, and
+/// the duplicates then depend on which Kekule structure was picked: on atom
+/// order here, on the canonical kekulization in RDKit. Such an atom is
+/// typed as well, so its ring is averaged like any other mancude ring. The
+/// same goes for a ring of carbon with aromatic Si or Ge, which RDKit skips
+/// as if it were carbocyclic.
 fn fractionalAtomicNumbers(allocator: Allocator, mol: *const Mol, orders: []const i8, in_ring: []const bool) Allocator.Error![]Frac {
     const n = mol.numAtoms();
     const fracs = try allocator.alloc(Frac, n);
@@ -238,6 +253,7 @@ fn fractionalAtomicNumbers(allocator: Allocator, mol: *const Mol, orders: []cons
         // next, anything else far above.
         var btypes: u32 = a.totalHs();
         var ring = false;
+        var kekule_double = false;
         for (mol.bondsOf(atom)) |bi| {
             btypes += switch (orders[bi]) {
                 1 => 0x1,
@@ -245,6 +261,7 @@ fn fractionalAtomicNumbers(allocator: Allocator, mol: *const Mol, orders: []cons
                 else => 0x1000000,
             };
             ring = ring or in_ring[bi];
+            if (orders[bi] == 2 and in_ring[bi] and mol.bonds.items[bi].order == .aromatic) kekule_double = true;
         }
         if (!ring) continue;
         const q = a.formal_charge;
@@ -252,6 +269,9 @@ fn fractionalAtomicNumbers(allocator: Allocator, mol: *const Mol, orders: []cons
             6, 14, 32 => {
                 if (q == 0 and btypes == 0x0102) {
                     types[i] = .cv4d3;
+                    // An aromatic Si or Ge is no carbon for the shortcut
+                    // below (RDKit takes it for one).
+                    if (a.atomic_num != 6 and kekule_double) any = true;
                 } else if (q == -1 and btypes == 0x0003) {
                     types[i] = .cv3d3_minus;
                     any = true;
@@ -276,6 +296,10 @@ fn fractionalAtomicNumbers(allocator: Allocator, mol: *const Mol, orders: []cons
                 }
             },
             else => {},
+        }
+        if (types[i] == .other and kekule_double) {
+            types[i] = .kekule;
+            any = true;
         }
     }
     // A purely carbocyclic system needs no averaging: every duplicate is a
@@ -716,9 +740,10 @@ const all_rules = [_]Rule{
 const constitutional_rules = all_rules[0..3];
 
 /// The rules used to order the ligands below the pair being compared under
-/// `rule`: every rule up to and including it. A stand-in orders by itself.
+/// `rule`: every rule up to and including it. For a stand-in that is the
+/// reference sorter it belongs to (see `RefSorter`).
 fn sorterOf(rule: *const Rule) []const Rule {
-    if (rule.stand_in) return rule[0..1];
+    std.debug.assert(!rule.stand_in);
     return all_rules[0 .. @intFromEnum(rule.kind) + 1];
 }
 
@@ -839,7 +864,18 @@ const Rules = struct {
         g.depth += 1;
         defer g.depth -= 1;
         const gpa = g.ctx.gpa;
-        const sorter = sorterOf(rule);
+        // Deliberate deviation from RDKit, where the stand-in of rule 4b or 5
+        // orders the ligands below the pair by itself alone (its sorter is
+        // never replaced by the reference sorter). Like/unlike says nothing
+        // about a ligand without a descriptor, so that is no ordering: the
+        // ligands stay as the bond list has them, the positions compared
+        // below pair unrelated ligands, and the descriptor of a cage atom
+        // comes out as R, r or S depending on the atom order.
+        var ref_sorter: RefSorter = undefined;
+        const sorter = if (rule.stand_in) blk: {
+            ref_sorter = .init(rule.kind, rule.ref);
+            break :blk ref_sorter.rules();
+        } else sorterOf(rule);
         var a_queue: std.ArrayList(u32) = .empty;
         defer a_queue.deinit(gpa);
         var b_queue: std.ArrayList(u32) = .empty;
@@ -1494,24 +1530,50 @@ pub fn assign(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error
         if (!wait.*) out.set(config, desc.toLabel());
     }
 
-    var budget = options.max_comparisons;
-    for (configs, pending, 0..) |config, wait, ci| {
+    // The rest shares `max_comparisons`. Handing the whole budget to the
+    // marks one after the other would let the first hopeless one (a centre
+    // of a symmetric cage) use it all up and leave the marks behind it
+    // without a descriptor: which ones would depend on the atom order.
+    // Instead every pending mark gets the same share, and the marks that
+    // needed more are tried again with what the others left over, as long
+    // as that at least doubles their share. (RDKit has one budget for the
+    // molecule and labels nothing when it runs out.)
+    var n_pending: u64 = 0;
+    for (pending) |wait| n_pending += @intFromBool(wait);
+    var remaining = options.max_comparisons;
+    var share: u64 = 0;
+    while (n_pending > 0) {
+        const next = remaining / n_pending;
+        if (next == 0 or next < 2 * share) break;
+        share = next;
+        for (configs, pending, 0..) |config, *wait, ci| {
+            if (!wait.*) continue;
+            _ = arena.reset(.retain_capacity);
+            var budget = share;
+            const result = labelConfig(&ctx, arena.allocator(), configs, ci, .full, &budget);
+            out.comparisons += share - budget;
+            remaining -= share - budget;
+            const label: Label = if (result) |desc|
+                desc.toLabel()
+            else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.BudgetExceeded => continue,
+                // A larger share would not help.
+                error.TooManyNodes, error.TooManyNeighbors => blk: {
+                    out.gave_up += 1;
+                    break :blk .unknown;
+                },
+                error.Inconsistent => .unknown,
+            };
+            out.set(config, label);
+            wait.* = false;
+            n_pending -= 1;
+        }
+    }
+    for (configs, pending) |config, wait| {
         if (!wait) continue;
-        _ = arena.reset(.retain_capacity);
-        const before = budget;
-        const result = labelConfig(&ctx, arena.allocator(), configs, ci, .full, &budget);
-        out.comparisons += before - budget;
-        const label: Label = if (result) |desc|
-            desc.toLabel()
-        else |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.TooManyNodes, error.BudgetExceeded, error.TooManyNeighbors => blk: {
-                out.gave_up += 1;
-                break :blk .unknown;
-            },
-            error.Inconsistent => .unknown,
-        };
-        out.set(config, label);
+        out.gave_up += 1;
+        out.set(config, .unknown);
     }
     return out;
 }
@@ -1643,6 +1705,95 @@ test "limits give up on a mark instead of running away" {
         try testing.expectEqual(Label.unknown, labels.atoms[3]);
         try testing.expectEqual(Label.S, labels.atoms[64]);
     }
+}
+
+/// Writes the molecule in other atom orders and expects every atom and bond
+/// to keep its descriptor. Atom-map numbers say which atom is which.
+fn expectOrderIndependent(smiles: []const u8, options: Options) !void {
+    const root = @import("root.zig");
+    var m = try root.parseSmiles(testing.allocator, smiles, .{});
+    defer m.deinit();
+    var expected = try assign(testing.allocator, &m, options);
+    defer expected.deinit();
+    for (m.atoms.items, 1..) |*a, number| a.atom_map = @intCast(number);
+
+    var seed: u64 = 1;
+    while (seed <= 6) : (seed += 1) {
+        const shuffled = try root.writeSmiles(testing.allocator, &m, .{ .shuffle_seed = seed });
+        defer testing.allocator.free(shuffled);
+        errdefer std.debug.print("smiles: {s}\nshuffled: {s}\n", .{ smiles, shuffled });
+        var other = try root.parseSmiles(testing.allocator, shuffled, .{});
+        defer other.deinit();
+        var got = try assign(testing.allocator, &other, options);
+        defer got.deinit();
+        try testing.expectEqual(expected.gave_up, got.gave_up);
+        for (other.atoms.items, got.atoms) |a, label| {
+            try testing.expectEqual(expected.atoms[a.atom_map - 1], label);
+        }
+        for (other.bonds.items, got.bonds) |b, label| {
+            const begin: AtomIdx = @intCast(other.atoms.items[b.begin].atom_map - 1);
+            const end: AtomIdx = @intCast(other.atoms.items[b.end].atom_map - 1);
+            try testing.expectEqual(expected.bonds[m.bondBetween(begin, end).?], label);
+        }
+    }
+}
+
+test "descriptors do not depend on the Kekule structure" {
+    // Aromatic atoms outside RDKit's table of mancude atom types. The
+    // duplicate at the ring atom next to the centre is the dummy (below
+    // hydrogen) in one Kekule structure and a carbon (above it) in the
+    // other, which decides between the ring and a CH2 group. Averaged it
+    // is 3, and the ring comes first.
+    try expectLabels("Cc1cccc(*1)[C@@H]2C[C@H]2N", "7:S 9:R");
+    try expectLabels("c1ccc(*c1C)[C@@H]1C[C@H]1N", "7:S 9:R");
+    try expectLabels("CC[C@H](C)c1*cc(O)cc1", "2:S");
+    try expectLabels("[C@H](C)(CC)c1ccc(O)c*1", "0:S");
+    const cases = [_][]const u8{
+        "Cc1cccc(*1)[C@@H]2C[C@H]2N",
+        "CC[C@H](C)c1*cc(O)cc1",
+        "CC(C)[C@@H](c1ccc(Br)cb1)C2=C(O)c3ccccc3OC2=O",
+        "COC(=O)[C@H]1COCC[C@H]1c2cccc(OC)b2",
+        "C[C@H](c1cccc[s+]1)c1[s+]cccc1C",
+        "C[C@H](c1ccc[se+]c1)c1c[o+]ccc1",
+        "C[C@H](c1cccc[siH]1)c1[siH]cccc1C",
+        "C/C=C/[C@H]1C[C@@H](C)C1",
+        "O[C@H]1[C@H](O)[C@@H](O)[C@H](O)[C@@H](O)[C@H]1O",
+    };
+    for (cases) |smi| try expectOrderIndependent(smi, .{});
+}
+
+test "descriptors of cage atoms do not depend on the atom order" {
+    // The two cage neighbours of the centre with N and S have the same
+    // constitution, descriptors R and S, and the same sequence of like and
+    // unlike pairs behind them, which leaves the decision to rule 5. To see
+    // that, rule 4b has to walk the two rings below each of them in the
+    // same order. RDKit gives R or S depending on how the SMILES is
+    // written: R for the first two, S for the third.
+    try expectLabels("N[C@]1(S)[C@@H]2[C@@H]3C[C@@H]2[C@@H]31", "1:r 3:R 4:S 6:R 7:S");
+    try expectLabels("C1[C@@H]2[C@@H]3[C@](S)(N)[C@@H]2[C@H]13", "1:R 2:S 3:r 6:R 7:S");
+    try expectLabels("C1[C@H]2[C@H]3[C@]([C@H]2[C@@H]13)(N)S", "1:S 2:R 3:r 4:S 5:R");
+}
+
+test "an expensive mark does not use up the budget of the others" {
+    // The two ring centres need about 800 comparisons each, the middle
+    // centre of the pentanetriol fewer than 350. Handing out the budget in
+    // atom order would leave nothing for the triol.
+    const smiles = "OC(=O)[C@H]1CC[C@@H](CC1)O[CH](Cl)Cl.O[C@H](C)[C@@H](O)[C@H](C)O";
+    const options: Options = .{ .max_comparisons = 1_500 };
+    {
+        const parseSmiles = @import("root.zig").parseSmiles;
+        var m = try parseSmiles(testing.allocator, smiles, .{});
+        defer m.deinit();
+        var labels = try assign(testing.allocator, &m, options);
+        defer labels.deinit();
+        try testing.expectEqual(@as(u32, 2), labels.gave_up);
+        try testing.expectEqual(Label.unknown, labels.atoms[3]);
+        try testing.expectEqual(Label.unknown, labels.atoms[6]);
+        try testing.expectEqual(Label.R, labels.atoms[14]);
+        try testing.expectEqual(Label.s, labels.atoms[16]);
+        try testing.expectEqual(Label.S, labels.atoms[18]);
+    }
+    try expectOrderIndependent(smiles, options);
 }
 
 test "mancude ring systems average the atomic number of duplicates" {

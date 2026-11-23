@@ -303,7 +303,7 @@ or none for a reason that lies in the sequence rules.
 
 | SMILES of the CCD | molecules | same | different | both unknown | zchem only | RDKit only |
 |---|---|---|---|---|---|---|
-| OpenEye | 49,268 | 86,033 | 31 | 79 | 12 | 0 |
+| OpenEye | 49,268 | 86,033 | 31 | 79 | 11 | 0 |
 | CACTVS | 49,154 | 86,448 | 323 | 2 | 16 | 6 |
 
 The CACTVS set is the stronger test: it marks pseudo-asymmetric centres
@@ -333,19 +333,61 @@ Deliberate differences from RDKit:
   not to centres, where it always counts the implicit hydrogen as lowest:
   `[1H][C@H](F)Cl` is `R` for RDKit and `S` for zchem, whose ranking is
   Cl > F > H > 1H in both places.
+- Rules 4b and 5 walk a branch in the order of all the rules before them.
+  To compare two branches by their like and unlike descriptor pairs, both
+  toolkits order the ligands of every node with the earlier rules followed
+  by a stand-in rule ("like the reference descriptor first"). When that
+  stand-in has to look below two ligands, RDKit lets it order what it finds
+  there by itself alone, and like/unlike is no ordering for ligands without
+  a descriptor: they stay as the bond list has them, and the comparison then
+  pairs a CH2 of one branch with a stereocentre of the other. The descriptor
+  of the same atom comes out as `R`, `r` or `S` depending on how the SMILES
+  is written: for the carbon with N and S in
+  `N[C@]1(S)[C@@H]2[C@@H]3C[C@@H]2[C@@H]31` RDKit gives `R`, and `S` when
+  the same molecule is written `C1[C@H]2[C@H]3[C@]([C@H]2[C@@H]13)(N)S`.
+  zchem orders the lower ligands with the whole reference sorter and gives
+  `r` for every atom order: the two cage neighbours of that carbon are `R`
+  and `S` with the same pairs behind them, so rule 4b cannot tell them apart
+  and rule 5 does. It takes a fused cage to get there (the stand-in must
+  meet two ligands of the same constitution and the same descriptor whose
+  own ligands differ); no descriptor of the CCD changes, and of 120,000
+  random fused and bridged ring systems with a chirality mark on every ring
+  atom, three had a descriptor that changed with the atom order.
+- More rings count as mancude. RDKit averages the atomic number of the
+  duplicate atoms in a ring of alternating bonds only if every atom of the
+  ring is in its table of C, N and O+ environments (and Si, Ge, P, As). A
+  ring through an aromatic `[s+]`, `[se+]`, boron or `*` falls outside, and
+  its duplicates are those of one Kekule structure: with `*` (atomic number
+  0, below hydrogen) the phenyl-like ring of `CC[C@H](C)c1*cc(O)cc1` ranks
+  above or below the ethyl group depending on where the double bonds were
+  put. RDKit 2026.09 puts them in a canonical place, zchem's kekulization
+  depends on the atom order. zchem therefore treats any other
+  aromatic atom that received a double bond as a member of the mancude
+  system, like `[o+]`. A ring of carbon and aromatic Si or Ge is averaged
+  too; RDKit types Si and Ge as carbon and then skips the ring as
+  carbocyclic. No descriptor of the CCD changes.
 - A limit costs one descriptor, not the molecule. When the digraph of a mark
   outgrows 100,000 nodes (RDKit's limit too) RDKit raises an exception and
   labels nothing further; zchem reports that mark as unknown and goes on.
   RDKit has no limit on the number of comparisons unless the caller passes
   one (its documentation calls some cages "pseudo-infinite"). zchem gives
   every mark 2,000 comparisons of its own and the marks of a molecule
-  10 million more to share (about a second), after which the remaining ones
-  are unknown. `Labels.gave_up` counts them. On the CCD the comparison
-  budget is never used up (the costliest organic molecule needs 2.9 million)
-  and the node limit is hit for four marks of the CACTVS set and two of the
-  OpenEye set, all in polyoxometalate clusters for which RDKit has no
-  descriptor either. RDKit with a limit of 5 million comparisons gives up on
-  one molecule, an iron-sulfur cluster.
+  10 million more to share (about a second). The marks that need them get
+  equal shares, and those that needed more are tried again with what the
+  others left over, as long as that at least doubles their share; what is
+  still open then is unknown. `Labels.gave_up` counts them. (One budget
+  handed out in atom order would let the first hopeless mark of a cage
+  starve the ones after it, and which ones those are depends on the atom
+  order. The price is that marks which all need a little more than their
+  share all stay unknown, where the first few would have been labelled.)
+  The work a mark needs varies somewhat with the atom order, so a
+  mark close to its share can be unknown in one order and labelled in
+  another; a descriptor that is given is the same in every order. On the
+  CCD the comparison budget is never used up (the costliest organic
+  molecule needs 2.9 million) and the node limit is hit for four marks of
+  the CACTVS set and two of the OpenEye set, all in polyoxometalate clusters
+  for which RDKit has no descriptor either. RDKit with a limit of 5 million
+  comparisons gives up on one molecule, an iron-sulfur cluster.
 - Axial descriptors (M/P for allenes and atropisomers) are not assigned;
   RDKit labels atropisomer bonds.
 
