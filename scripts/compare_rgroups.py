@@ -72,6 +72,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
 import itertools
 import random
 import re
@@ -599,23 +600,31 @@ def section_rgd(args, smiles, mols, groups, report):
 
 
 def min_label_form(core: str, chains: str) -> str:
-    """The pair with its attachment labels renamed to give the smallest text."""
-    labels = sorted(
-        {int(m.group(2)) for m in LABEL_RE.finditer(core + "." + chains) if m.group(2)}
-    )
-    best = None
-    for perm in itertools.permutations(labels):
-        mapping = dict(zip(labels, perm))
-        text = (
-            canonical(relabel_text(core, mapping))
-            + ">"
-            + canonical(relabel_text(chains, mapping))
-        )
-        if best is None or text < best:
-            best = text
-    if best is None:
-        best = canonical(core) + ">" + canonical(chains)
-    return best
+    """The pair without its label numbers: each core attachment point is
+    named by the (unlabelled) side chain that goes there."""
+    chain_of: dict[int, str] = {}
+    texts = []
+    for piece in chains.split("."):
+        m = LABEL_RE.search(piece)
+        text = canonical_cached(LABEL_RE.sub("*", piece))
+        texts.append(text)
+        if m and m.group(2):
+            chain_of[int(m.group(2))] = text
+    if not core:
+        return ">" + ".".join(sorted(texts))
+    names = sorted(set(chain_of.values()))
+    rank = {t: i + 1 for i, t in enumerate(names)}
+
+    def sub(m):
+        lab = int(m.group(2)) if m.group(2) else 0
+        return f"[{rank.get(chain_of.get(lab, ''), 99)}*]"
+
+    return canonical_cached(LABEL_RE.sub(sub, core)) + ">" + ".".join(sorted(texts))
+
+
+@functools.lru_cache(maxsize=200000)
+def canonical_cached(text: str) -> str:
+    return canonical(text)
 
 
 def rdkit_mmpa(mol: Chem.Mol) -> set[str]:
@@ -637,13 +646,34 @@ def zchem_mmpa(zchem: str, lines: list[str]) -> list[set[str]]:
 def section_mmpa(args, smiles, mols, report):
     lines = smiles[: args.limit_mmpa]
     ms = mols[: args.limit_mmpa]
-    counts = {"pairs": 0, "self": 0}
+    counts = {"pairs": 0, "rd_dedup": 0, "stereo": 0, "self": 0}
     rows = {k: [] for k in counts}
     got = zchem_mmpa(args.zchem, lines)
     shuf = zchem_mmpa(args.zchem, [random_smiles(m, 3 + i) for i, m in enumerate(ms)])
+
+    def pieces(key: str) -> str:
+        """What RDKit's duplicate check sees: the pieces without labels
+        and stereo."""
+        core, chains = key.split(">")
+        core = LABEL_RE.sub("*", core)
+        return (nostereo(core) if core else "") + ">" + nostereo(chains)
+
     for s, m, g, h in zip(lines, ms, got, shuf):
         want = rdkit_mmpa(m)
         if g != want:
+            # RDKit merges results with the same pieces joined differently
+            # and keeps the first it finds.
+            if not (want - g) and {pieces(k) for k in g - want} <= {
+                pieces(k) for k in want
+            }:
+                counts["rd_dedup"] += 1
+            elif {nostereo(k.replace(">", ".").strip(".")) for k in g} == {
+                nostereo(k.replace(">", ".").strip(".")) for k in want
+            }:
+                counts["stereo"] += 1
+                rows["stereo"].append(
+                    f"{s}\tonly_z={' '.join(sorted(g - want))}\tonly_rd={' '.join(sorted(want - g))}"
+                )
             counts["pairs"] += 1
             rows["pairs"].append(
                 f"{s}\tonly_z={' '.join(sorted(g - want))}\tonly_rd={' '.join(sorted(want - g))}"

@@ -68,6 +68,7 @@ pub const diversity = @import("diversity.zig");
 pub const filter_catalog = @import("filter_catalog.zig");
 pub const rgroup = @import("rgroup.zig");
 pub const rgroup_decomp = @import("rgroup_decomp.zig");
+pub const mmpa = @import("mmpa.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

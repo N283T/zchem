@@ -28,6 +28,7 @@ const usage_text =
     \\  zchem cluster --cutoff X [options] [FILE]
     \\  zchem replace MODE [options] QUERY [FILE]
     \\  zchem rgd [options] CORE [FILE]
+    \\  zchem mmpa [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -105,6 +106,11 @@ const usage_text =
     \\           its core and R groups as SMILES, tab-separated, followed by
     \\           the rest of the input line. Unmatched molecules get empty
     \\           fields.
+    \\  mmpa     Matched molecular pair fragmentation (RDKit's FragmentMol):
+    \\           one line per way of cutting one to three acyclic single
+    \\           bonds, core and side chains with [*:n] attachment points,
+    \\           tab-separated, then the rest of the input line. The core
+    \\           is empty for a single cut.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -357,6 +363,14 @@ const usage_text =
     \\  --keep-hydrogen-rgroups
     \\                      Keep user labels that are hydrogen everywhere
     \\
+    \\Options for mmpa:
+    \\  --min-cuts N        Fewest bonds cut (default 1)
+    \\  --max-cuts N        Most bonds cut (default 3)
+    \\  --max-cut-bonds N   No fragmentation if more bonds can be cut
+    \\                      (default 20)
+    \\  --pattern SMARTS    Two-atom pattern of the bonds to cut (default
+    \\                      RDKit's [#6+0;!$(*=,#[!#6])]!@!=!#[*])
+    \\
     \\Options for ccd:
     \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
     \\                  or best (default: ideal, else model, else none)
@@ -401,7 +415,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, replace, rgd };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, replace, rgd, mmpa };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -485,6 +499,7 @@ fn run(init: std.process.Init) !u8 {
         .cluster => clusterCommand(&cli),
         .replace => replaceCommand(&cli),
         .rgd => rgdCommand(&cli),
+        .mmpa => mmpaCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -2778,4 +2793,49 @@ fn rgdCommand(cli: *Cli) !u8 {
         try out.writeByte('\n');
     }
     return status;
+}
+
+// ---------------------------------------------------------------------------
+// Matched molecular pairs
+
+const Mmpa = struct {
+    options: zchem.mmpa.Options,
+
+    fn molecule(self: *const Mmpa, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var result = try zchem.mmpa.fragmentMol(allocator, m, self.options);
+        defer result.deinit();
+        for (result.items) |f| {
+            try out.print("{s}\t{s}{s}\n", .{ f.core orelse "", f.chains, line.rest });
+        }
+    }
+
+    fn failed(_: *const Mmpa, _: Line, _: *Io.Writer) !void {}
+};
+
+fn mmpaCommand(cli: *Cli) !u8 {
+    var handler: Mmpa = .{ .options = .{} };
+    var pattern_text: ?[]const u8 = null;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--min-cuts")) {
+            handler.options.min_cuts = try cli.intValue(u32, "number", option);
+        } else if (std.mem.eql(u8, option, "--max-cuts")) {
+            handler.options.max_cuts = try cli.intValue(u32, "number", option);
+        } else if (std.mem.eql(u8, option, "--max-cut-bonds")) {
+            handler.options.max_cut_bonds = try cli.intValue(u32, "number", option);
+        } else if (std.mem.eql(u8, option, "--pattern")) {
+            pattern_text = try cli.value("a SMARTS", option);
+        } else return cli.unknownOption(option);
+    }
+    if (handler.options.min_cuts == 0 or handler.options.min_cuts > handler.options.max_cuts or handler.options.max_cuts > 16) {
+        return cli.fail("need 1 <= --min-cuts <= --max-cuts <= 16", .{});
+    }
+    var pattern: ?zchem.Query = null;
+    defer if (pattern) |*p| p.deinit();
+    if (pattern_text) |text| {
+        pattern = try commandQuery(cli, text, false);
+        if (pattern.?.numAtoms() != 2) return cli.fail("--pattern needs two atoms", .{});
+        handler.options.pattern = &pattern.?;
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
 }
