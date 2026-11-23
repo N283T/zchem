@@ -545,7 +545,7 @@ Scored with RDKit's UFF, zchem's conformers are as low as RDKit's own: the
 difference per heavy atom has a median of -0.01 kcal/mol and lies between
 -0.43 and 0.39 for 94% of the molecules, and bond lengths and angles
 deviate from the UFF values as little as RDKit's (0.011 A and 1.8 degrees on
-average). zchem took about half the time of RDKit's `EmbedMolecule` plus
+average). zchem took 50 to 60% of the time of RDKit's `EmbedMolecule` plus
 `UFFOptimizeMolecule` on this set. See "3D coordinates" in
 [docs/rdkit-differences.md](docs/rdkit-differences.md) for what differs by
 design: no torsion-angle preferences as in ETKDG, chairs and stretched

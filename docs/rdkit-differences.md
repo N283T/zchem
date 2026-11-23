@@ -1023,8 +1023,8 @@ against RDKit 2026.09.2 (ETKDGv3, then UFF with 1,000 iterations):
   bond more than 0.1 A off occurs in 9 molecules (RDKit 5), an angle more
   than 20 degrees off in 12 (RDKit 11), a contact below 1.5 A between
   atoms three or more bonds apart in none (RDKit 1).
-- **Time.** About 350 s for zchem and 660 to 750 s for RDKit on the 3,400
-  molecules, single thread, in two runs with other work going on on the
+- **Time.** 350 to 440 s for zchem and 660 to 770 s for RDKit on the 3,400
+  molecules, single thread, in three runs with other work going on on the
   machine; both figures include the molecules that fail.
 - **Determinism.** Two runs with the same seed write the same bytes.
 
