@@ -15,6 +15,7 @@ const usage_text =
     \\  zchem match [options] -f PATTERNS [FILE]
     \\  zchem convert [options] [FILE]
     \\  zchem standardize [options] [FILE]
+    \\  zchem scaffold [--generic] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -34,6 +35,10 @@ const usage_text =
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
+    \\  scaffold Write the Murcko scaffold (ring systems and the linkers
+    \\           between them, exocyclic double bonds kept) of each molecule;
+    \\           --generic makes every atom carbon and every bond single. A
+    \\           molecule without rings has an empty scaffold.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -167,7 +172,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, cip, fp, sim, ccd, standardize };
+const Command = enum { canon, desc, cip, fp, sim, ccd, standardize, scaffold };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -231,6 +236,7 @@ fn run(init: std.process.Init) !u8 {
         .sim => sim(&cli),
         .ccd => ccd(&cli),
         .standardize => standardize(&cli),
+        .scaffold => scaffold(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -1360,6 +1366,47 @@ fn standardize(cli: *Cli) !u8 {
     }
     handler.uncharger = try .init(cli.init.gpa);
     defer handler.uncharger.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
+}
+
+// ---------------------------------------------------------------------------
+
+const Scaffold = struct {
+    generic: bool = false,
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn molecule(self: *Scaffold, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var s = zchem.scaffold.murckoScaffold(allocator, m) catch |err| return self.report(err, line, out);
+        if (self.generic) {
+            s = zchem.scaffold.genericScaffold(allocator, &s) catch |err| return self.report(err, line, out);
+        }
+        try out.writeAll(try zchem.writeSmiles(allocator, &s, .{}));
+        try self.failed(line, out);
+    }
+
+    fn report(self: *Scaffold, err: zchem.scaffold.Error, line: Line, out: *Io.Writer) !void {
+        if (err == error.OutOfMemory) return err;
+        self.failures += 1;
+        try self.stderr.print("line {d}: no scaffold ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+        try self.failed(line, out);
+    }
+
+    fn failed(_: *const Scaffold, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn scaffold(cli: *Cli) !u8 {
+    var handler: Scaffold = .{ .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--generic")) {
+            handler.generic = true;
+        } else return cli.unknownOption(option);
+    }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;
