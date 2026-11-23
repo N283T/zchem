@@ -189,6 +189,65 @@ const Parser = struct {
     uses_hybridization: bool = false,
     /// How many `$(` are open.
     nesting: u32 = 0,
+    merge_hs: bool = false,
+
+    /// RDKit's `mergeQueryHs`: hydrogen atoms `[#1]` and `[H]` written as
+    /// neighbours of another atom are dropped, and the neighbour gets one
+    /// `!H0`, `!H1`, ... test per dropped atom (at least that many
+    /// hydrogens). Patterns with chirality marks are left as written.
+    fn mergeQueryHs(self: *Parser, s: *Graph) Allocator.Error!void {
+        if (s.chiral_slots.count() != 0) return;
+        const g = &s.g;
+        const n = g.atoms.items.len;
+        const allocator = self.b.allocator;
+        const is_h = try allocator.alloc(bool, n);
+        var any = false;
+        for (g.atoms.items, 0..) |a, i| {
+            is_h[i] = switch (self.b.atom_exprs.items[a.expr]) {
+                .element => |z| z == 1,
+                else => false,
+            };
+            any = any or is_h[i];
+        }
+        if (!any) return;
+        const remap = try allocator.alloc(?AtomIdx, n);
+        var next: AtomIdx = 0;
+        var out: query.GraphBuilder = .{};
+        for (g.atoms.items, 0..) |a, i| {
+            if (is_h[i]) {
+                remap[i] = null;
+                continue;
+            }
+            var h_neighbors: i32 = 0;
+            for (g.bondsOf(@intCast(i))) |bi| {
+                if (is_h[g.bonds.items[bi].other(@intCast(i))]) h_neighbors += 1;
+            }
+            var expr = a.expr;
+            var k: i32 = 0;
+            while (k < h_neighbors) : (k += 1) {
+                const test_expr = try self.b.atomExpr(.{ .range = .exactly(.h_count, k) });
+                const negated = try self.b.atomExpr(.{ .not = test_expr });
+                expr = try self.b.atomBoth(expr, negated);
+            }
+            var kept = a;
+            kept.expr = expr;
+            _ = try out.addAtom(self.b, kept);
+            remap[i] = next;
+            next += 1;
+        }
+        for (g.bonds.items) |bond| {
+            const b0 = remap[bond.begin] orelse continue;
+            const b1 = remap[bond.end] orelse continue;
+            var moved = bond;
+            moved.begin = b0;
+            moved.end = b1;
+            if (moved.stereo != .none) {
+                moved.stereo_atoms = .{ remap[bond.stereo_atoms[0]] orelse 0, remap[bond.stereo_atoms[1]] orelse 0 };
+            }
+            _ = try out.addBond(self.b, moved);
+        }
+        g.* = out;
+    }
 
     fn fail(self: *Parser, pos: usize, message: []const u8) ParseError {
         if (self.diag) |d| d.* = .{ .pos = pos, .message = message };
@@ -284,6 +343,7 @@ const Parser = struct {
         if (s.expect != .any) return self.fail(self.pos, "pattern ends where an atom is expected");
         if (s.branch_stack.items.len != 0) return self.fail(self.pos, "unclosed '('");
         if (s.rings.count() != 0) return self.fail(self.pos, "unclosed ring");
+        if (self.merge_hs) try self.mergeQueryHs(&s);
         resolveChirality(&s);
         s.g.assignBondStereoFromDirections();
         return s.g.finish(self.b, recursive);
@@ -825,8 +885,18 @@ const Parser = struct {
     }
 };
 
+pub const ParseOptions = struct {
+    /// Fold hydrogen atoms written as neighbours into hydrogen-count tests
+    /// on the atom they hang from (RDKit's `SmartsToMol` `mergeHs`).
+    merge_hs: bool = false,
+};
+
 /// Parses a SMARTS string into a query owned by `allocator`.
 pub fn parse(allocator: Allocator, smarts: []const u8, diag: ?*Diagnostic) ParseError!Query {
+    return parseWith(allocator, smarts, diag, .{});
+}
+
+pub fn parseWith(allocator: Allocator, smarts: []const u8, diag: ?*Diagnostic, options: ParseOptions) ParseError!Query {
     // Leading whitespace is skipped and the pattern ends at the next
     // whitespace, where RDKit starts reading a name.
     var begin: usize = 0;
@@ -836,7 +906,7 @@ pub fn parse(allocator: Allocator, smarts: []const u8, diag: ?*Diagnostic) Parse
 
     var b = try query.Builder.init(allocator);
     errdefer b.deinit();
-    var parser: Parser = .{ .b = &b, .input = smarts[0..end], .pos = begin, .diag = diag };
+    var parser: Parser = .{ .b = &b, .input = smarts[0..end], .pos = begin, .diag = diag, .merge_hs = options.merge_hs };
     const top = try parser.pattern(false);
     if (parser.pos != end) return parser.fail(parser.pos, "unbalanced ')'");
     var q = b.finish(top);

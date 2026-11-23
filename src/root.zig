@@ -64,6 +64,8 @@ pub const forcefield = @import("forcefield.zig");
 pub const embed = @import("embed.zig");
 pub const mordred = @import("mordred.zig");
 pub const mcs = @import("mcs.zig");
+pub const diversity = @import("diversity.zig");
+pub const filter_catalog = @import("filter_catalog.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
