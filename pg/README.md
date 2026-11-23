@@ -73,7 +73,8 @@ used as a pattern. Stereochemistry of the pattern counts only with
 
 - Conversion: `mol_from_smiles`, `try_mol_from_smiles`, `mol_to_smiles(mol,
   canonical, isomeric)`, `mol_from_ctab`, `try_mol_from_ctab`,
-  `mol_to_ctab(mol, v3000)`, `qmol_from_smarts`, `is_valid_smiles`,
+  `mol_to_ctab(mol, v3000)`, `mol_to_svg(mol [, qmol | mol])` (a drawing,
+  with the atoms a pattern matches marked), `qmol_from_smarts`, `is_valid_smiles`,
   `is_valid_ctab`, `is_valid_smarts`
 - Standardization: `mol_largest_fragment(mol, prefer_organic,
   heavy_atoms_only)`, `mol_uncharge(mol, force)`, `mol_charge_parent(mol)`,

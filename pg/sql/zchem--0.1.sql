@@ -138,6 +138,15 @@ CREATE FUNCTION mol_to_smiles(mol, canonical boolean DEFAULT true, isomeric bool
 CREATE FUNCTION mol_to_ctab(mol, v3000 boolean DEFAULT false) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 
+-- A structure drawing as an SVG element; with a pattern, the atoms it
+-- matches are marked.
+CREATE FUNCTION mol_to_svg(mol) RETURNS text
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+CREATE FUNCTION mol_to_svg(mol, qmol) RETURNS text
+    AS 'MODULE_PATHNAME', 'mol_to_svg_qmol' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 2000;
+CREATE FUNCTION mol_to_svg(mol, mol) RETURNS text
+    AS 'MODULE_PATHNAME', 'mol_to_svg_mol' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 2000;
+
 CREATE FUNCTION is_valid_smiles(text) RETURNS boolean
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION is_valid_ctab(text) RETURNS boolean

@@ -291,6 +291,17 @@ export fn zchem_mol_compute_2d_coords(handle: *MolHandle) c_int {
     return 0;
 }
 
+export fn zchem_mol_to_svg(handle: *MolHandle, highlight: ?[*]const u32, n_highlight: usize) ?[*:0]u8 {
+    clearError();
+    const marked: []const u32 = if (highlight) |h| h[0..n_highlight] else &.{};
+    const text = zchem.svg.write(gpa, &handle.mol, .{ .highlight_atoms = marked }) catch {
+        oom();
+        return null;
+    };
+    defer gpa.free(text);
+    return dupeString(text);
+}
+
 export fn zchem_mol_cip_labels(handle: *MolHandle, atoms: ?[*]u8, bonds: ?[*]u8) c_int {
     clearError();
     var labels = zchem.cip.assign(gpa, &handle.mol, .{}) catch {

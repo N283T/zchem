@@ -53,6 +53,10 @@ instead of copying it.
   atom maps, following RDKit's `rdMolStandardize`. Functional-group
   normalization, metal disconnection and tautomer canonicalization are not
   there yet
+- Structure drawings as SVG (`zchem.svg`, `zchem depict`): skeletal formula
+  with wedges, charges, isotopes and an optional substructure highlight
+
+  ![estradiol, drawn by zchem](docs/estradiol.svg)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))

@@ -43,6 +43,8 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
 - `src/sdf.zig` — SD file record reader and writer
 - `src/depict.zig` — 2D coordinate generation (`compute2DCoords`); the
   Molfile writer uses it for molecules without coordinates
+- `src/svg.zig` — structure drawings as SVG (`svg.write`): Kekule bonds,
+  wedges from `coord_stereo.wedgesFromChiralTags`, labels, highlight
 - `src/coord_stereo.zig` — stereo from wedges and coordinates, and wedges
   from chiral tags
 - `src/builder.zig` — `build`: molecule from atom and bond tables (and 3D

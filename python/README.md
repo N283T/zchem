@@ -24,6 +24,9 @@ salt.charge_parent().to_smiles()  # 'CC(=O)O': largest fragment, neutralized
 salt.fragments(), salt.largest_fragment(), salt.uncharge()
 ```
 
+`mol.to_svg(highlight=match)` draws the molecule, and in Jupyter a `Mol` shows
+as its drawing.
+
 `Mol` objects compare and hash by canonical SMILES, pickle through zchem's
 binary form, and read and write Molfiles (`from_molblock`, `to_molblock`).
 

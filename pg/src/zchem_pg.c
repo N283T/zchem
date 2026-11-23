@@ -64,6 +64,7 @@ extern int	zpg_mol_from_smiles(const char *text, size_t len, ZBytes *out);
 extern int	zpg_mol_from_ctab(const char *text, size_t len, ZBytes *out);
 extern int	zpg_mol_to_smiles(const uint8 *mol, size_t len, int canonical, int isomeric, ZBytes *out);
 extern int	zpg_mol_to_ctab(const uint8 *mol, size_t len, int v3000, ZBytes *out);
+extern int	zpg_mol_to_svg(const uint8 *mol, size_t len, const uint8 *query, size_t query_len, int kind, ZBytes *out);
 extern int	zpg_smarts_check(const char *text, size_t len);
 extern int	zpg_mol_counts(const uint8 *mol, size_t len, uint32 *atoms, uint32 *bonds);
 extern int	zpg_substruct(const uint8 *mol, size_t mol_len, const uint8 *query, size_t query_len,
@@ -383,6 +384,43 @@ mol_to_ctab(PG_FUNCTION_ARGS)
 
 	ZPG_CHECK(zpg_mol_to_ctab(V_DATA(mol), V_LEN(mol), v3000, &out));
 	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_to_svg);
+Datum
+mol_to_svg(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_svg(V_DATA(mol), V_LEN(mol), NULL, 0, 0, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+/* mol_to_svg(mol, qmol) and mol_to_svg(mol, mol): the matched atoms marked. */
+static Datum
+svg_highlighted(FunctionCallInfo fcinfo, int kind)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	struct varlena *query = ARG_VARLENA(1);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_svg(V_DATA(mol), V_LEN(mol), V_DATA(query), V_LEN(query), kind, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_to_svg_qmol);
+Datum
+mol_to_svg_qmol(PG_FUNCTION_ARGS)
+{
+	return svg_highlighted(fcinfo, ZPG_QUERY_SMARTS);
+}
+
+PG_FUNCTION_INFO_V1(mol_to_svg_mol);
+Datum
+mol_to_svg_mol(PG_FUNCTION_ARGS)
+{
+	return svg_highlighted(fcinfo, ZPG_QUERY_MOL);
 }
 
 /* --- qmol: a SMARTS pattern, stored as written -------------------------- */
