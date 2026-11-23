@@ -371,7 +371,8 @@ fn findElements(allocator: Allocator, mol: *Mol, options: Options) Allocator.Err
 
 /// A double bond that could be cis/trans: not aromatic, not in a ring
 /// smaller than eight, and one or two neighbours on each end held by single
-/// bonds.
+/// or aromatic bonds (an exocyclic double bond on an aromatic ring atom,
+/// `CN=c1sc2ccccc2n1C`, counts).
 fn isPotentialDoubleBond(mol: *Mol, info: anytype, bi: BondIdx) bool {
     const b = mol.bonds.items[bi];
     if (b.order != .double or b.is_aromatic) return false;
@@ -379,12 +380,12 @@ fn isPotentialDoubleBond(mol: *Mol, info: anytype, bi: BondIdx) bool {
     if (ring_size != 0 and ring_size < stereo.min_ring_size_for_bond_stereo) return false;
     for ([2]AtomIdx{ b.begin, b.end }) |end| {
         const atom = mol.atoms.items[end];
-        if (atom.atomic_num == 0 or atom.is_aromatic) return false;
+        if (atom.atomic_num == 0) return false;
         var n: usize = 0;
         for (mol.bondsOf(end)) |obi| {
             if (obi == bi) continue;
             const o = mol.bonds.items[obi];
-            if (o.order != .single) return false;
+            if (o.order != .single and o.order != .aromatic) return false;
             n += 1;
         }
         if (n == 0 or n > 2) return false;
@@ -502,6 +503,8 @@ test "stereoisomers" {
     try expectIsomers("CC1CCC1C", .{}, &.{ "C[C@@H]1CC[C@@H]1C", "C[C@@H]1CC[C@H]1C", "C[C@H]1CC[C@@H]1C" });
     try expectIsomers("CC=NC", .{}, &.{ "C/C=N/C", "C/C=N\\C" });
     try expectIsomers("CC=C(C)C", .{}, &.{"CC=C(C)C"});
+    // An exocyclic double bond on an aromatic ring atom.
+    try expectIsomers("CN=c1sc2ccccc2n1C", .{}, &.{ "C/N=c1/sc2ccccc2n1C", "C/N=c1\\sc2ccccc2n1C" });
     try expectIsomers("CS(=O)CC", .{}, &.{ "CC[S@@](C)=O", "CC[S@](C)=O" });
     // An AND group: the group as drawn and inverted.
     try expectIsomers("C[C@H](O)[C@@H](C)F |&1:1,3|", .{}, &.{ "C[C@H](O)[C@@H](C)F", "C[C@@H](O)[C@H](C)F" });
