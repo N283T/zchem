@@ -40,6 +40,8 @@ var pattern_generator: ?zchem.fingerprint.pattern.Generator = null;
 var maccs_generator: ?zchem.fingerprint.maccs.Generator = null;
 var crippen_model: ?zchem.crippen.Model = null;
 var uncharger: ?zchem.standardize.Uncharger = null;
+var qed_model: ?zchem.qed.Model = null;
+var feature_patterns: ?zchem.fingerprint.feature.Patterns = null;
 
 const Status = enum(c_int) {
     ok = 0,
@@ -68,6 +70,7 @@ const max_counted_matches = 1000;
 /// whose environments soon cover most of it (a lattice, a random cubic
 /// graph) at a large radius is the exception this cap is for.
 const max_morgan_bytes = 1 << 30;
+const max_atom_pair_atoms = 10_000;
 
 /// Hands out memory from `child` until `limit` bytes are in use.
 const CappedAllocator = struct {
@@ -570,6 +573,8 @@ const Standardization = enum(c_int) {
     charge_parent = 2,
     remove_stereo = 3,
     remove_isotopes = 4,
+    murcko_scaffold = 5,
+    generic_scaffold = 6,
 };
 
 /// `flags`: for `largest_fragment` 1 prefer organic, 2 heavy atoms only;
@@ -611,6 +616,11 @@ fn standardize(a: Allocator, mol: *Mol, op: Standardization, flags: c_int) zchem
         .remove_isotopes => {
             try s.removeIsotopes(a, mol);
             return mol.*;
+        },
+        .murcko_scaffold => return zchem.scaffold.murckoScaffold(a, mol),
+        .generic_scaffold => {
+            const scaffold = try zchem.scaffold.murckoScaffold(a, mol);
+            return zchem.scaffold.genericScaffold(a, &scaffold);
         },
     }
 }
@@ -689,7 +699,24 @@ const Descriptor = enum(c_int) {
     formal_charge = 14,
     num_stereocenters = 15,
     num_unspecified_stereocenters = 16,
+    qed = 17,
+    labute_asa = 18,
+    balaban_j = 19,
+    bertz_ct = 20,
+    hall_kier_alpha = 21,
+    kappa1 = 22,
+    kappa2 = 23,
+    kappa3 = 24,
+    spiro_atoms = 25,
+    bridgehead_atoms = 26,
+    amide_bonds = 27,
 };
+
+fn qedValue(a: Allocator, mol: *Mol) Allocator.Error!f64 {
+    if (qed_model == null) qed_model = try zchem.qed.Model.init(gpa);
+    if (crippen_model == null) crippen_model = try zchem.crippen.Model.init(gpa);
+    return qed_model.?.calc(a, mol, &crippen_model.?, zchem.qed.weights_mean);
+}
 
 fn crippen(a: Allocator, mol: *Mol) Allocator.Error!zchem.crippen.Params {
     if (crippen_model == null) crippen_model = try zchem.crippen.Model.init(gpa);
@@ -721,6 +748,17 @@ fn descriptor(a: Allocator, mol: *Mol, which: Descriptor) Allocator.Error!f64 {
         .formal_charge => @floatFromInt(d.formalCharge(mol)),
         .num_stereocenters => @floatFromInt(try d.stereocenterCount(a, mol)),
         .num_unspecified_stereocenters => @floatFromInt(try d.unspecifiedStereocenterCount(a, mol)),
+        .qed => try qedValue(a, mol),
+        .labute_asa => try zchem.surface.labuteAsa(a, mol),
+        .balaban_j => try zchem.topological.balabanJ(a, mol),
+        .bertz_ct => try zchem.topological.bertzCT(a, mol),
+        .hall_kier_alpha => try zchem.topological.hallKierAlpha(a, mol),
+        .kappa1 => try zchem.topological.kappa1(a, mol),
+        .kappa2 => try zchem.topological.kappa2(a, mol),
+        .kappa3 => try zchem.topological.kappa3(a, mol),
+        .spiro_atoms => @floatFromInt(try d.spiroAtomCount(mol)),
+        .bridgehead_atoms => @floatFromInt(try d.bridgeheadAtomCount(mol)),
+        .amide_bonds => @floatFromInt(try d.amideBondCount(mol)),
     };
 }
 
@@ -747,7 +785,7 @@ export fn zpg_mol_formula(ptr: [*]const u8, len: usize, out: *Bytes) c_int {
 // ---------------------------------------------------------------------------
 // Fingerprints.
 
-const FingerprintKind = enum(c_int) { morgan = 0, rdkit = 1, pattern = 2, maccs = 3 };
+const FingerprintKind = enum(c_int) { morgan = 0, rdkit = 1, pattern = 2, maccs = 3, atom_pair = 4, torsion = 5, feature_morgan = 6 };
 
 /// Largest fingerprint a caller may ask for, in bits.
 const max_fp_bits = 1 << 16;
@@ -799,6 +837,28 @@ export fn zpg_fingerprint(
                 return status(.unsupported);
             };
         },
+        .feature_morgan => {
+            if (feature_patterns == null) feature_patterns = fp.feature.Patterns.init(gpa) catch return oom();
+            var capped: CappedAllocator = .{ .child = gpa, .limit = max_morgan_bytes };
+            fp.morganBits(capped.allocator(), &mol, .{
+                .radius = @intCast(param),
+                .features = true,
+                .feature_patterns = &feature_patterns.?,
+            }, bits, words) catch {
+                if (!capped.hit) return oom();
+                setError("a Morgan fingerprint of radius {d} of this molecule needs more than {d} MB", .{ param, max_morgan_bytes >> 20 });
+                return status(.unsupported);
+            };
+        },
+        .atom_pair => {
+            // All pairs of atoms: quadratic in the size of the molecule.
+            if (mol.numAtoms() > max_atom_pair_atoms) {
+                setError("molecule has more than {d} atoms, too many for an atom-pair fingerprint", .{max_atom_pair_atoms});
+                return status(.unsupported);
+            }
+            fp.atom_pair.bits(a, &mol, .{}, bits, words) catch return oom();
+        },
+        .torsion => fp.torsion.bits(a, &mol, .{}, bits, words) catch return oom(),
         .rdkit => {
             if (param < 1) {
                 setError("path length must be at least 1", .{});

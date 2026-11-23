@@ -86,6 +86,7 @@ def _load() -> ctypes.CDLL:
         "zchem_mol_cip_labels": (c_int, [c_void_p, c_char_p, c_char_p]),
         "zchem_mol_largest_fragment": (c_void_p, [c_void_p, c_int]),
         "zchem_mol_fragments": (c_long, [c_void_p, POINTER(POINTER(c_void_p))]),
+        "zchem_mol_murcko_scaffold": (c_void_p, [c_void_p, c_int]),
         "zchem_mol_uncharge": (c_void_p, [c_void_p, c_int]),
         "zchem_mol_charge_parent": (c_void_p, [c_void_p]),
         "zchem_mol_remove_stereo": (c_int, [c_void_p]),
