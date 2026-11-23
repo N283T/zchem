@@ -92,8 +92,10 @@ used as a pattern. Stereochemistry of the pattern counts only with
 - `USING gist (mol_column)` serves `@>`, `<@` and `=` between molecules.
   Each row is indexed by a 2048-bit signature (RDKit's pattern fingerprint)
   and every candidate is checked again, so the index never changes an
-  answer. `@>` with a `qmol` can use the index but is not narrowed by it
-  yet: no signature is derived from SMARTS.
+  answer. A `qmol` is screened by what the SMARTS fixes: its graph, and the
+  elements and bond orders written as such. `c1ccccc1C(=O)[OH]` narrows the
+  scan almost like the molecule would; `[!#6]~*` narrows nothing and is
+  checked against every row.
 - `USING gist (bfp_column)` serves `%`, `#` and nearest-neighbour ordering
   by `<%>` and `<#>`. All fingerprints in one index must have the same size.
 - `mol` also has btree and hash operator classes (primary keys, unique
@@ -119,7 +121,10 @@ On the 49,318 CCD molecules zchem accepts (Apple M-series, one core): parse
 and store 0.9 s, substructure index 3.4 s (31 MB), 300 molecule patterns
 against all rows 100 s sequentially and 2.3 s through the index, 200
 similarity searches 1.0 s sequentially and 0.5 s through the index; all
-`mismatch` counts 0.
+`mismatch` counts 0. With `-v smarts_file=FILE` the SMARTS of that file are
+run as well: the 1,037 patterns zchem reads from RDKit's PAINS, fragment
+and functional-group collections take 395 s sequentially and 79 s through
+the index, with the same 1,093,224 hits.
 
 ## Design
 
@@ -147,9 +152,9 @@ fingerprint and Crippen tables.
 - Sizes are bounded so that recursion cannot exhaust the stack: a pattern
   has at most 4,096 atoms, a SMARTS 32,768 characters, 32 levels of `$(`
   and 1,024 terms per bracket. `substruct_count` counts up to 1,000. A
-  Morgan fingerprint is refused when its working memory, which grows with
-  the square of the molecule, would pass 1 GB (about 20,000 atoms at
-  radius 2).
+  Morgan fingerprint may use 1 GB of working memory, which only a lattice
+  or cage of tens of thousands of atoms at a large radius reaches (a chain
+  of 100,000 atoms at radius 32 takes 150 MB).
 - btree entries are limited to about 2.7 kB by PostgreSQL, so a primary key
   or unique index on a `mol` column fails for molecules beyond roughly 350
   heavy atoms. Use `CREATE UNIQUE INDEX ON t (md5(m::text))` there.
@@ -162,5 +167,5 @@ fingerprint and Crippen tables.
 - The stored form carries a version number; a later version of the
   extension that changes it will need the values rewritten
   (`UPDATE t SET m = m::text::mol`).
-- Not there yet: SMARTS screening, tautomer and reaction support,
+- Not there yet: tautomer and reaction support,
   count fingerprints (`sfp`), molecule aggregates such as an MCS.

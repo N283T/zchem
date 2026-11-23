@@ -1,0 +1,592 @@
+//! C interface: the functions declared in `include/zchem.h`.
+//!
+//! Root of the `libzchem` library (`zig build lib`). Handles are allocated
+//! with the C allocator, and so is everything handed to the caller, so that
+//! `free` releases it. Scratch memory of a call comes from an arena that
+//! lives for that call.
+
+const std = @import("std");
+const zchem = @import("root.zig");
+
+const Allocator = std.mem.Allocator;
+const Mol = zchem.Mol;
+const Query = zchem.Query;
+const fp = zchem.fingerprint;
+
+const gpa = std.heap.c_allocator;
+const version = "0.1.0";
+
+const MolHandle = struct { mol: Mol };
+const QueryHandle = struct { query: Query };
+
+threadlocal var error_buf: [512:0]u8 = @splat(0);
+
+fn setError(comptime fmt: []const u8, args: anytype) void {
+    const text = std.fmt.bufPrint(error_buf[0 .. error_buf.len - 1], fmt, args) catch error_buf[0 .. error_buf.len - 1];
+    error_buf[text.len] = 0;
+}
+
+fn clearError() void {
+    error_buf[0] = 0;
+}
+
+fn oom() void {
+    setError("out of memory", .{});
+}
+
+fn inputError(err: anyerror, what: []const u8, diag: zchem.Diagnostic) void {
+    if (err == error.OutOfMemory) return oom();
+    const message = if (diag.message.len != 0) diag.message else @errorName(err);
+    if (diag.pos) |pos| {
+        setError("invalid {s}: {s} (position {d})", .{ what, message, pos + 1 });
+    } else if (diag.line) |line| {
+        setError("invalid {s}: {s} (line {d})", .{ what, message, line });
+    } else if (diag.atom) |atom| {
+        setError("invalid {s}: {s} (atom {d})", .{ what, message, atom + 1 });
+    } else {
+        setError("invalid {s}: {s}", .{ what, message });
+    }
+}
+
+/// Tables compiled on first use and shared by all threads afterwards.
+fn Shared(comptime T: type) type {
+    return struct {
+        const State = enum(u8) { empty, building, ready };
+        state: std.atomic.Value(State) = .init(.empty),
+        value: T = undefined,
+
+        fn get(self: *@This()) Allocator.Error!*const T {
+            while (true) {
+                switch (self.state.load(.acquire)) {
+                    .ready => return &self.value,
+                    .building => std.atomic.spinLoopHint(),
+                    .empty => if (self.state.cmpxchgStrong(.empty, .building, .acquire, .acquire) == null) {
+                        self.value = T.init(gpa) catch |err| {
+                            self.state.store(.empty, .release);
+                            return err;
+                        };
+                        self.state.store(.ready, .release);
+                        return &self.value;
+                    },
+                }
+            }
+        }
+    };
+}
+
+var pattern_generator: Shared(fp.pattern.Generator) = .{};
+var maccs_generator: Shared(fp.maccs.Generator) = .{};
+var crippen_model: Shared(zchem.crippen.Model) = .{};
+
+fn wrapMol(mol: Mol) ?*MolHandle {
+    const handle = gpa.create(MolHandle) catch {
+        var m = mol;
+        m.deinit();
+        oom();
+        return null;
+    };
+    handle.* = .{ .mol = mol };
+    return handle;
+}
+
+/// A NUL-terminated copy the caller frees.
+fn dupeString(text: []const u8) ?[*:0]u8 {
+    const out = gpa.allocSentinel(u8, text.len, 0) catch {
+        oom();
+        return null;
+    };
+    @memcpy(out, text);
+    return out.ptr;
+}
+
+export fn zchem_version() [*:0]const u8 {
+    return version;
+}
+
+export fn zchem_last_error() [*:0]const u8 {
+    return &error_buf;
+}
+
+export fn zchem_free(ptr: ?*anyopaque) void {
+    std.c.free(ptr);
+}
+
+// ---------------------------------------------------------------------------
+// Molecules.
+
+fn molFromSmiles(text: [*]const u8, len: usize, dialect: zchem.smiles_parser.Dialect) ?*MolHandle {
+    clearError();
+    var diag: zchem.Diagnostic = .{};
+    const mol = zchem.parseSmiles(gpa, text[0..len], .{ .diagnostic = &diag, .smiles_dialect = dialect }) catch |err| {
+        inputError(err, "SMILES", diag);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_from_smiles(text: [*]const u8, len: usize) ?*MolHandle {
+    return molFromSmiles(text, len, .opensmiles);
+}
+
+export fn zchem_mol_from_rdkit_smiles(text: [*]const u8, len: usize) ?*MolHandle {
+    return molFromSmiles(text, len, .rdkit);
+}
+
+export fn zchem_mol_from_molblock(text: [*]const u8, len: usize) ?*MolHandle {
+    clearError();
+    var diag: zchem.Diagnostic = .{};
+    const mol = zchem.parseMolfile(gpa, text[0..len], .{ .diagnostic = &diag }) catch |err| {
+        inputError(err, "Molfile", diag);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_from_bytes(bytes: [*]const u8, len: usize) ?*MolHandle {
+    clearError();
+    const mol = zchem.serialize.read(gpa, bytes[0..len]) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidFormat => setError("not a serialized molecule, or one from a newer version", .{}),
+            error.Corrupt => setError("serialized molecule is damaged", .{}),
+        }
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_clone(handle: *const MolHandle) ?*MolHandle {
+    clearError();
+    const mol = handle.mol.clone(gpa) catch {
+        oom();
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_free(handle: ?*MolHandle) void {
+    const h = handle orelse return;
+    h.mol.deinit();
+    gpa.destroy(h);
+}
+
+export fn zchem_mol_to_smiles(handle: *MolHandle, flags: c_int) ?[*:0]u8 {
+    clearError();
+    const text = zchem.writeSmiles(gpa, &handle.mol, .{
+        .canonical = flags & 1 == 0,
+        .isomeric = flags & 2 == 0,
+    }) catch {
+        oom();
+        return null;
+    };
+    defer gpa.free(text);
+    return dupeString(text);
+}
+
+export fn zchem_mol_to_molblock(handle: *MolHandle, flags: c_int) ?[*:0]u8 {
+    clearError();
+    const text = zchem.writeMolfile(gpa, &handle.mol, .{
+        .force_v3000 = flags & 1 != 0,
+        .generate_coords = flags & 2 == 0,
+    }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            else => setError("molecule cannot be written as a Molfile: {s}", .{@errorName(err)}),
+        }
+        return null;
+    };
+    defer gpa.free(text);
+    return dupeString(text);
+}
+
+export fn zchem_mol_to_bytes(handle: *const MolHandle, len: *usize) ?[*]u8 {
+    clearError();
+    const bytes = zchem.serialize.write(gpa, &handle.mol) catch {
+        oom();
+        return null;
+    };
+    len.* = bytes.len;
+    // An empty slice has no address `free` could take.
+    if (bytes.len == 0) return @ptrCast(std.c.malloc(1));
+    return bytes.ptr;
+}
+
+export fn zchem_mol_num_atoms(handle: *const MolHandle) u32 {
+    return handle.mol.numAtoms();
+}
+
+export fn zchem_mol_num_bonds(handle: *const MolHandle) u32 {
+    return handle.mol.numBonds();
+}
+
+const CAtom = extern struct {
+    atomic_num: u8,
+    formal_charge: i8,
+    isotope: u16,
+    hydrogens: u8,
+    radical_electrons: u8,
+    is_aromatic: u8,
+    degree: u8,
+    atom_map: u32,
+};
+
+const CBond = extern struct {
+    begin: u32,
+    end: u32,
+    order: u8,
+    is_aromatic: u8,
+};
+
+export fn zchem_mol_atom(handle: *const MolHandle, index: u32, out: *CAtom) c_int {
+    clearError();
+    if (index >= handle.mol.numAtoms()) {
+        setError("atom index {d} out of range", .{index});
+        return -1;
+    }
+    const a = handle.mol.atoms.items[index];
+    out.* = .{
+        .atomic_num = a.atomic_num,
+        .formal_charge = a.formal_charge,
+        .isotope = a.isotope,
+        .hydrogens = a.totalHs(),
+        .radical_electrons = a.radical_electrons,
+        .is_aromatic = @intFromBool(a.is_aromatic),
+        .degree = @intCast(@min(handle.mol.degree(index), 255)),
+        .atom_map = a.atom_map,
+    };
+    return 0;
+}
+
+export fn zchem_mol_bond(handle: *const MolHandle, index: u32, out: *CBond) c_int {
+    clearError();
+    if (index >= handle.mol.numBonds()) {
+        setError("bond index {d} out of range", .{index});
+        return -1;
+    }
+    const b = handle.mol.bonds.items[index];
+    out.* = .{
+        .begin = b.begin,
+        .end = b.end,
+        .order = @intFromEnum(b.order),
+        .is_aromatic = @intFromBool(b.is_aromatic),
+    };
+    return 0;
+}
+
+export fn zchem_mol_coords(handle: *const MolHandle, out: [*]f64) c_int {
+    const coords = handle.mol.coords orelse return 0;
+    for (coords, 0..) |c, i| {
+        for (c, 0..) |x, k| out[3 * i + k] = x;
+    }
+    return if (handle.mol.coords_3d) 3 else 2;
+}
+
+export fn zchem_mol_compute_2d_coords(handle: *MolHandle) c_int {
+    clearError();
+    _ = zchem.compute2DCoords(gpa, &handle.mol, .{}) catch {
+        oom();
+        return -1;
+    };
+    return 0;
+}
+
+export fn zchem_mol_cip_labels(handle: *MolHandle, atoms: ?[*]u8, bonds: ?[*]u8) c_int {
+    clearError();
+    var labels = zchem.cip.assign(gpa, &handle.mol, .{}) catch {
+        oom();
+        return -1;
+    };
+    defer labels.deinit();
+    if (atoms) |out| {
+        for (labels.atoms, 0..) |label, i| out[i] = labelChar(label);
+    }
+    if (bonds) |out| {
+        for (labels.bonds, 0..) |label, i| out[i] = labelChar(label);
+    }
+    return 0;
+}
+
+fn labelChar(label: zchem.cip.Label) u8 {
+    return switch (label) {
+        .none => ' ',
+        .unknown => '?',
+        .R => 'R',
+        .S => 'S',
+        .r => 'r',
+        .s => 's',
+        .E => 'E',
+        .Z => 'Z',
+        .seq_trans => 'e',
+        .seq_cis => 'z',
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Descriptors.
+
+const Descriptor = enum(c_int) {
+    mol_weight = 0,
+    exact_mass = 1,
+    crippen_logp = 2,
+    crippen_mr = 3,
+    tpsa = 4,
+    hbond_acceptors = 5,
+    hbond_donors = 6,
+    heavy_atoms = 7,
+    heteroatoms = 8,
+    rotatable_bonds = 9,
+    rings = 10,
+    aromatic_rings = 11,
+    fraction_csp3 = 12,
+    formal_charge = 13,
+    stereocenters = 14,
+    unspecified_stereocenters = 15,
+};
+
+fn descriptor(a: Allocator, mol: *Mol, which: Descriptor) Allocator.Error!f64 {
+    const d = zchem.descriptors;
+    return switch (which) {
+        .mol_weight => d.molWeight(mol),
+        .exact_mass => d.exactMass(mol),
+        .crippen_logp => (try (try crippen_model.get()).calc(a, mol)).logp,
+        .crippen_mr => (try (try crippen_model.get()).calc(a, mol)).mr,
+        .tpsa => try d.tpsa(mol, .{}),
+        .hbond_acceptors => @floatFromInt(try d.hBondAcceptorCount(mol)),
+        .hbond_donors => @floatFromInt(d.hBondDonorCount(mol)),
+        .heavy_atoms => @floatFromInt(d.heavyAtomCount(mol)),
+        .heteroatoms => @floatFromInt(d.heteroatomCount(mol)),
+        .rotatable_bonds => @floatFromInt(try d.rotatableBondCount(mol)),
+        .rings => @floatFromInt(try d.ringCount(mol)),
+        .aromatic_rings => @floatFromInt(try d.aromaticRingCount(mol)),
+        .fraction_csp3 => d.fractionCsp3(mol),
+        .formal_charge => @floatFromInt(d.formalCharge(mol)),
+        .stereocenters => @floatFromInt(try d.stereocenterCount(a, mol)),
+        .unspecified_stereocenters => @floatFromInt(try d.unspecifiedStereocenterCount(a, mol)),
+    };
+}
+
+export fn zchem_mol_descriptor(handle: *MolHandle, which: c_int, out: *f64) c_int {
+    clearError();
+    const kind = std.enums.fromInt(Descriptor, which) orelse {
+        setError("unknown descriptor {d}", .{which});
+        return -1;
+    };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    out.* = descriptor(arena.allocator(), &handle.mol, kind) catch {
+        oom();
+        return -1;
+    };
+    return 0;
+}
+
+export fn zchem_mol_formula(handle: *const MolHandle) ?[*:0]u8 {
+    clearError();
+    const text = zchem.descriptors.formula(gpa, &handle.mol) catch {
+        oom();
+        return null;
+    };
+    defer gpa.free(text);
+    return dupeString(text);
+}
+
+// ---------------------------------------------------------------------------
+// Substructure search.
+
+fn wrapQuery(query: Query) ?*QueryHandle {
+    const handle = gpa.create(QueryHandle) catch {
+        var q = query;
+        q.deinit();
+        oom();
+        return null;
+    };
+    handle.* = .{ .query = query };
+    return handle;
+}
+
+export fn zchem_query_from_smarts(text: [*]const u8, len: usize) ?*QueryHandle {
+    clearError();
+    var diag: zchem.Diagnostic = .{};
+    const query = zchem.parseSmarts(gpa, text[0..len], .{ .diagnostic = &diag }) catch |err| {
+        inputError(err, "SMARTS", diag);
+        return null;
+    };
+    return wrapQuery(query);
+}
+
+export fn zchem_query_from_mol(handle: *const MolHandle) ?*QueryHandle {
+    clearError();
+    const query = zchem.queryFromMol(gpa, &handle.mol) catch {
+        oom();
+        return null;
+    };
+    return wrapQuery(query);
+}
+
+export fn zchem_query_free(handle: ?*QueryHandle) void {
+    const h = handle orelse return;
+    h.query.deinit();
+    gpa.destroy(h);
+}
+
+export fn zchem_query_num_atoms(handle: *const QueryHandle) u32 {
+    return handle.query.numAtoms();
+}
+
+fn matchOptions(flags: c_int, max_matches: usize) zchem.MatchOptions {
+    return .{
+        .use_chirality = flags & 1 != 0,
+        .uniquify = flags & 2 == 0,
+        .max_matches = max_matches,
+    };
+}
+
+export fn zchem_has_substruct_match(handle: *MolHandle, query: *const QueryHandle, flags: c_int) c_int {
+    clearError();
+    const found = zchem.hasSubstructMatch(gpa, &handle.mol, &query.query, matchOptions(flags, 1)) catch {
+        oom();
+        return -1;
+    };
+    return @intFromBool(found);
+}
+
+export fn zchem_substruct_matches(
+    handle: *MolHandle,
+    query: *const QueryHandle,
+    flags: c_int,
+    max_matches: usize,
+    atoms: *?[*]u32,
+) c_long {
+    clearError();
+    atoms.* = null;
+    const limit = @min(max_matches, @as(usize, std.math.maxInt(c_long)));
+    var matches = zchem.getSubstructMatches(gpa, &handle.mol, &query.query, matchOptions(flags, limit)) catch {
+        oom();
+        return -1;
+    };
+    const count = matches.len();
+    if (count == 0) {
+        matches.deinit();
+        return 0;
+    }
+    // The list's storage is exactly the rows, allocated with malloc.
+    atoms.* = matches.atoms.ptr;
+    return @intCast(count);
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprints.
+
+const FingerprintType = enum(c_int) { morgan = 0, rdkit = 1, pattern = 2, maccs = 3 };
+const max_fp_bits = 1 << 24;
+
+fn fingerprintBytes(kind: FingerprintType, n_bits: u32) usize {
+    if (kind == .maccs) return (fp.maccs.Bits.bit_count + 7) / 8;
+    if (n_bits == 0 or n_bits > max_fp_bits) return 0;
+    return (n_bits + 7) / 8;
+}
+
+export fn zchem_fingerprint_bytes(kind: c_int, n_bits: u32) usize {
+    const t = std.enums.fromInt(FingerprintType, kind) orelse return 0;
+    return fingerprintBytes(t, n_bits);
+}
+
+fn storeBits(words: []const u64, n_bytes: usize, out: [*]u8) void {
+    for (0..n_bytes) |i| out[i] = @truncate(words[i / 8] >> @intCast(8 * (i % 8)));
+}
+
+export fn zchem_mol_fingerprint(handle: *MolHandle, kind: c_int, param: u32, n_bits: u32, out: [*]u8) c_int {
+    clearError();
+    const t = std.enums.fromInt(FingerprintType, kind) orelse {
+        setError("unknown fingerprint type {d}", .{kind});
+        return -1;
+    };
+    const n_bytes = fingerprintBytes(t, n_bits);
+    if (n_bytes == 0) {
+        setError("fingerprint size must be between 1 and {d} bits", .{max_fp_bits});
+        return -1;
+    }
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mol = &handle.mol;
+
+    if (t == .maccs) {
+        const generator = maccs_generator.get() catch return failOom();
+        const keys = generator.bits(a, mol) catch return failOom();
+        storeBits(&keys.words, n_bytes, out);
+        return 0;
+    }
+    const words = a.alloc(u64, fp.wordCount(n_bits)) catch return failOom();
+    switch (t) {
+        .morgan => fp.morganBits(a, mol, .{ .radius = param }, n_bits, words) catch return failOom(),
+        .rdkit => {
+            if (param == 0) {
+                setError("path length must be at least 1", .{});
+                return -1;
+            }
+            fp.rdkit.bits(a, mol, .{ .max_path = param }, n_bits, words) catch return failOom();
+        },
+        .pattern => {
+            const generator = pattern_generator.get() catch return failOom();
+            generator.bits(a, mol, n_bits, words) catch return failOom();
+        },
+        .maccs => unreachable,
+    }
+    storeBits(words, n_bytes, out);
+    return 0;
+}
+
+fn failOom() c_int {
+    oom();
+    return -1;
+}
+
+export fn zchem_query_screen(query: *const QueryHandle, n_bits: u32, out: [*]u8) c_int {
+    clearError();
+    const n_bytes = fingerprintBytes(.pattern, n_bits);
+    if (n_bytes == 0) {
+        setError("fingerprint size must be between 1 and {d} bits", .{max_fp_bits});
+        return -1;
+    }
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const generator = pattern_generator.get() catch return failOom();
+    const words = a.alloc(u64, fp.wordCount(n_bits)) catch return failOom();
+    fp.pattern.QueryScreen.bits(generator, a, &query.query, n_bits, words, null) catch return failOom();
+    storeBits(words, n_bytes, out);
+    return 0;
+}
+
+const BitCounts = struct { a: u64 = 0, b: u64 = 0, both: u64 = 0 };
+
+fn bitCounts(a: [*]const u8, b: [*]const u8, len: usize) BitCounts {
+    var counts: BitCounts = .{};
+    for (a[0..len], b[0..len]) |x, y| {
+        counts.a += @popCount(x);
+        counts.b += @popCount(y);
+        counts.both += @popCount(x & y);
+    }
+    return counts;
+}
+
+export fn zchem_tanimoto(a: [*]const u8, b: [*]const u8, len: usize) f64 {
+    const c = bitCounts(a, b, len);
+    const either = c.a + c.b - c.both;
+    if (either == 0) return 0;
+    return @as(f64, @floatFromInt(c.both)) / @as(f64, @floatFromInt(either));
+}
+
+export fn zchem_dice(a: [*]const u8, b: [*]const u8, len: usize) f64 {
+    const c = bitCounts(a, b, len);
+    if (c.a + c.b == 0) return 0;
+    return 2.0 * @as(f64, @floatFromInt(c.both)) / @as(f64, @floatFromInt(c.a + c.b));
+}
+
+export fn zchem_bits_subset(sub: [*]const u8, super: [*]const u8, len: usize) c_int {
+    for (sub[0..len], super[0..len]) |x, y| {
+        if (x & ~y != 0) return 0;
+    }
+    return 1;
+}

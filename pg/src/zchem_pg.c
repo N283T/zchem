@@ -69,6 +69,7 @@ extern int	zpg_mol_counts(const uint8 *mol, size_t len, uint32 *atoms, uint32 *b
 extern int	zpg_substruct(const uint8 *mol, size_t mol_len, const uint8 *query, size_t query_len,
 						  int kind, int use_chirality, int count_mode, int interruptible, int *out);
 extern int	zpg_mol_signature(const uint8 *mol, size_t len, int interruptible, ZBytes *out);
+extern int	zpg_query_signature(const uint8 *query, size_t len, int kind, int interruptible, ZBytes *out);
 extern int	zpg_mol_cmp(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len, int *out);
 extern int	zpg_mol_hash(const uint8 *mol, size_t len, uint32 *out);
 extern int	zpg_descriptor(const uint8 *mol, size_t len, int which, double *out);
@@ -1187,7 +1188,7 @@ gmol_compress(PG_FUNCTION_ARGS)
 	PG_RETURN_POINTER(out);
 }
 
-/* Signature of the molecule a scan searches for, kept for the scan. */
+/* Signature of the pattern a scan searches for, kept for the scan. */
 typedef struct QuerySignature
 {
 	size_t		mol_len;
@@ -1197,7 +1198,7 @@ typedef struct QuerySignature
 } QuerySignature;
 
 static QuerySignature *
-query_signature(FunctionCallInfo fcinfo, struct varlena *query)
+query_signature(FunctionCallInfo fcinfo, struct varlena *query, int kind)
 {
 	QuerySignature *cache = (QuerySignature *) fcinfo->flinfo->fn_extra;
 	ZBytes		signature;
@@ -1206,7 +1207,7 @@ query_signature(FunctionCallInfo fcinfo, struct varlena *query)
 		memcmp(cache->mol, V_DATA(query), cache->mol_len) == 0)
 		return cache;
 
-	ZPG_CHECK_INTERRUPTIBLE(zpg_mol_signature(V_DATA(query), V_LEN(query), interruptible, &signature));
+	ZPG_CHECK_INTERRUPTIBLE(zpg_query_signature(V_DATA(query), V_LEN(query), kind, interruptible, &signature));
 	if (cache == NULL)
 	{
 		cache = (QuerySignature *) MemoryContextAllocZero(fcinfo->flinfo->fn_mcxt, sizeof(QuerySignature));
@@ -1244,15 +1245,15 @@ gmol_consistent(PG_FUNCTION_ARGS)
 	/* The signature only rules rows out. */
 	*recheck = true;
 
-	/* No signature is derived from SMARTS yet: every row is a candidate. */
-	if (strategy == MOL_CONTAINS_QMOL_STRATEGY)
-		PG_RETURN_BOOL(true);
-
-	query = query_signature(fcinfo, ARG_VARLENA(1));
+	query = query_signature(fcinfo, ARG_VARLENA(1),
+							strategy == MOL_CONTAINS_QMOL_STRATEGY ? ZPG_QUERY_SMARTS : ZPG_QUERY_MOL);
 	require_same_size(len, query->len);
 
 	switch (strategy)
 	{
+		case MOL_CONTAINS_QMOL_STRATEGY:
+			/* The signature of a SMARTS holds what every match must have;
+			 * it may be empty, and then every row is a candidate. */
 		case MOL_CONTAINS_STRATEGY:
 			/* Whatever contains the pattern has all its bits, and so does
 			 * the union above it. */

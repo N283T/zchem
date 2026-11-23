@@ -9,8 +9,10 @@
 //! without a substructure search.
 //!
 //! The bits are identical to RDKit's for molecules both toolkits perceive
-//! the same way. Query features (RDKit hashes molecules carrying query
-//! atoms differently) and the tautomer variant are not supported.
+//! the same way. The tautomer variant is not supported. For a query
+//! (SMARTS), `QueryScreen` gives the bits every match must have; RDKit
+//! instead fingerprints the query molecule, leaving out the bits of atoms
+//! and bonds that carry a query.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -130,6 +132,184 @@ pub const Generator = struct {
     }
 };
 
+// ---------------------------------------------------------------------------
+// Screening a query.
+
+/// Atomic number every atom matching the expression has, if there is one.
+fn requiredElement(query: *const Query, expr: query_mod.ExprIdx) ?u8 {
+    return switch (query.atom_exprs[expr]) {
+        .element, .aliphatic_element, .aromatic_element => |z| z,
+        .both => |c| requiredElement(query, c[0]) orelse requiredElement(query, c[1]),
+        .either => |c| blk: {
+            const a = requiredElement(query, c[0]) orelse break :blk null;
+            const b = requiredElement(query, c[1]) orelse break :blk null;
+            break :blk if (a == b) a else null;
+        },
+        // The atom is the first atom of the environment.
+        .recursive => |r| requiredElement(query, query.recursive[r].atoms[0].expr),
+        else => null,
+    };
+}
+
+/// What a bond expression guarantees about every bond matching it.
+const BondFacts = struct {
+    /// The bond has this order, and the order decides what is hashed for
+    /// it. Only single, double and aromatic qualify: a triple bond can be
+    /// flagged aromatic and is then hashed as aromatic.
+    order: ?mol_mod.BondOrder = null,
+    /// The bond is of a kind that closes rings (not dative, not zero
+    /// order), so a cycle of such bonds in the query is a ring in the
+    /// target.
+    closes_rings: bool = false,
+};
+
+fn bondFacts(query: *const Query, expr: query_mod.ExprIdx) BondFacts {
+    return switch (query.bond_exprs[expr]) {
+        .any, .not => .{},
+        .order => |o| switch (o) {
+            .single, .double, .aromatic => .{ .order = o, .closes_rings = true },
+            .triple, .quadruple => .{ .closes_rings = true },
+            .dative, .zero => .{},
+        },
+        .single_or_aromatic, .in_ring => .{ .closes_rings = true },
+        .ring_count => |r| .{ .closes_rings = r.min >= 1 },
+        .both => |c| blk: {
+            const a = bondFacts(query, c[0]);
+            const b = bondFacts(query, c[1]);
+            break :blk .{ .order = a.order orelse b.order, .closes_rings = a.closes_rings or b.closes_rings };
+        },
+        .either => |c| blk: {
+            const a = bondFacts(query, c[0]);
+            const b = bondFacts(query, c[1]);
+            break :blk .{
+                .order = if (a.order != null and b.order != null and a.order.? == b.order.?) a.order else null,
+                .closes_rings = a.closes_rings and b.closes_rings,
+            };
+        },
+    };
+}
+
+/// Environments every match must contain: those reached from an atom's
+/// expression through conjunctions only, and the ones inside them.
+fn collectRequired(allocator: Allocator, query: *const Query, expr: query_mod.ExprIdx, out: *std.ArrayList(u32)) Allocator.Error!void {
+    switch (query.atom_exprs[expr]) {
+        .both => |c| {
+            try collectRequired(allocator, query, c[0], out);
+            try collectRequired(allocator, query, c[1], out);
+        },
+        .recursive => |r| {
+            if (std.mem.indexOfScalar(u32, out.items, r) != null) return;
+            try out.append(allocator, r);
+            for (query.recursive[r].atoms) |a| try collectRequired(allocator, query, a.expr, out);
+        },
+        else => {},
+    }
+}
+
+/// Query screening, on the `Generator` because it shares the patterns.
+pub const QueryScreen = struct {
+    /// Computes into `words` bits that every molecule matching `query` has
+    /// in its fingerprint of the same size (`bits`): a candidate lacking
+    /// one of them cannot match, and `isSubset(words, fingerprint)` rules
+    /// it out without a search. The more of the query is written as plain
+    /// elements and bond orders, the more bits there are; `[!#6]~*` gives
+    /// almost none, which is correct and screens nothing.
+    ///
+    /// The query is treated as a molecule whose atoms and bonds are partly
+    /// unknown. A mapping of a pattern onto the query graph is a mapping
+    /// onto every molecule containing it, so the bits that count mappings
+    /// always hold. The bit that hashes the elements and bond types of a
+    /// mapping is set when the query fixes all of them. A cycle counts as a
+    /// ring only if none of its bonds can match a dative or zero-order
+    /// bond, which do not close rings. Environments (`$(...)`) that every
+    /// match must contain add their element bits the same way.
+    pub fn bits(
+        generator: *const Generator,
+        allocator: Allocator,
+        query: *const Query,
+        n_bits: usize,
+        words: []u64,
+        interrupt: ?*substructure.Interrupt,
+    ) Allocator.Error!void {
+        std.debug.assert(n_bits > 0 and words.len == fingerprint.wordCount(n_bits));
+        @memset(words, 0);
+        var arena_state = std.heap.ArenaAllocator.init(allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        try patternBits(generator, arena, query, &query.pattern, true, n_bits, words, interrupt);
+        var required: std.ArrayList(u32) = .empty;
+        for (query.pattern.atoms) |a| try collectRequired(arena, query, a.expr, &required);
+        for (required.items) |r| {
+            if (interrupt) |i| if (i.interrupted) return;
+            try patternBits(generator, arena, query, &query.recursive[r], false, n_bits, words, interrupt);
+        }
+    }
+
+    fn patternBits(
+        generator: *const Generator,
+        arena: Allocator,
+        query: *const Query,
+        pattern: *const query_mod.Pattern,
+        count_bits: bool,
+        n_bits: usize,
+        words: []u64,
+        interrupt: ?*substructure.Interrupt,
+    ) Allocator.Error!void {
+        // The query graph as a molecule: unknown atoms are dummies, bonds
+        // that may not close rings are zero-order.
+        var mol = Mol.init(arena);
+        const atom_known = try arena.alloc(bool, pattern.atoms.len);
+        for (pattern.atoms, atom_known) |qatom, *known| {
+            const z = requiredElement(query, qatom.expr);
+            known.* = z != null;
+            _ = try mol.addAtom(.{ .atomic_num = z orelse 0, .no_implicit = true });
+        }
+        // Per bond of `mol`: whether the query fixes what is hashed for it.
+        var bond_known: std.ArrayList(bool) = .empty;
+        for (pattern.bonds) |qbond| {
+            const facts = bondFacts(query, qbond.expr);
+            const order: mol_mod.BondOrder = facts.order orelse if (facts.closes_rings) .single else .zero;
+            // A second bond between two atoms matches nothing.
+            if (qbond.begin == qbond.end or mol.bondBetween(qbond.begin, qbond.end) != null) continue;
+            _ = try mol.addBond(qbond.begin, qbond.end, order);
+            try bond_known.append(arena, facts.order != null);
+        }
+
+        var target = try substructure.Target.init(arena, &mol);
+        for (&generator.queries, 1..) |*q, number| {
+            var matches = try target.allMatches(arena, q, .{
+                .uniquify = false,
+                .max_matches = std.math.maxInt(usize),
+                .interrupt = interrupt,
+            });
+            defer matches.deinit();
+            if (interrupt) |i| if (i.interrupted) return;
+
+            const pattern_id: u32 = @intCast(number);
+            var count_id: u32 = pattern_id + q.numAtoms() + q.numBonds();
+            for (0..matches.len()) |i| {
+                const map = matches.get(i);
+                count_id = fingerprint.hashCombine(count_id, 0xBEEF);
+                if (count_bits) setBit(words, count_id % n_bits);
+
+                var id = pattern_id;
+                var known = true;
+                for (map) |atom| {
+                    known = known and atom_known[atom];
+                    id = fingerprint.hashCombine(id, mol.atoms.items[atom].atomic_num);
+                }
+                for (q.pattern.bonds) |gbond| {
+                    const bi = mol.bondBetween(map[gbond.begin], map[gbond.end]).?;
+                    known = known and bond_known.items[bi];
+                    id = fingerprint.hashCombine(id, fingerprint.bondTypeCode(mol.bonds.items[bi]));
+                }
+                if (known) setBit(words, id % n_bits);
+            }
+        }
+    }
+};
+
 fn setBit(words: []u64, bit: usize) void {
     words[bit / 64] |= @as(u64, 1) << @intCast(bit % 64);
 }
@@ -204,4 +384,70 @@ test "a substructure's bits are a subset" {
     defer other.deinit();
     const pyridine = try generator.bitVector(2048, testing.allocator, &other);
     try testing.expect(!isSubset(&pyridine.words, &whole.words));
+}
+
+test "a query's screening bits are in every molecule it matches" {
+    const a = testing.allocator;
+    var generator = try Generator.init(a);
+    defer generator.deinit();
+
+    const patterns_ = [_][]const u8{
+        "c1ccccc1",                    "c[OX2H]",               "C(=O)[OH]",      "[NX3;H2,H1;!$(NC=O)]",
+        "[#6]1~[#6]~[#6]~[#6]~[#6]~1", "[F,Cl,Br,I]",           "[$(C=O)]N",      "[R2]",
+        "C=C-C=O",                     "[#7]-[#6](=[#8])-[#6]", "c:n",            "[C;$(C(=O)O)]",
+        "*~*~*",                       "[!#6]~[!#6]",           "C#N",            "[#6]@[#7]",
+        "C1CC1",                       "[C,N]1~*~*~*~1",        "N->[Cu]",        "C.C=O",
+        "[$([#6]-[#8]),$([#6]-[#7])]", "[CX4][Cl,Br]",          "c1ccc2ccccc2c1", "[S;D2](-C)-C",
+    };
+    const molecules = [_][]const u8{
+        "CC(=O)Oc1ccccc1C(=O)O", "CN1C=NC2=C1C(=O)N(C(=O)N2C)C", "OC(=O)CC(O)(CC(O)=O)C(O)=O",
+        "c1ccc2ccccc2c1",        "C1CC1C(=O)NCc1ccncc1",         "N#Cc1ccccc1Cl",
+        "CSCC[C@H](N)C(=O)O",    "[NH3]->[Cu]",                  "ClC(Cl)Cl.CC=O",
+        "O=C1CCCN1",             "C=CC(=O)OC",                   "FC(F)(F)c1ccc(Br)cc1",
+        "C1CC2CCC1C2",           "OCC1OC(O)C(O)C(O)C1O",         "CCN(CC)CC",
+    };
+    var screened: usize = 0;
+    var matched: usize = 0;
+    for (patterns_) |text| {
+        var query = try smarts.parse(a, text, null);
+        defer query.deinit();
+        var screen: fingerprint.BitVector(default_size) = .{};
+        try QueryScreen.bits(&generator, a, &query, default_size, &screen.words, null);
+        for (molecules) |smi| {
+            var m = try parseSmiles(a, smi, .{});
+            defer m.deinit();
+            const fp = try generator.bitVector(default_size, a, &m);
+            const passes = isSubset(&screen.words, &fp.words);
+            if (try substructure.hasMatch(a, &m, &query, .{})) {
+                matched += 1;
+                try testing.expect(passes);
+            } else if (!passes) screened += 1;
+        }
+    }
+    // The property above is the point; these show the test has teeth.
+    try testing.expect(matched > 40);
+    try testing.expect(screened > 150);
+}
+
+test "a query that fixes nothing screens nothing" {
+    const a = testing.allocator;
+    var generator = try Generator.init(a);
+    defer generator.deinit();
+    var query = try smarts.parse(a, "[!#6]", null);
+    defer query.deinit();
+    var screen: fingerprint.BitVector(default_size) = .{};
+    try QueryScreen.bits(&generator, a, &query, default_size, &screen.words, null);
+    // One atom: the single-atom pattern's counting bit only.
+    try testing.expect(fingerprint.popCount(&screen.words) <= 1);
+
+    // A ring closed by a bond that may be dative is not known to be a ring.
+    var loose = try smarts.parse(a, "C1~C~C~1", null);
+    defer loose.deinit();
+    var tight = try smarts.parse(a, "C1CC1", null);
+    defer tight.deinit();
+    var loose_bits: fingerprint.BitVector(default_size) = .{};
+    var tight_bits: fingerprint.BitVector(default_size) = .{};
+    try QueryScreen.bits(&generator, a, &loose, default_size, &loose_bits.words, null);
+    try QueryScreen.bits(&generator, a, &tight, default_size, &tight_bits.words, null);
+    try testing.expect(fingerprint.popCount(&tight_bits.words) > fingerprint.popCount(&loose_bits.words));
 }
