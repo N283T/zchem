@@ -42,6 +42,9 @@ pub const Command = struct {
     grid_mols: std.ArrayList(*Mol) = .empty,
     grid_legends: std.ArrayList([]const u8) = .empty,
     grid_highlights: std.ArrayList([]const zchem.AtomIdx) = .empty,
+    grid_weights: std.ArrayList([]const zchem.svg.AtomHighlight) = .empty,
+    /// Owns what the grid keeps of weights: the highlights and their colours.
+    grid_store: ?std.heap.ArenaAllocator = null,
     aligned: usize = 0,
     unmatched: usize = 0,
 
@@ -69,6 +72,8 @@ pub const Command = struct {
         self.grid_mols.deinit(self.gpa);
         self.grid_legends.deinit(self.gpa);
         self.grid_highlights.deinit(self.gpa);
+        self.grid_weights.deinit(self.gpa);
+        if (self.grid_store) |*a| a.deinit();
     }
 
     fn freeGrid(self: *Command) void {
@@ -81,6 +86,8 @@ pub const Command = struct {
         self.grid_mols.clearRetainingCapacity();
         self.grid_legends.clearRetainingCapacity();
         self.grid_highlights.clearRetainingCapacity();
+        self.grid_weights.clearRetainingCapacity();
+        if (self.grid_store) |*a| _ = a.reset(.free_all);
     }
 
     /// Reads the `--align-to` text: a SMILES, else a SMARTS. Returns false
@@ -188,6 +195,11 @@ pub const Command = struct {
             try self.grid_mols.append(self.gpa, copy);
             try self.grid_legends.append(self.gpa, legend);
             try self.grid_highlights.append(self.gpa, marked);
+            if (self.grid_store == null) self.grid_store = std.heap.ArenaAllocator.init(self.gpa);
+            const store = self.grid_store.?.allocator();
+            const kept = try store.alloc(zchem.svg.AtomHighlight, options.atom_highlights.len);
+            for (options.atom_highlights, kept) |h, *k| k.* = .{ .atom = h.atom, .color = if (h.color) |c| try store.dupe(u8, c) else null, .radius = h.radius };
+            try self.grid_weights.append(self.gpa, kept);
             return;
         }
         try out.writeAll(try zchem.svg.write(allocator, m, options));
@@ -219,6 +231,7 @@ pub const Command = struct {
                 .border = "currentColor",
                 .legends = self.grid_legends.items,
                 .highlights = self.grid_highlights.items,
+                .atom_highlights = self.grid_weights.items,
                 .background = self.options.background,
             };
             options.draw.background = null;

@@ -514,6 +514,21 @@ const Drawing = struct {
             try blockers.append(self.arena, std.math.atan2(d.y, d.x));
         }
         const pi = std.math.pi;
+        // The inside of a ring is where the second lines of double bonds
+        // are: keep out of it.
+        const info = try @constCast(mol).ringInfo();
+        var smallest: ?usize = null;
+        for (info.atom_rings, 0..) |ring, r| {
+            if (std.mem.indexOfScalar(AtomIdx, ring, atom) == null) continue;
+            if (smallest == null or ring.len < info.atom_rings[smallest.?].len) smallest = r;
+        }
+        if (smallest) |r| {
+            var centre: Point = .{ .x = 0, .y = 0 };
+            for (info.atom_rings[r]) |a| centre = centre.add(self.pos[a]);
+            centre = centre.scale(1 / @as(f64, @floatFromInt(info.atom_rings[r].len)));
+            const d = centre.sub(p);
+            try blockers.append(self.arena, std.math.atan2(d.y, d.x));
+        }
         if (self.labels[atom]) |l| {
             if (l.hydrogens > 0) try blockers.append(self.arena, if (l.hydrogens_left) pi else 0);
             if (l.charge != 0 or l.radicals != 0) try blockers.append(self.arena, -pi / 6.0);
@@ -733,6 +748,14 @@ pub const Rendered = struct {
     out_width: f64,
     out_height: f64,
     explicit: bool,
+    /// With a fixed size: the height of the band under the drawing that the
+    /// legend is written in, the legend, and what the composer needs to
+    /// write it (`emitFixed`). Not part of `body`.
+    band: f64 = 0,
+    legend: ?[]const u8 = null,
+    legend_font: f64 = 0,
+    color: []const u8 = "",
+    background: ?[]const u8 = null,
     /// Where notes were placed and the bond lines, in the coordinates of
     /// the content; they allow checking that nothing is written over a bond.
     note_boxes: []const Box,
@@ -829,7 +852,21 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
     if (want_notes) {
         for (0..n_bonds) |bi| {
             const bond = kekule.bonds.items[bi];
-            try d.segments.append(arena, segmentOf(&d, bond.begin, bond.end));
+            const main = segmentOf(&d, bond.begin, bond.end);
+            try d.segments.append(arena, main);
+            // The other lines of a multiple bond.
+            const extra: f64 = switch (bond.order) {
+                .double, .aromatic => if (try d.doubleBondSide(@intCast(bi))) |side| side * options.bond_length * 0.12 * 1.6 else 0,
+                .triple, .quadruple => options.bond_length * 0.12 * 1.5,
+                else => 0,
+            };
+            if (extra != 0) {
+                const n = (Point{ .x = main.b[0] - main.a[0], .y = main.b[1] - main.a[1] }).unit().normal().scale(extra);
+                try d.segments.append(arena, .{ .a = .{ main.a[0] + n.x, main.a[1] + n.y }, .b = .{ main.b[0] + n.x, main.b[1] + n.y } });
+                if (bond.order == .triple or bond.order == .quadruple) {
+                    try d.segments.append(arena, .{ .a = .{ main.a[0] - n.x, main.a[1] - n.y }, .b = .{ main.b[0] - n.x, main.b[1] - n.y } });
+                }
+            }
         }
         try placeNotes(&d, mol);
     }
@@ -877,7 +914,12 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
     const legend_font = options.legend_font_size orelse options.bond_length * 0.42;
     var shift_x: f64 = 0;
     var legend_y: f64 = 0;
-    if (options.legend) |text| {
+    const fixed_size = options.width != null or options.height != null;
+    // With a fixed size the legend is a band of its own below the drawing,
+    // in the units of the image, so that its text stays the same size
+    // whatever the drawing is scaled by.
+    const band: f64 = if (fixed_size and options.legend != null) legend_font * 1.5 else 0;
+    if (options.legend) |text| if (!fixed_size) {
         const text_width = textWidth(text, legend_font) + 2 * pad;
         if (text_width > width) {
             shift_x = (text_width - width) / 2;
@@ -885,7 +927,7 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
         }
         legend_y = height + legend_font * 0.9 - pad * 0.5;
         height += legend_font * 1.2;
-    }
+    };
 
     const dx = -min.x + pad + shift_x;
     const dy = -min.y + pad;
@@ -895,18 +937,14 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
     for (d.segments.items) |*s| s.* = .{ .a = .{ s.a[0] + dx, s.a[1] + dy }, .b = .{ s.b[0] + dx, s.b[1] + dy } };
 
     // The size of the element and what it shows.
-    const fit = fitView(width, height, options.width, options.height, options.scale_up);
+    const fit = fitView(width, height, options.width, if (options.height) |h| @max(h - band, 1) else null, options.scale_up);
     const view = fit.view;
     const out_width = fit.out_width;
     const out_height = fit.out_height;
     const explicit = fit.explicit;
 
     if (options.background) |fill| {
-        if (explicit) {
-            try d.print("<rect x=\"{d:.2}\" y=\"{d:.2}\" width=\"{d:.2}\" height=\"{d:.2}\" fill=\"{s}\"/>\n", .{ view[0], view[1], view[2], view[3], fill });
-        } else {
-            try d.print("<rect width=\"100%\" height=\"100%\" fill=\"{s}\"/>\n", .{fill});
-        }
+        if (!explicit) try d.print("<rect width=\"100%\" height=\"100%\" fill=\"{s}\"/>\n", .{fill});
     }
 
     if (options.highlight_atoms.len != 0) {
@@ -956,7 +994,7 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
 
     try d.drawNotes(options.note_color orelse if (options.element_colors) "#14919b" else options.color);
 
-    if (options.legend) |text| {
+    if (options.legend) |text| if (!explicit) {
         try d.print("<text x=\"{d:.2}\" y=\"{d:.2}\" font-family=\"Helvetica, Arial, sans-serif\" font-size=\"{d:.1}\" text-anchor=\"middle\" fill=\"", .{
             width / 2, legend_y, legend_font,
         });
@@ -964,7 +1002,7 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
         try d.out.appendSlice(arena, "\">");
         try d.escaped(text);
         try d.out.appendSlice(arena, "</text>\n");
-    }
+    };
 
     return .{
         .body = d.out.items,
@@ -974,6 +1012,11 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
         .out_width = out_width,
         .out_height = out_height,
         .explicit = explicit,
+        .band = band,
+        .legend = if (explicit) options.legend else null,
+        .legend_font = legend_font,
+        .color = options.color,
+        .background = options.background,
         .note_boxes = d.note_boxes.items,
         .segments = d.segments.items,
     };
@@ -1072,21 +1115,45 @@ pub fn write(allocator: Allocator, given: *Mol, options: Options) Allocator.Erro
     const r = try render(arena, given, options);
     var out: std.ArrayList(u8) = .empty;
     if (r.explicit) {
-        try out.print(arena, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{d:.0}\" height=\"{d:.0}\" viewBox=\"{d:.2} {d:.2} {d:.2} {d:.2}\">\n", .{
-            r.out_width, r.out_height, r.view[0], r.view[1], r.view[2], r.view[3],
+        const total = r.out_height + r.band;
+        try out.print(arena, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{d:.0}\" height=\"{d:.0}\" viewBox=\"0 0 {d:.0} {d:.0}\">\n", .{
+            r.out_width, total, r.out_width, total,
         });
+        if (r.background) |fill| try appendBackground(arena, &out, fill, .{ .view = .{ 0, 0, r.out_width, total }, .out_width = r.out_width, .out_height = total, .explicit = true });
+        try emitFixed(arena, &out, r, 0, 0);
     } else {
         try out.print(arena, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{d:.0}\" height=\"{d:.0}\" viewBox=\"0 0 {d:.2} {d:.2}\">\n", .{
             r.out_width, r.out_height, r.width, r.height,
         });
+        try out.appendSlice(arena, r.body);
     }
-    try out.appendSlice(arena, r.body);
     try out.appendSlice(arena, "</svg>\n");
     return allocator.dupe(u8, out.items);
 }
 
 // ---------------------------------------------------------------------------
 // Grids, reactions and weight maps
+
+/// Writes a drawing with a fixed size as a nested `<svg>` at (`x`, `y`) of
+/// the image, and its legend under it.
+fn emitFixed(arena: Allocator, out: *std.ArrayList(u8), r: Rendered, x: f64, y: f64) Allocator.Error!void {
+    try out.print(arena, "<svg x=\"{d:.2}\" y=\"{d:.2}\" width=\"{d:.2}\" height=\"{d:.2}\" viewBox=\"{d:.2} {d:.2} {d:.2} {d:.2}\">\n", .{
+        x, y, r.out_width, r.out_height, r.view[0], r.view[1], r.view[2], r.view[3],
+    });
+    try out.appendSlice(arena, r.body);
+    try out.appendSlice(arena, "</svg>\n");
+    if (r.legend) |text| {
+        // Shrink a legend that does not fit.
+        const font = @min(r.legend_font, r.out_width * 0.94 / @max(textWidth(text, 1), 1));
+        try out.print(arena, "<text x=\"{d:.2}\" y=\"{d:.2}\" font-family=\"Helvetica, Arial, sans-serif\" font-size=\"{d:.1}\" text-anchor=\"middle\" fill=\"", .{
+            x + r.out_width / 2, y + r.out_height + r.band * 0.68, font,
+        });
+        try appendEscaped(arena, out, r.color);
+        try out.appendSlice(arena, "\">");
+        try appendEscaped(arena, out, text);
+        try out.appendSlice(arena, "</text>\n");
+    }
+}
 
 const Fit = struct { view: [4]f64, out_width: f64, out_height: f64, explicit: bool };
 
@@ -1127,6 +1194,8 @@ pub const GridOptions = struct {
     legends: []const []const u8 = &.{},
     /// Atoms to highlight in each molecule (index = molecule).
     highlights: []const []const AtomIdx = &.{},
+    /// `Options.atom_highlights` of each molecule (index = molecule).
+    atom_highlights: []const []const AtomHighlight = &.{},
     /// Enlarge molecules that are smaller than their cell. Off draws them
     /// at their natural size (`draw.bond_length`), so that a methanol and a
     /// steroid in one grid have bonds of one length.
@@ -1166,12 +1235,9 @@ pub fn writeGrid(allocator: Allocator, mols: []const *Mol, options: GridOptions)
         cell.background = null;
         cell.legend = if (i < options.legends.len) options.legends[i] else null;
         if (i < options.highlights.len) cell.highlight_atoms = options.highlights[i];
+        if (i < options.atom_highlights.len) cell.atom_highlights = options.atom_highlights[i];
         const r = try render(arena, m, cell);
-        try out.print(arena, "<svg x=\"{d:.2}\" y=\"{d:.2}\" width=\"{d:.0}\" height=\"{d:.0}\" viewBox=\"{d:.2} {d:.2} {d:.2} {d:.2}\">\n", .{
-            x, y, options.cell_width, options.cell_height, r.view[0], r.view[1], r.view[2], r.view[3],
-        });
-        try out.appendSlice(arena, r.body);
-        try out.appendSlice(arena, "</svg>\n");
+        try emitFixed(arena, &out, r, x, y);
         if (options.border) |color| {
             try out.print(arena, "<rect x=\"{d:.2}\" y=\"{d:.2}\" width=\"{d:.2}\" height=\"{d:.2}\" fill=\"none\" stroke-width=\"1\" stroke=\"", .{
                 x + 0.5, y + 0.5, options.cell_width - 1, options.cell_height - 1,
