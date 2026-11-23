@@ -194,9 +194,15 @@ pub fn chargesAndHydrogens(allocator: Allocator, mol: *const Mol, h_charge: []f6
         ion_x[i] = if (a.atomic_num == 1) ion_x_hydrogen else params[i][0] + params[i][1] + params[i][2];
     }
 
+    // The products and sums are fused (`@mulAdd`) where a C++ compiler that
+    // contracts floating-point expressions (clang's default) fuses RDKit's:
+    // the charges are then RDKit's to the last bit, which decides which of
+    // two equivalent atoms counts as the most charged (mordred's RNCS and
+    // RPCS). Unfused, about a quarter of the charges differ in the last
+    // place.
     var damp: f64 = initial_damp;
     for (0..iterations) |_| {
-        for (0..n) |i| energy[i] = params[i][0] + q[i] * (params[i][1] + params[i][2] * q[i]);
+        for (0..n) |i| energy[i] = @mulAdd(f64, q[i], @mulAdd(f64, params[i][2], q[i], params[i][1]), params[i][0]);
         for (mol.atoms.items, 0..) |a, i| {
             const aix: AtomIdx = @intCast(i);
             var dq: f64 = 0;
@@ -212,14 +218,14 @@ pub fn chargesAndHydrogens(allocator: Allocator, mol: *const Mol, h_charge: []f6
             if (n_hs > 0) {
                 const hs: f64 = @floatFromInt(n_hs);
                 const q_hs = h_charge[aix] / hs;
-                const enr = hydrogen_params[0] + q_hs * (hydrogen_params[1] + hydrogen_params[2] * q_hs);
+                const enr = @mulAdd(f64, q_hs, @mulAdd(f64, hydrogen_params[2], q_hs, hydrogen_params[1]), hydrogen_params[0]);
                 const dx = enr - energy[aix];
                 const sgn: f64 = if (dx < 0.0) 0 else 1;
                 const dq_h = dx / ((sgn * (ion_x[aix] - ion_x_hydrogen)) + ion_x_hydrogen);
-                dq += hs * dq_h;
-                h_charge[aix] -= hs * dq_h * damp;
+                dq = @mulAdd(f64, hs, dq_h, dq);
+                h_charge[aix] = @mulAdd(f64, -(hs * dq_h), damp, h_charge[aix]);
             }
-            q[aix] += damp * dq;
+            q[aix] = @mulAdd(f64, damp, dq, q[aix]);
         }
         damp *= damp_scale;
     }

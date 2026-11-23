@@ -19,6 +19,7 @@ const substructure = @import("../substructure.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
+pub const Coord = mol_mod.Coord;
 
 /// Why a descriptor has no value; mordred's `Missing` and `Error` results
 /// and the NaN floats some descriptors return.
@@ -34,6 +35,9 @@ pub const Reason = enum {
     /// The descriptor is not defined for this molecule (no rings, no atoms
     /// of a kind, too few atoms, ...).
     undefined,
+    /// A 3D descriptor on a molecule without 3D coordinates
+    /// (`Missing3DCoordinate`).
+    missing_3d_coordinate,
 
     pub fn description(self: Reason) []const u8 {
         return switch (self) {
@@ -42,6 +46,7 @@ pub const Reason = enum {
             .division_by_zero => "division by zero",
             .not_a_number => "not a number",
             .undefined => "not defined for this molecule",
+            .missing_3d_coordinate => "missing 3D coordinate",
         };
     }
 };
@@ -236,6 +241,71 @@ pub const View = struct {
     }
 };
 
+/// The 3D geometry mordred's `require_3D` descriptors see: the conformer of
+/// the input molecule carried over to the molecule with explicit hydrogens
+/// (`Chem.AddHs` without `addCoords`: the atoms of the input in their
+/// order, then a hydrogen atom at the origin for every hydrogen the input
+/// only counted) and to the one without (`Chem.RemoveHs`).
+pub const Geometry = struct {
+    /// Index 1: with explicit hydrogens, index 0: without.
+    mols: [2]*Mol,
+    coords: [2][]const Coord,
+    /// Euclidean distance matrices (`DistanceMatrix3D`), built on first use.
+    dist: [2]?[]f64 = .{ null, null },
+
+    /// `input` is the molecule as given (hydrogen atoms kept, 3D
+    /// coordinates), `heavy` the same without its removable hydrogens and
+    /// `heavy_coords` their positions.
+    pub fn init(allocator: Allocator, input: *const Mol, heavy: *Mol, heavy_coords: []const Coord) Error!Geometry {
+        const full = try allocator.create(Mol);
+        full.* = try input.clone(allocator);
+        const old = input.coords.?;
+        var coords: []const Coord = old;
+        var counted: usize = 0;
+        for (full.atoms.items) |a| counted += a.totalHs();
+        if (counted > 0) {
+            try hydrogens.addHs(full);
+            const c = try allocator.alloc(Coord, full.numAtoms());
+            @memcpy(c[0..old.len], old);
+            @memset(c[old.len..], .{ 0, 0, 0 });
+            coords = c;
+        }
+        full.clearCoords();
+        return .{ .mols = .{ heavy, full }, .coords = .{ heavy_coords, coords } };
+    }
+
+    pub fn mol(self: *const Geometry, explicit_h: bool) *Mol {
+        return self.mols[@intFromBool(explicit_h)];
+    }
+
+    pub fn positions(self: *const Geometry, explicit_h: bool) []const Coord {
+        return self.coords[@intFromBool(explicit_h)];
+    }
+
+    /// `np.sqrt(np.sum((coord[:, None] - coord) ** 2, axis=2))`, row-major.
+    pub fn distances(self: *Geometry, allocator: Allocator, explicit_h: bool) Error![]const f64 {
+        const k = @intFromBool(explicit_h);
+        if (self.dist[k]) |d| return d;
+        const c = self.coords[k];
+        const n = c.len;
+        const d = try allocator.alloc(f64, n * n);
+        for (0..n) |i| {
+            for (0..n) |j| d[i * n + j] = distance(c[i], c[j]);
+        }
+        self.dist[k] = d;
+        return d;
+    }
+};
+
+/// Euclidean distance summed the way numpy reduces a row of three:
+/// `(dx^2 + dy^2) + dz^2`.
+pub fn distance(a: Coord, b: Coord) f64 {
+    const dx = a[0] - b[0];
+    const dy = a[1] - b[1];
+    const dz = a[2] - b[2];
+    return @sqrt(dx * dx + dy * dy + dz * dz);
+}
+
 /// Shared state for one molecule. Everything is allocated from `allocator`,
 /// meant to be an arena released after the molecule.
 pub const Context = struct {
@@ -250,6 +320,9 @@ pub const Context = struct {
     target: ?substructure.Target = null,
     /// Free slot for families to cache results others reuse, keyed by name.
     cache: std.StringHashMapUnmanaged(*anyopaque) = .empty,
+    /// The 3D geometry, null when the input has no 3D coordinates (the 3D
+    /// descriptors are then missing).
+    geometry: ?*Geometry = null,
 
     pub fn init(allocator: Allocator, shared: *const Shared, mol: *Mol) Error!Context {
         return .{
