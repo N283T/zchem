@@ -28,8 +28,8 @@ Every case is run with every option combination:
     atoms      maximizeBonds=False                  --maximize-atoms
     threshold  threshold=0.7 (sets only)            --threshold 0.7
 
-RDKit runs with `timeout=--rdkit-timeout` seconds, zchem with
-`--max-steps --zchem-steps`; a case either of them cuts short is counted as
+RDKit runs with `timeout=--rdkit-timeout` seconds (and is killed at twice
+that), zchem with `--max-steps --zchem-steps`; a case either of them cuts short is counted as
 `rd_cancel` / `z_cancel` and not compared. For the rest the columns are:
 
     differ      atom or bond counts differ (must be explained; the kind of
@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import multiprocessing as mp
 import os
 import random
 import subprocess
@@ -206,17 +207,33 @@ def make_cases(pool: list[tuple[str, str]], n_pairs: int, n_sets: int, seed: int
     return cases
 
 
-def run_rdkit(smiles: list[str], kwargs: dict, timeout: int) -> tuple[int, int, str, bool, float]:
+def rdkit_child(conn, smiles: list[str], kwargs: dict, timeout: int) -> None:
     mols = [Chem.MolFromSmiles(s) for s in smiles]
     start = time.perf_counter()
     res = rdFMCS.FindMCS(mols, timeout=timeout, **kwargs)
-    return (
-        res.numAtoms,
-        res.numBonds,
-        res.smartsString,
-        res.canceled,
-        time.perf_counter() - start,
-    )
+    conn.send((res.numAtoms, res.numBonds, res.smartsString, res.canceled, time.perf_counter() - start))
+    conn.close()
+
+
+def run_rdkit(smiles: list[str], kwargs: dict, timeout: int) -> tuple[int, int, str, bool, float]:
+    """FindMCS in a forked child. RDKit looks at its timeout only between
+    seeds, and growing one seed can take hours (2^n subsets of its n new
+    bonds), so a child still running at twice the timeout is killed and
+    counted as cut short."""
+    ctx = mp.get_context("fork")
+    parent, child = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=rdkit_child, args=(child, smiles, kwargs, timeout))
+    start = time.perf_counter()
+    proc.start()
+    child.close()
+    result = None
+    if parent.poll(2 * timeout + 5):
+        result = parent.recv()
+    proc.kill()
+    proc.join()
+    if result is None:
+        return 0, 0, "", True, time.perf_counter() - start
+    return result
 
 
 def run_zchem(zchem: str, args: list[str], smiles: list[str], steps: int) -> tuple[int, int, str, bool, float]:
@@ -225,12 +242,16 @@ def run_zchem(zchem: str, args: list[str], smiles: list[str], steps: int) -> tup
         tmp = fh.name
     try:
         start = time.perf_counter()
-        proc = subprocess.run(
-            [zchem, "mcs", "--max-steps", str(steps), *args, tmp],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [zchem, "mcs", "--max-steps", str(steps), *args, tmp],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=600,
+            )
+        except subprocess.TimeoutExpired:
+            return 0, 0, "", True, time.perf_counter() - start
         elapsed = time.perf_counter() - start
     finally:
         Path(tmp).unlink()
@@ -340,7 +361,9 @@ def main() -> None:
     details: dict[str, list[str]] = defaultdict(list)
     slow: list[tuple[float, float, str, int, str]] = []
     with ProcessPoolExecutor(max_workers=args.jobs) as ex:
-        for r in ex.map(work, tasks, chunksize=4):
+        for n_done, r in enumerate(ex.map(work, tasks, chunksize=4), 1):
+            if not args.brief and n_done % 500 == 0:
+                print(f"{n_done}/{len(tasks)}", file=sys.stderr, flush=True)
             c = counts[r["combo"]]
             c["cases"] += 1
             rd, z = r["rd"], r["z"]

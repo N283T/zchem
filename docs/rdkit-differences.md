@@ -1637,8 +1637,11 @@ finish, the sizes agree except in these points (`scripts/compare_mcs.py`):
   of RDKit's ring set may stay in the substructure while neither ring is
   complete. zchem requires every bond of the substructure that is a ring
   bond in the molecules to lie on a ring of the substructure itself, which
-  is the same in every molecule. RDKit's answer then has an open ring bond
-  hanging off a closed ring: RDKit is larger by that bond.
+  is the same in every molecule. RDKit's answer then has ring bonds that
+  close no ring of the substructure: one bond hanging off a closed ring, or
+  a whole open stretch of a macrocycle (two macrocyclic lactams sharing 29
+  atoms by RDKit's count, an anisole of 8 atoms by zchem's). On 2,471 cases
+  of CCD molecules this happens in 4.
 - **Single atom.** When no bond is shared, RDKit reports one atom found in
   all molecules. With `completeRingsOnly` it wants a chain atom, but tests
   only the first atom of each other molecule that matches, so a ring

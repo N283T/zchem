@@ -456,7 +456,7 @@ SMILES. The script takes about ten minutes; `--limit 3000` gives a quick
 check in two.
 
 ```bash
-uv run scripts/compare_mcs.py --brief work/ccd_openeye.smi
+uv run scripts/compare_mcs.py --brief --rdkit-timeout 20 work/ccd_openeye.smi
 ```
 
 One line per option combination (2,000 pairs and 500 sets of 3 to 6 CCD
@@ -465,8 +465,10 @@ kinds explained in `docs/rdkit-differences.md` ("Maximum common
 substructure"): `atoms` (RDKit prunes by bonds when maximizing atoms),
 `complete` (RDKit's ring check on the smallest molecule only, and its
 single-atom fallback) and `threshold` (RDKit stops when its smallest
-molecule shares no bond). Details in `work/mcs.COMBO.tsv`. Takes about
-half an hour, almost all of it RDKit.
+molecule shares no bond). Details in `work/mcs.COMBO.tsv`. RDKit
+looks at its timeout only between seeds, so the script kills a run at
+twice `--rdkit-timeout` and counts it as `rd_cancel`; with `--rdkit-timeout
+20` the whole run takes about forty minutes, almost all of it RDKit.
 
 ## Conventions
 
