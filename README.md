@@ -294,6 +294,18 @@ complexes, the hashed-subgraph fingerprint for all but 10 and MACCS keys for
 all but 3 of them. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
 
+The columns of `zchem desc` beyond Crippen (ring kinds, amide, spiro and
+bridgehead counts, electrons, the topological indices, QED, Labute ASA and
+the 36 VSA bins) agree on 49,247 of the 49,268 molecules both toolkits read;
+the other 21 are 12 macrocycles whose ring set differs (relevant cycles
+against RDKit's symmetrized SSSR) and 9 metal complexes.
+
+`scripts/compare_scaffold.py` compares Murcko and generic scaffolds as
+RDKit-canonical SMILES: 26 of 49,268 differ, 25 of them metal complexes and
+one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
+scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
+`MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
+
 `scripts/compare_cip.py` compares CIP descriptors with RDKit's new labeler
 and, given the dictionary file, with the descriptors and systematic names
 stored in the Chemical Component Dictionary.

@@ -272,8 +272,16 @@ RDKit counts over its symmetrized set. The two agree on all test molecules.
 
 The ring-kind counts of RDKit's `Lipinski` module (`descriptors.ringKinds`),
 `spiroAtomCount` and `bridgeheadAtomCount` read the same relevant cycles and
-agree with RDKit's symmetrized set on every molecule of the Chemical
-Component Dictionary.
+agree with RDKit's symmetrized set except where the two ring sets differ.
+On the Chemical Component Dictionary that is 21 of 49,268 molecules over all
+the columns added with the new descriptors: 12 organic macrocycles (the
+cyclodextrins, cyclic peptides and a cycloparaphenylene whose relevant
+cycles outnumber RDKit's symmetrized set, all of them among the
+`rings_vs_symmetrized` differences) and 9 metal clusters and complexes (ring
+sets that depend on which bonds are dative, and radical electrons on atoms
+next to metals). Everything else (the amide, spiro and bridgehead counts, the
+topological indices, QED, Labute ASA and the VSA families) agrees to the
+printed four decimals.
 
 ### Scaffolds and the new descriptors
 
@@ -286,10 +294,21 @@ Component Dictionary.
   caches under that name). `scripts/compare_scaffold.py` takes the RDKit
   scaffolds from release 2025.9.1, whose code is the same, and canonicalizes
   them with the newer toolkit.
-- Scaffolds of metal complexes can differ: a metal is part of the scaffold
-  when it lies in a ring or on a path between two rings, and which of its
-  bonds are dative (so close no ring) is where the toolkits differ, see "Dative
-  bonds to metals are assigned until the valence fits".
+- Scaffolds of metal complexes can differ (25 of the 49,268 molecules of
+  the Chemical Component Dictionary; 15 of their generic scaffolds). RDKit
+  keeps every atom on a shortest path between two rings, taken from the first
+  atom of each ring and with Floyd-Warshall tie-breaking, over all bonds,
+  dative ones included. A metal that bonds to several atoms of one ring
+  (metal clusters, porphyrin-type complexes, a cyclopentadienyl bound to
+  `[Rh+]`) is in no ring, since dative bonds close none, but is as
+  close to a ring atom as the ring neighbours are, so whether it is on the
+  path depends on which ring atom is first in RDKit's list. zchem takes the
+  lowest atom of each ring system and the first path of a breadth-first
+  search. Neither answer is better: the scaffold of such a complex is not
+  defined by the algorithm. Which bonds are dative at all also differs, see
+  "Dative bonds to metals are assigned until the valence fits". Without its
+  metal the scaffold of one of them (a chlorophyll) is an aromatic ring
+  system RDKit cannot kekulize, so RDKit cannot read the SMILES back.
 - A stereocentre RDKit's legacy perception keeps in a scaffold and zchem's
   `stereo.cleanup` does not: the ring carbon carrying the substituent of a
   bicyclo[3.1.1]heptane whose bridgeheads are marked
