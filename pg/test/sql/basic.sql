@@ -105,6 +105,13 @@ SELECT count(*) FROM mol_react('CCC'::mol, '[C:1][OH]>>[C:1]Cl');
 SELECT is_valid_reaction('[C:1][OH]>>[C:1]Cl'), is_valid_reaction('[C:1][OH]>'), is_valid_reaction('CC');
 SELECT p FROM mol_react('CCO'::mol, '[C:1][OH].[N:2]>>[C:1][N:2]') p;
 
+-- mordred descriptors.
+SELECT array_length(mordred_names(), 1) AS names, (mordred_names())[1:3] AS first,
+       array_length(mol_mordred('CC(=O)Oc1ccccc1C(=O)O'::mol), 1) AS "values";
+SELECT round(mol_mordred(m, 'ABC')::numeric, 6) AS abc, mol_mordred(m, 'nAcid') AS acids, mol_mordred(m, 'no such') IS NULL AS unknown
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+SELECT count(*) FILTER (WHERE v IS NULL) > 0 AS some_missing FROM unnest(mol_mordred('[Na+]'::mol)) v;
+
 -- Fingerprints.
 SELECT bfp_size(morganbv_fp(m)), bfp_size(morganbv_fp(m, 3, 512)), bfp_size(rdkit_fp(m)),
        bfp_size(pattern_fp(m)), bfp_size(maccs_fp(m)), bfp_popcount(morganbv_fp(m)) AS morgan_bits,

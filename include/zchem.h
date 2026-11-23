@@ -197,6 +197,17 @@ int zchem_mol_descriptor(zchem_mol *mol, zchem_descriptor which, double *out);
 /* NUL-terminated molecular formula in Hill order, e.g. "C9H8O4". */
 char *zchem_mol_formula(const zchem_mol *mol);
 
+/* --- mordred descriptors ------------------------------------------------ */
+
+/* Number of descriptors in mordred's 2D set (1,613). */
+size_t zchem_mordred_count(void);
+/* Name of descriptor i as mordred prints it ("ABC", "ATS0dv", "SpMax_A" ...),
+ * NULL if i is out of range. Static: do not free. */
+const char *zchem_mordred_name(size_t index);
+/* Computes all of them into out (zchem_mordred_count() doubles), in
+ * mordred's order. A value mordred reports as missing is NaN. 0 on success. */
+int zchem_mol_mordred(zchem_mol *mol, double *out);
+
 /* --- substructure search ----------------------------------------------- */
 
 /* A pattern written as SMARTS. */

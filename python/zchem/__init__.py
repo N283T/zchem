@@ -34,9 +34,15 @@ __all__ = [
     "Reaction",
     "ZchemError",
     "__version__",
+    "mordred_names",
 ]
 
 __version__: str = lib.zchem_version().decode()
+
+
+def mordred_names() -> list[str]:
+    """Names of mordred's 2D descriptors, in mordred's order."""
+    return [lib.zchem_mordred_name(i).decode() for i in range(lib.zchem_mordred_count())]
 
 
 class BondOrder(IntEnum):
@@ -362,6 +368,14 @@ class Mol:
     def remove_isotopes(self) -> None:
         """Drops every isotope label, in place."""
         _check(lib.zchem_mol_remove_isotopes(self._handle))
+
+    def mordred(self) -> dict[str, float]:
+        """mordred's 2D descriptors by name. A value mordred reports as
+        missing is NaN."""
+        count = lib.zchem_mordred_count()
+        values = (ctypes.c_double * count)()
+        _check(lib.zchem_mol_mordred(self._handle, values))
+        return dict(zip(mordred_names(), values, strict=True))
 
     def descriptor(self, which: Descriptor) -> float | int:
         value = ctypes.c_double()

@@ -28,6 +28,8 @@ salt.fragments(), salt.largest_fragment(), salt.uncharge()
 returns the product sets; `mol.normalize()` rewrites functional groups as
 RDKit's normalizer does; `mol.to_smiles(cx=True)` writes CXSMILES.
 
+`mol.mordred()` returns mordred's 1,613 2D descriptors by name.
+
 `mol.to_svg(highlight=match)` draws the molecule, and in Jupyter a `Mol` shows
 as its drawing.
 
