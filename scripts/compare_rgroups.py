@@ -19,21 +19,28 @@ Sections (--only picks some):
 replace   Murcko scaffolds shared by at least --min-group molecules are the
           cores (zchem's scaffolds, which match RDKit's on organic
           molecules). For each molecule of such a group:
-          core        zchem `replace core` must be one of RDKit's
-                      `ReplaceCore` results over all core matches (RDKit
-                      uses the first match, which depends on the atom
-                      order; zchem picks one canonically)
-          core_nolabel  the same with the dummy labels erased
-          sidechains  `replace sidechains` against `ReplaceSidechains` on
-                      the molecule and on --shuffles renumberings of it,
-                      labels erased
+          core        zchem `replace core` is none of RDKit's `ReplaceCore`
+                      results over all core matches of the molecule and of
+                      --shuffles renumberings (RDKit uses the first match
+                      and numbers side chains on one atom in atom order;
+                      zchem picks canonically)
+          core_nolabel  ... not even with the labels erased
+          sidechains, sidechains_nolabel
+                      the same for `replace sidechains` against
+                      `ReplaceSidechains` on renumbered copies
+          self        zchem's result changes with shuffled SMILES
           A fixed list of SMARTS is also run over the first --limit-subst
           molecules:
           delete      `replace delete` against `DeleteSubstructs`
           subst_all   `replace substructs --all` against
-                      `ReplaceSubstructs(replaceAll=True)`
-          subst       `replace substructs` against the set of
-                      `ReplaceSubstructs` products
+                      `ReplaceSubstructs(replaceAll=True)` on the molecule
+                      and renumbered copies
+          subst_all_stereo  ... equal without stereo: RDKit inverts a
+                      centre next to the replaced atom; *_confirmed counts
+                      those where an RDKit reaction agrees with zchem,
+                      *_wrong where it does not
+          subst, subst_stereo  the same for one product per match
+          *_rd_order  RDKit's own result changes with renumbering
 
 rgd       `zchem rgd` against `RGroupDecompose` (default parameters) on the
           same groups, at most --group-size molecules each:
@@ -42,31 +49,37 @@ rgd       `zchem rgd` against `RGroupDecompose` (default parameters) on the
           rd_order    ... of which RDKit's own result changes when its
                       molecules are renumbered (its last tie break is the
                       match order)
-          relabel     groups that agree once the R labels are renamed
-          rgroups     groups where some molecule has a different multiset
-                      of heavy R groups (labels erased), the decomposition
+          core_stereo ... equal without the stereo of the core
+          relabel     ... equal once the R labels are renamed
+          rgroups     groups where some molecule has a different set of
+                      heavy R groups (labels erased): the decomposition
                       itself, not the labelling
           self        zchem's result changes with shuffled SMILES
 
 mmpa      `zchem mmpa` against `rdMMPA.FragmentMol(mol, resultsAsMols=False)`
-          (default pattern, maxCuts 3, maxCutBonds 20): per molecule, the set
-          of (core, chains) pairs. The attachment labels of a pair follow
-          each toolkit's canonical order, so pairs are compared with the
-          labels renamed to their smallest form.
+          (default pattern, maxCuts 3, maxCutBonds 20) on the first
+          --limit-mmpa molecules: per molecule, the set of (core, chains)
+          pairs, each attachment point named by its side chain (the label
+          numbers follow each toolkit's canonical order).
           pairs       molecules whose sets differ
+          rd_dedup    ... where zchem only has more: fragmentations RDKit
+                      merged because their pieces are the same
+          stereo      ... equal without stereo
           self        zchem's set changes with shuffled SMILES
 
-resonance `zchem resonance` against `ResonanceMolSupplier` (default flags):
-          per molecule, the set of resonance structures.
+resonance `zchem resonance` against `ResonanceMolSupplier` (default flags)
+          on the first --limit-resonance molecules: the set of structures
+          as canonical SMILES (aromaticity perceived again).
+          compared    molecules compared (RDKit gave fewer than 1000)
           forms       molecules whose sets differ
-          count       ... of which the numbers of structures differ
+          only_rd, only_z  ... with structures only RDKit / zchem has
           self        zchem's set changes with shuffled SMILES
 
 Mismatches are written to OUT/STEM.SECTION.tsv.
 
 Usage:
     uv run scripts/compare_rgroups.py FILE.smi [--only replace,rgd,mmpa,resonance]
-        [--limit N] [--zchem PATH] [--out DIR] [--brief]
+        [--limit N] [--groups N] [--zchem PATH] [--out DIR]
 """
 
 from __future__ import annotations
@@ -688,51 +701,58 @@ def section_mmpa(args, smiles, mols, report):
 # resonance
 
 
-def rdkit_resonance(mol: Chem.Mol) -> set[str]:
+def rdkit_resonance(mol: Chem.Mol) -> tuple[set[str], int]:
+    """RDKit's resonance structures as canonical SMILES (aromaticity
+    perceived again) and their number."""
     supp = Chem.ResonanceMolSupplier(mol)
     out = set()
-    for i in range(len(supp)):
+    n = len(supp)
+    for i in range(n):
         m = supp[i]
         if m is None:
             continue
-        out.add(Chem.MolToSmiles(m))
-    return out
-
-
-def resonance_key(text: str) -> str:
-    """A resonance structure as Kekule SMILES written by RDKit."""
-    mol = Chem.MolFromSmiles(text, sanitize=False)
-    if mol is None:
-        return "ERR:" + text
-    mol.UpdatePropertyCache(strict=False)
-    return Chem.MolToSmiles(mol, kekuleSmiles=True)
+        out.add(canonical(m))
+    return out, n
 
 
 def section_resonance(args, smiles, mols, report):
     lines = smiles[: args.limit_resonance]
     ms = mols[: args.limit_resonance]
-    counts = {"forms": 0, "count": 0, "self": 0}
+    counts = {
+        "compared": 0,
+        "skipped_1000": 0,
+        "forms": 0,
+        "only_rd": 0,
+        "only_z": 0,
+        "self": 0,
+    }
     rows = {k: [] for k in counts}
     got = per_line(args.zchem, ["resonance"], lines)
     shuf = per_line(
         args.zchem, ["resonance"], [random_smiles(m, 5 + i) for i, m in enumerate(ms)]
     )
     for s, m, g, h in zip(lines, ms, got, shuf):
-        want = {resonance_key(x) for x in rdkit_resonance(m)}
-        gs = {resonance_key(x) for x in g.split(" ") if x}
-        hs = {resonance_key(x) for x in h.split(" ") if x}
-        if gs != want:
-            counts["forms"] += 1
-            if len(gs) != len(want):
-                counts["count"] += 1
-            rows["forms"].append(
-                f"{s}\t{len(gs)}\t{len(want)}\t{' '.join(sorted(gs - want))}\t{' '.join(sorted(want - gs))}"
-            )
+        gs = {canonical_cached(x) for x in g.split(" ") if x}
+        hs = {canonical_cached(x) for x in h.split(" ") if x}
         if gs != hs:
             counts["self"] += 1
             rows["self"].append(s)
+        want, n = rdkit_resonance(m)
+        if n >= 1000:
+            # RDKit then keeps a selection of the combinations.
+            counts["skipped_1000"] += 1
+            continue
+        counts["compared"] += 1
+        if gs != want:
+            counts["forms"] += 1
+            if want - gs:
+                counts["only_rd"] += 1
+            if gs - want:
+                counts["only_z"] += 1
+            rows["forms"].append(
+                f"{s}\t{len(gs)}\t{len(want)}\tonly_z={' '.join(sorted(gs - want))}\tonly_rd={' '.join(sorted(want - gs))}"
+            )
     report("resonance", f"{len(lines)} molecules", counts, rows)
-
 
 # ---------------------------------------------------------------------------
 
@@ -761,7 +781,6 @@ def main() -> None:
     ap.add_argument("--shuffles", type=int, default=3)
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--out", type=Path, default=Path("work/compare"))
-    ap.add_argument("--brief", action="store_true", help="print only the counts")
     args = ap.parse_args()
 
     raw = read_smiles(args.file, args.limit)

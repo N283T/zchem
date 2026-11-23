@@ -29,6 +29,7 @@ const usage_text =
     \\  zchem replace MODE [options] QUERY [FILE]
     \\  zchem rgd [options] CORE [FILE]
     \\  zchem mmpa [options] [FILE]
+    \\  zchem resonance [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -111,6 +112,10 @@ const usage_text =
     \\           bonds, core and side chains with [*:n] attachment points,
     \\           tab-separated, then the rest of the input line. The core
     \\           is empty for a single cut.
+    \\  resonance
+    \\           Write the resonance structures of each molecule (RDKit's
+    \\           ResonanceMolSupplier) as canonical SMILES separated by
+    \\           spaces, most important first, then the rest of the line.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -371,6 +376,11 @@ const usage_text =
     \\  --pattern SMARTS    Two-atom pattern of the bonds to cut (default
     \\                      RDKit's [#6+0;!$(*=,#[!#6])]!@!=!#[*])
     \\
+    \\Options for resonance (RDKit's flags of the same names):
+    \\  --allow-incomplete-octets, --allow-charge-separation,
+    \\  --unconstrained-cations, --unconstrained-anions
+    \\  --max-structs N     At most N structures (default 1000)
+    \\
     \\Options for ccd:
     \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
     \\                  or best (default: ideal, else model, else none)
@@ -415,7 +425,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, replace, rgd, mmpa };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, replace, rgd, mmpa, resonance };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -500,6 +510,7 @@ fn run(init: std.process.Init) !u8 {
         .replace => replaceCommand(&cli),
         .rgd => rgdCommand(&cli),
         .mmpa => mmpaCommand(&cli),
+        .resonance => resonanceCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -2835,6 +2846,47 @@ fn mmpaCommand(cli: *Cli) !u8 {
         pattern = try commandQuery(cli, text, false);
         if (pattern.?.numAtoms() != 2) return cli.fail("--pattern needs two atoms", .{});
         handler.options.pattern = &pattern.?;
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
+}
+
+// ---------------------------------------------------------------------------
+// Resonance structures
+
+const Resonance = struct {
+    options: zchem.resonance.Options,
+
+    fn molecule(self: *const Resonance, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var result = try zchem.resonance.enumerate(allocator, m, self.options);
+        defer result.deinit();
+        for (result.smiles, 0..) |s, i| {
+            if (i > 0) try out.writeByte(' ');
+            try out.writeAll(s);
+        }
+        try self.failed(line, out);
+    }
+
+    fn failed(_: *const Resonance, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn resonanceCommand(cli: *Cli) !u8 {
+    var handler: Resonance = .{ .options = .{} };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--allow-incomplete-octets")) {
+            handler.options.allow_incomplete_octets = true;
+        } else if (std.mem.eql(u8, option, "--allow-charge-separation")) {
+            handler.options.allow_charge_separation = true;
+        } else if (std.mem.eql(u8, option, "--unconstrained-cations")) {
+            handler.options.unconstrained_cations = true;
+        } else if (std.mem.eql(u8, option, "--unconstrained-anions")) {
+            handler.options.unconstrained_anions = true;
+        } else if (std.mem.eql(u8, option, "--max-structs")) {
+            handler.options.max_structs = try cli.intValue(usize, "number", option);
+        } else return cli.unknownOption(option);
     }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     return cli.forEachLine(path, .{}, &handler);
