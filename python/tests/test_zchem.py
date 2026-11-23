@@ -3,7 +3,7 @@ import pickle
 import pytest
 
 import zchem
-from zchem import Descriptor, FingerprintType, Mol, Query, ZchemError
+from zchem import Descriptor, FingerprintType, Mol, Query, Reaction, ZchemError
 
 ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O"
 
@@ -178,3 +178,33 @@ def test_more_fingerprints() -> None:
     alanine = Mol.from_smiles("C[C@H](N)C(=O)O")
     assert alanine.fingerprint() != alanine.fingerprint(chirality=True)
     assert alanine.fingerprint(chirality=True) != Mol.from_smiles("C[C@@H](N)C(=O)O").fingerprint(chirality=True)
+
+
+def test_reactions() -> None:
+    coupling = Reaction("[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]")
+    assert (coupling.num_reactants, coupling.num_products) == (2, 1)
+    acid, amine = Mol.from_smiles("CC(=O)O"), Mol.from_smiles("CCN")
+    assert [[p.to_smiles() for p in products] for products in coupling.run(acid, amine)] == [["CCNC(C)=O"]]
+    assert coupling.run(acid, acid) == []
+    with pytest.raises(ValueError):
+        coupling.run(acid)
+    with pytest.raises(ZchemError, match="reaction"):
+        Reaction("CC")
+    chlorination = Reaction("[C:1][OH]>>[C:1]Cl")
+    assert sorted(p[0].to_smiles() for p in chlorination.run(Mol.from_smiles("OCC(O)CO"))) == [
+        "OCC(Cl)CO",
+        "OCC(O)CCl",
+        "OCC(O)CCl",
+    ]
+
+
+def test_normalize_and_cxsmiles() -> None:
+    assert Mol.from_smiles("CN(=O)=O").normalize().to_smiles() == "C[N+]([O-])=O"
+    racemate = Mol.from_smiles("C[C@H](N)C(=O)O |&1:1|")
+    assert racemate.to_smiles(cx=True).endswith("|&1:1|")
+    assert "|" not in racemate.to_smiles()
+    assert racemate != Mol.from_smiles("C[C@H](N)C(=O)O")
+    assert Mol.from_smiles(racemate.to_smiles(cx=True)).to_smiles(cx=True) == racemate.to_smiles(cx=True)
+    drawn = Mol.from_molblock(Mol.from_smiles("CO").to_molblock())
+    back = Mol.from_smiles(drawn.to_smiles(coords=True))
+    assert back.coords() is not None

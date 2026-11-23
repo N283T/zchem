@@ -79,6 +79,7 @@ var maccs_generator: Shared(fp.maccs.Generator) = .{};
 var crippen_model: Shared(zchem.crippen.Model) = .{};
 var uncharger: Shared(zchem.standardize.Uncharger) = .{};
 var qed_model: Shared(zchem.qed.Model) = .{};
+var normalizer: Shared(zchem.standardize.Normalizer) = .{};
 var feature_patterns: Shared(fp.feature.Patterns) = .{};
 
 fn wrapMol(mol: Mol) ?*MolHandle {
@@ -178,6 +179,8 @@ export fn zchem_mol_to_smiles(handle: *MolHandle, flags: c_int) ?[*:0]u8 {
     const text = zchem.writeSmiles(gpa, &handle.mol, .{
         .canonical = flags & 1 == 0,
         .isomeric = flags & 2 == 0,
+        .cx = flags & (4 | 8) != 0,
+        .cx_fields = if (flags & 8 != 0) .{} else .{ .coords = false, .radicals = false },
     }) catch {
         oom();
         return null;
@@ -421,6 +424,19 @@ export fn zchem_mol_uncharge(handle: *const MolHandle, flags: c_int) ?*MolHandle
     return wrapMol(mol);
 }
 
+export fn zchem_mol_normalize(handle: *const MolHandle) ?*MolHandle {
+    clearError();
+    const model = normalizer.get() catch {
+        oom();
+        return null;
+    };
+    const mol = model.normalize(gpa, &handle.mol) catch |err| {
+        standardizeError(err);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
 export fn zchem_mol_charge_parent(handle: *const MolHandle) ?*MolHandle {
     clearError();
     const model = uncharger.get() catch {
@@ -622,6 +638,90 @@ export fn zchem_substruct_matches(
     // The list's storage is exactly the rows, allocated with malloc.
     atoms.* = matches.atoms.ptr;
     return @intCast(count);
+}
+
+// ---------------------------------------------------------------------------
+// Reactions.
+
+const ReactionHandle = struct { reaction: zchem.reaction.Reaction };
+
+export fn zchem_reaction_from_smarts(text: [*]const u8, len: usize) ?*ReactionHandle {
+    clearError();
+    var diag: zchem.reaction.Diagnostic = .{};
+    var reaction = zchem.reaction.Reaction.parse(gpa, text[0..len], &diag) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("invalid reaction SMARTS: {s}", .{if (diag.message.len != 0) diag.message else @errorName(err)});
+        return null;
+    };
+    const handle = gpa.create(ReactionHandle) catch {
+        reaction.deinit();
+        oom();
+        return null;
+    };
+    handle.* = .{ .reaction = reaction };
+    return handle;
+}
+
+export fn zchem_reaction_free(handle: ?*ReactionHandle) void {
+    const h = handle orelse return;
+    h.reaction.deinit();
+    gpa.destroy(h);
+}
+
+export fn zchem_reaction_num_reactants(handle: *const ReactionHandle) u32 {
+    return @intCast(handle.reaction.numReactants());
+}
+
+export fn zchem_reaction_num_products(handle: *const ReactionHandle) u32 {
+    return @intCast(handle.reaction.numProducts());
+}
+
+export fn zchem_reaction_run(
+    handle: *const ReactionHandle,
+    reactants: [*]const *MolHandle,
+    max_sets: usize,
+    products: *?[*]?*MolHandle,
+) c_long {
+    clearError();
+    products.* = null;
+    const n = handle.reaction.numReactants();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mols = a.alloc(*Mol, n) catch return failOom();
+    for (mols, reactants[0..n]) |*m, r| m.* = &r.mol;
+
+    // Products are built with the C allocator: the ones that survive are
+    // handed over as they are.
+    var sets = handle.reaction.runReactants(gpa, mols, .{ .max_products = max_sets }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("the reaction could not be applied: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer sets.deinit();
+    const ok = a.alloc(bool, sets.mols.len) catch return failOom();
+    _ = zchem.reaction.sanitizeProducts(gpa, &sets, ok) catch return failOom();
+
+    var kept: usize = 0;
+    for (0..sets.len()) |i| {
+        if (std.mem.indexOfScalar(bool, ok[i * sets.width ..][0..sets.width], false) == null) kept += 1;
+    }
+    if (kept == 0) return 0;
+    const handles = gpa.alloc(?*MolHandle, kept * sets.width) catch return failOom();
+    var filled: usize = 0;
+    for (0..sets.len()) |i| {
+        if (std.mem.indexOfScalar(bool, ok[i * sets.width ..][0..sets.width], false) != null) continue;
+        for (sets.get(i)) |*product| {
+            const copy = product.clone(gpa) catch null;
+            const wrapped = if (copy) |c| wrapMol(c) else null;
+            handles[filled] = wrapped orelse {
+                for (handles[0..filled]) |h| zchem_mol_free(h);
+                gpa.free(handles);
+                return failOom();
+            };
+            filled += 1;
+        }
+    }
+    products.* = handles.ptr;
+    return @intCast(kept);
 }
 
 // ---------------------------------------------------------------------------

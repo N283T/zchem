@@ -82,6 +82,8 @@ used as a pattern. Stereochemistry of the pattern counts only with
   `mol_remove_stereo`, `mol_remove_isotopes`. A unique index on
   `mol_charge_parent(m)` treats salt forms and charge states of one compound
   as the same entry
+- Reactions: `mol_react(mol, reaction)` and `mol_react(mol, mol, reaction)`
+  return one row per product for a reaction SMARTS; `is_valid_reaction`
 - Search: `substruct(mol, mol | qmol)`, `substruct_count(mol, mol | qmol)`
 - Stereo: `mol_cip(mol)`, CIP descriptors as text (`2:S 4-5:E`)
 - Descriptors: `mol_amw`, `mol_exactmw`, `mol_formula`, `mol_logp`, `mol_mr`
