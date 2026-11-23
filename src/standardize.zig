@@ -44,6 +44,7 @@ const smarts = @import("smarts.zig");
 const smiles_writer = @import("smiles_writer.zig");
 const stereo = @import("stereo.zig");
 const substructure = @import("substructure.zig");
+const tautomer_mod = @import("tautomer.zig");
 const valence = @import("valence.zig");
 
 const Mol = mol_mod.Mol;
@@ -153,6 +154,107 @@ fn copyComponents(allocator: Allocator, mol: *const Mol, of: []const u32, outs: 
             outs[if (only == null) of[i] else 0].coords.?[atom_map[i]] = xyz;
         }
     }
+    // A stereo group goes with its members: a group whose centres are in
+    // several components becomes one group in each, as RDKit's `GetMolFrags`
+    // splits it.
+    if (mol.stereo_groups.items.len == 0) return;
+    const members = try allocator.alloc(AtomIdx, n);
+    defer allocator.free(members);
+    for (outs, 0..) |*out, k| {
+        const c: u32 = if (only) |o| o else @intCast(k);
+        for (mol.stereo_groups.items) |g| {
+            var count: usize = 0;
+            for (g.atoms) |a| {
+                if (of[a] != c) continue;
+                members[count] = atom_map[a];
+                count += 1;
+            }
+            if (count > 0) try out.addStereoGroup(g.kind, g.id, members[0..count]);
+        }
+    }
+}
+
+/// The atoms marked in `keep`, with the bonds between them, as a molecule
+/// owned by `allocator`. `keep` must take whole components, so that the
+/// atoms' bond lists, and with them the chirality tags, stay as they are.
+fn keepComponents(allocator: Allocator, mol: *const Mol, keep: []const bool) Allocator.Error!Mol {
+    const of = try allocator.alloc(u32, mol.numAtoms());
+    defer allocator.free(of);
+    for (of, keep) |*c, k| c.* = if (k) 0 else 1;
+    return copyComponent(allocator, mol, of, 0);
+}
+
+/// Removes the bonds marked in `remove` from `mol`, keeping every atom in
+/// its place and the remaining bonds of each atom in their order.
+///
+/// A chirality tag of an atom that loses a bond is adjusted so that the
+/// geometry stays: the place of the lost neighbour is taken by the lone
+/// pair at the end of the neighbour list. A cis/trans mark that refers to a
+/// lost neighbour moves to the other neighbour on that side, or goes if
+/// there is none. (RDKit's `removeBond` keeps the tag as it is, relative
+/// to the shortened list, and clears such a mark.)
+fn removeBonds(allocator: Allocator, mol: *Mol, remove: []const bool) Allocator.Error!void {
+    const n = mol.numAtoms();
+    for (mol.atoms.items, 0..) |*a, i| {
+        if (a.chiral_tag == .none) continue;
+        const bonds = mol.bondsOf(@intCast(i));
+        var positions: usize = bonds.len + @intFromBool(a.totalHs() > 0);
+        var k = bonds.len;
+        while (k > 0) {
+            k -= 1;
+            if (!remove[bonds[k]]) continue;
+            if ((positions - 1 - k) % 2 == 1) a.chiral_tag = a.chiral_tag.flipped();
+            positions -= 1;
+        }
+    }
+    for (mol.bonds.items, 0..) |*b, bi| {
+        if (b.stereo == .none or remove[bi]) continue;
+        for ([2]AtomIdx{ b.begin, b.end }, 0..) |end, k| {
+            const ref = b.stereo_atoms[k];
+            const ref_bond = mol.bondBetween(end, ref) orelse continue;
+            if (!remove[ref_bond]) continue;
+            var other: ?AtomIdx = null;
+            for (mol.bondsOf(end)) |obi| {
+                if (obi == bi or remove[obi]) continue;
+                other = mol.neighbor(end, obi);
+            }
+            if (other) |o| {
+                b.stereo_atoms[k] = o;
+                b.stereo = if (b.stereo == .cis) .trans else .cis;
+            } else {
+                b.stereo = .none;
+                b.stereo_atoms = .{ 0, 0 };
+                break;
+            }
+        }
+    }
+
+    var out = Mol.init(allocator);
+    errdefer out.deinit();
+    for (mol.atoms.items) |a| _ = try out.addAtom(a);
+    const bond_map = try allocator.alloc(BondIdx, mol.numBonds());
+    defer allocator.free(bond_map);
+    for (mol.bonds.items, 0..) |b, bi| {
+        if (remove[bi]) continue;
+        const nb = try out.addBond(b.begin, b.end, b.order);
+        out.bonds.items[nb] = b;
+        bond_map[bi] = nb;
+    }
+    for (0..n) |i| {
+        var k: usize = 0;
+        for (mol.bondsOf(@intCast(i))) |old| {
+            if (remove[old]) continue;
+            out.adjacency.items[i].items[k] = bond_map[old];
+            k += 1;
+        }
+    }
+    if (mol.coords) |c| {
+        out.coords = try allocator.dupe(mol_mod.Coord, c);
+        out.coords_3d = mol.coords_3d;
+    }
+    std.mem.swap(std.ArrayList(mol_mod.StereoGroup), &out.stereo_groups, &mol.stereo_groups);
+    mol.deinit();
+    mol.* = out;
 }
 
 fn copyComponent(allocator: Allocator, mol: *const Mol, of: []const u32, c: u32) Allocator.Error!Mol {
@@ -597,8 +699,9 @@ pub fn chargeParent(uncharger: *const Uncharger, allocator: Allocator, mol: *con
 /// Removes all stereo: chirality tags and cis/trans marks (RDKit:
 /// `Chem.RemoveStereochemistry`, the step of `StereoParent`). A hydrogen
 /// atom that was only kept to say which side of a double bond it is on is
-/// folded into its neighbour.
+/// folded into its neighbour. Enhanced stereo groups go too.
 pub fn removeStereo(mol: *Mol) Allocator.Error!void {
+    mol.clearStereoGroups();
     for (mol.atoms.items) |*a| a.chiral_tag = .none;
     for (mol.bonds.items) |*b| {
         b.stereo = .none;
@@ -803,40 +906,7 @@ pub const Normalizer = struct {
         };
         for (0..20) |_| {
             const input: *Mol = if (current) |*c| &c.mol else mol;
-            var sets = rxn.runReactants(allocator, &.{input}, .{}) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.InvalidReaction, error.ReactantCountMismatch => unreachable,
-            };
-            defer sets.deinit();
-            var best: ?Applied = null;
-            errdefer if (best) |*b| {
-                allocator.free(b.smiles);
-                b.mol.deinit();
-            };
-            for (0..sets.len()) |i| {
-                const product = &sets.get(i)[0];
-                // Valences that are too high pass; what cannot be kekulized
-                // does not.
-                sanitize_mod.sanitizeWith(allocator, product, .{ .clean_up = false, .check_valence = false }, null) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    else => continue,
-                };
-                try stereo.cleanup(allocator, product);
-                const smiles = try smiles_writer.write(allocator, product, .{});
-                if (best) |*b| {
-                    if (!std.mem.lessThan(u8, smiles, b.smiles)) {
-                        allocator.free(smiles);
-                        continue;
-                    }
-                    allocator.free(b.smiles);
-                    b.mol.deinit();
-                    best = null;
-                }
-                errdefer allocator.free(smiles);
-                best = .{ .smiles = smiles, .mol = try product.clone(allocator) };
-            }
-            const next = best orelse break;
-            best = null;
+            const next = (try bestProduct(allocator, rxn, input)) orelse break;
             if (current) |*c| {
                 allocator.free(c.smiles);
                 c.mol.deinit();
@@ -844,6 +914,93 @@ pub const Normalizer = struct {
             current = next;
         }
         return current;
+    }
+
+    /// One application of a transform: of the products it gives, one per
+    /// place it fits, the one whose canonical SMILES sorts first. Null when
+    /// it does not fit or no product can be kekulized.
+    fn bestProduct(allocator: Allocator, rxn: *const reaction.Reaction, input: *Mol) Error!?Applied {
+        var sets = rxn.runReactants(allocator, &.{input}, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidReaction, error.ReactantCountMismatch => unreachable,
+        };
+        defer sets.deinit();
+        var best: ?Applied = null;
+        errdefer if (best) |*b| {
+            allocator.free(b.smiles);
+            b.mol.deinit();
+        };
+        for (0..sets.len()) |i| {
+            const product = &sets.get(i)[0];
+            // Valences that are too high pass; what cannot be kekulized
+            // does not.
+            sanitize_mod.sanitizeWith(allocator, product, .{ .clean_up = false, .check_valence = false }, null) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => continue,
+            };
+            try stereo.cleanup(allocator, product);
+            const smiles = try smiles_writer.write(allocator, product, .{});
+            if (best) |*b| {
+                if (!std.mem.lessThan(u8, smiles, b.smiles)) {
+                    allocator.free(smiles);
+                    continue;
+                }
+                allocator.free(b.smiles);
+                b.mol.deinit();
+                best = null;
+            }
+            errdefer allocator.free(smiles);
+            best = .{ .smiles = smiles, .mol = try product.clone(allocator) };
+        }
+        return best;
+    }
+
+    /// The normalization step of RDKit's `cleanup`
+    /// (`Normalizer::normalizeInPlace`), on the molecule itself; returns
+    /// whether anything changed.
+    ///
+    /// It differs from `normalize` in its procedure: the first transform
+    /// that fits is applied at one place only, and the list is started
+    /// over, at most `max_restarts` times, without remembering what was
+    /// seen. Of several places the one whose product's canonical SMILES
+    /// sorts first is taken (RDKit takes its first match, which depends on
+    /// the atom order). A transform none of whose products can be
+    /// kekulized is passed over; RDKit applies it and keeps a molecule it
+    /// cannot sanitize. Fragments are handled one by one, which changes
+    /// nothing since every transform is a connected template.
+    pub fn normalizeInPlace(self: *const Normalizer, allocator: Allocator, mol: *Mol) Error!bool {
+        if (mol.numAtoms() == 0) return false;
+        const frags = try fragments(allocator, mol);
+        defer freeFragments(allocator, frags);
+        var changed = false;
+        for (frags) |*frag| {
+            for (0..self.max_restarts) |_| {
+                const next = (try self.firstApplied(allocator, frag)) orelse break;
+                frag.deinit();
+                frag.* = next;
+                changed = true;
+            }
+        }
+        if (!changed) return false;
+        var out = Mol.init(allocator);
+        errdefer out.deinit();
+        for (frags) |*frag| try appendMol(&out, frag);
+        try reperceive(allocator, &out);
+        mol.deinit();
+        mol.* = out;
+        return true;
+    }
+
+    fn firstApplied(self: *const Normalizer, allocator: Allocator, frag: *Mol) Error!?Mol {
+        var target = try substructure.Target.init(allocator, frag);
+        defer target.deinit();
+        for (self.transforms) |*rxn| {
+            if (!try target.hasMatch(&rxn.reactants[0], .{})) continue;
+            const result = (try bestProduct(allocator, rxn, frag)) orelse continue;
+            allocator.free(result.smiles);
+            return result.mol;
+        }
+        return null;
     }
 };
 
@@ -864,7 +1021,871 @@ fn appendMol(dst: *Mol, src: *const Mol) Allocator.Error!void {
     for (0..src.numAtoms()) |i| {
         for (src.bondsOf(@intCast(i)), dst.adjacency.items[atom_base + i].items) |old, *new| new.* = bond_base + old;
     }
+    for (src.stereo_groups.items) |g| {
+        try dst.addStereoGroup(g.kind, g.id, g.atoms);
+        for (dst.stereo_groups.items[dst.stereo_groups.items.len - 1].atoms) |*a| a.* += atom_base;
+    }
 }
+
+fn compileSmarts(allocator: Allocator, pattern: []const u8) error{ OutOfMemory, InvalidPattern }!Query {
+    return smarts.parse(allocator, pattern, null) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidPattern,
+    };
+}
+
+fn compileBuiltin(allocator: Allocator, pattern: []const u8) Allocator.Error!Query {
+    return compileSmarts(allocator, pattern) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidPattern => unreachable,
+    };
+}
+
+fn freeQueries(allocator: Allocator, queries: []Query) void {
+    for (queries) |*q| q.deinit();
+    allocator.free(queries);
+}
+
+// ---------------------------------------------------------------------------
+// Metal disconnection
+
+/// Options of RDKit's `MetalDisconnectorOptions`, with its defaults.
+pub const MetalDisconnectorOptions = struct {
+    /// Also cut bonds of Li, Na, Mg and K to carbon, boron and the heavier
+    /// non-metals (Grignard reagents, organolithium compounds).
+    split_grignards: bool = false,
+    /// Also cut bonds of metals to aromatic carbon.
+    split_aromatic_c: bool = false,
+    /// Give the atoms that lost a bond the charges that go with it
+    /// (`adjustCharges`). Without it only the bonds go.
+    adjust_charges: bool = true,
+    /// RDKit removes dummy atoms that stand for a haptic bond (a Molfile
+    /// bond with `ENDPTS`). zchem's readers do not accept such bonds, so a
+    /// molecule never has one and the option does nothing.
+    remove_haptic_dummies: bool = false,
+    /// Where a ligand was bound to several metals, the charge it takes goes
+    /// to the metals in order of their canonical rank, and ligands are
+    /// handled in that order too, so that the charges do not depend on the
+    /// atom order. RDKit goes by atom index (and so does this without the
+    /// option): of the four iron atoms of an iron-sulfur cluster, which
+    /// end up `[Fe+2]` and which `[Fe+3]` depends on how the cluster is
+    /// written.
+    canonical_order: bool = true,
+};
+
+/// Breaks bonds between metals and organic atoms: RDKit's
+/// `rdMolStandardize.MetalDisconnector` (`MolStandardize/Metal.cpp`).
+///
+/// - Bonds of the alkali, alkaline earth and transition metals, and of Al,
+///   Ga, In, Sn, Tl, Pb and Bi, to N, O and F are cut.
+/// - Bonds of the transition metals and Al to B, aliphatic C, Si, P, As,
+///   Sb, S, Se, Te, Cl, Br, I and At are cut (not those of Hg, Ga, In, Sn,
+///   Tl, Pb, Bi; Li, Na, K and Mg only with `split_grignards`).
+/// - Every non-metal that lost bonds gets the charge its valence calls for
+///   (`[Na]OC` becomes `[Na+].[O-]C`), and each metal a positive charge for
+///   the electrons its ligands took, within its allowed valences. A cut
+///   dative bond moves no charge.
+///
+/// The result is sanitized, which RDKit's is not.
+pub const MetalDisconnector = struct {
+    metal_nof: Query,
+    metal_non: Query,
+    options: MetalDisconnectorOptions,
+
+    const metal_nof_smarts = "[Li,Na,K,Rb,Cs,Fr,Be,Mg,Ca,Sr,Ba,Ra,Sc,Ti,V,Cr,Mn,Fe,Co," ++
+        "Ni,Cu,Zn,Al,Ga,Y,Zr,Nb,Mo,Tc,Ru,Rh,Pd,Ag,Cd,In,Sn,Hf,Ta," ++
+        "W,Re,Os,Ir,Pt,Au,Hg,Tl,Pb,Bi]~[#7,#8,F]";
+    const metals = "Al,Sc,Ti,V,Cr,Mn,Fe,Co,Ni,Cu,Zn,Y,Zr,Nb,Mo,Tc,Ru,Rh,Pd,Ag,Cd,Hf,Ta,W,Re,Os,Ir,Pt,Au]~";
+    const non_metals = "Si,P,As,Sb,S,Se,Te,Cl,Br,I,At]";
+
+    pub fn init(allocator: Allocator, options: MetalDisconnectorOptions) Allocator.Error!MetalDisconnector {
+        var nof = try compileBuiltin(allocator, metal_nof_smarts);
+        errdefer nof.deinit();
+        const pattern = try std.mem.concat(allocator, u8, &.{
+            if (options.split_grignards) "[Li,Na,Mg,K," else "[",
+            metals,
+            if (options.split_aromatic_c) "[B,#6," else "[B,C,",
+            non_metals,
+        });
+        defer allocator.free(pattern);
+        const non = try compileBuiltin(allocator, pattern);
+        return .{ .metal_nof = nof, .metal_non = non, .options = options };
+    }
+
+    pub fn deinit(self: *MetalDisconnector) void {
+        self.metal_nof.deinit();
+        self.metal_non.deinit();
+        self.* = undefined;
+    }
+
+    /// The molecule with its metals disconnected, owned by `allocator`.
+    pub fn disconnect(self: *const MetalDisconnector, allocator: Allocator, mol: *const Mol) Error!Mol {
+        var out = try mol.clone(allocator);
+        errdefer out.deinit();
+        _ = try self.disconnectInPlace(allocator, &out);
+        return out;
+    }
+
+    /// `disconnect` on the molecule itself; returns whether a bond was cut.
+    pub fn disconnectInPlace(self: *const MetalDisconnector, allocator: Allocator, mol: *Mol) Error!bool {
+        const n = mol.numAtoms();
+        if (n == 0) return false;
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+
+        const remove = try scratch.alloc(bool, mol.numBonds());
+        @memset(remove, false);
+        // Per non-metal: bond orders cut, and the metals it was bound to
+        // in increasing index order.
+        const cut = try scratch.alloc(i32, n);
+        @memset(cut, 0);
+        const is_non = try scratch.alloc(bool, n);
+        @memset(is_non, false);
+        const bound = try scratch.alloc(std.ArrayList(AtomIdx), n);
+        for (bound) |*b| b.* = .empty;
+        // Per metal: the charge its ligands took (RDKit's
+        // `metalChargeExcess`), null for atoms that are not such a metal.
+        const excess = try scratch.alloc(?i32, n);
+        @memset(excess, null);
+
+        var any = false;
+        {
+            var target = try substructure.Target.init(scratch, mol);
+            for ([_]*const Query{ &self.metal_nof, &self.metal_non }) |q| {
+                // RDKit's `SubstructMatch` with its defaults: unique atom
+                // sets, at most 1,000.
+                const matches = try target.allMatches(scratch, q, .{});
+                for (0..matches.len()) |k| {
+                    const match = matches.get(k);
+                    const metal = match[0];
+                    const non = match[1];
+                    excess[metal] = 0;
+                    const bi = mol.bondBetween(metal, non).?;
+                    if (remove[bi]) continue;
+                    remove[bi] = true;
+                    any = true;
+                    cut[non] += switch (mol.bonds.items[bi].order) {
+                        .zero, .dative => 0,
+                        .single, .aromatic => 1,
+                        .double => 2,
+                        .triple => 3,
+                        .quadruple => 4,
+                    };
+                    is_non[non] = true;
+                    const list = &bound[non];
+                    const pos = std.sort.lowerBound(AtomIdx, list.items, metal, orderAtomIdx);
+                    if (pos == list.items.len or list.items[pos] != metal) try list.insert(scratch, pos, metal);
+                }
+            }
+        }
+        if (!any) return false;
+
+        // Valences as they were before the cut.
+        const valence_before = try scratch.alloc(i32, n);
+        for (mol.atoms.items, valence_before) |a, *v| v.* = @as(i32, @max(a.explicit_valence, 0)) + @max(a.implicit_hs, 0);
+
+        // The order ligands and metals are taken in.
+        const rank = try scratch.alloc(u32, n);
+        for (rank, 0..) |*r, i| r.* = @intCast(i);
+        if (self.options.canonical_order) {
+            var n_metals: usize = 0;
+            for (excess) |e| n_metals += @intFromBool(e != null);
+            if (n_metals > 1) @memcpy(rank, try canon.rankAtoms(scratch, mol, try mol.ringInfo(), .{}));
+        }
+        const order = try scratch.alloc(AtomIdx, n);
+        for (order, 0..) |*o, i| o.* = @intCast(i);
+        std.mem.sort(AtomIdx, order, @as([]const u32, rank), lessByRank);
+        for (bound) |*b| std.mem.sort(AtomIdx, b.items, @as([]const u32, rank), lessByRank);
+
+        try removeBonds(allocator, mol, remove);
+        if (self.options.adjust_charges) adjustMetalCharges(mol, order, valence_before, cut, is_non, bound, excess);
+        try reperceive(allocator, mol);
+        return true;
+    }
+
+    /// RDKit: `MetalDisconnector::adjust_charges`.
+    fn adjustMetalCharges(mol: *Mol, order: []const AtomIdx, valence_before: []const i32, cut: []const i32, is_non: []const bool, bound: []std.ArrayList(AtomIdx), excess: []?i32) void {
+        for (order) |i| {
+            if (!is_non[i]) continue;
+            const a = &mol.atoms.items[i];
+            // The original charge is not trusted: the one that fits the
+            // element's valences after the cut is taken.
+            const rad: i32 = a.radical_electrons;
+            var fc: i32 = -cut[i];
+            var valence_after: i32 = 0;
+            var lone_electrons: i32 = 0;
+            const valens = element.valences(a.atomic_num);
+            if (valens.len > 0 and valens[0] != -1) {
+                for (valens, 0..) |v, k| {
+                    valence_after = valence_before[i] + rad - cut[i];
+                    if (valence_after > v) {
+                        if (k + 1 != valens.len) continue;
+                        valence_after = v;
+                        break;
+                    }
+                    fc = valence_after - v;
+                    // A radical that turns negative: a carbene-like atom.
+                    if (@mod(rad, 2) == 1 and fc < 0) {
+                        fc += 1;
+                        lone_electrons += 1;
+                        a.radical_electrons = if (a.atomic_num < 7) @intCast(rad + 1) else 0;
+                    }
+                    break;
+                }
+            }
+            const total_degree: i32 = @as(i32, @intCast(mol.degree(i))) + a.totalHs();
+            // No negative charge on sp2 carbon.
+            if (fc == -1 and valence_after == total_degree + 1) fc = 0;
+            a.formal_charge = @intCast(std.math.clamp(fc, -128, 127));
+            // A dative bond takes no electrons from the metal ([C-]#[O+]).
+            if (cut[i] == 0 or (fc == -1 and a.atomic_num == 6 and valence_after == total_degree + 2)) fc = 0;
+            const list = bound[i].items;
+            // RDKit sorts with `std::sort`, which keeps the order of ties
+            // on lists this short.
+            std.sort.insertion(AtomIdx, list, excess, struct {
+                fn lessThan(e: []?i32, x: AtomIdx, y: AtomIdx) bool {
+                    return e[x].? < e[y].?;
+                }
+            }.lessThan);
+            fc += lone_electrons;
+            while (fc < 0) {
+                for (list) |m| {
+                    const before = fc;
+                    fc += 1;
+                    if (before >= 0) break;
+                    excess[m].? += 1;
+                }
+            }
+            valence.updateAtom(mol, i, false) catch {};
+        }
+        for (mol.atoms.items, 0..) |*a, i| {
+            const taken = excess[i] orelse continue;
+            const current: i32 = a.formal_charge;
+            const valens = element.valences(a.atomic_num);
+            const max_valence = std.mem.max(i8, valens);
+            if (max_valence != -1 and current >= max_valence) continue;
+            var fc = taken;
+            // A positive charge on the metal is trusted and added.
+            if (current > 0) fc += current;
+            if (valens.len > 0 and valens[0] != -1) {
+                for (valens, 0..) |v, k| {
+                    if (v == -1) continue;
+                    if (fc > v) {
+                        if (k + 1 != valens.len) continue;
+                        fc = v;
+                        break;
+                    }
+                }
+            }
+            if (fc > current) a.formal_charge = @intCast(std.math.clamp(fc, -128, 127));
+            a.radical_electrons = 0;
+            a.explicit_hs = 0;
+            a.no_implicit = false;
+            valence.updateAtom(mol, @intCast(i), false) catch {};
+        }
+    }
+};
+
+fn lessByRank(rank: []const u32, a: AtomIdx, b: AtomIdx) bool {
+    return rank[a] < rank[b];
+}
+
+fn orderAtomIdx(a: AtomIdx, b: AtomIdx) std.math.Order {
+    return std.math.order(a, b);
+}
+
+// ---------------------------------------------------------------------------
+// Reionizer
+
+/// An acid and its conjugate base, as SMARTS whose last atom is the one
+/// that gains or loses the proton.
+pub const AcidBasePair = struct {
+    name: []const u8,
+    acid: []const u8,
+    base: []const u8,
+};
+
+/// RDKit's default acid-base pairs
+/// (`MolStandardize/AcidBaseCatalog/acid_base_pairs.in`), strongest acid
+/// first.
+pub const default_acid_base_pairs = [_]AcidBasePair{
+    .{ .name = "-OSO3H", .acid = "OS(=O)(=O)[OH]", .base = "OS(=O)(=O)[O-]" },
+    .{ .name = "-SO3H", .acid = "[!O]S(=O)(=O)[OH]", .base = "[!O]S(=O)(=O)[O-]" },
+    .{ .name = "-OSO2H", .acid = "O[SD3](=O)[OH]", .base = "O[SD3](=O)[O-]" },
+    .{ .name = "-SO2H", .acid = "[!O][SD3](=O)[OH]", .base = "[!O][SD3](=O)[O-]" },
+    .{ .name = "-OPO3H2", .acid = "OP(=O)([OH])[OH]", .base = "OP(=O)([OH])[O-]" },
+    .{ .name = "-PO3H2", .acid = "[!O]P(=O)([OH])[OH]", .base = "[!O]P(=O)([OH])[O-]" },
+    .{ .name = "-CO2H", .acid = "C(=O)[OH]", .base = "C(=O)[O-]" },
+    .{ .name = "thiophenol", .acid = "c[SH]", .base = "c[S-]" },
+    .{ .name = "(-OPO3H)-", .acid = "OP(=O)([O-])[OH]", .base = "OP(=O)([O-])[O-]" },
+    .{ .name = "(-PO3H)-", .acid = "[!O]P(=O)([O-])[OH]", .base = "[!O]P(=O)([O-])[O-]" },
+    .{ .name = "phthalimide", .acid = "O=C2c1ccccc1C(=O)[NH]2", .base = "O=C2c1ccccc1C(=O)[N-]2" },
+    .{ .name = "CO3H (peracetyl)", .acid = "C(=O)O[OH]", .base = "C(=O)O[O-]" },
+    .{ .name = "alpha-carbon-hydrogen-nitro group", .acid = "O=N(O)[CH]", .base = "O=N(O)[C-]" },
+    .{ .name = "-SO2NH2", .acid = "S(=O)(=O)[NH2]", .base = "S(=O)(=O)[NH-]" },
+    .{ .name = "-OBO2H2", .acid = "OB([OH])[OH]", .base = "OB([OH])[O-]" },
+    .{ .name = "-BO2H2", .acid = "[!O]B([OH])[OH]", .base = "[!O]B([OH])[O-]" },
+    .{ .name = "phenol", .acid = "c[OH]", .base = "c[O-]" },
+    .{ .name = "SH (aliphatic)", .acid = "C[SH]", .base = "C[S-]" },
+    .{ .name = "(-OBO2H)-", .acid = "OB([O-])[OH]", .base = "OB([O-])[O-]" },
+    .{ .name = "(-BO2H)-", .acid = "[!O]B([O-])[OH]", .base = "[!O]B([O-])[O-]" },
+    .{ .name = "cyclopentadiene", .acid = "C1=CC=C[CH2]1", .base = "c1ccc[cH-]1" },
+    .{ .name = "-CONH2", .acid = "C(=O)[NH2]", .base = "C(=O)[NH-]" },
+    .{ .name = "imidazole", .acid = "c1cnc[nH]1", .base = "c1cnc[n-]1" },
+    .{ .name = "-OH (aliphatic alcohol)", .acid = "[CX4][OH]", .base = "[CX4][O-]" },
+    .{ .name = "alpha-carbon-hydrogen-keto group", .acid = "O=C([!O])[C!H0+0]", .base = "O=C([!O])[C-]" },
+    .{ .name = "alpha-carbon-hydrogen-acetyl ester group", .acid = "OC(=O)[C!H0+0]", .base = "OC(=O)[C-]" },
+    .{ .name = "sp carbon hydrogen", .acid = "C#[CH]", .base = "C#[C-]" },
+    .{ .name = "alpha-carbon-hydrogen-sulfone group", .acid = "CS(=O)(=O)[C!H0+0]", .base = "CS(=O)(=O)[C-]" },
+    .{ .name = "alpha-carbon-hydrogen-sulfoxide group", .acid = "C[SD3](=O)[C!H0+0]", .base = "C[SD3](=O)[C-]" },
+    .{ .name = "-NH2", .acid = "[CX4][NH2]", .base = "[CX4][NH-]" },
+    .{ .name = "benzyl hydrogen", .acid = "c[CX4H2]", .base = "c[CX3H-]" },
+    .{ .name = "sp2-carbon hydrogen", .acid = "[CX3]=[CX3!H0+0]", .base = "[CX3]=[CX2-]" },
+    .{ .name = "sp3-carbon hydrogen", .acid = "[CX4!H0+0]", .base = "[CX3-]" },
+};
+
+/// A charge the reionizer puts on every atom a single-atom SMARTS matches.
+pub const ChargeCorrection = struct {
+    name: []const u8,
+    smarts: []const u8,
+    charge: i8,
+};
+
+/// RDKit's default charge corrections (`CHARGE_CORRECTIONS`): lone alkali
+/// and alkaline earth metal atoms become cations, lone chlorine atoms
+/// chloride.
+pub const default_charge_corrections = [_]ChargeCorrection{
+    .{ .name = "[Li,Na,K]", .smarts = "[Li,Na,K;X0+0]", .charge = 1 },
+    .{ .name = "[Mg,Ca]", .smarts = "[Mg,Ca;X0+0]", .charge = 2 },
+    .{ .name = "[Cl]", .smarts = "[Cl;X0+0]", .charge = -1 },
+};
+
+pub const ReionizeOptions = struct {
+    /// Where an acid or base pattern fits at several places, take the
+    /// place whose canonical rank is lowest, so that the result does not
+    /// depend on the atom order. Without it the first match is taken, as
+    /// RDKit does.
+    canonical_order: bool = true,
+};
+
+/// Moves protons from weaker to stronger acids: RDKit's
+/// `rdMolStandardize.Reionizer` (`MolStandardize/Charge.cpp`).
+///
+/// First the charge corrections are applied; if they made the molecule
+/// more positive, as many protonated acids as that took are ionized,
+/// strongest first. Then, as long as some ionized acid is weaker than some
+/// protonated one, a proton moves from the strongest protonated acid to the
+/// weakest ionized one: `C(=O)O.[O-]c1ccccc1`, a carboxylic acid next to a
+/// phenolate, becomes `C(=O)[O-].Oc1ccccc1`. The same pair of atoms is
+/// never swapped twice.
+///
+/// The result is sanitized, which RDKit's is not.
+pub const Reionizer = struct {
+    allocator: Allocator,
+    acids: []Query,
+    bases: []Query,
+    corrections: []Query,
+    charges: []i8,
+
+    pub const InitError = error{
+        /// An acid, base or correction is not valid SMARTS.
+        InvalidPattern,
+    } || Allocator.Error;
+
+    /// A reionizer with RDKit's default pairs and corrections.
+    pub fn init(allocator: Allocator) Allocator.Error!Reionizer {
+        return initWith(allocator, &default_acid_base_pairs, &default_charge_corrections, null) catch |err| switch (err) {
+            error.InvalidPattern => unreachable,
+            error.OutOfMemory => error.OutOfMemory,
+        };
+    }
+
+    /// A reionizer with the given pairs, strongest acid first, and
+    /// corrections. When one is rejected `failed` receives its index: pairs
+    /// first, then corrections.
+    pub fn initWith(allocator: Allocator, pairs: []const AcidBasePair, corrections: []const ChargeCorrection, failed: ?*usize) InitError!Reionizer {
+        var self: Reionizer = .{
+            .allocator = allocator,
+            .acids = try allocator.alloc(Query, pairs.len),
+            .bases = &.{},
+            .corrections = &.{},
+            .charges = &.{},
+        };
+        var n_acids: usize = 0;
+        var n_bases: usize = 0;
+        var n_corrections: usize = 0;
+        errdefer {
+            for (self.acids[0..n_acids]) |*q| q.deinit();
+            for (self.bases[0..n_bases]) |*q| q.deinit();
+            for (self.corrections[0..n_corrections]) |*q| q.deinit();
+            allocator.free(self.acids);
+            allocator.free(self.bases);
+            allocator.free(self.corrections);
+            allocator.free(self.charges);
+        }
+        self.bases = try allocator.alloc(Query, pairs.len);
+        self.corrections = try allocator.alloc(Query, corrections.len);
+        self.charges = try allocator.alloc(i8, corrections.len);
+        for (pairs, 0..) |p, i| {
+            if (failed) |f| f.* = i;
+            self.acids[i] = try compileSmarts(allocator, p.acid);
+            n_acids += 1;
+            self.bases[i] = try compileSmarts(allocator, p.base);
+            n_bases += 1;
+        }
+        for (corrections, 0..) |c, i| {
+            if (failed) |f| f.* = pairs.len + i;
+            self.corrections[i] = try compileSmarts(allocator, c.smarts);
+            n_corrections += 1;
+            self.charges[i] = c.charge;
+        }
+        return self;
+    }
+
+    pub fn deinit(self: *Reionizer) void {
+        freeQueries(self.allocator, self.acids);
+        freeQueries(self.allocator, self.bases);
+        freeQueries(self.allocator, self.corrections);
+        self.allocator.free(self.charges);
+        self.* = undefined;
+    }
+
+    /// The reionized form of a sanitized molecule, owned by `allocator`.
+    pub fn reionize(self: *const Reionizer, allocator: Allocator, mol: *const Mol, options: ReionizeOptions) Error!Mol {
+        var out = try mol.clone(allocator);
+        errdefer out.deinit();
+        _ = try self.reionizeInPlace(allocator, &out, options);
+        return out;
+    }
+
+    const Site = struct { pos: usize, atom: AtomIdx };
+
+    /// `reionize` on the molecule itself; returns whether anything
+    /// changed. RDKit: `Reionizer::reionizeInPlace`.
+    pub fn reionizeInPlace(self: *const Reionizer, allocator: Allocator, mol: *Mol, options: ReionizeOptions) Error!bool {
+        if (mol.numAtoms() == 0) return false;
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+        const atoms = mol.atoms.items;
+
+        var start_charge: i32 = 0;
+        for (atoms) |a| start_charge += a.formal_charge;
+        var changed = false;
+
+        for (self.corrections, self.charges) |*q, charge| {
+            var target = try substructure.Target.init(scratch, mol);
+            var atom_test = try substructure.AtomTest.init(scratch, &target, q);
+            const hits = try scratch.alloc(bool, atoms.len);
+            for (hits, 0..) |*h, i| h.* = try atom_test.matches(@intCast(i));
+            for (atoms, hits) |*a, h| {
+                if (!h) continue;
+                a.formal_charge = charge;
+                changed = true;
+            }
+        }
+        var current_charge: i32 = 0;
+        for (atoms) |a| current_charge += a.formal_charge;
+        var charge_diff = current_charge - start_charge;
+
+        // Charges that became more positive are balanced by ionizing the
+        // strongest acids.
+        if (current_charge != 0) {
+            while (charge_diff > 0) : (charge_diff -= 1) {
+                const site = (try self.findSite(scratch, mol, .acid, options)) orelse break;
+                const p = &atoms[site.atom];
+                p.formal_charge -= 1;
+                if (p.explicit_hs > 0) p.explicit_hs -= 1;
+                valence.updateAtom(mol, site.atom, false) catch {};
+                changed = true;
+            }
+        }
+
+        var moved: std.ArrayList([2]AtomIdx) = .empty;
+        while (true) {
+            const acid = (try self.findSite(scratch, mol, .acid, options)) orelse break;
+            const base = (try self.findSite(scratch, mol, .base, options)) orelse break;
+            if (acid.pos >= base.pos) break;
+            // The same atom: moving the proton would change nothing.
+            if (acid.atom == base.atom) break;
+            const key: [2]AtomIdx = .{ @min(acid.atom, base.atom), @max(acid.atom, base.atom) };
+            var seen = false;
+            for (moved.items) |k| seen = seen or std.mem.eql(AtomIdx, &k, &key);
+            // It is ambiguous where the proton belongs.
+            if (seen) break;
+            try moved.append(scratch, key);
+
+            const p = &atoms[acid.atom];
+            p.formal_charge -= 1;
+            if (p.implicit_hs <= 0 and p.explicit_hs > 0) p.explicit_hs -= 1;
+            valence.updateAtom(mol, acid.atom, false) catch {};
+
+            const b = &atoms[base.atom];
+            // RDKit asks whether the valence before the change is one the
+            // element allows, and whether the *acid* atom is an aromatic N
+            // or P.
+            const total_valence: i32 = @as(i32, @max(b.explicit_valence, 0)) + @max(b.implicit_hs, 0);
+            var found = false;
+            for (element.valences(b.atomic_num)) |v| found = found or v == total_valence;
+            b.formal_charge += 1;
+            if (b.no_implicit or ((p.atomic_num == 7 or p.atomic_num == 15) and p.is_aromatic) or !found) b.explicit_hs += 1;
+            valence.updateAtom(mol, base.atom, false) catch {};
+            changed = true;
+        }
+        if (changed) try reperceive(allocator, mol);
+        return changed;
+    }
+
+    /// RDKit: `strongestProtonated` (the first acid in the list that
+    /// matches) and `weakestIonized` (the last base that matches), with the
+    /// atom that gains or loses the proton.
+    fn findSite(self: *const Reionizer, scratch: Allocator, mol: *Mol, kind: enum { acid, base }, options: ReionizeOptions) Allocator.Error!?Site {
+        var target = try substructure.Target.init(scratch, mol);
+        const queries = if (kind == .acid) self.acids else self.bases;
+        for (0..queries.len) |k| {
+            const pos = if (kind == .acid) k else queries.len - 1 - k;
+            const q = &queries[pos];
+            if (!options.canonical_order) {
+                const match = (try target.firstMatch(scratch, q, .{})) orelse continue;
+                return .{ .pos = pos, .atom = match[match.len - 1] };
+            }
+            const matches = try target.allMatches(scratch, q, .{});
+            if (matches.len() == 0) continue;
+            var atom = matches.get(0)[q.numAtoms() - 1];
+            var ranks: ?[]u32 = null;
+            for (1..matches.len()) |i| {
+                const other = matches.get(i)[q.numAtoms() - 1];
+                if (other == atom) continue;
+                if (ranks == null) ranks = try canon.rankAtoms(scratch, mol, try mol.ringInfo(), .{});
+                if (ranks.?[other] < ranks.?[atom]) atom = other;
+            }
+            return .{ .pos = pos, .atom = atom };
+        }
+        return null;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Fragment remover
+
+/// RDKit's default salt and solvent fragments
+/// (`MolStandardize/FragmentCatalog/fragmentPatterns.in`), in its order. A
+/// fragment is removed when it has as many atoms and bonds as a pattern
+/// and the pattern matches it.
+pub const default_fragment_patterns = [_]Transform{
+    .{ .name = "hydrogen", .smarts = "[H]" },
+    .{ .name = "fluorine", .smarts = "[F]" },
+    .{ .name = "chlorine", .smarts = "[Cl]" },
+    .{ .name = "bromine", .smarts = "[Br]" },
+    .{ .name = "iodine", .smarts = "[I]" },
+    .{ .name = "lithium", .smarts = "[Li]" },
+    .{ .name = "sodium", .smarts = "[Na]" },
+    .{ .name = "potassium", .smarts = "[K]" },
+    .{ .name = "calcium", .smarts = "[Ca]" },
+    .{ .name = "magnesium", .smarts = "[Mg]" },
+    .{ .name = "aluminium", .smarts = "[Al]" },
+    .{ .name = "barium", .smarts = "[Ba]" },
+    .{ .name = "bismuth", .smarts = "[Bi]" },
+    .{ .name = "silver", .smarts = "[Ag]" },
+    .{ .name = "strontium", .smarts = "[Sr]" },
+    .{ .name = "zinc", .smarts = "[Zn]" },
+    .{ .name = "ammonia/ammonium", .smarts = "[#7]" },
+    .{ .name = "water/hydroxide", .smarts = "[#8]" },
+    .{ .name = "methyl amine", .smarts = "[#6]-[#7]" },
+    .{ .name = "sulfide", .smarts = "S" },
+    .{ .name = "nitrate", .smarts = "[#7](=[#8])(-[#8])-[#8]" },
+    .{ .name = "phosphate", .smarts = "[P](=[#8])(-[#8])(-[#8])-[#8]" },
+    .{ .name = "hexafluorophosphate", .smarts = "[P](-[#9])(-[#9])(-[#9])(-[#9])(-[#9])-[#9]" },
+    .{ .name = "sulfate", .smarts = "[S](=[#8])(=[#8])(-[#8])-[#8]" },
+    .{ .name = "methyl sulfonate", .smarts = "[#6]-[S](=[#8])(=[#8])(-[#8])" },
+    .{ .name = "trifluoromethanesulfonic acid", .smarts = "[#8]-[S](=[#8])(=[#8])-[#6](-[#9])(-[#9])-[#9]" },
+    .{ .name = "trifluoroacetic acid", .smarts = "[#9]-[#6](-[#9])(-[#9])-[#6](=[#8])-[#8]" },
+    .{ .name = "1,2-dichloroethane", .smarts = "[Cl]-[#6]-[#6]-[Cl]" },
+    .{ .name = "1,2-dimethoxyethane", .smarts = "[#6]-[#8]-[#6]-[#6]-[#8]-[#6]" },
+    .{ .name = "1,4-dioxane", .smarts = "[#6]-1-[#6]-[#8]-[#6]-[#6]-[#8]-1" },
+    .{ .name = "1-methyl-2-pyrrolidinone", .smarts = "[#6]-[#7]-1-[#6]-[#6]-[#6]-[#6]-1=[#8]" },
+    .{ .name = "2-butanone", .smarts = "[#6]-[#6]-[#6](-[#6])=[#8]" },
+    .{ .name = "acetate/acetic acid", .smarts = "[#8]-[#6](-[#6])=[#8]" },
+    .{ .name = "acetone", .smarts = "[#6]-[#6](-[#6])=[#8]" },
+    .{ .name = "acetonitrile", .smarts = "[#6]-[#6]#[N]" },
+    .{ .name = "benzene", .smarts = "[#6]1[#6][#6][#6][#6][#6]1" },
+    .{ .name = "butanol", .smarts = "[#8]-[#6]-[#6]-[#6]-[#6]" },
+    .{ .name = "t-butanol", .smarts = "[#8]-[#6](-[#6])(-[#6])-[#6]" },
+    .{ .name = "chloroform", .smarts = "[Cl]-[#6](-[Cl])-[Cl]" },
+    .{ .name = "cycloheptane", .smarts = "[#6]-1-[#6]-[#6]-[#6]-[#6]-[#6]-[#6]-1" },
+    .{ .name = "cyclohexane", .smarts = "[#6]-1-[#6]-[#6]-[#6]-[#6]-[#6]-1" },
+    .{ .name = "dichloromethane", .smarts = "[Cl]-[#6]-[Cl]" },
+    .{ .name = "diethyl ether", .smarts = "[#6]-[#6]-[#8]-[#6]-[#6]" },
+    .{ .name = "diisopropyl ether", .smarts = "[#6]-[#6](-[#6])-[#8]-[#6](-[#6])-[#6]" },
+    .{ .name = "dimethyl formamide", .smarts = "[#6]-[#7](-[#6])-[#6]=[#8]" },
+    .{ .name = "dimethyl sulfoxide", .smarts = "[#6]-[S](-[#6])=[#8]" },
+    .{ .name = "ethanol", .smarts = "[#8]-[#6]-[#6]" },
+    .{ .name = "ethyl acetate", .smarts = "[#6]-[#6]-[#8]-[#6](-[#6])=[#8]" },
+    .{ .name = "formic acid", .smarts = "[#8]-[#6]=[#8]" },
+    .{ .name = "heptane", .smarts = "[#6]-[#6]-[#6]-[#6]-[#6]-[#6]-[#6]" },
+    .{ .name = "hexane", .smarts = "[#6]-[#6]-[#6]-[#6]-[#6]-[#6]" },
+    .{ .name = "isopropanol", .smarts = "[#8]-[#6](-[#6])-[#6]" },
+    .{ .name = "methanol", .smarts = "[#8]-[#6]" },
+    .{ .name = "N,N-dimethylacetamide", .smarts = "[#6]-[#7](-[#6])-[#6](-[#6])=[#8]" },
+    .{ .name = "pentane", .smarts = "[#6]-[#6]-[#6]-[#6]-[#6]" },
+    .{ .name = "propanol", .smarts = "[#8]-[#6]-[#6]-[#6]" },
+    .{ .name = "pyridine", .smarts = "[#6]-1=[#6]-[#6]=[#7]-[#6]=[#6]-1" },
+    .{ .name = "t-butyl methyl ether", .smarts = "[#6]-[#8]-[#6](-[#6])(-[#6])-[#6]" },
+    .{ .name = "tetrahydrofurane", .smarts = "[#6]-1-[#6]-[#6]-[#8]-[#6]-1" },
+    .{ .name = "toluene", .smarts = "[#6]-[#6]~1~[#6]~[#6]~[#6]~[#6]~[#6]~1" },
+    .{ .name = "xylene", .smarts = "[#6]-[#6]~1~[#6](-[#6])~[#6]~[#6]~[#6]~[#6]~1" },
+};
+
+/// Options of RDKit's `FragmentRemover`, with its defaults.
+pub const FragmentRemoverOptions = struct {
+    /// When a pattern would remove every fragment that is left, keep them
+    /// and stop (`leave_last`).
+    leave_last: bool = true,
+    /// When every fragment matches, return the molecule unchanged
+    /// (`skip_if_all_match`); this takes precedence over `leave_last`.
+    skip_if_all_match: bool = false,
+};
+
+/// Removes salts and solvents by pattern: RDKit's
+/// `rdMolStandardize.FragmentRemover` (`MolStandardize/Fragment.cpp`).
+/// The patterns are tried in order, each against the fragments still left.
+/// Atoms of the fragments that stay are not touched.
+pub const FragmentRemover = struct {
+    allocator: Allocator,
+    queries: []Query,
+    options: FragmentRemoverOptions,
+
+    pub const InitError = error{InvalidPattern} || Allocator.Error;
+
+    /// A remover with RDKit's default fragments.
+    pub fn init(allocator: Allocator, options: FragmentRemoverOptions) Allocator.Error!FragmentRemover {
+        return initWith(allocator, &default_fragment_patterns, options, null) catch |err| switch (err) {
+            error.InvalidPattern => unreachable,
+            error.OutOfMemory => error.OutOfMemory,
+        };
+    }
+
+    /// A remover with the given patterns. When one is rejected `failed`
+    /// receives its index.
+    pub fn initWith(allocator: Allocator, patterns: []const Transform, options: FragmentRemoverOptions, failed: ?*usize) InitError!FragmentRemover {
+        const queries = try allocator.alloc(Query, patterns.len);
+        var done: usize = 0;
+        errdefer {
+            for (queries[0..done]) |*q| q.deinit();
+            allocator.free(queries);
+        }
+        for (patterns, queries, 0..) |p, *q, i| {
+            if (failed) |f| f.* = i;
+            q.* = try compileSmarts(allocator, p.smarts);
+            done += 1;
+        }
+        return .{ .allocator = allocator, .queries = queries, .options = options };
+    }
+
+    pub fn deinit(self: *FragmentRemover) void {
+        freeQueries(self.allocator, self.queries);
+        self.* = undefined;
+    }
+
+    /// The molecule without its salt and solvent fragments, owned by
+    /// `allocator`.
+    pub fn remove(self: *const FragmentRemover, allocator: Allocator, mol: *const Mol) Allocator.Error!Mol {
+        var out = try mol.clone(allocator);
+        errdefer out.deinit();
+        _ = try self.removeInPlace(allocator, &out);
+        return out;
+    }
+
+    /// `remove` on the molecule itself; returns whether a fragment went.
+    pub fn removeInPlace(self: *const FragmentRemover, allocator: Allocator, mol: *Mol) Allocator.Error!bool {
+        if (mol.numAtoms() == 0) return false;
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+        const comps = try Components.find(scratch, mol);
+        const frags = try fragments(scratch, mol);
+        const stats = try scratch.alloc(struct { atoms: u32, bonds: u32 }, frags.len);
+        for (frags, stats) |*f, *s| s.* = .{ .atoms = f.numAtoms(), .bonds = f.numBonds() };
+
+        var alive: std.ArrayList(u32) = .empty;
+        for (0..frags.len) |c| try alive.append(scratch, @intCast(c));
+        var kept: std.ArrayList(u32) = .empty;
+        for (self.queries) |*q| {
+            if (alive.items.len == 0) break;
+            kept.clearRetainingCapacity();
+            for (alive.items) |c| {
+                const matches = q.numAtoms() == stats[c].atoms and q.numBonds() == stats[c].bonds and
+                    try substructure.hasMatch(scratch, &frags[c], q, .{});
+                if (!matches) try kept.append(scratch, c);
+            }
+            // Everything left matches this pattern: leave it all.
+            if (self.options.leave_last and !self.options.skip_if_all_match and kept.items.len == 0) break;
+            std.mem.swap(std.ArrayList(u32), &alive, &kept);
+        }
+        if (alive.items.len == frags.len) return false;
+        if (alive.items.len == 0) {
+            if (self.options.skip_if_all_match) return false;
+            const empty = Mol.init(mol.allocator);
+            mol.deinit();
+            mol.* = empty;
+            return true;
+        }
+        const keep = try scratch.alloc(bool, mol.numAtoms());
+        @memset(keep, false);
+        for (alive.items) |c| {
+            for (comps.of, keep) |o, *k| k.* = k.* or o == c;
+        }
+        const out = try keepComponents(mol.allocator, mol, keep);
+        mol.deinit();
+        mol.* = out;
+        return true;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Clean-up and parents
+
+/// Options of RDKit's `CleanupParameters` that the parts implemented here
+/// use, with its defaults.
+pub const CleanupOptions = struct {
+    /// `preferOrganic`, for the fragment parent.
+    prefer_organic: bool = false,
+    /// `doCanonical`: see `UnchargeOptions.canonical_order` and
+    /// `ReionizeOptions.canonical_order`.
+    canonical_order: bool = true,
+    /// `maxRestarts` of the normalizer.
+    max_restarts: u32 = 200,
+    /// The tautomer enumerator's options (`maxTautomers`, `maxTransforms`,
+    /// `tautomerRemoveSp3Stereo`, ...).
+    tautomer: tautomer_mod.Options = .{},
+};
+
+pub const ParentKind = enum { fragment, charge, isotope, stereo, tautomer, super };
+
+/// The whole of RDKit's standardization pipeline in one object: the clean-up
+/// `rdMolStandardize.Cleanup` runs and the parent functions built on it,
+/// with the compiled patterns they need. Create one and use it for any
+/// number of molecules.
+///
+/// `cleanup` is RDKit's composition (`cleanupInPlace`): explicit hydrogens
+/// removed, metals disconnected, functional groups normalized (one place at
+/// a time; see `Normalizer.normalizeInPlace`), acids reionized, stereo
+/// cleaned up. Each parent runs it first unless `skip_standardize` is set,
+/// as RDKit's do.
+pub const Standardizer = struct {
+    allocator: Allocator,
+    uncharger: Uncharger,
+    normalizer: Normalizer,
+    metal_disconnector: MetalDisconnector,
+    reionizer: Reionizer,
+    tautomer_enumerator: tautomer_mod.TautomerEnumerator,
+    options: CleanupOptions,
+
+    pub fn init(allocator: Allocator, options: CleanupOptions) Allocator.Error!Standardizer {
+        var uncharger = try Uncharger.init(allocator);
+        errdefer uncharger.deinit();
+        var normalizer = try Normalizer.init(allocator);
+        errdefer normalizer.deinit();
+        normalizer.max_restarts = options.max_restarts;
+        var metal = try MetalDisconnector.init(allocator, .{ .canonical_order = options.canonical_order });
+        errdefer metal.deinit();
+        var reionizer = try Reionizer.init(allocator);
+        errdefer reionizer.deinit();
+        const enumerator = try tautomer_mod.TautomerEnumerator.init(allocator, options.tautomer);
+        return .{
+            .allocator = allocator,
+            .uncharger = uncharger,
+            .normalizer = normalizer,
+            .metal_disconnector = metal,
+            .reionizer = reionizer,
+            .tautomer_enumerator = enumerator,
+            .options = options,
+        };
+    }
+
+    pub fn deinit(self: *Standardizer) void {
+        self.uncharger.deinit();
+        self.normalizer.deinit();
+        self.metal_disconnector.deinit();
+        self.reionizer.deinit();
+        self.tautomer_enumerator.deinit();
+        self.* = undefined;
+    }
+
+    /// RDKit: `rdMolStandardize.Cleanup`. The result is owned by
+    /// `allocator`.
+    pub fn cleanup(self: *const Standardizer, allocator: Allocator, mol: *const Mol) Error!Mol {
+        var out = try mol.clone(allocator);
+        errdefer out.deinit();
+        try self.cleanupInPlace(allocator, &out);
+        return out;
+    }
+
+    /// `cleanup` on the molecule itself. After an error the molecule is
+    /// only good for `deinit`.
+    pub fn cleanupInPlace(self: *const Standardizer, allocator: Allocator, mol: *Mol) Error!void {
+        try hydrogens.removeHs(mol);
+        _ = try self.metal_disconnector.disconnectInPlace(allocator, mol);
+        _ = try self.normalizer.normalizeInPlace(allocator, mol);
+        _ = try self.reionizer.reionizeInPlace(allocator, mol, .{ .canonical_order = self.options.canonical_order });
+        try stereo.cleanup(allocator, mol);
+    }
+
+    /// One of RDKit's parents (`FragmentParent`, `ChargeParent`, ...),
+    /// owned by `allocator`. With `skip_standardize` the clean-up that
+    /// RDKit runs first is left out; the steps after it, which include a
+    /// clean-up for the charge, tautomer and super parents, are not.
+    pub fn parent(self: *const Standardizer, allocator: Allocator, mol: *const Mol, kind: ParentKind, skip_standardize: bool) Error!Mol {
+        var out = try mol.clone(allocator);
+        errdefer out.deinit();
+        try self.parentInPlace(allocator, &out, kind, skip_standardize);
+        return out;
+    }
+
+    pub fn parentInPlace(self: *const Standardizer, allocator: Allocator, mol: *Mol, kind: ParentKind, skip_standardize: bool) Error!void {
+        if (!skip_standardize) try self.cleanupInPlace(allocator, mol);
+        switch (kind) {
+            .fragment => try self.largestInPlace(allocator, mol),
+            .charge => {
+                try self.largestInPlace(allocator, mol);
+                _ = try self.uncharger.unchargeInPlace(allocator, mol, .{ .canonical_order = self.options.canonical_order });
+                try self.cleanupInPlace(allocator, mol);
+            },
+            .isotope => try removeIsotopes(allocator, mol),
+            .stereo => try removeStereo(mol),
+            .tautomer => {
+                try self.tautomer_enumerator.canonicalizeInPlace(allocator, mol);
+                try self.cleanupInPlace(allocator, mol);
+            },
+            .super => {
+                try self.parentInPlace(allocator, mol, .charge, true);
+                try self.parentInPlace(allocator, mol, .isotope, true);
+                try self.parentInPlace(allocator, mol, .stereo, true);
+                try self.parentInPlace(allocator, mol, .tautomer, true);
+                try self.cleanupInPlace(allocator, mol);
+            },
+        }
+    }
+
+    fn largestInPlace(self: *const Standardizer, allocator: Allocator, mol: *Mol) Error!void {
+        const largest = try largestFragment(allocator, mol, .{ .prefer_organic = self.options.prefer_organic });
+        mol.deinit();
+        mol.* = largest;
+    }
+
+    /// RDKit: `rdMolStandardize.StandardizeSmiles`: the SMILES read, cleaned
+    /// up and written as canonical SMILES, owned by `allocator`. RDKit reads
+    /// the SMILES without sanitizing it and lets the clean-up's hydrogen
+    /// removal sanitize it; zchem reads it the usual way, which comes to
+    /// the same.
+    pub fn standardizeSmiles(self: *const Standardizer, allocator: Allocator, smiles: []const u8, options: root.ParseOptions) (Error || root.ParseError)![]u8 {
+        var mol = try root.parseSmiles(allocator, smiles, options);
+        defer mol.deinit();
+        try self.cleanupInPlace(allocator, &mol);
+        return smiles_writer.write(allocator, &mol, .{});
+    }
+};
 
 // ---------------------------------------------------------------------------
 
@@ -1386,4 +2407,274 @@ test "normalizer: own transforms" {
     }, null);
     defer loop.deinit();
     try expectNormalized(&loop, "CCO", "CCO");
+}
+
+fn expectOp(input: []const u8, expected: []const u8, out: *Mol) !void {
+    errdefer std.debug.print("input: {s}\n", .{input});
+    try expectSame(expected, out);
+}
+
+// Expected values are RDKit 2026.09.2's (`MetalDisconnector().Disconnect`,
+// sanitized).
+test "metal disconnector" {
+    const a = testing.allocator;
+    var md = try MetalDisconnector.init(a, .{});
+    defer md.deinit();
+    const cases = [_][2][]const u8{
+        .{ "[Na]OC(=O)C", "CC(=O)[O-].[Na+]" },
+        .{ "CC(=O)O[Zn]OC(C)=O", "CC(=O)[O-].CC(=O)[O-].[Zn+2]" },
+        .{ "[Cu]Cl", "[Cl-].[Cu+]" },
+        // Aromatic carbon stays bonded; the amide nitrogen and chlorides go.
+        .{ "c1ccccc1[Pt](Cl)(Cl)N", "[Cl-].[Cl-].[NH2-].[Pt+3][c]1ccccc1" },
+        // Grignard reagents and alkyl lithium stay without split_grignards.
+        .{ "C[Mg]Br", "[CH3][Mg][Br]" },
+        .{ "CCC[Li]", "[Li][CH2]CC" },
+        // Dative bonds move no charge.
+        .{ "N->[Pt](<-N)(Cl)Cl", "N.N.[Cl-].[Cl-].[Pt+2]" },
+        // Mercury keeps its bonds to S and C.
+        .{ "CS[Hg]C", "C[S][Hg][CH3]" },
+        .{ "C=C[Al](C)C", "C=C.[AlH+2].[CH3-].[CH3-]" },
+        // An acyl: no negative charge on sp2 carbon.
+        .{ "CC(=O)[Fe]", "CC=O.[Fe]" },
+        .{ "O=[Mo](=O)(O)O", "[Mo+6].[O-2].[O-2].[OH-].[OH-]" },
+        .{ "[O-][Na+]", "[Na+].[O-2]" },
+        .{ "CCO", "CCO" },
+    };
+    for (cases) |c| {
+        var m = try root.parseSmiles(a, c[0], .{});
+        defer m.deinit();
+        var out = try md.disconnect(a, &m);
+        defer out.deinit();
+        try expectOp(c[0], c[1], &out);
+    }
+
+    var split = try MetalDisconnector.init(a, .{ .split_grignards = true, .split_aromatic_c = true });
+    defer split.deinit();
+    const split_cases = [_][2][]const u8{
+        .{ "C[Mg]Br", "[Br-].[CH3-].[Mg+2]" },
+        .{ "CCC[Li]", "[CH2-]CC.[Li+]" },
+        // No negative charge on sp2 carbon: the ring gets back its hydrogen.
+        .{ "c1ccccc1[Pt](Cl)(Cl)N", "[Cl-].[Cl-].[NH2-].[Pt+3].c1ccccc1" },
+    };
+    for (split_cases) |c| {
+        var m = try root.parseSmiles(a, c[0], .{});
+        defer m.deinit();
+        var out = try split.disconnect(a, &m);
+        defer out.deinit();
+        try expectOp(c[0], c[1], &out);
+    }
+
+    var keep = try MetalDisconnector.init(a, .{ .adjust_charges = false });
+    defer keep.deinit();
+    var m = try root.parseSmiles(a, "[Na]OC(=O)C", .{});
+    defer m.deinit();
+    var out = try keep.disconnect(a, &m);
+    defer out.deinit();
+    try expectOp("[Na]OC(=O)C", "CC(=O)O.[Na]", &out);
+}
+
+test "metal disconnector keeps stereo" {
+    const a = testing.allocator;
+    var md = try MetalDisconnector.init(a, .{});
+    defer md.deinit();
+    // RDKit: `CC[C@H](C)[O-].[Na+] |&1:2|`.
+    var m = try root.parseSmiles(a, "C[C@H](O[Na])CC |&1:1|", .{});
+    defer m.deinit();
+    var out = try md.disconnect(a, &m);
+    defer out.deinit();
+    try expectSame("C[C@H]([O-])CC.[Na+]", &out);
+    try testing.expectEqual(@as(usize, 1), out.stereo_groups.items.len);
+    try testing.expectEqual(mol_mod.StereoGroupKind.@"and", out.stereo_groups.items[0].kind);
+}
+
+// Expected values are RDKit's (`Reionizer().reionize`, sanitized).
+test "reionizer" {
+    const a = testing.allocator;
+    var reionizer = try Reionizer.init(a);
+    defer reionizer.deinit();
+    const cases = [_][2][]const u8{
+        // The proton goes to the weaker acid.
+        .{ "C1=CC=CC=C1C(=O)O.[O-]c1ccccc1", "O=C([O-])c1ccccc1.Oc1ccccc1" },
+        .{ "[O-]S(=O)(=O)c1ccccc1.OC(=O)C", "CC(=O)O.O=S(=O)([O-])c1ccccc1" },
+        .{ "[O-]c1ccc(C(=O)O)cc1", "O=C([O-])c1ccc(O)cc1" },
+        .{ "OC(=O)C[O-]", "O=C([O-])CO" },
+        .{ "C[O-].c1ccccc1O", "CO.[O-]c1ccccc1" },
+        .{ "OP(=O)(O)O.CC(=O)[O-]", "CC(=O)O.O=P([O-])(O)O" },
+        .{ "[NH-]S(=O)(=O)c1ccccc1.OCC(=O)O", "NS(=O)(=O)c1ccccc1.O=C([O-])CO" },
+        .{ "[n-]1ccnc1.OC(=O)C", "CC(=O)[O-].c1c[nH]cn1" },
+        // Charge corrections, balanced by ionizing the strongest acid.
+        .{ "[Na].O=C(O)c1ccccc1", "O=C([O-])c1ccccc1.[Na+]" },
+        .{ "[Mg].[Cl].OC(=O)CCC(=O)O", "O=C([O-])CCC(=O)O.[Cl-].[Mg+2]" },
+        .{ "[Cl].CN", "CN.[Cl-]" },
+        // Nothing to do.
+        .{ "C(=O)[O-].C(=O)O", "O=CO.O=C[O-]" },
+        .{ "CCO", "CCO" },
+    };
+    for (cases) |c| {
+        var m = try root.parseSmiles(a, c[0], .{});
+        defer m.deinit();
+        var out = try reionizer.reionize(a, &m, .{});
+        defer out.deinit();
+        try expectOp(c[0], c[1], &out);
+    }
+}
+
+test "reionizer: the acid that gives up its proton does not depend on atom order" {
+    const a = testing.allocator;
+    var reionizer = try Reionizer.init(a);
+    defer reionizer.deinit();
+    const spellings = [_][]const u8{
+        "OC(=O)CCCC(=O)O.[O-]c1ccccc1",
+        "[O-]c1ccccc1.OC(=O)CCCC(O)=O",
+        "c1ccc([O-])cc1.C(CC(=O)O)CC(=O)O",
+    };
+    var first: ?[]u8 = null;
+    defer if (first) |f| a.free(f);
+    for (spellings) |smiles| {
+        var m = try root.parseSmiles(a, smiles, .{});
+        defer m.deinit();
+        var out = try reionizer.reionize(a, &m, .{});
+        defer out.deinit();
+        try expectOp(smiles, "O=C([O-])CCCC(=O)O.Oc1ccccc1", &out);
+        const got = try smiles_writer.write(a, &out, .{});
+        if (first) |f| {
+            defer a.free(got);
+            try testing.expectEqualStrings(f, got);
+        } else first = got;
+    }
+}
+
+// Expected values are RDKit's (`FragmentRemover().remove` with
+// `leave_last` and `skip_if_all_match` as given).
+test "fragment remover" {
+    const a = testing.allocator;
+    const Case = struct { in: []const u8, out: []const u8, no_leave: []const u8, skip: []const u8 };
+    const cases = [_]Case{
+        .{ .in = "CN(C)C.Cl", .out = "CN(C)C", .no_leave = "CN(C)C", .skip = "CN(C)C" },
+        // Everything matches: the last pattern's fragments stay, or nothing.
+        .{ .in = "[Na+].[Cl-]", .out = "[Na+]", .no_leave = "", .skip = "[Na+].[Cl-]" },
+        .{ .in = "c1ccccc1.O", .out = "c1ccccc1", .no_leave = "", .skip = "c1ccccc1.O" },
+        .{ .in = "C1CCOC1.[H+].CCO", .out = "C1CCOC1", .no_leave = "", .skip = "C1CCOC1.[H+].CCO" },
+        .{ .in = "Cl.Cl.Cl", .out = "Cl.Cl.Cl", .no_leave = "", .skip = "Cl.Cl.Cl" },
+        // Aromatic pyridine does not match the Kekule pattern.
+        .{ .in = "CC(=O)O.c1ccncc1", .out = "c1ccncc1", .no_leave = "c1ccncc1", .skip = "c1ccncc1" },
+        .{ .in = "CC(=O)[O-].[Na+].OC(=O)C(F)(F)F", .out = "CC(=O)[O-]", .no_leave = "", .skip = "CC(=O)[O-].[Na+].OC(=O)C(F)(F)F" },
+        .{ .in = "C[C@H](N)C(=O)O.Cl", .out = "C[C@H](N)C(=O)O", .no_leave = "C[C@H](N)C(=O)O", .skip = "C[C@H](N)C(=O)O" },
+        .{ .in = "Cc1ccccc1.Cc1ccccc1C", .out = "Cc1ccccc1C", .no_leave = "", .skip = "Cc1ccccc1.Cc1ccccc1C" },
+    };
+    var r1 = try FragmentRemover.init(a, .{});
+    defer r1.deinit();
+    var r2 = try FragmentRemover.init(a, .{ .leave_last = false });
+    defer r2.deinit();
+    var r3 = try FragmentRemover.init(a, .{ .skip_if_all_match = true });
+    defer r3.deinit();
+    for (cases) |c| {
+        var m = try root.parseSmiles(a, c.in, .{});
+        defer m.deinit();
+        for ([_]*const FragmentRemover{ &r1, &r2, &r3 }, [_][]const u8{ c.out, c.no_leave, c.skip }) |r, expected| {
+            var out = try r.remove(a, &m);
+            defer out.deinit();
+            if (expected.len == 0) {
+                try testing.expectEqual(@as(u32, 0), out.numAtoms());
+            } else try expectOp(c.in, expected, &out);
+        }
+    }
+    var failed: usize = 0;
+    try testing.expectError(error.InvalidPattern, FragmentRemover.initWith(a, &.{
+        .{ .name = "fine", .smarts = "[Cl]" },
+        .{ .name = "broken", .smarts = "[Cl" },
+    }, .{}, &failed));
+    try testing.expectEqual(@as(usize, 1), failed);
+}
+
+// Expected values are RDKit 2026.09.2's (`rdMolStandardize.Cleanup` and the
+// parent functions), sanitized. Each row: input, then the results of
+// cleanup, the fragment, charge (and with skip_standardize), isotope,
+// stereo, tautomer and super parents (and with skip_standardize).
+test "cleanup and parents" {
+    const a = testing.allocator;
+    var s = try Standardizer.init(a, .{});
+    defer s.deinit();
+    const rows = [_][11][]const u8{
+        .{
+            "CS(=O)C.[Na]OC(=O)c1ccccc1",           "C[S+](C)[O-].O=C([O-])c1ccccc1.[Na+]", "O=C([O-])c1ccccc1",
+            "O=C(O)c1ccccc1",                       "O=C([O-])c1ccccc1.[Na+]",              "C[S+](C)[O-].O=C([O-])c1ccccc1.[Na+]",
+            "C[S+](C)[O-].O=C([O-])c1ccccc1.[Na+]", "C[S+](C)[O-].O=C([O-])c1ccccc1.[Na+]", "O=C(O)c1ccccc1",
+            "O=C([O-])c1ccccc1.[Na+]",              "",
+        },
+        .{
+            "[O-]c1ccccc1.OC(=O)CCN", "NCCC(=O)[O-].Oc1ccccc1", "Oc1ccccc1",              "Oc1ccccc1",
+            "NCCC(=O)O",              "NCCC(=O)[O-].Oc1ccccc1", "NCCC(=O)[O-].Oc1ccccc1", "NCCC(=O)[O-].Oc1ccccc1",
+            "Oc1ccccc1",              "NCCC(=O)O",              "",
+        },
+        .{
+            "Oc1ccccn1.[Na+].[Cl-]", "Oc1ccccn1.[Cl-].[Na+]", "Oc1ccccn1",             "Oc1ccccn1",
+            "Oc1ccccn1",             "Oc1ccccn1.[Cl-].[Na+]", "Oc1ccccn1.[Cl-].[Na+]", "O=c1cccc[nH]1.[Cl-].[Na+]",
+            "O=c1cccc[nH]1",         "O=c1cccc[nH]1",         "",
+        },
+        .{
+            "[2H]C([2H])([2H])[C@H](N)C(=O)O", "[2H]C([2H])([2H])[C@H](N)C(=O)O", "[2H]C([2H])([2H])[C@H](N)C(=O)O",
+            "[2H]C([2H])([2H])[C@H](N)C(=O)O", "[2H]C([2H])([2H])[C@H](N)C(=O)O", "C[C@H](N)C(=O)O",
+            "[2H]C([2H])([2H])C(N)C(=O)O",     "[2H]C([2H])([2H])C(N)C(=O)O",     "CC(N)C(=O)O",
+            "CC(N)C(=O)O",                     "",
+        },
+        .{
+            "CC(O)=CC(=O)[O-].[NH4+]", "CC(O)=CC(=O)[O-].[NH4+]", "CC(O)=CC(=O)[O-]",        "CC(O)=CC(=O)O",
+            "CC(O)=CC(=O)O",           "CC(O)=CC(=O)[O-].[NH4+]", "CC(O)=CC(=O)[O-].[NH4+]", "CC(=O)CC(=O)[O-].[NH4+]",
+            "CC(=O)CC(=O)O",           "CC(=O)CC(=O)O",           "",
+        },
+    };
+    const kinds = [_]?ParentKind{ null, .fragment, .charge, .charge, .isotope, .stereo, .tautomer, .super, .super };
+    const skips = [_]bool{ false, false, false, true, false, false, false, false, true };
+    for (rows) |row| {
+        var m = try root.parseSmiles(a, row[0], .{});
+        defer m.deinit();
+        for (kinds, skips, row[1..10]) |kind, skip, expected| {
+            errdefer std.debug.print("{s}: {?} skip {}\n", .{ row[0], kind, skip });
+            var out = if (kind) |k| try s.parent(a, &m, k, skip) else try s.cleanup(a, &m);
+            defer out.deinit();
+            try expectSame(expected, &out);
+        }
+    }
+    const smiles = try s.standardizeSmiles(a, "[Na]OC(=O)c1ccccc1", .{});
+    defer a.free(smiles);
+    const want = try canonical("O=C([O-])c1ccccc1.[Na+]");
+    defer a.free(want);
+    try testing.expectEqualStrings(want, smiles);
+}
+
+test "stereo groups go with their atoms" {
+    // RDKit: `C[C@H](O)F |&1:1|`, `C[C@H](O)Cl |&1:1|`, `[Na+]` and
+    // `C[C@H](O)C[C@H](N)C(=O)[O-] |o1:1,4|`; the cleaned-up molecule keeps
+    // both groups, the stereo parent none.
+    const a = testing.allocator;
+    var m = try root.parseSmiles(a, "C[C@H](O)F.C[C@@H](O)Cl.[Na+].[O-]C(=O)[C@H](N)C[C@@H](C)O |&1:1,5,o2:12,15|", .{});
+    defer m.deinit();
+    const frags = try fragments(a, &m);
+    defer freeFragments(a, frags);
+    const groups = [_]usize{ 1, 1, 0, 1 };
+    for (frags, groups) |*f, n| try testing.expectEqual(n, f.stereo_groups.items.len);
+    try testing.expectEqual(@as(usize, 2), frags[3].stereo_groups.items[0].atoms.len);
+
+    var s = try Standardizer.init(a, .{});
+    defer s.deinit();
+    var clean = try s.cleanup(a, &m);
+    defer clean.deinit();
+    try testing.expectEqual(@as(usize, 2), clean.stereo_groups.items.len);
+    var parent = try s.parent(a, &m, .charge, false);
+    defer parent.deinit();
+    try testing.expectEqual(@as(usize, 1), parent.stereo_groups.items.len);
+    try testing.expectEqual(mol_mod.StereoGroupKind.@"or", parent.stereo_groups.items[0].kind);
+    var flat = try s.parent(a, &m, .stereo, false);
+    defer flat.deinit();
+    try testing.expectEqual(@as(usize, 0), flat.stereo_groups.items.len);
+
+    // Through a normalizer transform: `C[C@H](O)C[S+](C)[O-] |&1:1|`.
+    var n = try Normalizer.init(a);
+    defer n.deinit();
+    var sulfoxide = try root.parseSmiles(a, "C[C@H](O)CS(=O)C |&1:1|", .{});
+    defer sulfoxide.deinit();
+    var normalized = try n.normalize(a, &sulfoxide);
+    defer normalized.deinit();
+    try testing.expectEqual(@as(usize, 1), normalized.stereo_groups.items.len);
 }
