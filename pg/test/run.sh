@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Runs the SQL tests of the extension in a throw-away PostgreSQL cluster.
+#
+#   pg/test/run.sh             compare with pg/test/expected
+#   pg/test/run.sh --accept    write the output as the new expectation
+#   pg/test/run.sh --keep CMD  start the cluster, run CMD (PGHOST and
+#                              PGDATABASE set), stop it
+#
+# Needs PostgreSQL 18 on PATH (`pixi run test` in pg/ provides it) and the
+# extension built into zig-out/pg (`zig build pg -Dpg-config=...`). The
+# cluster lives in work/pgtest, listens on a Unix socket only, and is removed
+# afterwards.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+here="$root/pg/test"
+prefix="$root/zig-out/pg"
+cluster="$root/work/pgtest"
+
+if [[ ! -f "$prefix/share/extension/zchem.control" ]]; then
+    echo "extension not built: run zig build pg -Dpg-config=\$(which pg_config)" >&2
+    exit 2
+fi
+
+# The directory is this script's own; a left-over server is stopped first.
+if [[ -f "$cluster/data/postmaster.pid" ]]; then
+    pg_ctl -D "$cluster/data" -m immediate stop >/dev/null 2>&1 || true
+fi
+rm -rf "$cluster"
+mkdir -p "$cluster/socket"
+initdb -D "$cluster/data" -U postgres --auth=trust --no-sync --locale=C --encoding=UTF8 >/dev/null
+
+cat >> "$cluster/data/postgresql.conf" <<CONF
+listen_addresses = ''
+unix_socket_directories = '$cluster/socket'
+extension_control_path = '$prefix/share:\$system'
+dynamic_library_path = '$prefix/lib:\$libdir'
+fsync = off
+max_parallel_workers_per_gather = 2
+CONF
+
+pg_ctl -D "$cluster/data" -l "$cluster/log" -w start >/dev/null
+stop() {
+    pg_ctl -D "$cluster/data" -m fast stop >/dev/null 2>&1 || true
+    rm -rf "$cluster"
+}
+trap stop EXIT
+
+export PGHOST="$cluster/socket" PGUSER=postgres PGDATABASE=postgres
+
+if [[ "${1:-}" == "--keep" ]]; then
+    shift
+    psql -X -q -c "CREATE EXTENSION zchem"
+    "$@"
+    exit $?
+fi
+
+accept=0
+[[ "${1:-}" == "--accept" ]] && accept=1
+failed=0
+mkdir -p "$cluster/out"
+for file in "$here"/sql/*.sql; do
+    name="$(basename "$file" .sql)"
+    psql -X -q -c "CREATE DATABASE test_$name"
+    # Like pg_regress: statements echoed, errors part of the output.
+    psql -X -a -q -d "test_$name" -v VERBOSITY=terse -v data="$root/src/testdata" < "$file" \
+        > "$cluster/out/$name.out" 2>&1 || true
+    if [[ $accept == 1 ]]; then
+        cp "$cluster/out/$name.out" "$here/expected/$name.out"
+        echo "accepted $name"
+    elif diff -u "$here/expected/$name.out" "$cluster/out/$name.out" > "$cluster/out/$name.diff"; then
+        echo "ok      $name"
+    else
+        echo "FAILED  $name"
+        cat "$cluster/out/$name.diff"
+        failed=1
+    fi
+done
+if [[ $failed == 1 ]]; then
+    echo "--- server log ---"
+    tail -20 "$cluster/log"
+fi
+exit $failed

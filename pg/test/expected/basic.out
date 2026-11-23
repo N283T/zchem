@@ -1,0 +1,233 @@
+CREATE EXTENSION zchem;
+SELECT zchem_version();
+ zchem_version 
+---------------
+ 0.1.0
+(1 row)
+
+-- Molecules are written back as canonical SMILES.
+SELECT 'OCC'::mol, 'c1ccccc1O'::mol, 'C1=CC=CC=C1'::mol, 'N[C@@H](C)C(=O)O'::mol;
+ mol |    mol    |   mol    |       mol       
+-----+-----------+----------+-----------------
+ CCO | Oc1ccccc1 | c1ccccc1 | C[C@H](N)C(=O)O
+(1 row)
+
+SELECT mol_from_smiles('OC(=O)C'), mol_to_smiles('OCC'::mol, canonical => false);
+ mol_from_smiles | mol_to_smiles 
+-----------------+---------------
+ CC(=O)O         | OCC
+(1 row)
+
+SELECT mol_to_smiles('F/C=C/F'::mol, isomeric => false);
+ mol_to_smiles 
+---------------
+ FC=CF
+(1 row)
+
+SELECT ''::mol;
+ mol 
+-----
+ 
+(1 row)
+
+-- Invalid input.
+SELECT 'C1CC'::mol;
+ERROR:  invalid SMILES: unclosed ring (position 5) at character 8
+SELECT 'C(C)(C)(C)(C)C'::mol;
+ERROR:  invalid SMILES: atom has more bonds than its valence allows (atom 1) at character 8
+SELECT mol_from_smiles('c1cccc1');
+ERROR:  invalid SMILES: aromatic system cannot be kekulized
+SELECT try_mol_from_smiles('c1cccc1') IS NULL AS is_null, try_mol_from_smiles('CCO');
+ is_null | try_mol_from_smiles 
+---------+---------------------
+ t       | CCO
+(1 row)
+
+SELECT is_valid_smiles('CCO'), is_valid_smiles('CC('), is_valid_smarts('[#6;R]'), is_valid_smarts('[#6');
+ is_valid_smiles | is_valid_smiles | is_valid_smarts | is_valid_smarts 
+-----------------+-----------------+-----------------+-----------------
+ t               | f               | t               | f
+(1 row)
+
+SELECT pg_input_is_valid('CCO', 'mol'), pg_input_is_valid('CC(', 'mol'), pg_input_is_valid('[C', 'qmol');
+ pg_input_is_valid | pg_input_is_valid | pg_input_is_valid 
+-------------------+-------------------+-------------------
+ t                 | f                 | f
+(1 row)
+
+SELECT message FROM pg_input_error_info('CC(C', 'mol');
+                  message                  
+-------------------------------------------
+ invalid SMILES: unclosed '(' (position 5)
+(1 row)
+
+-- Molfiles.
+SELECT mol_to_ctab('CCO'::mol) AS ctab \gset
+SELECT mol_from_ctab(:'ctab'), is_valid_ctab(:'ctab'), is_valid_ctab('nonsense');
+ mol_from_ctab | is_valid_ctab | is_valid_ctab 
+---------------+---------------+---------------
+ CCO           | t             | f
+(1 row)
+
+SELECT split_part(mol_to_ctab('C[C@H](N)O'::mol, v3000 => true), E'\n', 4);
+               split_part                
+-----------------------------------------
+   0  0  0  0  0  0  0  0  0  0999 V3000
+(1 row)
+
+SELECT try_mol_from_ctab('nonsense') IS NULL;
+ ?column? 
+----------
+ t
+(1 row)
+
+-- Comparison is on the canonical form.
+SELECT 'OCC'::mol = 'CCO'::mol AS same, 'OCC'::mol = 'CCN'::mol AS different,
+       'C1=CC=CC=C1'::mol = 'c1ccccc1'::mol AS kekule,
+       'N[C@@H](C)C(=O)O'::mol = 'N[C@H](C)C(=O)O'::mol AS enantiomers,
+       'N[C@@H](C)C(=O)O'::mol = 'C[C@H](N)C(=O)O'::mol AS rewritten;
+ same | different | kekule | enantiomers | rewritten 
+------+-----------+--------+-------------+-----------
+ t    | f         | t      | f           | t
+(1 row)
+
+SELECT m FROM (VALUES ('CCO'::mol), ('C'), ('OCC'), ('c1ccccc1'), ('CCN'), ('CC')) t(m) ORDER BY m;
+    m     
+----------
+ C
+ CC
+ CCN
+ CCO
+ CCO
+ c1ccccc1
+(6 rows)
+
+SELECT m, count(*) FROM (VALUES ('CCO'::mol), ('OCC'), ('C(O)C'), ('CCN')) t(m) GROUP BY m ORDER BY m;
+  m  | count 
+-----+-------
+ CCN |     1
+ CCO |     3
+(2 rows)
+
+SELECT count(DISTINCT m) FROM (VALUES ('CCO'::mol), ('OCC'), ('C(O)C'), ('CCN')) t(m);
+ count 
+-------
+     2
+(1 row)
+
+CREATE TABLE uniq (m mol PRIMARY KEY);
+INSERT INTO uniq VALUES ('CCO'), ('CCN');
+INSERT INTO uniq VALUES ('OCC');
+ERROR:  duplicate key value violates unique constraint "uniq_pkey"
+-- Substructure search.
+SELECT 'c1ccccc1O'::mol @> 'c1ccccc1'::mol AS benzene, 'c1ccccc1O'::mol @> 'CCO'::mol AS ethanol,
+       'c1ccccc1'::mol <@ 'c1ccccc1O'::mol AS contained, 'CC'::mol @> 'CCC'::mol AS larger;
+ benzene | ethanol | contained | larger 
+---------+---------+-----------+--------
+ t       | f       | t         | f
+(1 row)
+
+SELECT 'c1ccccc1O'::mol @> 'c[OX2H]'::qmol AS phenol, 'COc1ccccc1'::mol @> 'c[OX2H]'::qmol AS ether,
+       '[#6]~[#8]'::qmol <@ 'CC=O'::mol AS reversed;
+ phenol | ether | reversed 
+--------+-------+----------
+ t      | f     | t
+(1 row)
+
+SELECT substruct('CCO'::mol, 'CO'::mol), substruct('CCO'::mol, '[OH]'::qmol);
+ substruct | substruct 
+-----------+-----------
+ t         | t
+(1 row)
+
+SELECT substruct_count('OCCO'::mol, 'CO'::mol), substruct_count('c1ccccc1'::mol, 'c:c'::qmol),
+       substruct_count('CCC'::mol, 'N'::qmol);
+ substruct_count | substruct_count | substruct_count 
+-----------------+-----------------+-----------------
+               2 |               6 |               0
+(1 row)
+
+SELECT 'N[C@@H](C)C(=O)O'::mol @> 'N[C@H](C)C(=O)O'::mol AS ignoring_stereo;
+ ignoring_stereo 
+-----------------
+ t
+(1 row)
+
+SET zchem.do_chiral_sss = on;
+SELECT 'N[C@@H](C)C(=O)O'::mol @> 'N[C@H](C)C(=O)O'::mol AS other_hand,
+       'N[C@@H](C)C(=O)O'::mol @> 'N[C@@H](C)C(=O)O'::mol AS same_hand,
+       'N[C@@H](C)C(=O)O'::mol @> 'NC(C)C(=O)O'::mol AS unmarked;
+ other_hand | same_hand | unmarked 
+------------+-----------+----------
+ f          | t         | t
+(1 row)
+
+RESET zchem.do_chiral_sss;
+-- Descriptors (aspirin).
+SELECT round(mol_amw(m)::numeric, 3) AS amw, round(mol_exactmw(m)::numeric, 4) AS exactmw,
+       round(mol_logp(m)::numeric, 4) AS logp, round(mol_mr(m)::numeric, 4) AS mr,
+       round(mol_tpsa(m)::numeric, 2) AS tpsa, round(mol_fractioncsp3(m)::numeric, 3) AS fsp3
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+   amw   | exactmw  |  logp  |   mr    | tpsa  | fsp3  
+---------+----------+--------+---------+-------+-------
+ 180.159 | 180.0423 | 1.3101 | 44.7103 | 63.60 | 0.111
+(1 row)
+
+SELECT mol_formula(m), mol_hba(m), mol_hbd(m), mol_numatoms(m), mol_numheavyatoms(m), mol_numheteroatoms(m),
+       mol_numrotatablebonds(m), mol_numrings(m), mol_numaromaticrings(m), mol_formal_charge(m)
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+ mol_formula | mol_hba | mol_hbd | mol_numatoms | mol_numheavyatoms | mol_numheteroatoms | mol_numrotatablebonds | mol_numrings | mol_numaromaticrings | mol_formal_charge 
+-------------+---------+---------+--------------+-------------------+--------------------+-----------------------+--------------+----------------------+-------------------
+ C9H8O4      |       3 |       1 |           21 |                13 |                  4 |                     2 |            1 |                    1 |                 0
+(1 row)
+
+SELECT mol_numstereocenters(m), mol_numunspecifiedstereocenters(m), mol_formal_charge('C[N+](C)(C)C'::mol)
+FROM (SELECT 'CC(N)C(=O)N[C@@H](C)C(=O)O'::mol AS m);
+ mol_numstereocenters | mol_numunspecifiedstereocenters | mol_formal_charge 
+----------------------+---------------------------------+-------------------
+                    2 |                               1 |                 1
+(1 row)
+
+-- Fingerprints.
+SELECT bfp_size(morganbv_fp(m)), bfp_size(morganbv_fp(m, 3, 512)), bfp_size(rdkit_fp(m)),
+       bfp_size(pattern_fp(m)), bfp_size(maccs_fp(m)), bfp_popcount(morganbv_fp(m)) AS morgan_bits,
+       bfp_popcount(maccs_fp(m)) AS maccs_bits
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+ bfp_size | bfp_size | bfp_size | bfp_size | bfp_size | morgan_bits | maccs_bits 
+----------+----------+----------+----------+----------+-------------+------------
+     2048 |      512 |     2048 |     2048 |      168 |          24 |         21
+(1 row)
+
+SELECT morganbv_fp('CCO'::mol, 2, 64), maccs_fp('CCO'::mol);
+   morganbv_fp    |                  maccs_fp                  
+------------------+--------------------------------------------
+ 04000140c2000000 | 000000000000000000000400002004000008002a11
+(1 row)
+
+SELECT morganbv_fp('CCO'::mol, 2, 64)::text::bfp = morganbv_fp('CCO'::mol, 2, 64) AS text_round_trip;
+ text_round_trip 
+-----------------
+ t
+(1 row)
+
+SELECT 'ff00'::bfp::bytea, '\x0f'::bytea::bfp, bfp_popcount('ff01'::bfp), 'xyz'::bfp;
+ERROR:  invalid fingerprint: odd number of hexadecimal digits at character 75
+SELECT morganbv_fp('CCO'::mol, 2, 100);
+ERROR:  fingerprint size must be a multiple of 8 between 8 and 65536 bits
+SELECT round(tanimoto_sml(a, b)::numeric, 4) AS tanimoto, round(dice_sml(a, b)::numeric, 4) AS dice,
+       round((a <%> b)::numeric, 4) AS tanimoto_dist, a % b AS similar, tanimoto_sml(a, a) AS self
+FROM (SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) AS a, morganbv_fp('OC(=O)c1ccccc1O'::mol) AS b);
+ tanimoto |  dice  | tanimoto_dist | similar | self 
+----------+--------+---------------+---------+------
+   0.4483 | 0.6190 |        0.5517 | f       |    1
+(1 row)
+
+SELECT tanimoto_sml('ff'::bfp, 'ffff'::bfp);
+ERROR:  fingerprints have different sizes (8 and 16 bits)
+SET zchem.tanimoto_threshold = 0.3;
+SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) % morganbv_fp('OC(=O)c1ccccc1O'::mol) AS similar_at_03;
+ similar_at_03 
+---------------
+ t
+(1 row)
+

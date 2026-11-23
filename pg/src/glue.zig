@@ -1,0 +1,519 @@
+//! C interface between the PostgreSQL extension (`zchem_pg.c`) and zchem.
+//!
+//! PostgreSQL reports errors with `longjmp`, which would skip Zig's
+//! `defer`s, so nothing here calls into the server. Every function takes
+//! plain bytes, returns a status, and leaves a variable-length result in a
+//! buffer owned by this module (`Bytes`, valid until the next call). The C
+//! side copies it into server memory and raises the error, if any, itself.
+//!
+//! A backend is a single-threaded process; the module state below relies
+//! on that.
+
+const std = @import("std");
+const zchem = @import("zchem");
+
+const Allocator = std.mem.Allocator;
+const Mol = zchem.Mol;
+const Query = zchem.Query;
+
+const gpa = std.heap.c_allocator;
+
+/// A failed safety check (a bug in zchem) ends this backend with a FATAL
+/// error. The default handler would abort the process, which makes the
+/// postmaster restart every other session as well.
+pub const panic = std.debug.FullPanic(panicToServer);
+
+extern fn zpg_panic(message: [*]const u8, len: usize) noreturn;
+
+fn panicToServer(message: []const u8, first_trace_addr: ?usize) noreturn {
+    _ = first_trace_addr;
+    zpg_panic(message.ptr, message.len);
+}
+
+/// Scratch memory of one call.
+var arena_state = std.heap.ArenaAllocator.init(gpa);
+var result: std.ArrayList(u8) = .empty;
+var error_buf: [512]u8 = undefined;
+var error_len: usize = 0;
+
+var pattern_generator: ?zchem.fingerprint.pattern.Generator = null;
+var maccs_generator: ?zchem.fingerprint.maccs.Generator = null;
+var crippen_model: ?zchem.crippen.Model = null;
+
+const Status = enum(c_int) {
+    ok = 0,
+    /// The user's text is not a valid molecule or pattern; see `zpg_error`.
+    invalid_input = 1,
+    out_of_memory = 2,
+    /// A stored value is not what this version wrote.
+    corrupt = 3,
+    /// Valid input the operation cannot handle; see `zpg_error`.
+    unsupported = 4,
+};
+
+const Bytes = extern struct {
+    ptr: [*]const u8,
+    len: usize,
+};
+
+/// Size in bits of the signature the substructure index stores per row.
+pub const signature_bits = 2048;
+const signature_words = signature_bits / 64;
+
+fn scratch() Allocator {
+    _ = arena_state.reset(.{ .retain_with_limit = 1 << 20 });
+    return arena_state.allocator();
+}
+
+fn setError(comptime fmt: []const u8, args: anytype) void {
+    const text = std.fmt.bufPrint(&error_buf, fmt, args) catch blk: {
+        const tail = "...";
+        @memcpy(error_buf[error_buf.len - tail.len ..], tail);
+        break :blk error_buf[0..];
+    };
+    error_len = text.len;
+}
+
+fn status(s: Status) c_int {
+    return @intFromEnum(s);
+}
+
+fn oom() c_int {
+    setError("out of memory", .{});
+    return status(.out_of_memory);
+}
+
+fn emit(out: *Bytes) c_int {
+    out.* = .{ .ptr = result.items.ptr, .len = result.items.len };
+    return status(.ok);
+}
+
+/// Message of the last call that did not return 0.
+export fn zpg_error(out: *Bytes) void {
+    out.* = .{ .ptr = &error_buf, .len = error_len };
+}
+
+export fn zpg_signature_bytes() usize {
+    return signature_bits / 8;
+}
+
+// ---------------------------------------------------------------------------
+// Reading and writing molecules.
+
+fn inputFailure(err: anyerror, what: []const u8, diag: zchem.Diagnostic) c_int {
+    if (err == error.OutOfMemory) return oom();
+    const message = if (diag.message.len != 0) diag.message else @errorName(err);
+    if (diag.pos) |pos| {
+        setError("invalid {s}: {s} (position {d})", .{ what, message, pos + 1 });
+    } else if (diag.line) |line| {
+        setError("invalid {s}: {s} (line {d})", .{ what, message, line });
+    } else if (diag.atom) |atom| {
+        setError("invalid {s}: {s} (atom {d})", .{ what, message, atom + 1 });
+    } else {
+        setError("invalid {s}: {s}", .{ what, message });
+    }
+    return status(.invalid_input);
+}
+
+fn emitMol(mol: *const Mol, out: *Bytes) c_int {
+    result.clearRetainingCapacity();
+    zchem.serialize.writeTo(gpa, &result, mol) catch return oom();
+    return emit(out);
+}
+
+fn loadMol(allocator: Allocator, ptr: [*]const u8, len: usize) error{ Failed, OutOfMemory }!Mol {
+    return zchem.serialize.read(allocator, ptr[0..len]) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidFormat, error.Corrupt => {
+            setError("stored molecule is damaged or was written by another version of zchem", .{});
+            return error.Failed;
+        },
+    };
+}
+
+fn loadFailure(err: error{ Failed, OutOfMemory }) c_int {
+    return switch (err) {
+        error.OutOfMemory => oom(),
+        error.Failed => status(.corrupt),
+    };
+}
+
+export fn zpg_mol_from_smiles(text: [*]const u8, len: usize, out: *Bytes) c_int {
+    const a = scratch();
+    var diag: zchem.Diagnostic = .{};
+    const mol = zchem.parseSmiles(a, text[0..len], .{ .diagnostic = &diag }) catch |err|
+        return inputFailure(err, "SMILES", diag);
+    return emitMol(&mol, out);
+}
+
+export fn zpg_mol_from_ctab(text: [*]const u8, len: usize, out: *Bytes) c_int {
+    const a = scratch();
+    var diag: zchem.Diagnostic = .{};
+    const mol = zchem.parseMolfile(a, text[0..len], .{ .diagnostic = &diag }) catch |err|
+        return inputFailure(err, "Molfile", diag);
+    return emitMol(&mol, out);
+}
+
+export fn zpg_mol_to_smiles(ptr: [*]const u8, len: usize, canonical: c_int, isomeric: c_int, out: *Bytes) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const text = zchem.writeSmiles(a, &mol, .{ .canonical = canonical != 0, .isomeric = isomeric != 0 }) catch return oom();
+    result.clearRetainingCapacity();
+    result.appendSlice(gpa, text) catch return oom();
+    return emit(out);
+}
+
+export fn zpg_mol_to_ctab(ptr: [*]const u8, len: usize, v3000: c_int, out: *Bytes) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const text = zchem.writeMolfile(a, &mol, .{ .force_v3000 = v3000 != 0 }) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        else => {
+            setError("molecule cannot be written as a Molfile: {s}", .{@errorName(err)});
+            return status(.unsupported);
+        },
+    };
+    result.clearRetainingCapacity();
+    result.appendSlice(gpa, text) catch return oom();
+    return emit(out);
+}
+
+export fn zpg_smarts_check(text: [*]const u8, len: usize) c_int {
+    const a = scratch();
+    var diag: zchem.Diagnostic = .{};
+    _ = zchem.parseSmarts(a, text[0..len], .{ .diagnostic = &diag }) catch |err|
+        return inputFailure(err, "SMARTS", diag);
+    return status(.ok);
+}
+
+/// Atom and bond counts, from the header alone.
+export fn zpg_mol_counts(ptr: [*]const u8, len: usize, atoms: *u32, bonds: *u32) c_int {
+    const bytes = ptr[0..len];
+    if (!zchem.serialize.isSerialized(bytes)) {
+        setError("stored molecule is damaged or was written by another version of zchem", .{});
+        return status(.corrupt);
+    }
+    atoms.* = std.mem.readInt(u32, bytes[4..8], .little);
+    bonds.* = std.mem.readInt(u32, bytes[8..12], .little);
+    return status(.ok);
+}
+
+// ---------------------------------------------------------------------------
+// Substructure search.
+
+const QueryKind = enum(c_int) { mol = 0, smarts = 1 };
+
+/// The pattern of the last search, compiled. A scan applies one pattern to
+/// many rows, so one entry is enough.
+const QueryCache = struct {
+    kind: QueryKind = .mol,
+    key: []u8 = &.{},
+    query: ?Query = null,
+
+    fn get(self: *QueryCache, kind: QueryKind, bytes: []const u8) error{ Failed, OutOfMemory }!*const Query {
+        if (self.query != null and self.kind == kind and std.mem.eql(u8, self.key, bytes)) return &self.query.?;
+        if (self.query) |*q| q.deinit();
+        self.query = null;
+        gpa.free(self.key);
+        self.key = &.{};
+
+        const key = try gpa.dupe(u8, bytes);
+        errdefer gpa.free(key);
+        var query = switch (kind) {
+            .mol => blk: {
+                var arena = std.heap.ArenaAllocator.init(gpa);
+                defer arena.deinit();
+                const mol = zchem.serialize.read(arena.allocator(), bytes) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.InvalidFormat, error.Corrupt => {
+                        setError("stored molecule is damaged or was written by another version of zchem", .{});
+                        return error.Failed;
+                    },
+                };
+                break :blk try zchem.queryFromMol(gpa, &mol);
+            },
+            .smarts => zchem.parseSmarts(gpa, bytes, .{}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {
+                    setError("stored pattern is not valid SMARTS", .{});
+                    return error.Failed;
+                },
+            },
+        };
+        errdefer query.deinit();
+        self.key = key;
+        self.kind = kind;
+        self.query = query;
+        return &self.query.?;
+    }
+};
+
+var query_cache: QueryCache = .{};
+
+/// `count_mode` 0: whether the pattern occurs (`out` is 0 or 1); otherwise
+/// the number of distinct atom sets it matches.
+export fn zpg_substruct(
+    mol_ptr: [*]const u8,
+    mol_len: usize,
+    query_ptr: [*]const u8,
+    query_len: usize,
+    kind: c_int,
+    use_chirality: c_int,
+    count_mode: c_int,
+    out: *c_int,
+) c_int {
+    const a = scratch();
+    const query_kind = std.enums.fromInt(QueryKind, kind) orelse {
+        setError("unknown pattern kind", .{});
+        return status(.corrupt);
+    };
+    const query = query_cache.get(query_kind, query_ptr[0..query_len]) catch |err| return loadFailure(err);
+    out.* = 0;
+
+    const bytes = mol_ptr[0..mol_len];
+    if (!zchem.serialize.isSerialized(bytes)) return loadFailure(error.Failed);
+    // A pattern with more atoms or bonds than the row cannot match.
+    if (query.numAtoms() > std.mem.readInt(u32, bytes[4..8], .little)) return status(.ok);
+    if (query.numBonds() > std.mem.readInt(u32, bytes[8..12], .little)) return status(.ok);
+
+    var mol = loadMol(a, mol_ptr, mol_len) catch |err| return loadFailure(err);
+    const options: zchem.MatchOptions = .{
+        .use_chirality = use_chirality != 0,
+        .max_matches = std.math.maxInt(c_int),
+    };
+    if (count_mode == 0) {
+        const found = zchem.hasSubstructMatch(a, &mol, query, options) catch return oom();
+        out.* = @intFromBool(found);
+    } else {
+        const count = zchem.countSubstructMatches(a, &mol, query, options) catch return oom();
+        out.* = @intCast(count);
+    }
+    return status(.ok);
+}
+
+fn emitWords(words: []const u64, n_bits: usize, out: *Bytes) c_int {
+    result.clearRetainingCapacity();
+    const n_bytes = (n_bits + 7) / 8;
+    result.ensureTotalCapacity(gpa, n_bytes) catch return oom();
+    for (0..n_bytes) |i| result.appendAssumeCapacity(@truncate(words[i / 8] >> @intCast(8 * (i % 8))));
+    return emit(out);
+}
+
+fn patternGenerator() Allocator.Error!*const zchem.fingerprint.pattern.Generator {
+    if (pattern_generator == null) pattern_generator = try zchem.fingerprint.pattern.Generator.init(gpa);
+    return &pattern_generator.?;
+}
+
+/// Screening signature of a molecule: every bit set for a pattern molecule
+/// is also set for each molecule that contains it.
+export fn zpg_mol_signature(ptr: [*]const u8, len: usize, out: *Bytes) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const generator = patternGenerator() catch return oom();
+    var words: [signature_words]u64 = undefined;
+    generator.bits(a, &mol, signature_bits, &words) catch return oom();
+    return emitWords(&words, signature_bits, out);
+}
+
+// ---------------------------------------------------------------------------
+// Comparison. Molecules are ordered by atom count, bond count and canonical
+// SMILES; equal means the same canonical SMILES.
+
+const CanonCache = struct {
+    const Entry = struct { key: []u8 = &.{}, smiles: []u8 = &.{}, used: u64 = 0 };
+    entries: [4]Entry = @splat(.{}),
+    clock: u64 = 0,
+
+    fn get(self: *CanonCache, bytes: []const u8) error{ Failed, OutOfMemory }![]const u8 {
+        self.clock += 1;
+        var oldest: *Entry = &self.entries[0];
+        for (&self.entries) |*e| {
+            if (e.smiles.len != 0 and std.mem.eql(u8, e.key, bytes)) {
+                e.used = self.clock;
+                return e.smiles;
+            }
+            if (e.used < oldest.used) oldest = e;
+        }
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        var mol = zchem.serialize.read(arena.allocator(), bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidFormat, error.Corrupt => {
+                setError("stored molecule is damaged or was written by another version of zchem", .{});
+                return error.Failed;
+            },
+        };
+        const key = try gpa.dupe(u8, bytes);
+        errdefer gpa.free(key);
+        const smiles = try zchem.writeSmiles(gpa, &mol, .{});
+        gpa.free(oldest.key);
+        gpa.free(oldest.smiles);
+        oldest.* = .{ .key = key, .smiles = smiles, .used = self.clock };
+        return smiles;
+    }
+};
+
+var canon_cache: CanonCache = .{};
+
+export fn zpg_mol_cmp(a_ptr: [*]const u8, a_len: usize, b_ptr: [*]const u8, b_len: usize, out: *c_int) c_int {
+    const a = a_ptr[0..a_len];
+    const b = b_ptr[0..b_len];
+    if (!zchem.serialize.isSerialized(a) or !zchem.serialize.isSerialized(b)) return loadFailure(error.Failed);
+    const order = blk: {
+        const atoms = std.math.order(std.mem.readInt(u32, a[4..8], .little), std.mem.readInt(u32, b[4..8], .little));
+        if (atoms != .eq) break :blk atoms;
+        const bonds = std.math.order(std.mem.readInt(u32, a[8..12], .little), std.mem.readInt(u32, b[8..12], .little));
+        if (bonds != .eq) break :blk bonds;
+        if (std.mem.eql(u8, a, b)) break :blk .eq;
+        const sa = canon_cache.get(a) catch |err| return loadFailure(err);
+        // `sb` may evict nothing `sa` points to: the cache holds four.
+        const sb = canon_cache.get(b) catch |err| return loadFailure(err);
+        break :blk std.mem.order(u8, sa, sb);
+    };
+    out.* = switch (order) {
+        .lt => -1,
+        .eq => 0,
+        .gt => 1,
+    };
+    return status(.ok);
+}
+
+export fn zpg_mol_hash(ptr: [*]const u8, len: usize, out: *u32) c_int {
+    const smiles = canon_cache.get(ptr[0..len]) catch |err| return loadFailure(err);
+    out.* = @truncate(std.hash.Wyhash.hash(0, smiles));
+    return status(.ok);
+}
+
+// ---------------------------------------------------------------------------
+// Descriptors.
+
+const Descriptor = enum(c_int) {
+    amw = 0,
+    exact_mw = 1,
+    logp = 2,
+    mr = 3,
+    tpsa = 4,
+    hba = 5,
+    hbd = 6,
+    num_atoms = 7,
+    num_heavy_atoms = 8,
+    num_rotatable_bonds = 9,
+    num_rings = 10,
+    num_aromatic_rings = 11,
+    num_heteroatoms = 12,
+    fraction_csp3 = 13,
+    formal_charge = 14,
+    num_stereocenters = 15,
+    num_unspecified_stereocenters = 16,
+};
+
+fn crippen(a: Allocator, mol: *Mol) Allocator.Error!zchem.crippen.Params {
+    if (crippen_model == null) crippen_model = try zchem.crippen.Model.init(gpa);
+    return crippen_model.?.calc(a, mol);
+}
+
+fn descriptor(a: Allocator, mol: *Mol, which: Descriptor) Allocator.Error!f64 {
+    const d = zchem.descriptors;
+    return switch (which) {
+        .amw => d.molWeight(mol),
+        .exact_mw => d.exactMass(mol),
+        .logp => (try crippen(a, mol)).logp,
+        .mr => (try crippen(a, mol)).mr,
+        .tpsa => try d.tpsa(mol, .{}),
+        .hba => @floatFromInt(try d.hBondAcceptorCount(mol)),
+        .hbd => @floatFromInt(d.hBondDonorCount(mol)),
+        .num_atoms => blk: {
+            // All atoms, hydrogens included, as RDKit's cartridge counts.
+            var total: u32 = mol.numAtoms();
+            for (mol.atoms.items) |atom| total += atom.totalHs();
+            break :blk @floatFromInt(total);
+        },
+        .num_heavy_atoms => @floatFromInt(d.heavyAtomCount(mol)),
+        .num_rotatable_bonds => @floatFromInt(try d.rotatableBondCount(mol)),
+        .num_rings => @floatFromInt(try d.ringCount(mol)),
+        .num_aromatic_rings => @floatFromInt(try d.aromaticRingCount(mol)),
+        .num_heteroatoms => @floatFromInt(d.heteroatomCount(mol)),
+        .fraction_csp3 => d.fractionCsp3(mol),
+        .formal_charge => @floatFromInt(d.formalCharge(mol)),
+        .num_stereocenters => @floatFromInt(try d.stereocenterCount(a, mol)),
+        .num_unspecified_stereocenters => @floatFromInt(try d.unspecifiedStereocenterCount(a, mol)),
+    };
+}
+
+export fn zpg_descriptor(ptr: [*]const u8, len: usize, which: c_int, out: *f64) c_int {
+    const a = scratch();
+    const kind = std.enums.fromInt(Descriptor, which) orelse {
+        setError("unknown descriptor", .{});
+        return status(.unsupported);
+    };
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    out.* = descriptor(a, &mol, kind) catch return oom();
+    return status(.ok);
+}
+
+export fn zpg_mol_formula(ptr: [*]const u8, len: usize, out: *Bytes) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const text = zchem.descriptors.formula(a, &mol) catch return oom();
+    result.clearRetainingCapacity();
+    result.appendSlice(gpa, text) catch return oom();
+    return emit(out);
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprints.
+
+const FingerprintKind = enum(c_int) { morgan = 0, rdkit = 1, pattern = 2, maccs = 3 };
+
+/// Largest fingerprint a caller may ask for, in bits.
+const max_fp_bits = 1 << 16;
+
+/// `param` is the radius for Morgan and the longest path for the RDKit
+/// fingerprint. MACCS keys have a fixed size and ignore `n_bits`.
+export fn zpg_fingerprint(ptr: [*]const u8, len: usize, kind: c_int, param: c_int, n_bits: c_int, out: *Bytes) c_int {
+    const a = scratch();
+    const fp_kind = std.enums.fromInt(FingerprintKind, kind) orelse {
+        setError("unknown fingerprint type", .{});
+        return status(.unsupported);
+    };
+    if (fp_kind != .maccs and (n_bits < 8 or n_bits > max_fp_bits or @rem(n_bits, 8) != 0)) {
+        setError("fingerprint size must be a multiple of 8 between 8 and {d} bits", .{max_fp_bits});
+        return status(.unsupported);
+    }
+    if (param < 0 or param > 32) {
+        setError("fingerprint radius or path length must be between 0 and 32", .{});
+        return status(.unsupported);
+    }
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const fp = zchem.fingerprint;
+
+    if (fp_kind == .maccs) {
+        if (maccs_generator == null) maccs_generator = fp.maccs.Generator.init(gpa) catch return oom();
+        const keys = maccs_generator.?.bits(a, &mol) catch return oom();
+        return emitWords(&keys.words, @TypeOf(keys).bit_count, out);
+    }
+
+    const bits: usize = @intCast(n_bits);
+    const words = a.alloc(u64, fp.wordCount(bits)) catch return oom();
+    switch (fp_kind) {
+        .morgan => fp.morganBits(a, &mol, .{ .radius = @intCast(param) }, bits, words) catch return oom(),
+        .rdkit => {
+            if (param < 1) {
+                setError("path length must be at least 1", .{});
+                return status(.unsupported);
+            }
+            fp.rdkit.bits(a, &mol, .{ .max_path = @intCast(param) }, bits, words) catch return oom();
+        },
+        .pattern => {
+            const generator = patternGenerator() catch return oom();
+            generator.bits(a, &mol, bits, words) catch return oom();
+        },
+        .maccs => unreachable,
+    }
+    return emitWords(words, bits, out);
+}
+
+export fn zpg_version(out: *Bytes) void {
+    const text = "0.1.0";
+    out.* = .{ .ptr = text, .len = text.len };
+}
