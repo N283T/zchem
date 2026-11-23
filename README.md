@@ -230,8 +230,8 @@ zchem_mol_free(mol);
 ```
 
 The header documents every function: conversion (SMILES, Molfile, binary),
-atom and bond tables, coordinates, CIP labels, descriptors, substructure
-search, fingerprints and similarity. Any language with a C FFI can load the
+atom and bond tables, coordinates, CIP labels, standardization, descriptors,
+substructure search, fingerprints and similarity. Any language with a C FFI can load the
 shared library; `capi/test.c` is a complete example.
 
 ## Build

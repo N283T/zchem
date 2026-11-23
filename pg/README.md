@@ -75,6 +75,11 @@ used as a pattern. Stereochemistry of the pattern counts only with
   canonical, isomeric)`, `mol_from_ctab`, `try_mol_from_ctab`,
   `mol_to_ctab(mol, v3000)`, `qmol_from_smarts`, `is_valid_smiles`,
   `is_valid_ctab`, `is_valid_smarts`
+- Standardization: `mol_largest_fragment(mol, prefer_organic,
+  heavy_atoms_only)`, `mol_uncharge(mol, force)`, `mol_charge_parent(mol)`,
+  `mol_remove_stereo`, `mol_remove_isotopes`. A unique index on
+  `mol_charge_parent(m)` treats salt forms and charge states of one compound
+  as the same entry
 - Search: `substruct(mol, mol | qmol)`, `substruct_count(mol, mol | qmol)`
 - Descriptors: `mol_amw`, `mol_exactmw`, `mol_formula`, `mol_logp`, `mol_mr`
   (Crippen), `mol_tpsa`, `mol_hba`, `mol_hbd`, `mol_numatoms`,

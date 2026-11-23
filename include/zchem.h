@@ -115,6 +115,35 @@ int zchem_mol_compute_2d_coords(zchem_mol *mol);
  * 0 on success. */
 int zchem_mol_cip_labels(zchem_mol *mol, char *atoms, char *bonds);
 
+/* --- standardization ---------------------------------------------------- */
+
+enum {
+    ZCHEM_FRAGMENT_DEFAULT = 0,
+    ZCHEM_FRAGMENT_PREFER_ORGANIC = 1,  /* a fragment with carbon beats one without */
+    ZCHEM_FRAGMENT_HEAVY_ATOMS_ONLY = 2 /* do not count hydrogens when comparing sizes */
+};
+/* The largest connected component as a new molecule (RDKit's
+ * LargestFragmentChooser). */
+zchem_mol *zchem_mol_largest_fragment(const zchem_mol *mol, int flags);
+/* Every connected component as a new molecule. Returns their number, or -1;
+ * *out receives a malloc'ed array of that many handles (NULL for an empty
+ * molecule). Free each handle and then the array. */
+long zchem_mol_fragments(const zchem_mol *mol, zchem_mol ***out);
+
+enum {
+    ZCHEM_UNCHARGE_DEFAULT = 0,
+    ZCHEM_UNCHARGE_FORCE = 1,           /* neutralize what can be, even if a net charge remains */
+    ZCHEM_UNCHARGE_PROTONATION_ONLY = 2 /* add and remove protons only, no hydrides */
+};
+/* A neutralized copy: charges removed by adding and removing hydrogens
+ * where that is possible (RDKit's Uncharger). */
+zchem_mol *zchem_mol_uncharge(const zchem_mol *mol, int flags);
+/* The largest fragment, neutralized. */
+zchem_mol *zchem_mol_charge_parent(const zchem_mol *mol);
+/* Drop all stereo marks, or all isotope labels, in place. 0 on success. */
+int zchem_mol_remove_stereo(zchem_mol *mol);
+int zchem_mol_remove_isotopes(zchem_mol *mol);
+
 /* --- descriptors ------------------------------------------------------- */
 
 typedef enum zchem_descriptor {

@@ -164,12 +164,57 @@ static void test_fingerprints(void) {
     zchem_mol_free(salicylic);
 }
 
+static void test_standardize(void) {
+    zchem_mol *salt = mol("CC(=O)[O-].[Na+].O");
+    zchem_mol **parts = NULL;
+    long n = zchem_mol_fragments(salt, &parts);
+    CHECK(n == 3 && parts);
+    for (long i = 0; i < n; i++) zchem_mol_free(parts[i]);
+    zchem_free(parts);
+
+    zchem_mol *largest = zchem_mol_largest_fragment(salt, ZCHEM_FRAGMENT_DEFAULT);
+    char *smi = zchem_mol_to_smiles(largest, 0);
+    CHECK(smi && strcmp(smi, "CC([O-])=O") == 0);
+    zchem_free(smi);
+    zchem_mol *parent = zchem_mol_charge_parent(salt);
+    smi = zchem_mol_to_smiles(parent, 0);
+    CHECK(smi && strcmp(smi, "CC(=O)O") == 0);
+    zchem_free(smi);
+    zchem_mol_free(largest);
+    zchem_mol_free(parent);
+    zchem_mol_free(salt);
+
+    zchem_mol *zwitterion = mol("[NH3+][C@@H](C)C(=O)[O-]");
+    zchem_mol *neutral = zchem_mol_uncharge(zwitterion, ZCHEM_UNCHARGE_DEFAULT);
+    smi = zchem_mol_to_smiles(neutral, 0);
+    CHECK(smi && strcmp(smi, "C[C@H](N)C(=O)O") == 0);
+    zchem_free(smi);
+    CHECK(zchem_mol_remove_stereo(neutral) == 0);
+    smi = zchem_mol_to_smiles(neutral, 0);
+    CHECK(smi && strcmp(smi, "CC(N)C(=O)O") == 0);
+    zchem_free(smi);
+    zchem_mol_free(neutral);
+    zchem_mol_free(zwitterion);
+
+    zchem_mol *labelled = mol("[13CH3]O");
+    CHECK(zchem_mol_remove_isotopes(labelled) == 0);
+    smi = zchem_mol_to_smiles(labelled, 0);
+    CHECK(smi && strcmp(smi, "CO") == 0);
+    zchem_free(smi);
+    zchem_mol_free(labelled);
+
+    zchem_mol *empty = mol("");
+    CHECK(zchem_mol_fragments(empty, &parts) == 0 && parts == NULL);
+    zchem_mol_free(empty);
+}
+
 int main(void) {
     CHECK(strlen(zchem_version()) > 0);
     test_conversion();
     test_descriptors();
     test_search();
     test_fingerprints();
+    test_standardize();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }
