@@ -8,24 +8,27 @@
 //! - `Uncharger` neutralizes charges by adding and removing hydrogens: a
 //!   port of RDKit's `Uncharger` (`MolStandardize/Charge.cpp`).
 //! - `fragmentParent` and `chargeParent` combine the two.
+//! - `Normalizer` rewrites functional groups into a preferred form with
+//!   reaction transforms (`reaction.zig`): RDKit's `Normalizer` with its
+//!   default transforms.
 //! - `removeStereo`, `removeIsotopes` and `clearAtomMaps` drop one kind of
 //!   information each.
 //!
 //! Everything takes sanitized molecules and gives back sanitized molecules.
 //!
-//! What is not here: RDKit's `cleanup`, which its parent functions run
-//! first unless told to skip it, consists of `MetalDisconnector`,
-//! `Normalizer` (functional groups rewritten by reaction transforms) and
-//! `Reionizer`. None of the three is implemented, so the parents here
-//! correspond to RDKit's with `skipStandardize=True`; see `chargeParent`
-//! for the one step that differs even then.
+//! What is not here: of RDKit's `cleanup`, which its parent functions run
+//! first unless told to skip it, `MetalDisconnector` and `Reionizer` are
+//! not implemented, and the parents here do not run the normalizer on
+//! their own. They correspond to RDKit's with `skipStandardize=True`; see
+//! `chargeParent` for the one step that differs even then.
 //!
-//! Two choices depend on canonical atom ranks, which are zchem's own and
-//! not RDKit's: which sites the uncharger leaves charged when it does not
-//! neutralize all of them, and which of several fragments of equal size and
-//! weight is the largest. Neither depends on the input atom order, but
-//! RDKit can pick differently; see "Standardization" in
-//! `docs/rdkit-differences.md`, which also lists the deliberate
+//! Three choices depend on zchem's canonical ranks or canonical SMILES,
+//! which are not RDKit's: which sites the uncharger leaves charged when it
+//! does not neutralize all of them, which of several fragments of equal
+//! size and weight is the largest, and which product the normalizer takes
+//! when a transform fits at several places. None of them depends on the
+//! input atom order, but RDKit can pick differently; see "Standardization"
+//! in `docs/rdkit-differences.md`, which also lists the deliberate
 //! differences.
 
 const std = @import("std");
@@ -35,6 +38,7 @@ const element = @import("element.zig");
 const canon = @import("canon.zig");
 const hydrogens = @import("hydrogens.zig");
 const query_mod = @import("query.zig");
+const reaction = @import("reaction.zig");
 const sanitize_mod = @import("sanitize.zig");
 const smarts = @import("smarts.zig");
 const smiles_writer = @import("smiles_writer.zig");
@@ -630,6 +634,239 @@ pub fn clearAtomMaps(allocator: Allocator, mol: *Mol) Error!void {
 }
 
 // ---------------------------------------------------------------------------
+// Normalizer
+
+/// A named single-reactant reaction SMARTS.
+pub const Transform = struct {
+    name: []const u8,
+    smarts: []const u8,
+};
+
+/// RDKit's default normalization transforms
+/// (`MolStandardize/TransformCatalog/normalizations.in`), in its order.
+pub const default_normalizations = [_]Transform{
+    .{ .name = "Nitro to N+(O-)=O", .smarts = "[N,P,As,Sb;X3:1](=[O,S,Se,Te:2])=[O,S,Se,Te:3]>>[*+1:1]([*-1:2])=[*:3]" },
+    .{ .name = "Sulfone to S(=O)(=O)", .smarts = "[S+2:1]([O-:2])([O-:3])>>[S+0:1](=[O-0:2])(=[O-0:3])" },
+    .{ .name = "Pyridine oxide to n+O-", .smarts = "[nH0+0:1]=[OH0+0:2]>>[n+:1][O-:2]" },
+    .{ .name = "Azide to N=N+=N-", .smarts = "[*:1][N:2]=[N:3]#[N:4]>>[*:1][N:2]=[N+:3]=[N-:4]" },
+    .{ .name = "Diazo/azo to =N+=N-", .smarts = "[*:1]=[N:2]#[N:3]>>[*:1]=[N+:2]=[N-:3]" },
+    .{ .name = "Sulfoxide to -S+(O-)-", .smarts = "[!O:1][S+0;X3:2](=[O:3])[!O:4]>>[*:1][S+1:2]([O-:3])[*:4]" },
+    .{ .name = "Phosphate to P(O-)=O", .smarts = "[O,S,Se,Te;-1:1][P+;D4:2][O,S,Se,Te;-1:3]>>[*+0:1]=[P+0;D5:2][*-1:3]" },
+    .{ .name = "C/S+N to C/S=N+", .smarts = "[C,S&!$([S+]-[O-]);X3+1:1]([NX3:2])[NX3!H0:3]>>[*+0:1]([N:2])=[N+:3]" },
+    .{ .name = "P+N to P=N+", .smarts = "[P;X4+1:1]([NX3:2])[NX3!H0:3]>>[*+0:1]([N:2])=[N+:3]" },
+    .{ .name = "Normalize hydrazine-diazonium", .smarts = "[CX4:1][NX3H:2]-[NX3H:3][CX4:4][NX2+:5]#[NX1:6]>>[CX4:1][NH0:2]=[NH+:3][C:4][N+0:5]=[NH:6]" },
+    .{ .name = "Recombine 1,3-separated charges", .smarts = "[N,P,As,Sb,O,S,Se,Te;-1:1]-[A+0:2]=[N,P,As,Sb,O,S,Se,Te;+1:3]>>[*-0:1]=[*:2]-[*+0:3]" },
+    .{ .name = "Recombine 1,3-separated charges", .smarts = "[n,o,p,s;-1:1]:[a:2]=[N,O,P,S;+1:3]>>[*-0:1]:[*:2]-[*+0:3]" },
+    .{ .name = "Recombine 1,3-separated charges", .smarts = "[N,O,P,S;-1:1]-[a+0:2]:[n,o,p,s;+1:3]>>[*-0:1]=[*:2]:[*+0:3]" },
+    .{ .name = "Recombine 1,5-separated charges", .smarts = "[N,P,As,Sb,O,S,Se,Te;-1:1]-[A+0:2]=[A:3]-[A:4]=[N,P,As,Sb,O,S,Se,Te;+1:5]>>[*-0:1]=[*:2]-[*:3]=[*:4]-[*+0:5]" },
+    .{ .name = "Recombine 1,5-separated charges", .smarts = "[n,o,p,s;-1:1]:[a:2]:[a:3]:[c:4]=[N,O,P,S;+1:5]>>[*-0:1]:[*:2]:[*:3]:[c:4]-[*+0:5]" },
+    .{ .name = "Recombine 1,5-separated charges", .smarts = "[N,O,P,S;-1:1]-[c:2]:[a:3]:[a:4]:[n,o,p,s;+1:5]>>[*-0:1]=[c:2]:[*:3]:[*:4]:[*+0:5]" },
+    .{ .name = "Normalize 1,3 conjugated cation", .smarts = "[N,O!$(*N);+0!H0:1]-[A:2]=[N!$(*~[N,O,P,S;-1]),O;+1H0:3]>>[*+1:1]=[*:2]-[*+0:3]" },
+    .{ .name = "Normalize 1,3 conjugated cation", .smarts = "[n;+0!H0:1]:[c:2]=[N!$(*~[N,O,P,S;-1]),O;+1H0:3]>>[*+1:1]:[*:2]-[*+0:3]" },
+    .{ .name = "Normalize 1,5 conjugated cation", .smarts = "[N,O!$(*N);+0!H0:1]-[A:2]=[A:3]-[A:4]=[N!$(*~[N,O,P,S;-1]),O;+1H0:5]>>[*+1:1]=[*:2]-[*:3]=[*:4]-[*+0:5]" },
+    .{ .name = "Normalize 1,5 conjugated cation", .smarts = "[n;+0!H0:1]:[a:2]:[a:3]:[c:4]=[N!$(*~[N,O,P,S;-1]),O;+1H0:5]>>[n+1:1]:[*:2]:[*:3]:[*:4]-[*+0:5]" },
+    .{ .name = "Charge normalization", .smarts = "[F,Cl,Br,I,At;-1:1]=[O:2]>>[*-0:1][O-:2]" },
+    .{ .name = "Charge recombination", .smarts = "[N,P,As,Sb;-1:1]=[C+;v3:2]>>[*+0:1]#[C+0:2]" },
+};
+
+/// Rewrites functional groups into a preferred form by applying reaction
+/// transforms until none changes the molecule: RDKit's
+/// `rdMolStandardize.Normalizer`, with its default transforms unless others
+/// are given. Nitro groups and sulfoxides get their charge-separated form,
+/// 1,3- and 1,5-separated charges are recombined, conjugated cations are
+/// moved to the preferred atom, and so on; see `default_normalizations`.
+///
+/// The procedure is RDKit's (`Normalizer::normalize`). Each fragment is
+/// handled on its own. The transforms are tried in order; the first one
+/// that changes the fragment into something not seen before is taken, and
+/// the list is started over, at most `max_restarts` times. Applying one
+/// transform means running it as a reaction, taking a product and running
+/// it again on that, up to 20 times or until it no longer matches. Where a
+/// transform fits at several places with different products, the product
+/// whose canonical SMILES sorts first is taken. That is zchem's canonical
+/// SMILES here and RDKit's there, so the two can settle on different
+/// products when the places compete for the same atoms; the choice does not
+/// depend on the atom order in either. Products that cannot be kekulized
+/// are passed over.
+pub const Normalizer = struct {
+    allocator: Allocator,
+    transforms: []reaction.Reaction,
+    /// RDKit: `maxRestarts`.
+    max_restarts: u32 = 200,
+
+    pub const InitError = error{
+        /// A transform is not a valid reaction SMARTS with one reactant
+        /// template and at least one product template.
+        InvalidTransform,
+    } || Allocator.Error;
+
+    /// A normalizer with RDKit's default transforms.
+    pub fn init(allocator: Allocator) Allocator.Error!Normalizer {
+        return initWith(allocator, &default_normalizations, null) catch |err| switch (err) {
+            error.InvalidTransform => unreachable,
+            error.OutOfMemory => error.OutOfMemory,
+        };
+    }
+
+    /// A normalizer with the given transforms. When one is rejected,
+    /// `failed` receives its index.
+    pub fn initWith(allocator: Allocator, transforms: []const Transform, failed: ?*usize) InitError!Normalizer {
+        var list: std.ArrayList(reaction.Reaction) = .empty;
+        errdefer {
+            for (list.items) |*r| r.deinit();
+            list.deinit(allocator);
+        }
+        try list.ensureTotalCapacityPrecise(allocator, transforms.len);
+        for (transforms, 0..) |t, i| {
+            if (failed) |f| f.* = i;
+            var rxn = reaction.Reaction.parse(allocator, t.smarts, null) catch |err| switch (err) {
+                error.InvalidReaction => return error.InvalidTransform,
+                error.OutOfMemory => return error.OutOfMemory,
+            };
+            if (rxn.numReactants() != 1 or rxn.numProducts() == 0 or rxn.validation.errors > 0) {
+                rxn.deinit();
+                return error.InvalidTransform;
+            }
+            list.appendAssumeCapacity(rxn);
+        }
+        return .{ .allocator = allocator, .transforms = try list.toOwnedSlice(allocator) };
+    }
+
+    pub fn deinit(self: *Normalizer) void {
+        for (self.transforms) |*r| r.deinit();
+        self.allocator.free(self.transforms);
+        self.* = undefined;
+    }
+
+    /// The normalized form of a sanitized molecule, owned by `allocator`.
+    /// A molecule no transform applies to comes back as a copy.
+    pub fn normalize(self: *const Normalizer, allocator: Allocator, mol: *const Mol) Error!Mol {
+        if (mol.numAtoms() == 0) return mol.clone(allocator);
+        const frags = try fragments(allocator, mol);
+        defer freeFragments(allocator, frags);
+        var changed = false;
+        for (frags) |*frag| changed = (try self.normalizeFragment(allocator, frag)) or changed;
+        if (!changed) return mol.clone(allocator);
+
+        var out = Mol.init(allocator);
+        errdefer out.deinit();
+        for (frags) |*frag| try appendMol(&out, frag);
+        try reperceive(allocator, &out);
+        return out;
+    }
+
+    /// RDKit: `Normalizer::normalizeFragment`. Replaces `frag`, which must
+    /// be owned by `allocator`, when a transform applies.
+    fn normalizeFragment(self: *const Normalizer, allocator: Allocator, frag: *Mol) Error!bool {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        var changed = false;
+        for (0..self.max_restarts) |_| {
+            const next = (try self.firstNewProduct(allocator, frag, arena.allocator(), &seen)) orelse break;
+            frag.deinit();
+            frag.* = next;
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// The result of the first transform that turns `frag` into something
+    /// not in `seen`, which it is then added to.
+    fn firstNewProduct(self: *const Normalizer, allocator: Allocator, frag: *Mol, seen_allocator: Allocator, seen: *std.StringHashMapUnmanaged(void)) Error!?Mol {
+        var target = try substructure.Target.init(allocator, frag);
+        defer target.deinit();
+        for (self.transforms) |*rxn| {
+            if (!try target.hasMatch(&rxn.reactants[0], .{})) continue;
+            var result = (try applyTransform(allocator, rxn, frag)) orelse continue;
+            defer allocator.free(result.smiles);
+            errdefer result.mol.deinit();
+            if (seen.contains(result.smiles)) {
+                result.mol.deinit();
+                continue;
+            }
+            try seen.put(seen_allocator, try seen_allocator.dupe(u8, result.smiles), {});
+            return result.mol;
+        }
+        return null;
+    }
+
+    const Applied = struct { smiles: []u8, mol: Mol };
+
+    /// RDKit: `Normalizer::applyTransform`: the transform applied until it
+    /// no longer matches, or null when it gives no usable product.
+    fn applyTransform(allocator: Allocator, rxn: *const reaction.Reaction, mol: *Mol) Error!?Applied {
+        var current: ?Applied = null;
+        errdefer if (current) |*c| {
+            allocator.free(c.smiles);
+            c.mol.deinit();
+        };
+        for (0..20) |_| {
+            const input: *Mol = if (current) |*c| &c.mol else mol;
+            var sets = rxn.runReactants(allocator, &.{input}, .{}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidReaction, error.ReactantCountMismatch => unreachable,
+            };
+            defer sets.deinit();
+            var best: ?Applied = null;
+            errdefer if (best) |*b| {
+                allocator.free(b.smiles);
+                b.mol.deinit();
+            };
+            for (0..sets.len()) |i| {
+                const product = &sets.get(i)[0];
+                // Valences that are too high pass; what cannot be kekulized
+                // does not.
+                sanitize_mod.sanitizeWith(allocator, product, .{ .clean_up = false, .check_valence = false }, null) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => continue,
+                };
+                try stereo.cleanup(allocator, product);
+                const smiles = try smiles_writer.write(allocator, product, .{});
+                if (best) |*b| {
+                    if (!std.mem.lessThan(u8, smiles, b.smiles)) {
+                        allocator.free(smiles);
+                        continue;
+                    }
+                    allocator.free(b.smiles);
+                    b.mol.deinit();
+                    best = null;
+                }
+                errdefer allocator.free(smiles);
+                best = .{ .smiles = smiles, .mol = try product.clone(allocator) };
+            }
+            const next = best orelse break;
+            best = null;
+            if (current) |*c| {
+                allocator.free(c.smiles);
+                c.mol.deinit();
+            }
+            current = next;
+        }
+        return current;
+    }
+};
+
+/// Appends a copy of `src` to `dst`; every atom keeps its bond list in the
+/// order it had.
+fn appendMol(dst: *Mol, src: *const Mol) Allocator.Error!void {
+    const atom_base = dst.numAtoms();
+    const bond_base = dst.numBonds();
+    for (src.atoms.items) |a| _ = try dst.addAtom(a);
+    for (src.bonds.items) |b| {
+        const nb = try dst.addBond(atom_base + b.begin, atom_base + b.end, b.order);
+        var copy = b;
+        copy.begin += atom_base;
+        copy.end += atom_base;
+        if (b.stereo != .none) copy.stereo_atoms = .{ atom_base + b.stereo_atoms[0], atom_base + b.stereo_atoms[1] };
+        dst.bonds.items[nb] = copy;
+    }
+    for (0..src.numAtoms()) |i| {
+        for (src.bondsOf(@intCast(i)), dst.adjacency.items[atom_base + i].items) |old, *new| new.* = bond_base + old;
+    }
+}
+
+// ---------------------------------------------------------------------------
 
 const testing = std.testing;
 const root = @import("root.zig");
@@ -1058,4 +1295,95 @@ test "removing stereo, isotopes and atom maps" {
         try clearAtomMaps(a, &m);
         try expectSame("C[C@H](N)C(=O)O", &m);
     }
+}
+
+fn expectNormalized(normalizer: *const Normalizer, input: []const u8, expected: []const u8) !void {
+    const a = testing.allocator;
+    var m = try root.parseSmiles(a, input, .{});
+    defer m.deinit();
+    var out = try normalizer.normalize(a, &m);
+    defer out.deinit();
+    errdefer std.debug.print("normalizing {s}\n", .{input});
+    try expectSame(expected, &out);
+}
+
+test "normalizer: RDKit's default transforms" {
+    var normalizer = try Normalizer.init(testing.allocator);
+    defer normalizer.deinit();
+    const cases = [_][2][]const u8{
+        // Sulfoxides are charge separated, sulfones are not.
+        .{ "CS(=O)C", "C[S+](C)[O-]" },
+        .{ "C[S+2]([O-])([O-])C", "CS(C)(=O)=O" },
+        .{ "CS(C)(=O)=O", "CS(C)(=O)=O" },
+        .{ "c1ccn(=O)cc1", "[O-][n+]1ccccc1" },
+        // The reader already charge-separates these two.
+        .{ "CN(=O)=O", "C[N+]([O-])=O" },
+        .{ "CN=N#N", "CN=[N+]=[N-]" },
+        // Phosphorus with two anionic oxygens, not with one.
+        .{ "C[P+](C)([O-])[O-]", "CP(C)(=O)[O-]" },
+        .{ "C[P+](C)(C)[O-]", "C[P+](C)(C)[O-]" },
+        // Carbocations next to nitrogen.
+        .{ "C[C+](N)N", "CC(N)=[NH2+]" },
+        // Charges three and five atoms apart are recombined.
+        .{ "[O-]C=[NH+]C", "CNC=O" },
+        .{ "[O-]C=CC=[NH+]C", "CNC=CC=O" },
+        .{ "[O-]c1cccc[n+]1C", "Cn1ccccc1=O" },
+        // The second iminium has no anion left to recombine with.
+        .{ "[O-]C(C=[NH+]C)=[NH+]C", "CNC(=O)C=[NH+]C" },
+        // A conjugated cation moves to the nitrogen that has a hydrogen.
+        .{ "CN(C)C=[N+](C)C", "CN(C)C=[N+](C)C" },
+        .{ "NC=[N+](C)C", "CN(C)C=[NH2+]" },
+        // Nothing to do.
+        .{ "CC(=O)Oc1ccccc1C(=O)O", "CC(=O)Oc1ccccc1C(=O)O" },
+        .{ "[NH2+]=Cc1ccc[nH]1", "[NH2+]=Cc1ccc[nH]1" },
+    };
+    for (cases) |c| try expectNormalized(&normalizer, c[0], c[1]);
+}
+
+test "normalizer: fragments, stereo, repeated groups" {
+    var normalizer = try Normalizer.init(testing.allocator);
+    defer normalizer.deinit();
+    // Each fragment on its own.
+    try expectNormalized(&normalizer, "CC(=O)[O-].CS(=O)C.[Na+]", "CC(=O)[O-].C[S+](C)[O-].[Na+]");
+    // The same group twice: the transform is applied until it no longer fits.
+    try expectNormalized(&normalizer, "CS(=O)CCS(C)=O", "C[S+]([O-])CC[S+](C)[O-]");
+    // Stereo at and next to the group stays.
+    try expectNormalized(&normalizer, "C[S@](=O)CC", "CC[S@+](C)[O-]");
+    try expectNormalized(&normalizer, "C[C@H](N)CS(C)=O", "C[C@H](N)C[S+](C)[O-]");
+    // The double bond moves; the new one has no configuration.
+    try expectNormalized(&normalizer, "[O-]/C=C/C=[N+](C)C", "CN(C)C=CC=O");
+
+    // An empty molecule stays empty.
+    var empty = Mol.init(testing.allocator);
+    defer empty.deinit();
+    var out = try normalizer.normalize(testing.allocator, &empty);
+    defer out.deinit();
+    try testing.expectEqual(@as(u32, 0), out.numAtoms());
+}
+
+test "normalizer: own transforms" {
+    const a = testing.allocator;
+    var normalizer = try Normalizer.initWith(a, &.{
+        .{ .name = "thiol to alcohol", .smarts = "[C:1][SH]>>[C:1]O" },
+        .{ .name = "enol to ketone", .smarts = "[C:1]=[C:2][OH:3]>>[C:1][C:2]=[O:3]" },
+    }, null);
+    defer normalizer.deinit();
+    try expectNormalized(&normalizer, "SCC=C(S)C", "CC(=O)CCO");
+
+    var failed: usize = 99;
+    try testing.expectError(error.InvalidTransform, Normalizer.initWith(a, &.{
+        .{ .name = "fine", .smarts = "[C:1][SH]>>[C:1]O" },
+        .{ .name = "two reactants", .smarts = "[C:1].[O:2]>>[C:1][O:2]" },
+    }, &failed));
+    try testing.expectEqual(@as(usize, 1), failed);
+    try testing.expectError(error.InvalidTransform, Normalizer.initWith(a, &.{.{ .name = "not a reaction", .smarts = "CC" }}, null));
+
+    // A transform that undoes another one does not loop: a product that
+    // was seen before is not taken again.
+    var loop = try Normalizer.initWith(a, &.{
+        .{ .name = "there", .smarts = "[C:1][OH]>>[C:1]S" },
+        .{ .name = "back", .smarts = "[C:1][SH]>>[C:1]O" },
+    }, null);
+    defer loop.deinit();
+    try expectNormalized(&loop, "CCO", "CCO");
 }

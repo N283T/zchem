@@ -15,6 +15,7 @@ const usage_text =
     \\  zchem match [options] -f PATTERNS [FILE]
     \\  zchem convert [options] [FILE]
     \\  zchem standardize [options] [FILE]
+    \\  zchem react [options] REACTION_SMARTS [FILE]
     \\  zchem scaffold [--generic] [FILE]
     \\  zchem depict [options] [FILE]
     \\
@@ -36,6 +37,8 @@ const usage_text =
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
+    \\  react    Apply a reaction to the molecules of each line and write the
+    \\           products, one line per product set.
     \\  scaffold Write the Murcko scaffold (ring systems and the linkers
     \\           between them, exocyclic double bonds kept) of each molecule;
     \\           --generic makes every atom carbon and every bond single. A
@@ -118,6 +121,10 @@ const usage_text =
     \\  --fragments         Write the fragments as separate molecules, in
     \\                      input order, joined by "."; the options below
     \\                      then apply to each fragment on its own
+    \\  --normalize         Rewrite functional groups into a preferred form
+    \\                      with RDKit's normalization transforms: nitro
+    \\                      groups and sulfoxides charge separated, charges
+    \\                      three or five atoms apart recombined, ...
     \\  --largest-fragment  Keep the largest fragment: most atoms (hydrogens
     \\                      included), then heaviest, then first by SMILES
     \\  --prefer-organic    With --largest-fragment or --parent: a fragment
@@ -137,11 +144,33 @@ const usage_text =
     \\  --no-stereo         Remove stereochemistry
     \\  --no-atom-maps      Remove atom-map numbers
     \\
-    \\These follow RDKit's rdMolStandardize (LargestFragmentChooser,
-    \\Uncharger, FragmentParent and ChargeParent with skipStandardize).
-    \\Functional groups are not normalized and metals are not disconnected.
+    \\These follow RDKit's rdMolStandardize (Normalizer,
+    \\LargestFragmentChooser, Uncharger, FragmentParent and ChargeParent
+    \\with skipStandardize). Metals are not disconnected and molecules
+    \\are not reionized.
     \\A molecule that cannot be standardized is reported on standard error
     \\and written with an empty SMILES.
+    \\
+    \\Options for react:
+    \\  --no-sanitize     Write the products as the reaction leaves them: no
+    \\                    valence check, no aromaticity or stereo perception,
+    \\                    atoms in the order they were built
+    \\  --unique          Write each distinct product set of a line once
+    \\  --max-products N  Stop after N matches per reactant and N product
+    \\                    sets per line (default 1000)
+    \\  --check           Only read the reaction: write the number of its
+    \\                    templates and of the errors and warnings RDKit's
+    \\                    Validate would count; exit status 1 on errors
+    \\
+    \\REACTION_SMARTS is "reactants>>products" or "reactants>agents>products"
+    \\with atom maps, as RDKit reads it. A reaction with N reactant templates
+    \\reads N SMILES per line, separated by blanks or tabs, in the order of
+    \\the templates; the rest of the line is copied after every product set.
+    \\Each combination of matches gives one product set, written as the
+    \\canonical SMILES of its products joined by "."; symmetric matches give
+    \\the same set more than once unless --unique is given. A line whose
+    \\molecules do not all match writes nothing. A product set with a product
+    \\that cannot be sanitized is reported on standard error and left out.
     \\
     \\Options for depict:
     \\  --highlight SMARTS  Mark the atoms the pattern matches
@@ -238,6 +267,14 @@ fn run(init: std.process.Init) !u8 {
     }
     if (std.mem.eql(u8, name, "match")) return match(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "convert")) return convert(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "react")) {
+        var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
+        return react(&react_cli) catch |err| switch (err) {
+            error.Usage => 1,
+            error.Help => 0,
+            else => err,
+        };
+    }
     const command = std.meta.stringToEnum(Command, name) orelse {
         try stderr.print("zchem: unknown command '{s}'\n\n", .{name});
         try stderr.writeAll(usage_text);
@@ -1450,6 +1487,7 @@ fn ccd(cli: *Cli) !u8 {
 
 const Standardize = struct {
     uncharger: zchem.standardize.Uncharger,
+    normalizer: ?zchem.standardize.Normalizer = null,
     stderr: *Io.Writer,
     split: bool = false,
     largest_fragment: bool = false,
@@ -1463,6 +1501,11 @@ const Standardize = struct {
 
     fn apply(self: *const Standardize, allocator: std.mem.Allocator, m: *zchem.Mol) zchem.standardize.Error!void {
         const ops = zchem.standardize;
+        if (self.normalizer) |*normalizer| {
+            const normalized = try normalizer.normalize(allocator, m);
+            m.deinit();
+            m.* = normalized;
+        }
         if (self.largest_fragment) {
             const largest = try ops.largestFragment(allocator, m, self.fragment_options);
             m.deinit();
@@ -1510,9 +1553,12 @@ const Standardize = struct {
 
 fn standardize(cli: *Cli) !u8 {
     var handler: Standardize = .{ .uncharger = undefined, .stderr = cli.stderr };
+    var normalize = false;
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--fragments")) {
             handler.split = true;
+        } else if (std.mem.eql(u8, option, "--normalize")) {
+            normalize = true;
         } else if (std.mem.eql(u8, option, "--largest-fragment")) {
             handler.largest_fragment = true;
         } else if (std.mem.eql(u8, option, "--prefer-organic")) {
@@ -1546,12 +1592,145 @@ fn standardize(cli: *Cli) !u8 {
     }
     handler.uncharger = try .init(cli.init.gpa);
     defer handler.uncharger.deinit();
+    if (normalize) handler.normalizer = try .init(cli.init.gpa);
+    defer if (handler.normalizer) |*n| n.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;
 }
 
 // ---------------------------------------------------------------------------
+
+fn react(cli: *Cli) !u8 {
+    var sanitize = true;
+    var unique = false;
+    var check = false;
+    var run_options: zchem.reaction.RunOptions = .{};
+    while (try cli.nextOption(2)) |option| {
+        if (std.mem.eql(u8, option, "--no-sanitize")) {
+            sanitize = false;
+        } else if (std.mem.eql(u8, option, "--check")) {
+            check = true;
+        } else if (std.mem.eql(u8, option, "--unique")) {
+            unique = true;
+        } else if (std.mem.eql(u8, option, "--max-products")) {
+            run_options.max_products = try cli.intValue(usize, "number", option);
+        } else return cli.unknownOption(option);
+    }
+    if (cli.n_positional == 0) return cli.fail("missing reaction SMARTS", .{});
+    const gpa = cli.init.gpa;
+    const io = cli.init.io;
+
+    var rdiag: zchem.reaction.Diagnostic = .{};
+    var rxn = zchem.reaction.Reaction.parse(gpa, cli.positional[0], &rdiag) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.InvalidReaction => return cli.fail("cannot parse reaction at position {d}: {s}", .{ rdiag.pos + 1, rdiag.message }),
+    };
+    defer rxn.deinit();
+    if (check) {
+        try cli.stdout.print("reactants={d} products={d} agents={d} errors={d} warnings={d}\n", .{
+            rxn.numReactants(),
+            rxn.numProducts(),
+            rxn.num_agents,
+            rxn.validation.errors,
+            rxn.validation.warnings,
+        });
+        return if (rxn.validation.errors > 0) 1 else 0;
+    }
+    if (rxn.validation.errors > 0) {
+        return cli.fail("reaction is not valid: it needs reactants and products, and a map number may occur only once among the reactants", .{});
+    }
+    const n_reactants = rxn.numReactants();
+
+    var file: Io.File = .stdin();
+    var close_file = false;
+    if (cli.n_positional > 1 and !std.mem.eql(u8, cli.positional[1], "-")) {
+        file = Io.Dir.cwd().openFile(io, cli.positional[1], .{}) catch |err| {
+            return cli.fail("cannot open '{s}': {s}", .{ cli.positional[1], @errorName(err) });
+        };
+        close_file = true;
+    }
+    defer if (close_file) file.close(io);
+    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
+    defer gpa.free(read_buffer);
+    var file_reader = file.readerStreaming(io, read_buffer);
+    const reader = &file_reader.interface;
+
+    var line_arena = std.heap.ArenaAllocator.init(gpa);
+    defer line_arena.deinit();
+    var failures: usize = 0;
+    var line_no: usize = 0;
+    lines: while (true) {
+        const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
+            error.StreamTooLong => {
+                try cli.stderr.print("zchem react: line {d} is too long\n", .{line_no + 1});
+                return 1;
+            },
+            else => return err,
+        } orelse break;
+        line_no += 1;
+        const text = std.mem.trimEnd(u8, raw, "\r");
+        _ = line_arena.reset(.retain_capacity);
+        const allocator = line_arena.allocator();
+
+        // One column per reactant template; the rest is copied through.
+        const mols = try allocator.alloc(zchem.Mol, n_reactants);
+        const ptrs = try allocator.alloc(*zchem.Mol, n_reactants);
+        var pos: usize = 0;
+        for (mols, ptrs, 0..) |*m, *ptr, column| {
+            if (column > 0) {
+                while (pos < text.len and (text[pos] == ' ' or text[pos] == '\t')) pos += 1;
+            }
+            const end = std.mem.indexOfAnyPos(u8, text, pos, " \t") orelse text.len;
+            const smiles = text[pos..end];
+            pos = end;
+            if (smiles.len == 0 and column > 0) {
+                failures += 1;
+                try cli.stderr.print("line {d}: expected {d} SMILES, found {d}\n", .{ line_no, n_reactants, column });
+                continue :lines;
+            }
+            var diag: zchem.Diagnostic = .{};
+            m.* = zchem.parseSmiles(allocator, smiles, .{ .smiles_dialect = cli.dialect, .diagnostic = &diag }) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    failures += 1;
+                    try cli.stderr.print("line {d}: {s}", .{ line_no, @errorName(err) });
+                    if (diag.pos) |p| try cli.stderr.print(" at position {d}", .{p + 1});
+                    if (diag.atom) |atom| try cli.stderr.print(" at atom {d}", .{atom + 1});
+                    if (diag.message.len > 0) try cli.stderr.print(": {s}", .{diag.message});
+                    try cli.stderr.print(": {s}\n", .{smiles});
+                    continue :lines;
+                },
+            };
+            ptr.* = m;
+        }
+        const rest = text[pos..];
+
+        var sets = try rxn.runReactants(allocator, ptrs, run_options);
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        sets: for (0..sets.len()) |i| {
+            var out: std.ArrayList(u8) = .empty;
+            for (sets.get(i), 0..) |*product, k| {
+                if (k > 0) try out.append(allocator, '.');
+                if (sanitize) {
+                    zchem.reaction.sanitizeProduct(allocator, product) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => {
+                            try cli.stderr.print("line {d}: product set {d}: product {d} cannot be sanitized ({s})\n", .{ line_no, i + 1, k + 1, @errorName(err) });
+                            continue :sets;
+                        },
+                    };
+                }
+                try out.appendSlice(allocator, try zchem.writeSmiles(allocator, product, .{ .canonical = sanitize }));
+            }
+            if (unique and (try seen.fetchPut(allocator, out.items, {})) != null) continue;
+            try cli.stdout.writeAll(out.items);
+            try cli.stdout.writeAll(rest);
+            try cli.stdout.writeByte('\n');
+        }
+    }
+    return if (failures > 0) 2 else 0;
+}
 
 const Scaffold = struct {
     generic: bool = false,

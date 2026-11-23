@@ -251,17 +251,32 @@ pub const Diagnostic = struct {
     atom: ?AtomIdx = null,
 };
 
+pub const Options = struct {
+    /// Rewrite hypervalent nitro groups and the like in their
+    /// charge-separated form first (RDKit: `SANITIZE_CLEANUP`).
+    clean_up: bool = true,
+    /// Fail on an atom with more bonds than its valences allow (RDKit:
+    /// `SANITIZE_PROPERTIES`).
+    check_valence: bool = true,
+};
+
 pub fn sanitize(allocator: Allocator, mol: *Mol, diag: ?*Diagnostic) SanitizeError!void {
-    cleanUp(mol);
+    return sanitizeWith(allocator, mol, .{}, diag);
+}
+
+/// `sanitize` with steps left out, for intermediates that are sanitized
+/// again later.
+pub fn sanitizeWith(allocator: Allocator, mol: *Mol, options: Options, diag: ?*Diagnostic) SanitizeError!void {
+    if (options.clean_up) cleanUp(mol);
     try cleanUpOrganometallics(allocator, mol);
     var vdiag: valence.Diagnostic = .{};
-    valence.update(mol, true, &vdiag) catch |err| {
+    valence.update(mol, options.check_valence, &vdiag) catch |err| {
         if (diag) |d| d.atom = vdiag.atom;
         return err;
     };
     const info = try mol.ringInfo();
     try kekulize.kekulize(allocator, mol, info);
-    valence.update(mol, true, &vdiag) catch |err| {
+    valence.update(mol, options.check_valence, &vdiag) catch |err| {
         if (diag) |d| d.atom = vdiag.atom;
         return err;
     };

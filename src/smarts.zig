@@ -13,8 +13,9 @@
 //! carbon. `H` is a hydrogen atom only in the forms `[H]`, `[2H]`, `[H+]`
 //! (optionally with an atom map) and a hydrogen count everywhere else.
 //!
-//! Not supported: reaction SMARTS, component-level grouping (`(C).(C)`) and
-//! CXSMILES extensions. Text after the first whitespace is ignored, as RDKit
+//! Not supported: component-level grouping (`(C).(C)`) and CXSMILES
+//! extensions. Reaction SMARTS are read by `reaction.zig`, which splits them
+//! into templates, grouped ones included, and parses each one here. Text after the first whitespace is ignored, as RDKit
 //! ignores a molecule name.
 
 const std = @import("std");
@@ -429,6 +430,7 @@ const Parser = struct {
             }
             const a = &s.g.atoms.items[idx];
             if (inversions % 2 == 1) a.chiral_tag = a.chiral_tag.flipped();
+            a.chiral_hydrogen = std.mem.indexOfScalar(i64, slots, slot_implicit) != null;
         }
     }
 

@@ -62,12 +62,21 @@ instead of copying it.
   zigzag, cis/trans double bonds drawn as marked, a clean-up pass for
   collisions. A molecule without coordinates (read from SMILES) is drawn
   when it is written to a Molfile, so its stereo survives
+- Chemical reactions (`zchem.reaction`): reaction SMARTS
+  (`reactants>>products`, with agents) read as RDKit reads them, and
+  applied to reactant molecules. Every combination of matches gives a
+  product set; mapped atoms keep or change element, charge, hydrogens and
+  isotope by RDKit's rules, unmatched parts of the reactants are carried
+  over, rings are closed and opened. Tetrahedral centres are retained,
+  inverted, created or destroyed as the templates say, and double bonds
+  keep their configuration where the reaction leaves it defined
 - Standardization for compound registration (`zchem.standardize`):
   splitting into fragments, the largest fragment, neutralizing charges,
-  fragment and charge parents, and removal of stereo, isotope labels and
-  atom maps, following RDKit's `rdMolStandardize`. Functional-group
-  normalization, metal disconnection and tautomer canonicalization are not
-  there yet
+  normalizing functional groups with RDKit's transforms (nitro groups,
+  sulfoxides, separated charges, conjugated cations), fragment and charge
+  parents, and removal of stereo, isotope labels and atom maps, following
+  RDKit's `rdMolStandardize`. Metal disconnection, reionization and
+  tautomer canonicalization are not there yet
 - Structure drawings as SVG (`zchem.svg`, `zchem depict`): skeletal formula
   with wedges, charges, isotopes and an optional substructure highlight
 
@@ -144,13 +153,37 @@ echo 'C[C@H]([NH3+])C(=O)[O-].[Na+].[Cl-] salt' | zig-out/bin/zchem standardize 
 zig-out/bin/zchem standardize --largest-fragment molecules.smi   # strip counter-ions and solvents
 zig-out/bin/zchem standardize --uncharge molecules.smi           # neutralize, keep every fragment
 zig-out/bin/zchem standardize --parent charge --no-stereo --no-isotopes molecules.smi
+echo 'CS(=O)CC[N+](=O)[O-]' | zig-out/bin/zchem standardize --normalize
+# C[S+]([O-])CC[N+]([O-])=O
 ```
 
-`--largest-fragment` and `--uncharge` are RDKit's `LargestFragmentChooser`
-and `Uncharger`; `--parent fragment` and `--parent charge` are its
-`FragmentParent` and `ChargeParent` without the clean-up RDKit runs around
-them (no normalization of functional groups, no metal disconnection, no
-reionization). `--prefer-organic`, `--force` and `--protonation-only` are
+`react` applies a reaction SMARTS to the molecules of each line and writes
+one line per product set, the products joined by `.`. A reaction with
+several reactant templates reads that many SMILES per line, separated by
+blanks or tabs; whatever follows is copied after every product set.
+
+```bash
+echo 'CC(=O)O NCc1ccccc1 amide' | zig-out/bin/zchem react '[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]'
+# CC(=O)NCc1ccccc1 amide
+echo 'C[C@H](Br)CC' | zig-out/bin/zchem react '[C@:1][Br]>>[C@@:1]O'       # SN2 with inversion
+# CC[C@@H](C)O
+echo 'CC(=O)OCC' | zig-out/bin/zchem react '[C:1](=[O:2])[O:3][C:4]>>[C:1](=[O:2])O.[O:3][C:4]'
+# CC(=O)O.CCO
+zig-out/bin/zchem react --unique '[c:1][Cl,Br,I].[c:2]B(O)O>>[c:1]-[c:2]' pairs.smi
+```
+
+Each combination of matches gives a product set, so a symmetric reactant
+gives the same set more than once unless `--unique` is given. Products are
+sanitized; a set with a product that is not a valid molecule is reported on
+standard error and left out, and `--no-sanitize` writes the products as the
+reaction leaves them.
+
+`--largest-fragment`, `--uncharge` and `--normalize` are RDKit's
+`LargestFragmentChooser`, `Uncharger` and `Normalizer`; `--parent fragment`
+and `--parent charge` are its `FragmentParent` and `ChargeParent` without
+the clean-up RDKit runs around them (no metal disconnection, no
+reionization, and functional groups are only normalized with
+`--normalize`). `--prefer-organic`, `--force` and `--protonation-only` are
 the options of the same names in RDKit. The largest fragment is the one with
 the most atoms *counting hydrogens*, as in RDKit, so ethylamine beats
 trifluoroacetic acid.
@@ -221,6 +254,20 @@ var uncharger = try zchem.standardize.Uncharger.init(allocator);
 defer uncharger.deinit();
 var parent = try zchem.standardize.chargeParent(&uncharger, allocator, &mol, .{});
 defer parent.deinit();
+
+// Reactions: every product set of an amide coupling.
+var rxn = try zchem.reaction.Reaction.parse(allocator, "[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]", null);
+defer rxn.deinit();
+var sets = try rxn.runReactants(allocator, &.{ &acid, &amine }, .{});
+defer sets.deinit();
+for (0..sets.len()) |i| {
+    for (sets.get(i)) |*product| {
+        // Products are not sanitized, as in RDKit.
+        zchem.reaction.sanitizeProduct(allocator, product) catch continue;
+        const product_smiles = try zchem.writeSmiles(allocator, product, .{});
+        defer allocator.free(product_smiles);
+    }
+}
 
 var from_file = try zchem.parseMolfile(allocator, molfile_text, .{});
 defer from_file.deinit();
@@ -407,6 +454,34 @@ and 331 of the salts, where the choice is made by canonical atom rank. One
 CCD molecule and 264 salts (hexafluorophosphates) are molecules RDKit's
 uncharger turns into something with an impossible valence and zchem leaves
 charged. No zchem result depends on the atom order.
+
+`scripts/compare_reactions.py` runs reaction SMARTS in zchem and in RDKit on
+molecules that match them and compares the product sets, and does the same
+for the normalizer:
+
+```bash
+uv run scripts/compare_reactions.py molecules.smi --rdkit-src ~/src/rdkit
+```
+
+The reactions are 87 named ones written for the test (amide coupling, ester
+hydrolysis, Suzuki coupling, reductive amination, SN2 with inversion,
+Diels-Alder, deprotections, ring closures and openings), RDKit's 22
+normalization transforms, the RECAP, BRICS and heterocycle reactions of its
+Python package and every reaction SMARTS in its reaction tests: 524 in all,
+of which both toolkits read 460 and reject 64. On the CCD, 11,707 pairs of
+a reaction and its reactants give 175,392 product sets. For 11,293 pairs the
+two toolkits give the same multiset of product sets. The rest are 373 pairs
+where a stereocentre gains or loses a neighbour, or a double bond loses the
+neighbour its configuration was stored against: RDKit's result there
+depends on the order in which the reactant's atoms or the templates are
+written, zchem's does not; 3 pairs where RDKit gives different products
+for different atom orders of the reactant; and 38 where RDKit cannot
+sanitize its own product. No pair differs otherwise, and no zchem result
+depends on the atom order. The normalizer gives the same molecule as
+RDKit's for 51,231 of 51,233 inputs (the CCD and 2,003 charged or
+denormalized forms); in the other two a transform fits at competing places
+and each toolkit takes the product that sorts first in its own canonical
+SMILES. See "Reactions" in [docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 ## Performance
 
