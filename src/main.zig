@@ -38,6 +38,14 @@ const usage_text =
     \\on a line (a name or other columns) is copied through unchanged after
     \\the output for that line.
     \\
+    \\Option for every command that reads SMILES (all but ccd):
+    \\  --smiles-dialect D  opensmiles (default) or rdkit. Use rdkit for
+    \\                      SMILES written by RDKit: it reads a stereocentre
+    \\                      with three neighbours, a lone pair and exactly one
+    \\                      ring-closure digit (C[S@+]1CCCC1C) with the
+    \\                      configuration RDKit means, the opposite of the
+    \\                      OpenSMILES reading.
+    \\
     \\Options for canon:
     \\  --no-isomeric   Leave out isotopes and stereochemistry
     \\  --no-canonical  Keep the input atom order
@@ -128,6 +136,21 @@ pub fn main(init: std.process.Init) void {
 
 const Command = enum { canon, desc, cip, fp, sim, ccd };
 
+const SmilesDialect = zchem.smiles_parser.Dialect;
+const dialect_option = "--smiles-dialect";
+
+/// The value of `--smiles-dialect`; reports a bad or missing one.
+fn dialectValue(stderr: *Io.Writer, command: []const u8, text: ?[]const u8) !?SmilesDialect {
+    const name = text orelse {
+        try stderr.print("zchem {s}: {s} needs opensmiles or rdkit\n", .{ command, dialect_option });
+        return null;
+    };
+    return std.meta.stringToEnum(SmilesDialect, name) orelse {
+        try stderr.print("zchem {s}: unknown SMILES dialect '{s}' (opensmiles or rdkit)\n", .{ command, name });
+        return null;
+    };
+}
+
 fn run(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
@@ -196,6 +219,8 @@ const Cli = struct {
     /// Positional arguments seen so far.
     positional: [2][]const u8 = undefined,
     n_positional: usize = 0,
+    /// `--smiles-dialect`, which `nextOption` handles for every command.
+    dialect: SmilesDialect = .opensmiles,
 
     const Error = error{ Usage, Help } || Io.Writer.Error;
 
@@ -208,6 +233,13 @@ const Cli = struct {
             if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
                 try self.stdout.writeAll(usage_text);
                 return error.Help;
+            }
+            if (std.mem.eql(u8, arg, dialect_option)) {
+                if (std.mem.eql(u8, self.name, "ccd")) return self.unknownOption(arg);
+                const text = if (self.next_arg < self.args.len) self.args[self.next_arg] else null;
+                self.dialect = try dialectValue(self.stderr, self.name, text) orelse return error.Usage;
+                self.next_arg += 1;
+                continue;
             }
             if (arg.len > 1 and arg[0] == '-') return arg;
             if (self.n_positional == max_positional) {
@@ -278,6 +310,7 @@ const Cli = struct {
         if (@hasDecl(@TypeOf(handler.*), "begin")) try handler.begin(self.stdout);
 
         var options = parse_options;
+        options.smiles_dialect = self.dialect;
         var failures: usize = 0;
         var line_no: usize = 0;
         while (true) {
@@ -621,7 +654,7 @@ fn sim(cli: *Cli) !u8 {
 
     const arena = cli.init.arena.allocator();
     var diag: zchem.Diagnostic = .{};
-    var m = zchem.parseSmiles(arena, query, .{ .diagnostic = &diag }) catch |err| switch (err) {
+    var m = zchem.parseSmiles(arena, query, .{ .smiles_dialect = cli.dialect, .diagnostic = &diag }) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => return cli.fail("cannot parse query '{s}': {s}", .{ query, diag.message }),
     };
@@ -641,9 +674,9 @@ const MatchPattern = struct {
     query: ?zchem.Query,
 };
 
-fn parsePattern(gpa: std.mem.Allocator, text: []const u8, as_smiles: bool, diag: *zchem.Diagnostic) !zchem.Query {
-    if (!as_smiles) return zchem.parseSmarts(gpa, text, .{ .diagnostic = diag });
-    var m = try zchem.parseSmiles(gpa, text, .{ .diagnostic = diag });
+fn parsePattern(gpa: std.mem.Allocator, text: []const u8, as_smiles: ?SmilesDialect, diag: *zchem.Diagnostic) !zchem.Query {
+    const dialect = as_smiles orelse return zchem.parseSmarts(gpa, text, .{ .diagnostic = diag });
+    var m = try zchem.parseSmiles(gpa, text, .{ .smiles_dialect = dialect, .diagnostic = diag });
     defer m.deinit();
     return zchem.queryFromMol(gpa, &m);
 }
@@ -654,6 +687,7 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
     var count = false;
     var invert = false;
     var as_smiles = false;
+    var dialect: SmilesDialect = .opensmiles;
     var timing = false;
     var pattern_file: ?[]const u8 = null;
     var positional: [2]?[]const u8 = .{ null, null };
@@ -674,6 +708,9 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
             pattern_file = args[i];
         } else if (std.mem.eql(u8, arg, "--smiles")) {
             as_smiles = true;
+        } else if (std.mem.eql(u8, arg, dialect_option)) {
+            i += 1;
+            dialect = try dialectValue(stderr, "match", if (i < args.len) args[i] else null) orelse return 1;
         } else if (std.mem.eql(u8, arg, "--chirality")) {
             options.use_chirality = true;
         } else if (std.mem.eql(u8, arg, "--no-uniquify")) {
@@ -744,7 +781,7 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
     }
     for (patterns.items, 0..) |*p, pi| {
         var diag: zchem.Diagnostic = .{};
-        p.query = parsePattern(gpa, p.text, as_smiles, &diag) catch |err| switch (err) {
+        p.query = parsePattern(gpa, p.text, if (as_smiles) dialect else null, &diag) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => blk: {
                 failures += 1;
@@ -799,7 +836,7 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
         _ = line_arena.reset(.retain_capacity);
         const allocator = line_arena.allocator();
         var diag: zchem.Diagnostic = .{};
-        var m = zchem.parseSmiles(allocator, smiles, .{ .diagnostic = &diag }) catch |err| switch (err) {
+        var m = zchem.parseSmiles(allocator, smiles, .{ .smiles_dialect = dialect, .diagnostic = &diag }) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
                 failures += 1;
@@ -915,6 +952,9 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             write_options.canonical = false;
         } else if (std.mem.eql(u8, arg, "--no-sanitize")) {
             parse_options.sanitize = false;
+        } else if (std.mem.eql(u8, arg, dialect_option)) {
+            i += 1;
+            parse_options.smiles_dialect = try dialectValue(stderr, "convert", if (i < args.len) args[i] else null) orelse return 1;
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             try stdout.writeAll(usage_text);
             return 0;

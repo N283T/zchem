@@ -25,7 +25,10 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
   edit by hand)
 - `src/mol.zig` — `Mol`, `Atom`, `Bond`, cached ring info, optional
   coordinates (one set per molecule, 2D or 3D)
-- `src/smiles_parser.zig` — SMILES reader (graph only, no perception)
+- `src/smiles_parser.zig` — SMILES reader (graph only, no perception);
+  `Dialect` (`ParseOptions.smiles_dialect`, `--smiles-dialect rdkit` on every
+  command that reads SMILES) selects RDKit's reading of lone-pair centres
+  with a ring-closure digit, default OpenSMILES
 - `src/smiles_writer.zig` — SMILES writer
 - `src/valence.zig` — explicit/implicit valence, radicals
 - `src/rings.zig` — ring perception (relevant cycles, SSSR subset)
@@ -72,6 +75,8 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
   `src/testdata/ccd_sample.tsv` (regenerate with `scripts/update_golden.py`
   after a deliberate change to the canonical form, and review the diff)
 - `scripts/compare_rdkit.py` — differential test against RDKit and InChI
+- `scripts/compare_smiles_dialect.py` — zchem reading SMILES written by
+  RDKit, with and without `--smiles-dialect rdkit`
 - `scripts/bench.py` — throughput against RDKit
 - `scripts/stress.py` — time and peak memory on pathological SMILES families
   at growing sizes (worst-case scaling), with an order-independence check
@@ -97,6 +102,19 @@ uv run scripts/compare_descriptors.py work/ccd_openeye.smi
 centres with a ring-closure digit). `rt` and `rdinv` include known RDKit
 quirks; check new entries against
 `docs/rdkit-differences.md`. `work/` is git-ignored.
+
+```bash
+uv run scripts/compare_smiles_dialect.py work/ccd_openeye.smi
+```
+
+RDKit writes every molecule as SMILES (canonical and random atom orders) and
+zchem reads them in both dialects; RDKit judges zchem's output by InChI and
+by its canonical SMILES. `zrej`, both `new` and the `rdkit` of `inchi`
+(mismatches with `--smiles-dialect rdkit`) must stay at 0, and `default`
+must equal `lonepair` for both on the OpenEye set: without the option, the
+only misread strings are the ones with a digit on a lone-pair centre. On the
+CACTVS set ten strings differ in either dialect (see
+`docs/rdkit-differences.md`).
 
 `compare_descriptors.py` lists mismatches per descriptor and for fingerprints.
 On organic molecules everything except the stereocentre counts must agree;

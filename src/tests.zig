@@ -184,6 +184,39 @@ test "lone pair centres" {
     try expectSame(&.{ "C1CS[S@@](=O)O1", "[S@@]1(SCCO1)=O" });
 }
 
+test "SMILES written by RDKit read with its dialect" {
+    // RDKit writes the first string for the molecule that zchem (and
+    // OpenSMILES) write as the second; the option reads it that way.
+    const Case = struct { rdkit: []const u8, open: []const u8 };
+    const cases = [_]Case{
+        .{ .rdkit = "C[C@H]1CC[S@+](C)C1", .open = "C[C@H]1CC[S@+](C)C1" },
+        .{ .rdkit = "C[S@+]1CC[C@H](C)C1", .open = "C[S@@+]1CC[C@H](C)C1" },
+        .{ .rdkit = "C[C@@H]1CCC[P@@](c2ccccc2)C1", .open = "C[C@@H]1CCC[P@@](c2ccccc2)C1" },
+        .{ .rdkit = "c1ccc([P@@]2CCC[C@@H](C)C2)cc1", .open = "c1ccc([P@]2CCC[C@@H](C)C2)cc1" },
+        .{ .rdkit = "C[P@H+]1CC[C@H](C)C1", .open = "C[P@H+]1CC[C@H](C)C1" },
+        .{ .rdkit = "C[S@]1(=O)CC[C@H](C)C1", .open = "C[S@]1(=O)CC[C@H](C)C1" },
+    };
+    for (cases) |c| {
+        var m = try zchem.parseSmiles(testing.allocator, c.rdkit, .{ .smiles_dialect = .rdkit });
+        defer m.deinit();
+        const got = try zchem.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(got);
+        const expected = try canon(c.open);
+        defer testing.allocator.free(expected);
+        testing.expectEqualStrings(expected, got) catch |err| {
+            std.debug.print("input: {s}\n", .{c.rdkit});
+            return err;
+        };
+        // The output carries no digit on such a centre, so it reads the
+        // same in either dialect.
+        var again = try zchem.parseSmiles(testing.allocator, got, .{ .smiles_dialect = .rdkit });
+        defer again.deinit();
+        const twice = try zchem.writeSmiles(testing.allocator, &again, .{});
+        defer testing.allocator.free(twice);
+        try testing.expectEqualStrings(got, twice);
+    }
+}
+
 test "reading zchem output again changes nothing" {
     // Each of these once came back different on the second pass.
     const inputs = [_][]const u8{

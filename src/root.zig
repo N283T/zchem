@@ -79,13 +79,20 @@ pub const ParseOptions = struct {
     sanitize: bool = true,
     /// Fold ordinary explicit hydrogens (`[H]`) into hydrogen counts.
     remove_hs: bool = true,
+    /// SMILES only: `.rdkit` reads lone-pair stereocentres with a
+    /// ring-closure digit the way RDKit writes them; see
+    /// `smiles_parser.Dialect`.
+    smiles_dialect: smiles_parser.Dialect = .opensmiles,
     diagnostic: ?*Diagnostic = null,
 };
 
 /// Parses a SMILES string into a molecule owned by `allocator`.
 pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: ParseOptions) ParseError!Mol {
     var pdiag: smiles_parser.Diagnostic = .{};
-    var m = smiles_parser.parseRaw(allocator, smiles, &pdiag) catch |err| {
+    var m = smiles_parser.parseRawOptions(allocator, smiles, .{
+        .dialect = options.smiles_dialect,
+        .diagnostic = &pdiag,
+    }) catch |err| {
         if (options.diagnostic) |d| d.* = .{ .pos = pdiag.pos, .message = pdiag.message };
         return err;
     };

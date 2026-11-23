@@ -60,6 +60,39 @@ metal cluster 82N).
 this reason as `lonepair`: 28 of the OpenEye SMILES of the CCD and 33 of the
 CACTVS ones.
 
+The other direction needs the caller's help. RDKit's writer does put a digit
+on such centres, and in its own reading, so by default zchem reads those
+strings with the opposite configuration from the one RDKit meant. A caller
+who knows that a SMILES was written by RDKit can say so:
+`ParseOptions.smiles_dialect = .rdkit` in the library, `--smiles-dialect
+rdkit` on the command line. The reader then applies RDKit's extra inversion
+to exactly the atoms RDKit applies it to, judged on the SMILES as written:
+
+- the atom has a tetrahedral mark (`@`, `@@`, `@TH1`, `@TH2`),
+- it has three neighbours, counting a hydrogen written as an atom (`[H]`),
+- its bracket hydrogen count is not 1,
+- it carries exactly one ring-closure digit, opening or closing,
+- none of its bonds is double, triple, quadruple or aromatic.
+
+Nothing else changes; in particular the hydrogen case stays as it is in
+RDKit, read like OpenSMILES. The option is off by default and the writer
+does not have one: zchem's output avoids the digit and reads the same in
+both dialects (with the two exceptions named above).
+`scripts/compare_smiles_dialect.py` checks the option on SMILES RDKit writes
+for the molecules of a file, canonical and in random atom orders: RDKit
+reads zchem's output back and its InChI must be that of the molecule RDKit
+wrote, as must RDKit's canonical SMILES. Of the 147,804 strings RDKit
+writes for the OpenEye set of the CCD (three per molecule), 71 have such a
+centre. Without the option all 71 come back as another molecule by RDKit's
+canonical SMILES and 27 by InChI (the rest are amine nitrogens in ring
+systems, which InChI does not treat as stereocentres), and each of them
+matches once the lone-pair centres are inverted; with the option none
+differs. For the CACTVS set the numbers are 87 and 36, and again none with
+the option. (Ten more strings of that set differ in both dialects: three
+adamantanes with two substituted positions, where zchem drops a pair of
+marks that RDKit and InChI keep, and an iron-sulfur cluster with marks on
+the iron atoms.)
+
 ### Bond directions on ring-closure digits
 
 A `/` or `\` may be written before a ring-closure digit at the opening atom,
