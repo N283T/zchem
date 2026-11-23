@@ -34,6 +34,12 @@ pub const Options = struct {
     /// say; see `cx_fields`. Stereo groups need `isomeric`.
     cx: bool = false,
     cx_fields: cxsmiles.WriteFields = .{},
+    /// Write every bond with its symbol (`-` for single, `:` for aromatic),
+    /// as RDKit's `allBondsExplicit`.
+    all_bonds_explicit: bool = false,
+    /// Write every atom in brackets, with its hydrogen count, as RDKit's
+    /// `allHsExplicit`.
+    all_hs_explicit: bool = false,
 };
 
 /// Up to this many OR and AND groups, canonical CXSMILES tries every way of
@@ -626,11 +632,11 @@ const Writer = struct {
             .unset => {},
         }
         return switch (b.order) {
-            .single => if (both_aromatic) "-" else "",
+            .single => if (both_aromatic or self.options.all_bonds_explicit) "-" else "",
             .double => "=",
             .triple => "#",
             .quadruple => "$",
-            .aromatic => if (both_aromatic) "" else ":",
+            .aromatic => if (both_aromatic and !self.options.all_bonds_explicit) "" else ":",
             .dative => if (self.bond_from[bi] == b.begin) "->" else "<-",
             // What RDKit writes for a zero-order bond. In SMARTS the symbol
             // means any bond; the SMILES reader takes it as order zero.
@@ -640,6 +646,7 @@ const Writer = struct {
 
     fn needsBracket(self: *const Writer, idx: AtomIdx, chiral: bool) bool {
         const a = self.mol.atoms.items[idx];
+        if (self.options.all_hs_explicit) return true;
         if (!inOrganicSubset(a.atomic_num)) return true;
         if (a.formal_charge != 0) return true;
         if (self.options.isomeric and (a.isotope != 0 or chiral)) return true;

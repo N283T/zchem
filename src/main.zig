@@ -19,6 +19,8 @@ const usage_text =
     \\  zchem tautomers [options] [FILE]
     \\  zchem react [options] REACTION_SMARTS [FILE]
     \\  zchem scaffold [--generic] [FILE]
+    \\  zchem molhash [options] [FILE]
+    \\  zchem reghash [--v2] [--layers] [FILE]
     \\  zchem depict [options] [FILE]
     \\  zchem embed [options] [FILE]
     \\  zchem uff [options] [FILE.sdf]
@@ -52,7 +54,8 @@ const usage_text =
     \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
     \\           Morgan fingerprint, followed by a tab and the input line.
     \\  match    Print the lines whose molecule contains the SMARTS pattern.
-    \\  convert  Convert between SMILES, SD/Mol, XYZ, Mol2 and PDB files.
+    \\  convert  Convert between SMILES, SD/Mol, XYZ, Mol2, PDB and
+    \\           JSON (RDKit's MolInterchange) files.
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
@@ -67,6 +70,16 @@ const usage_text =
     \\           between them, exocyclic double bonds kept) of each molecule;
     \\           --generic makes every atom carbon and every bond single. A
     \\           molecule without rings has an empty scaffold.
+    \\  molhash  Write molecular hashes (RDKit's rdMolHash functions) of each
+    \\           molecule as tab-separated columns after the input SMILES:
+    \\           --function NAME[,NAME...] (default all; names as in RDKit,
+    \\           e.g. HetAtomTautomer, Mesomer, ExtendedMurcko), --cx adds the
+    \\           enhanced stereo groups, --header names the columns.
+    \\  reghash  Write the registration hash (RDKit's RegistrationHash) of each
+    \\           molecule: three SHA1 columns after the input SMILES (all
+    \\           layers, stereo-insensitive, tautomer-insensitive); --layers
+    \\           writes the seven layers instead; --v2 uses the second
+    \\           version of the tautomer hash.
     \\  depict   Draw each molecule as SVG, one <svg> element after another.
     \\  embed    Generate a 3D conformer of each molecule, with explicit
     \\           hydrogens, and write them as an SD file: distance geometry,
@@ -415,7 +428,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, molhash, reghash, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -490,6 +503,8 @@ fn run(init: std.process.Init) !u8 {
         .standardize => standardize(&cli),
         .tautomers => tautomers(&cli),
         .scaffold => scaffold(&cli),
+        .molhash => molhashCommand(&cli),
+        .reghash => reghashCommand(&cli),
         .depict => depictCommand(&cli),
         .embed => embedCommand(&cli),
         .uff => uffCommand(&cli),
@@ -1415,6 +1430,7 @@ const FileFormat = enum {
     xyz,
     mol2,
     pdb,
+    json,
 
     fn fromName(name: []const u8) ?FileFormat {
         const smiles_names = [_][]const u8{ "smi", "smiles", "ism", "can" };
@@ -1424,6 +1440,7 @@ const FileFormat = enum {
         if (std.ascii.eqlIgnoreCase(name, "xyz")) return .xyz;
         if (std.ascii.eqlIgnoreCase(name, "mol2") or std.ascii.eqlIgnoreCase(name, "ml2")) return .mol2;
         if (std.ascii.eqlIgnoreCase(name, "pdb") or std.ascii.eqlIgnoreCase(name, "ent")) return .pdb;
+        if (std.ascii.eqlIgnoreCase(name, "json")) return .json;
         return null;
     }
 
@@ -1591,6 +1608,13 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     sdf_writer.force_v3000 = v3000;
     sdf_writer.generate_coords = generate_coords;
 
+    // JSON documents hold all their molecules: read whole, written as one.
+    var json_doc: ?zchem.json.Document = null;
+    defer if (json_doc) |*d| d.deinit();
+    var json_next: usize = 0;
+    var json_writer: zchem.json.Writer = .{ .out = out };
+    if (to == .json) try json_writer.begin();
+
     var failures: usize = 0;
     var number: usize = 0;
     while (true) {
@@ -1649,6 +1673,34 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 name = record.?.name;
                 fields = record.?.fields;
             },
+            .json => {
+                if (json_doc == null) {
+                    const text = reader.allocRemaining(gpa, .unlimited) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => {
+                            try stderr.print("zchem convert: cannot read the input: {s}\n", .{@errorName(err)});
+                            return 1;
+                        },
+                    };
+                    defer gpa.free(text);
+                    var jdiag: zchem.json.Diagnostic = .{};
+                    json_doc = zchem.json.parse(gpa, text, .{ .diagnostic = &jdiag }) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => {
+                            try stderr.print("zchem convert: JSON: {s}", .{@errorName(err)});
+                            if (jdiag.molecule) |k| try stderr.print(" in molecule {d}", .{k + 1});
+                            if (jdiag.message.len > 0) try stderr.print(": {s}", .{jdiag.message});
+                            try stderr.writeByte('\n');
+                            return 2;
+                        },
+                    };
+                }
+                if (json_next >= json_doc.?.entries.len) break;
+                const entry = &json_doc.?.entries[json_next];
+                json_next += 1;
+                mol = &entry.mol;
+                name = entry.name orelse "";
+            },
             .xyz, .mol2, .pdb => {
                 other = readOther(from, &xyz_reader, &mol2_reader, &pdb_reader) catch |err| switch (err) {
                     error.OutOfMemory, error.ReadFailed => return err,
@@ -1697,6 +1749,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     try stderr.writeByte('\n');
                 }
             },
+            .json => try json_writer.add(allocator, mol, if (name.len > 0) name else null),
             .xyz => zchem.xyz.write(out, mol, name) catch |err| switch (err) {
                 error.NoCoordinates => {
                     failures += 1;
@@ -1713,6 +1766,10 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 else => return err,
             },
         }
+    }
+    if (to == .json) {
+        try json_writer.end();
+        try out.writeByte('\n');
     }
     if (out_path != null) try out.flush();
     return if (failures > 0) 2 else 0;
@@ -2243,6 +2300,113 @@ fn scaffold(cli: *Cli) !u8 {
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;
+}
+
+const MolHash = struct {
+    functions: []const zchem.molhash.Function,
+    options: zchem.molhash.Options = .{},
+    header: bool = false,
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn begin(self: *const MolHash, out: *Io.Writer) !void {
+        if (!self.header) return;
+        try out.writeAll("smiles");
+        for (self.functions) |f| try out.print("\t{s}", .{f.name()});
+        try out.writeByte('\n');
+    }
+
+    fn molecule(self: *MolHash, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.smiles);
+        for (self.functions) |f| {
+            const h = try zchem.molhash.hash(allocator, m, f, self.options);
+            try out.writeByte('\t');
+            try out.writeAll(h);
+        }
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+
+    fn failed(self: *MolHash, line: Line, out: *Io.Writer) !void {
+        self.failures += 1;
+        try out.writeAll(line.smiles);
+        for (self.functions) |_| try out.writeByte('\t');
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn molhashCommand(cli: *Cli) !u8 {
+    const all = std.enums.values(zchem.molhash.Function);
+    var handler: MolHash = .{ .functions = all, .stderr = cli.stderr };
+    var chosen: std.ArrayList(zchem.molhash.Function) = .empty;
+    defer chosen.deinit(cli.init.gpa);
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--function")) {
+            const text = try cli.value("function names", option);
+            if (!std.mem.eql(u8, text, "all")) {
+                var it = std.mem.tokenizeScalar(u8, text, ',');
+                while (it.next()) |n| {
+                    const f = zchem.molhash.Function.fromName(n) orelse return cli.fail("unknown hash function '{s}'", .{n});
+                    try chosen.append(cli.init.gpa, f);
+                }
+                handler.functions = chosen.items;
+            }
+        } else if (std.mem.eql(u8, option, "--cx")) {
+            handler.options.cx_stereo_groups = true;
+        } else if (std.mem.eql(u8, option, "--header")) {
+            handler.header = true;
+        } else return cli.unknownOption(option);
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
+}
+
+const RegHash = struct {
+    model: zchem.molhash.Model,
+    options: zchem.reghash.Options = .{},
+    layers: bool = false,
+
+    fn molecule(self: *RegHash, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.smiles);
+        var layers = try zchem.reghash.getMolLayers(allocator, &self.model, m, self.options);
+        defer layers.deinit();
+        if (self.layers) {
+            for (std.enums.values(zchem.reghash.Layer)) |layer| {
+                try out.writeByte('\t');
+                try out.writeAll(layers.get(layer));
+            }
+        } else {
+            for ([_]zchem.reghash.Scheme{ .all_layers, .stereo_insensitive_layers, .tautomer_insensitive_layers }) |scheme| {
+                try out.writeByte('\t');
+                try out.writeAll(&layers.hash(scheme));
+            }
+        }
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+
+    fn failed(self: *RegHash, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.smiles);
+        const columns: usize = if (self.layers) 7 else 3;
+        for (0..columns) |_| try out.writeByte('\t');
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn reghashCommand(cli: *Cli) !u8 {
+    var handler: RegHash = .{ .model = try zchem.molhash.Model.init(cli.init.gpa) };
+    defer handler.model.deinit();
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--v2")) {
+            handler.options.tautomer_hash_v2 = true;
+        } else if (std.mem.eql(u8, option, "--layers")) {
+            handler.layers = true;
+        } else return cli.unknownOption(option);
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 // ---------------------------------------------------------------------------

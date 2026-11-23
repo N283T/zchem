@@ -78,6 +78,9 @@ pub const determine_bonds = @import("determine_bonds.zig");
 pub const xyz = @import("xyz.zig");
 pub const mol2 = @import("mol2.zig");
 pub const pdb = @import("pdb.zig");
+pub const molhash = @import("molhash.zig");
+pub const reghash = @import("reghash.zig");
+pub const json = @import("json.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

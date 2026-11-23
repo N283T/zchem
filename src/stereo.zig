@@ -143,8 +143,18 @@ pub fn stericNumber(mol: *const Mol, atom: AtomIdx) i32 {
 }
 
 pub fn isSp3(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
+    return isSp3Opt(mol, conjugated, atom, false);
+}
+
+/// `isSp3`, optionally letting a dummy atom with four neighbours keep a
+/// tetrahedral mark (see `CleanupOptions.dummy_centers`).
+fn isSp3Opt(mol: *const Mol, conjugated: []const bool, atom: AtomIdx, dummy_centers: bool) bool {
     const a = mol.atoms.items[atom];
-    if (a.atomic_num == 0) return false;
+    if (a.atomic_num == 0) {
+        if (!dummy_centers) return false;
+        const n = totalDegree(mol, atom);
+        return n == 3 or n == 4;
+    }
     const td = totalDegree(mol, atom);
     // A tetrahedral mark on a four-coordinate atom is taken at face value.
     if (a.chiral_tag != .none and td == 4) return true;
@@ -190,7 +200,15 @@ fn isBridgehead(mol: *const Mol, info: *const RingInfo, atom: AtomIdx) bool {
 
 /// Whether the atom's coordination allows a tetrahedral stereocentre at all.
 fn isPotentialCenter(mol: *const Mol, info: *const RingInfo, conjugated: []const bool, atom: AtomIdx) bool {
+    return isPotentialCenterOpt(mol, info, conjugated, atom, false);
+}
+
+fn isPotentialCenterOpt(mol: *const Mol, info: *const RingInfo, conjugated: []const bool, atom: AtomIdx, dummy_centers: bool) bool {
     const a = mol.atoms.items[atom];
+    // A dummy atom with three neighbours is a candidate for ring
+    // stereochemistry only; `cleanupMarks` drops its mark unless the ring
+    // ties allow it.
+    if (dummy_centers and a.atomic_num == 0 and mol.degree(atom) == 3) return true;
     const degree: i32 = @intCast(mol.degree(atom));
     const hs: i32 = a.totalHs();
     const total = degree + hs;
@@ -237,20 +255,29 @@ fn referToCovalentNeighbors(mol: *Mol, bi: BondIdx) bool {
 /// Removes chirality marks from atoms that cannot be tetrahedral centres.
 /// Does not look at whether the neighbours differ; see `cleanup`.
 pub fn removeImpossibleCenters(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocator.Error!void {
+    return removeImpossibleCentersOpt(allocator, mol, info, .{});
+}
+
+fn removeImpossibleCentersOpt(allocator: Allocator, mol: *Mol, info: *const RingInfo, options: CleanupOptions) Allocator.Error!void {
+    const dummy_centers = options.dummy_centers;
     var any = false;
     for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
     if (!any) return;
 
     const conjugated = try allocator.alloc(bool, mol.numBonds());
     defer allocator.free(conjugated);
-    findConjugatedBonds(mol, conjugated);
+    if (options.conjugated) |given| {
+        @memcpy(conjugated, given);
+    } else {
+        findConjugatedBonds(mol, conjugated);
+    }
     for (mol.atoms.items, 0..) |*a, i| {
         if (a.chiral_tag == .none) continue;
         const atom: AtomIdx = @intCast(i);
         // An aromatic atom is planar. It only has a fourth neighbour when
         // the ring coordinates a metal, and a mark there would say on which
         // face the metal sits, once per ring atom.
-        if (a.is_aromatic or !isSp3(mol, conjugated, atom) or !isPotentialCenter(mol, info, conjugated, atom)) a.chiral_tag = .none;
+        if (a.is_aromatic or !isSp3Opt(mol, conjugated, atom, dummy_centers) or !isPotentialCenterOpt(mol, info, conjugated, atom, dummy_centers)) a.chiral_tag = .none;
     }
 }
 
@@ -340,18 +367,35 @@ fn classifyTies(allocator: Allocator, mol: *const Mol, info: *const RingInfo, cl
 /// must be current and bond stereo already derived from directions. Atoms
 /// left without a mark leave their stereo group.
 pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
-    try cleanupMarks(allocator, mol);
+    return cleanupWith(allocator, mol, .{});
+}
+
+pub const CleanupOptions = struct {
+    /// Keep a tetrahedral mark on a dummy atom with four distinguishable
+    /// neighbours. Readers drop such marks (RDKit does too); the molecular
+    /// hashes (`molhash`) turn atoms into dummies after the fact and keep
+    /// the marks RDKit keeps there.
+    dummy_centers: bool = false,
+    /// Conjugation flags of the bonds to use instead of perceiving them
+    /// from the molecule as it is: the hashes change bond orders and keep
+    /// what RDKit keeps, the flags of the molecule they started from.
+    conjugated: ?[]const bool = null,
+};
+
+/// `cleanup` with options.
+pub fn cleanupWith(allocator: Allocator, mol: *Mol, options: CleanupOptions) Allocator.Error!void {
+    try cleanupMarks(allocator, mol, options);
     if (mol.stereo_groups.items.len != 0) try mol.pruneStereoGroups();
 }
 
-fn cleanupMarks(allocator: Allocator, mol: *Mol) Allocator.Error!void {
+fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Allocator.Error!void {
     var any = false;
     for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
     for (mol.bonds.items) |b| any = any or b.stereo != .none;
     if (!any) return;
 
     const info = try mol.ringInfo();
-    try removeImpossibleCenters(allocator, mol, info);
+    try removeImpossibleCentersOpt(allocator, mol, info, options);
 
     // Double bonds in small rings have only one possible geometry, and each
     // end needs one or two substituents.
@@ -384,8 +428,24 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol) Allocator.Error!void {
         var changed = false;
         uncertain.clearRetainingCapacity();
 
+        // Dummy atoms with three neighbours are judged by the ties of their
+        // neighbours without the marks, as RDKit's ring-stereo rule does.
+        var plain: ?[]u32 = null;
+        defer if (plain) |c| allocator.free(c);
         for (mol.atoms.items, 0..) |*a, i| {
             if (a.chiral_tag == .none) continue;
+            if (options.dummy_centers and a.atomic_num == 0 and mol.degree(@intCast(i)) == 3) {
+                if (plain == null) plain = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false, .stereo = false });
+                switch (try classifyTies(allocator, mol, info, plain.?, @intCast(i), null)) {
+                    // Three distinct neighbours and nothing else: no centre.
+                    .none, .symmetric => {
+                        a.chiral_tag = .none;
+                        changed = true;
+                    },
+                    .ring => try uncertain.append(allocator, .{ .atom = @intCast(i) }),
+                }
+                continue;
+            }
             switch (try classifyTies(allocator, mol, info, class, @intCast(i), null)) {
                 .none => {},
                 .symmetric => {

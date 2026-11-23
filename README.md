@@ -47,6 +47,18 @@ instead of copying it.
 - Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
   exocyclic double bonds, and the generic scaffold with every atom carbon
   and every bond single
+- Molecular hashes (`zchem.molhash`, `zchem molhash`): all 19 functions of
+  RDKit's `rdMolHash` (anonymous and element graphs, Murcko, extended
+  Murcko, Mesomer, RedoxPair, regioisomer, the het-atom tautomer and
+  protomer hashes in both versions, formula, counts and the rest), and the
+  registration hash (`zchem.reghash`, `zchem reghash`: RDKit's
+  `RegistrationHash` layers and SHA1). The text is zchem's canonical SMILES,
+  so a hash differs from RDKit's as a string while telling the same
+  molecules apart; see
+  [docs/rdkit-differences.md](docs/rdkit-differences.md)
+- JSON interchange (`zchem.json`, `zchem convert --in json --out json`):
+  RDKit's commonchem-based `MolInterchange` documents with any number of
+  molecules, stereo, enhanced stereo groups and coordinates
 - Maximum common substructure (`zchem.mcs.findMcs`, `zchem mcs`): what
   RDKit's `rdFMCS.FindMCS` answers, with its atom, bond and ring options and
   the threshold, as a SMARTS that is the same for any atom and molecule order
@@ -149,6 +161,9 @@ printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
+zig-out/bin/zchem molhash --function Mesomer,ExtendedMurcko mols.smi   # rdMolHash columns
+zig-out/bin/zchem reghash mols.smi                    # registration hash (SHA1 columns)
+zig-out/bin/zchem convert --in smi --out json mols.smi   # MolInterchange JSON
 zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file
 zig-out/bin/zchem filter --catalog pains,brenk mols.smi   # matched filter entries, | separated
 zig-out/bin/zchem pick --n 100 --seed 1 mols.smi      # MaxMin diverse subset (Morgan, 1 - Tanimoto)
@@ -338,6 +353,14 @@ defer allocator.free(values);
 var scaffold = try zchem.scaffold.murckoScaffold(allocator, &mol);
 defer scaffold.deinit();
 
+// rdMolHash functions; the v2 tautomer hashes and the registration hash
+// share the compiled patterns of a `molhash.Model`
+const taut = try zchem.molhash.hash(allocator, &mol, .het_atom_tautomer, .{});
+defer allocator.free(taut);
+var model = try zchem.molhash.Model.init(allocator);
+defer model.deinit();
+const reg = try zchem.reghash.getMolHash(allocator, &model, &mol, .all_layers, .{}); // [40]u8
+
 var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
 defer screen.deinit();
 const pattern_fp = try screen.bitVector(2048, allocator, &mol);
@@ -508,6 +531,18 @@ RDKit-canonical SMILES: 26 of 49,268 differ, 25 of them metal complexes and
 one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
 scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
 `MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
+
+`scripts/compare_molhash.py` compares the molecular hashes, the registration
+hash and the JSON interchange with RDKit 2026.09.2 on organic CCD molecules:
+the hash strings (zchem's text is its own canonical SMILES) read back by RDKit
+agree on all but a handful of 15,000 molecules per function (stereocentres in
+cages, spiro centres, inositols), the partition of molecules and generated
+variants (tautomers, protomers, stereoisomers, other atom orders, enhanced
+stereo groups) into hash classes is the same as RDKit's for 14 of the 19
+functions and the registration hash (v1), and JSON written by either toolkit
+reads back with the same InChI and coordinates. RDKit's own hashes depend on
+the atom order for some molecules (about 420 of 15,000 for the Murcko hash);
+zchem's do not.
 
 `scripts/compare_filters.py` compares the 13 built-in filter sets with RDKit
 2026.09.2's `FilterCatalog` on the 47,885 organic CCD molecules of up to 70
