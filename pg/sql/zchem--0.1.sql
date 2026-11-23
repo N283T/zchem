@@ -124,6 +124,10 @@ CREATE CAST (bytea AS bfp) WITHOUT FUNCTION;
 
 CREATE FUNCTION mol_from_smiles(text) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+-- SMILES written by RDKit: lone-pair stereocentres with a ring-closure
+-- digit are read as RDKit means them, which is not what OpenSMILES says.
+CREATE FUNCTION mol_from_rdkit_smiles(text) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION try_mol_from_smiles(text) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION mol_from_ctab(text) RETURNS mol
@@ -274,6 +278,9 @@ CREATE OPERATOR <@ (
 CREATE FUNCTION mol_largest_fragment(mol, prefer_organic boolean DEFAULT false,
                                      heavy_atoms_only boolean DEFAULT false) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500;
+-- One row per connected component.
+CREATE FUNCTION mol_fragments(mol) RETURNS SETOF mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500 ROWS 2;
 -- Charges removed by adding and removing hydrogens where possible; with
 -- force also where a net charge remains.
 CREATE FUNCTION mol_uncharge(mol, force boolean DEFAULT false) RETURNS mol
@@ -325,6 +332,10 @@ CREATE FUNCTION mol_numstereocenters(mol) RETURNS integer
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500;
 CREATE FUNCTION mol_numunspecifiedstereocenters(mol) RETURNS integer
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500;
+-- CIP descriptors: "2:S 4-5:E", atoms numbered from 1 in the order of
+-- mol_to_smiles(m, canonical => false).
+CREATE FUNCTION mol_cip(mol) RETURNS text
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
 CREATE FUNCTION mol_formula(mol) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 10;
 
