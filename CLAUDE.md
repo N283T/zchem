@@ -190,6 +190,18 @@ as relevant.
   `cip.zig` for that
 - `scripts/compare_descriptors.py` — differential test of descriptors,
   fingerprints and similarity against RDKit
+- `src/fingerprint_layered.zig`, `src/fingerprint_erg.zig` — RDKit's layered
+  fingerprint (subgraphs from `fingerprint.rdkit.forEachSubgraph`) and the
+  ErG vector, `fingerprint.layered` and `fingerprint.erg`
+- `src/fingerprint_pharm2d.zig` — 2D pharmacophores (`Pharm2D`: `SigFactory`
+  over a `features.Factory`, bit ids as RDKit numbers them; `gobbi`, `base`),
+  `fingerprint.pharm2d`
+- `src/fingerprint_mhfp.zig` — MHFP and SECFP (`MHFPEncoder`),
+  `fingerprint.mhfp`; the shingles are RDKit's SMILES, written by
+  `src/fingerprint_mhfp_smiles.zig` (port of RDKit's canonical ranking,
+  traversal and atom/bond writers for fragments; not a general writer)
+- `scripts/compare_fingerprints.py` — layered, ErG, Pharm2D, MHFP/SECFP and
+  the similarity measures against RDKit
 - `src/standardize.zig` — standardization after RDKit's `MolStandardize`:
   `fragments`, `largestFragment`, `Uncharger` (the compiled patterns, like
   `crippen.Model`), `fragmentParent`, `chargeParent`, `removeStereo`,
@@ -313,6 +325,20 @@ per molecule, per set and for the PAINS, CHEMBL and ALL groups) must stay at
 0, as must the MaxMin and invariant lines and the Butina `same`/`DIFFERENT`
 lines (`--pick-pool` and `--cluster-pool` size the pools; the whole run takes
 about twenty minutes, `--skip filter` leaves out the slow part).
+
+```bash
+uv run scripts/compare_fingerprints.py work/ccd_openeye.smi --zchem work/rel/bin/zchem
+```
+
+Build `zchem` with `-Doptimize=ReleaseFast -p work/rel` first. Organic
+molecules only (47,892), RDKit's side on all cores but two (`--jobs`); the
+2D pharmacophores take most of the time (`--only` picks fingerprints).
+`layered`, `erg`, `gobbi`, `gobbi_counts`, `pharm2d` and every `sim_*` line
+must stay at 0. `mhfp` is 406 and `secfp` 405: 401 molecules with an E/Z
+double bond in a ring of eight or more atoms (RDKit writes `/` and `\` in
+those ring shingles), 4 triazolium penems whose stereo marks differ and one
+cyclodextrin whose ring set differs; see "Layered, ErG, 2D pharmacophore and MinHash
+fingerprints" in `docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/compare_features.py work/ccd_openeye.smi

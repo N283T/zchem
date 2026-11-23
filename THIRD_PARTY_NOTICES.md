@@ -20,6 +20,20 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/Fingerprints/PatternFingerprints.cpp` and `MACCS.cpp`. The
   fingerprint algorithms, including that of `src/fingerprint_rdkit.zig`,
   reproduce RDKit's.
+- `src/fingerprint_layered.zig`, `src/fingerprint_erg.zig`,
+  `src/fingerprint_pharm2d.zig` and `src/fingerprint_mhfp.zig` reproduce
+  RDKit's `LayeredFingerprintMol` (`Fingerprints.cpp`), `ReducedGraphs.cpp`
+  (Copyright (C) 2013 Greg Landrum; the ErG atom-type SMARTS are RDKit's,
+  after Gobbi and Poppinger, Biotech. Bioeng. 61, 47-54, 1998; the method
+  is Stiefl et al., J. Chem. Inf. Model. 46, 208-220, 2006),
+  `rdkit/Chem/Pharm2D` (`SigFactory.py`, `Generate.py`, `Utils.py`; Copyright
+  (C) 2003-2008 Greg Landrum and Rational Discovery LLC; the feature
+  definitions of `Gobbi_Pharm2D.py` are copied) and `MHFP.cpp` (MHFP and
+  SECFP of Probst and Reymond, J. Cheminform. 10, 66, 2018).
+  `src/fingerprint_mhfp_smiles.zig` is a port of parts of
+  `Code/GraphMol/new_canon.h`, `new_canon.cpp` (Copyright (C) 2014 Greg
+  Landrum, after pseudo-code by Roger Sayle), `Canon.cpp`,
+  `Code/RDGeneral/hanoiSort.h` and `SmilesParse/SmilesWrite.cpp`.
 - `src/features_data/BaseFeatures.fdef` is `Data/BaseFeatures.fdef` of RDKit
   Release_2026_09_2 (Greg Landrum), unchanged, under RDKit's BSD 3-clause
   licence below; `src/features.zig` follows `MolChemicalFeatures`
