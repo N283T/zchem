@@ -8,12 +8,23 @@ const zchem = @import("zchem");
 
 const rio = zchem.reaction_io;
 const mdl = zchem.reaction_mdl;
+const utils = zchem.reaction_utils;
 
 pub const usage_text =
     \\Usage: zchem rxn COMMAND [options] [FILE]
     \\
     \\Commands:
     \\  convert     Read reactions and write them in another format
+    \\  reacting-atoms  For each reaction, the atoms of each reactant
+    \\              template the reaction changes (template atom indices,
+    \\              comma-separated; templates separated by ';')
+    \\  roles       Lines "REACTION<TAB>SMILES": the reactant and product
+    \\              templates the molecule matches ("r=0,1 p=")
+    \\  has-match   Lines "REACTION<TAB>QUERY_REACTION": 1 when the query
+    \\              reaction's templates are found in the reaction's
+    \\  side-chains Lines "REACTION<TAB>SMILES<TAB>SMILES...": runs the
+    \\              reaction and writes the side chains of every product:
+    \\              "{A|B} {C|D}", one brace pair per product set
     \\
     \\Reactions are read as reaction SMARTS, one per line (the text after the
     \\first blank is a name), unless --from says otherwise:
@@ -30,6 +41,23 @@ pub const usage_text =
     \\                  reaction from.
     \\  --separate-agents  Write agents in an agent section of their own
     \\  --no-canonical  Keep the template order instead of sorting
+    \\  --remove-unmapped T
+    \\                  Move reactant templates with fewer than a fraction T
+    \\                  of mapped heavy atoms to the agents (RDKit's
+    \\                  RemoveUnmappedReactantTemplates; T is usually 0.2)
+    \\  --remove-unmapped-products T   The same for products
+    \\  --drop-unmapped Drop those templates instead of moving them
+    \\  --remove-agents Drop the agents
+    \\  --sanitize      RDKit's SanitizeRxn with its default operations
+    \\
+    \\Options for reacting-atoms:
+    \\  --mapped-only   Leave out unmapped atoms
+    \\
+    \\Options for has-match:
+    \\  --agents        Agents must match too
+    \\
+    \\Options for side-chains:
+    \\  --no-dummies    Do not mark attachment points with dummy atoms
     \\
 ;
 
@@ -149,15 +177,49 @@ fn nameOf(line: []const u8) []const u8 {
 
 const OutFormat = enum { smarts, smiles, engine, rxn, rxn3000, rdf, rdf3000 };
 
+const Transform = struct {
+    remove_unmapped: ?f64 = null,
+    remove_unmapped_products: ?f64 = null,
+    drop_unmapped: bool = false,
+    remove_agents: bool = false,
+    sanitize: bool = false,
+
+    /// Applies the requested changes; false when the reaction cannot be
+    /// sanitized (reported).
+    fn apply(self: Transform, ctx: *Context, item: *Item, rxn: *rio.ChemicalReaction) !bool {
+        if (self.remove_unmapped) |t| try utils.removeUnmappedReactantTemplates(rxn, t, !self.drop_unmapped);
+        if (self.remove_unmapped_products) |t| try utils.removeUnmappedProductTemplates(rxn, t, !self.drop_unmapped);
+        if (self.remove_agents) utils.removeAgentTemplates(rxn);
+        if (self.sanitize) {
+            utils.sanitizeRxn(rxn, .{}) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.InvalidRGroups => {
+                    ctx.failures += 1;
+                    try ctx.stderr.print("reaction {d}: cannot sanitize: R groups do not match\n", .{item.line});
+                    return false;
+                },
+            };
+        }
+        return true;
+    }
+};
+
 const Convert = struct {
     to: OutFormat = .smarts,
     separate_agents: bool = false,
     canonical: ?bool = null,
     started: bool = false,
+    transform: Transform = .{},
 
     fn reaction(self: *Convert, ctx: *Context, item: *Item) !void {
         const gpa = ctx.gpa;
         const out = ctx.stdout;
+        if (item.rxn) |*r| {
+            if (!try self.transform.apply(ctx, item, r)) {
+                r.deinit();
+                item.rxn = null;
+            }
+        }
         const rxn = if (item.rxn) |*r| r else {
             switch (self.to) {
                 .smarts, .smiles, .engine => try out.writeByte('\n'),
@@ -201,6 +263,175 @@ const Convert = struct {
     }
 };
 
+const ReactingAtoms = struct {
+    mapped_only: bool = false,
+
+    fn reaction(self: *ReactingAtoms, ctx: *Context, item: *Item) !void {
+        const out = ctx.stdout;
+        const rxn = if (item.rxn) |*r| r else return out.writeByte('\n');
+        const lists = try utils.getReactingAtoms(ctx.gpa, rxn, self.mapped_only);
+        defer {
+            for (lists) |l| ctx.gpa.free(l);
+            ctx.gpa.free(lists);
+        }
+        for (lists, 0..) |l, k| {
+            if (k > 0) try out.writeByte(';');
+            for (l, 0..) |atom, j| {
+                if (j > 0) try out.writeByte(',');
+                try out.print("{d}", .{atom});
+            }
+        }
+        try out.writeByte('\n');
+    }
+};
+
+/// Reads tab-separated lines and calls `handler.line(ctx, fields, line_no)`.
+fn forEachLine(ctx: *Context, path: ?[]const u8, handler: anytype) !void {
+    const text = ctx.readInput(path) catch |err| {
+        try ctx.stderr.print("zchem rxn: cannot read input: {s}\n", .{@errorName(err)});
+        ctx.failures += 1;
+        return;
+    };
+    defer ctx.gpa.free(text);
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var line_no: usize = 0;
+    var fields: std.ArrayList([]const u8) = .empty;
+    defer fields.deinit(ctx.gpa);
+    while (it.next()) |raw| {
+        line_no += 1;
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0 and it.peek() == null) break;
+        fields.clearRetainingCapacity();
+        var f = std.mem.splitScalar(u8, line, '\t');
+        while (f.next()) |x| try fields.append(ctx.gpa, x);
+        try handler.line(ctx, fields.items, line_no);
+    }
+}
+
+fn readReaction(ctx: *Context, text: []const u8, line_no: usize) !?rio.ChemicalReaction {
+    var diag: rio.Diagnostic = .{};
+    return rio.parseSmarts(ctx.gpa, text, &diag) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.InvalidReaction => {
+            ctx.failures += 1;
+            try ctx.stderr.print("line {d}: cannot read reaction: {s}\n", .{ line_no, diag.message });
+            return null;
+        },
+    };
+}
+
+fn readMolecule(ctx: *Context, allocator: Allocator, text: []const u8, line_no: usize) !?zchem.Mol {
+    return zchem.parseSmiles(allocator, text, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            ctx.failures += 1;
+            try ctx.stderr.print("line {d}: cannot read SMILES {s}: {s}\n", .{ line_no, text, @errorName(err) });
+            return null;
+        },
+    };
+}
+
+const Roles = struct {
+    fn line(_: *Roles, ctx: *Context, fields: []const []const u8, line_no: usize) !void {
+        const out = ctx.stdout;
+        if (fields.len < 2) return out.writeByte('\n');
+        var rxn = (try readReaction(ctx, fields[0], line_no)) orelse return out.writeByte('\n');
+        defer rxn.deinit();
+        var mol = (try readMolecule(ctx, ctx.gpa, fields[1], line_no)) orelse return out.writeByte('\n');
+        defer mol.deinit();
+        inline for (.{ rio.Role.reactant, rio.Role.product }, .{ "r=", " p=" }) |role, label| {
+            try out.writeAll(label);
+            const which = utils.matchingTemplates(ctx.gpa, &rxn, role, &mol) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.InvalidSmarts => &[_]u32{},
+            };
+            defer ctx.gpa.free(which);
+            for (which, 0..) |w, k| {
+                if (k > 0) try out.writeByte(',');
+                try out.print("{d}", .{w});
+            }
+        }
+        try out.writeByte('\n');
+    }
+};
+
+const HasMatch = struct {
+    agents: bool = false,
+
+    fn line(self: *HasMatch, ctx: *Context, fields: []const []const u8, line_no: usize) !void {
+        const out = ctx.stdout;
+        if (fields.len < 2) return out.writeByte('\n');
+        var rxn = (try readReaction(ctx, fields[0], line_no)) orelse return out.writeByte('\n');
+        defer rxn.deinit();
+        var q = (try readReaction(ctx, fields[1], line_no)) orelse return out.writeByte('\n');
+        defer q.deinit();
+        const found = utils.hasReactionSubstructMatch(ctx.gpa, &rxn, &q, self.agents) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.InvalidSmarts => {
+                ctx.failures += 1;
+                return out.writeByte('\n');
+            },
+        };
+        try out.writeAll(if (found) "1\n" else "0\n");
+    }
+};
+
+const SideChains = struct {
+    dummies: bool = true,
+
+    fn line(self: *SideChains, ctx: *Context, fields: []const []const u8, line_no: usize) !void {
+        const out = ctx.stdout;
+        if (fields.len < 2) return out.writeByte('\n');
+        var arena = std.heap.ArenaAllocator.init(ctx.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var diag: zchem.reaction.Diagnostic = .{};
+        var rxn = zchem.reaction.Reaction.parse(a, fields[0], &diag) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.InvalidReaction => {
+                ctx.failures += 1;
+                try ctx.stderr.print("line {d}: cannot read reaction: {s}\n", .{ line_no, diag.message });
+                return out.writeByte('\n');
+            },
+        };
+        const n = rxn.numReactants();
+        if (fields.len - 1 != n) {
+            ctx.failures += 1;
+            try ctx.stderr.print("line {d}: expected {d} SMILES\n", .{ line_no, n });
+            return out.writeByte('\n');
+        }
+        const mols = try a.alloc(zchem.Mol, n);
+        const ptrs = try a.alloc(*zchem.Mol, n);
+        for (mols, ptrs, fields[1..]) |*m, *p, smi| {
+            m.* = (try readMolecule(ctx, a, smi, line_no)) orelse return out.writeByte('\n');
+            p.* = m;
+        }
+        var sets = rxn.runReactants(a, ptrs, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                ctx.failures += 1;
+                return out.writeByte('\n');
+            },
+        };
+        for (0..sets.len()) |i| {
+            if (i > 0) try out.writeByte(' ');
+            try out.writeByte('{');
+            for (sets.get(i), 0..) |*p, k| {
+                if (k > 0) try out.writeByte('|');
+                var side = try utils.reduceProductToSideChains(a, p, &rxn.products[k], self.dummies);
+                var canonical = true;
+                zchem.reaction.sanitizeProduct(a, &side) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => canonical = false,
+                };
+                try out.writeAll(try zchem.writeSmiles(a, &side, .{ .canonical = canonical }));
+            }
+            try out.writeByte('}');
+        }
+        try out.writeByte('\n');
+    }
+};
+
 fn parseFormat(text: []const u8) ?Format {
     return std.meta.stringToEnum(Format, text);
 }
@@ -217,6 +448,10 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var positional: std.ArrayList([]const u8) = .empty;
     defer positional.deinit(init.gpa);
     var convert: Convert = .{};
+    var reacting: ReactingAtoms = .{};
+    var roles: Roles = .{};
+    var has_match: HasMatch = .{};
+    var side_chains: SideChains = .{};
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -231,6 +466,22 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             convert.separate_agents = true;
         } else if (std.mem.eql(u8, arg, "--no-canonical")) {
             convert.canonical = false;
+        } else if (std.mem.eql(u8, arg, "--remove-unmapped") or std.mem.eql(u8, arg, "--remove-unmapped-products")) {
+            const t = std.fmt.parseFloat(f64, value orelse "") catch return usage(stderr, "--remove-unmapped needs a fraction");
+            if (std.mem.eql(u8, arg, "--remove-unmapped")) convert.transform.remove_unmapped = t else convert.transform.remove_unmapped_products = t;
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--drop-unmapped")) {
+            convert.transform.drop_unmapped = true;
+        } else if (std.mem.eql(u8, arg, "--remove-agents")) {
+            convert.transform.remove_agents = true;
+        } else if (std.mem.eql(u8, arg, "--sanitize")) {
+            convert.transform.sanitize = true;
+        } else if (std.mem.eql(u8, arg, "--mapped-only")) {
+            reacting.mapped_only = true;
+        } else if (std.mem.eql(u8, arg, "--agents")) {
+            has_match.agents = true;
+        } else if (std.mem.eql(u8, arg, "--no-dummies")) {
+            side_chains.dummies = false;
         } else if (arg.len > 1 and arg[0] == '-') {
             try stderr.print("zchem rxn: unknown option '{s}'\n", .{arg});
             return 1;
@@ -241,6 +492,14 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     if (positional.items.len > 0) input.path = positional.items[0];
     if (std.mem.eql(u8, command, "convert")) {
         try ctx.forEachReaction(input, &convert);
+    } else if (std.mem.eql(u8, command, "reacting-atoms")) {
+        try ctx.forEachReaction(input, &reacting);
+    } else if (std.mem.eql(u8, command, "roles")) {
+        try forEachLine(&ctx, input.path, &roles);
+    } else if (std.mem.eql(u8, command, "has-match")) {
+        try forEachLine(&ctx, input.path, &has_match);
+    } else if (std.mem.eql(u8, command, "side-chains")) {
+        try forEachLine(&ctx, input.path, &side_chains);
     } else {
         try stderr.print("zchem rxn: unknown command '{s}'\n", .{command});
         return 1;

@@ -333,18 +333,18 @@ class Tally:
         self.name = name
         self.c = Counter()
         self.examples: list[str] = []
+        self.shown = Counter()
 
     def add(self, column: str, example: str | None = None):
         self.c[column] += 1
-        if (
-            example is not None
-            and column not in ("same", "text")
-            and len(self.examples) < 5
-        ):
+        if example is not None and column not in ("same", "text") and self.shown[column] < 3:
+            self.shown[column] += 1
             self.examples.append(f"{column}: {example}")
 
     def line(self, columns: list[str]) -> str:
-        return f"{self.name}: " + "  ".join(f"{c}={self.c[c]}" for c in columns)
+        """The given columns, then any other column that has counts."""
+        extra = [c for c in self.c if c not in columns]
+        return f"{self.name}: " + "  ".join(f"{c}={self.c[c]}" for c in columns + extra)
 
 
 IO_COLUMNS = ["same", "differ", "z_fail", "rd_fail", "rd_loss"]
@@ -537,6 +537,344 @@ def part_io(
 
 
 # ---------------------------------------------------------------------------
+# Utilities
+
+
+def zchem_lines(args, command: list[str], lines: list[str], tmp: Path) -> list[str]:
+    res = zchem_rxn(args.zchem, command, "".join(x + "\n" for x in lines), tmp)
+    out = res.stdout.split("\n")
+    return [out[i] if i < len(out) else "" for i in range(len(lines))]
+
+
+def modified(sma: str, op: str):
+    rxn = R.ReactionFromSmarts(sma)
+    if op == "remove_unmapped":
+        rxn.RemoveUnmappedReactantTemplates(0.2, True)
+    elif op == "remove_unmapped_products":
+        rxn.RemoveUnmappedProductTemplates(0.2, True)
+    elif op == "remove_agents":
+        rxn.RemoveAgentTemplates()
+    elif op == "sanitize":
+        R.SanitizeRxn(rxn)
+    return rxn
+
+
+def split_agents(rxn):
+    """RDKit splits the agent text of a reaction SMARTS into fragments;
+    split the agent templates of `rxn` the same way for comparison."""
+    agents = list(rxn.GetAgents())
+    if all(len(Chem.GetMolFrags(t)) <= 1 for t in agents):
+        return rxn
+    # A copy keeps the reaction's flags (implicit properties).
+    out = R.ChemicalReaction(rxn)
+    out.RemoveAgentTemplates()
+    for t in agents:
+        for frag in Chem.GetMolFrags(t, asMols=True, sanitizeFrags=False):
+            out.AddAgentTemplate(frag)
+    return out
+
+
+def aromatized_by_rdkit(sma: str, sanitized) -> bool:
+    """RDKit's SanitizeRxn perceives aromaticity on SMARTS templates as if
+    their query atoms had no hydrogens (`[C:1]1[C:2]O1` becomes an aromatic
+    ring) and so changes the bonds products get; zchem leaves SMARTS
+    templates alone."""
+    before = R.ReactionFromSmarts(sma)
+    for g1, g2 in ((before.GetReactants(), sanitized.GetReactants()), (before.GetProducts(), sanitized.GetProducts())):
+        for t1, t2 in zip(g1, g2):
+            for b1, b2 in zip(t1.GetBonds(), t2.GetBonds()):
+                if b2.GetIsAromatic() and not b1.GetIsAromatic():
+                    return True
+    return False
+
+
+def util_ops(
+    args, eq: Equivalence, smarts_list: list[str], files, tmp: Path
+) -> list[Tally]:
+    tallies = []
+    ops = [
+        ("remove_unmapped", ["--remove-unmapped", "0.2"]),
+        ("remove_unmapped_products", ["--remove-unmapped-products", "0.2"]),
+        ("remove_agents", ["--remove-agents"]),
+        ("sanitize", ["--sanitize"]),
+    ]
+    for op, flags in ops:
+        tally = Tally(op)
+        outs = zchem_lines(
+            args, ["convert", "--to", "smarts", *flags], smarts_list, tmp
+        )
+        for sma, out in zip(smarts_list, outs):
+            try:
+                ref = modified(sma, op)
+            except Exception:
+                tally.add("rd_error")
+                continue
+            if not out:
+                tally.add("z_fail", sma)
+                continue
+            try:
+                back = R.ReactionFromSmarts(out)
+            except Exception:
+                back = None
+            if back is None:
+                tally.add("rd_fail", f"{sma} -> {out}")
+                continue
+            if eq.same(split_agents(ref), back):
+                tally.add("same")
+            elif op == "sanitize" and aromatized_by_rdkit(sma, ref):
+                tally.add("rd_aromatized", sma)
+            else:
+                tally.add("differ", f"{sma}: {R.ReactionToSmarts(ref)} vs {out}")
+        tallies.append(tally)
+    if files:
+        tally = Tally("sanitize_files")
+        blocks = [text for _, text in files]
+        res = zchem_rxn(
+            args.zchem,
+            [
+                "convert",
+                "--from",
+                "rdf",
+                "--to",
+                "rdf3000",
+                "--separate-agents",
+                "--sanitize",
+            ],
+            make_rdf(blocks),
+            tmp,
+        )
+        got = split_rdf(res.stdout)
+        for i, (name, block) in enumerate(files, 1):
+            try:
+                rxn = R.ReactionFromRxnBlock(block)
+                R.SanitizeRxn(rxn)
+                ref = R.ReactionFromRxnBlock(
+                    R.ReactionToRxnBlock(rxn, separateAgents=True, forceV3000=True)
+                )
+            except Exception:
+                tally.add("rd_error", name)
+                continue
+            if i not in got:
+                tally.add("z_fail", name)
+                continue
+            back = R.ReactionFromRxnBlock(got[i])
+            if eq.same(ref, back):
+                tally.add("same")
+            elif eq.same(rxn, back):
+                tally.add("rd_loss", name)
+            else:
+                tally.add(
+                    "differ",
+                    f"{name}: {R.ReactionToSmarts(ref)} vs {R.ReactionToSmarts(back)}",
+                )
+        tallies.append(tally)
+    return tallies
+
+
+def util_reacting(args, smarts_list: list[str], tmp: Path) -> list[Tally]:
+    tallies = []
+    for mapped_only in (False, True):
+        tally = Tally("reacting_atoms" + ("_mapped" if mapped_only else ""))
+        flags = ["reacting-atoms"] + (["--mapped-only"] if mapped_only else [])
+        outs = zchem_lines(args, flags, smarts_list, tmp)
+        for sma, out in zip(smarts_list, outs):
+            rxn = R.ReactionFromSmarts(sma)
+            try:
+                rxn.Initialize()
+                ref = rxn.GetReactingAtoms(mappedAtomsOnly=mapped_only)
+            except Exception:
+                tally.add("rd_error")
+                continue
+            ref_text = ";".join(",".join(str(a) for a in t) for t in ref)
+            if out == ref_text:
+                tally.add("same")
+            else:
+                tally.add("differ", f"{sma}: {ref_text} vs {out}")
+        tallies.append(tally)
+    return tallies
+
+
+def util_roles(args, eq: Equivalence, smarts_list: list[str], tmp: Path) -> Tally:
+    tally = Tally("roles")
+    rng = cr.random.Random(args.seed)
+    lines = []
+    expected = []
+    for sma in smarts_list:
+        rxn = R.ReactionFromSmarts(sma)
+        try:
+            rxn.Initialize()
+        except Exception:
+            continue
+        cands = [m.mol for m in rng.sample(eq.mols, min(5, len(eq.mols)))]
+        for tup in eq.tuples_for(rxn)[:2]:
+            cands.extend(tup)
+            try:
+                sets = rxn.RunReactants(tuple(tup), 4)
+            except Exception:
+                sets = []
+            for ps in sets[:2]:
+                for p in ps:
+                    p = Chem.Mol(p)
+                    try:
+                        Chem.SanitizeMol(p)
+                        cands.append(p)
+                    except Exception:
+                        pass
+        for m in cands:
+            # The molecule as both toolkits read its SMILES (hydrogens
+            # removed).
+            smi = Chem.MolToSmiles(m)
+            m = Chem.MolFromSmiles(smi)
+            if m is None:
+                continue
+            try:
+                r = rxn.IsMoleculeReactant(m)
+                pr = rxn.IsMoleculeProduct(m)
+            except Exception:
+                continue
+            lines.append(f"{sma}\t{smi}")
+            expected.append((r, pr))
+    outs = zchem_lines(args, ["roles"], lines, tmp)
+    for line, (r, pr), out in zip(lines, expected, outs):
+        m = re.match(r"r=([\d,]*) p=([\d,]*)", out)
+        if not m:
+            tally.add("z_fail", line)
+            continue
+        zr, zp = bool(m.group(1)), bool(m.group(2))
+        if (zr, zp) == (r, pr):
+            tally.add("same")
+        else:
+            tally.add("differ", f"{line}: rdkit r={r} p={pr}, zchem {out}")
+    return tally
+
+
+def util_has_match(args, smarts_list: list[str], tmp: Path) -> Tally:
+    tally = Tally("has_match")
+    rng = cr.random.Random(args.seed + 1)
+    lines = []
+    expected = []
+    rxns = []
+    for sma in smarts_list:
+        try:
+            rxn = R.ReactionFromSmarts(sma)
+            rxn.Initialize()
+            rxns.append((sma, rxn))
+        except Exception:
+            continue
+    for sma, rxn in rxns:
+        partners = [rxns[rng.randrange(len(rxns))] for _ in range(4)] + [(sma, rxn)]
+        for qsma, q in partners:
+            try:
+                found = R.HasReactionSubstructMatch(rxn, q, includeAgents=False)
+            except Exception:
+                continue
+            lines.append(f"{sma}\t{qsma}")
+            expected.append(found)
+    outs = zchem_lines(args, ["has-match"], lines, tmp)
+    for line, exp, out in zip(lines, expected, outs):
+        if out not in ("0", "1"):
+            tally.add("z_fail", line)
+        elif (out == "1") == exp:
+            tally.add("same")
+        else:
+            tally.add("differ", f"{line}: rdkit {exp}, zchem {out}")
+    return tally
+
+
+def canon_any(smi: str) -> str:
+    m = Chem.MolFromSmiles(smi)
+    if m is None:
+        m = Chem.MolFromSmiles(smi, sanitize=False)
+        if m is None:
+            return "!" + smi
+        return "?" + Chem.MolToSmiles(m)
+    return Chem.MolToSmiles(m)
+
+
+def util_side_chains(args, eq: Equivalence, reactions, tmp: Path) -> Tally:
+    tally = Tally("side_chains")
+    lines = []
+    expected = []
+    for _, sma in reactions:
+        rxn = R.ReactionFromSmarts(sma)
+        try:
+            rxn.Initialize()
+            if rxn.Validate()[0]:
+                continue
+        except Exception:
+            continue
+        for tup in eq.tuples_for(rxn)[:2]:
+            try:
+                sets = rxn.RunReactants(tuple(tup), 1000)
+            except Exception:
+                continue
+            if len(sets) >= 1000:
+                continue
+            items = []
+            ok = True
+            for ps in sets:
+                parts = []
+                for p in ps:
+                    side = R.ReduceProductToSideChains(p, True)
+                    try:
+                        Chem.SanitizeMol(side)
+                        parts.append(canon_any(Chem.MolToSmiles(side)) if side.GetNumAtoms() else "")
+                    except Exception:
+                        ok = False
+                items.append(tuple(parts))
+            if not ok:
+                continue
+            lines.append("\t".join([sma] + [Chem.MolToSmiles(m) for m in tup]))
+            expected.append(sorted(items))
+    outs = zchem_lines(args, ["side-chains"], lines, tmp)
+    for line, exp, out in zip(lines, expected, outs):
+        sets = re.findall(r"\{([^}]*)\}", out)
+        got = sorted(tuple(canon_any(x) if x else "" for x in st.split("|")) for st in sets)
+        if not sets and exp:
+            tally.add("z_fail", line)
+        elif got == exp:
+            tally.add("same")
+        elif sorted(tuple(map(without_dummy_stereo, x)) for x in got) == sorted(tuple(map(without_dummy_stereo, x)) for x in exp):
+            tally.add("dummy_stereo", line)
+        else:
+            tally.add("differ", f"{line}: {exp[:3]} vs {got[:3]} -> {out}")
+    return tally
+
+
+def without_dummy_stereo(smi: str) -> str:
+    """The side chains with the stereo marks next to attachment points
+    removed: RDKit keeps the chiral tag of a centre whose bond to the
+    template is replaced by one to a dummy atom at the end of its bond list,
+    so the configuration it reports depends on where that bond was."""
+    m = Chem.MolFromSmiles(smi)
+    if m is None:
+        return smi
+    for a in m.GetAtoms():
+        if any(n.GetAtomicNum() == 0 for n in a.GetNeighbors()):
+            a.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    for b in m.GetBonds():
+        if b.GetBondType() == Chem.BondType.DOUBLE:
+            ends = (b.GetBeginAtom(), b.GetEndAtom())
+            if any(n.GetAtomicNum() == 0 for e in ends for n in e.GetNeighbors()):
+                b.SetStereo(Chem.BondStereo.STEREONONE)
+                for e in ends:
+                    for nb in e.GetBonds():
+                        if nb.GetBondType() == Chem.BondType.SINGLE:
+                            nb.SetBondDir(Chem.BondDir.NONE)
+    return Chem.MolToSmiles(Chem.RemoveHs(m, sanitize=False))
+
+
+def part_utils(args, eq: Equivalence, reactions, files, tmp: Path) -> list[Tally]:
+    smarts_list = [s for _, s in reactions]
+    tallies = util_ops(args, eq, smarts_list, files, tmp)
+    tallies += util_reacting(args, smarts_list, tmp)
+    tallies.append(util_roles(args, eq, smarts_list, tmp))
+    tallies.append(util_has_match(args, smarts_list, tmp))
+    tallies.append(util_side_chains(args, eq, reactions, tmp))
+    return tallies
+
+
+# ---------------------------------------------------------------------------
 
 
 def main() -> int:
@@ -554,7 +892,9 @@ def main() -> int:
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--rdkit-src", type=Path, default=None)
-    parser.add_argument("--parts", default="io", help="comma-separated: io")
+    parser.add_argument(
+        "--parts", default="io,utils", help="comma-separated: io, utils"
+    )
     parser.add_argument("--zchem", default="zig-out/bin/zchem")
     args = parser.parse_args()
 
@@ -586,6 +926,22 @@ def main() -> int:
             ):
                 cols = IO_COLUMNS + (["text"] if t.name == "smiles" else [])
                 print(t.line(cols))
+                if not args.brief:
+                    for e in t.examples:
+                        print("   ", e)
+                ok = (
+                    ok
+                    and t.c["differ"] == 0
+                    and t.c["z_fail"] == 0
+                    and t.c["rd_fail"] == 0
+                )
+        if "utils" in parts:
+            for t in part_utils(args, eq, reactions, files, tmp):
+                print(
+                    t.line(
+                        ["same", "differ", "z_fail", "rd_fail", "rd_error", "rd_loss"]
+                    )
+                )
                 if not args.brief:
                     for e in t.examples:
                         print("   ", e)

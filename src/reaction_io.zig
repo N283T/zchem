@@ -164,11 +164,12 @@ pub const Template = struct {
         return self.atoms.len;
     }
 
-    /// Atoms other than hydrogen (RDKit's `getNumHeavyAtoms`).
+    /// Atoms heavier than hydrogen (RDKit's `getNumHeavyAtoms`): query
+    /// atoms that name no element (`*`, `[C,N]`) do not count.
     pub fn numHeavyAtoms(self: *const Template) usize {
         var n: usize = 0;
         for (self.mol.atoms.items) |a| {
-            if (a.atomic_num != 1) n += 1;
+            if (a.atomic_num > 1) n += 1;
         }
         return n;
     }
@@ -713,7 +714,12 @@ fn templateFromSmarts(gpa: Allocator, a: Allocator, text: []const u8, diag: ?*Di
     }
     const bonds = try a.alloc(BondInfo, pattern.bonds.len);
     for (pattern.bonds, 0..) |qb, bi| {
-        const order = leadingOrder(q.bond_exprs, qb.expr) orelse .zero;
+        var order = leadingOrder(q.bond_exprs, qb.expr) orelse .zero;
+        // RDKit's SMARTS parser makes an unwritten bond between two
+        // aromatic atoms an aromatic bond (its query stays single or
+        // aromatic).
+        if (q.bond_exprs[qb.expr] == .single_or_aromatic and qb.dir == .none and
+            mol.atoms.items[qb.begin].is_aromatic and mol.atoms.items[qb.end].is_aromatic) order = .aromatic;
         const nb = try mol.addBond(qb.begin, qb.end, order);
         const bond = &mol.bonds.items[nb];
         bond.is_aromatic = order == .aromatic;
@@ -970,15 +976,27 @@ const PropParser = struct {
                     mag += 1;
                 }
             }
-            self.skipRange();
+            // `+{1-}`: a range, which sets no charge.
+            if (self.peek() == '{') {
+                self.skipRange();
+                return .{};
+            }
             p.charge = @intCast(sign * mag);
             p.charge_flag = true;
             return p;
         }
         if (c == '@') {
-            while (self.pos < self.text.len and (self.text[self.pos] == '@' or std.ascii.isAlphanumeric(self.text[self.pos]))) {
-                if (self.text[self.pos] != '@' and !std.ascii.isUpper(self.text[self.pos]) and !std.ascii.isDigit(self.text[self.pos])) break;
-                self.pos += 1;
+            self.pos += 1;
+            if (self.peek() == '@') self.pos += 1;
+            // `@TH1`, `@SP2` and the like; a plain `H` after `@` is a
+            // hydrogen count.
+            const classes = [_][]const u8{ "TH", "AL", "SP", "TB", "OH" };
+            for (classes) |cls| {
+                if (std.mem.startsWith(u8, self.text[self.pos..], cls)) {
+                    self.pos += 2;
+                    self.skipDigits();
+                    break;
+                }
             }
             return .{};
         }
@@ -1873,7 +1891,10 @@ fn writeText(gpa: Allocator, rxn: *const ChemicalReaction, options: TextOptions,
             } else {
                 try writeTemplateSmarts(a, &text, t, .smarts, rxn.origin, role);
             }
-            if (numFragments(t) > 1) {
+            // RDKit reads the agents as one molecule split into fragments:
+            // no parentheses there (RDKit writes them, and cannot read
+            // them back).
+            if (role != .agent and numFragments(t) > 1) {
                 var wrapped: std.ArrayList(u8) = .empty;
                 try wrapped.append(a, '(');
                 try wrapped.appendSlice(a, text.items);

@@ -58,6 +58,7 @@ pub const cxsmiles = @import("cxsmiles.zig");
 pub const reaction = @import("reaction.zig");
 pub const reaction_io = @import("reaction_io.zig");
 pub const reaction_mdl = @import("reaction_mdl.zig");
+pub const reaction_utils = @import("reaction_utils.zig");
 pub const scaffold = @import("scaffold.zig");
 pub const topological = @import("topological.zig");
 pub const qed = @import("qed.zig");
