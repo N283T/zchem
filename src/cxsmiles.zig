@@ -23,9 +23,10 @@
 //!   Molfile; with 3D coordinates the geometry does. A wavy bond leaves its
 //!   atom and the double bonds next to it unspecified, with or without
 //!   coordinates. Wedges without coordinates say nothing and are ignored.
+//! - `$...$` atom labels (`Mol.atom_labels`), kept as written.
 //!
-//! What is skipped: atom labels `$...$`, atom values `$_AV:...$`, atom
-//! properties `atomProp:` (a `Mol` has no per-atom text), and the ring
+//! What is skipped: atom values `$_AV:...$`, atom properties `atomProp:`,
+//! and the ring
 //! double-bond marks `c:`, `t:`, `ctu:`, for which the `/` and `\` of the
 //! SMILES decide (RDKit's reader does not apply them either).
 //!
@@ -129,8 +130,11 @@ const Fields = struct {
     dative: std.ArrayList(struct { atom: AtomIdx, bond: BondIdx }) = .empty,
     zero: std.ArrayList(BondIdx) = .empty,
     wedges: std.ArrayList(struct { atom: AtomIdx, bond: BondIdx, wedge: Wedge }) = .empty,
+    /// Atom labels, the text pointing into the block.
+    labels: std.ArrayList(struct { atom: AtomIdx, text: []const u8 }) = .empty,
 
     fn deinit(self: *Fields, allocator: Allocator) void {
+        self.labels.deinit(allocator);
         if (self.coords) |c| allocator.free(c);
         for (self.groups.items) |*g| g.atoms.deinit(allocator);
         self.groups.deinit(allocator);
@@ -239,7 +243,7 @@ const Reader = struct {
             } else if (self.startsWith("$_AV:")) {
                 try self.skipTo('$', 5);
             } else if (c == '$') {
-                try self.skipTo('$', 1);
+                try self.atomLabels();
             } else if (self.startsWith("atomProp:")) {
                 // Values end at the next field: a ',' or the closing bar.
                 self.pos += "atomProp:".len;
@@ -279,6 +283,23 @@ const Reader = struct {
     }
 
     /// Skips text up to and including `close`, starting `skip` bytes in.
+    /// `$l0;l1;...$`: one label per atom in written order, empty for none.
+    fn atomLabels(self: *Reader) Stop!void {
+        const start = self.pos + 1;
+        try self.skipTo('$', 1);
+        const body = self.text[start .. self.pos - 1];
+        var entries = std.mem.splitScalar(u8, body, ';');
+        var k: u32 = 0;
+        while (entries.next()) |entry| : (k += 1) {
+            if (entry.len == 0) continue;
+            if (k >= self.mol.numAtoms()) {
+                if (self.strict) return self.malformed(start, "more labels than atoms");
+                break;
+            }
+            try self.fields.labels.append(self.allocator, .{ .atom = k, .text = entry });
+        }
+    }
+
     fn skipTo(self: *Reader, close: u8, skip: usize) Stop!void {
         const from = self.pos + skip;
         const at = std.mem.indexOfScalarPos(u8, self.text[0 .. self.text.len - 1], from, close) orelse
@@ -486,6 +507,7 @@ fn commit(mol: *Mol, fields: *Fields) Allocator.Error!Applied {
         out.coords = true;
     }
     for (fields.radicals.items) |r| mol.atoms.items[r.atom].radical_electrons = r.count;
+    for (fields.labels.items) |l| try mol.setAtomLabel(l.atom, l.text);
     var graph_changed = false;
     for (fields.dative.items) |d| {
         const b = &mol.bonds.items[d.bond];
@@ -562,6 +584,7 @@ pub const WriteFields = struct {
     coords: bool = true,
     stereo_groups: bool = true,
     radicals: bool = true,
+    labels: bool = true,
 };
 
 /// Appends ` |...|` for the atoms in written order, or nothing when there
@@ -585,6 +608,17 @@ pub fn appendBlock(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mo
             }
             try block.append(allocator, ')');
         }
+    }
+
+    if (fields.labels and mol.atom_labels.items.len != 0) {
+        if (block.items.len != 0) try block.append(allocator, ',');
+        try block.append(allocator, '$');
+        for (order, 0..) |oa, i| {
+            if (i > 0) try block.append(allocator, ';');
+            if (oa.hydrogen) continue;
+            if (mol.atomLabel(oa.atom)) |text| try block.appendSlice(allocator, text);
+        }
+        try block.append(allocator, '$');
     }
 
     if (fields.radicals) {
@@ -951,9 +985,11 @@ test "what cannot be read is refused in strict mode and skipped otherwise" {
     defer bad.deinit();
     try testing.expectEqual(@as(usize, 0), bad.stereo_groups.items.len);
 
-    // Labels and atom values have nowhere to go and are skipped.
-    try expectCx("CC", "CC |$A;B$,$_AV:1;2$,atomProp:0.p.v|");
-    try expectCx("*C", "*C |$_R1;$|");
+    // Atom values and properties have nowhere to go and are skipped; labels
+    // are kept and written back.
+    try expectCx("CC |$A;B$|", "CC |$A;B$,$_AV:1;2$,atomProp:0.p.v|");
+    try expectCx("*C |$_R1;$|", "*C |$_R1;$|");
+    try expectCx("CC", "CC |$_AV:1;2$|");
     // Without extensions enabled the block is not SMILES.
     try testing.expectError(error.InvalidSmiles, root.parseSmiles(testing.allocator, "CC |(0,0,;1,0,)|", .{ .cx_extensions = false }));
 }

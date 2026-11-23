@@ -681,9 +681,11 @@ fn makeLabel(mol: *const Mol, pos: []const Point, atom: AtomIdx, options: Option
     // Hydrogens go to the side the bonds do not come from.
     var pull: f64 = 0;
     for (mol.bondsOf(atom)) |bi| pull += pos[mol.neighbor(atom, bi)].x - pos[atom].x;
-    const symbol: []const u8 = custom orelse if (a.atomic_num == 0) "*" else element.symbol(a.atomic_num);
+    // A dummy atom with a label (an abbreviation) shows the label.
+    const alias: ?[]const u8 = custom orelse if (a.atomic_num == 0) mol.atomLabel(atom) else null;
+    const symbol: []const u8 = alias orelse if (a.atomic_num == 0) "*" else element.symbol(a.atomic_num);
     const color = if (options.element_colors) elementColor(a.atomic_num) orelse options.color else options.color;
-    if (custom != null) return .{
+    if (alias != null) return .{
         .symbol = symbol,
         .hydrogens = 0,
         .charge = 0,
@@ -692,7 +694,7 @@ fn makeLabel(mol: *const Mol, pos: []const Point, atom: AtomIdx, options: Option
         .atom_map = atom_map,
         .hydrogens_left = false,
         .color = color,
-        .radius = font * @as(f64, if (symbol.len > 1) 0.78 else 0.58),
+        .radius = font * @as(f64, if (symbol.len > 2) 0.31 * @as(f64, @floatFromInt(symbol.len)) + 0.1 else if (symbol.len > 1) 0.78 else 0.58),
     };
     return .{
         .symbol = symbol,

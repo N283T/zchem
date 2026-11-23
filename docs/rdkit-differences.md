@@ -3044,3 +3044,105 @@ which both toolkits read from the same SMILES in the same atom order.
   defines no other measure on count vectors. The count Tversky returns 0
   for a (nearly) zero denominator where the bit version returns 1, as in
   RDKit.
+
+### Writers, query adjustment and abbreviations
+
+`scripts/compare_writers.py` checks these against RDKit 2026.09.2 on the
+organic molecules of the CCD (46,353; H, B, C, N, O, F, Si, P, S, Cl, Br,
+I, at most 60 heavy atoms, no explicit hydrogen atoms or radicals).
+
+- **SMILES variants** (`smiles_writer.Options`). Every variant (Kekule,
+  all bonds explicit, all hydrogens explicit, input order, Kekule in input
+  order, rooted at a random atom, five random traversals) of 10,000
+  molecules reads back in RDKit as the molecule of zchem's canonical SMILES,
+  by RDKit canonical SMILES and by InChI; every random string canonicalizes
+  back to zchem's canonical SMILES; no Kekule string has an aromatic atom.
+  Deliberate differences:
+  - Kekule output places the double bonds on a copy of the molecule with
+    its atoms in canonical order, so `kekule` with `canonical` is canonical
+    too. RDKit kekulizes the molecule as it is numbered; its Kekule strings
+    can differ from zchem's (same molecule, other double bonds).
+  - Random SMILES (`shuffle_seed`, RDKit's `doRandom`) come from zchem's
+    own random numbers: the strings for a seed differ from RDKit's.
+  - Fragment SMILES (`atoms`, `bonds`, RDKit's `MolFragmentToSmiles`): atoms
+    keep the hydrogen counts and bracket decisions of the whole molecule, as
+    in RDKit (`CC=O` for the acetyl part of an amide). A stereocentre with a
+    neighbour outside the fragment loses its mark; RDKit writes one for the
+    neighbours it has. The 10,000 random connected fragments agree with
+    RDKit's as graphs (both written without stereo).
+  - `rooted_at_atom` puts the root's fragment first and sorts the others;
+    output atom order (`writeWithOrder`) leaves out hydrogens written out to
+    carry a `/` or `\`.
+- **SMARTS writer** (`smarts_writer`). Each of the 2,364 patterns of the
+  collections `compare_substruct.py` uses (RDKit's data files and filter
+  catalogs) is read by zchem and written back; RDKit matches the same atom
+  sets with the written pattern as with the original in 2,000 molecules
+  (931 patterns match somewhere). Differences in form, not in meaning:
+  - Primitives are always joined with `&` (`[#7&+]`; RDKit writes
+    `[#7+]`), and a subexpression no precedence level can hold (an `or`
+    inside an `and` inside an `or`) is written as a one-atom recursive
+    environment (`[$([C,N;H1,-]),O]`). Ranges SMARTS cannot state are
+    rewritten (a hydrogen count of at least two as `!H0&!H1`, a charge from
+    -1 to 1 as `-,+{0-1}`).
+  - Unpaired electrons have no SMARTS primitive and are left out, as in
+    RDKit's `MolToSmarts`.
+  - A molecule written as SMARTS (`writeMol`) gets `/` and `\` on one
+    single bond at each end of a cis/trans double bond, as RDKit's
+    `MolToSmarts` writes them; read back, such a bond is single or
+    aromatic, so the pattern can match one more way than the molecule did
+    (1 of 300 small molecules in 2,000 targets, `direction`). A bond with
+    another expression (`~`, `@`) gets no mark.
+  - A dative primitive that is not the first of its bond expression cannot
+    be turned round by `<-`; such a bond written from its acceptor reads
+    back reversed. Zero-order bonds have no SMARTS and are written `~`.
+- **Query adjustment** (`query_adjust.adjust`): 18 parameter sets (the
+  defaults; degree, ring count, heavy degree and ring/chain with several
+  flag sets; generic atoms and bonds; conjugated five-rings; single bonds
+  next to aromatic atoms; and combinations) on 300 molecules of up to 10
+  heavy atoms against 2,000 molecules: the same match sets as RDKit's
+  `AdjustQueryProperties` for every query (2,916 query-parameter pairs with
+  matches). Deliberate differences:
+  - Ring counts (`adjustRingCount`) are those of zchem's relevant cycles,
+    RDKit's of its symmetrized SSSR; they differ for cages and macrocycles
+    with many equivalent rings (as for `R` in SMARTS, see `substructure`).
+  - `aromatizeIfPossible` has nothing to do: zchem's molecules are
+    perceived when read. `useStereoCareForBonds` drops every cis/trans
+    mark, since zchem keeps no stereo-care flags; `setMDLFiveRingAromaticity`
+    (for `A` atoms of a CTAB query) is not implemented.
+  - On a query read from SMARTS (`adjustQuery`, used for abbreviations), an
+    atom is a dummy when its expression names no element, as RDKit's
+    atomic number of a query atom is 0 then; the bond adjustments that need
+    bond orders (conjugated five-rings, single bonds next to aromatic atoms)
+    are not applied there.
+- **Abbreviations** (`abbreviations`): condensed CXSMILES (as RDKit
+  canonical CXSMILES) and the label lists agree with
+  `CondenseMolAbbreviations` and `LabelMolAbbreviations` for 10,000
+  molecules (5,840 with a condensed group) with the default abbreviations
+  and with the default linkers (183 condensed), except four molecules each
+  whose input has a lone-pair stereocentre with a ring-closure digit (the
+  reading difference of `compare_rdkit.py`), and 24 molecules for which
+  RDKit's own linker condensation fails an internal check (`bondMapping
+  mismatch`) where zchem condenses. Deliberate differences:
+  - RDKit takes a pattern's matches in the order its search finds them;
+    zchem takes them sorted by the matched atoms, query atom by query atom,
+    which gives RDKit's choice wherever matches overlap in the test set.
+  - A stereocentre or cis/trans bond left with two dummy neighbours that
+    are equal but for their labels loses its mark (`stereo.cleanup`; labels
+    do not take part in ranking). RDKit keeps the tag and its writer drops
+    it.
+  - The dummy keeps the bracket hydrogens of the atom it replaces
+    (`[NH2+]` becomes `[*H2]`, as in RDKit) and loses its chiral tag. RDKit
+    keeps the tag, and its writer then leaves out the hydrogens of a
+    dummy that was a stereocentre (`[C@H]` becomes `*`); the comparison
+    clears that tag first.
+  - Atom labels do not take part in canonical ranking: the CXSMILES of a
+    molecule with two differently labelled dummies that are otherwise
+    equivalent can depend on the atom order.
+  - `CondenseAbbreviationSubstanceGroups` is not implemented (zchem has no
+    substance groups); `label` returns the groups instead of adding `SUP`
+    groups to the molecule.
+- **Tautomer queries** (`tautomer_query.TautomerQuery`): 300 molecules of
+  up to 10 heavy atoms with N, O or S, matched with `zchem match
+  --tautomer --count` against 2,000 molecules, give the same match counts
+  as RDKit's `TautomerQuery`. The tautomers are zchem's (`tautomer.zig`),
+  so its documented differences in enumeration carry over.

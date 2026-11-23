@@ -233,6 +233,17 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   Novartis files are distributed under the same three-clause BSD terms.
   `src/stereoisomers.zig` follows the options and procedure of
   `rdkit/Chem/EnumerateStereoisomers.py`.
+- The abbreviation and linker definitions of `src/abbreviations.zig` are
+  `defaultAbbreviations` and `defaultLinkers` of
+  `Code/GraphMol/Abbreviations/AbbreviationsUtils.cpp` (Copyright (C) 2020
+  Greg Landrum and T5 Informatics GmbH; RDKit adapted them from the Open
+  Babel superatom list, originally from OSRA,
+  http://cactus.nci.nih.gov/osra/), copied unchanged; the module follows
+  that file and `Abbreviations.cpp`. `src/query_adjust.zig` follows
+  `Code/GraphMol/AdjustQuery.cpp` (Copyright (c) 2015-2020 Greg Landrum),
+  and `src/tautomer_query.zig` follows
+  `Code/GraphMol/TautomerQuery/TautomerQuery.cpp` (Copyright 2020
+  Schrodinger, Inc; Gareth Jones).
 
 RDKit is distributed under the BSD 3-Clause License:
 

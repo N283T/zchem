@@ -45,6 +45,10 @@ pub const molfile = @import("molfile.zig");
 pub const sdf = @import("sdf.zig");
 pub const query = @import("query.zig");
 pub const smarts = @import("smarts.zig");
+pub const smarts_writer = @import("smarts_writer.zig");
+pub const query_adjust = @import("query_adjust.zig");
+pub const abbreviations = @import("abbreviations.zig");
+pub const tautomer_query = @import("tautomer_query.zig");
 pub const substructure = @import("substructure.zig");
 pub const descriptors = @import("descriptors.zig");
 pub const crippen = @import("crippen.zig");
@@ -245,6 +249,26 @@ pub const WriteOptions = smiles_writer.Options;
 /// returned string.
 pub fn writeSmiles(allocator: std.mem.Allocator, m: *Mol, options: WriteOptions) std.mem.Allocator.Error![]u8 {
     return smiles_writer.write(allocator, m, options);
+}
+
+pub const SmilesOutput = smiles_writer.Output;
+
+/// `writeSmiles`, also returning the order in which the atoms were written
+/// (RDKit's `_smilesAtomOutputOrder`). The caller owns the result.
+pub fn writeSmilesWithOrder(allocator: std.mem.Allocator, m: *Mol, options: WriteOptions) std.mem.Allocator.Error!SmilesOutput {
+    return smiles_writer.writeWithOrder(allocator, m, options);
+}
+
+/// Writes a query as SMARTS that reads back as a query matching the same
+/// atoms (RDKit's `MolToSmarts` on a query). The caller owns the string.
+pub fn writeSmarts(allocator: std.mem.Allocator, q: *const Query) std.mem.Allocator.Error![]u8 {
+    return smarts_writer.write(allocator, q);
+}
+
+/// Writes a molecule as SMARTS (RDKit's `MolToSmarts`): the query the
+/// molecule makes as a pattern, see `queryFromMol`.
+pub fn molToSmarts(allocator: std.mem.Allocator, m: *const Mol) std.mem.Allocator.Error![]u8 {
+    return smarts_writer.writeMol(allocator, m);
 }
 
 pub const SmartsOptions = struct {
