@@ -300,6 +300,17 @@ SELECT mol_to_cxsmiles(mol_from_ctab(mol_to_ctab('CO'::mol))) AS with_coordinate
  CO |(1.5,0,;0,0,)| | C[C@H](N)C(=O)O
 (1 row)
 
+-- 3D: thirteen atoms with the hydrogens, the stereo kept, the same every time.
+SELECT split_part(mol_embed(m), E'\n', 4) AS counts, mol_from_ctab(mol_embed(m)) = m AS same_molecule,
+       mol_embed(m, 7) = mol_embed(m, 7) AS repeatable, mol_embed(m, 7) <> mol_embed(m, 8) AS seeded
+FROM (VALUES ('C[C@H](N)C(=O)O'::mol)) v(m);
+                 counts                  | same_molecule | repeatable | seeded 
+-----------------------------------------+---------------+------------+--------
+  13 12  0  0  1  0  0  0  0  0999 V2000 | t             | t          | t
+(1 row)
+
+SELECT mol_embed(repeat('C', 151)::mol);
+ERROR:  molecule has more than 150 atoms, too many to embed here
 SELECT mol_cleanup(m) AS cleanup, mol_disconnect_metals(m) AS metals, mol_remove_fragments(mol_cleanup(m)) AS desalted,
        mol_parent(m, 'fragment') AS fragment, mol_parent(m, 'charge') AS charge,
        mol_parent(m, 'fragment', skip_standardize => true) AS skipped

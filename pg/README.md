@@ -74,7 +74,8 @@ used as a pattern. Stereochemistry of the pattern counts only with
 - Conversion: `mol_from_smiles`, `try_mol_from_smiles`,
   `mol_from_rdkit_smiles` (SMILES written by RDKit), `mol_to_smiles(mol,
   canonical, isomeric)`, `mol_from_ctab`, `try_mol_from_ctab`,
-  `mol_to_ctab(mol, v3000)`, `mol_to_svg(mol [, qmol | mol])` (a drawing,
+  `mol_to_ctab(mol, v3000)`, `mol_embed(mol, seed)` (a 3D conformer with
+  explicit hydrogens as a Mol block), `mol_to_svg(mol [, qmol | mol])` (a drawing,
   with the atoms a pattern matches marked), `qmol_from_smarts`, `is_valid_smiles`,
   `is_valid_ctab`, `is_valid_smarts`
 - Standardization: `mol_fragments(mol)` (one row per connected component),

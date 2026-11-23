@@ -36,6 +36,10 @@ RDKit's normalizer does; `mol.to_smiles(cx=True)` writes CXSMILES.
 
 `mol.mordred()` returns mordred's 1,613 2D descriptors by name.
 
+`mol.embed(seed=42)` returns a 3D conformer (explicit hydrogens, distance
+geometry and UFF); `uff_energy()` and `uff_optimize()` work on it, and
+`to_molblock()` writes it.
+
 `mol.to_svg(highlight=match)` draws the molecule, and in Jupyter a `Mol` shows
 as its drawing.
 

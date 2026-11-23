@@ -319,6 +319,56 @@ export fn zchem_mol_compute_2d_coords(handle: *MolHandle) c_int {
     return 0;
 }
 
+/// A 3D conformer as a new molecule with explicit hydrogens.
+export fn zchem_mol_embed(handle: *const MolHandle, seed: u64, conformers: u32, flags: c_int, energy: ?*f64) ?*MolHandle {
+    clearError();
+    var info: zchem.embed.Diagnostic = .{};
+    const mol = zchem.embed.embed(gpa, &handle.mol, .{
+        .seed = seed,
+        .conformers = @max(conformers, 1),
+        .optimize = flags & 1 == 0,
+        .diagnostic = &info,
+    }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.EmbedFailed => setError("no 3D conformer found in {d} attempts", .{info.attempts}),
+        }
+        return null;
+    };
+    if (energy) |e| e.* = if (info.optimized) info.energy else std.math.nan(f64);
+    return wrapMol(mol);
+}
+
+fn uffError(err: zchem.forcefield.uff.Error) c_int {
+    switch (err) {
+        error.OutOfMemory => oom(),
+        error.NoCoordinates => setError("the molecule has no 3D coordinates", .{}),
+        error.UnsupportedBond => setError("UFF has no parameters for a zero-order bond", .{}),
+    }
+    return -1;
+}
+
+export fn zchem_mol_uff_energy(handle: *MolHandle, out: *f64) c_int {
+    clearError();
+    if (!handle.mol.coords_3d) return uffError(error.NoCoordinates);
+    out.* = zchem.forcefield.uff.energy(gpa, &handle.mol, .{}) catch |err| return uffError(err);
+    return 0;
+}
+
+export fn zchem_mol_uff_optimize(handle: *MolHandle, max_iterations: u32, energy: ?*f64) c_int {
+    clearError();
+    if (!handle.mol.coords_3d) return uffError(error.NoCoordinates);
+    const done = zchem.forcefield.uff.optimize(gpa, &handle.mol, .{ .max_iterations = max_iterations }) catch |err| return uffError(err);
+    if (energy) |e| e.* = done.energy;
+    return if (done.converged) 0 else 1;
+}
+
+export fn zchem_mol_add_hs(handle: *MolHandle) c_int {
+    clearError();
+    zchem.hydrogens.addHs(&handle.mol) catch return failOom();
+    return 0;
+}
+
 export fn zchem_mol_to_svg(handle: *MolHandle, highlight: ?[*]const u32, n_highlight: usize) ?[*:0]u8 {
     clearError();
     const marked: []const u32 = if (highlight) |h| h[0..n_highlight] else &.{};

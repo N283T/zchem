@@ -174,6 +174,27 @@ def test_standardize_pipeline() -> None:
     assert {"O=c1cccc[nH]1", "Oc1ccccn1"} <= set(tautomers)
 
 
+def test_embed_and_uff() -> None:
+    alanine = Mol.from_smiles("C[C@H](N)C(=O)O")
+    conformer = alanine.embed(seed=7)
+    assert conformer.num_atoms == 13
+    coords = conformer.coords()
+    assert coords is not None
+    assert coords[1]
+    assert coords == alanine.embed(seed=7).coords()
+    energy = conformer.uff_energy()
+    converged, relaxed = conformer.uff_optimize()
+    assert converged
+    assert relaxed <= energy + 1e-6
+    assert Mol.from_molblock(conformer.to_molblock()).to_smiles() == "C[C@H](N)C(=O)O"
+    rough = alanine.embed(seed=7, optimize=False)
+    assert rough.uff_energy() > relaxed
+    with pytest.raises(ZchemError, match="3D"):
+        alanine.uff_energy()
+    alanine.add_hs()
+    assert alanine.num_atoms == 13
+
+
 def test_svg() -> None:
     mol = Mol.from_smiles(ASPIRIN)
     svg = mol.to_svg()
