@@ -78,6 +78,16 @@ pub const determine_bonds = @import("determine_bonds.zig");
 pub const xyz = @import("xyz.zig");
 pub const mol2 = @import("mol2.zig");
 pub const pdb = @import("pdb.zig");
+pub const fragment = @import("fragment.zig");
+pub const brics = @import("brics.zig");
+pub const recap = @import("recap.zig");
+pub const stereoisomers = @import("stereoisomers.zig");
+pub const estate = @import("estate.zig");
+pub const bcut = @import("bcut.zig");
+pub const fragments = @import("fragments.zig");
+pub const spacial_score = @import("spacial_score.zig");
+/// All descriptors of RDKit's `Descriptors.CalcMolDescriptors`.
+pub const rdkit_descriptors = @import("descriptor_list.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

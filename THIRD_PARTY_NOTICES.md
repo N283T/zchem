@@ -20,11 +20,36 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/Fingerprints/PatternFingerprints.cpp` and `MACCS.cpp`. The
   fingerprint algorithms, including that of `src/fingerprint_rdkit.zig`,
   reproduce RDKit's.
+- `src/fingerprint_layered.zig`, `src/fingerprint_erg.zig`,
+  `src/fingerprint_pharm2d.zig` and `src/fingerprint_mhfp.zig` reproduce
+  RDKit's `LayeredFingerprintMol` (`Fingerprints.cpp`), `ReducedGraphs.cpp`
+  (Copyright (C) 2013 Greg Landrum; the ErG atom-type SMARTS are RDKit's,
+  after Gobbi and Poppinger, Biotech. Bioeng. 61, 47-54, 1998; the method
+  is Stiefl et al., J. Chem. Inf. Model. 46, 208-220, 2006),
+  `rdkit/Chem/Pharm2D` (`SigFactory.py`, `Generate.py`, `Utils.py`; Copyright
+  (C) 2003-2008 Greg Landrum and Rational Discovery LLC; the feature
+  definitions of `Gobbi_Pharm2D.py` are copied) and `MHFP.cpp` (MHFP and
+  SECFP of Probst and Reymond, J. Cheminform. 10, 66, 2018).
+  `src/fingerprint_mhfp_smiles.zig` is a port of parts of
+  `Code/GraphMol/new_canon.h`, `new_canon.cpp` (Copyright (C) 2014 Greg
+  Landrum, after pseudo-code by Roger Sayle), `Canon.cpp`,
+  `Code/RDGeneral/hanoiSort.h` and `SmilesParse/SmilesWrite.cpp`.
 - `src/features_data/BaseFeatures.fdef` is `Data/BaseFeatures.fdef` of RDKit
   Release_2026_09_2 (Greg Landrum), unchanged, under RDKit's BSD 3-clause
   licence below; `src/features.zig` follows `MolChemicalFeatures`
   (`FeatureParser.cpp`, `MolChemicalFeatureFactory.cpp`,
   `MolChemicalFeature.cpp`).
+- `src/fragments_data/FragmentDescriptors.csv` is `Data/FragmentDescriptors.csv`
+  of RDKit Release_2026_09_2, unchanged, under RDKit's BSD 3-clause licence
+  below; `src/fragments.zig` follows `Chem/Fragments.py`. `src/estate.zig`
+  (`Chem/EState/EState.py`, `EState_VSA.py`), `src/bcut.zig`
+  (`Code/GraphMol/Descriptors/BCUT.cpp`, Copyright (C) 2020 Brian P. Kelley),
+  the Ipc and Phi functions of `src/topological.zig`
+  (`Chem/GraphDescriptors.py`, `Graphs.py`, `ConnectivityDescriptors.cpp`) and
+  `src/spacial_score.zig` (`Chem/SpacialScore.py`, RDKit Hackathon 2023;
+  Krzyzanowski, Pahl, Grigalunas and Waldmann, J. Med. Chem. 2023) are ports
+  of those sources; `src/descriptor_list.zig` lists the names of
+  `Descriptors._descList`.
 - `src/sa_scores.bin` is the fragment-score table `fpscores.pkl.gz` of
   RDKit's `Contrib/SA_Score` (Release_2026_09_2), converted by
   `scripts/gen_sa_scores.py`; `src/sascore.zig` is a port of its
@@ -117,6 +142,19 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   BioMedical Research Inc. and other RDKit contributors) and `PDBParser.cpp`
   (element and charge columns, alternate locations, bond orders from
   repeated `CONECT` entries).
+- The BRICS environments and bond types of `src/brics.zig` are those of
+  `rdkit/Chem/BRICS.py` (Copyright (c) 2009, Novartis Institutes for
+  BioMedical Research Inc.; after Degen et al., ChemMedChem 2008, 3,
+  1503-1507) and of `Code/GraphMol/ChemTransforms/MolFragmenter.cpp`
+  (Copyright (C) 2013-2025 Greg Landrum and other RDKit contributors), and
+  its procedures follow those files; `src/fragment.zig` follows
+  `fragmentOnBonds` of the latter. The RECAP reactions of `src/recap.zig`
+  are those of `rdkit/Chem/Recap.py` (Copyright (c) 2007, Novartis
+  Institutes for BioMedical Research Inc.; after Lewell et al., J. Chem.
+  Inf. Comput. Sci. 1998, 38, 511-522), whose decomposition it follows. The
+  Novartis files are distributed under the same three-clause BSD terms.
+  `src/stereoisomers.zig` follows the options and procedure of
+  `rdkit/Chem/EnumerateStereoisomers.py`.
 
 RDKit is distributed under the BSD 3-Clause License:
 

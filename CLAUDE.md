@@ -145,6 +145,15 @@ as relevant.
   structural-alert SMARTS (RDKit's `QED.py`)
 - `src/gasteiger.zig`, `src/surface.zig` — Gasteiger charges (12 iterations)
   and Labute ASA with the PEOE/SMR/SlogP VSA families (`MolSurf.cpp`)
+- `src/descriptor_list.zig` — every descriptor of RDKit's
+  `Descriptors.CalcMolDescriptors` (`zchem.rdkit_descriptors`: `names` in
+  `_descList` order, `Calculator`, `calcAll`, NaN where RDKit gives `None`);
+  the CLI is `zchem desc --rdkit`. Wires `descriptors`, `crippen`, `qed`,
+  `surface`, `topological` (also `ipc`, `phi`), and the modules below
+- `src/estate.zig` — RDKit's E-state indices and the `EState_VSA`/`VSA_EState`
+  families; `src/bcut.zig` — `BCUT2D_*`; `src/spacial_score.zig` — `SPS`;
+  `src/fragments.zig` — the 85 `fr_*` counts (SMARTS table embedded from
+  `src/fragments_data/FragmentDescriptors.csv`)
 - `src/mordred.zig` — mordred's 1,613 2D descriptors (`zchem.mordred`):
   `families` in mordred's module order, `names`, `Calculator` (holds the
   compiled patterns), `Value` (a number or missing with a `Reason`); the CLI
@@ -172,6 +181,9 @@ as relevant.
   `scripts/compare_mordred.py FILE --write-reference TSV`), and all 1,826
   for the records of `testdata/reference3d.sdf`
   (`scripts/compare_mordred_3d.py SDF --write-reference TSV`)
+- `scripts/compare_descriptor_list.py` — `zchem desc --rdkit` against
+  `CalcMolDescriptors` (`--write-reference` makes
+  `src/testdata/descriptor_list.tsv` from `descriptor_list.smi`)
 - `scripts/compare_mordred.py` — differential test against mordredcommunity
 - `scripts/compare_mordred_3d.py` — the same for the 3D descriptors, on
   molecules RDKit embeds
@@ -228,6 +240,18 @@ as relevant.
   `cip.zig` for that
 - `scripts/compare_descriptors.py` — differential test of descriptors,
   fingerprints and similarity against RDKit
+- `src/fingerprint_layered.zig`, `src/fingerprint_erg.zig` — RDKit's layered
+  fingerprint (subgraphs from `fingerprint.rdkit.forEachSubgraph`) and the
+  ErG vector, `fingerprint.layered` and `fingerprint.erg`
+- `src/fingerprint_pharm2d.zig` — 2D pharmacophores (`Pharm2D`: `SigFactory`
+  over a `features.Factory`, bit ids as RDKit numbers them; `gobbi`, `base`),
+  `fingerprint.pharm2d`
+- `src/fingerprint_mhfp.zig` — MHFP and SECFP (`MHFPEncoder`),
+  `fingerprint.mhfp`; the shingles are RDKit's SMILES, written by
+  `src/fingerprint_mhfp_smiles.zig` (port of RDKit's canonical ranking,
+  traversal and atom/bond writers for fragments; not a general writer)
+- `scripts/compare_fingerprints.py` — layered, ErG, Pharm2D, MHFP/SECFP and
+  the similarity measures against RDKit
 - `src/standardize.zig` — standardization after RDKit's `MolStandardize`:
   `fragments`, `largestFragment`, `Uncharger` (the compiled patterns, like
   `crippen.Model`), `fragmentParent`, `chargeParent`, `removeStereo`,
@@ -259,6 +283,21 @@ as relevant.
   rank first, so the answer does not depend on input order
 - `scripts/compare_mcs.py` — differential test of `zchem mcs` against
   `FindMCS` on pairs and sets of CCD molecules under several options
+- `src/fragment.zig` — `fragmentOnBonds` (RDKit `FragmentOnBonds`: cut
+  bonds, labelled dummies in the partners' places, configuration kept)
+- `src/brics.zig` — BRICS (`Brics`: `findBonds`, `breakBonds`, `decompose`
+  as `BRICS.py`, the bond types run as reactions through `reaction.zig`);
+  CLI `zchem brics [--all-nodes|--single-pass|--min-size N|--break]`
+- `src/recap.zig` — RECAP (`Recap.decompose`, a `Hierarchy` with `leaves`
+  and `allChildren`, as `Recap.py`); CLI `zchem recap [--all]`
+- `src/stereoisomers.zig` — `enumerate` and `count`
+  (`EnumerateStereoisomers`): potential centres and double bonds, OR/AND
+  groups, every setting cleaned up by `stereo.cleanup`; canonical element
+  order, so isomers and truncation do not depend on atom order; CLI
+  `zchem stereoisomers`
+- `scripts/compare_fragmentation.py` — differential test of `brics`,
+  `recap` and `stereoisomers` against RDKit on organic molecules, with an
+  atom-order check
 - `src/cip.zig` — CIP descriptors (R/S, r/s, E/Z): port of RDKit's new
   labeler (`Code/GraphMol/CIPLabeler`), one hierarchical digraph per stereo
   mark, sequence rules 1a to 6
@@ -333,6 +372,19 @@ the VSA families) are compared with a tolerance of the printed four decimals
 and must stay at 0 on organic molecules.
 
 ```bash
+uv run scripts/compare_descriptor_list.py work/ccd_openeye.smi
+```
+
+All 217 descriptors of `CalcMolDescriptors` on ordinary organic molecules
+(H, B, C, N, O, F, Si, P, S, Cl, Br, I, at most 70 heavy atoms; 47,892 of the
+CCD), relative tolerance 1e-6. Only these may list molecules: `SPS` (about
+1.6%: RDKit's new stereo perception counts ring and bridgehead centres),
+`RingCount` and the ring-kind counts, `fr_bicyclic` (macrocycles and cages),
+`NumAtomStereoCenters` and `NumUnspecifiedAtomStereoCenters` (the
+three-coordinate phosphorus cases of "Stereocentre counts"). See "RDKit's descriptor list" in
+`docs/rdkit-differences.md`.
+
+```bash
 uv run scripts/compare_scaffold.py work/ccd_openeye.smi
 ```
 
@@ -353,6 +405,20 @@ per molecule, per set and for the PAINS, CHEMBL and ALL groups) must stay at
 0, as must the MaxMin and invariant lines and the Butina `same`/`DIFFERENT`
 lines (`--pick-pool` and `--cluster-pool` size the pools; the whole run takes
 about twenty minutes, `--skip filter` leaves out the slow part).
+
+```bash
+uv run scripts/compare_fingerprints.py work/ccd_openeye.smi --zchem work/rel/bin/zchem
+```
+
+Build `zchem` with `-Doptimize=ReleaseFast -p work/rel` first. Organic
+molecules only (47,892), RDKit's side on all cores but two (`--jobs`); the
+2D pharmacophores take most of the time (`--only` picks fingerprints).
+`layered`, `erg`, `gobbi`, `gobbi_counts`, `pharm2d` and every `sim_*` line
+must stay at 0. `mhfp` is 406 and `secfp` 405: 401 molecules with an E/Z
+double bond in a ring of eight or more atoms (RDKit writes `/` and `\` in
+those ring shingles), 4 triazolium penems whose stereo marks differ and one
+cyclodextrin whose ring set differs; see "Layered, ErG, 2D pharmacophore and MinHash
+fingerprints" in `docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/compare_features.py work/ccd_openeye.smi
@@ -601,6 +667,19 @@ molecule shares no bond). Details in `work/mcs.COMBO.tsv`. RDKit
 looks at its timeout only between seeds, so the script kills a run at
 twice `--rdkit-timeout` and counts it as `rd_cancel`; with `--rdkit-timeout
 20` the whole run takes about forty minutes, almost all of it RDKit.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_fragmentation.py work/ccd_openeye.smi --shuffles 2
+```
+
+BRICS, RECAP and stereoisomers on the organic CCD molecules (up to 60
+heavy atoms; `--sample 5000` takes two minutes). `z_fail`, `rd_fail` and
+`order_dep` must stay at 0, and so must `differ` for every `brics` and
+`recap` item. `stereo` and `stereo_all` (and their "by InChI" lines) may
+only list the cases of "Fragmentation and stereoisomers" in
+`docs/rdkit-differences.md`: cage bridgeheads RDKit enumerates,
+pseudo-asymmetric centres and ring stereo of bridged systems.
 
 ## Conventions
 

@@ -40,6 +40,9 @@ instead of copying it.
   `GraphDescriptors` (Balaban J, Bertz CT, Chi0 to Chi4 in simple, valence
   and `n` form, Kappa1 to 3, Hall-Kier alpha); QED; Gasteiger charges, Labute
   ASA and the PEOE, SMR and SlogP VSA families (`Ipc` is not implemented)
+- every descriptor of RDKit's `Descriptors.CalcMolDescriptors` (217: `fr_*`
+  groups, E-state, BCUT2D, Ipc, SPS, the VSA families, ...) under RDKit's
+  names and in its order (`zchem.rdkit_descriptors`, `zchem desc --rdkit`)
 - mordred's 1,613 2D descriptors (`zchem.mordred`, `zchem mordred`): every
   family of `Calculator(descriptors, ignore_3D=True)` under mordred's names
   and in its order, with mordred's missing values, and with `--3d` (an SD
@@ -50,6 +53,13 @@ instead of copying it.
 - Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
   exocyclic double bonds, and the generic scaffold with every atom carbon
   and every bond single
+- Fragmentation: BRICS (`zchem.brics`, `zchem brics`: `BRICSDecompose`,
+  `FindBRICSBonds`, `BreakBRICSBonds`), RECAP (`zchem.recap`, `zchem recap`:
+  the `RecapDecompose` hierarchy) and cutting chosen bonds with labelled
+  dummy atoms (`zchem.fragment.fragmentOnBonds`, RDKit's `FragmentOnBonds`)
+- Stereoisomer enumeration (`zchem.stereoisomers`, `zchem stereoisomers`):
+  RDKit's `EnumerateStereoisomers` with `onlyUnassigned`, `unique`,
+  `maxIsomers` and OR/AND stereo groups, the same isomers for any atom order
 - Maximum common substructure (`zchem.mcs.findMcs`, `zchem mcs`): what
   RDKit's `rdFMCS.FindMCS` answers, with its atom, bond and ring options and
   the threshold, as a SMARTS that is the same for any atom and molecule order
@@ -65,6 +75,11 @@ instead of copying it.
   fingerprint), so that a substructure search can skip most candidates
 - RDKit's pattern fingerprint for substructure screening, its hashed-subgraph
   fingerprint (`RDKFingerprint`) and MACCS keys, bit-for-bit as well
+- RDKit's layered fingerprint, the ErG vector, 2D pharmacophore fingerprints
+  (Gobbi-Poppinger and `BaseFeatures.fdef`, RDKit's bit numbering) and the
+  MinHash fingerprints MHFP and SECFP (RDKit's shingle SMILES), each
+  identical to RDKit's on ordinary organic molecules; Russel and
+  Braun-Blanquet similarity on bits and Tversky on counts as well
 - SMARTS reading (RDKit's dialect, including recursive SMARTS and ranges)
 - Substructure search: has-match, first match, all or unique matches,
   optional tetrahedral and cis/trans stereo; a molecule can serve as the
@@ -150,6 +165,7 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
+zig-out/bin/zchem desc --rdkit mols.smi                # RDKit's 217 descriptors
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
 zig-out/bin/zchem mordred --3d confs.sdf              # and the 213 3D ones
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
@@ -157,6 +173,9 @@ zig-out/bin/zchem mcs mols.smi                        # maximum common substruct
 zig-out/bin/zchem filter --catalog pains,brenk mols.smi   # matched filter entries, | separated
 zig-out/bin/zchem pick --n 100 --seed 1 mols.smi      # MaxMin diverse subset (Morgan, 1 - Tanimoto)
 zig-out/bin/zchem cluster --cutoff 0.4 mols.smi       # Butina clusters, one per line
+zig-out/bin/zchem brics mols.smi                      # BRICS fragments; --all-nodes, --break
+zig-out/bin/zchem recap mols.smi                      # RECAP leaves; --all
+zig-out/bin/zchem stereoisomers mols.smi              # unassigned stereo enumerated
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
 zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
 zig-out/bin/zchem fp --features --chirality mols.smi  # FCFP4 with stereo
@@ -177,7 +196,7 @@ digit (`C[S@+]1CCCC1C`), and zchem follows OpenSMILES unless told otherwise
 (`ParseOptions.smiles_dialect` in the library; see
 [docs/rdkit-differences.md](docs/rdkit-differences.md)). `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
 unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`,
-`--tversky A,B`) similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
+`--tversky A,B`, `--metric NAME`) similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
 of every stereocentre (by atom number, from 0) and stereo double bond (by the
 numbers of its two atoms). `match` filters a
 file by a SMARTS pattern, like `grep`:
@@ -341,6 +360,13 @@ defer allocator.free(values);
 
 var scaffold = try zchem.scaffold.murckoScaffold(allocator, &mol);
 defer scaffold.deinit();
+
+var brics = try zchem.brics.Brics.init(allocator);
+defer brics.deinit();
+const fragments = try brics.decompose(allocator, &mol, .{}); // sorted SMILES
+defer zchem.brics.freeSmiles(allocator, fragments);
+var isomers = try zchem.stereoisomers.enumerate(allocator, &mol, .{});
+defer isomers.deinit();
 
 var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
 defer screen.deinit();
@@ -520,6 +546,13 @@ identical for every set (1,585 patterns, all parsed). MaxMin picks from a
 pool of 20,000 (several seeds, with and without given first picks) and
 Butina clusters of 3,000 (three cutoffs, with and without `reordering`) are
 identical to RDKit's `LazyBitVectorPick` and `Butina.ClusterData`.
+
+`scripts/compare_fragmentation.py` compares BRICS, RECAP and stereoisomer
+enumeration with RDKit on the 47,490 organic CCD molecules: the BRICS and
+RECAP fragments agree for all (three intermediate BRICS nodes are written
+with ring stereo marks on other atoms), the stereoisomers for all but 124,
+nearly all cages whose bridgeheads RDKit enumerates; see
+[docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 `scripts/compare_mordred.py` compares `zchem mordred` with mordredcommunity
 2.0.7 (RDKit 2026.09.2). On a random sample of 10,000 CCD molecules all 1,613
