@@ -26,6 +26,8 @@ const usage_text =
     \\  zchem filter [--catalog NAMES] [FILE]
     \\  zchem pick --n N [options] [FILE]
     \\  zchem cluster --cutoff X [options] [FILE]
+    \\  zchem replace MODE [options] QUERY [FILE]
+    \\  zchem rgd [options] CORE [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -91,6 +93,18 @@ const usage_text =
     \\           line numbers of its members, the centroid first.
     \\           --cutoff X is the largest distance of neighbours,
     \\           --reordering updates neighbour counts after each cluster.
+    \\  replace  Replace part of each molecule (RDKit's ChemTransforms):
+    \\           MODE core removes what QUERY matches and leaves its side
+    \\           chains with numbered dummies ([1*]), sidechains keeps the
+    \\           match with dummies for the side chains, delete removes
+    \\           every match, substructs puts --with SMILES in place of
+    \\           each match (one product per match, separated by spaces).
+    \\  rgd      R-group decomposition of the molecules of the file around
+    \\           CORE (SMILES, or SMARTS with --smarts; [*:1] marks
+    \\           attachment points): a header line, then for each molecule
+    \\           its core and R groups as SMILES, tab-separated, followed by
+    \\           the rest of the input line. Unmatched molecules get empty
+    \\           fields.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -321,6 +335,28 @@ const usage_text =
     \\Lines that fail to parse are reported and left out. When nothing is
     \\shared the SMARTS is empty and both counts are 0.
     \\
+    \\Options for replace (QUERY is SMARTS unless --smiles):
+    \\  --smiles            QUERY is SMILES, used as RDKit uses a molecule
+    \\  --chirality         Stereo written in QUERY must match
+    \\  --keep-dummies      core: atoms matched by dummies of QUERY stay
+    \\  --label-by-index    core: label dummies with the query atom index
+    \\  --require-dummy-match
+    \\                      core: no result unless every side chain hangs
+    \\                      on a dummy atom of QUERY
+    \\  --only-frags        delete: only fragments that are a whole match
+    \\  --with SMILES       substructs: the replacement
+    \\  --connection N      substructs: replacement atom that takes the
+    \\                      bonds (default 0)
+    \\  --all               substructs: replace all matches in one product
+    \\
+    \\Options for rgd:
+    \\  --smarts            CORE is SMARTS
+    \\  --only-match-at-rgroups
+    \\                      Substituents only at the labelled attachment
+    \\                      points of CORE
+    \\  --keep-hydrogen-rgroups
+    \\                      Keep user labels that are hydrogen everywhere
+    \\
     \\Options for ccd:
     \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
     \\                  or best (default: ideal, else model, else none)
@@ -365,7 +401,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, replace, rgd };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -447,6 +483,8 @@ fn run(init: std.process.Init) !u8 {
         .filter => filterCommand(&cli),
         .pick => pickCommand(&cli),
         .cluster => clusterCommand(&cli),
+        .replace => replaceCommand(&cli),
+        .rgd => rgdCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -467,7 +505,7 @@ const Cli = struct {
     stderr: *Io.Writer,
     next_arg: usize = 0,
     /// Positional arguments seen so far.
-    positional: [2][]const u8 = undefined,
+    positional: [3][]const u8 = undefined,
     n_positional: usize = 0,
     /// `--smiles-dialect`, which `nextOption` handles for every command.
     dialect: SmilesDialect = .opensmiles,
@@ -2519,6 +2557,225 @@ fn clusterCommand(cli: *Cli) !u8 {
             try cli.stdout.print("{d}", .{set.line_numbers.items[member]});
         }
         try cli.stdout.writeByte('\n');
+    }
+    return status;
+}
+
+// ---------------------------------------------------------------------------
+// Core replacement and R-group decomposition
+
+const ReplaceMode = enum { core, sidechains, delete, substructs };
+
+const Replace = struct {
+    mode: ReplaceMode,
+    query: *const zchem.Query,
+    replacement: ?*const zchem.Mol = null,
+    core_options: zchem.rgroup.ReplaceCoreOptions = .{},
+    use_chirality: bool = false,
+    only_frags: bool = false,
+    replace_all: bool = false,
+    connection: u32 = 0,
+
+    fn molecule(self: *const Replace, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        switch (self.mode) {
+            .core => {
+                var options = self.core_options;
+                options.use_chirality = self.use_chirality;
+                if (try zchem.rgroup.replaceCore(allocator, m, self.query, options)) |r| {
+                    var res = r;
+                    try out.writeAll(try zchem.writeSmiles(allocator, &res, .{}));
+                }
+            },
+            .sidechains => {
+                if (try zchem.rgroup.replaceSidechains(allocator, m, self.query, .{ .use_chirality = self.use_chirality })) |r| {
+                    var res = r;
+                    try out.writeAll(try zchem.writeSmiles(allocator, &res, .{}));
+                }
+            },
+            .delete => {
+                var res = try zchem.rgroup.deleteSubstructs(allocator, m, self.query, .{
+                    .only_frags = self.only_frags,
+                    .use_chirality = self.use_chirality,
+                });
+                try out.writeAll(try zchem.writeSmiles(allocator, &res, .{}));
+            },
+            .substructs => {
+                const products = try zchem.rgroup.replaceSubstructs(allocator, m, self.query, self.replacement.?, .{
+                    .replace_all = self.replace_all,
+                    .connection_point = self.connection,
+                    .use_chirality = self.use_chirality,
+                });
+                for (products, 0..) |*p, i| {
+                    if (i > 0) try out.writeByte(' ');
+                    try out.writeAll(try zchem.writeSmiles(allocator, p, .{}));
+                }
+            },
+        }
+        try self.failed(line, out);
+    }
+
+    fn failed(_: *const Replace, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+/// A query given on the command line: SMARTS, or SMILES used as a molecule.
+fn commandQuery(cli: *Cli, text: []const u8, as_smiles: bool) !zchem.Query {
+    const gpa = cli.init.gpa;
+    var diag: zchem.Diagnostic = .{};
+    if (as_smiles) {
+        var m = zchem.parseSmiles(gpa, text, .{ .smiles_dialect = cli.dialect, .diagnostic = &diag }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return cli.fail("cannot parse SMILES '{s}': {s}", .{ text, diag.message }),
+        };
+        defer m.deinit();
+        return zchem.queryFromMol(gpa, &m);
+    }
+    return zchem.parseSmarts(gpa, text, .{ .diagnostic = &diag }) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return cli.fail("cannot parse SMARTS '{s}': {s}", .{ text, diag.message }),
+    };
+}
+
+fn replaceCommand(cli: *Cli) !u8 {
+    const gpa = cli.init.gpa;
+    var as_smiles = false;
+    var with: ?[]const u8 = null;
+    var handler: Replace = .{ .mode = .core, .query = undefined };
+    while (try cli.nextOption(3)) |option| {
+        if (std.mem.eql(u8, option, "--smiles")) {
+            as_smiles = true;
+        } else if (std.mem.eql(u8, option, "--chirality")) {
+            handler.use_chirality = true;
+        } else if (std.mem.eql(u8, option, "--keep-dummies")) {
+            handler.core_options.replace_dummies = false;
+        } else if (std.mem.eql(u8, option, "--label-by-index")) {
+            handler.core_options.label_by_index = true;
+        } else if (std.mem.eql(u8, option, "--require-dummy-match")) {
+            handler.core_options.require_dummy_match = true;
+        } else if (std.mem.eql(u8, option, "--only-frags")) {
+            handler.only_frags = true;
+        } else if (std.mem.eql(u8, option, "--all")) {
+            handler.replace_all = true;
+        } else if (std.mem.eql(u8, option, "--with")) {
+            with = try cli.value("a SMILES", option);
+        } else if (std.mem.eql(u8, option, "--connection")) {
+            handler.connection = try cli.intValue(u32, "atom index", option);
+        } else return cli.unknownOption(option);
+    }
+    if (cli.n_positional < 2) return cli.fail("needs MODE (core, sidechains, delete, substructs) and QUERY", .{});
+    handler.mode = std.meta.stringToEnum(ReplaceMode, cli.positional[0]) orelse
+        return cli.fail("unknown mode '{s}' (core, sidechains, delete, substructs)", .{cli.positional[0]});
+    var q = try commandQuery(cli, cli.positional[1], as_smiles);
+    defer q.deinit();
+    handler.query = &q;
+    var replacement: ?zchem.Mol = null;
+    defer if (replacement) |*r| r.deinit();
+    if (handler.mode == .substructs) {
+        const text = with orelse return cli.fail("substructs needs --with SMILES", .{});
+        var diag: zchem.Diagnostic = .{};
+        replacement = zchem.parseSmiles(gpa, text, .{ .smiles_dialect = cli.dialect, .diagnostic = &diag }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return cli.fail("cannot parse SMILES '{s}': {s}", .{ text, diag.message }),
+        };
+        if (handler.connection >= replacement.?.numAtoms()) return cli.fail("--connection {d} is not an atom of the replacement", .{handler.connection});
+        handler.replacement = &replacement.?;
+    }
+    const path = if (cli.n_positional > 2) cli.positional[2] else null;
+    return cli.forEachLine(path, .{}, &handler);
+}
+
+const RgdInput = struct {
+    gpa: std.mem.Allocator,
+    mols: std.ArrayList(*zchem.Mol) = .empty,
+    /// Per input line: index into `mols`, or null for a line that failed.
+    lines: std.ArrayList(?usize) = .empty,
+    rests: std.ArrayList([]u8) = .empty,
+
+    fn molecule(self: *RgdInput, _: std.mem.Allocator, m: *zchem.Mol, line: Line, _: *Io.Writer) !void {
+        const copy = try self.gpa.create(zchem.Mol);
+        errdefer self.gpa.destroy(copy);
+        copy.* = try m.clone(self.gpa);
+        errdefer copy.deinit();
+        try self.mols.append(self.gpa, copy);
+        try self.lines.append(self.gpa, self.mols.items.len - 1);
+        try self.rests.append(self.gpa, try self.gpa.dupe(u8, line.rest));
+    }
+
+    fn failed(self: *RgdInput, line: Line, _: *Io.Writer) !void {
+        try self.lines.append(self.gpa, null);
+        try self.rests.append(self.gpa, try self.gpa.dupe(u8, line.rest));
+    }
+
+    fn deinit(self: *RgdInput) void {
+        for (self.mols.items) |m| {
+            m.deinit();
+            self.gpa.destroy(m);
+        }
+        self.mols.deinit(self.gpa);
+        self.lines.deinit(self.gpa);
+        for (self.rests.items) |r| self.gpa.free(r);
+        self.rests.deinit(self.gpa);
+    }
+};
+
+fn rgdCommand(cli: *Cli) !u8 {
+    const gpa = cli.init.gpa;
+    var as_smarts = false;
+    var options: zchem.rgroup_decomp.Options = .{};
+    while (try cli.nextOption(2)) |option| {
+        if (std.mem.eql(u8, option, "--smarts")) {
+            as_smarts = true;
+        } else if (std.mem.eql(u8, option, "--only-match-at-rgroups")) {
+            options.only_match_at_rgroups = true;
+        } else if (std.mem.eql(u8, option, "--keep-hydrogen-rgroups")) {
+            options.remove_all_hydrogen_rgroups = false;
+        } else return cli.unknownOption(option);
+    }
+    if (cli.n_positional == 0) return cli.fail("missing CORE", .{});
+    const text = cli.positional[0];
+    var core = if (as_smarts) blk: {
+        var sdiag: zchem.smarts.Diagnostic = .{};
+        break :blk zchem.rgroup_decomp.Core.fromSmarts(gpa, text, &sdiag) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return cli.fail("cannot parse SMARTS '{s}': {s}", .{ text, sdiag.message }),
+        };
+    } else blk: {
+        var diag: zchem.Diagnostic = .{};
+        var m = zchem.parseSmiles(gpa, text, .{ .smiles_dialect = cli.dialect, .diagnostic = &diag }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return cli.fail("cannot parse SMILES '{s}': {s}", .{ text, diag.message }),
+        };
+        defer m.deinit();
+        break :blk try zchem.rgroup_decomp.Core.fromMol(gpa, &m);
+    };
+    defer core.deinit();
+
+    var input: RgdInput = .{ .gpa = gpa };
+    defer input.deinit();
+    const path = if (cli.n_positional > 1) cli.positional[1] else null;
+    const status = try cli.forEachLine(path, .{}, &input);
+    var result = try zchem.rgroup_decomp.decompose(gpa, &core, input.mols.items, options);
+    defer result.deinit();
+
+    const row_of = try gpa.alloc(?usize, input.mols.items.len);
+    defer gpa.free(row_of);
+    @memset(row_of, null);
+    for (result.rows, 0..) |row, k| row_of[row.index] = k;
+    const out = cli.stdout;
+    try out.writeAll("Core");
+    for (result.labels) |l| try out.print("\tR{d}", .{l});
+    try out.writeByte('\n');
+    for (input.lines.items, input.rests.items) |mi, rest| {
+        const row: ?zchem.rgroup_decomp.Row = if (mi) |i| (if (row_of[i]) |k| result.rows[k] else null) else null;
+        if (row) |r| try out.writeAll(r.core);
+        for (0..result.labels.len) |c| {
+            try out.writeByte('\t');
+            if (row) |r| if (r.groups[c]) |g| try out.writeAll(g);
+        }
+        try out.writeAll(rest);
+        try out.writeByte('\n');
     }
     return status;
 }
