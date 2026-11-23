@@ -76,9 +76,15 @@ const Writer = struct {
     /// Written direction of each bond, followed by one entry per atom for a
     /// hydrogen written out to carry a mark.
     dir: []Dir,
+    /// Which direction variables are in use, indexed like `dir`, and their
+    /// position among those in use.
+    is_var: []bool,
+    var_index: []u32,
     info: ?*const @import("rings.zig").RingInfo = null,
     digit_of: []u32,
     digit_used: std.ArrayList(bool) = .empty,
+    /// No ring closure number below this one is free.
+    first_free_digit: usize = 0,
 
     fn init(arena: Allocator, mol: *const Mol, rank: []const u32, options: Options) Allocator.Error!Writer {
         const n = mol.numAtoms();
@@ -99,8 +105,11 @@ const Writer = struct {
             .sorted_start = try arena.alloc(u32, n + 1),
             .sorted = try arena.alloc(BondIdx, nb * 2),
             .dir = try arena.alloc(Dir, nb + n),
+            .is_var = try arena.alloc(bool, nb + n),
+            .var_index = try arena.alloc(u32, nb + n),
             .digit_of = try arena.alloc(u32, nb),
         };
+        @memset(self.is_var, false);
         @memset(self.visited, false);
         @memset(self.preorder, none);
         @memset(self.parent_bond, none);
@@ -426,13 +435,22 @@ const Writer = struct {
         var constraints: std.ArrayList(Constraint) = .empty;
         var vars: std.ArrayList(u32) = .empty;
         var queue: std.ArrayList(u32) = .empty;
+        // Constraints of each variable: `by_var[first[v]..first[v + 1]]`,
+        // with `v` counted along `vars`.
+        var first: std.ArrayList(u32) = .empty;
+        var by_var: std.ArrayList(u32) = .empty;
+        const var_index = self.var_index;
         var attempts: usize = 0;
         while (true) : (attempts += 1) {
             constraints.clearRetainingCapacity();
+            for (vars.items) |v| {
+                self.is_var[v] = false;
+                self.dir[v] = .unset;
+            }
             vars.clearRetainingCapacity();
-            @memset(self.dir, .unset);
             for (ends) |end| {
-                if (end.carrier != none and std.mem.indexOfScalar(u32, vars.items, end.carrier) == null) {
+                if (end.carrier != none and !self.is_var[end.carrier]) {
+                    self.is_var[end.carrier] = true;
                     try vars.append(self.arena, end.carrier);
                 }
             }
@@ -457,22 +475,50 @@ const Writer = struct {
             }
             // Two marks on the same atom point to opposite sides.
             for (ends) |end| {
-                var first: u32 = none;
-                for (vars.items) |v| {
-                    const at_end = if (self.isHydrogenVar(v))
-                        self.varFrom(v) == end.atom
-                    else
-                        v != end.bond and (bonds[v].begin == end.atom or bonds[v].end == end.atom);
-                    if (!at_end) continue;
-                    if (first == none) {
-                        first = v;
-                        continue;
-                    }
-                    const ff = self.varFrom(first) != end.atom;
+                // The marks at this atom in the order they are written.
+                var at_end: [8]u32 = undefined;
+                var n_at_end: usize = 0;
+                for (self.mol.bondsOf(end.atom)) |bi| {
+                    if (bi == end.bond or !self.is_var[bi] or n_at_end == at_end.len) continue;
+                    at_end[n_at_end] = bi;
+                    n_at_end += 1;
+                }
+                const h = self.hydrogenVar(end.atom);
+                if (self.is_var[h] and n_at_end < at_end.len) {
+                    at_end[n_at_end] = h;
+                    n_at_end += 1;
+                }
+                if (n_at_end < 2) continue;
+                std.sort.insertion(u32, at_end[0..n_at_end], KeyCtx{ .w = self }, KeyCtx.lessThan);
+                const lead = at_end[0];
+                const ff = self.varFrom(lead) != end.atom;
+                for (at_end[1..n_at_end]) |v| {
                     const fb = self.varFrom(v) != end.atom;
-                    try constraints.append(self.arena, .{ .a = first, .b = v, .differ = !(ff != fb) });
+                    try constraints.append(self.arena, .{ .a = lead, .b = v, .differ = !(ff != fb) });
                 }
             }
+
+            // Index the constraints by variable, keeping their order.
+            for (vars.items, 0..) |v, k| var_index[v] = @intCast(k);
+            first.clearRetainingCapacity();
+            try first.appendNTimes(self.arena, 0, vars.items.len + 1);
+            for (constraints.items) |c| {
+                first.items[var_index[c.a] + 1] += 1;
+                if (c.b != c.a) first.items[var_index[c.b] + 1] += 1;
+            }
+            for (1..first.items.len) |k| first.items[k] += first.items[k - 1];
+            try by_var.resize(self.arena, first.items[vars.items.len]);
+            for (constraints.items, 0..) |c, ci| {
+                by_var.items[first.items[var_index[c.a]]] = @intCast(ci);
+                first.items[var_index[c.a]] += 1;
+                if (c.b == c.a) continue;
+                by_var.items[first.items[var_index[c.b]]] = @intCast(ci);
+                first.items[var_index[c.b]] += 1;
+            }
+            // Filling moved every start to the next one; shift them back.
+            var k = vars.items.len;
+            while (k > 0) : (k -= 1) first.items[k] = first.items[k - 1];
+            first.items[0] = 0;
 
             // Propagate, starting each component from its first written mark.
             var conflict: ?Constraint = null;
@@ -484,8 +530,10 @@ const Writer = struct {
                 var head: usize = 0;
                 while (head < queue.items.len) : (head += 1) {
                     const cur = queue.items[head];
-                    for (constraints.items) |c| {
-                        const other = if (c.a == cur) c.b else if (c.b == cur) c.a else continue;
+                    const cur_index = var_index[cur];
+                    for (by_var.items[first.items[cur_index]..first.items[cur_index + 1]]) |ci| {
+                        const c = constraints.items[ci];
+                        const other = if (c.a == cur) c.b else c.a;
                         const want: Dir = if (c.differ == (self.dir[cur] == .up)) .down else .up;
                         if (self.dir[other] == .unset) {
                             self.dir[other] = want;
@@ -664,15 +712,23 @@ const Writer = struct {
         }
     }
 
+    /// The lowest ring closure number not in use.
     fn allocDigit(self: *Writer) Allocator.Error!u32 {
-        for (self.digit_used.items, 0..) |used, i| {
-            if (!used) {
-                self.digit_used.items[i] = true;
-                return @intCast(i + 1);
-            }
+        const used = self.digit_used.items;
+        var i = self.first_free_digit;
+        while (i < used.len and used[i]) i += 1;
+        self.first_free_digit = i + 1;
+        if (i == used.len) {
+            try self.digit_used.append(self.arena, true);
+        } else {
+            used[i] = true;
         }
-        try self.digit_used.append(self.arena, true);
-        return @intCast(self.digit_used.items.len);
+        return @intCast(i + 1);
+    }
+
+    fn freeDigit(self: *Writer, digit: u32) void {
+        self.digit_used.items[digit - 1] = false;
+        self.first_free_digit = @min(self.first_free_digit, digit - 1);
     }
 
     /// Writes an atom followed by its ring closure digits.
@@ -687,7 +743,7 @@ const Writer = struct {
         }
         // Digits closed here become free only after this atom, so the same
         // digit is never closed and reopened on one atom.
-        for (self.closings[idx].items) |bi| self.digit_used.items[self.digit_of[bi] - 1] = false;
+        for (self.closings[idx].items) |bi| self.freeDigit(self.digit_of[bi]);
         switch (self.dir[self.hydrogenVar(idx)]) {
             .unset => {},
             .up => try self.out.appendSlice(self.arena, "(/[H])"),

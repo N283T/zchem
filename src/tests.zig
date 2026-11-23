@@ -307,3 +307,59 @@ test "errors" {
     try testing.expectError(error.InvalidSmiles, zchem.parseSmiles(testing.allocator, "CC(", .{ .diagnostic = &diag }));
     try testing.expect(diag.pos != null);
 }
+
+/// `unit` repeated `count` times between `head` and `tail`.
+fn repeated(head: []const u8, unit: []const u8, count: usize, tail: []const u8) ![]u8 {
+    const out = try testing.allocator.alloc(u8, head.len + unit.len * count + tail.len);
+    @memcpy(out[0..head.len], head);
+    for (0..count) |i| @memcpy(out[head.len + i * unit.len ..][0..unit.len], unit);
+    @memcpy(out[out.len - tail.len ..], tail);
+    return out;
+}
+
+test "large inputs take time in proportion to their size" {
+    const allocator = testing.allocator;
+    {
+        // Kekulization: each search for a double bond partner must only
+        // cost what it looks at, not the size of the whole input.
+        const benzenes = try repeated("c1ccccc1", ".c1ccccc1", 499, "");
+        defer allocator.free(benzenes);
+        const got = try canon(benzenes);
+        defer allocator.free(got);
+        try testing.expectEqualStrings(benzenes, got);
+    }
+    {
+        // Ranking: a chain is refined two atoms per round. Writer: every
+        // double bond shares its direction marks with the next one.
+        const polyene = try repeated("C", "/C=C", 1000, "/C");
+        defer allocator.free(polyene);
+        const got = try canon(polyene);
+        defer allocator.free(got);
+        try testing.expectEqualStrings(polyene, got);
+    }
+    {
+        const peptide = try repeated("", "N[C@@H](C)C(=O)", 400, "O");
+        defer allocator.free(peptide);
+        const got = try canon(peptide);
+        defer allocator.free(got);
+        const again = try canon(got);
+        defer allocator.free(again);
+        try testing.expectEqualStrings(got, again);
+        try testing.expectEqual(@as(usize, 400), std.mem.count(u8, got, "[C@"));
+    }
+}
+
+test "many fragments with ring stereo" {
+    // Each copy is settled on its own, so the result is that of one copy.
+    const allocator = testing.allocator;
+    const one = try canon("C[C@H]1CC[C@@H](C)CC1");
+    defer allocator.free(one);
+    const input = try repeated("C[C@H]1CC[C@@H](C)CC1", ".C[C@@H]1CC[C@H](C)CC1", 99, "");
+    defer allocator.free(input);
+    const got = try canon(input);
+    defer allocator.free(got);
+    var parts = std.mem.splitScalar(u8, got, '.');
+    var n: usize = 0;
+    while (parts.next()) |part| : (n += 1) try testing.expectEqualStrings(one, part);
+    try testing.expectEqual(@as(usize, 100), n);
+}
