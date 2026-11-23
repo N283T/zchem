@@ -844,3 +844,33 @@ test "a molecule as query compares element, charge and bond order only" {
     });
     try expectCounts("*c1ccccc1.[2*]C", .smiles, .{}, &.{ .{ "*", 2 }, .{ "[2*]", 2 }, .{ "[3*]", 1 }, .{ "*C", 2 } });
 }
+
+test "AtomTest classifies atoms by recursive environments" {
+    var mol = try root.parseSmiles(testing.allocator, "CC(=O)OCc1ccccc1", .{});
+    defer mol.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var target = try Target.init(arena.allocator(), &mol);
+
+    const cases = [_]struct { pattern: []const u8, atoms: []const AtomIdx }{
+        .{ .pattern = "[$(C=O)]", .atoms = &.{1} },
+        .{ .pattern = "[$([CH2]c)]", .atoms = &.{4} },
+        .{ .pattern = "[$(O(C)C)]", .atoms = &.{3} },
+        // The environment is anchored at its first atom: the carbon next to
+        // an aromatic atom, not that atom's aromatic neighbours.
+        .{ .pattern = "[$(*a);!c]", .atoms = &.{4} },
+        .{ .pattern = "[$(c(:a):a);$(cC)]", .atoms = &.{5} },
+    };
+    for (cases) |c| {
+        errdefer std.debug.print("pattern: {s}\n", .{c.pattern});
+        var q = try root.parseSmarts(testing.allocator, c.pattern, .{});
+        defer q.deinit();
+        var atom_test = try AtomTest.init(arena.allocator(), &target, &q);
+        var found: std.ArrayList(AtomIdx) = .empty;
+        defer found.deinit(testing.allocator);
+        for (0..mol.numAtoms()) |i| {
+            if (try atom_test.matches(@intCast(i))) try found.append(testing.allocator, @intCast(i));
+        }
+        try testing.expectEqualSlices(AtomIdx, c.atoms, found.items);
+    }
+}

@@ -2,11 +2,11 @@
 //! (`MACCSkeys.GenMACCSKeys`, `Fingerprints/MACCS.cpp`).
 //!
 //! The fingerprint has 167 bits; bit `n` is key `n` and bit 0 is never set.
-//! Keys 1 (isotope) and those RDKit leaves undefined stay zero as well.
-//! Most keys ask whether a SMARTS pattern occurs, some whether it occurs
-//! more than a number of times (counting sets of atoms, not mappings), a
-//! few are element tests, and two are computed directly: key 125 (more than
-//! one aromatic ring) and key 166 (more than one fragment).
+//! Neither is key 1 (isotope), which RDKit does not implement. Most keys ask
+//! whether a SMARTS pattern occurs, some whether it occurs more than a
+//! number of times (counting sets of atoms, not mappings), a few are element
+//! tests, and two are computed directly: key 125 (more than one aromatic
+//! ring) and key 166 (more than one fragment).
 //!
 //! Key 125 counts rings over zchem's relevant cycles where RDKit counts over
 //! its symmetrized SSSR; see `descriptors.aromaticRingCount`.
