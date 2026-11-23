@@ -305,6 +305,57 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
   accepts them: a nitrogen with a dative bond to a metal, or a ring carbon
   whose two ring neighbours differ only by where a charge is drawn.
 
+### 2D coordinates
+
+`compute2DCoords` is zchem's own layout, written to the same recipe as
+RDKit's depictor (regular polygons for rings, ring systems assembled ring by
+ring, zigzag chains, substituents in the widest free angle, a clean-up pass
+that flips and rotates substituents) but not from its code. The coordinates
+are not RDKit's and are not meant to be; what is checked is that the drawing
+carries the molecule. Differences worth knowing:
+
+- No template library. RDKit draws many bridged and caged ring systems from
+  stored coordinates; zchem places the atoms of a bridge on an arc inside or
+  outside the ring it spans, compares the result with a stress-majorized
+  layout when it has overlaps, and knows one special case, the adamantane
+  skeleton. Bridged systems and cages are valid drawings rather than the
+  familiar ones.
+- A trans double bond in a ring of eight or more atoms is drawn by folding
+  one of its atoms into the ring. RDKit has its own machinery for
+  macrocycles.
+- Choices between equivalent atoms are made from a graph invariant, not from
+  atom indices, so that the drawing does not depend on the order of the
+  atoms. This holds for most molecules, not all: 95% of 2,974 CCD molecules
+  written as two random SMILES gave the same drawing up to rotation and
+  reflection. The clean-up pass breaks ties by atom index.
+- Where more neighbours meet at an atom than fit at one bond length (more
+  than ten), every second or third bond is drawn longer.
+- Each fragment is turned so that its long axis is horizontal; fragments are
+  set side by side, largest first, and wrapped into rows when there are more
+  than eight.
+
+`scripts/compare_depict.py` sends every SMILES through the drawing and back.
+Over the CCD (49,324 molecules zchem reads): zchem reads all but 4 of its own
+blocks back as the molecule it drew, and reports those 4 when writing. RDKit
+reads every block; for 91 it arrives at an InChI other than the one it gets
+from the SMILES, in the stereo layers only, and all 91 fall into classes
+described elsewhere in this document:
+
+- 79 are molecules for which RDKit's own depiction does not survive the same
+  round trip in RDKit (see "Molfile: cis/trans labels RDKit keeps but does
+  not write": porphyrins, quinone methides and the like);
+- 14 are molecules the two toolkits read differently from the SMILES
+  already, so that zchem reads RDKit's drawing as a different molecule too
+  (see "Lone-pair stereocentres with a ring-closure digit": sulfonium,
+  selenonium and arsine centres in rings, and one corrin);
+- 1 is among the 4 that zchem reports.
+
+The 4 are stereocentres zchem accepts in SMILES but no reader takes from a
+wedge: a selenoxide and three metal centres with a double bond to oxygen
+(`C[Se@@](=O)CC[C@@H](C(=O)O)N`). A wedge at an atom with a double bond is
+read for phosphorus and sulfur only, by RDKit and by zchem's Molfile reader
+alike.
+
 ## Known gaps (not intended)
 
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
@@ -354,9 +405,17 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
   moves such a hydrogen's mark onto the neighbouring bond again, so in a few
   densely conjugated molecules it reads the unspecified bond as specified
   from zchem's output; zchem reads its own output correctly.
-- A molecule read from SMILES has no coordinates, and zchem cannot generate
-  them. Its Molfile has every atom at the origin and carries no stereo; only
-  the chiral flag in the counts line says that there was some.
+- 2D drawings of bridged ring systems, cages and metal clusters are valid
+  but crowded: an atom lies on top of a bond it does not belong to (closer
+  than 0.15 bond lengths) in 334 of 49,324 CCD molecules, most of them
+  bridged bicycles, metal clusters and spiro centres next to a ring fusion.
+  No two atoms come closer than 0.3 bond lengths in any of them; 14
+  metal-oxo clusters have bonds shorter than half or longer than twice the
+  normal length.
+- Molecules that cannot be drawn without overlap at one bond length (a
+  dendrimer of several thousand atoms, forty ligands on one atom) get a
+  drawing with atoms on top of each other; the clean-up pass stops after a
+  fixed amount of work.
 - Cage atoms read from 3D coordinates keep redundant chirality marks. Every
   bridgehead of an adamantane or quinuclidine derivative has four different
   neighbours in a geometry that could not be otherwise; the test "does
@@ -366,7 +425,8 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
   keeps a different set of marks.
 - A chiral centre is written as a wedge only if some single bond at it can
   carry one in the given drawing; with a neighbour drawn on top of another
-  the centre is written without stereo.
+  the centre is written without stereo. `molfile.WriteOptions.diagnostic`
+  counts such centres, and `zchem convert` reports them.
 - Enhanced stereo (V3000 `STERAC`/`STEREL` collections), atropisomers, the
   atom parity field, S-groups and atom aliases are not read; the first means
   every wedge is read as absolute configuration.

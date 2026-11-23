@@ -34,11 +34,11 @@ instead of copying it.
   radicals, atom maps, coordinates, chirality from wedge bonds or 3D
   geometry, cis/trans from atom positions, SD data fields
 - Molfile and SD file writing (V2000, V3000 where needed), kekulized, with
-  wedge bonds derived from the stereo when the molecule has 2D coordinates
-
-There is no coordinate generation yet: a molecule read from SMILES is written
-to a Molfile with all atoms at the origin, which cannot carry its
-stereochemistry.
+  wedge bonds derived from the stereo
+- 2D coordinate generation: ring systems from regular polygons, chains as a
+  zigzag, cis/trans double bonds drawn as marked, a clean-up pass for
+  collisions. A molecule without coordinates (read from SMILES) is drawn
+  when it is written to a Molfile, so its stereo survives
 
 ## Command line
 
@@ -78,7 +78,10 @@ zig-out/bin/zchem convert --in smi --out sdf < molecules.smi > molecules.sdf
 
 `zchem convert` picks the formats from the file extensions (`.smi`, `.sdf`,
 `.mol`) or from `--in` and `--out`. Records that cannot be read are reported
-on standard error and skipped. See `zchem --help` for options.
+on standard error and skipped. Molecules read from SMILES are drawn in 2D for
+SD output, with wedge bonds for their stereocentres; stereo the drawing
+cannot show is reported on standard error, and `--no-coords` writes all atoms
+at the origin instead. See `zchem --help` for options.
 
 `ccd` builds every component of a file in the wwPDB Chemical Component
 Dictionary format from its atom and bond tables, with stereo read from the
@@ -198,6 +201,22 @@ block, and RDKit reads every 2D block zchem writes as the same molecule.
 zchem's reading differs from RDKit's for 32 2D and 13 3D blocks, in the
 classes described in the differences document (lone-pair centres in SMILES,
 non-tetrahedral metal centres, cage atoms in 3D).
+
+`scripts/compare_depict.py` tests the 2D layout: every SMILES is drawn by
+zchem and written as a Mol block, which zchem and RDKit read back.
+
+```bash
+uv run scripts/compare_depict.py molecules.smi
+```
+
+Of the 49,324 CCD molecules zchem reads, it gets 49,320 back from its own
+drawing unchanged; the other four have a stereocentre that no wedge can
+express, and are reported when written. RDKit reads every block, and for all
+but 91 to the InChI it derives from the SMILES; those 91 are cases where the
+toolkits disagree about the SMILES or where RDKit's own drawing does not
+survive the round trip either. No drawing has two atoms closer than 0.3 bond
+lengths; in 334, mostly bridged ring systems and metal clusters, an atom
+lies on a bond it does not belong to.
 
 ## Performance
 
