@@ -8,8 +8,8 @@
 #
 # Needs PostgreSQL 18 on PATH (`pixi run test` in pg/ provides it) and the
 # extension built into zig-out/pg (`zig build pg -Dpg-config=...`). The
-# cluster lives in work/pgtest, listens on a Unix socket only, and is removed
-# afterwards.
+# cluster lives in work/pgtest, listens on a Unix socket only (in a temporary
+# directory), and is removed afterwards.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -27,12 +27,15 @@ if [[ -f "$cluster/data/postmaster.pid" ]]; then
     pg_ctl -D "$cluster/data" -m immediate stop >/dev/null 2>&1 || true
 fi
 rm -rf "$cluster"
-mkdir -p "$cluster/socket"
+mkdir -p "$cluster"
+# A Unix socket path is limited to about 100 bytes, less than a deep
+# checkout leaves: the socket gets a short directory of its own.
+socket="$(mktemp -d "${TMPDIR:-/tmp}/zchem-pg.XXXXXX")"
 initdb -D "$cluster/data" -U postgres --auth=trust --no-sync --locale=C --encoding=UTF8 >/dev/null
 
 cat >> "$cluster/data/postgresql.conf" <<CONF
 listen_addresses = ''
-unix_socket_directories = '$cluster/socket'
+unix_socket_directories = '$socket'
 extension_control_path = '$prefix/share:\$system'
 dynamic_library_path = '$prefix/lib:\$libdir'
 fsync = off
@@ -43,10 +46,11 @@ pg_ctl -D "$cluster/data" -l "$cluster/log" -w start >/dev/null
 stop() {
     pg_ctl -D "$cluster/data" -m fast stop >/dev/null 2>&1 || true
     rm -rf "$cluster"
+    rmdir "$socket" 2>/dev/null || true
 }
 trap stop EXIT
 
-export PGHOST="$cluster/socket" PGUSER=postgres PGDATABASE=postgres
+export PGHOST="$socket" PGUSER=postgres PGDATABASE=postgres
 
 if [[ "${1:-}" == "--keep" ]]; then
     shift

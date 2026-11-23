@@ -152,9 +152,9 @@ fingerprint and Crippen tables.
 - Sizes are bounded so that recursion cannot exhaust the stack: a pattern
   has at most 4,096 atoms, a SMARTS 32,768 characters, 32 levels of `$(`
   and 1,024 terms per bracket. `substruct_count` counts up to 1,000. A
-  Morgan fingerprint is refused when its working memory, which grows with
-  the square of the molecule, would pass 1 GB (about 20,000 atoms at
-  radius 2).
+  Morgan fingerprint may use 1 GB of working memory, which only a lattice
+  or cage of tens of thousands of atoms at a large radius reaches (a chain
+  of 100,000 atoms at radius 32 takes 150 MB).
 - btree entries are limited to about 2.7 kB by PostgreSQL, so a primary key
   or unique index on a `mol` column fails for molecules beyond roughly 350
   heavy atoms. Use `CREATE UNIQUE INDEX ON t (md5(m::text))` there.
