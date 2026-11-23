@@ -24,6 +24,10 @@ salt.charge_parent().to_smiles()  # 'CC(=O)O': largest fragment, neutralized
 salt.fragments(), salt.largest_fragment(), salt.uncharge()
 ```
 
+`zchem.Reaction("[C:1][OH]>>[C:1]Cl").run(mol)` applies a reaction SMARTS and
+returns the product sets; `mol.normalize()` rewrites functional groups as
+RDKit's normalizer does; `mol.to_smiles(cx=True)` writes CXSMILES.
+
 `mol.to_svg(highlight=match)` draws the molecule, and in Jupyter a `Mol` shows
 as its drawing.
 
