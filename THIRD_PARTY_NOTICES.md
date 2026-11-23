@@ -62,6 +62,19 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
 - The E-state atom types and indices of `src/mordred/estate.zig` and
   `src/mordred/moe.zig` are those of `rdkit/Chem/EState` (`AtomTypes.py`,
   `EState.py`, `EState_VSA.py`).
+- `src/align.zig` follows `Code/Numerics/Alignment/AlignPoints.cpp` (the
+  quaternion superposition and its residual) and
+  `Code/GraphMol/MolAlign/AlignMolecules.cpp` (`AlignMol`, `GetBestRMS`,
+  `CalcRMS`, the symmetrization of conjugated terminal groups); the
+  RMSD pruning of `embed.embedMultiple` follows `_isConfFarFromRest` and
+  `getMolSelfMatches` in `Code/GraphMol/DistGeomHelpers/Embedder.cpp`.
+- `src/descriptors3d.zig` follows `Code/GraphMol/Descriptors/PMI.cpp` and
+  the inertia and gyration tensors of
+  `Code/GraphMol/MolTransforms/MolTransforms.cpp`; its PBF follows
+  `Code/GraphMol/Descriptors/PBF.cpp` (see the notice of the Institute of
+  Cancer Research below).
+- `hydrogens.addHsWithCoords` is a port of `setTerminalAtomCoords` in
+  `Code/GraphMol/AddHs.cpp`.
 
 RDKit is distributed under the BSD 3-Clause License:
 
@@ -137,5 +150,44 @@ DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
 SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Plane of best fit (RDKit `PBF.cpp`)
+
+The PBF descriptor of `src/descriptors3d.zig` follows the RDKit file
+`Code/GraphMol/Descriptors/PBF.cpp`, written by Nicholas Firth (Firth,
+Brown and Blagg, J. Chem. Inf. Model. 2012, 52, 2516-2525), which carries
+this notice:
+
+```
+Copyright (c) 2012, Institue of Cancer Research.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following
+      disclaimer in the documentation and/or other materials provided
+      with the distribution.
+    * Neither the name of Institue of Cancer Research.
+      nor the names of its contributors may be used to endorse or promote
+      products derived from this software without specific prior written
+      permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```

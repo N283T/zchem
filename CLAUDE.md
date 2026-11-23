@@ -73,6 +73,24 @@ as relevant.
   with chirality constraints, a 3D stage with chair and staggered torsions,
   UFF, and a check of the stereo read back from the result
 - `scripts/compare_embed.py` — UFF energies and conformers against RDKit
+- `embed.embedMultiple` — a `ConformerSet`: conformer k from round k of the
+  embedder (its own seed), each optimized, sorted by energy, pruned by
+  heavy-atom RMSD over the symmetries; `zchem embed --all --prune-rms T`.
+  `embed` must stay byte-identical for a given seed
+- `src/align.zig` — superposition (`zchem.alignment`; `align` is a keyword):
+  `alignPoints` (RDKit's quaternion `AlignPoints`), `alignMol`,
+  `findMatches` (probe as a substructure of the reference, all maps,
+  terminal groups symmetrized), `bestAlignment` / `bestRms` (`GetBestRMS`),
+  `bestRmsInPlace` (`CalcRMS`); `zchem rms`
+- `src/small_eigen.zig` — Jacobi eigen-solver for 3 x 3 and 4 x 4 symmetric
+  matrices
+- `src/descriptors3d.zig` — RDKit's `Descriptors3D` (PMI, NPR, radius of
+  gyration, inertial shape factor, eccentricity, asphericity, spherocity,
+  PBF); `zchem desc3d`
+- `hydrogens.addHsWithCoords` — `addHs` with each hydrogen placed from the
+  coordinates (RDKit's `setTerminalAtomCoords`); `zchem addhs`
+- `scripts/compare_3d.py` — 3D descriptors, RMSD, hydrogen placement and
+  conformer sets against RDKit
 - `src/molfile.zig` — MDL Molfile reader and writer (V2000, V3000)
 - `src/sdf.zig` — SD file record reader and writer
 - `src/depict.zig` — 2D coordinate generation (`compute2DCoords`); the
@@ -372,6 +390,20 @@ run are in `docs/rdkit-differences.md` ("3D
 coordinates"). The unit tests of `forcefield/uff.zig` compare against
 RDKit's energies in `src/testdata/uff_reference.sdf`; that file only needs
 regenerating for a new RDKit release.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_3d.py --brief work/ccd_openeye.smi
+```
+
+2,000 organic molecules (H, B, C, N, O, F, Si, P, S, Cl, Br, I; at most 50
+heavy atoms; about five minutes). Every descriptor column and
+`identity_all`, `identity_heavy`, `h_layout` must stay at 0;
+`best_heavy`, `inplace_heavy` and `h_coords` at 1 (a P(V)-H whose hydrogen
+RDKit's `RemoveHs` keeps and zchem places again; see "Alignment, RMSD, conformer sets and 3D descriptors"
+in `docs/rdkit-differences.md`). For the conformer sets (200 molecules,
+`--conformers 10 --prune-rms 0.5`) `nondeterministic`, `prune_violations`,
+`stereo_changed` and `embed_failed` must stay at 0.
 
 ```bash
 uv run scripts/compare_cxsmiles.py --brief work/ccd_openeye.smi

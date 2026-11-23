@@ -79,6 +79,13 @@ instead of copying it.
   atoms, distance geometry with the stereo of the input enforced and
   checked, then a UFF optimization; what RDKit's `EmbedMolecule` and
   `UFFOptimizeMolecule` do, without the torsion-angle preferences of ETKDG
+- Conformer sets, alignment and shape (`zchem.embed.embedMultiple`,
+  `zchem.alignment`, `zchem.descriptors3d`, `zchem embed --all`,
+  `zchem rms`, `zchem desc3d`, `zchem addhs`): several conformers per
+  molecule pruned by symmetry-aware RMSD, superposition and RMSD as in
+  RDKit's `AlignMol`, `GetBestRMS` and `CalcRMS`, RDKit's 3D descriptors
+  (PMI, NPR, radius of gyration, PBF and the rest), and hydrogens placed on
+  existing coordinates (`hydrogens.addHsWithCoords`)
 - The Universal Force Field (`zchem.forcefield.uff`, `zchem uff`): RDKit's
   atom typing and terms, with energies that agree with RDKit's to 10^-3
   kcal/mol, analytic gradients and a BFGS minimizer
@@ -183,6 +190,10 @@ zig-out/bin/zchem embed --seed 7 --conformers 10 molecules.smi   # the best of t
 zig-out/bin/zchem embed --no-optimize molecules.smi              # distance geometry only
 zig-out/bin/zchem uff alanine.sdf                  # energy, its terms and the atom types, as TSV
 zig-out/bin/zchem uff --optimize ligands.sdf       # the records with their geometry optimized
+zig-out/bin/zchem embed --conformers 20 --all --prune-rms 0.5 molecules.smi  # a pruned conformer set
+zig-out/bin/zchem desc3d conformers.sdf            # PMI1-3, NPR1-2, ..., PBF as TSV
+zig-out/bin/zchem rms --heavy ref.sdf probe.sdf    # best RMSD over the symmetries, record by record
+zig-out/bin/zchem addhs heavy_atoms.sdf            # hydrogens placed on existing coordinates
 ```
 
 The same seed gives the same coordinates. A conformer is only written when
@@ -575,6 +586,11 @@ average). zchem took 50 to 60% of the time of RDKit's `EmbedMolecule` plus
 [docs/rdkit-differences.md](docs/rdkit-differences.md) for what differs by
 design: no torsion-angle preferences as in ETKDG, chairs and stretched
 chains instead.
+
+`scripts/compare_3d.py` checks the 3D descriptors, RMSD and hydrogen
+placement on conformers RDKit makes, and zchem's conformer sets for
+determinism, pruning and stereo (see "Alignment, RMSD, conformer sets and
+3D descriptors" in [docs/rdkit-differences.md](docs/rdkit-differences.md)).
 
 `scripts/compare_standardize.py` runs every standardization operation in
 zchem and in RDKit's `rdMolStandardize` and compares the results, on the

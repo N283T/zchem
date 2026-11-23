@@ -64,6 +64,10 @@ pub const forcefield = @import("forcefield.zig");
 pub const embed = @import("embed.zig");
 pub const mordred = @import("mordred.zig");
 pub const mcs = @import("mcs.zig");
+/// Superposition and RMSD (`align.zig`; `align` is a keyword).
+pub const alignment = @import("align.zig");
+pub const small_eigen = @import("small_eigen.zig");
+pub const descriptors3d = @import("descriptors3d.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
