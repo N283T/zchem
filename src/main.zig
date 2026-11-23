@@ -17,6 +17,8 @@ const usage_text =
     \\  zchem standardize [options] [FILE]
     \\  zchem scaffold [--generic] [FILE]
     \\  zchem depict [options] [FILE]
+    \\  zchem embed [options] [FILE]
+    \\  zchem uff [options] [FILE.sdf]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -41,6 +43,14 @@ const usage_text =
     \\           --generic makes every atom carbon and every bond single. A
     \\           molecule without rings has an empty scaffold.
     \\  depict   Draw each molecule as SVG, one <svg> element after another.
+    \\  embed    Generate a 3D conformer of each molecule, with explicit
+    \\           hydrogens, and write them as an SD file: distance geometry,
+    \\           then a UFF optimization.
+    \\  uff      Read an SD file with 3D coordinates and explicit hydrogens
+    \\           and write the UFF energy of each record in kcal/mol, in
+    \\           total and by kind of term, with the atom types (a type
+    \\           followed by "?" has no parameters), as a tab-separated
+    \\           table with a header line.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -49,7 +59,7 @@ const usage_text =
     \\on a line (a name or other columns) is copied through unchanged after
     \\the output for that line.
     \\
-    \\Option for every command that reads SMILES (all but ccd):
+    \\Option for every command that reads SMILES (all but ccd and uff):
     \\  --smiles-dialect D  opensmiles (default) or rdkit. Use rdkit for
     \\                      SMILES written by RDKit: it reads a stereocentre
     \\                      with three neighbours, a lone pair and exactly one
@@ -149,6 +159,28 @@ const usage_text =
     \\  --background COLOR  Fill behind the drawing (default: transparent)
     \\  --no-color          One colour, taken from the surrounding text
     \\  --methyl            Label terminal carbon atoms
+    \\
+    \\Options for embed:
+    \\  --seed N          Seed of the random numbers (default 42). The same
+    \\                    seed gives the same coordinates
+    \\  --no-optimize     Write the result of distance geometry as it is
+    \\  --conformers N    Generate N conformers and write the one with the
+    \\                    lowest UFF energy (default 1)
+    \\  --max-iters N     Iterations of the UFF optimization (default 1000)
+    \\  --max-attempts N  Attempts per fragment (default: ten per atom,
+    \\                    between 30 and 200)
+    \\  --verbose         Report the attempts and the final energy of every
+    \\                    molecule on standard error
+    \\
+    \\The record title is the text after the SMILES. A molecule for which no
+    \\conformer with the stereo of the SMILES is found is reported on standard
+    \\error and left out; the exit status is then 2.
+    \\
+    \\Options for uff:
+    \\  --optimize        Write the records with their geometry optimized as
+    \\                    an SD file, with the fields UFF_ENERGY and
+    \\                    UFF_CONVERGED, instead of the table
+    \\  --max-iters N     Iterations of the optimization (default 200)
     \\
     \\Options for ccd:
     \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
@@ -300,7 +332,7 @@ const Cli = struct {
                 return error.Help;
             }
             if (std.mem.eql(u8, arg, dialect_option)) {
-                if (std.mem.eql(u8, self.name, "ccd")) return self.unknownOption(arg);
+                if (std.mem.eql(u8, self.name, "ccd") or std.mem.eql(u8, self.name, "uff")) return self.unknownOption(arg);
                 const text = if (self.next_arg < self.args.len) self.args[self.next_arg] else null;
                 self.dialect = try dialectValue(self.stderr, self.name, text) orelse return error.Usage;
                 self.next_arg += 1;
@@ -1694,6 +1726,66 @@ fn uffCommand(cli: *Cli) !u8 {
     return if (failures > 0) 2 else 0;
 }
 
+const Embed = struct {
+    stderr: *Io.Writer,
+    options: zchem.embed.Options = .{},
+    verbose: bool = false,
+    failures: usize = 0,
+
+    pub fn molecule(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var diag: zchem.embed.Diagnostic = .{};
+        var options = self.options;
+        options.diagnostic = &diag;
+        var conformer = zchem.embed.embed(allocator, mol, options) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.EmbedFailed => {
+                self.failures += 1;
+                try self.stderr.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
+                return;
+            },
+        };
+        if (self.verbose) {
+            try self.stderr.print("line {d}: attempts {d} (minimization {d}, tetrahedral {d}, chirality {d}, stereo check {d}), optimized {}, converged {}, energy {d:.4}\n", .{
+                line.number,              diag.attempts,  diag.failed_minimization, diag.failed_tetrahedral, diag.failed_chirality,
+                diag.failed_stereo_check, diag.optimized, diag.converged,           diag.energy,
+            });
+        }
+        if (self.options.optimize and !diag.optimized) {
+            try self.stderr.print("line {d}: not optimized, geometry from distance geometry: {s}\n", .{ line.number, line.smiles });
+        }
+        var writer = zchem.SdfWriter.init(allocator, out);
+        writer.generate_coords = false;
+        writer.write(&conformer, std.mem.trim(u8, line.rest, " \t"), &.{}) catch |err| switch (err) {
+            error.UnsupportedBondOrder => {
+                self.failures += 1;
+                try self.stderr.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
+            },
+            else => return err,
+        };
+    }
+
+    pub fn failed(_: *Embed, _: Line, _: *Io.Writer) !void {}
+};
+
+/// `zchem embed`: a 3D conformer of each SMILES, as an SD file.
 fn embedCommand(cli: *Cli) !u8 {
-    return cli.fail("not implemented", .{});
+    var handler: Embed = .{ .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--seed")) {
+            handler.options.seed = try cli.intValue(u64, "seed", option);
+        } else if (std.mem.eql(u8, option, "--no-optimize")) {
+            handler.options.optimize = false;
+        } else if (std.mem.eql(u8, option, "--verbose")) {
+            handler.verbose = true;
+        } else if (std.mem.eql(u8, option, "--conformers")) {
+            handler.options.conformers = try cli.intValue(u32, "number of conformers", option);
+        } else if (std.mem.eql(u8, option, "--max-attempts")) {
+            handler.options.max_attempts = try cli.intValue(u32, "number of attempts", option);
+        } else if (std.mem.eql(u8, option, "--max-iters")) {
+            handler.options.max_iterations = try cli.intValue(u32, "number of iterations", option);
+        } else return cli.unknownOption(option);
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
 }

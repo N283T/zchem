@@ -1,0 +1,1987 @@
+//! 3D coordinate generation by distance geometry, followed by a UFF
+//! clean-up: the job of RDKit's `EmbedMolecule` and `UFFOptimizeMolecule`.
+//!
+//! The steps follow RDKit's embedder (`Code/DistGeom`,
+//! `Code/GraphMol/DistGeomHelpers`), without its torsion-angle preferences:
+//!
+//! 1. Hydrogens become atoms (`hydrogens.addHs`).
+//! 2. A matrix of lower and upper bounds on every interatomic distance:
+//!    bonds and angles from UFF rest lengths and the hybridization, 1-4
+//!    distances from the range the torsion can take (fixed for double bonds
+//!    with stereo, planar ring systems and secondary amides and esters,
+//!    limited in small rings), sums of van der Waals radii as lower bounds
+//!    for the rest. Triangle smoothing makes the bounds consistent.
+//! 3. Per attempt: random distances within the bounds, the metric matrix,
+//!    its four largest eigenvectors as 4D coordinates, minimization of the
+//!    violations of the bounds and of the signed volumes of the
+//!    stereocentres, a second minimization that squeezes out the fourth
+//!    dimension, and a third in 3D that also flattens three-coordinate sp2
+//!    atoms.
+//! 4. UFF optimization (optional).
+//! 5. The stereo of the result is read back from the coordinates with the
+//!    functions the Molfile reader uses and compared with the input. A
+//!    conformer with a wrong centre or double bond is thrown away and the
+//!    next attempt starts.
+//!
+//! Fragments are embedded one by one and placed side by side along x.
+//! Random numbers come from a generator defined here, seeded by
+//! `Options.seed`: the same seed gives the same coordinates.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const mol_mod = @import("mol.zig");
+const element = @import("element.zig");
+const hydrogens = @import("hydrogens.zig");
+const stereo = @import("stereo.zig");
+const topological = @import("topological.zig");
+const coord_stereo = @import("coord_stereo.zig");
+const rings = @import("rings.zig");
+const uff = @import("forcefield/uff.zig");
+const bfgs = @import("forcefield/bfgs.zig");
+
+const Mol = mol_mod.Mol;
+const AtomIdx = mol_mod.AtomIdx;
+const BondIdx = mol_mod.BondIdx;
+const Coord = mol_mod.Coord;
+
+pub const Options = struct {
+    /// Seed of the random number generator.
+    seed: u64 = 42,
+    /// Attempts per fragment before giving up; 0 means ten per atom of the
+    /// fragment, at least 30 and at most 200.
+    max_attempts: u32 = 0,
+    /// Optimize the geometry with UFF.
+    optimize: bool = true,
+    /// Iterations of the UFF optimization.
+    max_iterations: u32 = 1000,
+    /// Conformers to generate, each from random numbers of its own; the one
+    /// with the lowest UFF energy is returned. Only with `optimize`.
+    conformers: u32 = 1,
+    /// Receives what happened; filled on failure too.
+    diagnostic: ?*Diagnostic = null,
+};
+
+pub const Diagnostic = struct {
+    /// Attempts made, summed over the fragments.
+    attempts: u32 = 0,
+    /// Why attempts were thrown away.
+    failed_bounds: u32 = 0,
+    failed_minimization: u32 = 0,
+    failed_tetrahedral: u32 = 0,
+    failed_chirality: u32 = 0,
+    failed_stereo_check: u32 = 0,
+    /// Whether the coordinates went through the UFF optimization. False
+    /// with `optimize` off, when the molecule has an atom without a UFF
+    /// type or a zero-order bond, and when the optimization changed the
+    /// stereo every time it was tried.
+    optimized: bool = false,
+    /// Whether that optimization converged within `max_iterations`.
+    converged: bool = false,
+    /// UFF energy of the result in kcal/mol, when optimized.
+    energy: f64 = 0,
+};
+
+pub const Error = Allocator.Error || error{
+    /// No conformer with the stereo of the input was found within
+    /// `max_attempts`, or the distance bounds contradict each other.
+    EmbedFailed,
+};
+
+// Constants of RDKit's bounds matrix builder and embedder.
+const dist12_delta = 0.01;
+const angle_delta = 0.035;
+const gen_dist_tol = 0.06;
+const vdw_scale_15 = 0.7;
+const h_bond_length = 1.8;
+const max_upper = 1000.0;
+const eigenvalue_tol = 0.001;
+const max_minimized_e_per_atom = 0.05;
+const min_tetrahedral_chiral_vol = 0.50;
+const tetrahedral_center_in_volume_tol = 0.30;
+const pi = std.math.pi;
+
+const Hyb = struct {
+    const sp: i8 = 1;
+    const sp2: i8 = 2;
+    const sp3: i8 = 3;
+    const sp3d: i8 = 4;
+    const sp3d2: i8 = 5;
+};
+
+/// xoshiro256**, seeded through SplitMix64. Defined here so that a seed
+/// means the same sequence whatever the standard library does.
+const Rng = struct {
+    s: [4]u64,
+
+    fn init(seed: u64) Rng {
+        var x = seed;
+        var s: [4]u64 = undefined;
+        for (&s) |*v| {
+            x +%= 0x9e3779b97f4a7c15;
+            var z = x;
+            z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9;
+            z = (z ^ (z >> 27)) *% 0x94d049bb133111eb;
+            v.* = z ^ (z >> 31);
+        }
+        return .{ .s = s };
+    }
+
+    fn next(self: *Rng) u64 {
+        const result = std.math.rotl(u64, self.s[1] *% 5, 7) *% 9;
+        const t = self.s[1] << 17;
+        self.s[2] ^= self.s[0];
+        self.s[3] ^= self.s[1];
+        self.s[1] ^= self.s[2];
+        self.s[0] ^= self.s[3];
+        self.s[2] ^= t;
+        self.s[3] = std.math.rotl(u64, self.s[3], 45);
+        return result;
+    }
+
+    /// Uniform in [0, 1).
+    fn uniform(self: *Rng) f64 {
+        return @as(f64, @floatFromInt(self.next() >> 11)) * (1.0 / 9007199254740992.0);
+    }
+};
+
+/// Lower and upper distance bounds of the atoms of one fragment: the upper
+/// bound of (i, j) is stored at [min][max], the lower at [max][min].
+const Bounds = struct {
+    n: usize,
+    v: []f64,
+    /// How each pair is related: 0 further apart, 1 bonded, 2 across an
+    /// angle, 3 across a torsion.
+    kind: []u8,
+
+    fn upper(self: *const Bounds, i: usize, j: usize) *f64 {
+        return &self.v[@min(i, j) * self.n + @max(i, j)];
+    }
+
+    fn lower(self: *const Bounds, i: usize, j: usize) *f64 {
+        return &self.v[@max(i, j) * self.n + @min(i, j)];
+    }
+
+    /// RDKit's `_checkAndSetBounds`: a pair reached twice keeps the wider
+    /// of the two ranges.
+    fn widen(self: *const Bounds, i: usize, j: usize, lb: f64, ub: f64) void {
+        const lo = self.lower(i, j);
+        const up = self.upper(i, j);
+        if (lo.* <= dist12_delta) {
+            lo.* = lb;
+        } else if (lb < lo.* and lb > dist12_delta) {
+            lo.* = lb;
+        }
+        if (up.* >= max_upper) {
+            up.* = ub;
+        } else if (ub > up.* and ub < max_upper) {
+            up.* = ub;
+        }
+    }
+};
+
+/// A signed-volume constraint on four points: `(p1 - p4) . ((p2 - p4) x
+/// (p3 - p4))` has to lie between `lower` and `upper`.
+const VolumeSet = struct {
+    center: u32,
+    idx: [4]u32,
+    lower: f64,
+    upper: f64,
+    /// The centre sits in more than one ring of fewer than five atoms.
+    fused_small_rings: bool = false,
+};
+
+/// A restraint on the signed torsion of four points: within `tolerance` of
+/// `target` (radians).
+const TorsionSet = struct {
+    idx: [4]u32,
+    target: f64,
+    tolerance: f64,
+};
+
+/// The signed torsion of four points and its derivatives with respect to
+/// them (Blondel and Karplus, J. Comput. Chem. 1996, 17, 1132).
+fn torsionWithGradient(p: [4][3]f64) struct { tau: f64, grad: [4][3]f64 } {
+    const b1 = sub3(p[1], p[0]);
+    const b2 = sub3(p[2], p[1]);
+    const b3 = sub3(p[3], p[2]);
+    const n1 = cross3(b1, b2);
+    const n2 = cross3(b2, b3);
+    const len2 = @sqrt(dot3(b2, b2));
+    const n1_sq = @max(dot3(n1, n1), 1e-12);
+    const n2_sq = @max(dot3(n2, n2), 1e-12);
+    const tau = std.math.atan2(len2 * dot3(b1, n2), dot3(n1, n2));
+    const b2_sq = @max(len2 * len2, 1e-12);
+    const x = dot3(b1, b2) / b2_sq;
+    const y = dot3(b3, b2) / b2_sq;
+    var g: [4][3]f64 = undefined;
+    for (0..3) |k| {
+        g[0][k] = -len2 / n1_sq * n1[k];
+        g[3][k] = len2 / n2_sq * n2[k];
+    }
+    for (0..3) |k| {
+        g[1][k] = -(1.0 + x) * g[0][k] + y * g[3][k];
+        g[2][k] = -(1.0 + y) * g[3][k] + x * g[0][k];
+    }
+    return .{ .tau = tau, .grad = g };
+}
+
+/// `a - b` as an angle in (-pi, pi].
+fn angleDifference(a: f64, b: f64) f64 {
+    var d = a - b;
+    while (d > pi) d -= 2.0 * pi;
+    while (d <= -pi) d += 2.0 * pi;
+    return d;
+}
+
+/// What the molecule looks like to the embedder, in whole-molecule indices.
+const Topology = struct {
+    mol: *Mol,
+    info: *const rings.RingInfo,
+    hyb: []i8,
+    conjugated: []bool,
+    /// Rest length of every bond.
+    bond_length: []f64,
+    /// Angle between two bonds of an atom: `angles[angle_offset[a] + x *
+    /// degree + y]` for the bonds at positions x and y of its bond list.
+    angle_offset: []u32,
+    angles: []f64,
+    /// Ring indices, smallest ring first.
+    ring_order: []u32,
+    /// Smallest ring through each bond, as an index into `info`, or none.
+    bond_ring: []u32,
+    /// Rings that can be chairs: six-membered, no atom in a three- or
+    /// four-membered ring, and not bridged (no three atoms shared with
+    /// another ring).
+    chair_ring: []bool,
+    has_chair: bool,
+
+    const none = std.math.maxInt(u32);
+
+    fn angle(self: *const Topology, atom: AtomIdx, x: usize, y: usize) *f64 {
+        const deg = self.mol.degree(atom);
+        return &self.angles[self.angle_offset[atom] + x * deg + y];
+    }
+
+    fn position(self: *const Topology, atom: AtomIdx, bond: BondIdx) usize {
+        return std.mem.indexOfScalar(BondIdx, self.mol.bondsOf(atom), bond).?;
+    }
+};
+
+fn compute13(d1: f64, d2: f64, ang: f64) f64 {
+    return @sqrt(d1 * d1 + d2 * d2 - 2.0 * d1 * d2 * @cos(ang));
+}
+
+/// 1-4 distance at torsion `tau` (0 is cis).
+fn compute14(d1: f64, d2: f64, d3: f64, ang12: f64, ang23: f64, tau: f64) f64 {
+    const dx = d2 - d3 * @cos(ang23) - d1 * @cos(ang12);
+    const dy = d3 * @sin(ang23) * @cos(tau) - d1 * @sin(ang12);
+    const dz = d3 * @sin(ang23) * @sin(tau);
+    return @sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+fn ringAngle(hyb: i8, size: usize) f64 {
+    const n: f64 = @floatFromInt(size);
+    if ((hyb == Hyb.sp2 and size <= 8) or size == 3 or size == 4) return pi * (1.0 - 2.0 / n);
+    return switch (hyb) {
+        Hyb.sp3 => if (size == 5) 104.0 * pi / 180.0 else 109.5 * pi / 180.0,
+        Hyb.sp3d => 105.0 * pi / 180.0,
+        Hyb.sp3d2 => 90.0 * pi / 180.0,
+        else => 120.0 * pi / 180.0,
+    };
+}
+
+fn buildTopology(arena: Allocator, mol: *Mol) Allocator.Error!Topology {
+    const n = mol.numAtoms();
+    const nb = mol.numBonds();
+    const info = try mol.ringInfo();
+    const conjugated = try arena.alloc(bool, nb);
+    stereo.findConjugatedBonds(mol, conjugated);
+    const hyb = try arena.alloc(i8, n);
+    const params = try arena.alloc(?*const uff.Params, n);
+    for (0..n) |i| {
+        const idx: AtomIdx = @intCast(i);
+        hyb[i] = topological.hybridization(mol, conjugated, idx);
+        params[i] = uff.paramsOf(uff.atomLabel(mol, conjugated, idx).slice());
+    }
+
+    const bond_length = try arena.alloc(f64, nb);
+    for (mol.bonds.items, 0..) |b, i| {
+        const order: f64 = switch (b.order) {
+            .zero, .single, .dative => 1.0,
+            .double => 2.0,
+            .triple => 3.0,
+            .quadruple => 4.0,
+            .aromatic => 1.5,
+        };
+        if (params[b.begin] != null and params[b.end] != null) {
+            bond_length[i] = uff.bondRestLength(order, params[b.begin].?, params[b.end].?);
+        } else {
+            // No UFF type: covalent radii, shortened for multiple bonds.
+            const sum: f64 = @as(f64, element.get(mol.atoms.items[b.begin].atomic_num).rcov) +
+                @as(f64, element.get(mol.atoms.items[b.end].atomic_num).rcov);
+            bond_length[i] = @max(sum - 0.1332 * @log(order) * sum, 0.5);
+        }
+    }
+
+    const ring_order = try arena.alloc(u32, info.atom_rings.len);
+    for (ring_order, 0..) |*r, i| r.* = @intCast(i);
+    const Less = struct {
+        fn lessThan(ctx: *const rings.RingInfo, a: u32, b: u32) bool {
+            const la = ctx.atom_rings[a].len;
+            const lb = ctx.atom_rings[b].len;
+            return if (la != lb) la < lb else a < b;
+        }
+    };
+    std.mem.sort(u32, ring_order, info, Less.lessThan);
+    const bond_ring = try arena.alloc(u32, nb);
+    @memset(bond_ring, Topology.none);
+    for (ring_order) |r| {
+        for (info.bond_rings[r]) |b| {
+            if (bond_ring[b] == Topology.none) bond_ring[b] = r;
+        }
+    }
+
+    const chair_ring = try arena.alloc(bool, info.atom_rings.len);
+    var has_chair = false;
+    for (info.atom_rings, chair_ring, 0..) |ring, *chair, r| {
+        chair.* = ring.len == 6;
+        if (!chair.*) continue;
+        for (ring) |a| {
+            if (info.atom_min_ring[a] < 5) chair.* = false;
+        }
+        for (info.atom_rings, 0..) |other, o| {
+            if (o == r or !chair.*) continue;
+            var shared: u32 = 0;
+            for (other) |a| shared += @intFromBool(std.mem.indexOfScalar(AtomIdx, ring, a) != null);
+            if (shared >= 3) chair.* = false;
+        }
+        has_chair = has_chair or chair.*;
+    }
+
+    const angle_offset = try arena.alloc(u32, n);
+    var total: u32 = 0;
+    for (0..n) |i| {
+        angle_offset[i] = total;
+        const deg = mol.degree(@intCast(i));
+        total += deg * deg;
+    }
+    const angles = try arena.alloc(f64, total);
+    @memset(angles, -1.0);
+
+    var topo: Topology = .{
+        .mol = mol,
+        .info = info,
+        .hyb = hyb,
+        .conjugated = conjugated,
+        .bond_length = bond_length,
+        .angle_offset = angle_offset,
+        .angles = angles,
+        .ring_order = ring_order,
+        .bond_ring = bond_ring,
+        .chair_ring = chair_ring,
+        .has_chair = has_chair,
+    };
+
+    // Angles inside rings, smallest ring first.
+    const visited = try arena.alloc(u32, n);
+    @memset(visited, 0);
+    const taken = try arena.alloc(f64, n);
+    @memset(taken, 0);
+    for (ring_order) |r| {
+        const ring = info.atom_rings[r];
+        const ring_bonds = info.bond_rings[r];
+        const size = ring.len;
+        for (0..size) |i| {
+            const a = ring[i];
+            // `bond_rings[r][i]` joins atoms i and i + 1.
+            const b_prev = ring_bonds[(i + size - 1) % size];
+            const b_next = ring_bonds[i];
+            const x = topo.position(a, b_prev);
+            const y = topo.position(a, b_next);
+            if (topo.angle(a, x, y).* >= 0.0) continue;
+            const ang = ringAngle(hyb[a], size);
+            topo.angle(a, x, y).* = ang;
+            topo.angle(a, y, x).* = ang;
+            visited[a] += 1;
+            taken[a] += ang;
+        }
+    }
+    // The other angles.
+    for (0..n) |i| {
+        const a: AtomIdx = @intCast(i);
+        const deg = mol.degree(a);
+        if (deg < 2) continue;
+        const n13 = deg * (deg - 1) / 2;
+        if (visited[i] == n13) continue;
+        const in_ring = visited[i] > 0;
+        const first_visited = visited[i];
+        const first_taken = taken[i];
+        for (0..deg) |x| {
+            for (0..x) |y| {
+                if (topo.angle(a, x, y).* >= 0.0) continue;
+                var ang: f64 = undefined;
+                if (in_ring) {
+                    ang = switch (hyb[i]) {
+                        Hyb.sp2 => (2.0 * pi - first_taken) / @as(f64, @floatFromInt(n13 - first_visited)),
+                        Hyb.sp3 => blk: {
+                            if (atomInRingOfSize(info, a, 3)) break :blk 116.0 * pi / 180.0;
+                            if (atomInRingOfSize(info, a, 4)) break :blk 112.0 * pi / 180.0;
+                            break :blk 109.5 * pi / 180.0;
+                        },
+                        else => if (deg == 5) 105.0 * pi / 180.0 else if (deg == 6) 135.0 * pi / 180.0 else 120.0 * pi / 180.0,
+                    };
+                } else {
+                    ang = switch (hyb[i]) {
+                        Hyb.sp => pi,
+                        Hyb.sp2 => 2.0 * pi / 3.0,
+                        Hyb.sp3 => 109.5 * pi / 180.0,
+                        Hyb.sp3d => 105.0 * pi / 180.0,
+                        Hyb.sp3d2 => 135.0 * pi / 180.0,
+                        else => if (deg == 4) 109.5 * pi / 180.0 else 120.0 * pi / 180.0,
+                    };
+                }
+                // A sane value whatever the ring angles added up to.
+                ang = std.math.clamp(ang, 60.0 * pi / 180.0, pi);
+                topo.angle(a, x, y).* = ang;
+                topo.angle(a, y, x).* = ang;
+            }
+        }
+    }
+    return topo;
+}
+
+fn atomInRingOfSize(info: *const rings.RingInfo, atom: AtomIdx, size: usize) bool {
+    if (info.atom_ring_count[atom] == 0) return false;
+    for (info.atom_rings) |ring| {
+        if (ring.len != size) continue;
+        if (std.mem.indexOfScalar(AtomIdx, ring, atom) != null) return true;
+    }
+    return false;
+}
+
+fn isLargerSp2(topo: *const Topology, atom: AtomIdx) bool {
+    return topo.mol.atoms.items[atom].atomic_num > 13 and topo.hyb[atom] == Hyb.sp2 and topo.info.atom_ring_count[atom] > 0;
+}
+
+fn totalHs(mol: *const Mol, atom: AtomIdx) u32 {
+    var count: u32 = mol.atoms.items[atom].totalHs();
+    for (mol.bondsOf(atom)) |bi| {
+        if (mol.atoms.items[mol.neighbor(atom, bi)].atomic_num == 1) count += 1;
+    }
+    return count;
+}
+
+fn hasCarbonNeighbor(mol: *const Mol, atom: AtomIdx) bool {
+    for (mol.bondsOf(atom)) |bi| {
+        if (mol.atoms.items[mol.neighbor(atom, bi)].atomic_num == 6) return true;
+    }
+    return false;
+}
+
+fn isCarbonyl(mol: *const Mol, atom: AtomIdx) bool {
+    if (mol.atoms.items[atom].atomic_num != 6 or mol.degree(atom) < 3) return false;
+    for (mol.bondsOf(atom)) |bi| {
+        const z = mol.atoms.items[mol.neighbor(atom, bi)].atomic_num;
+        if ((z == 8 or z == 7) and mol.bonds.items[bi].order == .double) return true;
+    }
+    return false;
+}
+
+/// `a1 - a2(N-H or O) - a3(C) = a4(O or N)`: the torsion of a secondary
+/// amide or an ester.
+fn amideEster14(mol: *const Mol, b1: BondIdx, b3: BondIdx, a2: AtomIdx, a3: AtomIdx, a4: AtomIdx) bool {
+    const z2 = mol.atoms.items[a2].atomic_num;
+    const z3 = mol.atoms.items[a3].atomic_num;
+    const z4 = mol.atoms.items[a4].atomic_num;
+    return z3 == 6 and mol.bonds.items[b3].order == .double and (z4 == 8 or z4 == 7) and
+        mol.bonds.items[b1].order == .single and
+        (z2 == 8 or (z2 == 7 and totalHs(mol, a2) == 1)) and
+        (hasCarbonNeighbor(mol, a3) or z2 == 8);
+}
+
+/// The same with the other substituent of the carbonyl carbon as `a4`.
+fn amideEster15(mol: *const Mol, b1: BondIdx, b3: BondIdx, a2: AtomIdx, a3: AtomIdx) bool {
+    const z2 = mol.atoms.items[a2].atomic_num;
+    if (!(z2 == 8 or (z2 == 7 and totalHs(mol, a2) == 1))) return false;
+    if (mol.bonds.items[b1].order != .single) return false;
+    if (mol.atoms.items[a3].atomic_num != 6 or mol.bonds.items[b3].order != .single or !isCarbonyl(mol, a3)) return false;
+    return hasCarbonNeighbor(mol, a3) or z2 == 8;
+}
+
+fn isAmideH(mol: *const Mol, h: AtomIdx, n: AtomIdx) bool {
+    return mol.atoms.items[h].atomic_num == 1 and mol.atoms.items[n].atomic_num == 7 and
+        mol.degree(n) == 3 and totalHs(mol, n) == 1;
+}
+
+const Torsion = union(enum) {
+    cis,
+    trans,
+    /// Anything from cis to trans.
+    flexible,
+    /// From cis up to this angle.
+    limited: f64,
+    /// Between these two angles.
+    between: [2]f64,
+    /// This angle exactly.
+    fixed: f64,
+};
+
+/// How much the torsions are restricted. Bounds that turn out to contradict
+/// each other, or that no attempt satisfies, are built again one step
+/// looser.
+const Tier = enum {
+    /// As `standard`, and saturated six-membered rings are chairs and
+    /// single bonds between sp3 atoms outside rings staggered.
+    chair,
+    /// Planar ring systems, small rings, secondary amides and esters.
+    standard,
+    /// Only double bonds with a stereo mark.
+    relaxed,
+};
+
+/// Whether `a1` and `a4` are on the same side of the stereo double bond
+/// `b2`, or null when the bond has no mark.
+fn stereoOf(mol: *const Mol, b2: BondIdx, a1: AtomIdx, a4: AtomIdx) ?bool {
+    const b = mol.bonds.items[b2];
+    if (b.stereo == .none) return null;
+    var cis = b.stereo == .cis;
+    // `stereo_atoms[0]` is attached to `begin`.
+    const begin_ref = b.stereo_atoms[0];
+    const end_ref = b.stereo_atoms[1];
+    const at_begin = if (mol.bondBetween(a1, b.begin) != null and a1 != b.end) a1 else a4;
+    const at_end = if (at_begin == a1) a4 else a1;
+    if (at_begin != begin_ref) cis = !cis;
+    if (at_end != end_ref) cis = !cis;
+    return cis;
+}
+
+/// The torsion `a1 - a2 - a3 - a4` outside the case where all four atoms
+/// follow each other in one ring.
+fn chainTorsion(topo: *const Topology, b1: BondIdx, b2: BondIdx, b3: BondIdx, a1: AtomIdx, a2: AtomIdx, a3: AtomIdx, a4: AtomIdx, tier: Tier) Torsion {
+    const mol = topo.mol;
+    const bond2 = mol.bonds.items[b2];
+    if (stereoOf(mol, b2, a1, a4)) |cis| return if (cis) .cis else .trans;
+    if (tier == .relaxed) return .flexible;
+
+    // A bond between two sp2 atoms in a ring of up to eight atoms: the ring
+    // is flat there, so what is attached lies in its plane.
+    const ring = topo.bond_ring[b2];
+    if (ring != Topology.none and topo.hyb[a2] == Hyb.sp2 and topo.hyb[a3] == Hyb.sp2 and
+        topo.info.atom_rings[ring].len <= 8 and mol.degree(a2) <= 3 and mol.degree(a3) <= 3)
+    {
+        const atoms = topo.info.atom_rings[ring];
+        const in1 = std.mem.indexOfScalar(AtomIdx, atoms, a1) != null;
+        const in4 = std.mem.indexOfScalar(AtomIdx, atoms, a4) != null;
+        return if (in1 == in4) .cis else .trans;
+    }
+    if (bond2.order == .single and ring == Topology.none) {
+        const m = mol.atoms.items;
+        if (m[a2].atomic_num == 16 and m[a3].atomic_num == 16 and mol.degree(a2) == 2 and mol.degree(a3) == 2) {
+            return .{ .fixed = pi / 2.0 };
+        }
+        // Secondary amides and esters: trans amide, Z ester.
+        if (amideEster14(mol, b1, b3, a2, a3, a4) or amideEster14(mol, b3, b1, a3, a2, a1)) {
+            return if (isAmideH(mol, a1, a2) or isAmideH(mol, a4, a3)) .trans else .cis;
+        }
+        if (amideEster15(mol, b1, b3, a2, a3) or amideEster15(mol, b3, b1, a3, a2)) {
+            return if (isAmideH(mol, a1, a2) or isAmideH(mol, a4, a3)) .cis else .trans;
+        }
+    }
+    // Substituents on a single bond between sp3 atoms are staggered, never
+    // eclipsed: outside rings, and on the bonds of a chair.
+    if (tier == .chair and (bond2.order == .single or bond2.order == .dative) and
+        topo.hyb[a2] == Hyb.sp3 and topo.hyb[a3] == Hyb.sp3 and
+        (ring == Topology.none or (topo.chair_ring[ring] and !topo.info.bond_in_ring[b1] and !topo.info.bond_in_ring[b3])))
+    {
+        return .{ .between = .{ 50.0 * pi / 180.0, pi } };
+    }
+    return .flexible;
+}
+
+/// The torsion of four atoms that follow each other in a ring of `size`.
+fn ringTorsion(topo: *const Topology, ring: u32, b2: BondIdx, a1: AtomIdx, a2: AtomIdx, a3: AtomIdx, a4: AtomIdx, tier: Tier) Torsion {
+    const size = topo.info.atom_rings[ring].len;
+    if (stereoOf(topo.mol, b2, a1, a4)) |cis| return if (cis) .cis else .trans;
+    if (tier == .relaxed) return .flexible;
+    if (size <= 8 and topo.hyb[a2] == Hyb.sp2 and topo.hyb[a3] == Hyb.sp2) return .cis;
+    // A chair (or, next to sp2 atoms, a half-chair) has its torsions about
+    // bonds between sp3 atoms near 55 degrees; boats and twist-boats, which
+    // random distances produce far more often, have smaller ones.
+    if (tier == .chair and topo.chair_ring[ring] and topo.hyb[a2] == Hyb.sp3 and topo.hyb[a3] == Hyb.sp3) {
+        return .{ .between = .{ 42.0 * pi / 180.0, 66.0 * pi / 180.0 } };
+    }
+    return switch (size) {
+        0...4 => .{ .limited = 30.0 * pi / 180.0 },
+        5 => .{ .limited = 45.0 * pi / 180.0 },
+        6 => .{ .limited = 65.0 * pi / 180.0 },
+        7 => .{ .limited = 90.0 * pi / 180.0 },
+        8 => .{ .limited = 105.0 * pi / 180.0 },
+        else => .flexible,
+    };
+}
+
+/// The atoms of one fragment and how to find them.
+const Fragment = struct {
+    /// Whole-molecule index of each atom of the fragment.
+    atoms: []AtomIdx,
+    /// Fragment index of each atom of the molecule (`Topology.none` for
+    /// atoms of other fragments).
+    local: []u32,
+};
+
+fn set14(topo: *const Topology, frag: *const Fragment, bounds: *const Bounds, b1: BondIdx, b2: BondIdx, b3: BondIdx, a1: AtomIdx, a2: AtomIdx, a3: AtomIdx, a4: AtomIdx, torsion: Torsion) void {
+    const l1 = frag.local[a1];
+    const l4 = frag.local[a4];
+    const d1 = topo.bond_length[b1];
+    const d2 = topo.bond_length[b2];
+    const d3 = topo.bond_length[b3];
+    const ang12 = topo.angle(a2, topo.position(a2, b1), topo.position(a2, b2)).*;
+    const ang23 = topo.angle(a3, topo.position(a3, b2), topo.position(a3, b3)).*;
+    const cis = compute14(d1, d2, d3, ang12, ang23, 0.0);
+    const trans = compute14(d1, d2, d3, ang12, ang23, pi);
+    var lb: f64 = undefined;
+    var ub: f64 = undefined;
+    switch (torsion) {
+        .cis => {
+            lb = cis - gen_dist_tol;
+            ub = cis + gen_dist_tol;
+        },
+        .trans => {
+            lb = trans - gen_dist_tol;
+            ub = trans + gen_dist_tol;
+        },
+        .flexible => {
+            lb = cis - gen_dist_tol;
+            ub = trans + gen_dist_tol;
+        },
+        .limited => |tau| {
+            lb = cis - gen_dist_tol;
+            ub = compute14(d1, d2, d3, ang12, ang23, tau) + gen_dist_tol;
+        },
+        .between => |range| {
+            lb = compute14(d1, d2, d3, ang12, ang23, range[0]);
+            ub = compute14(d1, d2, d3, ang12, ang23, range[1]) + gen_dist_tol;
+        },
+        .fixed => |tau| {
+            const d = compute14(d1, d2, d3, ang12, ang23, tau);
+            lb = d - gen_dist_tol;
+            ub = d + gen_dist_tol;
+        },
+    }
+    if (lb < 2.0 * dist12_delta) lb = 2.0 * dist12_delta;
+    if (ub <= lb) ub = lb + gen_dist_tol;
+    bounds.widen(l1, l4, lb, ub);
+}
+
+/// Fills and smooths the bounds matrix of a fragment; `tier` says how far
+/// torsions are restricted. With `.relaxed`, only
+/// marked double bonds restrict a torsion. Returns false when the bounds
+/// contradict each other.
+fn buildBounds(arena: Allocator, topo: *const Topology, frag: *const Fragment, bounds: *Bounds, tier: Tier) Allocator.Error!bool {
+    const mol = topo.mol;
+    const n = frag.atoms.len;
+    for (0..n) |i| {
+        for (0..n) |j| bounds.v[i * n + j] = if (i < j) max_upper else 0.0;
+    }
+    const kind = bounds.kind;
+    @memset(kind, 0);
+
+    // 1-2.
+    for (mol.bonds.items, 0..) |b, bi| {
+        const i = frag.local[b.begin];
+        if (i == Topology.none) continue;
+        const j = frag.local[b.end];
+        var squish: f64 = 0.0;
+        // Room for the large atoms of conjugated five-membered rings.
+        if (topo.conjugated[bi] and (mol.atoms.items[b.begin].atomic_num > 10 or mol.atoms.items[b.end].atomic_num > 10) and
+            bondInRingOfSize(topo.info, @intCast(bi), 5)) squish = 0.2;
+        bounds.upper(i, j).* = topo.bond_length[bi] + squish + dist12_delta;
+        bounds.lower(i, j).* = topo.bond_length[bi] - squish - dist12_delta;
+        kind[i * n + j] = 1;
+        kind[j * n + i] = 1;
+    }
+
+    // 1-3.
+    for (frag.atoms) |a| {
+        const nbrs = mol.bondsOf(a);
+        const deg = nbrs.len;
+        const loose = deg >= 5 or (topo.hyb[a] != Hyb.sp and topo.hyb[a] != Hyb.sp2 and topo.hyb[a] != Hyb.sp3 and deg > 2);
+        for (0..deg) |x| {
+            for (0..x) |y| {
+                const p = mol.neighbor(a, nbrs[x]);
+                const q = mol.neighbor(a, nbrs[y]);
+                const i = frag.local[p];
+                const j = frag.local[q];
+                if (kind[i * n + j] == 1) continue;
+                const up1 = bounds.upper(frag.local[a], i).*;
+                const up2 = bounds.upper(frag.local[a], j).*;
+                const lo1 = bounds.lower(frag.local[a], i).*;
+                const lo2 = bounds.lower(frag.local[a], j).*;
+                var dl: f64 = undefined;
+                var du: f64 = undefined;
+                if (loose) {
+                    // Coordination spheres: anything from a right angle to
+                    // opposite positions.
+                    dl = compute13(lo1, lo2, 80.0 * pi / 180.0);
+                    du = up1 + up2;
+                } else {
+                    var tol: f64 = angle_delta;
+                    if (isLargerSp2(topo, p)) tol *= 2.0;
+                    if (isLargerSp2(topo, a)) tol *= 2.0;
+                    if (isLargerSp2(topo, q)) tol *= 2.0;
+                    const ang = topo.angle(a, x, y).*;
+                    var ang_l = ang - tol;
+                    var ang_u = ang + tol;
+                    if (ang + tol >= pi) {
+                        ang_l = pi - tol;
+                        ang_u = pi;
+                    } else if (ang - tol <= 0.0) {
+                        ang_l = 0.0;
+                        ang_u = tol;
+                    }
+                    dl = compute13(lo1, lo2, ang_l);
+                    du = compute13(up1, up2, ang_u);
+                }
+                if (du <= dl) du = dl + dist12_delta;
+                bounds.widen(i, j, dl, du);
+                kind[i * n + j] = 2;
+                kind[j * n + i] = 2;
+            }
+        }
+    }
+
+    // 1-4 inside rings: paths of four atoms that follow each other in a
+    // ring, smallest ring first.
+    const nb: u64 = mol.numBonds();
+    var done: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    for (topo.ring_order) |r| {
+        const ring = topo.info.atom_rings[r];
+        const ring_bonds = topo.info.bond_rings[r];
+        const size = ring.len;
+        if (size < 4 or frag.local[ring[0]] == Topology.none) continue;
+        for (0..size) |i| {
+            const a1 = ring[i];
+            const a2 = ring[(i + 1) % size];
+            const a3 = ring[(i + 2) % size];
+            const a4 = ring[(i + 3) % size];
+            const b1 = ring_bonds[i];
+            const b2 = ring_bonds[(i + 1) % size];
+            const b3 = ring_bonds[(i + 2) % size];
+            const key = pathKey(b1, b2, b3, nb);
+            if (done.contains(key)) continue;
+            try done.put(arena, key, {});
+            const li = frag.local[a1];
+            const lj = frag.local[a4];
+            if (a1 == a4 or kind[li * n + lj] == 1 or kind[li * n + lj] == 2) continue;
+            set14(topo, frag, bounds, b1, b2, b3, a1, a2, a3, a4, ringTorsion(topo, r, b2, a1, a2, a3, a4, tier));
+            kind[li * n + lj] = 3;
+            kind[lj * n + li] = 3;
+        }
+    }
+    // The other 1-4 paths.
+    for (mol.bonds.items, 0..) |bond2, bi2| {
+        const b2: BondIdx = @intCast(bi2);
+        const a2 = bond2.begin;
+        const a3 = bond2.end;
+        if (frag.local[a2] == Topology.none) continue;
+        for (mol.bondsOf(a2)) |b1| {
+            if (b1 == b2) continue;
+            const a1 = mol.neighbor(a2, b1);
+            for (mol.bondsOf(a3)) |b3| {
+                if (b3 == b2) continue;
+                const a4 = mol.neighbor(a3, b3);
+                if (a4 == a1) continue;
+                if (done.contains(pathKey(b1, b2, b3, nb))) continue;
+                const li = frag.local[a1];
+                const lj = frag.local[a4];
+                if (kind[li * n + lj] == 1 or kind[li * n + lj] == 2) continue;
+                set14(topo, frag, bounds, b1, b2, b3, a1, a2, a3, a4, chainTorsion(topo, b1, b2, b3, a1, a2, a3, a4, tier));
+                kind[li * n + lj] = 3;
+                kind[lj * n + li] = 3;
+            }
+        }
+    }
+
+    // Lower bounds from van der Waals radii for everything further apart.
+    const depth = try arena.alloc(u8, n);
+    var queue: std.ArrayList(u32) = .empty;
+    const donor_h = try arena.alloc(bool, n);
+    const acceptor = try arena.alloc(bool, n);
+    for (frag.atoms, 0..) |a, i| {
+        const z = mol.atoms.items[a].atomic_num;
+        acceptor[i] = z == 7 or z == 8;
+        donor_h[i] = false;
+        if (z == 1) {
+            for (mol.bondsOf(a)) |bi| {
+                const zn = mol.atoms.items[mol.neighbor(a, bi)].atomic_num;
+                if (zn == 7 or zn == 8) donor_h[i] = true;
+            }
+        }
+    }
+    for (0..n) |i| {
+        // Topological distances up to five bonds.
+        @memset(depth, 255);
+        depth[i] = 0;
+        queue.clearRetainingCapacity();
+        try queue.append(arena, @intCast(i));
+        var head: usize = 0;
+        while (head < queue.items.len) : (head += 1) {
+            const cur = queue.items[head];
+            if (depth[cur] == 5) continue;
+            for (mol.bondsOf(frag.atoms[cur])) |bi| {
+                const o = frag.local[mol.neighbor(frag.atoms[cur], bi)];
+                if (depth[o] != 255) continue;
+                depth[o] = depth[cur] + 1;
+                try queue.append(arena, o);
+            }
+        }
+        const vw1: f64 = element.get(mol.atoms.items[frag.atoms[i]].atomic_num).rvdw;
+        for (0..i) |j| {
+            if (bounds.lower(i, j).* >= dist12_delta) continue;
+            const vw2: f64 = element.get(mol.atoms.items[frag.atoms[j]].atomic_num).rvdw;
+            const lo = bounds.lower(i, j);
+            if ((donor_h[i] and acceptor[j]) or (acceptor[i] and donor_h[j])) {
+                lo.* = h_bond_length;
+            } else if (depth[j] == 4) {
+                lo.* = vdw_scale_15 * (vw1 + vw2);
+            } else if (depth[j] == 5) {
+                lo.* = (vdw_scale_15 + 0.5 * (1.0 - vdw_scale_15)) * (vw1 + vw2);
+            } else {
+                lo.* = vw1 + vw2;
+            }
+        }
+    }
+    return triangleSmooth(bounds, 0.0);
+}
+
+fn pathKey(b1: BondIdx, b2: BondIdx, b3: BondIdx, nb: u64) u64 {
+    const lo: u64 = @min(b1, b3);
+    const hi: u64 = @max(b1, b3);
+    return (lo * nb + b2) * nb + hi;
+}
+
+fn bondInRingOfSize(info: *const rings.RingInfo, bond: BondIdx, size: usize) bool {
+    if (!info.bond_in_ring[bond]) return false;
+    for (info.bond_rings) |ring| {
+        if (ring.len != size) continue;
+        if (std.mem.indexOfScalar(BondIdx, ring, bond) != null) return true;
+    }
+    return false;
+}
+
+/// RDKit's `triangleSmoothBounds`: tightens upper bounds with the triangle
+/// inequality and lower bounds with its inverse. False when a lower bound
+/// ends up above its upper bound.
+fn triangleSmooth(bounds: *Bounds, tol: f64) bool {
+    const n = bounds.n;
+    if (n < 2) return true;
+    for (0..n) |k| {
+        for (0..n - 1) |i| {
+            if (i == k) continue;
+            const u_ik = bounds.upper(i, k).*;
+            const l_ik = bounds.lower(i, k).*;
+            for (i + 1..n) |j| {
+                if (j == k) continue;
+                const u_kj = bounds.upper(j, k).*;
+                const sum = u_ik + u_kj;
+                // i < j: the upper bound is at [i][j], the lower at [j][i].
+                const up = &bounds.v[i * n + j];
+                const lo = &bounds.v[j * n + i];
+                if (up.* > sum) up.* = sum;
+                const diff1 = l_ik - u_kj;
+                const diff2 = bounds.lower(j, k).* - u_ik;
+                if (lo.* < diff1) {
+                    lo.* = diff1;
+                } else if (lo.* < diff2) {
+                    lo.* = diff2;
+                }
+                if (tol > 0.0 and (lo.* - up.*) / lo.* > 0.0 and (lo.* - up.*) / lo.* < tol) {
+                    up.* = lo.*;
+                } else if (lo.* - up.* > 0.0) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/// The error function of distance geometry in `dim` dimensions (3 or 4):
+/// violations of the distance bounds, of the signed volumes, and the size
+/// of the fourth coordinate.
+const DistanceField = struct {
+    dim: usize,
+    bounds: *const Bounds,
+    /// `relative`: the error function of RDKit's distance geometry, each
+    /// violation relative to its bound. `harmonic`: violations in angstroms,
+    /// squared, with bonds and angles held much more firmly than the rest;
+    /// what RDKit's 3D stage does with distance constraints.
+    mode: enum { relative, harmonic } = .relative,
+    volumes: []const VolumeSet,
+    volume_weight: f64,
+    fourth_dim_weight: f64,
+    /// Torsion restraints; three dimensions only.
+    torsions: []const TorsionSet = &.{},
+    torsion_weight: f64 = 0.0,
+    /// Hand the minimizer the gradient scaled down, as RDKit does.
+    scale_gradient: bool = true,
+
+    fn torsionPoints(pos: []const f64, set: TorsionSet) [4][3]f64 {
+        var p: [4][3]f64 = undefined;
+        for (0..4) |x| p[x] = pos[set.idx[x] * 3 ..][0..3].*;
+        return p;
+    }
+
+    /// How far a torsion is outside its allowed range, signed.
+    fn torsionExcess(tau: f64, set: TorsionSet) f64 {
+        const d = angleDifference(tau, set.target);
+        if (d > set.tolerance) return d - set.tolerance;
+        if (d < -set.tolerance) return d + set.tolerance;
+        return 0.0;
+    }
+
+    fn volume(self: *const DistanceField, pos: []const f64, set: VolumeSet) struct { v: f64, v1: [3]f64, v2: [3]f64, v3: [3]f64 } {
+        const d = self.dim;
+        var v1: [3]f64 = undefined;
+        var v2: [3]f64 = undefined;
+        var v3: [3]f64 = undefined;
+        for (0..3) |x| {
+            v1[x] = pos[set.idx[0] * d + x] - pos[set.idx[3] * d + x];
+            v2[x] = pos[set.idx[1] * d + x] - pos[set.idx[3] * d + x];
+            v3[x] = pos[set.idx[2] * d + x] - pos[set.idx[3] * d + x];
+        }
+        const c = cross3(v2, v3);
+        return .{ .v = dot3(v1, c), .v1 = v1, .v2 = v2, .v3 = v3 };
+    }
+
+    pub fn energy(self: *const DistanceField, pos: []const f64) f64 {
+        const d = self.dim;
+        const n = self.bounds.n;
+        var e: f64 = 0;
+        for (1..n) |i| {
+            for (0..i) |j| {
+                var d2: f64 = 0;
+                for (0..d) |x| {
+                    const diff = pos[i * d + x] - pos[j * d + x];
+                    d2 += diff * diff;
+                }
+                const ub = self.bounds.v[j * n + i];
+                const lb = self.bounds.v[i * n + j];
+                const ub2 = ub * ub;
+                const lb2 = lb * lb;
+                if (self.mode == .harmonic) {
+                    if (d2 > ub2 or d2 < lb2) {
+                        const dist = @sqrt(d2);
+                        const off = if (d2 > ub2) dist - ub else lb - dist;
+                        e += harmonicWeight(self.bounds.kind[i * n + j]) * off * off;
+                    }
+                    continue;
+                }
+                var val: f64 = 0;
+                if (d2 > ub2) {
+                    val = d2 / ub2 - 1.0;
+                } else if (d2 < lb2) {
+                    val = 2.0 * lb2 / (lb2 + d2) - 1.0;
+                }
+                if (val > 0.0) e += val * val;
+            }
+        }
+        for (self.volumes) |set| {
+            const vol = self.volume(pos, set).v;
+            if (vol < set.lower) {
+                e += self.volume_weight * (vol - set.lower) * (vol - set.lower);
+            } else if (vol > set.upper) {
+                e += self.volume_weight * (vol - set.upper) * (vol - set.upper);
+            }
+        }
+        if (d == 4) {
+            for (0..n) |i| e += self.fourth_dim_weight * pos[i * 4 + 3] * pos[i * 4 + 3];
+        } else {
+            for (self.torsions) |set| {
+                const excess = torsionExcess(torsionWithGradient(torsionPoints(pos, set)).tau, set);
+                e += self.torsion_weight * excess * excess;
+            }
+        }
+        return e;
+    }
+
+    pub fn gradient(self: *const DistanceField, pos: []const f64, grad: []f64) f64 {
+        const d = self.dim;
+        const n = self.bounds.n;
+        @memset(grad, 0);
+        for (1..n) |i| {
+            for (0..i) |j| {
+                var d2: f64 = 0;
+                for (0..d) |x| {
+                    const diff = pos[i * d + x] - pos[j * d + x];
+                    d2 += diff * diff;
+                }
+                const ub = self.bounds.v[j * n + i];
+                const lb = self.bounds.v[i * n + j];
+                const ub2 = ub * ub;
+                const lb2 = lb * lb;
+                // dE/d(d^2)
+                var pre: f64 = undefined;
+                if (self.mode == .harmonic) {
+                    if (!(d2 > ub2 or d2 < lb2)) continue;
+                    const dist = @max(@sqrt(d2), 1e-8);
+                    const off = if (d2 > ub2) dist - ub else dist - lb;
+                    pre = harmonicWeight(self.bounds.kind[i * n + j]) * off / dist;
+                } else if (d2 > ub2) {
+                    pre = 2.0 * (d2 / ub2 - 1.0) / ub2;
+                } else if (d2 < lb2) {
+                    const s = lb2 + d2;
+                    pre = -4.0 * lb2 * (2.0 * lb2 / s - 1.0) / (s * s);
+                } else continue;
+                for (0..d) |x| {
+                    const g = 2.0 * pre * (pos[i * d + x] - pos[j * d + x]);
+                    grad[i * d + x] += g;
+                    grad[j * d + x] -= g;
+                }
+            }
+        }
+        for (self.volumes) |set| {
+            const r = self.volume(pos, set);
+            var pre: f64 = undefined;
+            if (r.v < set.lower) {
+                pre = 2.0 * self.volume_weight * (r.v - set.lower);
+            } else if (r.v > set.upper) {
+                pre = 2.0 * self.volume_weight * (r.v - set.upper);
+            } else continue;
+            const g1 = cross3(r.v2, r.v3);
+            const g2 = cross3(r.v3, r.v1);
+            const g3 = cross3(r.v1, r.v2);
+            for (0..3) |x| {
+                grad[set.idx[0] * d + x] += pre * g1[x];
+                grad[set.idx[1] * d + x] += pre * g2[x];
+                grad[set.idx[2] * d + x] += pre * g3[x];
+                grad[set.idx[3] * d + x] -= pre * (g1[x] + g2[x] + g3[x]);
+            }
+        }
+        if (d == 4) {
+            for (0..n) |i| grad[i * 4 + 3] += 2.0 * self.fourth_dim_weight * pos[i * 4 + 3];
+        } else {
+            for (self.torsions) |set| {
+                const t = torsionWithGradient(torsionPoints(pos, set));
+                const excess = torsionExcess(t.tau, set);
+                if (excess == 0.0) continue;
+                const pre = 2.0 * self.torsion_weight * excess;
+                for (0..4) |a| {
+                    for (0..3) |x| grad[set.idx[a] * 3 + x] += pre * t.grad[a][x];
+                }
+            }
+        }
+        if (!self.scale_gradient) return 1.0;
+        return bfgs.scaleGradient(grad);
+    }
+};
+
+/// Force constants of the 3D stage: 100 for bonds and angles, as RDKit
+/// holds its known distances, less for torsions and the rest.
+fn harmonicWeight(kind: u8) f64 {
+    return switch (kind) {
+        1, 2 => 100.0,
+        3 => 30.0,
+        else => 10.0,
+    };
+}
+
+fn cross3(a: [3]f64, b: [3]f64) [3]f64 {
+    return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+
+fn dot3(a: [3]f64, b: [3]f64) f64 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+fn sub3(a: [3]f64, b: [3]f64) [3]f64 {
+    return .{ a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+}
+
+fn unit3(a: [3]f64) [3]f64 {
+    const len = @sqrt(dot3(a, a));
+    if (len == 0.0) return a;
+    return .{ a[0] / len, a[1] / len, a[2] / len };
+}
+
+/// Minimizes until the minimizer reports convergence, in rounds of
+/// `iterations` steps as RDKit does, with a cap on the rounds.
+fn minimizeFully(arena: Allocator, field: *const DistanceField, pos: []f64, iterations: u32) Allocator.Error!void {
+    if (field.energy(pos) <= 1e-5) return;
+    var round: u32 = 0;
+    while (round < 8) : (round += 1) {
+        const result = try bfgs.minimize(arena, field, pos, .{ .max_iterations = iterations, .gradient_tolerance = 1e-3 });
+        if (result.status != .max_iterations) return;
+    }
+}
+
+/// Random distances within the bounds, turned into coordinates in four
+/// dimensions through the metric matrix. False when that matrix cannot be
+/// formed.
+fn initialCoords(arena: Allocator, bounds: *const Bounds, rng: *Rng, pos: []f64) Allocator.Error!bool {
+    const n = bounds.n;
+    const dim = 4;
+    const sq = try arena.alloc(f64, n * n);
+    var sum_sq: f64 = 0;
+    for (0..n) |i| sq[i * n + i] = 0;
+    for (1..n) |i| {
+        for (0..i) |j| {
+            const ub = bounds.v[j * n + i];
+            const lb = bounds.v[i * n + j];
+            const d = lb + rng.uniform() * (ub - lb);
+            sq[i * n + j] = d * d;
+            sq[j * n + i] = d * d;
+            sum_sq += d * d;
+        }
+    }
+    const nf: f64 = @floatFromInt(n);
+    sum_sq /= nf * nf;
+    const d0 = try arena.alloc(f64, n);
+    for (0..n) |i| {
+        var acc: f64 = 0;
+        for (0..n) |j| acc += sq[i * n + j];
+        d0[i] = acc / nf - sum_sq;
+        if (d0[i] < eigenvalue_tol and n > 3) return false;
+    }
+    const t = try arena.alloc(f64, n * n);
+    for (0..n) |i| {
+        for (0..n) |j| t[i * n + j] = 0.5 * (d0[i] + d0[j] - sq[i * n + j]);
+    }
+
+    // The largest eigenvalues by power iteration with deflation.
+    const v = try arena.alloc(f64, n);
+    const w = try arena.alloc(f64, n);
+    const n_eigs = @min(dim, n);
+    for (0..dim) |k| {
+        var value: f64 = 0.0;
+        if (k < n_eigs) {
+            for (v) |*x| x.* = rng.uniform() + 0.1;
+            var prev: f64 = 0;
+            var it: u32 = 0;
+            while (it < 1000) : (it += 1) {
+                var norm: f64 = 0;
+                for (0..n) |i| {
+                    var acc: f64 = 0;
+                    const row = t[i * n ..][0..n];
+                    for (row, v) |a, b| acc += a * b;
+                    w[i] = acc;
+                    norm += acc * acc;
+                }
+                norm = @sqrt(norm);
+                if (norm == 0.0) break;
+                // Rayleigh quotient of the current vector.
+                var rq: f64 = 0;
+                for (v, w) |a, b| rq += a * b;
+                for (v, w) |*a, b| a.* = b / norm;
+                value = rq;
+                if (it > 0 and @abs(rq - prev) < 1e-6 * @max(1.0, @abs(rq))) break;
+                prev = rq;
+            }
+            var vv: f64 = 0;
+            for (v) |a| vv += a * a;
+            vv = @sqrt(vv);
+            if (vv > 0) for (v) |*a| {
+                a.* /= vv;
+            };
+            for (0..n) |i| {
+                for (0..n) |j| t[i * n + j] -= value * v[i] * v[j];
+            }
+        }
+        if (value > eigenvalue_tol) {
+            const extent = @sqrt(value);
+            for (0..n) |i| pos[i * dim + k] = extent * v[i];
+        } else {
+            // No extent left in this dimension: small random offsets.
+            for (0..n) |i| pos[i * dim + k] = 1.0 - 2.0 * rng.uniform();
+        }
+    }
+    return true;
+}
+
+fn point(pos: []const f64, dim: usize, i: u32) [3]f64 {
+    return pos[i * dim ..][0..3].*;
+}
+
+/// `_volumeTest`: the four directions from the centre are spread out.
+fn volumeTest(set: VolumeSet, pos: []const f64, dim: usize) bool {
+    const p0 = point(pos, dim, set.center);
+    var v: [4][3]f64 = undefined;
+    for (0..4) |x| v[x] = unit3(sub3(p0, point(pos, dim, set.idx[x])));
+    const scale: f64 = if (set.fused_small_rings) 0.25 else 1.0;
+    const limit = scale * min_tetrahedral_chiral_vol;
+    const triples = [4][3]u8{ .{ 0, 1, 2 }, .{ 0, 1, 3 }, .{ 0, 2, 3 }, .{ 1, 2, 3 } };
+    for (triples) |tr| {
+        const vol = dot3(cross3(v[tr[0]], v[tr[1]]), v[tr[2]]);
+        if (@abs(vol) < limit) return false;
+    }
+    return true;
+}
+
+fn sameSide(v1: [3]f64, v2: [3]f64, v3: [3]f64, v4: [3]f64, p0: [3]f64, tol: f64) bool {
+    const normal = cross3(sub3(v2, v1), sub3(v3, v1));
+    const d1 = dot3(normal, sub3(v4, v1));
+    const d2 = dot3(normal, sub3(p0, v1));
+    if (@abs(d1) < tol or @abs(d2) < tol) return false;
+    return (d1 < 0.0) == (d2 < 0.0);
+}
+
+/// `_centerInVolume`: the centre lies inside the tetrahedron of its four
+/// neighbours.
+fn centerInVolume(set: VolumeSet, pos: []const f64, dim: usize, tol: f64) bool {
+    if (set.center == set.idx[3]) return true;
+    const p0 = point(pos, dim, set.center);
+    const p1 = point(pos, dim, set.idx[0]);
+    const p2 = point(pos, dim, set.idx[1]);
+    const p3 = point(pos, dim, set.idx[2]);
+    const p4 = point(pos, dim, set.idx[3]);
+    return sameSide(p1, p2, p3, p4, p0, tol) and sameSide(p2, p3, p4, p1, p0, tol) and
+        sameSide(p3, p4, p1, p2, p0, tol) and sameSide(p4, p1, p2, p3, p0, tol);
+}
+
+fn chiralVolumesOk(field: *const DistanceField, chiral: []const VolumeSet, pos: []const f64) bool {
+    for (chiral) |set| {
+        const vol = field.volume(pos, set).v;
+        const lb = set.lower;
+        const ub = set.upper;
+        if ((lb > 0 and vol < lb and (vol / lb < 0.8 or vol < 0)) or
+            (ub < 0 and vol > ub and (vol / ub < 0.8 or vol > 0))) return false;
+    }
+    return true;
+}
+
+const Stage = enum { ok, minimization, tetrahedral, chirality };
+
+/// Signed-volume constraints of a fragment, in fragment indices.
+const Constraints = struct {
+    /// Stereocentres.
+    chiral: []VolumeSet,
+    /// Four-coordinate carbon and nitrogen shared by rings: checked for
+    /// being tetrahedral, not constrained.
+    tetrahedral: []VolumeSet,
+    /// Three-coordinate sp2 atoms: zero volume.
+    planar: []VolumeSet,
+    /// Saturated six-membered rings that can be chairs, atoms in ring order.
+    chairs: [][6]u32,
+    /// One torsion for every single bond between sp3 atoms outside rings:
+    /// it will be staggered, and anti when it is one between heavy atoms.
+    staggered: []Staggered,
+
+    const Staggered = struct { idx: [4]u32, anti: bool };
+};
+
+fn buildConstraints(arena: Allocator, topo: *const Topology, frag: *const Fragment) Allocator.Error!Constraints {
+    const mol = topo.mol;
+    var chiral: std.ArrayList(VolumeSet) = .empty;
+    var tetrahedral: std.ArrayList(VolumeSet) = .empty;
+    var planar: std.ArrayList(VolumeSet) = .empty;
+    for (frag.atoms) |a| {
+        const atom = mol.atoms.items[a];
+        if (atom.atomic_num == 1) continue;
+        const nbrs = mol.bondsOf(a);
+        const center = frag.local[a];
+        if (nbrs.len == 3 and atom.chiral_tag == .none and topo.hyb[a] == Hyb.sp2) {
+            try planar.append(arena, .{
+                .center = center,
+                .idx = .{ frag.local[mol.neighbor(a, nbrs[0])], frag.local[mol.neighbor(a, nbrs[1])], frag.local[mol.neighbor(a, nbrs[2])], center },
+                .lower = 0.0,
+                .upper = 0.0,
+            });
+            continue;
+        }
+        const is_chiral = atom.chiral_tag != .none and (nbrs.len == 3 or nbrs.len == 4);
+        if (!is_chiral and !((atom.atomic_num == 6 or atom.atomic_num == 7) and nbrs.len == 4)) continue;
+        var idx: [4]u32 = undefined;
+        for (nbrs, 0..) |bi, x| idx[x] = frag.local[mol.neighbor(a, bi)];
+        var vol_lower: f64 = 5.0;
+        const vol_upper: f64 = 100.0;
+        if (nbrs.len == 3) {
+            // The lone pair comes last; the centre stands in for it.
+            vol_lower = 2.0;
+            idx[3] = center;
+        }
+        var small_rings: u32 = 0;
+        if (topo.info.atom_ring_count[a] > 0) {
+            for (topo.info.atom_rings) |ring| {
+                if (ring.len < 5 and std.mem.indexOfScalar(AtomIdx, ring, a) != null) small_rings += 1;
+            }
+        }
+        var set: VolumeSet = .{ .center = center, .idx = idx, .lower = 0, .upper = 0, .fused_small_rings = small_rings > 1 };
+        switch (atom.chiral_tag) {
+            // Counter-clockwise seen from the first neighbour: positive.
+            .ccw => {
+                set.lower = vol_lower;
+                set.upper = vol_upper;
+                try chiral.append(arena, set);
+            },
+            .cw => {
+                set.lower = -vol_upper;
+                set.upper = -vol_lower;
+                try chiral.append(arena, set);
+            },
+            .none => {
+                if (topo.info.atom_ring_count[a] < 2 or atomInRingOfSize(topo.info, a, 3)) continue;
+                try tetrahedral.append(arena, set);
+            },
+        }
+    }
+    var chairs: std.ArrayList([6]u32) = .empty;
+    for (topo.info.atom_rings, topo.chair_ring) |ring, eligible| {
+        if (!eligible or frag.local[ring[0]] == Topology.none) continue;
+        var saturated = true;
+        var idx: [6]u32 = undefined;
+        for (ring, 0..) |a, x| {
+            saturated = saturated and topo.hyb[a] == Hyb.sp3;
+            idx[x] = frag.local[a];
+        }
+        if (saturated) try chairs.append(arena, idx);
+    }
+    var staggered: std.ArrayList(Constraints.Staggered) = .empty;
+    for (mol.bonds.items, 0..) |b, bi| {
+        if (frag.local[b.begin] == Topology.none) continue;
+        if (b.order != .single or topo.info.bond_in_ring[bi]) continue;
+        if (topo.hyb[b.begin] != Hyb.sp3 or topo.hyb[b.end] != Hyb.sp3) continue;
+        const first = referenceNeighbor(mol, b.begin, b.end) orelse continue;
+        const last = referenceNeighbor(mol, b.end, b.begin) orelse continue;
+        try staggered.append(arena, .{
+            .idx = .{ frag.local[first], frag.local[b.begin], frag.local[b.end], frag.local[last] },
+            .anti = mol.atoms.items[first].atomic_num != 1 and mol.atoms.items[last].atomic_num != 1,
+        });
+    }
+    return .{
+        .chiral = chiral.items,
+        .tetrahedral = tetrahedral.items,
+        .planar = planar.items,
+        .chairs = chairs.items,
+        .staggered = staggered.items,
+    };
+}
+
+/// The neighbour of `atom` a torsion about the bond to `other` is measured
+/// from: the first heavy one, or the first hydrogen when there is none.
+fn referenceNeighbor(mol: *const Mol, atom: AtomIdx, other: AtomIdx) ?AtomIdx {
+    var hydrogen: ?AtomIdx = null;
+    for (mol.bondsOf(atom)) |bi| {
+        const nbr = mol.neighbor(atom, bi);
+        if (nbr == other) continue;
+        if (mol.atoms.items[nbr].atomic_num != 1) return nbr;
+        if (hydrogen == null) hydrogen = nbr;
+    }
+    return hydrogen;
+}
+
+/// One attempt at coordinates for a fragment: 3D positions in `out` (x, y,
+/// z per atom) when the result is `.ok`.
+fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, tier: Tier, rng: *Rng, out: []f64) Allocator.Error!Stage {
+    const n = bounds.n;
+    const pos4 = try arena.alloc(f64, 4 * n);
+    if (!try initialCoords(arena, bounds, rng, pos4)) {
+        // No metric matrix for these distances: start from random
+        // positions in a box instead.
+        const box = 2.0 * std.math.cbrt(@as(f64, @floatFromInt(n))) + 2.0;
+        for (pos4) |*x| x.* = box * (rng.uniform() - 0.5);
+    }
+
+    // Distances and chirality, with the fourth dimension nearly free.
+    var field: DistanceField = .{ .dim = 4, .bounds = bounds, .volumes = cons.chiral, .volume_weight = 1.0, .fourth_dim_weight = 0.1 };
+    try minimizeFully(arena, &field, pos4, 400);
+    if (field.energy(pos4) / @as(f64, @floatFromInt(n)) >= max_minimized_e_per_atom) return .minimization;
+    for (cons.tetrahedral) |set| {
+        if (!volumeTest(set, pos4, 4) or !centerInVolume(set, pos4, 4, tetrahedral_center_in_volume_tol)) return .tetrahedral;
+    }
+    if (!chiralVolumesOk(&field, cons.chiral, pos4)) return .chirality;
+
+    // Squeeze out the fourth dimension.
+    field.volume_weight = 0.2;
+    field.fourth_dim_weight = 1.0;
+    try minimizeFully(arena, &field, pos4, 200);
+
+    // In 3D: distances, chirality, and flat sp2 centres.
+    for (0..n) |i| out[3 * i ..][0..3].* = pos4[4 * i ..][0..3].*;
+    const all = try arena.alloc(VolumeSet, cons.chiral.len + cons.planar.len);
+    @memcpy(all[0..cons.chiral.len], cons.chiral);
+    @memcpy(all[cons.chiral.len..], cons.planar);
+    var field3: DistanceField = .{ .dim = 3, .bounds = bounds, .mode = .harmonic, .volumes = all, .volume_weight = 1.0, .fourth_dim_weight = 0.0 };
+    if (tier == .chair and cons.chairs.len + cons.staggered.len > 0) {
+        var sets: std.ArrayList(TorsionSet) = .empty;
+        // Each ring is pulled to the chair it is nearer to: torsions of 55
+        // degrees with alternating signs, starting with either sign.
+        const chair_torsion = 55.0 * pi / 180.0;
+        for (cons.chairs) |ring| {
+            var miss = [2]f64{ 0, 0 };
+            for (0..6) |x| {
+                const idx = [4]u32{ ring[x], ring[(x + 1) % 6], ring[(x + 2) % 6], ring[(x + 3) % 6] };
+                const tau = torsionWithGradient(DistanceField.torsionPoints(out, .{ .idx = idx, .target = 0, .tolerance = 0 })).tau;
+                const sign: f64 = if (x % 2 == 0) 1.0 else -1.0;
+                miss[0] += @abs(angleDifference(tau, sign * chair_torsion));
+                miss[1] += @abs(angleDifference(tau, -sign * chair_torsion));
+            }
+            const first: f64 = if (miss[0] <= miss[1]) 1.0 else -1.0;
+            for (0..6) |x| {
+                const sign: f64 = if (x % 2 == 0) first else -first;
+                try sets.append(arena, .{
+                    .idx = .{ ring[x], ring[(x + 1) % 6], ring[(x + 2) % 6], ring[(x + 3) % 6] },
+                    .target = sign * chair_torsion,
+                    .tolerance = 8.0 * pi / 180.0,
+                });
+            }
+        }
+        // Chains are stretched out: heavy atoms anti to each other. A
+        // torsion measured from a hydrogen goes to the staggered
+        // arrangement it is nearest to.
+        for (cons.staggered) |set| {
+            var target: f64 = pi;
+            if (!set.anti) {
+                const tau = torsionWithGradient(DistanceField.torsionPoints(out, .{ .idx = set.idx, .target = 0, .tolerance = 0 })).tau;
+                for ([_]f64{ pi / 3.0, -pi / 3.0 }) |candidate| {
+                    if (@abs(angleDifference(tau, candidate)) < @abs(angleDifference(tau, target))) target = candidate;
+                }
+            }
+            try sets.append(arena, .{ .idx = set.idx, .target = target, .tolerance = 10.0 * pi / 180.0 });
+        }
+        field3.torsions = sets.items;
+        field3.torsion_weight = 20.0;
+    }
+    try minimizeFully(arena, &field3, out, 300);
+
+    if (!chiralVolumesOk(&field3, cons.chiral, out)) return .chirality;
+    for (cons.chiral) |set| {
+        if (!centerInVolume(set, out, 3, 0.1)) return .chirality;
+    }
+    return .ok;
+}
+
+/// Whether the coordinates show the stereo the molecule carries: every
+/// chirality tag and every double-bond mark of `atoms` is read back from
+/// the geometry the way a Molfile reader would read it, and no double bond
+/// has been pulled out straight. Atoms outside `atoms` need no position.
+fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coords: []const Coord) Allocator.Error!bool {
+    for (atoms) |a| {
+        if (!std.math.isFinite(coords[a][0]) or !std.math.isFinite(coords[a][1]) or !std.math.isFinite(coords[a][2])) return false;
+    }
+    var any = false;
+    for (atoms) |a| {
+        any = any or mol.atoms.items[a].chiral_tag != .none;
+        for (mol.bondsOf(a)) |bi| any = any or mol.bonds.items[bi].order == .double;
+    }
+    if (!any) return true;
+
+    // A double bond end stretched out (`a0 - a1 = a2` on one line) has lost
+    // its geometry.
+    for (atoms) |a1| {
+        const nbrs = mol.bondsOf(a1);
+        if (nbrs.len < 2 or nbrs.len > 3) continue;
+        for (nbrs) |db| {
+            if (mol.bonds.items[db].order != .double) continue;
+            const a2 = mol.neighbor(a1, db);
+            for (nbrs) |ob| {
+                if (ob == db or mol.bonds.items[ob].order == .double) continue;
+                const a0 = mol.neighbor(a1, ob);
+                const v1 = unit3(sub3(coords[a1], coords[a0]));
+                const v2 = unit3(sub3(coords[a1], coords[a2]));
+                if (dot3(v1, v2) + 1.0 < 1e-3) return false;
+            }
+        }
+    }
+
+    var copy = try mol.clone(arena);
+    // Atoms that are not looked at get positions of their own, far away.
+    const all = try arena.alloc(Coord, mol.numAtoms());
+    for (all, 0..) |*c, i| c.* = .{ 1.0e4 + 3.0 * @as(f64, @floatFromInt(i)), 0, 0 };
+    for (atoms) |a| all[a] = coords[a];
+    try copy.setCoords(all, true);
+    for (copy.atoms.items) |*a| a.chiral_tag = .none;
+    coord_stereo.assignChiralTagsFrom3D(&copy, null);
+    coord_stereo.assignBondStereoFromCoords(&copy, null);
+    for (atoms) |a| {
+        const want = mol.atoms.items[a].chiral_tag;
+        if (want != .none and copy.atoms.items[a].chiral_tag != want) return false;
+        for (mol.bondsOf(a)) |bi| {
+            const wb = mol.bonds.items[bi];
+            if (wb.stereo == .none) continue;
+            const gb = copy.bonds.items[bi];
+            if (gb.stereo == .none) return false;
+            var same = gb.stereo == wb.stereo;
+            if (gb.stereo_atoms[0] != wb.stereo_atoms[0]) same = !same;
+            if (gb.stereo_atoms[1] != wb.stereo_atoms[1]) same = !same;
+            if (!same) return false;
+        }
+    }
+    return true;
+}
+
+fn findFragments(arena: Allocator, mol: *const Mol) Allocator.Error![][]AtomIdx {
+    const n = mol.numAtoms();
+    const seen = try arena.alloc(bool, n);
+    @memset(seen, false);
+    var list: std.ArrayList([]AtomIdx) = .empty;
+    var stack: std.ArrayList(AtomIdx) = .empty;
+    for (0..n) |start| {
+        if (seen[start]) continue;
+        var members: std.ArrayList(AtomIdx) = .empty;
+        seen[start] = true;
+        try stack.append(arena, @intCast(start));
+        while (stack.pop()) |a| {
+            try members.append(arena, a);
+            for (mol.bondsOf(a)) |bi| {
+                const o = mol.neighbor(a, bi);
+                if (seen[o]) continue;
+                seen[o] = true;
+                try stack.append(arena, o);
+            }
+        }
+        // Atom order, whatever order the search found them in.
+        std.mem.sort(AtomIdx, members.items, {}, std.sort.asc(AtomIdx));
+        try list.append(arena, members.items);
+    }
+    return list.items;
+}
+
+/// Builds the bounds at `start` or, when they contradict each other there,
+/// at the first looser tier where they do not. Null when none works.
+fn loosestNeeded(scratch: Allocator, topo: *const Topology, frag: *const Fragment, bounds: *Bounds, start: Tier) Allocator.Error!?Tier {
+    var tier = start;
+    while (true) {
+        if (try buildBounds(scratch, topo, frag, bounds, tier)) return tier;
+        if (tier == .relaxed) return null;
+        tier = @enumFromInt(@intFromEnum(tier) + 1);
+    }
+}
+
+/// Coordinates for one fragment, written to `coords` at its atoms. False
+/// when no attempt gave a conformer with the right stereo.
+fn embedFragment(
+    arena: Allocator,
+    scratch_state: *std.heap.ArenaAllocator,
+    topo: *const Topology,
+    frag: *const Fragment,
+    seed: u64,
+    max_attempts: u32,
+    coords: []Coord,
+    diag: *Diagnostic,
+) Allocator.Error!bool {
+    const scratch = scratch_state.allocator();
+    const atoms = frag.atoms;
+    const m = atoms.len;
+    if (m == 1) {
+        coords[atoms[0]] = .{ 0, 0, 0 };
+        return true;
+    }
+    var bounds: Bounds = .{ .n = m, .v = try arena.alloc(f64, m * m), .kind = try arena.alloc(u8, m * m) };
+    var tier = try loosestNeeded(scratch, topo, frag, &bounds, .chair) orelse {
+        diag.failed_bounds += 1;
+        return false;
+    };
+    const cons = try buildConstraints(arena, topo, frag);
+    var rng = Rng.init(seed);
+    const limit: u32 = if (max_attempts != 0) max_attempts else @min(200, @max(30, 10 * @as(u32, @intCast(m))));
+    const pos = try arena.alloc(f64, 3 * m);
+    var tries: u32 = 0;
+    while (tries < limit) : (tries += 1) {
+        _ = scratch_state.reset(.retain_capacity);
+        diag.attempts += 1;
+        // Bounds that keep failing are loosened: after a quarter of the
+        // attempts the chairs go, after half of them everything but the
+        // marked double bonds.
+        const wanted: Tier = if (tries >= limit / 2 and tries > 0) .relaxed else if (tries >= limit / 4 and tries > 0) .standard else tier;
+        if (@intFromEnum(wanted) > @intFromEnum(tier)) {
+            tier = try loosestNeeded(scratch, topo, frag, &bounds, wanted) orelse {
+                diag.failed_bounds += 1;
+                return false;
+            };
+        }
+        switch (try attempt(scratch, &bounds, &cons, tier, &rng, pos)) {
+            .ok => {},
+            .minimization => {
+                diag.failed_minimization += 1;
+                continue;
+            },
+            .tetrahedral => {
+                diag.failed_tetrahedral += 1;
+                continue;
+            },
+            .chirality => {
+                diag.failed_chirality += 1;
+                continue;
+            },
+        }
+        for (atoms, 0..) |a, i| coords[a] = pos[3 * i ..][0..3].*;
+        if (try stereoMatches(scratch, topo.mol, atoms, coords)) return true;
+        diag.failed_stereo_check += 1;
+    }
+    return false;
+}
+
+/// Moves the fragments next to each other along x, each centred on the
+/// axis: embedded one by one, they all sit at the origin.
+fn placeFragments(fragments: []const []AtomIdx, coords: []Coord) void {
+    var next_x: f64 = 0.0;
+    for (fragments, 0..) |atoms, fi| {
+        var centroid: Coord = .{ 0, 0, 0 };
+        var min_x: f64 = std.math.inf(f64);
+        var max_x: f64 = -std.math.inf(f64);
+        const count: f64 = @floatFromInt(atoms.len);
+        for (atoms) |a| {
+            for (0..3) |x| centroid[x] += coords[a][x] / count;
+            min_x = @min(min_x, coords[a][0]);
+            max_x = @max(max_x, coords[a][0]);
+        }
+        const shift_x = if (fi == 0) -centroid[0] else next_x - min_x;
+        for (atoms) |a| {
+            coords[a] = .{ coords[a][0] + shift_x, coords[a][1] - centroid[1], coords[a][2] - centroid[2] };
+        }
+        next_x = max_x + shift_x + 4.0;
+    }
+}
+
+/// Generates a 3D conformer of a sanitized molecule. The result is a new
+/// molecule owned by `allocator`: the input with its hydrogens as atoms
+/// (after the atoms of the input, which keep their indices) and 3D
+/// coordinates.
+pub fn embed(allocator: Allocator, mol: *const Mol, options: Options) Error!Mol {
+    var diag: Diagnostic = .{};
+    defer if (options.diagnostic) |d| {
+        d.* = diag;
+    };
+    var out = try hydrogens.addHs(allocator, mol);
+    errdefer out.deinit();
+    const n = out.numAtoms();
+    if (n == 0) return out;
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var scratch_state = std.heap.ArenaAllocator.init(allocator);
+    defer scratch_state.deinit();
+    const scratch = scratch_state.allocator();
+
+    const topo = try buildTopology(arena, &out);
+    const fragments = try findFragments(arena, &out);
+    const all_atoms = try arena.alloc(AtomIdx, n);
+    for (all_atoms, 0..) |*a, i| a.* = @intCast(i);
+    const local = try arena.alloc(u32, n);
+    const coords = try arena.alloc(Coord, n);
+    const optimized = try arena.alloc(Coord, n);
+    // The first geometry that passed the checks, kept in case the UFF step
+    // never preserves the stereo.
+    const fallback = try arena.alloc(Coord, n);
+    var have_fallback = false;
+
+    // A conformer whose stereo the UFF step spoils is thrown away and the
+    // whole molecule embedded again, a few times. With `conformers` above
+    // one, embedding goes on after a success and the best one is kept.
+    const max_spoiled: u32 = 5;
+    const wanted: u32 = @max(1, options.conformers);
+    const best = try arena.alloc(Coord, n);
+    var kept: u32 = 0;
+    var spoiled: u32 = 0;
+    var round: u32 = 0;
+    rounds: while (kept < wanted and spoiled < max_spoiled) : (round += 1) {
+        for (fragments, 0..) |atoms, fi| {
+            @memset(local, Topology.none);
+            for (atoms, 0..) |a, i| local[a] = @intCast(i);
+            const frag: Fragment = .{ .atoms = atoms, .local = local };
+            const seed = options.seed +% 0x9e3779b97f4a7c15 *% @as(u64, fi) +% 0x2545f4914f6cdd1d *% @as(u64, round);
+            if (!try embedFragment(arena, &scratch_state, &topo, &frag, seed, options.max_attempts, coords, &diag)) break :rounds;
+        }
+        placeFragments(fragments, coords);
+        if (!have_fallback) {
+            @memcpy(fallback, coords);
+            have_fallback = true;
+        }
+        if (!options.optimize) break;
+
+        _ = scratch_state.reset(.retain_capacity);
+        var field = uff.ForceField.initAt(scratch, &out, coords, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // No force field for this molecule: the geometry from distance
+            // geometry is the result.
+            error.NoCoordinates, error.UnsupportedBond => break,
+        };
+        // An atom without a UFF type takes part in no term: its bonds would
+        // be free to stretch. Such molecules keep their geometry too.
+        if (!field.fullyTyped()) break;
+        const flat = try uff.flatten(scratch, coords);
+        const result = try field.minimize(scratch, flat, .{ .max_iterations = options.max_iterations });
+        for (optimized, 0..) |*c, i| c.* = flat[3 * i ..][0..3].*;
+        if (!try stereoMatches(scratch, &out, all_atoms, optimized)) {
+            diag.failed_stereo_check += 1;
+            spoiled += 1;
+            continue;
+        }
+        const energy = field.energy(flat);
+        if (kept == 0 or energy < diag.energy) {
+            @memcpy(best, optimized);
+            diag.optimized = true;
+            diag.converged = result.status != .max_iterations;
+            diag.energy = energy;
+        }
+        kept += 1;
+    }
+    if (kept > 0) {
+        try out.setCoords(best, true);
+        return out;
+    }
+    if (!have_fallback) return error.EmbedFailed;
+    try out.setCoords(fallback, true);
+    return out;
+}
+
+const testing = std.testing;
+const root = @import("root.zig");
+
+/// Embeds a SMILES and checks that the conformer reads back as the same
+/// molecule through the Molfile writer and reader.
+fn expectRoundTrip(smiles: []const u8, options: Options) !void {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, smiles, .{});
+    defer m.deinit();
+    const want = try root.writeSmiles(allocator, &m, .{});
+    defer allocator.free(want);
+
+    var conformer = try embed(allocator, &m, options);
+    defer conformer.deinit();
+    try testing.expect(conformer.coords_3d);
+    var expected_atoms: u32 = m.numAtoms();
+    for (m.atoms.items) |a| expected_atoms += a.totalHs();
+    try testing.expectEqual(expected_atoms, conformer.numAtoms());
+    for (conformer.coords.?) |c| {
+        for (c) |x| try testing.expect(std.math.isFinite(x));
+    }
+
+    const block = try root.writeMolfile(allocator, &conformer, .{});
+    defer allocator.free(block);
+    var back = try root.parseMolfile(allocator, block, .{});
+    defer back.deinit();
+    // A conformer has a configuration at every centre; what the input left
+    // open is not compared. Heavy atoms and their bonds keep their order.
+    try testing.expectEqual(m.numAtoms(), back.numAtoms());
+    for (m.atoms.items, back.atoms.items) |a, *b| {
+        if (a.chiral_tag == .none) b.chiral_tag = .none;
+    }
+    for (m.bonds.items, back.bonds.items) |a, *b| {
+        if (a.stereo == .none) b.stereo = .none;
+    }
+    const got = try root.writeSmiles(allocator, &back, .{});
+    defer allocator.free(got);
+    try testing.expectEqualStrings(want, got);
+}
+
+test "conformers keep the stereo of the input" {
+    const cases = [_][]const u8{
+        "CCO",
+        "C[C@H](N)C(=O)O",
+        "C[C@@H](N)C(=O)O",
+        "F/C=C/Cl",
+        "F/C=C\\Cl",
+        "C[C@H](O)[C@@H](N)C(=O)O",
+        "C[S@](=O)c1ccccc1",
+        "C[C@H]1CC[C@@H](O)CC1",
+        "C/C=C/[C@H](C)O",
+        "c1ccc2ccccc2c1",
+        "CC(=O)Nc1ccccc1",
+        "C1CC2CCC1C2",
+        "CC#N",
+        "O",
+        "[Na+].[Cl-]",
+        "CCO.C[C@H](N)C(=O)O",
+    };
+    for (cases) |smiles| {
+        expectRoundTrip(smiles, .{}) catch |err| {
+            std.debug.print("embedding failed for {s}\n", .{smiles});
+            return err;
+        };
+    }
+}
+
+test "the geometry is reasonable" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "CC(=O)Oc1ccccc1C(=O)O", .{});
+    defer m.deinit();
+    var diag: Diagnostic = .{};
+    var conformer = try embed(allocator, &m, .{ .diagnostic = &diag });
+    defer conformer.deinit();
+    try testing.expect(diag.optimized);
+    const coords = conformer.coords.?;
+    // Bond lengths near the UFF rest lengths, no atoms on top of each other.
+    for (conformer.bonds.items) |b| {
+        const d = @sqrt(dot3(sub3(coords[b.begin], coords[b.end]), sub3(coords[b.begin], coords[b.end])));
+        try testing.expect(d > 0.9 and d < 1.6);
+    }
+    for (0..coords.len) |i| {
+        for (0..i) |j| {
+            const v = sub3(coords[i], coords[j]);
+            try testing.expect(@sqrt(dot3(v, v)) > 0.9);
+        }
+    }
+    // The benzene ring is flat.
+    const ring = [_]u32{ 5, 6, 7, 8, 9, 10 };
+    const normal = unit3(cross3(sub3(coords[ring[1]], coords[ring[0]]), sub3(coords[ring[2]], coords[ring[0]])));
+    for (ring[3..]) |a| try testing.expect(@abs(dot3(normal, sub3(coords[a], coords[ring[0]]))) < 0.1);
+}
+
+fn torsionOf(coords: []const Coord, a: u32, b: u32, c: u32, d: u32) f64 {
+    return torsionWithGradient(.{ coords[a], coords[b], coords[c], coords[d] }).tau * 180.0 / pi;
+}
+
+test "saturated six-membered rings are chairs and chains are stretched out" {
+    const allocator = testing.allocator;
+    for ([_]u64{ 1, 2, 3, 4, 5 }) |seed| {
+        var ring = try root.parseSmiles(allocator, "CC1CCCCC1", .{});
+        defer ring.deinit();
+        var conformer = try embed(allocator, &ring, .{ .seed = seed });
+        defer conformer.deinit();
+        const c = conformer.coords.?;
+        var previous: f64 = 0;
+        for (0..6) |i| {
+            const x: u32 = @intCast(i);
+            const tau = torsionOf(c, 1 + x, 1 + (x + 1) % 6, 1 + (x + 2) % 6, 1 + (x + 3) % 6);
+            try testing.expect(@abs(tau) > 45.0 and @abs(tau) < 70.0);
+            // Alternating signs: a chair, not a twist-boat.
+            if (i > 0) try testing.expect((tau > 0) != (previous > 0));
+            previous = tau;
+        }
+
+        var chain = try root.parseSmiles(allocator, "CCCCOCC", .{});
+        defer chain.deinit();
+        var stretched = try embed(allocator, &chain, .{ .seed = seed });
+        defer stretched.deinit();
+        for (0..4) |i| {
+            const x: u32 = @intCast(i);
+            try testing.expect(@abs(torsionOf(stretched.coords.?, x, x + 1, x + 2, x + 3)) > 150.0);
+        }
+    }
+}
+
+test "the best of several conformers is no worse than the first" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "C[C@@H]1[C@@H](CC[C@@H](O1)O)OC(=O)C", .{});
+    defer m.deinit();
+    var one: Diagnostic = .{};
+    var a = try embed(allocator, &m, .{ .diagnostic = &one });
+    defer a.deinit();
+    var several: Diagnostic = .{};
+    var b = try embed(allocator, &m, .{ .conformers = 4, .diagnostic = &several });
+    defer b.deinit();
+    try testing.expect(one.optimized and several.optimized);
+    try testing.expect(several.energy <= one.energy + 1e-9);
+    try testing.expectApproxEqAbs(several.energy, try uff.energy(allocator, &b, .{}), 1e-6);
+}
+
+test "a molecule without UFF types keeps the distance geometry result" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "C[Zn]C", .{});
+    defer m.deinit();
+    var diag: Diagnostic = .{};
+    var conformer = try embed(allocator, &m, .{ .diagnostic = &diag });
+    defer conformer.deinit();
+    try testing.expect(!diag.optimized);
+    const c = conformer.coords.?;
+    const d = @sqrt(dot3(sub3(c[0], c[1]), sub3(c[0], c[1])));
+    try testing.expect(d > 1.5 and d < 2.5);
+}
+
+test "the same seed gives the same coordinates" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "C[C@H](N)C(=O)N[C@@H](CO)C(=O)O", .{});
+    defer m.deinit();
+    var a = try embed(allocator, &m, .{ .seed = 7 });
+    defer a.deinit();
+    var b = try embed(allocator, &m, .{ .seed = 7 });
+    defer b.deinit();
+    var c = try embed(allocator, &m, .{ .seed = 8 });
+    defer c.deinit();
+    try testing.expectEqualSlices(Coord, a.coords.?, b.coords.?);
+    var differs = false;
+    for (a.coords.?, c.coords.?) |x, y| differs = differs or x[0] != y[0];
+    try testing.expect(differs);
+}
+
+test "without optimization the distance geometry result is returned" {
+    try expectRoundTrip("C[C@H](N)C(=O)O", .{ .optimize = false });
+    try expectRoundTrip("F/C=C\\Cl", .{ .optimize = false });
+}
+
+test "an impossible geometry is reported, not returned" {
+    const allocator = testing.allocator;
+    // Cyclobutene with its ring double bond marked trans.
+    var m = try root.parseSmiles(allocator, "C1CC=C1", .{});
+    defer m.deinit();
+    const bond = &m.bonds.items[m.bondBetween(2, 3).?];
+    bond.stereo = .trans;
+    bond.stereo_atoms = .{ 1, 0 };
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.EmbedFailed, embed(allocator, &m, .{ .max_attempts = 4, .diagnostic = &diag }));
+    try testing.expect(diag.attempts > 0 or diag.failed_bounds > 0);
+}
+
+test "the random numbers do not depend on the platform" {
+    var rng = Rng.init(42);
+    try testing.expectEqual(@as(u64, 1546998764402558742), rng.next());
+    try testing.expectEqual(@as(u64, 6990951692964543102), rng.next());
+}
+
+test "the distance geometry gradients agree with finite differences" {
+    // Five points with every kind of term active.
+    var v = [_]f64{
+        0,   1.6, 2.6, 3.0, 9.0,
+        1.4, 0,   1.6, 2.6, 3.9,
+        2.3, 1.4, 0,   1.6, 2.6,
+        2.5, 2.3, 1.4, 0,   1.6,
+        3.5, 3.0, 2.3, 1.4, 0,
+    };
+    var kind = [_]u8{ 0, 1, 2, 3, 0, 1, 0, 1, 2, 3, 2, 1, 0, 1, 2, 3, 2, 1, 0, 1, 0, 3, 2, 1, 0 };
+    const bounds: Bounds = .{ .n = 5, .v = &v, .kind = &kind };
+    const volumes = [_]VolumeSet{.{ .center = 1, .idx = .{ 0, 2, 3, 4 }, .lower = 5.0, .upper = 100.0 }};
+    const torsions = [_]TorsionSet{.{ .idx = .{ 0, 1, 2, 3 }, .target = 1.0, .tolerance = 0.1 }};
+    var rng = Rng.init(3);
+    for ([_]usize{ 3, 4 }) |dim| {
+        var pos: [20]f64 = undefined;
+        for (pos[0 .. 5 * dim]) |*x| x.* = 3.0 * rng.uniform();
+        for ([_]bool{ false, true }) |harmonic| {
+            const field: DistanceField = .{
+                .dim = dim,
+                .bounds = &bounds,
+                .mode = if (harmonic) .harmonic else .relative,
+                .volumes = &volumes,
+                .volume_weight = 0.7,
+                .fourth_dim_weight = 0.3,
+                .torsions = &torsions,
+                .torsion_weight = 2.0,
+                .scale_gradient = false,
+            };
+            var grad: [20]f64 = undefined;
+            _ = field.gradient(pos[0 .. 5 * dim], grad[0 .. 5 * dim]);
+            const h = 1e-6;
+            for (0..5 * dim) |i| {
+                const saved = pos[i];
+                pos[i] = saved + h;
+                const up = field.energy(pos[0 .. 5 * dim]);
+                pos[i] = saved - h;
+                const down = field.energy(pos[0 .. 5 * dim]);
+                pos[i] = saved;
+                const numeric = (up - down) / (2.0 * h);
+                try testing.expectApproxEqAbs(numeric, grad[i], 1e-5 * @max(1.0, @abs(numeric)));
+            }
+        }
+    }
+}
+
+test "triangle smoothing tightens and detects contradictions" {
+    var v = [_]f64{
+        0,   1.5, 1000,
+        1.4, 0,   1.5,
+        0,   1.4, 0,
+    };
+    var kind = [_]u8{0} ** 9;
+    var bounds: Bounds = .{ .n = 3, .v = &v, .kind = &kind };
+    try testing.expect(triangleSmooth(&bounds, 0.0));
+    try testing.expectApproxEqAbs(@as(f64, 3.0), bounds.upper(0, 2).*, 1e-12);
+
+    var w = [_]f64{
+        0,   1.5, 1.0,
+        1.4, 0,   1.5,
+        5.0, 1.4, 0,
+    };
+    var bad: Bounds = .{ .n = 3, .v = &w, .kind = &kind };
+    try testing.expect(!triangleSmooth(&bad, 0.0));
+}

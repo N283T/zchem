@@ -58,6 +58,7 @@ pub const qed = @import("qed.zig");
 pub const gasteiger = @import("gasteiger.zig");
 pub const surface = @import("surface.zig");
 pub const forcefield = @import("forcefield.zig");
+pub const embed = @import("embed.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
