@@ -708,6 +708,13 @@ mol_remove_stereo(PG_FUNCTION_ARGS)
 	return standardize(fcinfo, 3, 0);
 }
 
+PG_FUNCTION_INFO_V1(mol_murckoscaffold);
+Datum
+mol_murckoscaffold(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, PG_GETARG_BOOL(1) ? 6 : 5, 0);
+}
+
 PG_FUNCTION_INFO_V1(mol_remove_isotopes);
 Datum
 mol_remove_isotopes(PG_FUNCTION_ARGS)
@@ -810,6 +817,17 @@ MOL_FLOAT_DESCRIPTOR(mol_fractioncsp3, 13)
 MOL_INT_DESCRIPTOR(mol_formal_charge, 14)
 MOL_INT_DESCRIPTOR(mol_numstereocenters, 15)
 MOL_INT_DESCRIPTOR(mol_numunspecifiedstereocenters, 16)
+MOL_FLOAT_DESCRIPTOR(mol_qed, 17)
+MOL_FLOAT_DESCRIPTOR(mol_labuteasa, 18)
+MOL_FLOAT_DESCRIPTOR(mol_balabanj, 19)
+MOL_FLOAT_DESCRIPTOR(mol_bertzct, 20)
+MOL_FLOAT_DESCRIPTOR(mol_hallkieralpha, 21)
+MOL_FLOAT_DESCRIPTOR(mol_kappa1, 22)
+MOL_FLOAT_DESCRIPTOR(mol_kappa2, 23)
+MOL_FLOAT_DESCRIPTOR(mol_kappa3, 24)
+MOL_INT_DESCRIPTOR(mol_numspiroatoms, 25)
+MOL_INT_DESCRIPTOR(mol_numbridgeheadatoms, 26)
+MOL_INT_DESCRIPTOR(mol_numamidebonds, 27)
 
 PG_FUNCTION_INFO_V1(mol_formula);
 Datum
@@ -957,6 +975,27 @@ Datum
 pattern_fp(PG_FUNCTION_ARGS)
 {
 	return fingerprint(fcinfo, 2, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(atompairbv_fp);
+Datum
+atompairbv_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 4, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(torsionbv_fp);
+Datum
+torsionbv_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 5, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(featmorganbv_fp);
+Datum
+featmorganbv_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 6, PG_GETARG_INT32(1), PG_GETARG_INT32(2));
 }
 
 PG_FUNCTION_INFO_V1(maccs_fp);
