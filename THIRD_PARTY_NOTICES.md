@@ -20,6 +20,20 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/Fingerprints/PatternFingerprints.cpp` and `MACCS.cpp`. The
   fingerprint algorithms, including that of `src/fingerprint_rdkit.zig`,
   reproduce RDKit's.
+- `src/fingerprint_layered.zig`, `src/fingerprint_erg.zig`,
+  `src/fingerprint_pharm2d.zig` and `src/fingerprint_mhfp.zig` reproduce
+  RDKit's `LayeredFingerprintMol` (`Fingerprints.cpp`), `ReducedGraphs.cpp`
+  (Copyright (C) 2013 Greg Landrum; the ErG atom-type SMARTS are RDKit's,
+  after Gobbi and Poppinger, Biotech. Bioeng. 61, 47-54, 1998; the method
+  is Stiefl et al., J. Chem. Inf. Model. 46, 208-220, 2006),
+  `rdkit/Chem/Pharm2D` (`SigFactory.py`, `Generate.py`, `Utils.py`; Copyright
+  (C) 2003-2008 Greg Landrum and Rational Discovery LLC; the feature
+  definitions of `Gobbi_Pharm2D.py` are copied) and `MHFP.cpp` (MHFP and
+  SECFP of Probst and Reymond, J. Cheminform. 10, 66, 2018).
+  `src/fingerprint_mhfp_smiles.zig` is a port of parts of
+  `Code/GraphMol/new_canon.h`, `new_canon.cpp` (Copyright (C) 2014 Greg
+  Landrum, after pseudo-code by Roger Sayle), `Canon.cpp`,
+  `Code/RDGeneral/hanoiSort.h` and `SmilesParse/SmilesWrite.cpp`.
 - `src/features_data/BaseFeatures.fdef` is `Data/BaseFeatures.fdef` of RDKit
   Release_2026_09_2 (Greg Landrum), unchanged, under RDKit's BSD 3-clause
   licence below; `src/features.zig` follows `MolChemicalFeatures`
@@ -54,6 +68,22 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   der Waals), including RDKit's own additions to the published field (the
   angle terms of sp2 atoms in three- and four-membered rings, the correction
   that keeps periodic angle terms from closing).
+- `src/forcefield/mmff.zig` is a port of RDKit's MMFF94 and MMFF94s
+  implementation by Paolo Tosco (Copyright (C) 2013-2021 Paolo Tosco and
+  other RDKit contributors): the atom typing and charges of
+  `Code/GraphMol/ForceFieldHelpers/MMFF/AtomTyper.cpp`, MMFF's aromaticity
+  model (`setMMFFAromaticity` in `Code/GraphMol/Aromaticity.cpp`), the set-up
+  of the terms in `Builder.cpp`, and the energy expressions and gradients of
+  `Code/ForceField/MMFF`. The force field is Halgren's (J. Comput. Chem.
+  1996, 17, 490-641; MMFF94s: J. Comput. Chem. 1999, 20, 720-729).
+  `src/forcefield/mmff_params.zig` is generated from
+  `Code/ForceField/MMFF/Params.cpp`, whose MMFF94 and MMFF94s parameter
+  tables carry the notice "Copyright (c) Merck and Co., Inc., 1994, 1995,
+  1996" (1994-1999 for the MMFF94s tables), "All Rights Reserved", as RDKit
+  distributes them; the empirical-rule tables (Herschbach-Laurie
+  parameters, covalent radii and Pauling electronegativities) are RDKit's.
+  `src/testdata/mmff_reference.sdf` holds conformers and energies computed
+  with RDKit.
 - `src/forcefield/bfgs.zig` is a port of `Code/Numerics/Optimizer/BFGSOpt.h`,
   RDKit's implementation of the BFGS method and line search described in
   Press et al., Numerical Recipes, sections 9.7 and 10.7.
@@ -93,6 +123,18 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   https://github.com/PatWalters/rd_filters. RDKit's files state no further
   licence for the individual tables. `src/filter_catalog.zig` follows
   `FilterCatalog.cpp`, `FilterCatalogEntry.cpp` and `FilterMatchers.cpp`.
+- `src/rgroup.zig` follows `ReplaceCore`, `ReplaceSidechains`,
+  `DeleteSubstructs` and `ReplaceSubstructs` of
+  `Code/GraphMol/ChemTransforms/ChemTransforms.cpp`; `src/rgroup_decomp.zig`
+  ports the matching, scoring (`RGroupScore.cpp`) and chunked processing
+  (`RGroupDecomp.cpp`, `RGroupDecompData.cpp`, `RGroupCore.cpp`) of
+  `Code/GraphMol/RGroupDecomposition` (Copyright (C) 2017 Novartis
+  Institutes for BioMedical Research); `src/mmpa.zig` is a port of
+  `Code/GraphMol/MMPA/MMPA.cpp` (Copyright (C) 2015 Novartis Institutes for
+  BioMedical Research); `src/resonance.zig` is a port of
+  `Code/GraphMol/Resonance.cpp` (Copyright (C) 2015 Paolo Tosco), including
+  its table of Allen electronegativities (Allen, J. Am. Chem. Soc. 1989,
+  111, 9003-9014). All are distributed under RDKit's BSD terms.
 - `src/diversity.zig` is a port of `Code/SimDivPickers/MaxMinPicker.h`
   (the lazy MaxMin picker of Ashton et al., Quant. Struct.-Act. Relat. 2002,
   21, 598-604) and of `rdkit/ML/Cluster/Butina.py` (Butina, J. Chem. Inf.
@@ -200,7 +242,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 J. Cheminform. 2018, 10, 4) and of its maintained fork
 [mordredcommunity](https://github.com/JacksonBurns/mordred-community): the
 descriptor definitions, their names and order, and which values are missing
-follow mordred's source. The atomic property tables under
+follow mordred's source, as do the 3D descriptors and the solvent
+accessible surface area of `src/mordred/surface_area.zig` (a port of
+mordred's `surface_area` subpackage). The atomic property tables under
 `src/mordred/data/` are mordred's `mordred/data` files, unchanged.
 
 mordred and mordredcommunity are distributed under the BSD 3-Clause License:

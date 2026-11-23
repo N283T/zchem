@@ -45,7 +45,10 @@ instead of copying it.
   names and in its order (`zchem.rdkit_descriptors`, `zchem desc --rdkit`)
 - mordred's 1,613 2D descriptors (`zchem.mordred`, `zchem mordred`): every
   family of `Calculator(descriptors, ignore_3D=True)` under mordred's names
-  and in its order, with mordred's missing values; see
+  and in its order, with mordred's missing values, and with `--3d` (an SD
+  file with 3D coordinates and hydrogens) the 213 3D descriptors of
+  `ignore_3D=False` (CPSA, GeometricalIndex, GravitationalIndex, MoRSE,
+  MomentOfInertia, PBF); see
   [docs/mordred-differences.md](docs/mordred-differences.md)
 - Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
   exocyclic double bonds, and the generic scaffold with every atom carbon
@@ -57,6 +60,15 @@ instead of copying it.
 - Stereoisomer enumeration (`zchem.stereoisomers`, `zchem stereoisomers`):
   RDKit's `EnumerateStereoisomers` with `onlyUnassigned`, `unique`,
   `maxIsomers` and OR/AND stereo groups, the same isomers for any atom order
+- Core replacement (`zchem.rgroup`, `zchem replace`): RDKit's `ReplaceCore`,
+  `ReplaceSidechains`, `DeleteSubstructs` and `ReplaceSubstructs`;
+  R-group decomposition around one core (`zchem.rgroup_decomp`, `zchem rgd`)
+  with RDKit's default strategy and score; matched molecular pair
+  fragmentation (`zchem.mmpa`, `zchem mmpa`) as `rdMMPA.FragmentMol`; and
+  resonance structures (`zchem.resonance`, `zchem resonance`), a port of
+  `ResonanceMolSupplier`. None depends on the input atom order; see
+  [docs/rdkit-differences.md](docs/rdkit-differences.md) for where RDKit's
+  results do
 - Maximum common substructure (`zchem.mcs.findMcs`, `zchem mcs`): what
   RDKit's `rdFMCS.FindMCS` answers, with its atom, bond and ring options and
   the threshold, as a SMARTS that is the same for any atom and molecule order
@@ -72,6 +84,11 @@ instead of copying it.
   fingerprint), so that a substructure search can skip most candidates
 - RDKit's pattern fingerprint for substructure screening, its hashed-subgraph
   fingerprint (`RDKFingerprint`) and MACCS keys, bit-for-bit as well
+- RDKit's layered fingerprint, the ErG vector, 2D pharmacophore fingerprints
+  (Gobbi-Poppinger and `BaseFeatures.fdef`, RDKit's bit numbering) and the
+  MinHash fingerprints MHFP and SECFP (RDKit's shingle SMILES), each
+  identical to RDKit's on ordinary organic molecules; Russel and
+  Braun-Blanquet similarity on bits and Tversky on counts as well
 - SMARTS reading (RDKit's dialect, including recursive SMARTS and ranges)
 - Substructure search: has-match, first match, all or unique matches,
   optional tetrahedral and cis/trans stereo; a molecule can serve as the
@@ -110,6 +127,10 @@ instead of copying it.
 - The Universal Force Field (`zchem.forcefield.uff`, `zchem uff`): RDKit's
   atom typing and terms, with energies that agree with RDKit's to 10^-3
   kcal/mol, analytic gradients and a BFGS minimizer
+- MMFF94 and MMFF94s (`zchem.forcefield.mmff`, `zchem mmff`): RDKit's MMFF
+  aromaticity, atom types, partial charges and terms, with types, charges
+  and energies that agree with RDKit's on the MMFF94 validation suite;
+  `zchem embed --force-field mmff94` optimizes conformers with it
 - Chemical reactions (`zchem.reaction`): reaction SMARTS
   (`reactants>>products`, with agents) read as RDKit reads them, and
   applied to reactant molecules. Every combination of matches gives a
@@ -167,8 +188,13 @@ printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem desc --rdkit mols.smi                # RDKit's 217 descriptors
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
+zig-out/bin/zchem mordred --3d confs.sdf              # and the 213 3D ones
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file
+zig-out/bin/zchem rgd 'c1ccccc1' mols.smi             # R-group table around a core
+zig-out/bin/zchem replace core 'c1ccccc1' mols.smi    # side chains with [1*], [2*], ...
+zig-out/bin/zchem mmpa mols.smi                       # MMP fragmentations, one per line
+zig-out/bin/zchem resonance mols.smi                  # resonance structures
 zig-out/bin/zchem filter --catalog pains,brenk mols.smi   # matched filter entries, | separated
 zig-out/bin/zchem pick --n 100 --seed 1 mols.smi      # MaxMin diverse subset (Morgan, 1 - Tanimoto)
 zig-out/bin/zchem cluster --cutoff 0.4 mols.smi       # Butina clusters, one per line
@@ -195,7 +221,7 @@ digit (`C[S@+]1CCCC1C`), and zchem follows OpenSMILES unless told otherwise
 (`ParseOptions.smiles_dialect` in the library; see
 [docs/rdkit-differences.md](docs/rdkit-differences.md)). `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
 unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`,
-`--tversky A,B`) similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
+`--tversky A,B`, `--metric NAME`) similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
 of every stereocentre (by atom number, from 0) and stereo double bond (by the
 numbers of its two atoms). `match` filters a
 file by a SMARTS pattern, like `grep`:
@@ -248,6 +274,8 @@ zig-out/bin/zchem embed --seed 7 --conformers 10 molecules.smi   # the best of t
 zig-out/bin/zchem embed --no-optimize molecules.smi              # distance geometry only
 zig-out/bin/zchem uff alanine.sdf                  # energy, its terms and the atom types, as TSV
 zig-out/bin/zchem uff --optimize ligands.sdf       # the records with their geometry optimized
+zig-out/bin/zchem mmff --variant mmff94s alanine.sdf  # MMFF energy by term, atom types, partial charges
+zig-out/bin/zchem embed --force-field mmff94 molecules.smi  # conformers optimized with MMFF94
 zig-out/bin/zchem embed --conformers 20 --all --prune-rms 0.5 molecules.smi  # a pruned conformer set
 zig-out/bin/zchem desc3d conformers.sdf            # PMI1-3, NPR1-2, ..., PBF as TSV
 zig-out/bin/zchem rms --heavy ref.sdf probe.sdf    # best RMSD over the symmetries, record by record
@@ -417,6 +445,10 @@ defer conformer.deinit();
 // UFF on any molecule with explicit hydrogens and 3D coordinates.
 const energy = try zchem.forcefield.uff.energy(allocator, &conformer, .{});
 const result = try zchem.forcefield.uff.optimize(allocator, &conformer, .{ .max_iterations = 500 });
+// MMFF94 (or .variant = .mmff94s): energy by kind of term, partial charges.
+const terms = try zchem.forcefield.mmff.energyTerms(allocator, &conformer, .{ .variant = .mmff94 });
+const charges = try zchem.forcefield.mmff.partialCharges(allocator, &conformer);
+defer allocator.free(charges);
 var with_hs = try mol.clone(allocator);
 defer with_hs.deinit();
 try zchem.hydrogens.addHs(&with_hs);
@@ -542,6 +574,18 @@ RDKit-canonical SMILES: 26 of 49,268 differ, 25 of them metal complexes and
 one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
 scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
 `MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
+
+`scripts/compare_rgroups.py` compares core replacement, R-group
+decomposition, MMPA fragmentation and resonance structures with RDKit
+2026.09.2 on organic CCD molecules. `DeleteSubstructs` agrees everywhere
+(3,000 molecules, six patterns), `ReplaceSubstructs` up to stereo where
+RDKit inverts a neighbouring centre. R-group decomposition around 300
+shared Murcko scaffolds (1,611 molecules) gives the same R groups for every
+molecule and the same table for 282 groups; the rest are RDKit tie breaks
+that follow its match order. MMPA fragmentations of 3,000 molecules agree
+except where RDKit merges distinct results by a hash (199) and for P/S
+stereo marks (15). Resonance structures of 20,000 molecules agree for all
+but 5, where RDKit's walk order loses structures (diazo compounds).
 
 `scripts/compare_filters.py` compares the 13 built-in filter sets with RDKit
 2026.09.2's `FilterCatalog` on the 47,885 organic CCD molecules of up to 70
