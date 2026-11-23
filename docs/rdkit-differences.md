@@ -756,6 +756,200 @@ wedge: a selenoxide and three metal centres with a double bond to oxygen
 read for phosphorus and sulfur only, by RDKit and by zchem's Molfile reader
 alike.
 
+### UFF
+
+`forcefield.uff` is a port of RDKit's UFF: the atom typer, the terms the
+builder sets up and their energy expressions, including what RDKit adds to
+the published field. On the same molecule and coordinates the energies agree
+(`scripts/compare_embed.py`: 3,348 CCD molecules embedded by RDKit,
+4 of them differ by more than 10^-3 kcal/mol, see below). What
+differs is around it:
+
+- **Hybridization is that of the molecule as it stands.** The atom types
+  depend on RDKit's hybridization, and RDKit takes any atom that carries a
+  tetrahedral chirality tag and has four neighbours for sp3 without looking
+  further. It computes hybridization during sanitization, and when it reads
+  a 3D Mol block every non-planar four-coordinate atom carries a tag at
+  that moment (the tags of atoms that are no stereocentres are removed
+  afterwards, the hybridization stays). So RDKit types some four-coordinate
+  atoms differently depending on where the molecule came from: the
+  phosphorus of `CC[P-](CC)(CC)[Au+]` and the sulfur of
+  `OS([O-])([O-])[O-]` are sp3d from SMILES (five electron pairs) and sp3
+  from a Mol block. zchem derives the hybridization from the molecule when
+  it is asked, with the tags of real stereocentres only, which is RDKit's
+  answer for the molecule from SMILES. `compare_embed.py` counts the
+  molecules for which RDKit's two answers differ as `rdkit_reread`
+  (9 of 3,348) and compares zchem with the SMILES one.
+  The same rule has a second consequence: a stereocentre the SMILES leaves
+  open has no tag in the molecule from SMILES but gets one when zchem reads
+  a 3D block, so for such an atom with other than four electron pairs
+  zchem's type from a block differs from RDKit's type from SMILES. The
+  4 molecules that differ are all of this kind: iron-sulfur
+  clusters whose four-coordinate sulfur atoms are sp3d from SMILES and
+  stereocentres in 3D (and whose iron atoms have no UFF type at all, so the
+  energy means little either way). Embedding from SMILES with zchem types
+  them as RDKit does.
+- **A zero-order bond** is `error.UnsupportedBond`. UFF has no rest length
+  for it; RDKit fails a precondition.
+- **Rings of three and four atoms** (which switch on RDKit's special angle
+  terms for sp2 atoms) are taken from zchem's relevant cycles, RDKit's from
+  its symmetrized SSSR. No difference was seen.
+- **Atoms without a type** take part in no bond, angle, torsion or van der
+  Waals term, as in RDKit, which logs a warning for each. The energy of such
+  a molecule says nothing about the surroundings of that atom, and
+  minimizing it lets the bonds to that atom stretch freely. `zchem uff`
+  marks the types it has no parameters for with `?`.
+- `optimize` runs the same BFGS as RDKit (`ForceField::minimize`, with its
+  scaling of the gradient), 200 iterations unless told otherwise. From the
+  same start it reaches the same minimum: the reference molecules of the
+  unit tests end within 0.02 kcal/mol of RDKit's optimized energy.
+- No MMFF94, no electrostatics (RDKit's UFF has none either), no
+  constraints, no fixed atoms.
+
+### 3D coordinates
+
+`embed.embed` does what `EmbedMolecule` followed by `UFFOptimizeMolecule`
+does, by the same route (distance bounds, triangle smoothing, metric-matrix
+embedding in four dimensions, minimization of the distance and chirality
+violations) and with RDKit's constants, but it is not ETKDG and not a
+translation of RDKit's embedder. The coordinates are not RDKit's for any
+seed. By design:
+
+- **No torsion-angle preferences.** ETKDG biases torsions with terms fitted
+  to crystal structures. zchem has three rules instead, applied in a
+  minimization in 3D that follows the embedding: a saturated six-membered
+  ring that is not bridged and not fused to a three- or four-membered ring
+  is pulled to the chair nearer to its embedded shape (torsions of 55
+  degrees with alternating signs); a single bond between sp3 atoms outside
+  rings is staggered, and anti when the torsion is one between heavy atoms;
+  three-coordinate sp2 atoms are flat. Secondary amides come out trans and
+  esters Z through the distance bounds, as in RDKit. Everything else
+  (biaryl twists, the conformation of tertiary amides, five- and
+  seven-membered rings, macrocycles) is left to distance geometry and UFF.
+  Stretched chains are a choice of conformer, not a claim about the best
+  one: RDKit's conformers of long chains are more varied.
+- **Which chair** a ring ends up in (which substituents are axial) is
+  decided by the random start. `Options.conformers` (`--conformers N`)
+  embeds several times and keeps the conformer with the lowest UFF energy.
+- **The 3D stage** restrains every pair of atoms to its distance bounds in
+  angstroms, bonds and angles ten times as firmly as the rest, and keeps
+  the chirality terms; RDKit's 3D stage has distance constraints for bonds
+  and angles, improper terms for sp2 atoms and its torsion terms.
+- **Every pair of atoms** is in the error function of the embedding stages.
+  RDKit leaves out pairs whose bounds are more than 5 A apart there (its
+  `basinThresh`), which is most pairs of a large molecule.
+- **A distance matrix that gives no metric matrix** is replaced by random
+  positions in a box for that attempt; RDKit counts the attempt as failed
+  (unless `useRandomCoords` is set). This is why zchem embeds long chains
+  (lipids) that RDKit's default settings give up on.
+- **The stereo check** is a reading of the result: chirality tags and
+  cis/trans marks are perceived from the coordinates with the functions of
+  the Molfile reader and compared with the input, after the embedding and
+  again after UFF. RDKit tests signed volumes and the dihedral angle of
+  each stereo bond. A conformer whose stereo UFF changed is thrown away and
+  the molecule embedded again, up to five times; then the unoptimized
+  conformer is returned.
+- **Three-coordinate nitrogen with a mark** (`C[C@H]1C[N@]2CC[C@@H]1C2`,
+  the bridgehead nitrogen of vinblastine) is embedded with the handedness
+  the mark asks for, and that is checked on the signed volume, because
+  neither zchem nor RDKit reads such a centre from 3D coordinates: reading
+  the conformer back gives the molecule without that mark.
+- **A broken geometry is not returned.** A minimization can end with a bond
+  far from its length or an sp3 atom pulled out straight (a chain caught on
+  a ring, a restraint that could only be satisfied by collapsing an angle),
+  and UFF can leave the ligands of a metal centre pushed into each other
+  with an energy of millions. After the 3D stage and after UFF every bond
+  has to be within 0.75 to 1.3 times its rest length and no two neighbours
+  of an atom within 25 degrees of each other; at an sp2 or sp3 atom that is
+  not a metal every angle has to lie between 40 and 155 degrees (135 at an
+  sp3 atom, 170 at an atom in a three- or four-membered ring, where the
+  nitrogen of a bicyclic beta-lactam or a spiro atom opens that far); and
+  the UFF energy has to stay below 1,000 kcal/mol per atom. A conformer
+  that fails is thrown away. RDKit has no such check; its UFF step returns
+  what the minimizer ends in.
+- **Looser bounds on failure.** When the bounds contradict each other, or a
+  quarter of the attempts failed, the chairs and staggered bonds are given
+  up; after half of them, every torsion restriction except marked double
+  bonds. RDKit retries with the same bounds.
+- **Attempts** are limited to ten per atom of a fragment, at most 200
+  (RDKit: ten per atom). A molecule that cannot be embedded costs all of
+  them, which takes minutes for a large one.
+- **Fragments** are embedded separately, as in RDKit, and then placed side
+  by side along x with 4 A between them. RDKit leaves them on top of each
+  other at the origin.
+- **Molecules with an atom UFF cannot type** (most metal centres with more
+  than four or an odd number of electron pairs, dummy atoms) are returned
+  as the 3D stage leaves them, and `Diagnostic.optimized` is false:
+  optimizing would let the bonds to that atom stretch freely. RDKit
+  optimizes what it can type.
+- **Coordination centres** (five or more neighbours, or three or four with
+  a hybridization other than sp, sp2, sp3) get wide bounds on the distances
+  between and across their neighbours, angles from 80 degrees to straight,
+  instead of RDKit's 105 or 135 degrees. Their geometry is whatever
+  satisfies that; there is no support for square-planar,
+  trigonal-bipyramidal or octahedral stereo marks, which zchem does not
+  have.
+- **Random numbers** are xoshiro256** seeded through SplitMix64, defined in
+  `embed.zig`, and nothing depends on the order of a hash map. The same
+  seed gives the same coordinates. To keep that true across platforms the
+  embedder and the force field take sine, cosine, exponential and logarithm
+  from `forcefield/detmath.zig` (series evaluated with additions and
+  multiplications, accurate to a few units in the last place) instead of
+  the C library, whose rounding differs between systems; square roots and
+  the arithmetic are IEEE operations. This has been run on one platform
+  only (macOS on arm64).
+- Not there: several conformers as output, pruning by RMSD, coordinate
+  maps and fixed atoms, the macrocycle and small-ring torsion sets,
+  atropisomer marks.
+
+`scripts/compare_embed.py` on 3,400 CCD molecules (3,000 at random
+with up to 60 heavy atoms, and 400 harder ones: macrocycles, bridged ring
+systems, eight or more stereocentres, three or more stereo double bonds),
+against RDKit 2026.09.2 (ETKDGv3, then UFF with 1,000 iterations):
+
+- **UFF energies.** 3,348 of RDKit's conformers have an energy to compare.
+  zchem's differs by more than 10^-3 kcal/mol for 4, the iron-sulfur
+  clusters described under "UFF"; for 9 (those 4 among them) RDKit gets a
+  different energy from its own Mol block than from the SMILES.
+- **Embedding.** RDKit embeds 3,353 molecules, zchem 3,399: every molecule
+  RDKit embeds and 46 it gives up on (18 metal complexes and clusters, about
+  20 lipids and other long chains, a few large flexible molecules). The one
+  zchem fails as well is a Dewar pyrimidinone
+  (`C1[C@@H]([C@H](O[C@H]1N2[C@@H]3C=CN3C2=O)COP(=O)(O)O)O`): the bounds
+  take the nitrogen shared by its two four-membered rings for flat, which
+  puts two of its bonds on one line, and every conformer fails the
+  geometry check.
+- **Without UFF.** 43 of zchem's conformers are returned as distance
+  geometry leaves them: 41 with an atom UFF cannot type, and 2 iron
+  porphyrins with a tetrahedral mark on the iron (`[Fe@@]`), which UFF
+  flattens every time.
+- **Stereo.** RDKit reads all 3,399 conformers back, stereo from 3D, as the
+  molecule it reads from the SMILES (centres and double bonds the SMILES
+  leaves open not compared). zchem reads its own blocks back to the
+  canonical SMILES of the input wherever the input has as many stereo marks
+  as the geometry shows (3,148); 247 inputs leave something open and 4
+  differ only in a three-coordinate nitrogen.
+- **Energy.** Scored with RDKit's UFF, zchem's conformer and RDKit's own
+  (3,316 molecules that both embed and UFF can type) differ per heavy atom
+  by -0.43, -0.12, -0.01, 0.02, 0.20 and 0.39 kcal/mol at the 5th, 25th,
+  50th, 75th, 95th and 99th percentile: half of zchem's conformers are
+  lower than RDKit's. Five are more than 1 kcal/mol per heavy atom higher
+  and five more than 1 lower. The high ones are other conformers, not
+  broken ones: a pyranose in the chair with two axial substituents instead
+  of one, two macrocycles in another fold, a vinblastine analogue, and a
+  manganese-molybdenum cluster (877 against 405 kcal/mol).
+- **Convergence.** RDKit's optimizer gains nothing on zchem's conformers
+  (median and 99th percentile 0.0000 kcal/mol per heavy atom).
+- **Bonds and angles.** The mean deviation from the UFF rest length is
+  0.0105 A (RDKit 0.0107), from the UFF angle 1.81 degrees (RDKit 1.87). A
+  bond more than 0.1 A off occurs in 9 molecules (RDKit 5), an angle more
+  than 20 degrees off in 12 (RDKit 11), a contact below 1.5 A between
+  atoms three or more bonds apart in none (RDKit 1).
+- **Time.** About 350 s for zchem and 660 to 750 s for RDKit on the 3,400
+  molecules, single thread, in two runs with other work going on on the
+  machine; both figures include the molecules that fail.
+- **Determinism.** Two runs with the same seed write the same bytes.
+
 ### Standardization
 
 `zchem.standardize` follows `rdMolStandardize` for the fragment chooser, the
@@ -987,6 +1181,15 @@ same throughout. No zchem result depends on the atom order.
   and is dropped, but zchem's own 3D block shows both and reading it again
   finds a pair of marks that do mean something. Seen once in 1,861 embedded
   CCD molecules.
+- 3D embedding: a non-aromatic sp2 atom shared by two small rings (the
+  nitrogen of a bicyclic beta-lactam, of a Dewar pyrimidinone) is taken for
+  flat in the distance bounds, as in RDKit. Where a five-membered ring is
+  involved UFF pulls it into its pyramid afterwards; with two four-membered
+  rings no conformer passes the geometry check and embedding fails. A
+  molecule that cannot be embedded costs every attempt, each with dense
+  BFGS minimizations whose cost per step grows with the square of the
+  number of atoms, so a failure on 200 atoms takes minutes. There is no
+  limited-memory minimizer yet.
 
 ## Limits on large input
 

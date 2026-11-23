@@ -51,7 +51,22 @@ as relevant.
 - `src/aromaticity.zig` — RDKit default aromaticity model
 - `src/canon.zig` — canonical ranking, symmetry classes, stereo certificate
 - `src/stereo.zig` — stereo perception and clean-up
-- `src/hydrogens.zig` — explicit hydrogen removal
+- `src/hydrogens.zig` — explicit hydrogen removal, and `addHs`, the copy of
+  a molecule with its hydrogen counts as atoms
+- `src/forcefield.zig`, `src/forcefield/uff.zig` — UFF as RDKit implements
+  it (`forcefield.uff`): atom typing, terms, energy, gradients, `optimize`;
+  needs explicit hydrogens and 3D coordinates. `uff_params.zig` is generated
+  by `scripts/gen_uff_params.py`; `src/testdata/uff_reference.sdf` (RDKit
+  conformers with RDKit's energies) by `scripts/gen_uff_testdata.py`
+- `src/forcefield/bfgs.zig` — BFGS minimizer, a port of RDKit's `BFGSOpt.h`
+- `src/forcefield/detmath.zig` — sin, cos, exp and log that give the same
+  bits on every platform; the embedder and UFF use these, not `@sin` and
+  friends, so that a seed means the same coordinates everywhere
+- `src/embed.zig` — 3D coordinates (`embed.embed`, `zchem embed`): distance
+  bounds, triangle smoothing, metric-matrix embedding in 4D, minimization
+  with chirality constraints, a 3D stage with chair and staggered torsions,
+  UFF, and a check of the stereo read back from the result
+- `scripts/compare_embed.py` — UFF energies and conformers against RDKit
 - `src/molfile.zig` — MDL Molfile reader and writer (V2000, V3000)
 - `src/sdf.zig` — SD file record reader and writer
 - `src/depict.zig` — 2D coordinate generation (`compute2DCoords`); the
@@ -293,6 +308,25 @@ SMILES, 2D layout, Molfile and back. `layout_fail` and `rdkit_inchi_other`
 must stay at 0, and `zchem` must equal `flagged` (centres no wedge can
 show, reported on standard error). The geometry counts are a quality
 measure, not a pass mark.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_embed.py --brief work/ccd_openeye.smi
+```
+
+UFF and 3D coordinates on 3,000 molecules plus 400 hard ones (about 35
+minutes, most of it RDKit). `uff_fail`, `stereo_rdkit`, `stereo_zchem`,
+`only_rdkit` and `nondeterministic` must stay at 0, and `uff_diff` must
+equal its `..untyped` (4 iron-sulfur clusters, for which RDKit's own energy
+depends on how it read the molecule): the UFF energy of RDKit's conformers
+agrees with RDKit's, zchem embeds what RDKit embeds, and every conformer
+zchem writes reads back as the input molecule. The energy differences to
+RDKit's conformers (`de_*`), the deviations from ideal bond lengths and
+angles and the close contacts are a quality measure; the numbers of the last
+run are in `docs/rdkit-differences.md` ("3D
+coordinates"). The unit tests of `forcefield/uff.zig` compare against
+RDKit's energies in `src/testdata/uff_reference.sdf`; that file only needs
+regenerating for a new RDKit release.
 
 ```bash
 cd pg && pixi run test

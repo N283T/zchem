@@ -62,6 +62,13 @@ instead of copying it.
   zigzag, cis/trans double bonds drawn as marked, a clean-up pass for
   collisions. A molecule without coordinates (read from SMILES) is drawn
   when it is written to a Molfile, so its stereo survives
+- 3D coordinate generation (`zchem.embed`, `zchem embed`): hydrogens as
+  atoms, distance geometry with the stereo of the input enforced and
+  checked, then a UFF optimization; what RDKit's `EmbedMolecule` and
+  `UFFOptimizeMolecule` do, without the torsion-angle preferences of ETKDG
+- The Universal Force Field (`zchem.forcefield.uff`, `zchem uff`): RDKit's
+  atom typing and terms, with energies that agree with RDKit's to 10^-3
+  kcal/mol, analytic gradients and a BFGS minimizer
 - Standardization for compound registration (`zchem.standardize`):
   splitting into fragments, the largest fragment, neutralizing charges,
   fragment and charge parents, and removal of stereo, isotope labels and
@@ -134,6 +141,24 @@ on standard error and skipped. Molecules read from SMILES are drawn in 2D for
 SD output, with wedge bonds for their stereocentres; stereo the drawing
 cannot show is reported on standard error, and `--no-coords` writes all atoms
 at the origin instead. See `zchem --help` for options.
+
+`embed` generates a 3D conformer of each SMILES, with all hydrogens, and
+writes an SD file; `uff` reads such a file and reports UFF energies:
+
+```bash
+echo 'C[C@H](N)C(=O)O alanine' | zig-out/bin/zchem embed > alanine.sdf
+zig-out/bin/zchem embed --seed 7 --conformers 10 molecules.smi   # the best of ten, by UFF energy
+zig-out/bin/zchem embed --no-optimize molecules.smi              # distance geometry only
+zig-out/bin/zchem uff alanine.sdf                  # energy, its terms and the atom types, as TSV
+zig-out/bin/zchem uff --optimize ligands.sdf       # the records with their geometry optimized
+```
+
+The same seed gives the same coordinates. A conformer is only written when
+the stereo read back from its coordinates is that of the SMILES; a molecule
+for which none is found is reported on standard error and left out. A
+molecule with an atom UFF has no type for (most metals in unusual
+coordination, dummy atoms) is written as distance geometry leaves it, with a
+note on standard error.
 
 `standardize` writes the canonical SMILES of a standardized form of each
 molecule:
@@ -221,6 +246,19 @@ var uncharger = try zchem.standardize.Uncharger.init(allocator);
 defer uncharger.deinit();
 var parent = try zchem.standardize.chargeParent(&uncharger, allocator, &mol, .{});
 defer parent.deinit();
+
+// A 3D conformer: a new molecule with explicit hydrogens and coordinates.
+var info: zchem.embed.Diagnostic = .{};
+var conformer = zchem.embed.embed(allocator, &mol, .{ .seed = 42, .diagnostic = &info }) catch |err| switch (err) {
+    error.EmbedFailed => return, // no conformer with the stereo of the input; info says what was tried
+    error.OutOfMemory => return err,
+};
+defer conformer.deinit();
+// UFF on any molecule with explicit hydrogens and 3D coordinates.
+const energy = try zchem.forcefield.uff.energy(allocator, &conformer, .{});
+const result = try zchem.forcefield.uff.optimize(allocator, &conformer, .{ .max_iterations = 500 });
+var with_hs = try zchem.hydrogens.addHs(allocator, &mol);
+defer with_hs.deinit();
 
 var from_file = try zchem.parseMolfile(allocator, molfile_text, .{});
 defer from_file.deinit();
@@ -383,6 +421,32 @@ toolkits disagree about the SMILES or where RDKit's own drawing does not
 survive the round trip either. No drawing has two atoms closer than 0.3 bond
 lengths; in 334, mostly bridged ring systems and metal clusters, an atom
 lies on a bond it does not belong to.
+
+`scripts/compare_embed.py` tests the force field and the 3D coordinates:
+zchem computes the UFF energy of conformers made by RDKit, then embeds the
+same molecules itself, and both toolkits read zchem's conformers back and
+RDKit scores them.
+
+```bash
+uv run scripts/compare_embed.py molecules.smi
+```
+
+On 3,400 CCD molecules (3,000 at random with up to 60 heavy atoms and 400
+harder ones: macrocycles, bridged ring systems, many stereocentres, several
+cis/trans double bonds): zchem's UFF energy of RDKit's conformers agrees
+with RDKit's to 10^-3 kcal/mol for all but 4 iron-sulfur clusters, where
+RDKit's own answer depends on how it read the molecule. zchem embeds 3,399
+of the molecules and RDKit 3,353, none that zchem misses. Every conformer
+zchem writes is read back by RDKit, stereo from 3D, as the input molecule.
+Scored with RDKit's UFF, zchem's conformers are as low as RDKit's own: the
+difference per heavy atom has a median of -0.01 kcal/mol and lies between
+-0.43 and 0.39 for 94% of the molecules, and bond lengths and angles
+deviate from the UFF values as little as RDKit's (0.011 A and 1.8 degrees on
+average). zchem took about half the time of RDKit's `EmbedMolecule` plus
+`UFFOptimizeMolecule` on this set. See "3D coordinates" in
+[docs/rdkit-differences.md](docs/rdkit-differences.md) for what differs by
+design: no torsion-angle preferences as in ETKDG, chairs and stretched
+chains instead.
 
 `scripts/compare_standardize.py` runs every standardization operation in
 zchem and in RDKit's `rdMolStandardize` and compares the results, on the
