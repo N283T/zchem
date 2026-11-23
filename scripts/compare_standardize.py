@@ -102,8 +102,10 @@ KINDS = (
     "tie",
     "truncated",
     "kekule",
+    "mappings",
     "unsanitized",
     "rd_stereo",
+    "stereo_only",
     "both_fail",
     "z_fail",
     "self",
@@ -517,9 +519,20 @@ def tautomer_tie(source: Chem.Mol, zmol: Chem.Mol, rmol: Chem.Mol) -> str | None
     others, done = rd_tautomers(rmol)
     if not done:
         return "truncated"
-    if plain(Chem.MolToSmiles(zmol)) in others and TAUTOMERS.ScoreTautomer(zmol) == TAUTOMERS.ScoreTautomer(rmol):
+    # Enumerations are not symmetric: the input's set is the one RDKit chose from.
+    others |= rd_tautomers(source)[0]
+    flat = {flat_smiles(t) for t in others}
+    if flat_smiles(Chem.MolToSmiles(zmol)) in flat and TAUTOMERS.ScoreTautomer(zmol) == TAUTOMERS.ScoreTautomer(rmol):
+        # Equal scores: the tie-break by number of stereo marks (counted on
+        # cleaned-up stereo in zchem, as left by the transforms in RDKit)
+        # and then by canonical SMILES decides.
         return "tie"
     return None
+
+
+def flat_smiles(smiles: str) -> str:
+    mol = Chem.MolFromSmiles(smiles)
+    return "?" if mol is None else Chem.MolToSmiles(mol, isomericSmiles=False)
 
 
 def cip_labels(mol: Chem.Mol) -> Counter[str]:
@@ -545,6 +558,8 @@ def classify(choices: str, source: Chem.Mol, zmol: Chem.Mol, rmol: Chem.Mol) -> 
             return kind
         if rd_inverted(source, zmol, rmol):
             return "rd_stereo"
+        if Chem.MolToSmiles(zmol, isomericSmiles=False) == Chem.MolToSmiles(rmol, isomericSmiles=False):
+            return "stereo_only"
     if "f" in choices:
         if "c" in choices:
             # The fragments that tie with the one RDKit neutralized.
@@ -617,10 +632,10 @@ def kekule_choice(source: Chem.Mol, zs: str, r_key: str, z_line: str, full_line:
     """The canonical tautomers differ because the enumerations went through
     different Kekule structures: both lie in zchem's enumeration over every
     Kekule structure of the input, and one toolkit never saw the other's."""
-    z, r = plain(zs), plain(r_key)
-    full = {plain(t) for t in full_line.partition("\t")[0].split()}
-    z_set = {plain(t) for t in z_line.partition("\t")[0].split()}
-    r_set, _ = rd_tautomers(source)
+    z, r = flat_smiles(zs), flat_smiles(r_key)
+    full = {flat_smiles(t) for t in full_line.partition("\t")[0].split()}
+    z_set = {flat_smiles(t) for t in z_line.partition("\t")[0].split()}
+    r_set = {flat_smiles(t) for t in rd_tautomers(source)[0]}
     return z in full and r in full and (z not in r_set or r not in z_set)
 
 
@@ -713,20 +728,40 @@ KEKULE_PENDING: list[tuple[int, set[str], str, str]] = []
 def settle_kekule(
     zchem: str, dialect: list[str], smiles: list[str], record: Callable[[str, int, str | None, str | None], None]
 ) -> None:
-    """`kekule` when both sets lie within zchem's enumeration over every
-    Kekule structure (`--all-kekule`): the toolkits only matched the
-    transforms against different Kekule structures, each its own canonical
-    one. `differ` otherwise."""
+    """Sets that differ, checked against two more zchem enumerations.
+    `mappings`: with one mapping per set of atoms (`--unique-matches`), as
+    RDKit takes them, zchem's set is RDKit's. `kekule`: both sets lie, stereo
+    aside, within zchem's enumeration over every Kekule structure
+    (`--all-kekule`, with every mapping and with one per set of atoms, and
+    with wider limits): the toolkits matched the transforms against
+    different Kekule structures, each its own canonical one. `differ`
+    otherwise."""
     if not KEKULE_PENDING:
         return
-    lines = run_zchem(zchem, ["tautomers", "--all-kekule", *dialect], [smiles[i] for i, _, _, _ in KEKULE_PENDING])
-    for (i, union, z_text, r_text), line in zip(KEKULE_PENDING, lines):
-        full = set()
-        if line is not None:
-            text, _, status = line.partition("\t")
-            if status == "completed":
-                full = {plain(t) for t in text.split()}
-        record("kekule" if union <= full else "differ", i, z_text, r_text)
+    inputs = [smiles[i] for i, _, _, _ in KEKULE_PENDING]
+    unique = run_zchem(zchem, ["tautomers", "--unique-matches", *dialect], inputs)
+    wide = ["--all-kekule", "--max-transforms", "20000", "--max-tautomers", "5000"]
+    lines = run_zchem(zchem, ["tautomers", *wide, *dialect], inputs)
+    lines_one = run_zchem(zchem, ["tautomers", *wide, "--unique-matches", *dialect], inputs)
+
+    def flat_set(line: str | None) -> set[str] | None:
+        if line is None:
+            return None
+        text, _, status = line.partition("\t")
+        return {flat_smiles(t) for t in text.split()} if status == "completed" else None
+
+    for (i, union, z_text, r_text), one, line, line_one in zip(KEKULE_PENDING, unique, lines, lines_one):
+        r_set = {flat_smiles(t) for t in r_text.partition(" (only")[0].split()}
+        one_set, full, full_one = flat_set(one), flat_set(line), flat_set(line_one)
+        if full is not None and full_one is not None:
+            full |= full_one
+        if one_set is not None and one_set == r_set:
+            kind = "mappings"
+        elif full is not None and {flat_smiles(t) for t in union} <= full:
+            kind = "kekule"
+        else:
+            kind = "differ"
+        record(kind, i, z_text, r_text)
     KEKULE_PENDING.clear()
 
 
