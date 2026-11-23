@@ -1,0 +1,1383 @@
+//! Chemical reactions: reaction SMARTS and their application to molecules.
+//!
+//! A port of the core of RDKit's `ChemicalReaction`
+//! (`Code/GraphMol/ChemReactions`: `DaylightParser.cpp`, `Reaction.cpp`,
+//! `ReactionUtils.cpp`, `ReactionRunner.cpp`). `Reaction.parse` reads
+//! `reactants>>products` or `reactants>agents>products`; `runReactants`
+//! matches every reactant template against its molecule and builds one set
+//! of products per combination of matches.
+//!
+//! Reactant templates are SMARTS queries. A product template says what to
+//! build:
+//!
+//! - A product atom whose map number occurs in the reactants stands for the
+//!   matched reactant atom. What it keeps and what the template overrides
+//!   follows RDKit: the element and the aromatic flag are the template's
+//!   unless the template atom names no single element (`[*:1]`, `[C,N:1]`,
+//!   `[!C:1]`), the charge and the isotope are the reactant's unless the
+//!   template writes one, and the hydrogen count is the reactant's unless
+//!   the template writes one or the atom has a different number of bonds
+//!   in the two templates, in which case the hydrogens are left to the
+//!   valence model. Nothing is inherited when the element changes.
+//! - A bond between two product atoms is the template's. `~` keeps the
+//!   reactant's bond; an unwritten bond is single, or aromatic between two
+//!   aromatic template atoms.
+//! - Reactant atoms that were not matched are carried over, with their
+//!   bonds, when they are connected to a mapped atom without passing through
+//!   a matched atom that is absent from the product. Matched atoms without a
+//!   map number, or whose number is not in the product, are deleted, and
+//!   whatever only they held on to goes with them.
+//! - Unmapped product atoms are created.
+//! - A bond between two mapped atoms that the reactant template does not
+//!   mention is kept; one that the reactant template mentions and the
+//!   product template leaves out is broken.
+//!
+//! Stereochemistry, also as in RDKit:
+//!
+//! - Tetrahedral centres outside the match keep their configuration. A
+//!   mapped centre keeps it when neither template marks the atom; marks on
+//!   both sides mean retention or inversion (compared after allowing for
+//!   the neighbour order of the two templates), a mark only on the reactant
+//!   side destroys the centre and a mark only on the product side creates
+//!   one. A centre that gains or loses more than one neighbour, or ends up
+//!   with fewer than three, loses its configuration.
+//! - A double bond takes its cis/trans configuration from `/` and `\` in the
+//!   product template when both ends have one. Otherwise it keeps the
+//!   reactant's when both ends come from the same reactant double bond and
+//!   a reference neighbour survives on each end, except that a product
+//!   template double bond with substituents written on both ends and no
+//!   directions is made unspecified.
+//!
+//! Not covered: coordinates (products have none), enhanced stereo groups,
+//! non-tetrahedral stereo, atropisomers, reaction SMILES and RXN files,
+//! CXSMILES extensions, protected atoms, and RDKit's in-place
+//! `RunReactantInPlace`.
+//!
+//! Products come back as RDKit returns them: not sanitized. Their valences
+//! are filled in without checks, aromatic flags are whatever the reactants
+//! and templates said. `sanitizeProduct` runs the pipeline every reader ends
+//! in on one of them.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const mol_mod = @import("mol.zig");
+const query_mod = @import("query.zig");
+const smarts = @import("smarts.zig");
+const substructure = @import("substructure.zig");
+const valence = @import("valence.zig");
+const hydrogens = @import("hydrogens.zig");
+const sanitize_mod = @import("sanitize.zig");
+const stereo = @import("stereo.zig");
+
+const Mol = mol_mod.Mol;
+const Atom = mol_mod.Atom;
+const AtomIdx = mol_mod.AtomIdx;
+const BondIdx = mol_mod.BondIdx;
+const BondOrder = mol_mod.BondOrder;
+const BondDir = mol_mod.BondDir;
+const ChiralTag = mol_mod.ChiralTag;
+const Query = query_mod.Query;
+const AtomExpr = query_mod.AtomExpr;
+const BondExpr = query_mod.BondExpr;
+const ExprIdx = query_mod.ExprIdx;
+
+const none = std.math.maxInt(u32);
+
+pub const ParseError = error{
+    /// The text is not a reaction SMARTS; see `Diagnostic`.
+    InvalidReaction,
+} || Allocator.Error;
+
+pub const RunError = error{
+    /// The reaction failed validation (`Reaction.validation.errors`).
+    InvalidReaction,
+    /// The number of molecules differs from the number of reactant templates.
+    ReactantCountMismatch,
+} || Allocator.Error;
+
+/// Optional detail about a parse failure.
+pub const Diagnostic = struct {
+    /// Byte offset into the reaction text (after surrounding whitespace is
+    /// removed).
+    pos: usize = 0,
+    message: []const u8 = "",
+};
+
+/// What a product atom does to the tetrahedral configuration of the reactant
+/// atom it stands for (RDKit's `molInversionFlag`).
+pub const StereoChange = enum {
+    /// Neither template marks the atom: the reactant's configuration is
+    /// kept where the neighbours allow it.
+    unspecified,
+    invert,
+    retain,
+    destroy,
+    /// The configuration is the product template's.
+    create,
+};
+
+pub const TemplateAtom = struct {
+    /// 0 when the template atom names no single element; a mapped atom then
+    /// takes element and aromaticity from the reactant.
+    atomic_num: u8,
+    is_aromatic: bool,
+    atom_map: u32,
+    /// Values written in the template; null means inherit.
+    charge: ?i8,
+    hydrogens: ?u8,
+    isotope: ?u16,
+    /// As written, relative to the template atom's bonds.
+    chiral_tag: ChiralTag,
+    stereo: StereoChange,
+    /// The atom has a different number of bonds in the reactant template.
+    degree_changed: bool,
+};
+
+pub const TemplateBond = struct {
+    begin: AtomIdx,
+    end: AtomIdx,
+    /// `.zero` for a bond expression that names no order (`@`).
+    order: BondOrder,
+    /// `~`: take order and aromaticity from the reactant's bond.
+    from_reactant: bool,
+    dir: BondDir,
+    /// A double bond with neighbours on both ends but no `/` or `\` on at
+    /// least one of them: its configuration is made unspecified.
+    unknown_stereo: bool,
+};
+
+pub const ProductTemplate = struct {
+    atoms: []const TemplateAtom,
+    bonds: []const TemplateBond,
+};
+
+/// Result of the checks RDKit's `ChemicalReaction::validate` makes. A
+/// reaction with errors cannot be run.
+pub const Validation = struct {
+    /// No reactants, no products, or a map number used twice among the
+    /// reactant atoms.
+    errors: u32 = 0,
+    /// Templates without mapped atoms, map numbers used twice among the
+    /// product atoms or missing from the reactants, conflicting charge,
+    /// hydrogen or isotope specifications on a product atom, and reactant
+    /// map numbers that no product has (counted once).
+    warnings: u32 = 0,
+};
+
+pub const RunOptions = struct {
+    /// Upper limit on the matches of one reactant and on the number of
+    /// product sets (RDKit's `maxProducts`).
+    max_products: usize = 1000,
+};
+
+/// Product molecules, `width` per set: one for each product template.
+pub const ProductSets = struct {
+    allocator: Allocator,
+    mols: []Mol,
+    width: usize,
+
+    pub fn deinit(self: *ProductSets) void {
+        for (self.mols) |*m| m.deinit();
+        self.allocator.free(self.mols);
+        self.* = undefined;
+    }
+
+    pub fn len(self: *const ProductSets) usize {
+        return if (self.width == 0) 0 else self.mols.len / self.width;
+    }
+
+    pub fn get(self: *const ProductSets, i: usize) []Mol {
+        return self.mols[i * self.width ..][0..self.width];
+    }
+};
+
+pub const Reaction = struct {
+    arena: *std.heap.ArenaAllocator,
+    /// One query per reactant template; atom maps are on the query atoms.
+    reactants: []Query,
+    products: []const ProductTemplate,
+    num_agents: usize,
+    validation: Validation,
+
+    /// Parses a reaction SMARTS into a reaction owned by `allocator`. Text
+    /// after the first whitespace is ignored, as RDKit ignores a name. A
+    /// template in parentheses, `(C.C)`, is one template with several
+    /// fragments: all of them have to match in the same molecule.
+    pub fn parse(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) ParseError!Reaction {
+        const arena = try allocator.create(std.heap.ArenaAllocator);
+        arena.* = .init(allocator);
+        errdefer {
+            arena.deinit();
+            allocator.destroy(arena);
+        }
+        const a = arena.allocator();
+
+        const clean = try cleanText(a, text);
+        var arrows: [2]usize = undefined;
+        var n_arrows: usize = 0;
+        for (clean, 0..) |c, i| {
+            if (c != '>' or (i > 0 and clean[i - 1] == '-')) continue;
+            if (n_arrows == 2) return fail(diag, i, "multi-step reactions are not supported");
+            arrows[n_arrows] = i;
+            n_arrows += 1;
+        }
+        if (n_arrows < 2) return fail(diag, clean.len, "a reaction requires two '>' characters");
+
+        const reactant_parts = try splitComponents(a, clean[0..arrows[0]], 0);
+        const agent_parts = try splitComponents(a, clean[arrows[0] + 1 .. arrows[1]], arrows[0] + 1);
+        const product_parts = try splitComponents(a, clean[arrows[1] + 1 ..], arrows[1] + 1);
+
+        var reactants: std.ArrayList(Query) = .empty;
+        errdefer for (reactants.items) |*q| q.deinit();
+        for (reactant_parts) |part| {
+            try reactants.ensureUnusedCapacity(a, 1);
+            reactants.appendAssumeCapacity(try parseTemplate(allocator, part, diag));
+        }
+        for (agent_parts) |part| {
+            var q = try parseTemplate(allocator, part, diag);
+            q.deinit();
+        }
+
+        const products = try a.alloc(ProductTemplate, product_parts.len);
+        var validation: Validation = .{};
+        {
+            var queries: std.ArrayList(Query) = .empty;
+            defer for (queries.items) |*q| q.deinit();
+            for (product_parts) |part| {
+                try queries.ensureUnusedCapacity(a, 1);
+                queries.appendAssumeCapacity(try parseTemplate(allocator, part, diag));
+            }
+            for (queries.items, products) |*q, *p| p.* = try extractTemplate(a, q, &validation);
+            try assignStereoChanges(a, reactants.items, queries.items, products);
+            try validate(a, reactants.items, queries.items, products, &validation);
+        }
+
+        return .{
+            .arena = arena,
+            .reactants = reactants.items,
+            .products = products,
+            .num_agents = agent_parts.len,
+            .validation = validation,
+        };
+    }
+
+    pub fn deinit(self: *Reaction) void {
+        for (self.reactants) |*q| q.deinit();
+        const child = self.arena.child_allocator;
+        self.arena.deinit();
+        child.destroy(self.arena);
+        self.* = undefined;
+    }
+
+    pub fn numReactants(self: *const Reaction) usize {
+        return self.reactants.len;
+    }
+
+    pub fn numProducts(self: *const Reaction) usize {
+        return self.products.len;
+    }
+
+    /// Runs the reaction on one molecule per reactant template (RDKit:
+    /// `rxn.RunReactants`). Every mapping of a template onto its molecule
+    /// counts, symmetric ones included, and each combination of mappings
+    /// gives one product set; the first reactant varies slowest. The result
+    /// is empty when some template does not match.
+    ///
+    /// The molecules must be sanitized. They are only read, but ring
+    /// perception is cached on them.
+    pub fn runReactants(self: *const Reaction, allocator: Allocator, mols: []const *Mol, options: RunOptions) RunError!ProductSets {
+        if (mols.len != self.reactants.len) return error.ReactantCountMismatch;
+        if (self.validation.errors > 0) return error.InvalidReaction;
+
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+
+        const lists = try scratch.alloc(substructure.MatchList, mols.len);
+        var total: usize = 1;
+        for (mols, self.reactants, lists) |m, *q, *list| {
+            list.* = try substructure.allMatches(scratch, m, q, .{ .uniquify = false, .max_matches = options.max_products });
+            if (list.len() == 0) total = 0;
+            total = std.math.mul(usize, total, list.len()) catch std.math.maxInt(usize);
+        }
+        if (self.products.len == 0) total = 0;
+        if (options.max_products != 0) total = @min(total, options.max_products);
+
+        var out: std.ArrayList(Mol) = .empty;
+        errdefer {
+            for (out.items) |*m| m.deinit();
+            out.deinit(allocator);
+        }
+        try out.ensureTotalCapacityPrecise(allocator, total * self.products.len);
+
+        const pick = try scratch.alloc(usize, mols.len);
+        @memset(pick, 0);
+        const chosen = try scratch.alloc([]const AtomIdx, mols.len);
+        var set_arena = std.heap.ArenaAllocator.init(allocator);
+        defer set_arena.deinit();
+        for (0..total) |_| {
+            for (lists, pick, chosen) |*list, p, *c| c.* = list.get(p);
+            for (self.products) |*tmpl| {
+                _ = set_arena.reset(.retain_capacity);
+                var product = try self.buildProduct(allocator, set_arena.allocator(), tmpl, mols, chosen);
+                errdefer product.deinit();
+                out.appendAssumeCapacity(product);
+            }
+            // The last reactant varies fastest.
+            var level = mols.len;
+            while (level > 0) {
+                level -= 1;
+                pick[level] += 1;
+                if (pick[level] < lists[level].len()) break;
+                pick[level] = 0;
+            }
+        }
+        return .{ .allocator = allocator, .mols = try out.toOwnedSlice(allocator), .width = self.products.len };
+    }
+
+    /// Runs the reaction on a single molecule in the role of reactant
+    /// `reactant_idx`, as if the other reactants were present but
+    /// contributed nothing (RDKit: `rxn.RunReactant`). One product set per
+    /// match; product atoms mapped to the other reactants stay as the
+    /// template has them.
+    pub fn runReactant(self: *const Reaction, allocator: Allocator, m: *Mol, reactant_idx: usize, options: RunOptions) RunError!ProductSets {
+        if (reactant_idx >= self.reactants.len) return error.ReactantCountMismatch;
+        if (self.validation.errors > 0) return error.InvalidReaction;
+
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+
+        var empty = Mol.init(scratch);
+        const mols = try scratch.alloc(*Mol, self.reactants.len);
+        for (mols) |*slot| slot.* = &empty;
+        mols[reactant_idx] = m;
+        const chosen = try scratch.alloc([]const AtomIdx, self.reactants.len);
+        for (chosen) |*c| c.* = &.{};
+
+        const list = try substructure.allMatches(scratch, m, &self.reactants[reactant_idx], .{ .uniquify = false, .max_matches = options.max_products });
+        const total = if (self.products.len == 0) 0 else list.len();
+
+        var out: std.ArrayList(Mol) = .empty;
+        errdefer {
+            for (out.items) |*p| p.deinit();
+            out.deinit(allocator);
+        }
+        try out.ensureTotalCapacityPrecise(allocator, total * self.products.len);
+        var set_arena = std.heap.ArenaAllocator.init(allocator);
+        defer set_arena.deinit();
+        for (0..total) |i| {
+            chosen[reactant_idx] = list.get(i);
+            for (self.products) |*tmpl| {
+                _ = set_arena.reset(.retain_capacity);
+                var product = try self.buildProduct(allocator, set_arena.allocator(), tmpl, mols, chosen);
+                errdefer product.deinit();
+                out.appendAssumeCapacity(product);
+            }
+        }
+        return .{ .allocator = allocator, .mols = try out.toOwnedSlice(allocator), .width = self.products.len };
+    }
+
+    /// One product of one combination of matches (RDKit:
+    /// `generateOneProductSet`, the body of its loop over product
+    /// templates). An empty match stands for a reactant that is not there.
+    fn buildProduct(
+        self: *const Reaction,
+        allocator: Allocator,
+        scratch: Allocator,
+        tmpl: *const ProductTemplate,
+        mols: []const *Mol,
+        matches: []const []const AtomIdx,
+    ) Allocator.Error!Mol {
+        var product = Mol.init(allocator);
+        errdefer product.deinit();
+
+        // The template itself (RDKit: `convertTemplateToMol`).
+        for (tmpl.atoms) |t| {
+            _ = try product.addAtom(.{
+                .atomic_num = t.atomic_num,
+                .is_aromatic = t.is_aromatic,
+                .formal_charge = t.charge orelse 0,
+                .explicit_hs = t.hydrogens orelse 0,
+                .no_implicit = t.hydrogens != null,
+                .isotope = t.isotope orelse 0,
+                .chiral_tag = if (t.stereo == .create) t.chiral_tag else .none,
+            });
+        }
+        for (tmpl.bonds) |t| {
+            const bi = try product.addBond(t.begin, t.end, t.order);
+            product.bonds.items[bi].dir = t.dir;
+        }
+
+        var b: ProductBuilder = .{
+            .scratch = scratch,
+            .product = &product,
+            .tmpl = tmpl,
+            .unknown_stereo = try scratch.alloc(bool, tmpl.bonds.len),
+        };
+        for (tmpl.bonds, b.unknown_stereo) |t, *u| u.* = t.unknown_stereo;
+
+        for (self.reactants, mols, matches) |*q, m, match| {
+            if (match.len == 0) continue;
+            try b.addReactant(m, &q.pattern, match);
+        }
+
+        // The directions have been turned into cis/trans marks.
+        for (product.bonds.items) |*bond| bond.dir = .none;
+        valence.update(&product, false, null) catch {};
+        return product;
+    }
+};
+
+/// Brings a product to the state a reader leaves a molecule in: ordinary
+/// hydrogen atoms folded into counts, sanitized, stereo marks that do not
+/// describe stereoisomerism removed. Fails where the product is not a
+/// molecule zchem accepts (valence, no Kekule structure); the molecule is
+/// then left in an unspecified but valid state.
+pub fn sanitizeProduct(allocator: Allocator, m: *Mol) sanitize_mod.SanitizeError!void {
+    try hydrogens.removeHs(m);
+    try sanitize_mod.sanitize(allocator, m, null);
+    try stereo.cleanup(allocator, m);
+    try hydrogens.removeHs(m);
+}
+
+/// Sanitizes every product of every set. `ok[i]` says whether
+/// `sets.mols[i]` came through; returns the number that did not.
+pub fn sanitizeProducts(allocator: Allocator, sets: *ProductSets, ok: []bool) Allocator.Error!usize {
+    std.debug.assert(ok.len == sets.mols.len);
+    var failures: usize = 0;
+    for (sets.mols, ok) |*m, *flag| {
+        flag.* = true;
+        sanitizeProduct(allocator, m) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                flag.* = false;
+                failures += 1;
+            },
+        };
+    }
+    return failures;
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+
+fn fail(diag: ?*Diagnostic, pos: usize, message: []const u8) ParseError {
+    if (diag) |d| d.* = .{ .pos = pos, .message = message };
+    return error.InvalidReaction;
+}
+
+/// Removes surrounding whitespace, blanks around `>` and `.`, and anything
+/// after the first whitespace that remains (RDKit: `parseReaction`).
+fn cleanText(allocator: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(allocator, trimmed.len);
+    var i: usize = 0;
+    while (i < trimmed.len) : (i += 1) {
+        const c = trimmed[i];
+        if (c == ' ' or c == '\t') {
+            // Blanks before a separator go, and so do blanks after one.
+            var j = i;
+            while (j < trimmed.len and (trimmed[j] == ' ' or trimmed[j] == '\t')) j += 1;
+            const before = if (out.items.len > 0) out.items[out.items.len - 1] else 0;
+            const after = if (j < trimmed.len) trimmed[j] else 0;
+            if (isSeparator(before, out.items) or after == '.' or after == '>') {
+                i = j - 1;
+                continue;
+            }
+            break;
+        }
+        out.appendAssumeCapacity(c);
+    }
+    return out.items;
+}
+
+fn isSeparator(c: u8, before: []const u8) bool {
+    if (c == '.') return true;
+    // `->` is a dative bond, not a reaction arrow.
+    return c == '>' and !(before.len >= 2 and before[before.len - 2] == '-');
+}
+
+const Part = struct { text: []const u8, offset: usize };
+
+/// Splits at dots outside parentheses; a component that is one
+/// parenthesized group loses the parentheses (RDKit:
+/// `splitSmartsIntoComponents`).
+fn splitComponents(allocator: Allocator, text: []const u8, offset: usize) Allocator.Error![]Part {
+    var parts: std.ArrayList(Part) = .empty;
+    var start: usize = 0;
+    var level: usize = 0;
+    var in_block: u2 = 0;
+    for (text, 0..) |c, pos| {
+        if (c == '(') {
+            if (pos == start) in_block = 1;
+            level += 1;
+        } else if (c == ')') {
+            if (level == 1 and in_block != 0) in_block = 2;
+            level -|= 1;
+        } else if (level == 0 and c == '.') {
+            try parts.append(allocator, component(text, start, pos, in_block == 2, offset));
+            start = pos + 1;
+            in_block = 0;
+        }
+    }
+    if (start < text.len) try parts.append(allocator, component(text, start, text.len, in_block == 2, offset));
+    return parts.items;
+}
+
+fn component(text: []const u8, start: usize, end: usize, grouped: bool, offset: usize) Part {
+    if (grouped and end - start >= 2) return .{ .text = text[start + 1 .. end - 1], .offset = offset + start + 1 };
+    return .{ .text = text[start..end], .offset = offset + start };
+}
+
+fn parseTemplate(allocator: Allocator, part: Part, diag: ?*Diagnostic) ParseError!Query {
+    var sdiag: smarts.Diagnostic = .{};
+    if (part.text.len == 0) return fail(diag, part.offset, "empty template");
+    const q = smarts.parse(allocator, part.text, &sdiag) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidSmarts => return fail(diag, part.offset + sdiag.pos, sdiag.message),
+    };
+    if (q.numAtoms() == 0) {
+        var copy = q;
+        copy.deinit();
+        return fail(diag, part.offset, "empty template");
+    }
+    return q;
+}
+
+fn isExact(expr: AtomExpr, prop: query_mod.AtomProp) bool {
+    return switch (expr) {
+        .range => |r| r.prop == prop and r.min == r.max,
+        else => false,
+    };
+}
+
+/// Element and aromatic flag RDKit's SMARTS parser leaves on a query atom:
+/// those of the first primitive in the bracket when that is an element, and
+/// none when the bracket starts with anything else, with a negation, or
+/// with an alternative (`[C,N]`).
+fn leadingElement(exprs: []const AtomExpr, root: ExprIdx) struct { z: u8, aromatic: bool } {
+    var i = root;
+    while (true) {
+        switch (exprs[i]) {
+            .element, .aliphatic_element => |z| return .{ .z = z, .aromatic = false },
+            .aromatic_element => |z| return .{ .z = z, .aromatic = true },
+            // `13C` is one primitive: an isotope and an element.
+            .both => |c| i = if (isExact(exprs[c[0]], .isotope)) c[1] else c[0],
+            else => return .{ .z = 0, .aromatic = false },
+        }
+    }
+}
+
+/// Bond order RDKit's SMARTS parser leaves on a query bond: that of the
+/// first primitive, whatever follows it.
+fn leadingOrder(exprs: []const BondExpr, root: ExprIdx) ?BondOrder {
+    var i = root;
+    while (true) {
+        switch (exprs[i]) {
+            .order => |o| return o,
+            .single_or_aromatic => return .single,
+            .any, .in_ring, .ring_count => return null,
+            .not => |c| i = c,
+            .both, .either => |c| i = c[0],
+        }
+    }
+}
+
+/// The charge, hydrogen count and isotope a product atom's expression
+/// writes, wherever in the expression (RDKit collects them in `validate`,
+/// breadth first, and ignores negation).
+const Written = struct { charge: ?i8 = null, hydrogens: ?u8 = null, isotope: ?u16 = null };
+
+fn writtenProps(scratch: Allocator, exprs: []const AtomExpr, root: ExprIdx, warnings: *u32) Allocator.Error!Written {
+    var out: Written = .{};
+    var queue: std.ArrayList(ExprIdx) = .empty;
+    defer queue.deinit(scratch);
+    try queue.append(scratch, root);
+    var head: usize = 0;
+    while (head < queue.items.len) : (head += 1) {
+        switch (exprs[queue.items[head]]) {
+            .range => |r| {
+                if (r.min != r.max) continue;
+                switch (r.prop) {
+                    .charge => {
+                        const v = std.math.cast(i8, r.min) orelse continue;
+                        if (out.charge) |have| {
+                            if (have != v) warnings.* += 1;
+                        } else out.charge = v;
+                    },
+                    .h_count => {
+                        const v = std.math.cast(u8, r.min) orelse continue;
+                        if (out.hydrogens) |have| {
+                            if (have != v) warnings.* += 1;
+                        } else out.hydrogens = v;
+                    },
+                    .isotope => {
+                        const v = std.math.cast(u16, r.min) orelse continue;
+                        if (out.isotope) |have| {
+                            if (have != v) warnings.* += 1;
+                        } else out.isotope = v;
+                    },
+                    else => {},
+                }
+            },
+            .not => |c| try queue.append(scratch, c),
+            .both, .either => |c| try queue.appendSlice(scratch, &c),
+            else => {},
+        }
+    }
+    return out;
+}
+
+fn hasDirectedBond(pattern: *const query_mod.Pattern, atom: AtomIdx) bool {
+    for (pattern.bondsOf(atom)) |bi| {
+        const qb = pattern.bonds[bi];
+        if (!qb.is_double and qb.dir != .none) return true;
+    }
+    return false;
+}
+
+fn extractTemplate(a: Allocator, q: *const Query, validation: *Validation) Allocator.Error!ProductTemplate {
+    const pattern = &q.pattern;
+    const atoms = try a.alloc(TemplateAtom, pattern.atoms.len);
+    for (pattern.atoms, atoms) |qa, *t| {
+        const lead = leadingElement(q.atom_exprs, qa.expr);
+        const written = try writtenProps(a, q.atom_exprs, qa.expr, &validation.warnings);
+        t.* = .{
+            .atomic_num = lead.z,
+            .is_aromatic = lead.aromatic,
+            .atom_map = qa.atom_map,
+            .charge = written.charge,
+            .hydrogens = written.hydrogens,
+            .isotope = written.isotope,
+            .chiral_tag = qa.chiral_tag,
+            .stereo = .unspecified,
+            .degree_changed = false,
+        };
+    }
+    const bonds = try a.alloc(TemplateBond, pattern.bonds.len);
+    for (pattern.bonds, bonds) |qb, *t| {
+        const root = q.bond_exprs[qb.expr];
+        var order = leadingOrder(q.bond_exprs, qb.expr);
+        // An unwritten bond between aromatic atoms is aromatic.
+        if (root == .single_or_aromatic and atoms[qb.begin].is_aromatic and atoms[qb.end].is_aromatic) order = .aromatic;
+        var unknown = false;
+        if (order == .double) {
+            unknown = pattern.degree(qb.begin) > 1 and pattern.degree(qb.end) > 1 and
+                (!hasDirectedBond(pattern, qb.begin) or !hasDirectedBond(pattern, qb.end));
+        }
+        t.* = .{
+            .begin = qb.begin,
+            .end = qb.end,
+            .order = order orelse .zero,
+            .from_reactant = root == .any,
+            .dir = qb.dir,
+            .unknown_stereo = unknown,
+        };
+    }
+    return .{ .atoms = atoms, .bonds = bonds };
+}
+
+const TemplateRef = struct { query: *const Query, atom: AtomIdx };
+
+/// The last reactant template atom carrying each map number.
+fn reactantAtomsByMap(a: Allocator, reactants: []const Query, first: bool) Allocator.Error!std.AutoHashMapUnmanaged(u32, TemplateRef) {
+    var map: std.AutoHashMapUnmanaged(u32, TemplateRef) = .empty;
+    for (reactants) |*q| {
+        for (q.pattern.atoms, 0..) |qa, i| {
+            if (qa.atom_map == 0) continue;
+            const entry = try map.getOrPut(a, qa.atom_map);
+            if (!entry.found_existing or !first) entry.value_ptr.* = .{ .query = q, .atom = @intCast(i) };
+        }
+    }
+    return map;
+}
+
+/// Map numbers of an atom's neighbours in bond order, -1 for unmapped ones,
+/// with one more -1 when the atom has fewer bonds than its counterpart
+/// (RDKit: `getNbrOrder`).
+fn neighborOrder(a: Allocator, pattern: *const query_mod.Pattern, atom: AtomIdx, other_degree: u32, unmapped: *u32) Allocator.Error!std.ArrayList(i64) {
+    var order: std.ArrayList(i64) = .empty;
+    unmapped.* = 0;
+    for (pattern.bondsOf(atom)) |bi| {
+        const map = pattern.atoms[pattern.bonds[bi].other(atom)].atom_map;
+        if (map > 0) {
+            try order.append(a, map);
+        } else {
+            try order.append(a, -1);
+            unmapped.* += 1;
+        }
+    }
+    if (pattern.degree(atom) < other_degree) {
+        try order.append(a, -1);
+        unmapped.* += 1;
+    }
+    return order;
+}
+
+/// RDKit: `checkOrderOverlap`.
+fn orderCovers(order: []i64, unmapped: u32, ref: []const i64) bool {
+    for (ref) |elem| {
+        if (elem < 0) continue;
+        if (std.mem.indexOfScalar(i64, order, elem) != null) continue;
+        if (unmapped == 0) return false;
+        const slot = std.mem.indexOfScalar(i64, order, -1) orelse return false;
+        order[slot] = elem;
+    }
+    return true;
+}
+
+/// Number of exchanges that turn `probe` into `ref`, or null when they are
+/// not arrangements of the same elements (RDKit:
+/// `countSwapsToInterconvert`).
+fn countSwaps(ref: []const i64, probe: []i64) ?usize {
+    if (ref.len != probe.len) return null;
+    var swaps: usize = 0;
+    for (ref, 0..) |want, i| {
+        if (probe[i] == want) continue;
+        const j = std.mem.indexOfScalarPos(i64, probe, i, want) orelse return null;
+        std.mem.swap(i64, &probe[i], &probe[j]);
+        swaps += 1;
+    }
+    return swaps;
+}
+
+/// Parity of the difference in neighbour order between a reactant template
+/// atom and its product template atom, null when the two cannot be related
+/// (RDKit: `countSwapsBetweenReactantAndProduct`).
+fn templateSwaps(a: Allocator, rp: *const query_mod.Pattern, ra: AtomIdx, pp: *const query_mod.Pattern, pa: AtomIdx) Allocator.Error!?usize {
+    const rd = rp.degree(ra);
+    const pd = pp.degree(pa);
+    if (rd < 3 or pd < 3 or @max(rd, pd) - @min(rd, pd) > 1) return null;
+    var r_unmapped: u32 = 0;
+    const r_order = try neighborOrder(a, rp, ra, pd, &r_unmapped);
+    if (r_unmapped > 1) return null;
+    var p_unmapped: u32 = 0;
+    const p_order = try neighborOrder(a, pp, pa, rd, &p_unmapped);
+    if (p_unmapped > 1) return null;
+    if (!orderCovers(r_order.items, r_unmapped, p_order.items)) return null;
+    if (!orderCovers(p_order.items, p_unmapped, r_order.items)) return null;
+    return countSwaps(r_order.items, p_order.items);
+}
+
+/// RDKit: `updateProductsStereochem`.
+fn assignStereoChanges(a: Allocator, reactants: []const Query, product_queries: []const Query, products: []ProductTemplate) Allocator.Error!void {
+    const by_map = try reactantAtomsByMap(a, reactants, false);
+    for (product_queries, products) |*pq, *tmpl| {
+        const atoms = @constCast(tmpl.atoms);
+        for (atoms, 0..) |*t, i| {
+            if (t.atom_map == 0) {
+                t.stereo = .create;
+                continue;
+            }
+            const ref = by_map.get(t.atom_map) orelse {
+                t.stereo = .create;
+                continue;
+            };
+            const r_tag = ref.query.pattern.atoms[ref.atom].chiral_tag;
+            if (t.chiral_tag != .none) {
+                if (r_tag == .none) {
+                    t.stereo = .create;
+                    continue;
+                }
+                var same = r_tag == t.chiral_tag;
+                if (try templateSwaps(a, &ref.query.pattern, ref.atom, &pq.pattern, @intCast(i))) |swaps| {
+                    if (swaps % 2 == 1) same = !same;
+                }
+                t.stereo = if (same) .retain else .invert;
+            } else if (r_tag != .none) {
+                t.stereo = .destroy;
+            }
+        }
+    }
+}
+
+/// RDKit: `ChemicalReaction::validate`, which also notes which product
+/// atoms change their number of bonds.
+fn validate(a: Allocator, reactants: []const Query, product_queries: []const Query, products: []ProductTemplate, v: *Validation) Allocator.Error!void {
+    if (reactants.len == 0) v.errors += 1;
+    if (products.len == 0) v.errors += 1;
+
+    var unused: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
+    const first_by_map = try reactantAtomsByMap(a, reactants, true);
+    for (reactants) |*q| {
+        var mapped = false;
+        for (q.pattern.atoms) |qa| {
+            if (qa.atom_map == 0) continue;
+            mapped = true;
+            const entry = try unused.getOrPut(a, qa.atom_map);
+            if (entry.found_existing) v.errors += 1;
+        }
+        if (!mapped) v.warnings += 1;
+    }
+
+    var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    for (product_queries, products) |*pq, *tmpl| {
+        var mapped = false;
+        for (@constCast(tmpl.atoms), 0..) |*t, i| {
+            if (t.atom_map == 0) continue;
+            mapped = true;
+            const seen_already = (try seen.fetchPut(a, t.atom_map, {})) != null;
+            if (seen_already) v.warnings += 1;
+            const in_reactants = first_by_map.get(t.atom_map);
+            if (in_reactants) |ref| {
+                _ = unused.swapRemove(t.atom_map);
+                t.degree_changed = ref.query.pattern.degree(ref.atom) != pq.pattern.degree(@intCast(i));
+            } else if (!seen_already) v.warnings += 1;
+        }
+        if (!mapped) v.warnings += 1;
+    }
+    if (unused.count() > 0) v.warnings += 1;
+}
+
+// ---------------------------------------------------------------------------
+// Building products
+
+/// Where the atoms of one reactant are in the product under construction
+/// (RDKit: `ReactantProductAtomMapping`).
+const Mapping = struct {
+    /// Matched and present in this product.
+    mapped: []bool,
+    /// Matched and absent from this product.
+    skipped: []bool,
+    /// Product atoms of each reactant atom: more than one when the product
+    /// template repeats a map number.
+    react_prod: []std.ArrayList(AtomIdx),
+    /// Reactant atom of each product atom, `none` when it is not from this
+    /// reactant.
+    prod_react: std.ArrayList(AtomIdx) = .empty,
+
+    fn reactantOf(self: *const Mapping, p: AtomIdx) ?AtomIdx {
+        if (p >= self.prod_react.items.len) return null;
+        const r = self.prod_react.items[p];
+        return if (r == none) null else r;
+    }
+
+    fn link(self: *Mapping, a: Allocator, r: AtomIdx, p: AtomIdx) Allocator.Error!void {
+        try self.react_prod[r].append(a, p);
+        if (p >= self.prod_react.items.len) try self.prod_react.appendNTimes(a, none, p + 1 - self.prod_react.items.len);
+        self.prod_react.items[p] = r;
+    }
+};
+
+const ProductBuilder = struct {
+    scratch: Allocator,
+    product: *Mol,
+    tmpl: *const ProductTemplate,
+    /// Per template bond; cleared once the bond has been looked at.
+    unknown_stereo: []bool,
+
+    fn stereoChange(self: *const ProductBuilder, p: AtomIdx) StereoChange {
+        return if (p < self.tmpl.atoms.len) self.tmpl.atoms[p].stereo else .unspecified;
+    }
+
+    /// RDKit: `addReactantAtomsAndBonds`.
+    fn addReactant(self: *ProductBuilder, reactant: *const Mol, rt: *const query_mod.Pattern, match: []const AtomIdx) Allocator.Error!void {
+        const a = self.scratch;
+        const n = reactant.numAtoms();
+        var mapping: Mapping = .{
+            .mapped = try a.alloc(bool, n),
+            .skipped = try a.alloc(bool, n),
+            .react_prod = try a.alloc(std.ArrayList(AtomIdx), n),
+        };
+        @memset(mapping.mapped, false);
+        @memset(mapping.skipped, false);
+        for (mapping.react_prod) |*list| list.* = .empty;
+
+        for (match, rt.atoms) |r, qa| {
+            var found = false;
+            if (qa.atom_map != 0) {
+                for (self.tmpl.atoms, 0..) |t, p| {
+                    if (t.atom_map != qa.atom_map) continue;
+                    found = true;
+                    try mapping.link(a, r, @intCast(p));
+                }
+            }
+            if (found) mapping.mapped[r] = true else mapping.skipped[r] = true;
+        }
+
+        // Template bonds that only say "a bond" take the reactant's (RDKit:
+        // `setReactantBondPropertiesToProduct`).
+        for (self.tmpl.bonds, 0..) |t, bi| {
+            if (!t.from_reactant) continue;
+            const rb = mapping.reactantOf(t.begin) orelse continue;
+            const re = mapping.reactantOf(t.end) orelse continue;
+            const r_bond = reactant.bonds.items[reactant.bondBetween(rb, re) orelse continue];
+            const p_bond = &self.product.bonds.items[bi];
+            p_bond.order = r_bond.order;
+            p_bond.is_aromatic = r_bond.is_aromatic;
+            self.product.invalidateRings();
+        }
+
+        const visited = try a.alloc(bool, n);
+        @memset(visited, false);
+        var chiral_to_check: std.ArrayList(AtomIdx) = .empty;
+        for (match) |r| {
+            if (!mapping.mapped[r]) continue;
+            for (mapping.react_prod[r].items) |p| self.inheritAtom(reactant, r, p);
+            try self.addNeighbors(reactant, rt, &mapping, r, visited, &chiral_to_check);
+            try self.fixMatchedCenter(reactant, &mapping, r);
+        }
+        self.fixCarriedCenters(reactant, &mapping, chiral_to_check.items);
+        self.updateStereoBonds(reactant, &mapping);
+    }
+
+    /// RDKit: `setReactantAtomPropertiesToProduct` with
+    /// `updateImplicitAtomProperties` and `checkProductChirality`.
+    fn inheritAtom(self: *ProductBuilder, reactant: *const Mol, r: AtomIdx, p: AtomIdx) void {
+        const src = reactant.atoms.items[r];
+        const dst = &self.product.atoms.items[p];
+        const t = self.tmpl.atoms[p];
+        if (dst.atomic_num == 0) {
+            dst.atomic_num = src.atomic_num;
+            dst.is_aromatic = src.is_aromatic;
+        }
+        // Nothing is inherited across a change of element.
+        if (dst.atomic_num == src.atomic_num) {
+            if (t.charge == null) dst.formal_charge = src.formal_charge;
+            if (t.isotope == null) dst.isotope = src.isotope;
+            if (!t.degree_changed and t.hydrogens == null) {
+                dst.explicit_hs = src.explicit_hs;
+                dst.no_implicit = src.no_implicit;
+            }
+        }
+        if (src.chiral_tag == .none) return;
+        switch (t.stereo) {
+            .unspecified, .create => {},
+            .invert => dst.chiral_tag = src.chiral_tag.flipped(),
+            .retain => dst.chiral_tag = src.chiral_tag,
+            .destroy => dst.chiral_tag = .none,
+        }
+    }
+
+    fn addBondLike(self: *ProductBuilder, orig: mol_mod.Bond, begin: AtomIdx, end: AtomIdx) Allocator.Error!void {
+        _ = try self.product.addBond(begin, end, orig.order);
+    }
+
+    /// A bond of the reactant between atoms that are both in the product,
+    /// once per copy (RDKit: `addMissingProductBonds`).
+    fn addMissingBonds(self: *ProductBuilder, mapping: *const Mapping, orig: mol_mod.Bond) Allocator.Error!void {
+        const begins = mapping.react_prod[orig.begin].items;
+        const ends = mapping.react_prod[orig.end].items;
+        for (0..@min(begins.len, ends.len)) |i| {
+            if (begins[i] == ends[i] or self.product.bondBetween(begins[i], ends[i]) != null) continue;
+            try self.addBondLike(orig, begins[i], ends[i]);
+        }
+    }
+
+    fn templateBonded(rt: *const query_mod.Pattern, map_a: u32, map_b: u32) bool {
+        for (rt.bonds) |qb| {
+            const x = rt.atoms[qb.begin].atom_map;
+            const y = rt.atoms[qb.end].atom_map;
+            if ((x == map_a and y == map_b) or (x == map_b and y == map_a)) return true;
+        }
+        return false;
+    }
+
+    /// Carries over everything that hangs on a mapped atom (RDKit:
+    /// `addReactantNeighborsToProduct`).
+    fn addNeighbors(
+        self: *ProductBuilder,
+        reactant: *const Mol,
+        rt: *const query_mod.Pattern,
+        mapping: *Mapping,
+        start: AtomIdx,
+        visited: []bool,
+        chiral_to_check: *std.ArrayList(AtomIdx),
+    ) Allocator.Error!void {
+        const a = self.scratch;
+        var queue: std.ArrayList(AtomIdx) = .empty;
+        try queue.append(a, start);
+        var head: usize = 0;
+        while (head < queue.items.len) : (head += 1) {
+            const cur = queue.items[head];
+            visited[cur] = true;
+            for (reactant.bondsOf(cur)) |rbi| {
+                const orig = reactant.bonds.items[rbi];
+                const nbr = orig.other(cur);
+                if (visited[nbr] or mapping.skipped[nbr]) continue;
+                if (mapping.mapped[nbr]) {
+                    if (!mapping.mapped[cur]) {
+                        try self.addMissingBonds(mapping, orig);
+                        continue;
+                    }
+                    // Two matched atoms bonded in the reactant: the bond
+                    // stays unless the reactant template mentions it, in
+                    // which case leaving it out of the product breaks it.
+                    const pb = mapping.react_prod[cur].items[0];
+                    const pe = mapping.react_prod[nbr].items[0];
+                    if (self.product.bondBetween(pb, pe) != null) continue;
+                    if (!templateBonded(rt, self.tmpl.atoms[pb].atom_map, self.tmpl.atoms[pe].atom_map)) {
+                        try self.addMissingBonds(mapping, orig);
+                    }
+                } else if (mapping.react_prod[nbr].items.len > 0) {
+                    try self.addMissingBonds(mapping, orig);
+                } else {
+                    // The copies of `cur` each get their own copy of `nbr`.
+                    const copies = try a.dupe(AtomIdx, mapping.react_prod[cur].items);
+                    for (copies) |p_cur| {
+                        const p_new = try self.product.addAtom(reactant.atoms.items[nbr]);
+                        try mapping.link(a, nbr, p_new);
+                        if (orig.begin == cur) {
+                            try self.addBondLike(orig, p_cur, p_new);
+                        } else {
+                            try self.addBondLike(orig, p_new, p_cur);
+                        }
+                    }
+                    try queue.append(a, nbr);
+                    if (reactant.atoms.items[nbr].chiral_tag != .none) try chiral_to_check.append(a, nbr);
+                }
+            }
+        }
+    }
+
+    /// A matched centre whose configuration the reaction keeps or inverts:
+    /// express it relative to the product atom's bonds (RDKit:
+    /// `checkAndCorrectChiralityOfMatchingAtomsInProduct`).
+    fn fixMatchedCenter(self: *ProductBuilder, reactant: *const Mol, mapping: *const Mapping, r: AtomIdx) Allocator.Error!void {
+        const a = self.scratch;
+        const src = reactant.atoms.items[r];
+        if (src.chiral_tag == .none) return;
+        const r_bonds = reactant.bondsOf(r);
+        for (mapping.react_prod[r].items) |p| {
+            const change = self.stereoChange(p);
+            if (change == .destroy or change == .create) continue;
+            const p_bonds = self.product.bondsOf(p);
+            const rd = r_bonds.len;
+            const pd = p_bonds.len;
+            if (rd < 3 or pd < 3 or @max(rd, pd) - @min(rd, pd) > 1) continue;
+
+            var r_order: std.ArrayList(i64) = .empty;
+            for (r_bonds) |bi| try r_order.append(a, bi);
+            var p_order: std.ArrayList(i64) = .empty;
+            var unknown: usize = 0;
+            for (p_bonds) |bi| {
+                const p_nbr = self.product.neighbor(p, bi);
+                const r_bond: ?BondIdx = if (mapping.reactantOf(p_nbr)) |r_nbr| reactant.bondBetween(r, r_nbr) else null;
+                if (r_bond) |rb| {
+                    try p_order.append(a, rb);
+                } else {
+                    unknown += 1;
+                    // Two bonds that correspond to nothing in the reactant:
+                    // no way to tell.
+                    if (unknown > 1) break;
+                    try p_order.append(a, -1);
+                }
+            }
+            if (unknown == 1) {
+                const slot = std.mem.indexOfScalar(i64, p_order.items, -1).?;
+                if (rd == pd) {
+                    // The new bond takes the place of the one that went.
+                    for (r_order.items) |rb| {
+                        if (std.mem.indexOfScalar(i64, p_order.items, rb) == null) {
+                            p_order.items[slot] = rb;
+                            break;
+                        }
+                    }
+                    unknown = 0;
+                } else if (pd > rd) {
+                    _ = p_order.orderedRemove(slot);
+                    unknown = 0;
+                }
+            }
+            if (unknown != 0) continue;
+            if (rd > pd) {
+                var i: usize = 0;
+                while (i < r_order.items.len and r_order.items.len > p_order.items.len) {
+                    if (std.mem.indexOfScalar(i64, p_order.items, r_order.items[i]) == null) {
+                        _ = r_order.orderedRemove(i);
+                    } else i += 1;
+                }
+            }
+            const dst = &self.product.atoms.items[p];
+            dst.chiral_tag = src.chiral_tag;
+            var invert = if (countSwaps(r_order.items, p_order.items)) |swaps| swaps % 2 == 1 else false;
+            if (change == .invert) invert = !invert;
+            if (invert) dst.chiral_tag = dst.chiral_tag.flipped();
+        }
+    }
+
+    /// Centres that were carried over: their bonds may be in a different
+    /// order now (RDKit: `checkAndCorrectChiralityOfProduct`).
+    fn fixCarriedCenters(self: *ProductBuilder, reactant: *const Mol, mapping: *const Mapping, atoms: []const AtomIdx) void {
+        for (atoms) |r| {
+            const r_bonds = reactant.bondsOf(r);
+            for (mapping.react_prod[r].items, 0..) |p, copy| {
+                const dst = &self.product.atoms.items[p];
+                const p_bonds = self.product.bondsOf(p);
+                if (r_bonds.len != p_bonds.len or r_bonds.len > 8) {
+                    dst.chiral_tag = .none;
+                    continue;
+                }
+                // Product bonds in the reactant's order.
+                var want: [8]i64 = undefined;
+                var have: [8]i64 = undefined;
+                var ok = true;
+                for (r_bonds, 0..) |rbi, k| {
+                    const copies = mapping.react_prod[reactant.neighbor(r, rbi)].items;
+                    const pb = if (copy < copies.len) self.product.bondBetween(p, copies[copy]) else null;
+                    if (pb) |bi| want[k] = bi else ok = false;
+                    have[k] = p_bonds[k];
+                }
+                const swaps = if (ok) countSwaps(want[0..r_bonds.len], have[0..r_bonds.len]) else null;
+                if (swaps) |s| {
+                    if (s % 2 == 1) dst.chiral_tag = dst.chiral_tag.flipped();
+                } else dst.chiral_tag = .none;
+            }
+        }
+    }
+
+    /// RDKit: `Chirality::getNeighboringDirectedBond`.
+    fn directedBond(self: *const ProductBuilder, atom: AtomIdx) ?BondIdx {
+        for (self.product.bondsOf(atom)) |bi| {
+            const b = self.product.bonds.items[bi];
+            if (b.order != .double and b.dir != .none) return bi;
+        }
+        return null;
+    }
+
+    /// RDKit: `updateStereoBonds`.
+    fn updateStereoBonds(self: *ProductBuilder, reactant: *const Mol, mapping: *const Mapping) void {
+        const product = self.product;
+        for (product.bonds.items, 0..) |*pb, bi| {
+            if (pb.order != .double) continue;
+            if (bi < self.unknown_stereo.len and self.unknown_stereo[bi]) {
+                self.unknown_stereo[bi] = false;
+                pb.stereo = .none;
+                continue;
+            }
+            const start_dir = self.directedBond(pb.begin);
+            const end_dir = self.directedBond(pb.end);
+            if (start_dir != null and end_dir != null) {
+                // RDKit: `translateProductStereoBondDirections`.
+                const s = product.bonds.items[start_dir.?];
+                const e = product.bonds.items[end_dir.?];
+                var same = s.dir == e.dir;
+                if (s.begin == pb.begin) same = !same;
+                if (e.begin != pb.end) same = !same;
+                pb.stereo = if (same) .trans else .cis;
+                pb.stereo_atoms = .{ s.other(pb.begin), e.other(pb.end) };
+                continue;
+            }
+            const rb_begin = mapping.reactantOf(pb.begin) orelse continue;
+            const rb_end = mapping.reactantOf(pb.end) orelse continue;
+            const r_bond = reactant.bonds.items[reactant.bondBetween(rb_begin, rb_end) orelse continue];
+            if (r_bond.order != .double or r_bond.stereo == .none) continue;
+            self.forwardBondStereo(reactant, mapping, pb, r_bond, rb_begin);
+        }
+    }
+
+    const Anchor = struct { candidates: []const AtomIdx, swapped: bool };
+
+    /// The product atoms that can serve as the reference neighbour on one
+    /// end of a double bond: the reactant's reference if it is still there,
+    /// else the other substituent on that end, which is on the opposite
+    /// side (RDKit: `StereoBondEndCap`).
+    fn anchorFor(reactant: *const Mol, mapping: *const Mapping, end: AtomIdx, other_end: AtomIdx, ref: AtomIdx) Anchor {
+        if (mapping.react_prod[ref].items.len > 0) return .{ .candidates = mapping.react_prod[ref].items, .swapped = false };
+        for (reactant.bondsOf(end)) |bi| {
+            const nbr = reactant.neighbor(end, bi);
+            if (nbr == other_end or nbr == ref) continue;
+            return .{ .candidates = mapping.react_prod[nbr].items, .swapped = true };
+        }
+        return .{ .candidates = &.{}, .swapped = false };
+    }
+
+    /// RDKit: `reactProdMapAnchorIdx`, which trusts that one of several
+    /// copies is bonded; here the caller checks.
+    fn pickAnchor(self: *const ProductBuilder, atom: AtomIdx, candidates: []const AtomIdx) AtomIdx {
+        if (candidates.len == 1) return candidates[0];
+        for (candidates) |c| {
+            if (self.product.bondBetween(atom, c) != null) return c;
+        }
+        return candidates[0];
+    }
+
+    /// RDKit: `forwardReactantBondStereo`.
+    fn forwardBondStereo(self: *ProductBuilder, reactant: *const Mol, mapping: *const Mapping, pb: *mol_mod.Bond, r_bond: mol_mod.Bond, rb_begin: AtomIdx) void {
+        var start = anchorFor(reactant, mapping, r_bond.begin, r_bond.end, r_bond.stereo_atoms[0]);
+        var end = anchorFor(reactant, mapping, r_bond.end, r_bond.begin, r_bond.stereo_atoms[1]);
+        // The product bond may run the other way.
+        if (rb_begin == r_bond.end) std.mem.swap(Anchor, &start, &end);
+        if (start.candidates.len == 0 or end.candidates.len == 0) return;
+        const p_start = self.pickAnchor(pb.begin, start.candidates);
+        const p_end = self.pickAnchor(pb.end, end.candidates);
+        if (self.product.bondBetween(pb.begin, p_start) == null or self.product.bondBetween(pb.end, p_end) == null) return;
+        pb.stereo_atoms = .{ p_start, p_end };
+        const flip = start.swapped != end.swapped;
+        pb.stereo = if ((r_bond.stereo == .cis) != flip) .cis else .trans;
+    }
+};
+
+// ---------------------------------------------------------------------------
+
+const testing = std.testing;
+const zchem_root = @import("root.zig");
+const smiles_writer = @import("smiles_writer.zig");
+
+fn lessThanString(_: void, lhs: []const u8, rhs: []const u8) bool {
+    return std.mem.lessThan(u8, lhs, rhs);
+}
+
+/// Runs a reaction on reactant SMILES and returns the sanitized product
+/// sets as sorted lines, the products of a set joined by " + "; a product
+/// that fails sanitization is written `!`.
+fn runSmiles(arena: Allocator, rxn_text: []const u8, reactant_smiles: []const []const u8) ![]const []const u8 {
+    var rxn = try Reaction.parse(testing.allocator, rxn_text, null);
+    defer rxn.deinit();
+    const mols = try arena.alloc(Mol, reactant_smiles.len);
+    const ptrs = try arena.alloc(*Mol, reactant_smiles.len);
+    for (reactant_smiles, mols, ptrs) |s, *m, *p| {
+        m.* = try zchem_root.parseSmiles(arena, s, .{});
+        p.* = m;
+    }
+    var sets = try rxn.runReactants(testing.allocator, ptrs, .{});
+    defer sets.deinit();
+    const lines = try arena.alloc([]const u8, sets.len());
+    for (lines, 0..) |*line, i| {
+        var text: std.ArrayList(u8) = .empty;
+        for (sets.get(i), 0..) |*m, k| {
+            if (k > 0) try text.appendSlice(arena, " + ");
+            if (sanitizeProduct(arena, m)) |_| {
+                try text.appendSlice(arena, try smiles_writer.write(arena, m, .{}));
+            } else |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => try text.append(arena, '!'),
+            }
+        }
+        line.* = text.items;
+    }
+    std.mem.sort([]const u8, lines, {}, lessThanString);
+    return lines;
+}
+
+/// Canonical form of expected products, written like the output of
+/// `runSmiles`.
+fn canonicalLines(arena: Allocator, expected: []const []const u8) ![]const []const u8 {
+    const lines = try arena.alloc([]const u8, expected.len);
+    for (expected, lines) |text, *line| {
+        var out: std.ArrayList(u8) = .empty;
+        var it = std.mem.splitSequence(u8, text, " + ");
+        var first = true;
+        while (it.next()) |smi| {
+            if (!first) try out.appendSlice(arena, " + ");
+            first = false;
+            if (std.mem.eql(u8, smi, "!")) {
+                try out.append(arena, '!');
+                continue;
+            }
+            var m = try zchem_root.parseSmiles(arena, smi, .{});
+            try out.appendSlice(arena, try smiles_writer.write(arena, &m, .{}));
+        }
+        line.* = out.items;
+    }
+    std.mem.sort([]const u8, lines, {}, lessThanString);
+    return lines;
+}
+
+fn expectProducts(rxn_text: []const u8, reactants: []const []const u8, expected: []const []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try runSmiles(a, rxn_text, reactants);
+    const want = try canonicalLines(a, expected);
+    errdefer {
+        std.debug.print("reaction {s}\n", .{rxn_text});
+        for (got) |line| std.debug.print("  got  {s}\n", .{line});
+        for (want) |line| std.debug.print("  want {s}\n", .{line});
+    }
+    try testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try testing.expectEqualStrings(w, g);
+}
+
+fn expectInvalid(text: []const u8) !void {
+    try testing.expectError(error.InvalidReaction, Reaction.parse(testing.allocator, text, null));
+}
+
+test "parse: reactants, agents and products" {
+    var rxn = try Reaction.parse(testing.allocator, "[C:1](=[O:2])O.[N:3]>CN.[Pt]>[C:1](=[O:2])[N:3]", null);
+    defer rxn.deinit();
+    try testing.expectEqual(@as(usize, 2), rxn.numReactants());
+    try testing.expectEqual(@as(usize, 1), rxn.numProducts());
+    try testing.expectEqual(@as(usize, 2), rxn.num_agents);
+    try testing.expectEqual(@as(u32, 0), rxn.validation.errors);
+    try testing.expectEqual(@as(u32, 0), rxn.validation.warnings);
+    const atoms = rxn.products[0].atoms;
+    try testing.expectEqual(@as(u8, 6), atoms[0].atomic_num);
+    try testing.expectEqual(@as(u32, 3), atoms[2].atom_map);
+    // The acid carbon and the nitrogen change their number of bonds.
+    try testing.expect(!atoms[0].degree_changed);
+    try testing.expect(atoms[2].degree_changed);
+    try testing.expectEqual(BondOrder.double, rxn.products[0].bonds[0].order);
+}
+
+test "parse: whitespace, names and grouped components" {
+    var rxn = try Reaction.parse(testing.allocator, "  ([C:1]=[C:2]. [C:3]=[C:4]) >> [C:1]1[C:2][C:3][C:4]1 metathesis", null);
+    defer rxn.deinit();
+    try testing.expectEqual(@as(usize, 1), rxn.numReactants());
+    try testing.expectEqual(@as(u32, 4), rxn.reactants[0].numAtoms());
+    try testing.expectEqual(@as(usize, 1), rxn.numProducts());
+
+    // A dative bond is not a reaction arrow.
+    var dative = try Reaction.parse(testing.allocator, "[N:1]->[Cu:2]>>[N:1].[Cu:2]", null);
+    defer dative.deinit();
+    try testing.expectEqual(@as(usize, 2), dative.numProducts());
+}
+
+test "parse: errors" {
+    try expectInvalid("CC");
+    try expectInvalid("CC>CC");
+    try expectInvalid("C>>C>>C");
+    try expectInvalid("[C:1]>>[Qq:1]");
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.InvalidReaction, Reaction.parse(testing.allocator, "[C:1]>>[C:1](", &diag));
+    try testing.expect(diag.pos >= 7);
+}
+
+test "validation: errors and warnings" {
+    // A map number twice among the reactants cannot be run.
+    var dup = try Reaction.parse(testing.allocator, "[C:1][C:1]>>[C:1]", null);
+    defer dup.deinit();
+    try testing.expectEqual(@as(u32, 1), dup.validation.errors);
+    var m = try zchem_root.parseSmiles(testing.allocator, "CC", .{});
+    defer m.deinit();
+    try testing.expectError(error.InvalidReaction, dup.runReactants(testing.allocator, &.{&m}, .{}));
+
+    var none_left = try Reaction.parse(testing.allocator, ">>[C:1]", null);
+    defer none_left.deinit();
+    try testing.expectEqual(@as(u32, 1), none_left.validation.errors);
+
+    // Unmapped reactant, product number missing from the reactants, a
+    // reactant number missing from the products.
+    var warn = try Reaction.parse(testing.allocator, "[C:1][O:2].N>>[C:1][N:3]", null);
+    defer warn.deinit();
+    try testing.expectEqual(@as(u32, 0), warn.validation.errors);
+    try testing.expectEqual(@as(u32, 3), warn.validation.warnings);
+
+    var conflict = try Reaction.parse(testing.allocator, "[N:1]>>[N+,N-:1]", null);
+    defer conflict.deinit();
+    try testing.expectEqual(@as(u32, 1), conflict.validation.warnings);
+
+    var wrong = try Reaction.parse(testing.allocator, "[C:1].[N:2]>>[C:1][N:2]", null);
+    defer wrong.deinit();
+    try testing.expectError(error.ReactantCountMismatch, wrong.runReactants(testing.allocator, &.{&m}, .{}));
+}
+
+test "product atom fields follow the first primitive" {
+    var rxn = try Reaction.parse(testing.allocator, "[*:1][*:2][*:3][*:4][*:5][*:6][*:7]>>[C,N:1][!C:2][#6:3][c:4][13CH2+:5][D2C:6][N;!H0:7]", null);
+    defer rxn.deinit();
+    const atoms = rxn.products[0].atoms;
+    try testing.expectEqual(@as(u8, 0), atoms[0].atomic_num);
+    try testing.expectEqual(@as(u8, 0), atoms[1].atomic_num);
+    try testing.expectEqual(@as(u8, 6), atoms[2].atomic_num);
+    try testing.expect(!atoms[2].is_aromatic);
+    try testing.expect(atoms[3].is_aromatic);
+    try testing.expectEqual(@as(u8, 6), atoms[4].atomic_num);
+    try testing.expectEqual(@as(?u16, 13), atoms[4].isotope);
+    try testing.expectEqual(@as(?u8, 2), atoms[4].hydrogens);
+    try testing.expectEqual(@as(?i8, 1), atoms[4].charge);
+    try testing.expectEqual(@as(u8, 0), atoms[5].atomic_num);
+    // Negation is ignored when the written values are collected.
+    try testing.expectEqual(@as(?u8, 0), atoms[6].hydrogens);
+}
