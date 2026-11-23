@@ -16,24 +16,65 @@ const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const canon = @import("canon.zig");
 const cxsmiles = @import("cxsmiles.zig");
+const kekulize = @import("kekulize.zig");
+const valence = @import("valence.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
 const BondIdx = mol_mod.BondIdx;
 
 pub const Options = struct {
-    /// Order atoms canonically. When false, atoms are written in index order.
+    /// Order atoms canonically. When false, atoms are written in index order
+    /// (RDKit's `canonical=False`).
     canonical: bool = true,
     /// Include isotopes, chirality and double-bond geometry.
     isomeric: bool = true,
     /// Write the atoms in a pseudo-random order derived from this seed
-    /// instead. Meant for testing that reading does not depend on how a
-    /// molecule is written.
+    /// instead: a random depth-first traversal (random root, random order of
+    /// branches), the same for the same seed. This is RDKit's `doRandom`;
+    /// every such string reads back as the same molecule.
     shuffle_seed: ?u64 = null,
     /// Append CXSMILES extensions (` |...|`) for what plain SMILES cannot
     /// say; see `cx_fields`. Stereo groups need `isomeric`.
     cx: bool = false,
     cx_fields: cxsmiles.WriteFields = .{},
+    /// Write a Kekule structure: no aromatic atoms, alternating single and
+    /// double bonds (RDKit's `kekuleSmiles`). With `canonical` the double
+    /// bonds are placed in canonical order, so the text stays canonical. A
+    /// molecule that cannot be kekulized is written as it is.
+    kekule: bool = false,
+    /// Write every bond symbol, `-` and `:` included (`allBondsExplicit`).
+    all_bonds_explicit: bool = false,
+    /// Write every atom in brackets with its hydrogen count
+    /// (`allHsExplicit`).
+    all_hs_explicit: bool = false,
+    /// Start the walk at this atom; its fragment comes first
+    /// (`rootedAtAtom`).
+    rooted_at_atom: ?AtomIdx = null,
+    /// Write only these atoms (RDKit's `MolFragmentToSmiles`): the bonds
+    /// among them, or only `bonds` when that is given too. Atoms keep the
+    /// hydrogen counts and bracket decisions they have in the whole
+    /// molecule, as in RDKit, and a stereocentre with a neighbour left out
+    /// loses its mark.
+    atoms: ?[]const AtomIdx = null,
+    /// With `atoms`: the bonds to write (bonds to atoms outside `atoms` are
+    /// ignored).
+    bonds: ?[]const BondIdx = null,
+};
+
+/// SMILES and the order in which its atoms were written (RDKit's
+/// `_smilesAtomOutputOrder`): `atom_order[k]` is the molecule's index of
+/// the k-th atom in the string. Hydrogens written out to carry a `/` or `\`
+/// mark are not listed.
+pub const Output = struct {
+    smiles: []u8,
+    atom_order: []AtomIdx,
+
+    pub fn deinit(self: *Output, allocator: Allocator) void {
+        allocator.free(self.smiles);
+        allocator.free(self.atom_order);
+        self.* = undefined;
+    }
 };
 
 /// Up to this many OR and AND groups, canonical CXSMILES tries every way of
@@ -98,8 +139,25 @@ const Writer = struct {
     digit_used: std.ArrayList(bool) = .empty,
     /// No ring closure number below this one is free.
     first_free_digit: usize = 0,
+    /// For fragment output: the atoms and bonds written. Null writes all.
+    atom_in: ?[]const bool = null,
+    bond_in: ?[]const bool = null,
 
-    fn init(arena: Allocator, mol: *const Mol, rank: []const u32, options: Options) Allocator.Error!Writer {
+    fn usesBond(self: *const Writer, bi: BondIdx) bool {
+        const used = self.bond_in orelse return true;
+        return used[bi];
+    }
+
+    /// Whether every bond of `idx` is written.
+    fn isComplete(self: *const Writer, idx: AtomIdx) bool {
+        if (self.bond_in == null) return true;
+        for (self.mol.bondsOf(idx)) |bi| {
+            if (!self.usesBond(bi)) return false;
+        }
+        return true;
+    }
+
+    fn init(arena: Allocator, mol: *const Mol, rank: []const u32, options: Options, bond_in: ?[]const bool) Allocator.Error!Writer {
         const n = mol.numAtoms();
         const nb = mol.numBonds();
         var self: Writer = .{
@@ -121,6 +179,7 @@ const Writer = struct {
             .is_var = try arena.alloc(bool, nb + n),
             .var_index = try arena.alloc(u32, nb + n),
             .digit_of = try arena.alloc(u32, nb),
+            .bond_in = bond_in,
         };
         @memset(self.is_var, false);
         @memset(self.visited, false);
@@ -138,9 +197,14 @@ const Writer = struct {
         for (0..n) |i| {
             const bonds = mol.bondsOf(@intCast(i));
             const start = self.sorted_start[i];
-            self.sorted_start[i + 1] = start + @as(u32, @intCast(bonds.len));
-            const dst = self.sorted[start..][0..bonds.len];
-            @memcpy(dst, bonds);
+            var len: usize = 0;
+            for (bonds) |bi| {
+                if (!self.usesBond(bi)) continue;
+                self.sorted[start + len] = bi;
+                len += 1;
+            }
+            self.sorted_start[i + 1] = start + @as(u32, @intCast(len));
+            const dst = self.sorted[start..][0..len];
             const Ctx = struct {
                 w: *const Writer,
                 atom: AtomIdx,
@@ -161,7 +225,7 @@ const Writer = struct {
     /// atoms where it can.
     fn isDigitSensitive(self: *const Writer, idx: AtomIdx) bool {
         const a = self.mol.atoms.items[idx];
-        if (!self.options.isomeric or a.chiral_tag == .none) return false;
+        if (!self.options.isomeric or a.chiral_tag == .none or !self.isComplete(idx)) return false;
         const bonds = self.mol.bondsOf(idx);
         if (bonds.len != 3 or a.totalHs() != 0) return false;
         for (bonds) |bi| {
@@ -350,7 +414,7 @@ const Writer = struct {
         var best: u32 = none;
         var best_score: u8 = 0;
         for (self.mol.bondsOf(end.atom)) |bi| {
-            if (bi == end.bond or !self.isDirectionCandidate(bi) or end.isBanned(bi)) continue;
+            if (bi == end.bond or !self.isDirectionCandidate(bi) or end.isBanned(bi) or !self.usesBond(bi)) continue;
             // A bond leading to another multiple bond is the last choice
             // among the single bonds: it is the one that can clash.
             const score: u8 = if (used.contains(bi))
@@ -418,7 +482,7 @@ const Writer = struct {
         var open_bonds: std.ArrayList(BondIdx) = .empty;
         for (atoms) |a| {
             for (self.mol.bondsOf(a)) |bi| {
-                if (bonds[bi].begin != a) continue;
+                if (bonds[bi].begin != a or !self.usesBond(bi)) continue;
                 if (bonds[bi].stereo != .none) try stereo_bonds.append(self.arena, bi);
                 if (self.isOpenDoubleBond(bi)) try open_bonds.append(self.arena, bi);
             }
@@ -625,12 +689,13 @@ const Writer = struct {
             .down => return "\\",
             .unset => {},
         }
+        const explicit = self.options.all_bonds_explicit;
         return switch (b.order) {
-            .single => if (both_aromatic) "-" else "",
+            .single => if (both_aromatic or explicit) "-" else "",
             .double => "=",
             .triple => "#",
             .quadruple => "$",
-            .aromatic => if (both_aromatic) "" else ":",
+            .aromatic => if (both_aromatic and !explicit) "" else ":",
             .dative => if (self.bond_from[bi] == b.begin) "->" else "<-",
             // What RDKit writes for a zero-order bond. In SMARTS the symbol
             // means any bond; the SMILES reader takes it as order zero.
@@ -640,6 +705,7 @@ const Writer = struct {
 
     fn needsBracket(self: *const Writer, idx: AtomIdx, chiral: bool) bool {
         const a = self.mol.atoms.items[idx];
+        if (self.options.all_hs_explicit) return true;
         if (!inOrganicSubset(a.atomic_num)) return true;
         if (a.formal_charge != 0) return true;
         if (self.options.isomeric and (a.isotope != 0 or chiral)) return true;
@@ -658,7 +724,7 @@ const Writer = struct {
     /// Chirality mark for the neighbour order actually written, or `.none`.
     fn writtenChirality(self: *const Writer, idx: AtomIdx) mol_mod.ChiralTag {
         const a = self.mol.atoms.items[idx];
-        if (!self.options.isomeric or a.chiral_tag == .none) return .none;
+        if (!self.options.isomeric or a.chiral_tag == .none or !self.isComplete(idx)) return .none;
         const bonds = self.mol.bondsOf(idx);
         const hs = a.totalHs();
         if (hs > 1 or bonds.len + hs < 3 or bonds.len + hs > 4) return .none;
@@ -765,7 +831,7 @@ const Writer = struct {
     /// Writes an atom followed by its ring closure digits.
     fn writeAtomAndRings(self: *Writer, idx: AtomIdx) Allocator.Error!void {
         try self.writeAtom(idx);
-        if (self.options.cx) try self.atom_order.append(self.arena, .{ .atom = idx });
+        try self.atom_order.append(self.arena, .{ .atom = idx });
         for (self.closings[idx].items) |bi| try self.writeDigit(self.digit_of[bi]);
         for (self.openings[idx].items) |bi| {
             const digit = try self.allocDigit();
@@ -781,7 +847,7 @@ const Writer = struct {
             .up => try self.out.appendSlice(self.arena, "(/[H])"),
             .down => try self.out.appendSlice(self.arena, "(\\[H])"),
         }
-        if (self.options.cx) try self.atom_order.append(self.arena, .{ .atom = idx, .hydrogen = true });
+        try self.atom_order.append(self.arena, .{ .atom = idx, .hydrogen = true });
     }
 
     fn writeFragment(self: *Writer, root: AtomIdx) Allocator.Error!void {
@@ -818,6 +884,14 @@ const Writer = struct {
 /// behind each text takes the groups into account (`canon.Options.
 /// stereo_groups`), so the group annotation is canonical too.
 pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error![]u8 {
+    const out = try writeWithOrder(allocator, mol, options);
+    allocator.free(out.atom_order);
+    return out.smiles;
+}
+
+/// `write`, also returning the order in which the atoms were written. The
+/// caller owns both slices (`Output.deinit`).
+pub fn writeWithOrder(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!Output {
     if (!options.cx or !options.canonical or !options.isomeric or options.shuffle_seed != null or
         !options.cx_fields.stereo_groups) return writeOnce(allocator, mol, options);
     var groups: std.ArrayList(usize) = .empty;
@@ -830,7 +904,7 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
     var work = try mol.clone(allocator);
     defer work.deinit();
     var best = try writeOnce(allocator, &work, options);
-    errdefer allocator.free(best);
+    errdefer best.deinit(allocator);
     const m = groups.items.len;
     if (m <= max_exhaustive_groups) {
         // Gray code: one group changes from one drawing to the next.
@@ -857,20 +931,77 @@ fn invertGroup(m: *Mol, group: usize) void {
 
 /// Writes `m` and replaces `best` if the text is smaller. Returns whether
 /// it did.
-fn keepSmaller(allocator: Allocator, m: *Mol, options: Options, best: *[]u8) Allocator.Error!bool {
-    const text = try writeOnce(allocator, m, options);
-    if (std.mem.order(u8, text, best.*) == .lt) {
-        allocator.free(best.*);
+fn keepSmaller(allocator: Allocator, m: *Mol, options: Options, best: *Output) Allocator.Error!bool {
+    var text = try writeOnce(allocator, m, options);
+    if (std.mem.order(u8, text.smiles, best.smiles) == .lt) {
+        best.deinit(allocator);
         best.* = text;
         return true;
     }
-    allocator.free(text);
+    text.deinit(allocator);
     return false;
 }
 
-fn writeOnce(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error![]u8 {
+/// A copy of `mol` with its aromatic bonds made single and double and no
+/// aromatic flags, or null when there is nothing to change or the
+/// molecule cannot be kekulized. The double bonds are placed on a copy with
+/// the atoms in `rank` order, so that with canonical ranks the choice does
+/// not depend on the input order.
+fn kekuleCopy(arena: Allocator, mol: *const Mol, rank: []const u32) Allocator.Error!?Mol {
+    var any = false;
+    for (mol.atoms.items) |a| any = any or a.is_aromatic;
+    for (mol.bonds.items) |b| any = any or b.order == .aromatic or b.is_aromatic;
+    if (!any) return null;
+
     const n = mol.numAtoms();
-    if (n == 0) return allocator.dupe(u8, "");
+    const by_rank = try arena.alloc(AtomIdx, n);
+    for (rank, 0..) |r, i| by_rank[r] = @intCast(i);
+    const bond_order = try arena.alloc(BondIdx, mol.numBonds());
+    for (bond_order, 0..) |*b, i| b.* = @intCast(i);
+    const Ctx = struct {
+        mol: *const Mol,
+        rank: []const u32,
+        fn key(c: @This(), bi: BondIdx) u64 {
+            const b = c.mol.bonds.items[bi];
+            const lo = @min(c.rank[b.begin], c.rank[b.end]);
+            const hi = @max(c.rank[b.begin], c.rank[b.end]);
+            return (@as(u64, lo) << 32) | hi;
+        }
+        fn lessThan(c: @This(), a: BondIdx, b: BondIdx) bool {
+            return c.key(a) < c.key(b);
+        }
+    };
+    std.mem.sort(BondIdx, bond_order, Ctx{ .mol = mol, .rank = rank }, Ctx.lessThan);
+
+    var permuted = Mol.init(arena);
+    for (by_rank) |old| _ = try permuted.addAtom(mol.atoms.items[old]);
+    for (bond_order) |old| {
+        const b = mol.bonds.items[old];
+        const lo = @min(rank[b.begin], rank[b.end]);
+        const hi = @max(rank[b.begin], rank[b.end]);
+        const nb = try permuted.addBond(lo, hi, b.order);
+        permuted.bonds.items[nb].is_aromatic = b.is_aromatic;
+    }
+    const info = try permuted.ringInfo();
+    kekulize.kekulize(arena, &permuted, info) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+
+    var copy = try mol.clone(arena);
+    for (bond_order, 0..) |old, new| {
+        copy.bonds.items[old].order = permuted.bonds.items[new].order;
+        copy.bonds.items[old].is_aromatic = false;
+    }
+    for (copy.atoms.items) |*a| a.is_aromatic = false;
+    copy.invalidateRings();
+    valence.update(&copy, false, null) catch return null;
+    return copy;
+}
+
+fn writeOnce(allocator: Allocator, original: *Mol, options: Options) Allocator.Error!Output {
+    const n = original.numAtoms();
+    if (n == 0) return .{ .smiles = try allocator.dupe(u8, ""), .atom_order = try allocator.alloc(AtomIdx, 0) };
 
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
@@ -883,8 +1014,8 @@ fn writeOnce(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         var prng = std.Random.DefaultPrng.init(seed);
         prng.random().shuffle(u32, rank);
     } else if (options.canonical) {
-        const info = try mol.ringInfo();
-        rank = try canon.rankAtoms(arena, mol, info, .{
+        const info = try original.ringInfo();
+        rank = try canon.rankAtoms(arena, original, info, .{
             .stereo = options.isomeric,
             .isotopes = options.isomeric,
             .stereo_groups = options.cx and options.cx_fields.stereo_groups,
@@ -894,7 +1025,37 @@ fn writeOnce(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         for (rank, 0..) |*r, i| r.* = @intCast(i);
     }
 
-    var writer = try Writer.init(arena, mol, rank, options);
+    // Kekule output writes a copy, ranked as the aromatic form.
+    var kekule_mol: ?Mol = null;
+    if (options.kekule) kekule_mol = try kekuleCopy(arena, original, rank);
+    const mol: *Mol = if (kekule_mol) |*k| k else original;
+
+    // Fragment output: the atoms and bonds to write.
+    var atom_in: ?[]bool = null;
+    var bond_in: ?[]bool = null;
+    if (options.atoms) |subset| {
+        const ai = try arena.alloc(bool, n);
+        @memset(ai, false);
+        for (subset) |a| {
+            if (a < n) ai[a] = true;
+        }
+        const bi = try arena.alloc(bool, mol.numBonds());
+        if (options.bonds) |bonds| {
+            @memset(bi, false);
+            for (bonds) |b| {
+                if (b >= mol.numBonds()) continue;
+                const bond = mol.bonds.items[b];
+                bi[b] = ai[bond.begin] and ai[bond.end];
+            }
+        } else {
+            for (mol.bonds.items, bi) |bond, *used| used.* = ai[bond.begin] and ai[bond.end];
+        }
+        atom_in = ai;
+        bond_in = bi;
+    }
+
+    var writer = try Writer.init(arena, mol, rank, options, bond_in);
+    writer.atom_in = atom_in;
     if (options.isomeric) {
         for (mol.bonds.items) |b| {
             if (b.stereo == .none) continue;
@@ -911,15 +1072,28 @@ fn writeOnce(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         }
     }
 
-    // Roots in rank order: each unvisited atom starts a new fragment.
+    // Roots in rank order: each unvisited atom starts a new fragment. A
+    // requested root goes first.
     const by_rank = try arena.alloc(AtomIdx, n);
     for (rank, 0..) |r, i| by_rank[r] = @intCast(i);
+    var roots: std.ArrayList(AtomIdx) = .empty;
+    var rooted = false;
+    if (options.rooted_at_atom) |r| {
+        if (r < n and (atom_in == null or atom_in.?[r])) {
+            try roots.append(arena, r);
+            rooted = true;
+        }
+    }
+    try roots.appendSlice(arena, by_rank);
 
     const Fragment = struct { text: []const u8, atoms: []const cxsmiles.OutAtom };
     var fragments: std.ArrayList(Fragment) = .empty;
     var counter: u32 = 0;
-    for (by_rank) |root| {
+    for (roots.items) |root| {
         if (writer.visited[root]) continue;
+        if (atom_in) |ai| {
+            if (!ai[root]) continue;
+        }
         const atoms = try writer.walk(root, &counter);
         if (options.isomeric) try writer.assignDirections(atoms);
         writer.out = .empty;
@@ -928,7 +1102,9 @@ fn writeOnce(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         try fragments.append(arena, .{ .text = writer.out.items, .atoms = writer.atom_order.items });
     }
     if (options.canonical and options.shuffle_seed == null) {
-        std.mem.sort(Fragment, fragments.items, {}, struct {
+        // A requested root keeps its fragment in front.
+        const sortable = if (rooted) fragments.items[1..] else fragments.items;
+        std.mem.sort(Fragment, sortable, {}, struct {
             fn f(_: void, a: Fragment, b: Fragment) bool {
                 return std.mem.order(u8, a.text, b.text) == .lt;
             }
@@ -940,14 +1116,109 @@ fn writeOnce(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         if (i > 0) try out.append(allocator, '.');
         try out.appendSlice(allocator, f.text);
     }
+    var order: std.ArrayList(cxsmiles.OutAtom) = .empty;
+    for (fragments.items) |f| try order.appendSlice(arena, f.atoms);
     if (options.cx) {
-        var order: std.ArrayList(cxsmiles.OutAtom) = .empty;
-        for (fragments.items) |f| try order.appendSlice(arena, f.atoms);
         var fields = options.cx_fields;
         fields.stereo_groups = fields.stereo_groups and options.isomeric;
         try cxsmiles.appendBlock(allocator, &out, mol, order.items, fields);
     }
-    return out.toOwnedSlice(allocator);
+    var atom_order: std.ArrayList(AtomIdx) = .empty;
+    errdefer atom_order.deinit(allocator);
+    for (order.items) |o| {
+        if (!o.hydrogen) try atom_order.append(allocator, o.atom);
+    }
+    const smiles = try out.toOwnedSlice(allocator);
+    errdefer allocator.free(smiles);
+    return .{ .smiles = smiles, .atom_order = try atom_order.toOwnedSlice(allocator) };
+}
+
+fn expectWritten(smiles: []const u8, options: Options, expected: []const u8) !void {
+    const testing = std.testing;
+    var m = try @import("root.zig").parseSmiles(testing.allocator, smiles, .{});
+    defer m.deinit();
+    const out = try write(testing.allocator, &m, options);
+    defer testing.allocator.free(out);
+    testing.expectEqualStrings(expected, out) catch |err| {
+        std.debug.print("input: {s}\n", .{smiles});
+        return err;
+    };
+}
+
+test "writer options: Kekule, explicit bonds and hydrogens, root" {
+    try expectWritten("c1ccccc1O", .{ .kekule = true }, "OC1=CC=CC=C1");
+    try expectWritten("c1cc[nH]c1", .{ .kekule = true }, "C=1C=CNC1");
+    try expectWritten("CCO", .{ .all_bonds_explicit = true }, "C-C-O");
+    try expectWritten("c1ccccc1C", .{ .all_bonds_explicit = true }, "C-c:1:c:c:c:c:c1");
+    try expectWritten("CCO", .{ .all_hs_explicit = true }, "[CH3][CH2][OH]");
+    try expectWritten("CCO", .{ .rooted_at_atom = 2 }, "OCC");
+    try expectWritten("OCC.N", .{ .rooted_at_atom = 3 }, "N.CCO");
+    try expectWritten("OCC", .{ .canonical = false }, "OCC");
+}
+
+test "Kekule output does not depend on the atom order" {
+    const testing = std.testing;
+    const parse = @import("root.zig").parseSmiles;
+    const inputs = [_][]const u8{ "c1ccc2ccccc2c1", "c1cc2ccc3cccc4ccc(c1)c2c34", "Cc1n[nH]c2ccccc12" };
+    for (inputs) |smiles| {
+        var m = try parse(testing.allocator, smiles, .{});
+        defer m.deinit();
+        const ref = try write(testing.allocator, &m, .{ .kekule = true });
+        defer testing.allocator.free(ref);
+        for (0..8) |seed| {
+            const shuffled = try write(testing.allocator, &m, .{ .shuffle_seed = seed });
+            defer testing.allocator.free(shuffled);
+            var again = try parse(testing.allocator, shuffled, .{});
+            defer again.deinit();
+            const out = try write(testing.allocator, &again, .{ .kekule = true });
+            defer testing.allocator.free(out);
+            try testing.expectEqualStrings(ref, out);
+            for (out) |c| try testing.expect(!std.ascii.isLower(c));
+        }
+    }
+}
+
+test "random SMILES read back as the same molecule" {
+    const testing = std.testing;
+    const parse = @import("root.zig").parseSmiles;
+    const inputs = [_][]const u8{ "C[C@H](N)C(=O)O", "F/C=C/C=C\\Cl", "c1ccc2c(c1)[C@@H]1CC[C@H]2C1", "CC.O" };
+    for (inputs) |smiles| {
+        var m = try parse(testing.allocator, smiles, .{});
+        defer m.deinit();
+        const ref = try write(testing.allocator, &m, .{});
+        defer testing.allocator.free(ref);
+        for (0..10) |seed| {
+            const random = try write(testing.allocator, &m, .{ .shuffle_seed = seed });
+            defer testing.allocator.free(random);
+            var again = try parse(testing.allocator, random, .{});
+            defer again.deinit();
+            const out = try write(testing.allocator, &again, .{});
+            defer testing.allocator.free(out);
+            try testing.expectEqualStrings(ref, out);
+        }
+    }
+}
+
+fn expectFragment(m: *Mol, atoms: []const AtomIdx, bonds: ?[]const BondIdx, expected: []const u8) !void {
+    const testing = std.testing;
+    const out = try write(testing.allocator, m, .{ .atoms = atoms, .bonds = bonds });
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings(expected, out);
+}
+
+test "fragment SMILES and output order" {
+    const testing = std.testing;
+    var m = try @import("root.zig").parseSmiles(testing.allocator, "OCC(=O)Nc1ccccc1", .{});
+    defer m.deinit();
+    // The carbons keep their valence: no brackets, as in RDKit.
+    try expectFragment(&m, &.{ 1, 2, 3 }, null, "O=CC");
+    // Only one of the two bonds.
+    try expectFragment(&m, &.{ 1, 2, 3 }, &.{2}, "C.O=C");
+
+    var out = try writeWithOrder(testing.allocator, &m, .{});
+    defer out.deinit(testing.allocator);
+    try testing.expectEqualStrings("O=C(CO)Nc1ccccc1", out.smiles);
+    try testing.expectEqualSlices(AtomIdx, &.{ 3, 2, 1, 0, 4, 5, 6, 7, 8, 9, 10 }, out.atom_order);
 }
 
 test "lone-pair stereocentres carry no ring-closure digit" {

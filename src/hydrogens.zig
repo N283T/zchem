@@ -132,6 +132,8 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
     // A hydrogen is never a stereocentre, but a group may name one.
     std.mem.swap(std.ArrayList(mol_mod.StereoGroup), &out.stereo_groups, &mol.stereo_groups);
     try out.remapStereoGroups(map);
+    std.mem.swap(std.ArrayList(Mol.AtomLabel), &out.atom_labels, &mol.atom_labels);
+    out.remapAtomLabels(map);
     const removed = out.numAtoms() != n;
     if (origin) |o| {
         for (0..n) |i| {

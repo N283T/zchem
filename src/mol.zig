@@ -169,6 +169,17 @@ pub const Mol = struct {
     /// `stereo.cleanup` (see `pruneStereoGroups`). Code that removes or
     /// renumbers atoms keeps them in step with `remapStereoGroups`.
     stereo_groups: std.ArrayList(StereoGroup) = .empty,
+    /// Text labels of atoms (CXSMILES `$...$`, RDKit's `atomLabel`), such as
+    /// the name of a group a dummy atom stands for (`abbreviations`). Code
+    /// that removes or renumbers atoms keeps them in step with
+    /// `remapAtomLabels`.
+    atom_labels: std.ArrayList(AtomLabel) = .empty,
+
+    pub const AtomLabel = struct {
+        atom: AtomIdx,
+        /// Owned by the molecule's allocator.
+        text: []u8,
+    };
 
     pub fn init(allocator: Allocator) Mol {
         return .{ .allocator = allocator };
@@ -179,6 +190,8 @@ pub const Mol = struct {
         self.clearCoords();
         self.clearStereoGroups();
         self.stereo_groups.deinit(self.allocator);
+        for (self.atom_labels.items) |l| self.allocator.free(l.text);
+        self.atom_labels.deinit(self.allocator);
         for (self.adjacency.items) |*list| list.deinit(self.allocator);
         self.adjacency.deinit(self.allocator);
         self.bonds.deinit(self.allocator);
@@ -203,7 +216,54 @@ pub const Mol = struct {
             out.coords_3d = self.coords_3d;
         }
         for (self.stereo_groups.items) |g| try out.addStereoGroup(g.kind, g.id, g.atoms);
+        for (self.atom_labels.items) |l| try out.setAtomLabel(l.atom, l.text);
         return out;
+    }
+
+    /// Sets the label of `atom` to a copy of `text`; an empty text removes
+    /// it.
+    pub fn setAtomLabel(self: *Mol, atom: AtomIdx, text: []const u8) Allocator.Error!void {
+        for (self.atom_labels.items, 0..) |*l, k| {
+            if (l.atom != atom) continue;
+            if (text.len == 0) {
+                self.allocator.free(l.text);
+                _ = self.atom_labels.orderedRemove(k);
+                return;
+            }
+            const copy = try self.allocator.dupe(u8, text);
+            self.allocator.free(l.text);
+            l.text = copy;
+            return;
+        }
+        if (text.len == 0) return;
+        try self.atom_labels.ensureUnusedCapacity(self.allocator, 1);
+        const copy = try self.allocator.dupe(u8, text);
+        self.atom_labels.appendAssumeCapacity(.{ .atom = atom, .text = copy });
+    }
+
+    /// The label of `atom`, if it has one.
+    pub fn atomLabel(self: *const Mol, atom: AtomIdx) ?[]const u8 {
+        for (self.atom_labels.items) |l| {
+            if (l.atom == atom) return l.text;
+        }
+        return null;
+    }
+
+    /// Renumbers labelled atoms by `map` (old index -> new index, or
+    /// `removed_atom`), dropping the labels of removed atoms.
+    pub fn remapAtomLabels(self: *Mol, map: []const AtomIdx) void {
+        var k: usize = 0;
+        while (k < self.atom_labels.items.len) {
+            const l = &self.atom_labels.items[k];
+            const new = map[l.atom];
+            if (new == removed_atom) {
+                self.allocator.free(l.text);
+                _ = self.atom_labels.orderedRemove(k);
+                continue;
+            }
+            l.atom = new;
+            k += 1;
+        }
     }
 
     /// Adds a stereo group with a copy of `atoms`.

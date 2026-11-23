@@ -284,10 +284,10 @@ const Drawing = struct {
         if (label.hydrogens_left) try self.hydrogens(label.hydrogens, small);
         if (label.isotope != 0) {
             try self.print("<tspan font-size=\"{d:.1}\" dy=\"{d:.1}\">{d}</tspan><tspan dy=\"{d:.1}\">", .{ small, -self.font * 0.38, label.isotope, self.font * 0.38 });
-            try self.out.appendSlice(self.arena, label.symbol);
+            try self.appendEscaped(label.symbol);
             try self.out.appendSlice(self.arena, "</tspan>");
         } else {
-            try self.out.appendSlice(self.arena, label.symbol);
+            try self.appendEscaped(label.symbol);
         }
         if (!label.hydrogens_left) try self.hydrogens(label.hydrogens, small);
 
@@ -307,6 +307,18 @@ const Drawing = struct {
                 p.x, p.y - self.font * 0.75, small, self.options.color, label.atom_map,
             });
         }
+    }
+
+    /// Text with the characters XML reserves escaped (atom labels are free
+    /// text).
+    fn appendEscaped(self: *Drawing, text: []const u8) Allocator.Error!void {
+        for (text) |c| switch (c) {
+            '<' => try self.out.appendSlice(self.arena, "&lt;"),
+            '>' => try self.out.appendSlice(self.arena, "&gt;"),
+            '&' => try self.out.appendSlice(self.arena, "&amp;"),
+            '"' => try self.out.appendSlice(self.arena, "&quot;"),
+            else => try self.out.append(self.arena, c),
+        };
     }
 
     fn hydrogens(self: *Drawing, n_hydrogens: u8, small: f64) Allocator.Error!void {
@@ -331,8 +343,10 @@ fn makeLabel(mol: *const Mol, pos: []const Point, atom: AtomIdx, options: Option
     // Hydrogens go to the side the bonds do not come from.
     var pull: f64 = 0;
     for (mol.bondsOf(atom)) |bi| pull += pos[mol.neighbor(atom, bi)].x - pos[atom].x;
-    const symbol: []const u8 = if (a.atomic_num == 0) "*" else element.symbol(a.atomic_num);
+    // A dummy atom with a label (an abbreviation) shows the label.
+    const symbol: []const u8 = if (a.atomic_num == 0) (mol.atomLabel(atom) orelse "*") else element.symbol(a.atomic_num);
     const color = if (options.element_colors) elementColor(a.atomic_num) orelse options.color else options.color;
+    const radius_units: f64 = if (symbol.len > 2) 0.31 * @as(f64, @floatFromInt(symbol.len)) + 0.1 else if (symbol.len > 1) 0.78 else 0.58;
     return .{
         .symbol = symbol,
         .hydrogens = a.totalHs(),
@@ -344,7 +358,7 @@ fn makeLabel(mol: *const Mol, pos: []const Point, atom: AtomIdx, options: Option
         // H2O), anything else hydrogen last (NH3, CH4).
         .hydrogens_left = if (degree == 0) hydrogenFirst(a.atomic_num) else pull > font * 0.1,
         .color = color,
-        .radius = font * @as(f64, if (symbol.len > 1) 0.78 else 0.58),
+        .radius = font * radius_units,
     };
 }
 
