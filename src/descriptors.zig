@@ -589,6 +589,191 @@ pub fn tpsa(mol: *Mol, options: TpsaOptions) Allocator.Error!f64 {
 }
 
 // ---------------------------------------------------------------------------
+// Amides, ring kinds, spiro and bridgehead atoms, electrons.
+
+/// Number of `C(=[O;!R])N` matches (`CalcNumAmideBonds`): an aliphatic
+/// carbon with a double bond to a non-ring oxygen and a single bond to an
+/// aliphatic nitrogen. Matches are unique atom sets, so a urea counts twice.
+pub fn amideBondCount(mol: *Mol) Allocator.Error!u32 {
+    const info = try mol.ringInfo();
+    var n: u32 = 0;
+    for (mol.atoms.items, 0..) |a, i| {
+        if (!isAliphatic(a, 6)) continue;
+        var oxygens: u32 = 0;
+        var nitrogens: u32 = 0;
+        for (mol.bondsOf(@intCast(i))) |bi| {
+            const b = mol.bonds.items[bi];
+            const nbr_idx = b.other(@intCast(i));
+            const nbr = mol.atoms.items[nbr_idx];
+            if (b.order == .double and !b.is_aromatic and isAliphatic(nbr, 8) and !info.isAtomInRing(nbr_idx)) {
+                oxygens += 1;
+            } else if (isDefaultBond(b) and isAliphatic(nbr, 7)) {
+                nitrogens += 1;
+            }
+        }
+        n += oxygens * nitrogens;
+    }
+    return n;
+}
+
+/// Ring counts of RDKit's `Lipinski` module. Rings are the relevant cycles,
+/// as in `aromaticRingCount`; RDKit uses its symmetrized SSSR.
+pub const RingKinds = struct {
+    /// `NumHeterocycles`: rings with an atom other than carbon.
+    heterocycles: u32 = 0,
+    /// `NumSaturatedRings`: every bond single and not aromatic.
+    saturated: u32 = 0,
+    /// `NumAliphaticRings`: at least one bond not aromatic.
+    aliphatic: u32 = 0,
+    aromatic_heterocycles: u32 = 0,
+    aromatic_carbocycles: u32 = 0,
+    saturated_heterocycles: u32 = 0,
+    saturated_carbocycles: u32 = 0,
+    aliphatic_heterocycles: u32 = 0,
+    aliphatic_carbocycles: u32 = 0,
+};
+
+pub fn ringKinds(mol: *Mol) Allocator.Error!RingKinds {
+    const info = try mol.ringInfo();
+    var kinds: RingKinds = .{};
+    for (info.bond_rings, info.atom_rings) |bond_ring, atom_ring| {
+        var all_aromatic = true;
+        var all_single = true;
+        for (bond_ring) |bi| {
+            const b = mol.bonds.items[bi];
+            if (!b.is_aromatic) all_aromatic = false;
+            if (b.order != .single or b.is_aromatic) all_single = false;
+        }
+        var hetero = false;
+        for (atom_ring) |ai| {
+            if (mol.atoms.items[ai].atomic_num != 6) hetero = true;
+        }
+        if (hetero) kinds.heterocycles += 1;
+        if (all_single) {
+            kinds.saturated += 1;
+            if (hetero) kinds.saturated_heterocycles += 1 else kinds.saturated_carbocycles += 1;
+        }
+        if (!all_aromatic) {
+            kinds.aliphatic += 1;
+            if (hetero) kinds.aliphatic_heterocycles += 1 else kinds.aliphatic_carbocycles += 1;
+        } else if (hetero) {
+            kinds.aromatic_heterocycles += 1;
+        } else {
+            kinds.aromatic_carbocycles += 1;
+        }
+    }
+    return kinds;
+}
+
+/// Atoms shared by exactly one pair of rings that has no other atom in
+/// common (`CalcNumSpiroAtoms`).
+pub fn spiroAtomCount(mol: *Mol) Allocator.Error!u32 {
+    const allocator = mol.allocator;
+    const info = try mol.ringInfo();
+    const stamp = try allocator.alloc(u32, mol.numAtoms());
+    defer allocator.free(stamp);
+    @memset(stamp, 0);
+    const is_spiro = try allocator.alloc(bool, mol.numAtoms());
+    defer allocator.free(is_spiro);
+    @memset(is_spiro, false);
+    for (info.atom_rings, 0..) |ri, i| {
+        for (ri) |a| stamp[a] = @intCast(i + 1);
+        for (info.atom_rings[i + 1 ..]) |rj| {
+            var shared: u32 = 0;
+            var last: AtomIdx = 0;
+            for (rj) |a| {
+                if (stamp[a] == i + 1) {
+                    shared += 1;
+                    last = a;
+                }
+            }
+            if (shared == 1) is_spiro[last] = true;
+        }
+    }
+    var n: u32 = 0;
+    for (is_spiro) |s| n += @intFromBool(s);
+    return n;
+}
+
+/// Ring atoms where two rings that share a bond path of at least two bonds
+/// meet: the end atoms of the shared path (`CalcNumBridgeheadAtoms`, which
+/// counts the atoms of the shared bonds that have one shared bond only).
+pub fn bridgeheadAtomCount(mol: *Mol) Allocator.Error!u32 {
+    const allocator = mol.allocator;
+    const info = try mol.ringInfo();
+    const stamp = try allocator.alloc(u32, mol.numBonds());
+    defer allocator.free(stamp);
+    @memset(stamp, 0);
+    const counts = try allocator.alloc(u8, mol.numAtoms());
+    defer allocator.free(counts);
+    @memset(counts, 0);
+    const is_bridgehead = try allocator.alloc(bool, mol.numAtoms());
+    defer allocator.free(is_bridgehead);
+    @memset(is_bridgehead, false);
+    var shared: std.ArrayList(BondIdx) = .empty;
+    defer shared.deinit(allocator);
+
+    for (info.bond_rings, 0..) |ri, i| {
+        for (ri) |b| stamp[b] = @intCast(i + 1);
+        for (info.bond_rings[i + 1 ..]) |rj| {
+            shared.clearRetainingCapacity();
+            for (rj) |b| {
+                if (stamp[b] == i + 1) try shared.append(allocator, b);
+            }
+            if (shared.items.len < 2) continue;
+            for (shared.items) |b| {
+                counts[mol.bonds.items[b].begin] += 1;
+                counts[mol.bonds.items[b].end] += 1;
+            }
+            for (shared.items) |b| {
+                for ([2]AtomIdx{ mol.bonds.items[b].begin, mol.bonds.items[b].end }) |a| {
+                    if (counts[a] == 1) is_bridgehead[a] = true;
+                }
+            }
+            for (shared.items) |b| {
+                counts[mol.bonds.items[b].begin] = 0;
+                counts[mol.bonds.items[b].end] = 0;
+            }
+        }
+    }
+    var n: u32 = 0;
+    for (is_bridgehead) |s| n += @intFromBool(s);
+    return n;
+}
+
+/// Same as `lipinskiDonorCount` (RDKit's `NHOHCount`).
+pub const nhohCount = lipinskiDonorCount;
+/// Same as `lipinskiAcceptorCount` (RDKit's `NOCount`).
+pub const noCount = lipinskiAcceptorCount;
+
+/// Valence electrons (`Descriptors.NumValenceElectrons`): outer electrons of
+/// each atom minus its formal charge plus its hydrogens.
+pub fn valenceElectronCount(mol: *const Mol) i64 {
+    var sum: i64 = 0;
+    for (mol.atoms.items) |a| {
+        sum += @as(i64, element.outerElectrons(a.atomic_num)) - a.formal_charge + a.totalHs();
+    }
+    return sum;
+}
+
+/// Radical electrons (`Descriptors.NumRadicalElectrons`).
+pub fn radicalElectronCount(mol: *const Mol) u32 {
+    var sum: u32 = 0;
+    for (mol.atoms.items) |a| sum += a.radical_electrons;
+    return sum;
+}
+
+/// Average molecular weight without hydrogen atoms or hydrogen counts
+/// (`Descriptors.HeavyAtomMolWt`).
+pub fn heavyAtomMolWeight(mol: *const Mol) f64 {
+    var sum: f64 = 0;
+    for (mol.atoms.items) |a| {
+        if (a.atomic_num != 1) sum += atomMass(a);
+    }
+    return sum;
+}
+
+// ---------------------------------------------------------------------------
 // Everything at once.
 
 pub const Descriptors = struct {
@@ -610,6 +795,13 @@ pub const Descriptors = struct {
     stereocenters: u32,
     unspecified_stereocenters: u32,
     tpsa: f64,
+    amide_bonds: u32,
+    spiro_atoms: u32,
+    bridgehead_atoms: u32,
+    ring_kinds: RingKinds,
+    valence_electrons: i64,
+    radical_electrons: u32,
+    heavy_atom_mol_weight: f64,
 
     pub fn deinit(self: *Descriptors) void {
         self.allocator.free(self.formula);
@@ -640,6 +832,13 @@ pub fn calcAll(allocator: Allocator, mol: *Mol) Allocator.Error!Descriptors {
         .stereocenters = try stereocenterCount(allocator, mol),
         .unspecified_stereocenters = try unspecifiedStereocenterCount(allocator, mol),
         .tpsa = try tpsa(mol, .{}),
+        .amide_bonds = try amideBondCount(mol),
+        .spiro_atoms = try spiroAtomCount(mol),
+        .bridgehead_atoms = try bridgeheadAtomCount(mol),
+        .ring_kinds = try ringKinds(mol),
+        .valence_electrons = valenceElectronCount(mol),
+        .radical_electrons = radicalElectronCount(mol),
+        .heavy_atom_mol_weight = heavyAtomMolWeight(mol),
     };
 }
 
