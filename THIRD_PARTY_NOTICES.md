@@ -123,6 +123,18 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   https://github.com/PatWalters/rd_filters. RDKit's files state no further
   licence for the individual tables. `src/filter_catalog.zig` follows
   `FilterCatalog.cpp`, `FilterCatalogEntry.cpp` and `FilterMatchers.cpp`.
+- `src/rgroup.zig` follows `ReplaceCore`, `ReplaceSidechains`,
+  `DeleteSubstructs` and `ReplaceSubstructs` of
+  `Code/GraphMol/ChemTransforms/ChemTransforms.cpp`; `src/rgroup_decomp.zig`
+  ports the matching, scoring (`RGroupScore.cpp`) and chunked processing
+  (`RGroupDecomp.cpp`, `RGroupDecompData.cpp`, `RGroupCore.cpp`) of
+  `Code/GraphMol/RGroupDecomposition` (Copyright (C) 2017 Novartis
+  Institutes for BioMedical Research); `src/mmpa.zig` is a port of
+  `Code/GraphMol/MMPA/MMPA.cpp` (Copyright (C) 2015 Novartis Institutes for
+  BioMedical Research); `src/resonance.zig` is a port of
+  `Code/GraphMol/Resonance.cpp` (Copyright (C) 2015 Paolo Tosco), including
+  its table of Allen electronegativities (Allen, J. Am. Chem. Soc. 1989,
+  111, 9003-9014). All are distributed under RDKit's BSD terms.
 - `src/diversity.zig` is a port of `Code/SimDivPickers/MaxMinPicker.h`
   (the lazy MaxMin picker of Ashton et al., Quant. Struct.-Act. Relat. 2002,
   21, 598-604) and of `rdkit/ML/Cluster/Butina.py` (Butina, J. Chem. Inf.
@@ -146,6 +158,23 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/MolTransforms/MolTransforms.cpp`; its PBF follows
   `Code/GraphMol/Descriptors/PBF.cpp` (see the notice of the Institute of
   Cancer Research below).
+- `src/usr.zig` is a port of `Code/GraphMol/Descriptors/USRDescriptor.cpp`
+  (Copyright (c) 2013, Novartis Institutes for BioMedical Research Inc.,
+  BSD three-clause terms as in that file), with its default feature SMARTS
+  (after Schreyer and Blundell, J. Cheminformatics 2012, 4, 27); the method
+  is Ballester and Richards, Proc. R. Soc. A 2007, 463, 1307.
+  `src/shape.zig` follows `Code/GraphMol/ShapeHelpers` (`ShapeEncoder.cpp`,
+  `ShapeUtils.cpp`) and the grid code of `Code/Geometry/UniformGrid3D.cpp`
+  and `GridUtils.cpp`; `src/mol_transforms.zig` follows
+  `Code/GraphMol/MolTransforms/MolTransforms.cpp` and, for the sign of the
+  principal axes, repeats the 3 x 3 self-adjoint eigenvalue algorithm of
+  Eigen (`SelfAdjointEigenSolver`, Tridiagonalization and QR steps; Eigen is
+  licensed under the Mozilla Public License 2.0).
+- `src/scaffold_network.zig` is a port of
+  `Code/GraphMol/ScaffoldNetwork/ScaffoldNetwork.cpp` (Copyright (C)
+  2019 Greg Landrum and other RDKit contributors), including its list of
+  BRICS bond-breaking reactions; the method is Varin et al., J. Chem. Inf.
+  Model. 2011, 51, 1528-1541.
 - `hydrogens.addHsWithCoords` is a port of `setTerminalAtomCoords` in
   `Code/GraphMol/AddHs.cpp`.
 - The distance rule of `src/determine_bonds.zig` (`connect`) is that of
@@ -250,6 +279,23 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Molecular hashes, registration hash and JSON interchange (RDKit)
+
+Under the BSD 3-Clause License of RDKit above:
+
+- `src/molhash.zig` is a port of `Code/GraphMol/MolHash/hashfunctions.cpp`
+  (header: "Copyright (C) 2011-2024 NextMove Software and other RDKit
+  contributors", the MolHash code NextMove Software contributed to RDKit),
+  with the bond-flag SMARTS of its `getBondFlags` and the element order of
+  `mf.h` ("Copyright (C) 2016-2022 NextMove Software and other RDKit
+  contributors"). Where zchem's result deliberately differs, see
+  `docs/rdkit-differences.md`, "Molecular hashes".
+- `src/reghash.zig` follows `rdkit/Chem/RegistrationHash.py` (Copyright (C)
+  2022 Schrodinger, LLC).
+- `src/json.zig` reads and writes the format of
+  `Code/GraphMol/MolInterchange` (Copyright (C) 2018-2022 Greg Landrum), which
+  is based on the commonchem molecule format.
 
 ## Plane of best fit (RDKit `PBF.cpp`)
 
