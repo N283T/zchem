@@ -32,6 +32,7 @@ const usage_text =
     \\  zchem sascore [FILE]
     \\  zchem desc3d [--no-masses] [FILE.sdf]
     \\  zchem rms [options] REF.sdf PROBE.sdf
+    \\  zchem tfd [options] REF.sdf [PROBE.sdf]
     \\  zchem addhs [FILE.sdf]
     \\  zchem brics [options] [FILE]
     \\  zchem recap [--all] [--min-size N] [FILE]
@@ -129,6 +130,11 @@ const usage_text =
     \\           spherocity index, PBF) as a tab-separated table with a
     \\           header line. Hydrogens count when they are atoms;
     \\           --no-masses weighs every atom 1.
+    \\  tfd      Torsion fingerprint deviation (RDKit's TorsionFingerprints):
+    \\           with two SD files, the TFD between their records pair by
+    \\           pair, then a tab and the probe's name; with one, the
+    \\           records are conformers of one molecule and line i lists
+    \\           the TFD of record i + 1 to records 1 to i (GetTFDMatrix).
     \\  rms      Read two SD files and write the RMSD between their records,
     \\           record by record, after superposition and minimized over
     \\           the ways the probe maps onto the reference (RDKit's
@@ -413,6 +419,17 @@ const usage_text =
     \\  --no-align        Compare the coordinates as they are (CalcRMS)
     \\  --max-matches N   Maps tried at most (default 1000000)
     \\
+    \\Options for tfd:
+    \\  --no-weights      Every torsion counts alike
+    \\  --max-dev spec    Normalize each torsion by its own largest
+    \\                    deviation (default: equal, 180 degrees)
+    \\  --symm-radius N   Radius of the invariants that make neighbours
+    \\                    equivalent (default 2)
+    \\  --keep-colinear   Measure torsions across triple bonds instead of
+    \\                    leaving those bonds out
+    \\  --details         With two files: add the torsions, the weights
+    \\                    and the angles of both records (tfd.writeDetails)
+    \\
     \\Options for mcs (they follow RDKit's rdFMCS.FindMCS):
     \\  --atom-compare C    elements (default), any, or isotopes
     \\  --bond-compare C    order (default; aromatic matches single),
@@ -478,7 +495,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs, brics, recap, stereoisomers, mmff };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, tfd, addhs, brics, recap, stereoisomers, mmff };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -566,6 +583,7 @@ fn run(init: std.process.Init) !u8 {
         .sascore => sascoreCommand(&cli),
         .desc3d => desc3dCommand(&cli),
         .rms => rmsCommand(&cli),
+        .tfd => tfdCommand(&cli),
         .addhs => addhsCommand(&cli),
         .brics => bricsCommand(&cli),
         .recap => recapCommand(&cli),
@@ -3015,6 +3033,143 @@ fn rmsCommand(cli: *Cli) !u8 {
         try cli.stdout.print("{d:.8}\t{s}\n", .{ value, name });
     }
     return if (failures > 0) 2 else 0;
+}
+
+/// `zchem tfd`: torsion fingerprint deviations between the records of two
+/// SD files, or between the records of one.
+fn tfdCommand(cli: *Cli) !u8 {
+    const tfd = zchem.tfd;
+    var options: tfd.Options = .{};
+    var details = false;
+    while (try cli.nextOption(2)) |option| {
+        if (std.mem.eql(u8, option, "--details")) {
+            details = true;
+        } else if (std.mem.eql(u8, option, "--no-weights")) {
+            options.use_weights = false;
+        } else if (std.mem.eql(u8, option, "--max-dev")) {
+            const text = try cli.value("equal or spec", option);
+            options.max_dev = std.meta.stringToEnum(tfd.MaxDev, text) orelse return cli.fail("invalid --max-dev '{s}' (equal or spec)", .{text});
+        } else if (std.mem.eql(u8, option, "--symm-radius")) {
+            options.symm_radius = try cli.intValue(u32, "radius", option);
+        } else if (std.mem.eql(u8, option, "--keep-colinear")) {
+            options.ignore_colinear_bonds = false;
+        } else return cli.unknownOption(option);
+    }
+    if (cli.n_positional == 0) return cli.fail("needs one or two SD files", .{});
+    const gpa = cli.init.gpa;
+    var ref_input: SdInput = undefined;
+    try ref_input.open(cli, cli.positional[0]);
+    defer ref_input.deinit(gpa);
+    if (cli.n_positional == 1) return tfdMatrixCommand(cli, &ref_input, options);
+    var probe_input: SdInput = undefined;
+    try probe_input.open(cli, cli.positional[1]);
+    defer probe_input.deinit(gpa);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var failures: usize = 0;
+    while (true) {
+        _ = arena_state.reset(.retain_capacity);
+        var bad = false;
+        var ref = ref_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
+            else => return err,
+        };
+        defer if (ref) |*r| r.deinit();
+        var probe = probe_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
+            else => return err,
+        };
+        defer if (probe) |*p| p.deinit();
+        if (ref == null and probe == null and !bad) break;
+        if (ref == null or probe == null) {
+            failures += 1;
+            if (bad) {
+                try cli.stdout.writeAll("\t\n");
+                continue;
+            }
+            try cli.stderr.print("record {d}: the files have different numbers of records\n", .{ref_input.number});
+            break;
+        }
+        const name = probe.?.name;
+        const value = tfd.tfdBetweenMolecules(arena_state.allocator(), &ref.?.mol, &probe.?.mol, options) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", ref_input.number, err, .{}, name);
+                try cli.stdout.print("\t{s}\n", .{name});
+                continue;
+            },
+        };
+        try cli.stdout.print("{d:.8}\t{s}", .{ value, name });
+        if (details) {
+            try cli.stdout.writeByte('\t');
+            try tfd.writeDetails(cli.stdout, arena_state.allocator(), &ref.?.mol, &probe.?.mol, options);
+        }
+        try cli.stdout.writeByte('\n');
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+/// `zchem tfd FILE`: every record against every earlier one, in the atom
+/// order and with the torsions of the first record.
+fn tfdMatrixCommand(cli: *Cli, input: *SdInput, options: zchem.tfd.Options) !u8 {
+    const tfd = zchem.tfd;
+    const gpa = cli.init.gpa;
+    var records: std.ArrayList(zchem.sdf.Record) = .empty;
+    defer {
+        for (records.items) |*r| r.deinit();
+        records.deinit(gpa);
+    }
+    while (true) {
+        const record = (input.next(cli) catch |err| switch (err) {
+            error.BadRecord => return 2,
+            else => return err,
+        }) orelse break;
+        try records.append(gpa, record);
+    }
+    if (records.items.len == 0) return 0;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const first = &records.items[0].mol;
+    const confs = try arena.alloc([]const zchem.mol.Coord, records.items.len);
+    for (records.items, confs, 1..) |*r, *c, number| {
+        const err: anyerror = blk: {
+            // As GetTFDMatrix, which takes the conformers of one molecule,
+            // stereo read from the coordinates is not compared.
+            if (number > 1 and !try tfd.sameMolecule(arena, first, &r.mol, false)) break :blk error.DifferentMolecules;
+            c.* = tfd.coordsInAtomOrder(arena, first, &r.mol) catch |e| switch (e) {
+                error.OutOfMemory => return e,
+                else => break :blk e,
+            };
+            continue;
+        };
+        try reportFailure(cli.stderr, "record", number, err, .{}, r.name);
+        return 2;
+    }
+    const matrix = tfd.tfdMatrix(arena, first, confs, options) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            try reportFailure(cli.stderr, "record", 1, err, .{}, records.items[0].name);
+            return 2;
+        },
+    };
+    var k: usize = 0;
+    for (1..confs.len) |i| {
+        for (0..i) |j| {
+            if (j > 0) try cli.stdout.writeByte('\t');
+            try cli.stdout.print("{d:.8}", .{matrix[k]});
+            k += 1;
+        }
+        try cli.stdout.writeByte('\n');
+    }
+    return 0;
 }
 
 fn rmsOf(allocator: std.mem.Allocator, probe: *zchem.Mol, ref: *zchem.Mol, symmetry: bool, superpose: bool, options: zchem.alignment.MatchOptions) !f64 {

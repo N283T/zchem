@@ -101,6 +101,11 @@ as relevant.
   coordinates (RDKit's `setTerminalAtomCoords`); `zchem addhs`
 - `scripts/compare_3d.py` — 3D descriptors, RMSD, hydrogen placement and
   conformer sets against RDKit
+- `src/tfd.zig` — torsion fingerprints (`zchem.tfd`, RDKit's
+  `TorsionFingerprints.py` function by function): `torsionLists`,
+  `torsionAngles`, `torsionWeights`, `tfd`, `tfdBetweenConformers`,
+  `tfdBetweenMolecules`, `tfdMatrix`; `zchem tfd REF.sdf [PROBE.sdf]`
+- `scripts/compare_torsions.py` — TFD against RDKit (part `tfd`)
 - `src/molfile.zig` — MDL Molfile reader and writer (V2000, V3000)
 - `src/sdf.zig` — SD file record reader and writer
 - `src/determine_bonds.zig` — bonds from 3D coordinates (RDKit's
@@ -589,6 +594,20 @@ RDKit's `RemoveHs` keeps and zchem places again; see "Alignment, RMSD, conformer
 in `docs/rdkit-differences.md`). For the conformer sets (200 molecules,
 `--conformers 10 --prune-rms 0.5`) `nondeterministic`, `prune_violations`,
 `stereo_changed` and `embed_failed` must stay at 0.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_torsions.py work/ccd_openeye.smi --parts tfd,matrix
+```
+
+TFD on 2,000 organic molecules (RDKit conformer pairs, hydrogens as atoms,
+the probe's atoms shuffled; about four minutes). In every setting `z_fail`,
+`lists`, `weights`, `angles` and `tfd` must stay at 0 and the matrix
+`differ` at 0; `mapping` (23: symmetric molecules where the two toolkits
+take different first matches) and `rd_fail` (RDKit raises: no central
+bond, or stereo on S/P read differently from the two conformers) are
+informational. See "Torsion fingerprints (TFD)" in
+`docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/compare_cxsmiles.py --brief work/ccd_openeye.smi

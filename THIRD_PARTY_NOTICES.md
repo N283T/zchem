@@ -141,6 +141,10 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `CalcRMS`, the symmetrization of conjugated terminal groups); the
   RMSD pruning of `embed.embedMultiple` follows `_isConfFarFromRest` and
   `getMolSelfMatches` in `Code/GraphMol/DistGeomHelpers/Embedder.cpp`.
+- `src/tfd.zig` is a port of `rdkit/Chem/TorsionFingerprints.py`
+  (Copyright (C) 2014-2024 Sereina Riniker and other RDKit contributors),
+  after Schulz-Gasch, Schaerfe, Guba and Rarey, J. Chem. Inf. Model. 2012,
+  52, 1499.
 - `src/descriptors3d.zig` follows `Code/GraphMol/Descriptors/PMI.cpp` and
   the inertia and gyration tensors of
   `Code/GraphMol/MolTransforms/MolTransforms.cpp`; its PBF follows

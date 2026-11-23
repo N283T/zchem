@@ -107,6 +107,9 @@ instead of copying it.
   RDKit's `AlignMol`, `GetBestRMS` and `CalcRMS`, RDKit's 3D descriptors
   (PMI, NPR, radius of gyration, PBF and the rest), and hydrogens placed on
   existing coordinates (`hydrogens.addHsWithCoords`)
+- Torsion fingerprints (`zchem.tfd`, `zchem tfd`): RDKit's
+  `TorsionFingerprints` (torsion lists, weights and the TFD between
+  conformers or between two instances of a molecule)
 - The Universal Force Field (`zchem.forcefield.uff`, `zchem uff`): RDKit's
   atom typing and terms, with energies that agree with RDKit's to 10^-3
   kcal/mol, analytic gradients and a BFGS minimizer

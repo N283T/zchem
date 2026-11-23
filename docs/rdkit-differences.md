@@ -1859,6 +1859,38 @@ rounding of the file. Differences:
   tag alone. A hydrogen on an atom with five or more neighbours goes one
   bond length along z from it; RDKit leaves it at the origin.
 
+### Torsion fingerprints (TFD)
+
+`tfd.zig` against `rdkit/Chem/TorsionFingerprints.py`
+(`scripts/compare_torsions.py`, part `tfd`): on pairs of RDKit conformers
+(ETKDGv3, hydrogens as atoms, the second record with its atoms shuffled)
+of 2,000 organic molecules, the torsion lists, the normalizations, the
+weights, the angles and the TFD agree to 1e-4 under the defaults,
+`maxDev='spec'` without weights, `symmRadius=1` and
+`ignoreColinearBonds=False`, and `GetTFDMatrix` over five conformers of 100
+molecules. The Morgan invariants that pick reference neighbours are
+RDKit's unhashed identifiers (the order of neighbours sorted by them is
+RDKit's), and the most central atom is found with numpy's pairwise
+summation in the standard deviation, so that exact ties between atoms round
+alike. Differences:
+
+- **Which match maps the probe.** `GetTFDBetweenMolecules` puts the
+  probe's coordinates in the reference's atom order through the first
+  substructure match; RDKit's matcher and zchem's enumerate matches in
+  different orders, and in a symmetric molecule the first ones can pair
+  different bonds (23 molecules in 1,995, all with another match that gives
+  zchem's value in RDKit). Neither is more right: the TFD of a symmetric
+  molecule depends on the match in both.
+- **Stereo read from 3D.** The two records must have the same canonical
+  SMILES. RDKit perceives stereo on four-coordinate sulfur and phosphorus
+  from coordinates, so two conformers of a molecule with such a centre can
+  differ for it and it raises; zchem's canonical SMILES has no stereo
+  there and computes the TFD (3 molecules). `zchem tfd FILE` compares the
+  records without stereo, as `GetTFDMatrix` takes the conformers of one
+  molecule without any check.
+- **Rings** are zchem's relevant cycles rather than RDKit's symmetrized
+  SSSR; they differ only for some cages (see "Ring counts").
+
 ### Bonds from 3D coordinates; XYZ, Mol2 and PDB files
 
 `determine_bonds` solves the problem of RDKit's `DetermineBonds` (xyz2mol)
