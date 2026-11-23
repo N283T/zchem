@@ -413,13 +413,7 @@ pub const Reaction = struct {
             product.bonds.items[bi].dir = t.dir;
         }
 
-        var b: ProductBuilder = .{
-            .scratch = scratch,
-            .product = &product,
-            .tmpl = tmpl,
-            .unknown_stereo = try scratch.alloc(bool, tmpl.bonds.len),
-        };
-        for (tmpl.bonds, b.unknown_stereo) |t, *u| u.* = t.unknown_stereo;
+        var b: ProductBuilder = .{ .scratch = scratch, .product = &product, .tmpl = tmpl };
 
         for (self.reactants, mols, matches) |*q, m, match| {
             if (match.len == 0) continue;
@@ -902,8 +896,6 @@ const ProductBuilder = struct {
     scratch: Allocator,
     product: *Mol,
     tmpl: *const ProductTemplate,
-    /// Per template bond; cleared once the bond has been looked at.
-    unknown_stereo: []bool,
 
     fn stereoChange(self: *const ProductBuilder, p: AtomIdx) StereoChange {
         return if (p < self.tmpl.atoms.len) self.tmpl.atoms[p].stereo else .unspecified;
@@ -1190,8 +1182,11 @@ const ProductBuilder = struct {
         const product = self.product;
         for (product.bonds.items, 0..) |*pb, bi| {
             if (pb.order != .double) continue;
-            if (bi < self.unknown_stereo.len and self.unknown_stereo[bi]) {
-                self.unknown_stereo[bi] = false;
+            // Deliberately not RDKit, which only does this while it adds
+            // the first reactant: a bond that comes from a later one keeps
+            // the reactant's configuration there, so that the outcome
+            // depends on the order of the reactant templates.
+            if (bi < self.tmpl.bonds.len and self.tmpl.bonds[bi].unknown_stereo) {
                 pb.stereo = .none;
                 continue;
             }
@@ -1430,4 +1425,274 @@ test "product atom fields follow the first primitive" {
     try testing.expectEqual(@as(u8, 0), atoms[5].atomic_num);
     // Negation is ignored when the written values are collected.
     try testing.expectEqual(@as(?u8, 0), atoms[6].hydrogens);
+}
+
+test "a mapped atom keeps charge, isotope, hydrogens and radicals unless the template says otherwise" {
+    try expectProducts("[C:1][OH]>>[C:1]F", &.{"CCO"}, &.{"CCF"});
+    try expectProducts("[C:1][OH]>>[C:1]F", &.{"C[13CH2]O"}, &.{"C[13CH2]F"});
+    try expectProducts("[C:1][OH]>>[C:1]F", &.{"C[CH-]O"}, &.{"C[CH-]F"});
+    try expectProducts("[C:1][OH]>>[C:1]F", &.{"C[CH]O"}, &.{"C[CH]F"});
+    // Written in the template: charge, hydrogen count, isotope.
+    try expectProducts("[C:1][OH:2]>>[C:1][O-:2]", &.{"CCO"}, &.{"CC[O-]"});
+    try expectProducts("[NH3+:1]>>[NH2+0:1]", &.{"C[NH3+]"}, &.{"CN"});
+    try expectProducts("[C:1]=[O:2]>>[CH2:1][OH:2]", &.{"CC=O"}, &.{"CCO"});
+    try expectProducts("[CH3:1]>>[13CH3:1]", &.{"CCO"}, &.{"[13CH3]CO"});
+    try expectProducts("[13C:1]>>[0C:1]", &.{"[13CH3]CO"}, &.{"CCO"});
+    try expectProducts("[13C:1]>>[C:1]", &.{"[13CH3]CO"}, &.{"[13CH3]CO"});
+    // The hydrogen count of the reactant is kept while the number of bonds
+    // in the two templates is the same: the neutral nitrogen keeps three
+    // hydrogens and the carbon its one, and neither product is a molecule.
+    try expectProducts("[N+:1]>>[N+0:1]", &.{"C[NH3+]"}, &.{"!"});
+    try expectProducts("[C@:1][OH:2]>>[C:1]=[O:2]", &.{"C[C@H](O)CC"}, &.{"!"});
+    // With a different number of bonds the valence model decides.
+    try expectProducts("[C:1][C:2][OH]>>[C:1]=[C:2]", &.{"CCO"}, &.{"C=C"});
+    try expectProducts("[nH:1]>>[n:1]C", &.{"c1cc[nH]c1"}, &.{"Cn1cccc1"});
+}
+
+test "element and aromaticity come from the template unless it names no single element" {
+    try expectProducts("[O:1]=[C:2]>>[S:1]=[C:2]", &.{"CC(C)=O"}, &.{"CC(C)=S"});
+    // Nothing is inherited across a change of element.
+    try expectProducts("[C:1][O-:2]>>[C:1][S:2]", &.{"CC[O-]"}, &.{"CCS"});
+    try expectProducts("[C,N:1][OH]>>[*:1]F", &.{"CCO"}, &.{"CCF"});
+    try expectProducts("[C,N:1][OH]>>[*:1]F", &.{"CNO"}, &.{"CNF"});
+    try expectProducts("[*:1][Cl:2]>>[*:1][Br:2]", &.{"c1ccccc1Cl"}, &.{"Brc1ccccc1"});
+    // `[#6]` is not aromatic, but the ring bonds that are carried over
+    // make the atom aromatic again.
+    try expectProducts("[#6:1][OH]>>[#6:1]F", &.{"Oc1ccccc1"}, &.{"Fc1ccccc1"});
+    try expectProducts("[n:1]>>[n+:1][O-]", &.{"c1ccncc1"}, &.{"[O-][n+]1ccccc1"});
+}
+
+test "unmapped product atoms are created" {
+    try expectProducts("[C:1][OH]>>[C:1]Cl.O", &.{"CCO"}, &.{"CCCl + O"});
+    try expectProducts("[C:1]=[O:2]>>[C:1]([H])[O:2][H]", &.{"CC=O"}, &.{"CCO"});
+    try expectProducts("CC(=O)O.OCC>>CC(=O)OCC.O", &.{ "CC(=O)O", "CCO" }, &.{"CCOC(C)=O + O"});
+}
+
+test "bonds between mapped atoms are the template's" {
+    try expectProducts("[C:1]~[C:2][OH]>>[C:1]~[C:2]F", &.{"C=CO"}, &.{"C=CF"});
+    try expectProducts("[C:1]~[C:2][OH]>>[C:1]~[C:2]F", &.{"CCO"}, &.{"CCF"});
+    try expectProducts("[C:1]=[C:2][C:3]=[O:4]>>[C:1][C:2]=[C:3][O:4]", &.{"C=CC=O"}, &.{"CC=CO"});
+    // Unwritten between aromatic template atoms: aromatic, here a ring
+    // bond that cannot be, so it ends up single either way.
+    try expectProducts("[c:1][Cl,Br,I].[c:2][B](O)O>>[c:1][c:2]", &.{ "Brc1ccccc1", "OB(O)c1ccncc1" }, &.{ "c1ccc(cc1)-c1ccncc1", "c1ccc(cc1)-c1ccncc1" });
+    try expectProducts("[c:1][Cl,Br,I].[c:2][B](O)O>>[c:1]-[c:2]", &.{ "Brc1ccccc1", "OB(O)c1ccncc1" }, &.{ "c1ccc(cc1)-c1ccncc1", "c1ccc(cc1)-c1ccncc1" });
+    try expectProducts("[N:1]->[*:2]>>[N:1].[*:2]", &.{"N->[Cu]"}, &.{"N + [Cu]"});
+    try expectProducts("[C:1]#[CH:2].[N:3]=[N+:4]=[N-:5]>>[C:1]1=[CH:2][N:3][N+0:4]=[N+0:5]1", &.{ "CC#C", "CN=[N+]=[N-]" }, &.{"Cc1cn(C)nn1"});
+}
+
+test "a bond between matched atoms stays unless the reactant template mentions it" {
+    // Both atoms matched, the bond between them not part of the template.
+    try expectProducts("([C:1].[C:2])>>([C:1].[C:2])", &.{"CC"}, &.{ "CC", "CC" });
+    try expectProducts("([C:1].[O:2])>>([C:1].[O:2])", &.{"C1CO1"}, &.{ "C1CO1", "C1CO1" });
+    // Mentioned and left out of the product: broken.
+    try expectProducts("[C:1][C:2]>>([C:1].[C:2])", &.{"CC"}, &.{ "C.C", "C.C" });
+    try expectProducts("[C:1][O:2]>>([C:1].[O:2])", &.{"C1CO1"}, &.{ "CCO", "CCO" });
+    // An atom is only carried into the products its neighbours are in.
+    try expectProducts("[C:1][C:2]>>[C:1].[C:2]", &.{"CC"}, &.{ "C + C", "C + C" });
+}
+
+test "matched atoms that are not in the product are deleted" {
+    try expectProducts("[C:1](=[O:2])O[CH3]>>[C:1](=[O:2])[OH]", &.{"CC(=O)OC"}, &.{"CC(=O)O"});
+    try expectProducts("[C:1]C(=O)[OH]>>[C:1]", &.{"CCC(=O)O"}, &.{"CC"});
+    // Six mappings of the tert-butyl group, one product.
+    try expectProducts("[N:1]C(=O)OC(C)(C)C>>[N:1]", &.{"CC(C)(C)OC(=O)NCC"}, &.{ "CCN", "CCN", "CCN", "CCN", "CCN", "CCN" });
+    // What hangs only on a deleted atom goes with it; what is also
+    // attached elsewhere stays.
+    try expectProducts("[C:1][O:2]>>[C:1]", &.{"CCOCC(C)C"}, &.{ "CC", "CC(C)C" });
+    try expectProducts("[C:1][O:2]>>[C:1]", &.{"CC1CO1"}, &.{ "CCC", "CCC" });
+}
+
+test "rings are closed and opened" {
+    try expectProducts("([C:1](=[O:2])[OH].[OH:3][C:4])>>[C:1](=[O:2])[O:3][C:4]", &.{"OCCCC(=O)O"}, &.{"O=C1CCCO1"});
+    try expectProducts("[C;R:1](=[O:2])[O;R:3][C:4]>>([C:1](=[O:2])O.[O:3][C:4])", &.{"O=C1CCCO1"}, &.{"O=C(O)CCCO"});
+    try expectProducts("[C:1]=[C:2]>>[C:1]1[C:2]O1", &.{"CC=C"}, &.{ "CC1CO1", "CC1CO1" });
+    try expectProducts("[C:1]1[C:2][O:3]1>>[C:1](O)[C:2][O:3]", &.{"CC1CO1"}, &.{ "CC(O)CO", "CC(O)CO" });
+    try expectProducts(
+        "[C:1]=[C:2].[C:3]=[C:4][C:5]=[C:6]>>[C:1]1[C:2][C:3][C:4]=[C:5][C:6]1",
+        &.{ "ClC=C", "BrC=CC=C" },
+        &.{ "ClC1CC=CC(Br)C1", "ClC1CC=CC(Br)C1", "ClC1CCC=CC1Br", "ClC1CCC=CC1Br" },
+    );
+    try expectProducts("[C:1]1[C:2][C:3][C:4]=[C:5][C:6]1>>[C:1]=[C:2].[C:3]=[C:4][C:5]=[C:6]", &.{"C1CC=CCC1"}, &.{ "C=C + C=CC=C", "C=C + C=CC=C" });
+}
+
+test "every combination of matches gives a product set" {
+    try expectProducts(
+        "[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]",
+        &.{ "OC(=O)CC(=O)O", "NCCN" },
+        &.{ "NCCNC(=O)CC(=O)O", "NCCNC(=O)CC(=O)O", "NCCNC(=O)CC(=O)O", "NCCNC(=O)CC(=O)O" },
+    );
+    try expectProducts("[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]", &.{ "CC(=O)O", "NCC(C)N" }, &.{ "CC(=O)NC(C)CN", "CC(=O)NCC(C)N" });
+    try expectProducts("[C:1]=O.[N;H2:2].[C-:3]#[N+:4]>>[C:1]([N:2])[C:3]=[N:4]", &.{ "CC=O", "NC", "[C-]#[N+]C" }, &.{"CNC(C)[C-]=[N+]C"});
+    // A reactant that does not match: nothing.
+    try expectProducts("[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]", &.{ "CC(=O)O", "CN(C)C" }, &.{});
+    // A map number used twice in the products copies the atom and
+    // everything that hangs on it.
+    try expectProducts("[C:1][OH:2]>>[C:1][O:2].[C:1]F", &.{"CCO"}, &.{"CCO + CCF"});
+    try expectProducts("[C:1][Cl:2]>>[C:1][O][C:1]", &.{"CCCl"}, &.{"CCOCC"});
+}
+
+test "the first reactant varies slowest" {
+    const a = testing.allocator;
+    var rxn = try Reaction.parse(a, "[C:1][OH].[N:2][F,Cl:3]>>[C:1][N:2].[*:3]", null);
+    defer rxn.deinit();
+    var diol = try zchem_root.parseSmiles(a, "OCCCCO", .{});
+    defer diol.deinit();
+    var amine = try zchem_root.parseSmiles(a, "FNCCNCl", .{});
+    defer amine.deinit();
+    var sets = try rxn.runReactants(a, &.{ &diol, &amine }, .{});
+    defer sets.deinit();
+    try testing.expectEqual(@as(usize, 4), sets.len());
+    try testing.expectEqual(@as(usize, 2), sets.width);
+    // The halide tells which match of the second reactant a set is from:
+    // it alternates while the first reactant's match stays.
+    var halides: [4]u8 = undefined;
+    for (&halides, 0..) |*h, i| h.* = sets.get(i)[1].atoms.items[0].atomic_num;
+    try testing.expectEqualSlices(u8, &.{ 9, 17, 9, 17 }, &halides);
+
+    var limited = try rxn.runReactants(a, &.{ &diol, &amine }, .{ .max_products = 3 });
+    defer limited.deinit();
+    try testing.expectEqual(@as(usize, 3), limited.len());
+}
+
+test "products are not sanitized, and say so" {
+    const a = testing.allocator;
+    var rxn = try Reaction.parse(a, "[c:1][OH]>>[c:1]F", null);
+    defer rxn.deinit();
+    var phenol = try zchem_root.parseSmiles(a, "Oc1ccccc1[C@H](C)N", .{});
+    defer phenol.deinit();
+    var sets = try rxn.runReactants(a, &.{&phenol}, .{});
+    defer sets.deinit();
+    const product = &sets.get(0)[0];
+    // Template atoms first, then what was carried over.
+    try testing.expectEqual(@as(u8, 6), product.atoms.items[0].atomic_num);
+    try testing.expectEqual(@as(u8, 9), product.atoms.items[1].atomic_num);
+    try testing.expect(product.atoms.items[0].is_aromatic);
+    try testing.expectEqual(@as(u32, 10), product.numAtoms());
+    var n_aromatic_bonds: usize = 0;
+    for (product.bonds.items) |bond| n_aromatic_bonds += @intFromBool(bond.order == .aromatic);
+    try testing.expectEqual(@as(usize, 6), n_aromatic_bonds);
+
+    var ok: [1]bool = undefined;
+    try testing.expectEqual(@as(usize, 0), try sanitizeProducts(a, &sets, &ok));
+    try testing.expect(ok[0]);
+    const smiles = try smiles_writer.write(a, product, .{});
+    defer a.free(smiles);
+    try testing.expectEqualStrings("C[C@H](N)c1ccccc1F", smiles);
+}
+
+test "runReactant uses one reactant and leaves the others as the template has them" {
+    const a = testing.allocator;
+    var rxn = try Reaction.parse(a, "[C:1](=[O:2])[OH].[N:3]>>[C:1](=[O:2])[N:3]", null);
+    defer rxn.deinit();
+    var acid = try zchem_root.parseSmiles(a, "CC(=O)O", .{});
+    defer acid.deinit();
+    var sets = try rxn.runReactant(a, &acid, 0, .{});
+    defer sets.deinit();
+    try testing.expectEqual(@as(usize, 1), sets.len());
+    const product = &sets.get(0)[0];
+    try sanitizeProduct(a, product);
+    const smiles = try smiles_writer.write(a, product, .{});
+    defer a.free(smiles);
+    try testing.expectEqualStrings("CC(N)=O", smiles);
+    try testing.expectError(error.ReactantCountMismatch, rxn.runReactant(a, &acid, 2, .{}));
+}
+
+test "tetrahedral centres: untouched, inverted, retained, destroyed" {
+    // Outside the match, and matched without a mark in either template.
+    try expectProducts("[C:1][OH]>>[C:1]F", &.{"N[C@@H](CO)C(=O)O"}, &.{ "N[C@@H](CF)C(=O)O", "N[C@@H](CO)C(=O)F" });
+    try expectProducts("[C:1][OH:2]>>[C:1][O:2]C(C)=O", &.{"C[C@H](O)CC"}, &.{"CC[C@H](C)OC(C)=O"});
+    try expectProducts("[C:1][OH]>>[C:1]F", &.{"C[C@H](O)CC"}, &.{"CC[C@H](C)F"});
+    try expectProducts("[C:1][OH]>>[C:1]F", &.{"C[C@@H](CC)O"}, &.{"CC[C@H](C)F"});
+    // Marks on both sides.
+    try expectProducts("[C@:1][Br]>>[C@@:1]O", &.{"C[C@H](Br)CC"}, &.{"CC[C@@H](C)O"});
+    try expectProducts("[C@:1][Br]>>[C@@:1]O", &.{"C[C@@H](Br)CC"}, &.{"CC[C@H](C)O"});
+    try expectProducts("[C@:1][Br]>>[C@@:1]O", &.{"CC(Br)CC"}, &.{"CCC(C)O"});
+    try expectProducts("[C@:1][Br]>>[C@:1]O", &.{"C[C@H](Br)CC"}, &.{"CC[C@H](C)O"});
+    // The same inversion written with the neighbours in another order:
+    // the mark changes with them.
+    try expectProducts(
+        "[C@:1]([*:5])([*:6])[Br].[OH:2][C:3]>>[C@@:1]([*:5])([*:6])[O:2][C:3]",
+        &.{ "C[C@H](Br)CC", "OC" },
+        &.{ "CC[C@@H](C)OC", "CC[C@@H](C)OC" },
+    );
+    try expectProducts(
+        "[C@:1]([*:5])([*:6])[Br].[OH:2][C:3]>>[C@:1]([*:6])([*:5])[O:2][C:3]",
+        &.{ "C[C@H](Br)CC", "OC" },
+        &.{ "CC[C@@H](C)OC", "CC[C@@H](C)OC" },
+    );
+    // A mark on the reactant side only.
+    try expectProducts("[C@:1][OH:2]>>[C:1][O:2]C", &.{"C[C@H](O)CC"}, &.{"CCC(C)OC"});
+    try expectProducts("([C@:1]([Cl])[*:2].[OH:3])>>[C@:1]([*:2])[O:3]", &.{"C[C@H](Cl)CCCO"}, &.{ "C[C@H]1CCCO1", "C[C@H]1CCCO1" });
+    try expectProducts("[S:1]>>[S:1]=O", &.{"C[S@@](=O)CC"}, &.{"CCS(C)(=O)=O"});
+}
+
+test "tetrahedral centres created by the template" {
+    try expectProducts(
+        "[C:1](=[O:2])([#6:3])[#6:4]>>[C@:1]([OH:2])([#6:3])([#6:4])C#N",
+        &.{"CC(=O)CC"},
+        &.{ "CC[C@@](C)(O)C#N", "CC[C@](C)(O)C#N" },
+    );
+    // One neighbour the template does not mention: it comes after the
+    // template's, and the hydrogen after it.
+    try expectProducts("[C:1]=[O:2]>>[C@:1]([OH:2])C#N", &.{"CC=O"}, &.{"C[C@H](O)C#N"});
+    // With the hydrogen written the mark reads as in SMILES, wherever the
+    // atom stands in the template. (RDKit ignores the position of the
+    // hydrogen on an atom with two template neighbours and gives the same
+    // product for both.)
+    try expectProducts("[C:1]=[O:2]>>[C@H:1]([OH:2])C#N", &.{"CC=O"}, &.{"C[C@@H](O)C#N"});
+    try expectProducts("[C:1]=[O:2]>>N#C[C@H:1][OH:2]", &.{"CC=O"}, &.{"C[C@@H](O)C#N"});
+    try expectProducts("[C:1]=[O:2]>>N#C[C@@H:1][OH:2]", &.{"CC=O"}, &.{"C[C@H](O)C#N"});
+    // Two neighbours the template does not mention: their order in the
+    // reactant would decide, so there is no configuration. (RDKit lets it
+    // decide.)
+    try expectProducts("[C:1]=[O:2]>>[C@:1]([OH:2])C#N", &.{"CC(=O)CC"}, &.{"CCC(C)(O)C#N"});
+}
+
+test "a centre that loses or gains a neighbour keeps its geometry" {
+    // The hydrogen takes the place of the bromine, however the reactant
+    // is written. (RDKit's result changes with the atom order.)
+    try expectProducts("[C:1][Br]>>[C:1]", &.{"F[C@](Cl)(Br)I"}, &.{"F[C@@H](Cl)I"});
+    try expectProducts("[C:1][Br]>>[C:1]", &.{"F[C@@](Br)(Cl)I"}, &.{"F[C@@H](Cl)I"});
+    try expectProducts("[C:1][Br]>>[C:1]", &.{"Br[C@](F)(Cl)I"}, &.{"F[C@@H](Cl)I"});
+    try expectProducts("[C:1][Br]>>[C:1]", &.{"I[C@@](Br)(F)Cl"}, &.{"F[C@@H](Cl)I"});
+    try expectProducts("[C:1][Br:2]>>[C:1].[Br:2]", &.{"Br[C@](F)(Cl)I"}, &.{"F[C@@H](Cl)I + Br"});
+    // The new neighbour takes the place of the hydrogen, however the
+    // template is written. (RDKit's result changes with the order of the
+    // product template's atoms.)
+    try expectProducts("[C:1][O:2]>>[C:1](N)[O:2]", &.{"F[C@H](Cl)O"}, &.{"N[C@@](O)(F)Cl"});
+    try expectProducts("[C:1][O:2]>>[C:1]([O:2])N", &.{"F[C@H](Cl)O"}, &.{"N[C@@](O)(F)Cl"});
+    try expectProducts("[C:1][O:2]>>N[C:1][O:2]", &.{"F[C@H](Cl)O"}, &.{"N[C@@](O)(F)Cl"});
+    try expectProducts("[C:1][O:2].[N:3]>>[C:1]([N:3])[O:2]", &.{ "F[C@H](Cl)O", "NC" }, &.{"CN[C@@](O)(F)Cl"});
+}
+
+test "double bond stereo" {
+    // Untouched, and carried through a change at one end.
+    try expectProducts("[C:1][OH]>>[C:1]F", &.{"C/C=C/CO"}, &.{"C/C=C/CF"});
+    try expectProducts("[C:1]=[C:2]>>[Si:1]=[C:2]", &.{"C/C=C/Br"}, &.{ "C/C=[SiH]/Br", "C/[SiH]=C/Br" });
+    // The reference neighbours leave: the others, which are across from
+    // them, take over.
+    try expectProducts("[Cl:4][C:1]=[C:2][Br:3]>>[C:1]=[C:2].[Br:3].[Cl:4]", &.{"Cl/C(C)=C(/Br)F"}, &.{"C/C=C/F + Br + Cl"});
+    try expectProducts("[Cl:4][C:1]=[C:2][Br:3]>>[C:1]=[C:2].[Br:3]", &.{"Cl/C(C)=C(/Br)F"}, &.{"C/C=C/F + Br"});
+    // Directions in the product template set the configuration.
+    try expectProducts("[C:1]/[C:2]=[C:3]/[C:4]>>[C:1]/[C:2]=[C:3]\\[C:4]", &.{"C/C=C/CO"}, &.{ "C/C=C\\CO", "C/C=C\\CO" });
+    try expectProducts("[C:1]#[C:2]>>[C:1]/[C:2]=C/Cl", &.{"CC#C"}, &.{ "CC(C)=CCl", "CC/C=C/Cl" });
+    // Substituents written on both ends without directions: unspecified.
+    try expectProducts("[C:1][C:2]=[C:3][C:4]>>[C:1][C:2]=[C:3][C:4]", &.{"C/C=C/CO"}, &.{ "CC=CCO", "CC=CCO" });
+    // Whichever reactant the bond comes from. (RDKit keeps the
+    // configuration when it is not the first.)
+    try expectProducts(
+        "[C:1][OH:2].[C:5][C:3]=[C:4][C:6]>>[C:1][O:2].[C:5][C:3]=[C:4][C:6]",
+        &.{ "CO", "C/C=C/C" },
+        &.{ "CO + CC=CC", "CO + CC=CC" },
+    );
+    try expectProducts(
+        "[C:5][C:3]=[C:4][C:6].[C:1][OH:2]>>[C:1][O:2].[C:5][C:3]=[C:4][C:6]",
+        &.{ "C/C=C/C", "CO" },
+        &.{ "CO + CC=CC", "CO + CC=CC" },
+    );
+    try expectProducts("[C:1]=[C:2]>>[C:1][C:2]", &.{"C/C=C/CO"}, &.{ "CCCCO", "CCCCO" });
+    // The amine that leaves was the reference; the phenyl group across
+    // from it is still there. (RDKit drops the configuration because the
+    // nitrogen is in the product, only no longer attached.)
+    try expectProducts("[C:2]-[N:1]>>([N:1].[C:2])", &.{"[H]/N=C(/c1ccccc1)N"}, &.{"N.[H]/N=C/c1ccccc1"});
 }

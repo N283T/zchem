@@ -19,8 +19,8 @@ reactants taken from the SMILES file:
   RDKit reads as reaction SMARTS, read from the release matching the
   installed package when the checkout has it.
 
-For each reaction the first molecules of the file that match a reactant
-template are used (`--per-reaction` tuples; for several reactants the
+For each reaction molecules of the file that match a reactant template
+are used, picked in a fixed pseudo-random order (`--per-reaction` tuples; for several reactants the
 matching molecules are paired up in order). Reactions RDKit reads as invalid
 (`Validate` reports errors) are checked for zchem rejecting them too.
 
@@ -512,6 +512,10 @@ class ProductSet:
           hydrogen and one neighbour it does not mention;
         - "clear" for a centre the template creates with two or more
           neighbours it does not mention;
+        - "clear" for a double bond that the product template writes with
+          substituents on both ends and no directions: RDKit makes it
+          unspecified only while it adds the first reactant, and keeps the
+          configuration of a bond that comes from a later one;
         - "cis" and "trans" for a double bond that lost its configuration
           although both of its atoms come from a reactant double bond that
           had one: RDKit gives up when the bond's reference atom is in the
@@ -542,9 +546,24 @@ class ProductSet:
                     if r_atom.GetChiralTag() != unspecified and r_atom.GetDegree() != atom.GetDegree():
                         out.append((k, "atom", atom.GetIdx(), "invert"))
             for bond in p.GetBonds():
-                if bond.GetBondType() != Chem.BondType.DOUBLE or bond.GetStereo() != Chem.BondStereo.STEREONONE:
+                if bond.GetBondType() != Chem.BondType.DOUBLE:
                     continue
                 a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+                if bond.GetStereo() != Chem.BondStereo.STEREONONE:
+                    t_bond = templ.GetBondBetweenAtoms(a, b) if max(a, b) < templ.GetNumAtoms() else None
+                    if (
+                        t_bond is not None
+                        and t_bond.GetBondType() == Chem.BondType.DOUBLE
+                        and t_bond.GetBeginAtom().GetDegree() > 1
+                        and t_bond.GetEndAtom().GetDegree() > 1
+                        and not any(
+                            n.GetBondDir() != Chem.BondDir.NONE
+                            for end in (t_bond.GetBeginAtom(), t_bond.GetEndAtom())
+                            for n in end.GetBonds()
+                        )
+                    ):
+                        out.append((k, "bond", bond.GetIdx(), "clear"))
+                    continue
                 if a not in origin or b not in origin or origin[a][0] != origin[b][0]:
                     continue
                 r_bond = self.reactants[origin[a][0]].GetBondBetweenAtoms(origin[a][1], origin[b][1])
@@ -573,6 +592,12 @@ class ProductSet:
                             atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
                     else:
                         bond = mols[k].GetBondWithIdx(idx)
+                        if change == "clear":
+                            bond.SetStereo(Chem.BondStereo.STEREONONE)
+                            for other in mols[k].GetBonds():
+                                if other.GetBondType() != Chem.BondType.DOUBLE:
+                                    other.SetBondDir(Chem.BondDir.NONE)
+                            continue
                         ends = (bond.GetBeginAtom(), bond.GetEndAtom())
                         refs = [
                             next(n.GetIdx() for n in end.GetNeighbors() if n.GetIdx() != other.GetIdx())
@@ -726,9 +751,15 @@ def choose_tuples(
 ) -> list[tuple[int, ...]]:
     templates = list(rxn.GetReactants())
     pools: list[list[int]] = []
+    # A different walk through the file for every template, so that the
+    # reactants are not always its first molecules.
+    rng = random.Random(len(templates) * 1000 + sum(t.GetNumAtoms() for t in templates))
     for templ in templates:
         pool = []
-        for i, m in enumerate(mols):
+        order = list(range(len(mols)))
+        rng.shuffle(order)
+        for i in order:
+            m = mols[i]
             if m.mol.HasSubstructMatch(templ):
                 pool.append(i)
                 if len(pool) >= per_reaction:

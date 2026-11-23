@@ -1296,3 +1296,94 @@ test "removing stereo, isotopes and atom maps" {
         try expectSame("C[C@H](N)C(=O)O", &m);
     }
 }
+
+fn expectNormalized(normalizer: *const Normalizer, input: []const u8, expected: []const u8) !void {
+    const a = testing.allocator;
+    var m = try root.parseSmiles(a, input, .{});
+    defer m.deinit();
+    var out = try normalizer.normalize(a, &m);
+    defer out.deinit();
+    errdefer std.debug.print("normalizing {s}\n", .{input});
+    try expectSame(expected, &out);
+}
+
+test "normalizer: RDKit's default transforms" {
+    var normalizer = try Normalizer.init(testing.allocator);
+    defer normalizer.deinit();
+    const cases = [_][2][]const u8{
+        // Sulfoxides are charge separated, sulfones are not.
+        .{ "CS(=O)C", "C[S+](C)[O-]" },
+        .{ "C[S+2]([O-])([O-])C", "CS(C)(=O)=O" },
+        .{ "CS(C)(=O)=O", "CS(C)(=O)=O" },
+        .{ "c1ccn(=O)cc1", "[O-][n+]1ccccc1" },
+        // The reader already charge-separates these two.
+        .{ "CN(=O)=O", "C[N+]([O-])=O" },
+        .{ "CN=N#N", "CN=[N+]=[N-]" },
+        // Phosphorus with two anionic oxygens, not with one.
+        .{ "C[P+](C)([O-])[O-]", "CP(C)(=O)[O-]" },
+        .{ "C[P+](C)(C)[O-]", "C[P+](C)(C)[O-]" },
+        // Carbocations next to nitrogen.
+        .{ "C[C+](N)N", "CC(N)=[NH2+]" },
+        // Charges three and five atoms apart are recombined.
+        .{ "[O-]C=[NH+]C", "CNC=O" },
+        .{ "[O-]C=CC=[NH+]C", "CNC=CC=O" },
+        .{ "[O-]c1cccc[n+]1C", "Cn1ccccc1=O" },
+        // The second iminium has no anion left to recombine with.
+        .{ "[O-]C(C=[NH+]C)=[NH+]C", "CNC(=O)C=[NH+]C" },
+        // A conjugated cation moves to the nitrogen that has a hydrogen.
+        .{ "CN(C)C=[N+](C)C", "CN(C)C=[N+](C)C" },
+        .{ "NC=[N+](C)C", "CN(C)C=[NH2+]" },
+        // Nothing to do.
+        .{ "CC(=O)Oc1ccccc1C(=O)O", "CC(=O)Oc1ccccc1C(=O)O" },
+        .{ "[NH2+]=Cc1ccc[nH]1", "[NH2+]=Cc1ccc[nH]1" },
+    };
+    for (cases) |c| try expectNormalized(&normalizer, c[0], c[1]);
+}
+
+test "normalizer: fragments, stereo, repeated groups" {
+    var normalizer = try Normalizer.init(testing.allocator);
+    defer normalizer.deinit();
+    // Each fragment on its own.
+    try expectNormalized(&normalizer, "CC(=O)[O-].CS(=O)C.[Na+]", "CC(=O)[O-].C[S+](C)[O-].[Na+]");
+    // The same group twice: the transform is applied until it no longer fits.
+    try expectNormalized(&normalizer, "CS(=O)CCS(C)=O", "C[S+]([O-])CC[S+](C)[O-]");
+    // Stereo at and next to the group stays.
+    try expectNormalized(&normalizer, "C[S@](=O)CC", "CC[S@+](C)[O-]");
+    try expectNormalized(&normalizer, "C[C@H](N)CS(C)=O", "C[C@H](N)C[S+](C)[O-]");
+    // The double bond moves; the new one has no configuration.
+    try expectNormalized(&normalizer, "[O-]/C=C/C=[N+](C)C", "CN(C)C=CC=O");
+
+    // An empty molecule stays empty.
+    var empty = Mol.init(testing.allocator);
+    defer empty.deinit();
+    var out = try normalizer.normalize(testing.allocator, &empty);
+    defer out.deinit();
+    try testing.expectEqual(@as(u32, 0), out.numAtoms());
+}
+
+test "normalizer: own transforms" {
+    const a = testing.allocator;
+    var normalizer = try Normalizer.initWith(a, &.{
+        .{ .name = "thiol to alcohol", .smarts = "[C:1][SH]>>[C:1]O" },
+        .{ .name = "enol to ketone", .smarts = "[C:1]=[C:2][OH:3]>>[C:1][C:2]=[O:3]" },
+    }, null);
+    defer normalizer.deinit();
+    try expectNormalized(&normalizer, "SCC=C(S)C", "CC(=O)CCO");
+
+    var failed: usize = 99;
+    try testing.expectError(error.InvalidTransform, Normalizer.initWith(a, &.{
+        .{ .name = "fine", .smarts = "[C:1][SH]>>[C:1]O" },
+        .{ .name = "two reactants", .smarts = "[C:1].[O:2]>>[C:1][O:2]" },
+    }, &failed));
+    try testing.expectEqual(@as(usize, 1), failed);
+    try testing.expectError(error.InvalidTransform, Normalizer.initWith(a, &.{.{ .name = "not a reaction", .smarts = "CC" }}, null));
+
+    // A transform that undoes another one does not loop: a product that
+    // was seen before is not taken again.
+    var loop = try Normalizer.initWith(a, &.{
+        .{ .name = "there", .smarts = "[C:1][OH]>>[C:1]S" },
+        .{ .name = "back", .smarts = "[C:1][SH]>>[C:1]O" },
+    }, null);
+    defer loop.deinit();
+    try expectNormalized(&loop, "CCO", "CCO");
+}
