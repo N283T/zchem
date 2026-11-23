@@ -36,6 +36,8 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
 - `src/hydrogens.zig` — explicit hydrogen removal
 - `src/molfile.zig` — MDL Molfile reader and writer (V2000, V3000)
 - `src/sdf.zig` — SD file record reader and writer
+- `src/depict.zig` — 2D coordinate generation (`compute2DCoords`); the
+  Molfile writer uses it for molecules without coordinates
 - `src/coord_stereo.zig` — stereo from wedges and coordinates, and wedges
   from chiral tags
 - `src/builder.zig` — `build`: molecule from atom and bond tables (and 3D
@@ -153,6 +155,15 @@ Every row must end in `ok` with the shuffles agreeing, and the exponent
 column should stay near 1 (2 for the families that need a whole-system
 search per atom: `prism`, `cycloparaphenylene`). The fixed limits behind
 this are listed at the end of `docs/rdkit-differences.md`.
+
+```bash
+uv run scripts/compare_depict.py work/ccd_openeye.smi
+```
+
+SMILES, 2D layout, Molfile and back. `layout_fail` and `rdkit_inchi_other`
+must stay at 0, and `zchem` must equal `flagged` (centres no wedge can
+show, reported on standard error). The geometry counts are a quality
+measure, not a pass mark.
 
 ## Conventions
 
