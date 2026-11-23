@@ -52,6 +52,7 @@ pub const ccd = @import("ccd.zig");
 pub const serialize = @import("serialize.zig");
 pub const svg = @import("svg.zig");
 pub const standardize = @import("standardize.zig");
+pub const tautomer = @import("tautomer.zig");
 pub const cxsmiles = @import("cxsmiles.zig");
 pub const reaction = @import("reaction.zig");
 pub const scaffold = @import("scaffold.zig");
