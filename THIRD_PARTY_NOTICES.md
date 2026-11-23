@@ -123,6 +123,18 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   https://github.com/PatWalters/rd_filters. RDKit's files state no further
   licence for the individual tables. `src/filter_catalog.zig` follows
   `FilterCatalog.cpp`, `FilterCatalogEntry.cpp` and `FilterMatchers.cpp`.
+- `src/rgroup.zig` follows `ReplaceCore`, `ReplaceSidechains`,
+  `DeleteSubstructs` and `ReplaceSubstructs` of
+  `Code/GraphMol/ChemTransforms/ChemTransforms.cpp`; `src/rgroup_decomp.zig`
+  ports the matching, scoring (`RGroupScore.cpp`) and chunked processing
+  (`RGroupDecomp.cpp`, `RGroupDecompData.cpp`, `RGroupCore.cpp`) of
+  `Code/GraphMol/RGroupDecomposition` (Copyright (C) 2017 Novartis
+  Institutes for BioMedical Research); `src/mmpa.zig` is a port of
+  `Code/GraphMol/MMPA/MMPA.cpp` (Copyright (C) 2015 Novartis Institutes for
+  BioMedical Research); `src/resonance.zig` is a port of
+  `Code/GraphMol/Resonance.cpp` (Copyright (C) 2015 Paolo Tosco), including
+  its table of Allen electronegativities (Allen, J. Am. Chem. Soc. 1989,
+  111, 9003-9014). All are distributed under RDKit's BSD terms.
 - `src/diversity.zig` is a port of `Code/SimDivPickers/MaxMinPicker.h`
   (the lazy MaxMin picker of Ashton et al., Quant. Struct.-Act. Relat. 2002,
   21, 598-604) and of `rdkit/ML/Cluster/Butina.py` (Butina, J. Chem. Inf.

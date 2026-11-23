@@ -88,6 +88,10 @@ pub const fragments = @import("fragments.zig");
 pub const spacial_score = @import("spacial_score.zig");
 /// All descriptors of RDKit's `Descriptors.CalcMolDescriptors`.
 pub const rdkit_descriptors = @import("descriptor_list.zig");
+pub const rgroup = @import("rgroup.zig");
+pub const rgroup_decomp = @import("rgroup_decomp.zig");
+pub const mmpa = @import("mmpa.zig");
+pub const resonance = @import("resonance.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

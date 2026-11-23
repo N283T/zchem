@@ -2130,6 +2130,137 @@ Notes on single descriptors:
   already had; the E-state indices use the same breadth-first distances
   RDKit takes from `GetDistanceMatrix`, with hydrogens as counts.
 
+### Core replacement
+
+`rgroup.zig` (`ReplaceCore`, `ReplaceSidechains`, `DeleteSubstructs`,
+`ReplaceSubstructs`); `scripts/compare_rgroups.py --only replace` checks
+them.
+
+- RDKit's `ReplaceCore` and `ReplaceSidechains` use the first match its
+  search finds, and number the dummies of several side chains on one core
+  atom in atom order; both depend on the atom order. zchem tries every
+  match and keeps the result with the smallest canonical SMILES, and
+  orders side chains on one core atom by canonical rank. The script
+  accepts any result RDKit gives for some match or some renumbering of the
+  molecule; the rest (the `core` and `sidechains` columns) are results with
+  the same pieces but other label numbers, mostly gem substituents and
+  symmetric cores whose other labellings no renumbering tried produced
+  (`core_nolabel` is 0, `sidechains_nolabel` lists matches of a symmetric
+  core that put a charged side chain on another ring position).
+- `ReplaceSubstructs` bonds the replacement's connection point to the
+  neighbours of the first matched atom. RDKit appends that bond to each
+  neighbour's bond list, which inverts a stereocentre whenever the old bond
+  was not the neighbour's last; zchem puts the new bond where the old one
+  was, so the configuration is kept (`[C@H](Cl)` replaced by `*` stays the
+  same centre). The script's `subst_all_stereo` and `subst_stereo` are
+  these; where an RDKit reaction can express the same replacement it agrees
+  with zchem (`subst_all_stereo_confirmed`), except for a few methoxy
+  replacements where the reaction itself loses the configuration. Of
+  several mappings of one set of matched atoms, zchem uses the one whose
+  first atom has the lowest canonical rank (RDKit: the first found), and
+  products are sorted by SMILES.
+- A bracket atom (hydrogen count fixed) that loses a neighbour keeps its
+  hydrogens and gets an unpaired electron, as in RDKit (`[C@H]` without its
+  chlorine is `[CH]`). Cis/trans marks whose reference atom is removed are
+  dropped, as RDKit's `removeAtom` drops them; a reference atom replaced by
+  a dummy keeps the mark.
+- The results are not sanitized (as in RDKit): an aromatic atom cut out of
+  its ring stays aromatic. zchem's writer leaves the bond between such an
+  atom and a dummy unmarked, which zchem reads back as aromatic and RDKit
+  as single.
+
+### R-group decomposition
+
+`rgroup_decomp.zig` follows RDKit's `RGroupDecompose` with its defaults
+(automatic labels, `GreedyChunks` with chunks of five, `Match` score,
+`removeAllHydrogenRGroups`, chirality used in matching): the candidate
+matches (the fewest new labels first), the score of `RGroupScorer::
+matchScore` including its linker term and the way its statistics carry
+from chunk to chunk, the tie breaks of `breakTies` (user labels filled,
+fewest new labels, heavy groups at the earlier labels, including RDKit's
+reading of its per-label counts in map order), and the final numbering of
+new labels. `scripts/compare_rgroups.py --only rgd` runs both on groups of
+molecules that share a Murcko scaffold, the scaffold being the core.
+
+- RDKit's last tie break prefers the combination of matches its search
+  found last, which depends on the atom order of the molecules (RDKit puts
+  O at R1 for `OC1CCC(N)C1` but at R2 for `NC1CCC(O)C1`). zchem takes the
+  combination whose R groups, as canonical SMILES label by label, sort
+  first. The script's `rd_order` lists groups where RDKit changes its
+  answer when its molecules are renumbered; most of the remaining `rows`
+  differences are ties of the same kind that renumbering did not show
+  (symmetric cores, which substituent goes to which of two equivalent
+  positions). `rgroups`, the R groups of each molecule without their
+  labels, is 0.
+- Identical decompositions from different matches are merged, but RDKit's
+  count of matches is kept for its decisions (when a chunk is processed
+  early, whether there is a tie).
+- The fragments of one R group are scored in the order of their SMILES,
+  not in the order RDKit's fragment search returns them.
+- The core in each row is built from the molecule's atoms. A cis/trans mark
+  of a core double bond is kept relative to a core atom (or a user
+  attachment point) on each side, whichever is present; RDKit keeps it only
+  if its own reference atom is such an atom, which depends on how the SMILES
+  was written (`core_stereo` in the script).
+- Molecules are matched without explicit hydrogens; an attachment point on
+  a core atom with several hydrogens has one way to take one. A substituent
+  bonded twice to the same core atom keeps one label (RDKit adds labels).
+  Atom maps on core atoms other than terminal dummies are ignored, unlabelled
+  terminal dummies are numbered after the labelled ones, and the bond to an
+  attachment point is not checked. Multiple cores, tautomer cores, MCS
+  alignment, the `Exhaustive` and `GA` strategies and the fingerprint
+  variance score are not implemented.
+
+### Matched molecular pairs
+
+`mmpa.zig` follows `rdMMPA.FragmentMol` (`MMPA.cpp`);
+`scripts/compare_rgroups.py --only mmpa` compares the sets of (core, side
+chains) per molecule, with labels renamed so that each attachment point is
+named by its side chain.
+
+- RDKit drops a fragmentation whose pieces (by a hash of atoms and bonds,
+  without labels or stereo) equal those of one found before, even when the
+  pieces are joined differently (in `CC(=O)C(F)(F)C(F)(F)F` with two
+  fluorines cut, the acyl group on the CF2 or on the CF carbon). It keeps
+  whichever came first, which depends on the atom order. zchem keeps both
+  (`rd_dedup` in the script: zchem has more, and nothing RDKit lacks).
+- Labels are numbered in the order of zchem's canonical SMILES of the side
+  chains (RDKit: its own canonical order), so `[*:1]` and `[*:2]` can be
+  swapped, on core and side chains alike.
+- The remaining differences are stereo marks on phosphorus and sulfur
+  (`stereo`): marks RDKit writes on tetrahedral P and S of phosphates and
+  sulfinic acids, which the two toolkits read back differently.
+
+### Resonance structures
+
+`resonance.zig` is a port of `ResonanceMolSupplier` (`Resonance.cpp`):
+conjugated groups, the walk over bond orders with RDKit's octet and charge
+rules (`canAddBondWithOrder`, `finalizeAtom`), the placement of non-bonded
+electrons, `checkChargesAndBondOrders` and the metric filters, with the
+four flags. `scripts/compare_rgroups.py --only resonance` compares the sets
+of structures as canonical SMILES.
+
+- RDKit starts its walk at one atom of each group, and updates the
+  statistics behind its filters (is there a structure without charge
+  separation, without a cation right of N) as structures come, never taking
+  them back when the structure that set them is later dropped for an
+  incomplete octet. Both make the result depend on the atom order: RDKit
+  gives no structure at all for `[N-]=[N+]=CC(C)=O` and two for
+  `CC(=O)C=[N+]=[N-]`. zchem walks from every atom and applies the filters
+  once all structures are known, so it gives the two for either.
+- When no structure survives (RDKit returns none for diazomethane), zchem
+  returns the molecule itself.
+- Structures that are the same molecule (the two oxygens of a carboxylate)
+  are returned once, aromaticity perceived again; they are sorted by
+  RDKit's measures (missing electrons, number of charges, charges weighted
+  by electronegativity, distances between charges) and then by SMILES,
+  not by RDKit's sums of atom and bond indices. A structure whose rings are
+  aromatic in no form (a charged fused system) is written in the Kekulé
+  form the walk stored first; that form, and so its SMILES, can still
+  depend on the atom order (one CCD molecule in 20,000). `KEKULE_ALL` is not
+  implemented, and beyond `max_structs` combinations the first in that
+  order are kept instead of RDKit's breadth-first selection.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no
