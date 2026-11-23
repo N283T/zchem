@@ -335,6 +335,24 @@ as relevant.
 - `scripts/compare_ccd.py` — `zchem ccd` against ccd2rdmol + RDKit and the
   InChI stored in the CCD
 - `docs/rdkit-differences.md` — where zchem disagrees with RDKit and why
+- `src/smiles_writer.zig` options beyond canonical SMILES: `kekule`,
+  `all_bonds_explicit`, `all_hs_explicit`, `rooted_at_atom`, `atoms` /
+  `bonds` (`MolFragmentToSmiles`), `shuffle_seed` (`doRandom`);
+  `writeWithOrder` returns the output atom order. Defaults must keep the
+  canonical output byte for byte (golden test)
+- `src/smarts_writer.zig` — `write` (query to SMARTS, `MolToSmarts`) and
+  `writeMol` (molecule as a pattern); CLI `zchem smarts [--smarts]`
+- `src/query_adjust.zig` — `AdjustQueryProperties` (`Parameters`, RDKit's
+  names in `parseParameters`) on a molecule (`adjust`) or a SMARTS query
+  (`adjustQuery`); CLI `zchem smarts --adjust PARAMS`
+- `src/abbreviations.zig` — `rdAbbreviations`: `defaultAbbreviations`,
+  `defaultLinkers`, `condense` (labelled dummies, `Mol.atom_labels`, which
+  CXSMILES reads and writes as `$...$` and `svg.zig` draws), `label`; CLI
+  `zchem abbreviate`
+- `src/tautomer_query.zig` — `TautomerQuery` (tautomer-insensitive
+  substructure search); CLI `zchem match --tautomer`
+- `scripts/compare_writers.py` — the SMILES variants, the SMARTS writer,
+  query adjustment, abbreviations and tautomer queries against RDKit
 
 ## Validation
 
@@ -713,6 +731,22 @@ heavy atoms; `--sample 5000` takes two minutes). `z_fail`, `rd_fail` and
 only list the cases of "Fragmentation and stereoisomers" in
 `docs/rdkit-differences.md`: cage bridgeheads RDKit enumerates,
 pseudo-asymmetric centres and ring stereo of bridged systems.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_writers.py work/ccd_openeye.smi --rdkit-src ~/ghq/github.com/rdkit/rdkit --parts smiles,smarts,adjust,abbrev,tautomer --queries 300
+```
+
+Writers and query tools on organic molecules (10,000 sampled for the
+SMILES and abbreviation parts; about ten minutes). Every `*_zfail`,
+`*_rfail`, `*_smiles`, `*_inchi`, `kekule_aromatic`, `random_canon`,
+`rooted_first` and `fragment_differ` count of the `smiles` line must stay
+at 0, and so must `differ` for `smarts`, every `adjust[...]` line and
+`tautomer`. `mol_smarts` may only list `direction` (a single bond written
+`/` reads back as single or aromatic), `abbreviations` only `*_lonepair`
+(the input reading difference of `compare_rdkit.py`) and `linkers_rd_error`
+(RDKit's own invariant checks fail); see "Writers, query adjustment and
+abbreviations" in `docs/rdkit-differences.md`.
 
 ## Conventions
 

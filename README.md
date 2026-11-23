@@ -24,7 +24,16 @@ instead of copying it.
 - Tetrahedral and cis/trans stereo, including ring and spiro stereo
 - CIP descriptors (R/S, r/s, E/Z) by the hierarchical-digraph algorithm with
   sequence rules 1a to 6, as in RDKit's new CIP labeler
-- Canonical SMILES writing
+- Canonical SMILES writing, and RDKit's other writer options: Kekule form,
+  all bonds or hydrogens explicit, rooted at an atom, input order, random
+  SMILES, fragment SMILES (`MolFragmentToSmiles`) and the output atom order
+  (`zchem canon --kekule`, `--rooted-at`, `--atoms-field`, `--atom-order`)
+- SMARTS writing for queries and molecules (`MolToSmarts`, `zchem
+  smarts`), RDKit's `AdjustQueryProperties` (`zchem.query_adjust`, `zchem
+  smarts --adjust`), abbreviations condensed into labelled dummy atoms
+  (`rdAbbreviations`, `zchem abbreviate`, `*c1ccccc1 |$OMe;...$|`) and
+  tautomer-insensitive substructure search (`TautomerQuery`, `zchem match
+  --tautomer`)
 - CXSMILES (`C[C@H](O)[C@@H](C)F |&1:1,3|`): coordinates, enhanced stereo
   groups (absolute, OR, AND), radicals, coordinate and zero-order bonds and
   wedges are read; coordinates, radicals and stereo groups are written, in
