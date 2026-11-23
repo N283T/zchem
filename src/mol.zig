@@ -11,6 +11,8 @@ const rings = @import("rings.zig");
 
 pub const AtomIdx = u32;
 pub const BondIdx = u32;
+/// Entry of an atom renumbering map for an atom that was removed.
+pub const removed_atom: AtomIdx = std.math.maxInt(AtomIdx);
 /// Cartesian position (x, y, z) in angstroms.
 pub const Coord = [3]f64;
 
@@ -120,6 +122,31 @@ pub const Bond = struct {
     }
 };
 
+/// Kind of an enhanced stereo group (MDL/ChemAxon "enhanced stereochemistry").
+pub const StereoGroupKind = enum(u2) {
+    /// The marks are the absolute configuration (CXSMILES `a`, V3000
+    /// `STEABS`). Means the same as marks outside any group, but says so.
+    absolute,
+    /// One of the two: the configuration as drawn or the one with every mark
+    /// of the group inverted, not known which (`o`, `STEREL`).
+    @"or",
+    /// A mixture of the configuration as drawn and the one with every mark of
+    /// the group inverted (`&`, `STERAC`).
+    @"and",
+};
+
+/// A set of stereocentres whose marks are read together, as in RDKit's
+/// `StereoGroup`. Only tetrahedral centres are members.
+pub const StereoGroup = struct {
+    kind: StereoGroupKind,
+    /// The number the group was read with (`o2`, `&1`, `STERAC3`), 0 when it
+    /// had none. It names the group in its input only: writers renumber, and
+    /// two molecules that differ only here are the same molecule.
+    id: u32 = 0,
+    /// Member atoms, owned by the molecule's allocator.
+    atoms: []AtomIdx,
+};
+
 pub const Mol = struct {
     allocator: Allocator,
     atoms: std.ArrayList(Atom) = .empty,
@@ -137,6 +164,11 @@ pub const Mol = struct {
     coords: ?[]Coord = null,
     /// Whether `coords` is a 3D geometry rather than a 2D depiction (z = 0).
     coords_3d: bool = false,
+    /// Enhanced stereo groups. An atom is in at most one group, and every
+    /// member has a chiral tag once the molecule has been through
+    /// `stereo.cleanup` (see `pruneStereoGroups`). Code that removes or
+    /// renumbers atoms keeps them in step with `remapStereoGroups`.
+    stereo_groups: std.ArrayList(StereoGroup) = .empty,
 
     pub fn init(allocator: Allocator) Mol {
         return .{ .allocator = allocator };
@@ -145,6 +177,8 @@ pub const Mol = struct {
     pub fn deinit(self: *Mol) void {
         self.invalidateRings();
         self.clearCoords();
+        self.clearStereoGroups();
+        self.stereo_groups.deinit(self.allocator);
         for (self.adjacency.items) |*list| list.deinit(self.allocator);
         self.adjacency.deinit(self.allocator);
         self.bonds.deinit(self.allocator);
@@ -168,7 +202,63 @@ pub const Mol = struct {
             out.coords = try allocator.dupe(Coord, c);
             out.coords_3d = self.coords_3d;
         }
+        for (self.stereo_groups.items) |g| try out.addStereoGroup(g.kind, g.id, g.atoms);
         return out;
+    }
+
+    /// Adds a stereo group with a copy of `atoms`.
+    pub fn addStereoGroup(self: *Mol, kind: StereoGroupKind, id: u32, atoms: []const AtomIdx) Allocator.Error!void {
+        try self.stereo_groups.ensureUnusedCapacity(self.allocator, 1);
+        const copy = try self.allocator.dupe(AtomIdx, atoms);
+        self.stereo_groups.appendAssumeCapacity(.{ .kind = kind, .id = id, .atoms = copy });
+    }
+
+    pub fn clearStereoGroups(self: *Mol) void {
+        for (self.stereo_groups.items) |g| self.allocator.free(g.atoms);
+        self.stereo_groups.clearRetainingCapacity();
+    }
+
+    /// The group `atom` is in, if any.
+    pub fn stereoGroupOf(self: *const Mol, atom: AtomIdx) ?usize {
+        for (self.stereo_groups.items, 0..) |g, k| {
+            if (std.mem.indexOfScalar(AtomIdx, g.atoms, atom) != null) return k;
+        }
+        return null;
+    }
+
+    /// Renumbers the members of every stereo group by `map` (old index ->
+    /// new index, or `removed_atom` for an atom that is gone). Groups left
+    /// empty are dropped.
+    pub fn remapStereoGroups(self: *Mol, map: []const AtomIdx) Allocator.Error!void {
+        return self.filterStereoGroups(map, false);
+    }
+
+    /// Removes atoms without a chiral tag from the stereo groups and drops
+    /// groups left empty, as RDKit's `cleanupStereoGroups` does.
+    pub fn pruneStereoGroups(self: *Mol) Allocator.Error!void {
+        return self.filterStereoGroups(null, true);
+    }
+
+    fn filterStereoGroups(self: *Mol, map: ?[]const AtomIdx, chiral_only: bool) Allocator.Error!void {
+        var k: usize = 0;
+        while (k < self.stereo_groups.items.len) {
+            const g = &self.stereo_groups.items[k];
+            var n: usize = 0;
+            for (g.atoms) |a| {
+                const new = if (map) |m| m[a] else a;
+                if (new == removed_atom) continue;
+                if (chiral_only and self.atoms.items[new].chiral_tag == .none) continue;
+                g.atoms[n] = new;
+                n += 1;
+            }
+            if (n == 0) {
+                self.allocator.free(g.atoms);
+                _ = self.stereo_groups.orderedRemove(k);
+                continue;
+            }
+            if (n != g.atoms.len) g.atoms = try self.allocator.realloc(g.atoms, n);
+            k += 1;
+        }
     }
 
     /// Stores a copy of `coords`, one position per atom.
@@ -297,4 +387,33 @@ test "coordinates are copied and dropped with the atoms they describe" {
 
     _ = try m.addAtom(.{ .atomic_num = 7 });
     try std.testing.expectEqual(@as(?[]Coord, null), m.coords);
+}
+
+test "stereo groups are copied, renumbered and pruned" {
+    var m = Mol.init(std.testing.allocator);
+    defer m.deinit();
+    for (0..5) |_| _ = try m.addAtom(.{ .atomic_num = 6, .chiral_tag = .ccw });
+    try m.addStereoGroup(.@"and", 3, &.{ 1, 3 });
+    try m.addStereoGroup(.@"or", 1, &.{4});
+    try std.testing.expectEqual(@as(?usize, 0), m.stereoGroupOf(3));
+    try std.testing.expectEqual(@as(?usize, null), m.stereoGroupOf(0));
+
+    var copy = try m.clone(std.testing.allocator);
+    defer copy.deinit();
+    try std.testing.expectEqualSlices(AtomIdx, &.{ 1, 3 }, copy.stereo_groups.items[0].atoms);
+    try std.testing.expect(copy.stereo_groups.items[0].atoms.ptr != m.stereo_groups.items[0].atoms.ptr);
+
+    // Atom 1 removed, the others moved down; the OR group's atom goes too.
+    try m.remapStereoGroups(&.{ 0, removed_atom, 1, 2, removed_atom });
+    try std.testing.expectEqual(@as(usize, 1), m.stereo_groups.items.len);
+    try std.testing.expectEqualSlices(AtomIdx, &.{2}, m.stereo_groups.items[0].atoms);
+    try std.testing.expectEqual(@as(u32, 3), m.stereo_groups.items[0].id);
+
+    copy.atoms.items[3].chiral_tag = .none;
+    try copy.pruneStereoGroups();
+    try std.testing.expectEqualSlices(AtomIdx, &.{1}, copy.stereo_groups.items[0].atoms);
+    copy.atoms.items[1].chiral_tag = .none;
+    try copy.pruneStereoGroups();
+    try std.testing.expectEqual(@as(usize, 1), copy.stereo_groups.items.len);
+    try std.testing.expectEqual(StereoGroupKind.@"or", copy.stereo_groups.items[0].kind);
 }

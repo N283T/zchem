@@ -337,8 +337,14 @@ fn classifyTies(allocator: Allocator, mol: *const Mol, info: *const RingInfo, cl
 }
 
 /// Removes stereo marks that do not describe real stereoisomerism. Valences
-/// must be current and bond stereo already derived from directions.
+/// must be current and bond stereo already derived from directions. Atoms
+/// left without a mark leave their stereo group.
 pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
+    try cleanupMarks(allocator, mol);
+    if (mol.stereo_groups.items.len != 0) try mol.pruneStereoGroups();
+}
+
+fn cleanupMarks(allocator: Allocator, mol: *Mol) Allocator.Error!void {
     var any = false;
     for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
     for (mol.bonds.items) |b| any = any or b.stereo != .none;

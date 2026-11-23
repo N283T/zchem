@@ -40,7 +40,9 @@ const usage_text =
     \\
     \\Every command reads one SMILES per line. Text after the first whitespace
     \\on a line (a name or other columns) is copied through unchanged after
-    \\the output for that line.
+    \\the output for that line, except a CXSMILES block |...| right after the
+    \\whitespace, which belongs to the molecule (coordinates, enhanced stereo
+    \\groups, radicals, coordinate and zero-order bonds, wedges).
     \\
     \\Option for every command that reads SMILES (all but ccd):
     \\  --smiles-dialect D  opensmiles (default) or rdkit. Use rdkit for
@@ -55,6 +57,8 @@ const usage_text =
     \\  --no-canonical  Keep the input atom order
     \\  --no-sanitize   Skip valence, aromaticity and stereo perception
     \\  --shuffle SEED  Write atoms in a pseudo-random order (for testing)
+    \\  --cx            Write CXSMILES: coordinates, radicals and enhanced
+    \\                  stereo groups in a |...| block after the SMILES
     \\
     \\Options for fp and sim:
     \\  --radius N      Radius of the Morgan atom environments (default 2)
@@ -83,11 +87,14 @@ const usage_text =
     \\  -o, --output F  Write to F instead of standard output
     \\  --v3000         Write V3000 Molfiles even where V2000 would do
     \\  --no-coords     Do not draw molecules that have no coordinates
-    \\  --no-isomeric, --no-canonical, --no-sanitize   As for canon
+    \\  --no-isomeric, --no-canonical, --no-sanitize, --cx   As for canon
     \\
     \\SMILES lines are "SMILES NAME"; the name becomes the Molfile title and
     \\back. SD data fields are kept from SD to SD and dropped otherwise.
-    \\Molecules read from SMILES have no coordinates; for SD output they are
+    \\Enhanced stereo groups travel both ways (CXSMILES with --cx on output,
+    \\V3000 collections in SD files, which a molecule with groups forces).
+    \\Molecules read from SMILES have no coordinates unless CXSMILES gives
+    \\them; for SD output the others are
     \\drawn in 2D, with wedge bonds for their stereocentres. Stereo that the
     \\drawing cannot show is reported on standard error. With --no-coords
     \\all atoms are written at the origin, without stereo. Records that fail
@@ -357,7 +364,7 @@ const Cli = struct {
             } orelse break;
             line_no += 1;
             const text = std.mem.trimEnd(u8, raw, "\r");
-            const smiles_end = std.mem.indexOfAny(u8, text, " \t") orelse text.len;
+            const smiles_end = moleculeEnd(text);
             const line: Line = .{
                 .number = line_no,
                 .text = text,
@@ -394,10 +401,20 @@ const Line = struct {
     number: usize,
     /// The whole line without its line ending.
     text: []const u8,
+    /// The SMILES, with its CXSMILES extension block if it has one.
     smiles: []const u8,
     /// Everything after the SMILES, starting with the separating whitespace.
     rest: []const u8,
 };
+
+/// Where the molecule ends on a line: after the SMILES, or after the
+/// CXSMILES block `|...|` that follows it (as RDKit reads a line). What
+/// comes after is a name or other columns.
+fn moleculeEnd(text: []const u8) usize {
+    const parts = zchem.cxsmiles.split(text);
+    if (parts.block) |b| return parts.block_pos + b.len;
+    return parts.smiles.len;
+}
 
 // ---------------------------------------------------------------------------
 
@@ -432,6 +449,8 @@ fn canon(cli: *Cli) !u8 {
             handler.options.canonical = false;
         } else if (std.mem.eql(u8, option, "--no-sanitize")) {
             parse_options.sanitize = false;
+        } else if (std.mem.eql(u8, option, "--cx")) {
+            handler.options.cx = true;
         } else return cli.unknownOption(option);
     }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
@@ -864,7 +883,7 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
         } orelse break;
         line_no += 1;
         const line = std.mem.trimEnd(u8, raw, "\r");
-        const smiles_end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+        const smiles_end = moleculeEnd(line);
         const smiles = line[0..smiles_end];
 
         _ = line_arena.reset(.retain_capacity);
@@ -986,6 +1005,8 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             write_options.canonical = false;
         } else if (std.mem.eql(u8, arg, "--no-sanitize")) {
             parse_options.sanitize = false;
+        } else if (std.mem.eql(u8, arg, "--cx")) {
+            write_options.cx = true;
         } else if (std.mem.eql(u8, arg, dialect_option)) {
             i += 1;
             parse_options.smiles_dialect = try dialectValue(stderr, "convert", if (i < args.len) args[i] else null) orelse return 1;
@@ -1073,7 +1094,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 } orelse break;
                 const line = std.mem.trim(u8, raw, " \t\r");
                 if (line.len == 0) continue;
-                const smiles_end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+                const smiles_end = moleculeEnd(line);
                 // The line buffer is reused; the name has to outlive it.
                 name = try allocator.dupe(u8, std.mem.trim(u8, line[smiles_end..], " \t"));
                 var diag: zchem.Diagnostic = .{};

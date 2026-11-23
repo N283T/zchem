@@ -20,7 +20,8 @@
 //! "ZM"  magic
 //! u8    version (1)
 //! u8    flags: 1 coordinates, 2 coordinates are 3D, 4 atom maps,
-//!              8 neighbour lists, 16 indices are u32 (else u16)
+//!              8 neighbour lists, 16 indices are u32 (else u16),
+//!              32 stereo groups
 //! u32   number of atoms
 //! u32   number of bonds
 //! atoms, 9 bytes each:
@@ -35,7 +36,15 @@
 //! per atom: idx degree, idx per bond, when flagged; otherwise each atom's
 //!   bonds are in increasing index order
 //! 3 f64 per atom: coordinates, when flagged
+//! stereo groups, when flagged:
+//!   idx number of groups, then per group: u8 kind (0 absolute, 1 or,
+//!   2 and), u32 id, idx number of atoms, idx per atom
 //! ```
+//!
+//! Flag 32 was added after the first release of version 1. A molecule
+//! without stereo groups is written exactly as before, and bytes with the
+//! flag are rejected by older readers (an unknown flag) instead of being
+//! misread.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -56,7 +65,8 @@ const Flags = packed struct(u8) {
     atom_maps: bool = false,
     adjacency: bool = false,
     wide: bool = false,
-    _reserved: u3 = 0,
+    stereo_groups: bool = false,
+    _reserved: u2 = 0,
 };
 
 const AtomBits = packed struct(u8) {
@@ -109,6 +119,7 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
     flags.wide = atoms.len > std.math.maxInt(u16) or bonds.len > std.math.maxInt(u16);
     flags.coords = mol.coords != null;
     flags.coords_3d = mol.coords != null and mol.coords_3d;
+    flags.stereo_groups = mol.stereo_groups.items.len != 0;
     for (atoms) |a| {
         if (a.atom_map != 0) flags.atom_maps = true;
     }
@@ -124,6 +135,10 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
     if (flags.atom_maps) size += atoms.len * 4;
     if (flags.adjacency) size += (atoms.len + 2 * bonds.len) * idx_len;
     if (flags.coords) size += atoms.len * 24;
+    if (flags.stereo_groups) {
+        size += idx_len;
+        for (mol.stereo_groups.items) |g| size += 5 + idx_len * (1 + g.atoms.len);
+    }
     try out.ensureUnusedCapacity(allocator, size);
 
     var w: Writer = .{ .out = out, .wide = flags.wide };
@@ -173,6 +188,15 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
     if (mol.coords) |coords| {
         for (coords) |c| {
             for (c) |x| w.int(u64, @bitCast(x));
+        }
+    }
+    if (flags.stereo_groups) {
+        w.idx(@intCast(mol.stereo_groups.items.len));
+        for (mol.stereo_groups.items) |g| {
+            w.byte(@intFromEnum(g.kind));
+            w.int(u32, g.id);
+            w.idx(@intCast(g.atoms.len));
+            for (g.atoms) |a| w.idx(a);
         }
     }
 }
@@ -354,6 +378,31 @@ pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
         mol.coords_3d = flags.coords_3d;
     } else if (flags.coords_3d) return error.Corrupt;
 
+    if (flags.stereo_groups) {
+        // An atom is in one group at most, and no group is empty.
+        const in_group = try allocator.alloc(bool, n_atoms);
+        defer allocator.free(in_group);
+        @memset(in_group, false);
+        const n_groups = try r.idx();
+        if (n_groups == 0) return error.Corrupt;
+        var members: std.ArrayList(AtomIdx) = .empty;
+        defer members.deinit(allocator);
+        for (0..n_groups) |_| {
+            const kind = try enumFromInt(mol_mod.StereoGroupKind, try r.byte());
+            const id = try r.int(u32);
+            const count = try r.idx();
+            if (count == 0 or count > n_atoms) return error.Corrupt;
+            members.clearRetainingCapacity();
+            for (0..count) |_| {
+                const a = try r.idx();
+                if (a >= n_atoms or in_group[a]) return error.Corrupt;
+                in_group[a] = true;
+                try members.append(allocator, a);
+            }
+            try mol.addStereoGroup(kind, id, members.items);
+        }
+    }
+
     if (r.pos != bytes.len) return error.Corrupt;
     return mol;
 }
@@ -402,6 +451,68 @@ test "round trip keeps coordinates" {
     defer back.deinit();
     try testing.expect(back.coords_3d);
     try testing.expectEqualSlices(mol_mod.Coord, mol.coords.?, back.coords.?);
+}
+
+test "the version 1 layout does not change" {
+    // Bytes written before stereo groups existed: they must still be read,
+    // and a molecule without groups must still be written exactly so.
+    const cases = [_]struct { smiles: []const u8, coords: bool, bytes: []const u8 }{
+        .{
+            .smiles = "F/C=C/Cl",
+            .coords = false,
+            .bytes = "\x5a\x4d\x01\x00\x04\x00\x00\x00\x03\x00\x00\x00\x09\x00\x00\x00\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00\x03\x01\x06\x00\x00\x00\x00\x00\x00\x03\x01\x11\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x01\x00\x01\x00\x02\x00\x02\x01\x00\x00\x03\x00\x02\x00\x03\x00\x01\x00",
+        },
+        .{
+            .smiles = "C[C@H](N)O",
+            .coords = true,
+            .bytes = "\x5a\x4d\x01\x03\x04\x00\x00\x00\x03\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x01\x03\x06\x00\x00\x00\x01\x05\x00\x04\x00\x07\x00\x00\x00\x00\x00\x00\x01\x02\x08\x00\x00\x00\x00\x00\x00\x01\x01\x00\x00\x01\x00\x01\x00\x01\x00\x02\x00\x01\x00\x01\x00\x03\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf8\x3f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x40\x00\x00\x00\x00\x00\x00\xf0\x3f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x40\x00\x00\x00\x00\x00\x00\xf0\xbf\x00\x00\x00\x00\x00\x00\xe0\x3f",
+        },
+    };
+    for (cases) |case| {
+        var mol = try root.parseSmiles(testing.allocator, case.smiles, .{});
+        defer mol.deinit();
+        if (case.coords) try mol.setCoords(&.{ .{ 0, 0, 0 }, .{ 1.5, 0, 0 }, .{ 2, 1, 0 }, .{ 2, -1, 0.5 } }, true);
+        const bytes = try write(testing.allocator, &mol);
+        defer testing.allocator.free(bytes);
+        try testing.expectEqualSlices(u8, case.bytes, bytes);
+
+        var back = try read(testing.allocator, case.bytes);
+        defer back.deinit();
+        try testing.expectEqualSlices(Atom, mol.atoms.items, back.atoms.items);
+        try testing.expectEqualSlices(Bond, mol.bonds.items, back.bonds.items);
+        try testing.expectEqual(@as(usize, 0), back.stereo_groups.items.len);
+    }
+}
+
+test "stereo groups round trip behind their own flag" {
+    var mol = try root.parseSmiles(testing.allocator, "C[C@H](O)[C@@H](C)[C@H](F)Cl |a:5,o3:1,&2:3|", .{});
+    defer mol.deinit();
+    try testing.expectEqual(@as(usize, 3), mol.stereo_groups.items.len);
+    const bytes = try write(testing.allocator, &mol);
+    defer testing.allocator.free(bytes);
+    const flags: Flags = @bitCast(bytes[3]);
+    try testing.expect(flags.stereo_groups);
+    var back = try read(testing.allocator, bytes);
+    defer back.deinit();
+    try testing.expectEqual(mol.stereo_groups.items.len, back.stereo_groups.items.len);
+    for (mol.stereo_groups.items, back.stereo_groups.items) |a, b| {
+        try testing.expectEqual(a.kind, b.kind);
+        try testing.expectEqual(a.id, b.id);
+        try testing.expectEqualSlices(AtomIdx, a.atoms, b.atoms);
+    }
+    const expected = try root.writeSmiles(testing.allocator, &mol, .{ .cx = true });
+    defer testing.allocator.free(expected);
+    const actual = try root.writeSmiles(testing.allocator, &back, .{ .cx = true });
+    defer testing.allocator.free(actual);
+    try testing.expectEqualStrings(expected, actual);
+
+    // Every truncation fails cleanly, and so does an atom in two groups.
+    for (header_len..bytes.len) |n| try testing.expectError(error.Corrupt, read(testing.allocator, bytes[0..n]));
+    const copy = try testing.allocator.dupe(u8, bytes);
+    defer testing.allocator.free(copy);
+    // The last group's only atom becomes that of the group before it.
+    copy[copy.len - 2] = @intCast(mol.stereo_groups.items[1].atoms[0]);
+    try testing.expectError(error.Corrupt, read(testing.allocator, copy));
 }
 
 test "neighbour order that is not the bond order survives" {
