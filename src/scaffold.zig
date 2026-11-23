@@ -31,7 +31,7 @@ pub const Error = Allocator.Error || valence.ValenceError;
 /// A copy of `mol` without the atoms flagged in `remove`. Bonds are added in
 /// index order, which keeps each atom's bond order, which chirality tags
 /// depend on. A double-bond mark that referred to a removed atom is dropped.
-fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool) Allocator.Error!Mol {
+pub fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool) Allocator.Error!Mol {
     var out = Mol.init(allocator);
     errdefer out.deinit();
     const map = try allocator.alloc(AtomIdx, mol.numAtoms());

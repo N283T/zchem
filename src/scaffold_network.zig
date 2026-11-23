@@ -1,0 +1,669 @@
+//! Scaffold networks (Varin et al., J. Chem. Inf. Model. 2011, 51, 1528),
+//! after RDKit's `Code/GraphMol/ScaffoldNetwork/ScaffoldNetwork.cpp`
+//! (`rdScaffoldNetwork.CreateScaffoldNetwork`, `UpdateScaffoldNetwork`,
+//! `ScaffoldNetworkParams`, `BRICSScaffoldParams`).
+//!
+//! A network is a graph whose nodes are molecules (canonical SMILES) and
+//! whose edges say how one is made from another. For each input molecule:
+//!
+//! 1. The molecule is flattened: only its largest fragment is kept,
+//!    isotopes, chirality and cis/trans marks are removed (each switchable)
+//!    and, with `prune_before_fragmenting`, it is cut down to its Murcko
+//!    scaffold. If that differs from the input, the input and the flattened
+//!    molecule are nodes joined by an `initialize` edge.
+//! 2. The flattened molecule is cut, one bond at a time, by the
+//!    bond-breaking reactions (by default every single non-ring bond
+//!    attached to a ring atom), then each fragment likewise, and so on.
+//!    Every fragment is a node; the molecule it came from has a `fragment`
+//!    edge to it. Fragments carry dummy atoms (`*`) where bonds were cut;
+//!    `remove_attachment` edges lead to the fragment without them.
+//! 3. Every node can also have a `generic` node (all atoms replaced by
+//!    dummies) and from that a `generic_bond` node (all bonds single).
+//!
+//! `counts` holds how many times each node was met, `mol_counts` in how
+//! many input molecules. `brics` gives the parameters that cut at BRICS
+//! bonds and keep both fragments of every cut.
+//!
+//! Like RDKit, nodes are found by comparing SMILES text, so two routes to
+//! the same molecule give one node. Every SMILES is canonical and written
+//! after the valences were recomputed, as RDKit's `MolToSmiles` does.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const mol_mod = @import("mol.zig");
+const reaction = @import("reaction.zig");
+const scaffold = @import("scaffold.zig");
+const standardize = @import("standardize.zig");
+const sanitize_mod = @import("sanitize.zig");
+const valence = @import("valence.zig");
+const stereo = @import("stereo.zig");
+const smiles_writer = @import("smiles_writer.zig");
+
+const Mol = mol_mod.Mol;
+const AtomIdx = mol_mod.AtomIdx;
+
+pub const EdgeType = enum(u8) {
+    /// molecule -> fragment
+    fragment = 1,
+    /// molecule -> generic molecule (all atoms are dummies)
+    generic = 2,
+    /// generic molecule -> generic bond molecule (all bonds single)
+    generic_bond = 3,
+    /// fragment -> fragment without attachment points
+    remove_attachment = 4,
+    /// molecule -> flattened molecule
+    initialize = 5,
+
+    /// RDKit's names (`NetworkEdge.type`).
+    pub fn name(self: EdgeType) []const u8 {
+        return switch (self) {
+            .fragment => "Fragment",
+            .generic => "Generic",
+            .generic_bond => "GenericBond",
+            .remove_attachment => "RemoveAttachment",
+            .initialize => "Initialize",
+        };
+    }
+};
+
+pub const Edge = struct {
+    begin: usize,
+    end: usize,
+    type: EdgeType,
+};
+
+/// The single reaction RDKit's `ScaffoldNetworkParams` uses by default: a
+/// single bond outside rings between a ring atom and any atom.
+pub const default_bond_breaker = "[!#0;R:1]-!@[!#0:2]>>[*:1]-[#0].[#0]-[*:2]";
+
+/// `BRICSDefinitions` of `ScaffoldNetwork.cpp`: BRICS bond-breaking
+/// reactions in the form the network wants.
+pub const brics_definitions = [_][]const u8{
+    "[$([C;D3]([#0,#6,#7,#8])(=O)):1]-;!@[$([O;D2]-;!@[#0,#6,#1]):2]>>[1*]-[*:1].[3*]-[*:2]",
+    "[$([C;D3]([#0,#6,#7,#8])(=O)):1]-;!@[$([N;!D1;!$(N=*);!$(N-[!#6;!#16;!#0;!#1]);!$([N;R]@[C;R]=O)]):2]>>[1*]-[*:1].[5*]-[*:2]",
+    "[$([C;D3]([#0,#6,#7,#8])(=O)):1]-;!@[$([N;R;$(N(@C(=O))@[C,N,O,S])]):2]>>[1*]-[*:1].[10*]-[*:2]",
+    "[$([O;D2]-;!@[#0,#6,#1]):1]-;!@[$([C;!D1;!$(C=*)]-;!@[#6]):2]>>[3*]-[*:1].[4*]-[*:2]",
+    "[$([O;D2]-;!@[#0,#6,#1]):1]-;!@[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):2]>>[3*]-[*:1].[13*]-[*:2]",
+    "[$([O;D2]-;!@[#0,#6,#1]):1]-;!@[$([c;$(c(:[c,n,o,s]):[n,o,s])]):2]>>[3*]-[*:1].[14*]-[*:2]",
+    "[$([O;D2]-;!@[#0,#6,#1]):1]-;!@[$([C;$(C(-;@C)-;@C)]):2]>>[3*]-[*:1].[15*]-[*:2]",
+    "[$([O;D2]-;!@[#0,#6,#1]):1]-;!@[$([c;$(c(:c):c)]):2]>>[3*]-[*:1].[16*]-[*:2]",
+    "[$([C;!D1;!$(C=*)]-;!@[#6]):1]-;!@[$([N;!D1;!$(N=*);!$(N-[!#6;!#16;!#0;!#1]);!$([N;R]@[C;R]=O)]):2]>>[4*]-[*:1].[5*]-[*:2]",
+    "[$([C;!D1;!$(C=*)]-;!@[#6]):1]-;!@[$([S;D2](-;!@[#0,#6])):2]>>[4*]-[*:1].[11*]-[*:2]",
+    "[$([N;!D1;!$(N=*);!$(N-[!#6;!#16;!#0;!#1]);!$([N;R]@[C;R]=O)]):1]-;!@[$([S;D4]([#6,#0])(=O)(=O)):2]>>[5*]-[*:1].[12*]-[*:2]",
+    "[$([N;!D1;!$(N=*);!$(N-[!#6;!#16;!#0;!#1]);!$([N;R]@[C;R]=O)]):1]-;!@[$([c;$(c(:[c,n,o,s]):[n,o,s])]):2]>>[5*]-[*:1].[14*]-[*:2]",
+    "[$([N;!D1;!$(N=*);!$(N-[!#6;!#16;!#0;!#1]);!$([N;R]@[C;R]=O)]):1]-;!@[$([c;$(c(:c):c)]):2]>>[5*]-[*:1].[16*]-[*:2]",
+    "[$([N;!D1;!$(N=*);!$(N-[!#6;!#16;!#0;!#1]);!$([N;R]@[C;R]=O)]):1]-;!@[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):2]>>[5*]-[*:1].[13*]-[*:2]",
+    "[$([N;!D1;!$(N=*);!$(N-[!#6;!#16;!#0;!#1]);!$([N;R]@[C;R]=O)]):1]-;!@[$([C;$(C(-;@C)-;@C)]):2]>>[5*]-[*:1].[15*]-[*:2]",
+    "[$([C;D3;!R](=O)-;!@[#0,#6,#7,#8]):1]-;!@[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):2]>>[6*]-[*:1].[13*]-[*:2]",
+    "[$([C;D3;!R](=O)-;!@[#0,#6,#7,#8]):1]-;!@[$([c;$(c(:[c,n,o,s]):[n,o,s])]):2]>>[6*]-[*:1].[14*]-[*:2]",
+    "[$([C;D3;!R](=O)-;!@[#0,#6,#7,#8]):1]-;!@[$([C;$(C(-;@C)-;@C)]):2]>>[6*]-[*:1].[15*]-[*:2]",
+    "[$([C;D3;!R](=O)-;!@[#0,#6,#7,#8]):1]-;!@[$([c;$(c(:c):c)]):2]>>[6*]-[*:1].[16*]-[*:2]",
+    "[$([C;D2,D3]-[#6]):1]=;!@[$([C;D2,D3]-[#6]):2]>>[7*]-[*:1].[7*]-[*:2]",
+    "[$([C;!R;!D1;!$(C!-*)]):1]-;!@[$([n;+0;$(n(:[c,n,o,s]):[c,n,o,s])]):2]>>[8*]-[*:1].[9*]-[*:2]",
+    "[$([C;!R;!D1;!$(C!-*)]):1]-;!@[$([N;R;$(N(@C(=O))@[C,N,O,S])]):2]>>[8*]-[*:1].[10*]-[*:2]",
+    "[$([C;!R;!D1;!$(C!-*)]):1]-;!@[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):2]>>[8*]-[*:1].[13*]-[*:2]",
+    "[$([C;!R;!D1;!$(C!-*)]):1]-;!@[$([c;$(c(:[c,n,o,s]):[n,o,s])]):2]>>[8*]-[*:1].[14*]-[*:2]",
+    "[$([C;!R;!D1;!$(C!-*)]):1]-;!@[$([C;$(C(-;@C)-;@C)]):2]>>[8*]-[*:1].[15*]-[*:2]",
+    "[$([C;!R;!D1;!$(C!-*)]):1]-;!@[$([c;$(c(:c):c)]):2]>>[8*]-[*:1].[16*]-[*:2]",
+    "[$([n;+0;$(n(:[c,n,o,s]):[c,n,o,s])]):1]-;!@[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):2]>>[9*]-[*:1].[13*]-[*:2]",
+    "[$([n;+0;$(n(:[c,n,o,s]):[c,n,o,s])]):1]-;!@[$([c;$(c(:[c,n,o,s]):[n,o,s])]):2]>>[9*]-[*:1].[14*]-[*:2]",
+    "[$([n;+0;$(n(:[c,n,o,s]):[c,n,o,s])]):1]-;!@[$([C;$(C(-;@C)-;@C)]):2]>>[9*]-[*:1].[15*]-[*:2]",
+    "[$([n;+0;$(n(:[c,n,o,s]):[c,n,o,s])]):1]-;!@[$([c;$(c(:c):c)]):2]>>[9*]-[*:1].[16*]-[*:2]",
+    "[$([N;R;$(N(@C(=O))@[C,N,O,S])]):1]-;!@[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):2]>>[10*]-[*:1].[13*]-[*:2]",
+    "[$([N;R;$(N(@C(=O))@[C,N,O,S])]):1]-;!@[$([c;$(c(:[c,n,o,s]):[n,o,s])]):2]>>[10*]-[*:1].[14*]-[*:2]",
+    "[$([N;R;$(N(@C(=O))@[C,N,O,S])]):1]-;!@[$([C;$(C(-;@C)-;@C)]):2]>>[10*]-[*:1].[15*]-[*:2]",
+    "[$([N;R;$(N(@C(=O))@[C,N,O,S])]):1]-;!@[$([c;$(c(:c):c)]):2]>>[10*]-[*:1].[16*]-[*:2]",
+    "[$([S;D2](-;!@[#0,#6])):1]-;!@[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):2]>>[11*]-[*:1].[13*]-[*:2]",
+    "[$([S;D2](-;!@[#0,#6])):1]-;!@[$([c;$(c(:[c,n,o,s]):[n,o,s])]):2]>>[11*]-[*:1].[14*]-[*:2]",
+    "[$([S;D2](-;!@[#0,#6])):1]-;!@[$([C;$(C(-;@C)-;@C)]):2]>>[11*]-[*:1].[15*]-[*:2]",
+    "[$([S;D2](-;!@[#0,#6])):1]-;!@[$([c;$(c(:c):c)]):2]>>[11*]-[*:1].[16*]-[*:2]",
+    "[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):1]-;!@[$([c;$(c(:[c,n,o,s]):[n,o,s])]):2]>>[13*]-[*:1].[14*]-[*:2]",
+    "[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):1]-;!@[$([C;$(C(-;@C)-;@C)]):2]>>[13*]-[*:1].[15*]-[*:2]",
+    "[$([C;$(C(-;@[C,N,O,S])-;@[N,O,S])]):1]-;!@[$([c;$(c(:c):c)]):2]>>[13*]-[*:1].[16*]-[*:2]",
+    "[$([c;$(c(:[c,n,o,s]):[n,o,s])]):1]-;!@[$([c;$(c(:[c,n,o,s]):[n,o,s])]):2]>>[14*]-[*:1].[14*]-[*:2]",
+    "[$([c;$(c(:[c,n,o,s]):[n,o,s])]):1]-;!@[$([C;$(C(-;@C)-;@C)]):2]>>[14*]-[*:1].[15*]-[*:2]",
+    "[$([c;$(c(:[c,n,o,s]):[n,o,s])]):1]-;!@[$([c;$(c(:c):c)]):2]>>[14*]-[*:1].[16*]-[*:2]",
+    "[$([C;$(C(-;@C)-;@C)]):1]-;!@[$([c;$(c(:c):c)]):2]>>[15*]-[*:1].[16*]-[*:2]",
+    "[$([c;$(c(:c):c)]):1]-;!@[$([c;$(c(:c):c)]):2]>>[16*]-[*:1].[16*]-[*:2]",
+};
+
+/// `ScaffoldNetworkParams`, with RDKit's defaults.
+pub const Params = struct {
+    /// Include scaffolds with all atoms replaced by dummies.
+    include_generic_scaffolds: bool = true,
+    /// Include scaffolds with all bonds replaced by single bonds (after the
+    /// atoms).
+    include_generic_bond_scaffolds: bool = false,
+    /// Remove attachment points from scaffolds and include the result.
+    include_scaffolds_without_attachments: bool = true,
+    /// Include the scaffolds with their attachment points.
+    include_scaffolds_with_attachments: bool = true,
+    /// Add the name of the input molecule to its node, `SMILES name`.
+    include_names: bool = false,
+    /// Keep only the first product of each bond-breaking reaction.
+    keep_only_first_fragment: bool = true,
+    /// Reduce the molecule to its Murcko scaffold before fragmenting.
+    prune_before_fragmenting: bool = true,
+    /// Remove isotopes when flattening.
+    flatten_isotopes: bool = true,
+    /// Remove chirality and double-bond stereo when flattening.
+    flatten_chirality: bool = true,
+    /// Keep only the largest fragment when flattening.
+    flatten_keep_largest: bool = true,
+    /// Count the molecules each scaffold was reached from.
+    collect_mol_counts: bool = true,
+    /// Reaction SMARTS, one reactant and two products, that cut a bond.
+    bond_breakers: []const []const u8 = &.{default_bond_breaker},
+
+    /// `getBRICSNetworkParams`: the BRICS reactions, both products kept.
+    pub fn brics() Params {
+        return .{ .bond_breakers = &brics_definitions, .keep_only_first_fragment = false };
+    }
+};
+
+pub const Error = Allocator.Error || sanitize_mod.SanitizeError || valence.ValenceError || reaction.RunError;
+pub const InitError = reaction.ParseError || error{BadBondBreaker};
+
+/// The parameters with their bond-breaking reactions compiled. Build once,
+/// use for any number of networks; read-only after `init`.
+pub const Generator = struct {
+    allocator: Allocator,
+    params: Params,
+    reactions: []reaction.Reaction,
+
+    /// Compiles `params.bond_breakers`. A reaction must have exactly one
+    /// reactant template and two product templates (`error.BadBondBreaker`).
+    pub fn init(allocator: Allocator, params: Params) InitError!Generator {
+        const reactions = try allocator.alloc(reaction.Reaction, params.bond_breakers.len);
+        var made: usize = 0;
+        errdefer {
+            for (reactions[0..made]) |*r| r.deinit();
+            allocator.free(reactions);
+        }
+        for (params.bond_breakers, reactions) |text, *slot| {
+            slot.* = try reaction.Reaction.parse(allocator, text, null);
+            made += 1;
+            if (slot.numReactants() != 1 or slot.numProducts() != 2) return error.BadBondBreaker;
+        }
+        return .{ .allocator = allocator, .params = params, .reactions = reactions };
+    }
+
+    pub fn deinit(self: *Generator) void {
+        for (self.reactions) |*r| r.deinit();
+        self.allocator.free(self.reactions);
+        self.* = undefined;
+    }
+
+    /// A molecule for the network, with its name for `include_names`.
+    pub const Input = struct {
+        mol: *Mol,
+        name: ?[]const u8 = null,
+    };
+
+    /// `CreateScaffoldNetwork`: the network of the molecules. Fails when
+    /// neither scaffolds with nor without attachments are asked for.
+    pub fn create(self: *const Generator, allocator: Allocator, inputs: []const Input) (Error || error{NothingIncluded})!Network {
+        var net = Network.init(allocator);
+        errdefer net.deinit();
+        try self.update(&net, inputs);
+        return net;
+    }
+
+    /// `UpdateScaffoldNetwork`: adds molecules to an existing network.
+    pub fn update(self: *const Generator, net: *Network, inputs: []const Input) (Error || error{NothingIncluded})!void {
+        if (!self.params.include_scaffolds_with_attachments and !self.params.include_scaffolds_without_attachments) {
+            return error.NothingIncluded;
+        }
+        for (inputs) |in| try self.addMol(net, in);
+    }
+
+    fn addMol(self: *const Generator, net: *Network, in: Input) Error!void {
+        const p = self.params;
+        var arena_state = std.heap.ArenaAllocator.init(net.allocator);
+        defer arena_state.deinit();
+        const a = arena_state.allocator();
+
+        var ismi: []const u8 = try smilesOf(a, in.mol);
+        if (p.include_names) {
+            if (in.name) |nm| ismi = try std.fmt.allocPrint(a, "{s} {s}", .{ ismi, nm });
+        }
+        var fmol = try flatten(a, in.mol, p);
+        if (p.prune_before_fragmenting) fmol = try scaffold.murckoScaffold(a, &fmol);
+        var touched: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
+        const fsmi = try smilesOf(a, &fmol);
+
+        if (!std.mem.eql(u8, ismi, fsmi)) {
+            const iidx = try net.addNode(ismi, true);
+            const fidx = try net.addNode(fsmi, true);
+            if (p.collect_mol_counts) {
+                try touched.put(a, iidx, {});
+                try touched.put(a, fidx, {});
+            }
+            try net.addEdge(.{ .begin = iidx, .end = fidx, .type = .initialize });
+            if (p.include_generic_scaffolds) {
+                try self.addGenerics(a, net, &touched, &fmol, fidx);
+            }
+        } else {
+            const midx = try net.addNode(fsmi, true);
+            if (p.collect_mol_counts) try touched.put(a, midx, {});
+        }
+
+        const frags = try self.getMolFragments(a, &fmol);
+        for (frags) |frag| {
+            // The parent is certain to be in the network already, so its
+            // count is left alone.
+            const iidx = try net.addNode(frag.parent, false);
+            var fm = frag.mol;
+            const lsmi = try smilesOf(a, &fm);
+            const lidx = try net.addNode(lsmi, true);
+            if (p.collect_mol_counts) try touched.put(a, lidx, {});
+            try net.addEdge(.{ .begin = iidx, .end = lidx, .type = .fragment });
+
+            if (p.include_generic_scaffolds) {
+                try self.addGenerics(a, net, &touched, &fm, lidx);
+            }
+            if (p.include_scaffolds_with_attachments and p.include_scaffolds_without_attachments) {
+                // Both kinds are wanted: the one without attachments now.
+                var am = try removeAttachmentPoints(a, &fm);
+                const asmi = try smilesOf(a, &am);
+                const aidx = try net.addNode(asmi, true);
+                if (p.collect_mol_counts) try touched.put(a, aidx, {});
+                try net.addEdge(.{ .begin = lidx, .end = aidx, .type = .remove_attachment });
+                if (p.include_generic_scaffolds) {
+                    try self.addGenerics(a, net, &touched, &am, aidx);
+                }
+            }
+        }
+        if (p.collect_mol_counts) {
+            const keys = touched.keys();
+            std.mem.sort(usize, keys, {}, std.sort.asc(usize));
+            const max_val = keys[keys.len - 1];
+            if (net.mol_counts.items.len <= max_val) {
+                try net.mol_counts.appendNTimes(net.allocator, 0, max_val + 1 - net.mol_counts.items.len);
+            }
+            for (keys) |k| net.mol_counts.items[k] += 1;
+        }
+    }
+
+    /// The generic node of `m` (node `from`) and, if asked, the generic
+    /// bond node after it.
+    fn addGenerics(
+        self: *const Generator,
+        a: Allocator,
+        net: *Network,
+        touched: *std.AutoArrayHashMapUnmanaged(usize, void),
+        m: *const Mol,
+        from: usize,
+    ) Error!void {
+        const p = self.params;
+        var gmol = try makeGeneric(a, m, true, false);
+        const gsmi = try smilesOf(a, &gmol);
+        const gidx = try net.addNode(gsmi, true);
+        if (p.collect_mol_counts) try touched.put(a, gidx, {});
+        try net.addEdge(.{ .begin = from, .end = gidx, .type = .generic });
+        if (p.include_generic_bond_scaffolds) {
+            var gbmol = try makeGeneric(a, m, true, true);
+            const gbsmi = try smilesOf(a, &gbmol);
+            const gbidx = try net.addNode(gbsmi, true);
+            if (p.collect_mol_counts) try touched.put(a, gbidx, {});
+            if (gidx != gbidx) try net.addEdge(.{ .begin = gidx, .end = gbidx, .type = .generic_bond });
+        }
+    }
+
+    const Fragment = struct { parent: []const u8, mol: Mol };
+
+    /// `getMolFragments`: breadth-first, every fragment the breakers make
+    /// of the molecule and of the fragments already made, each as its
+    /// parent's SMILES and the fragment. A fragment is cut further once,
+    /// however often it appears. All memory is `a`'s.
+    fn getMolFragments(self: *const Generator, a: Allocator, mol: *const Mol) Error![]Fragment {
+        const p = self.params;
+        var res: std.ArrayList(Fragment) = .empty;
+        var queue: std.ArrayList(*Mol) = .empty;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        const first = try a.create(Mol);
+        first.* = try mol.clone(a);
+        try queue.append(a, first);
+        var head: usize = 0;
+        while (head < queue.items.len) : (head += 1) {
+            const wmol = queue.items[head];
+            const parent = try smilesOf(a, wmol);
+            for (self.reactions) |*rxn| {
+                var sets = try rxn.runReactant(a, wmol, 0, .{});
+                for (0..sets.len()) |si| {
+                    const products = sets.get(si);
+                    const n_keep: usize = if (p.keep_only_first_fragment) 1 else 2;
+                    for (products[0..n_keep]) |prod| {
+                        const pm = try a.create(Mol);
+                        pm.* = prod;
+                        if (!p.include_scaffolds_with_attachments) {
+                            // Only scaffolds without attachments: remove
+                            // them here already.
+                            pm.* = try removeAttachmentPoints(a, pm);
+                        }
+                        try sanitizeFragment(a, pm);
+                        const smi = try smilesOf(a, pm);
+                        if (!seen.contains(smi)) {
+                            try queue.append(a, pm);
+                            try seen.put(a, smi, {});
+                        }
+                        try res.append(a, .{ .parent = parent, .mol = pm.* });
+                    }
+                }
+            }
+        }
+        return res.items;
+    }
+};
+
+/// `updateMolProps`: RDKit's `sanitizeMol` of a product. Hydrogen atoms
+/// are left as they are and stereo marks stay, even where they no longer
+/// mean anything.
+fn sanitizeFragment(allocator: Allocator, m: *Mol) sanitize_mod.SanitizeError!void {
+    try sanitize_mod.sanitize(allocator, m, null);
+}
+
+/// Canonical SMILES of `m` as RDKit's `MolToSmiles` writes it: valences
+/// recomputed first, marks that carry no stereo information dropped on a
+/// copy. The caller owns the text.
+pub fn smilesOf(allocator: Allocator, m: *const Mol) Error![]u8 {
+    var copy = try m.clone(allocator);
+    defer copy.deinit();
+    try valence.update(&copy, false, null);
+    const marked = try allocator.alloc(bool, copy.numAtoms());
+    defer allocator.free(marked);
+    for (copy.atoms.items, marked) |a, *flag| flag.* = a.chiral_tag != .none;
+    try stereo.cleanup(allocator, &copy);
+    // A mark that goes takes the hydrogen it needed with it: RDKit's
+    // `assignStereochemistry` (issue 194) gives a lone explicit hydrogen on
+    // an uncharged, non-aromatic atom back to the valence model.
+    for (copy.atoms.items, marked, 0..) |*a, flag, i| {
+        if (!flag or a.chiral_tag != .none) continue;
+        if (a.explicit_hs == 1 and a.formal_charge == 0 and !a.is_aromatic) {
+            a.explicit_hs = 0;
+            a.no_implicit = false;
+            try valence.updateAtom(&copy, @intCast(i), false);
+        }
+    }
+    return smiles_writer.write(allocator, &copy, .{});
+}
+
+/// `flattenMol`: the largest fragment (`flatten_keep_largest`), without
+/// isotopes and chirality as the parameters say. Atoms that lose a chiral
+/// tag and had their hydrogen count fixed (C, N, P, S) get it back from
+/// the valence model.
+pub fn flatten(allocator: Allocator, mol: *const Mol, params: Params) Error!Mol {
+    var res = if (params.flatten_keep_largest)
+        try standardize.largestFragment(allocator, mol, .{})
+    else
+        try mol.clone(allocator);
+    errdefer res.deinit();
+    for (res.atoms.items) |*atom| {
+        if (params.flatten_isotopes) atom.isotope = 0;
+        if (params.flatten_chirality and atom.chiral_tag != .none) {
+            atom.chiral_tag = .none;
+            const z = atom.atomic_num;
+            if (atom.no_implicit and (z == 6 or z == 7 or z == 15 or z == 16)) {
+                atom.no_implicit = false;
+                atom.explicit_hs = 0;
+            }
+        }
+    }
+    if (params.flatten_chirality) {
+        for (res.bonds.items) |*b| {
+            b.dir = .none;
+            b.stereo = .none;
+        }
+        try res.pruneStereoGroups();
+    }
+    return res;
+}
+
+/// `makeScaffoldGeneric` of the network code: with `do_atoms` every atom
+/// becomes a dummy (atomic number 0, no isotope, no fixed hydrogens; charge
+/// and the rest stay), with `do_bonds` every bond a single bond between
+/// atoms that are no longer aromatic. Not the same as
+/// `scaffold.genericScaffold`, which makes carbons.
+pub fn makeGeneric(allocator: Allocator, mol: *const Mol, do_atoms: bool, do_bonds: bool) Allocator.Error!Mol {
+    var res = try mol.clone(allocator);
+    errdefer res.deinit();
+    if (do_atoms) {
+        for (res.atoms.items) |*atom| {
+            atom.atomic_num = 0;
+            atom.explicit_hs = 0;
+            atom.no_implicit = false;
+            atom.isotope = 0;
+        }
+    }
+    if (do_bonds) {
+        for (res.bonds.items) |*b| {
+            b.order = .single;
+            b.is_aromatic = false;
+            res.atoms.items[b.begin].is_aromatic = false;
+            res.atoms.items[b.end].is_aromatic = false;
+        }
+    }
+    res.invalidateRings();
+    return res;
+}
+
+/// `removeAttachmentPoints`: removes the dummy atoms with one bond. An
+/// aromatic heteroatom that loses one gets a fixed hydrogen.
+pub fn removeAttachmentPoints(allocator: Allocator, mol: *const Mol) Allocator.Error!Mol {
+    var work = try mol.clone(allocator);
+    defer work.deinit();
+    const remove = try allocator.alloc(bool, mol.numAtoms());
+    defer allocator.free(remove);
+    @memset(remove, false);
+    for (mol.atoms.items, 0..) |atom, i| {
+        if (atom.atomic_num != 0 or mol.degree(@intCast(i)) != 1) continue;
+        const nbr_idx = mol.neighbor(@intCast(i), mol.bondsOf(@intCast(i))[0]);
+        const nbr = &work.atoms.items[nbr_idx];
+        if (nbr.is_aromatic and nbr.atomic_num > 0 and nbr.atomic_num != 6) {
+            nbr.no_implicit = true;
+            nbr.explicit_hs = 1;
+        }
+        remove[i] = true;
+    }
+    return scaffold.withoutAtoms(allocator, &work, remove);
+}
+
+/// A scaffold network: parallel `nodes`, `counts` and `mol_counts` plus
+/// the `edges` between node indices. `mol_counts` may be shorter than
+/// `nodes` (RDKit's is): a missing entry is 0.
+pub const Network = struct {
+    allocator: Allocator,
+    /// Canonical SMILES (with the name appended when asked for).
+    nodes: std.ArrayList([]u8) = .empty,
+    counts: std.ArrayList(u32) = .empty,
+    mol_counts: std.ArrayList(u32) = .empty,
+    edges: std.ArrayList(Edge) = .empty,
+    node_index: std.StringHashMapUnmanaged(usize) = .empty,
+    edge_set: std.AutoHashMapUnmanaged(Edge, void) = .empty,
+
+    pub fn init(allocator: Allocator) Network {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Network) void {
+        for (self.nodes.items) |n| self.allocator.free(n);
+        self.nodes.deinit(self.allocator);
+        self.counts.deinit(self.allocator);
+        self.mol_counts.deinit(self.allocator);
+        self.edges.deinit(self.allocator);
+        self.node_index.deinit(self.allocator);
+        self.edge_set.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    /// `addEntryIfMissing` for nodes: the index of `smiles`, added when
+    /// it is new. With `count`, the node's count is raised by one (and
+    /// starts at 0); without, a new node gets no count entry, as in RDKit.
+    fn addNode(self: *Network, smiles: []const u8, count: bool) Allocator.Error!usize {
+        if (self.node_index.get(smiles)) |idx| {
+            if (count) self.counts.items[idx] += 1;
+            return idx;
+        }
+        const owned = try self.allocator.dupe(u8, smiles);
+        errdefer self.allocator.free(owned);
+        const idx = self.nodes.items.len;
+        try self.nodes.append(self.allocator, owned);
+        errdefer _ = self.nodes.pop();
+        try self.node_index.put(self.allocator, owned, idx);
+        if (count) {
+            try self.counts.append(self.allocator, 0);
+            self.counts.items[idx] += 1;
+        }
+        return idx;
+    }
+
+    fn addEdge(self: *Network, e: Edge) Allocator.Error!void {
+        const gop = try self.edge_set.getOrPut(self.allocator, e);
+        if (gop.found_existing) return;
+        try self.edges.append(self.allocator, e);
+    }
+
+    /// How many input molecules reached node `i`.
+    pub fn molCount(self: *const Network, i: usize) u32 {
+        return if (i < self.mol_counts.items.len) self.mol_counts.items[i] else 0;
+    }
+};
+
+/// `CreateScaffoldNetwork` with the default parameters.
+pub fn createDefault(allocator: Allocator, inputs: []const Generator.Input) (InitError || Error || error{NothingIncluded})!Network {
+    var gen = try Generator.init(allocator, .{});
+    defer gen.deinit();
+    return gen.create(allocator, inputs);
+}
+
+// ---------------------------------------------------------------------------
+
+const testing = std.testing;
+const root = @import("root.zig");
+
+fn parse(smiles: []const u8) !Mol {
+    return root.parseSmiles(testing.allocator, smiles, .{});
+}
+
+test "flatten keeps the largest fragment and drops stereo and isotopes" {
+    var m = try parse("[13CH3][C@H](F)c1ccccc1.[Na+].[Cl-]");
+    defer m.deinit();
+    var f = try flatten(testing.allocator, &m, .{});
+    defer f.deinit();
+    const text = try smilesOf(testing.allocator, &f);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("CC(F)c1ccccc1", text);
+}
+
+test "remove attachment points" {
+    var m = try parse("*c1cc[nH]c1*");
+    defer m.deinit();
+    var r = try removeAttachmentPoints(testing.allocator, &m);
+    defer r.deinit();
+    const text = try smilesOf(testing.allocator, &r);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("c1cc[nH]c1", text);
+}
+
+/// Compares a network with RDKit's, node by node in RDKit's order: node
+/// texts are compared after zchem's canonicalization of RDKit's.
+fn expectNetwork(
+    net: *const Network,
+    nodes: []const []const u8,
+    counts: []const u32,
+    mol_counts: []const u32,
+    edges: []const struct { usize, usize, EdgeType },
+) !void {
+    try testing.expectEqual(nodes.len, net.nodes.items.len);
+    for (nodes, net.nodes.items, 0..) |want, got, i| {
+        if (want[0] == '=') {
+            // zchem's own text, for generic nodes: it keeps dummy atoms
+            // aromatic, which a reader would not.
+            testing.expectEqualStrings(want[1..], got) catch |err| {
+                std.debug.print("node {d}\n", .{i});
+                return err;
+            };
+            continue;
+        }
+        var m = try parse(want);
+        defer m.deinit();
+        const text = try smilesOf(testing.allocator, &m);
+        defer testing.allocator.free(text);
+        testing.expectEqualStrings(text, got) catch |err| {
+            std.debug.print("node {d}\n", .{i});
+            return err;
+        };
+    }
+    try testing.expectEqualSlices(u32, counts, net.counts.items);
+    try testing.expectEqualSlices(u32, mol_counts, net.mol_counts.items);
+    try testing.expectEqual(edges.len, net.edges.items.len);
+    for (edges, net.edges.items) |want, got| {
+        try testing.expectEqual(want[0], got.begin);
+        try testing.expectEqual(want[1], got.end);
+        try testing.expectEqual(want[2], got.type);
+    }
+}
+
+// Expected values below: RDKit 2025.9.1 (2026.09.2's MurckoDecompose raises,
+// which breaks every network that prunes).
+test "default network of two molecules" {
+    var a = try parse("O=C(C)Oc1ccccc1C(=O)O");
+    defer a.deinit();
+    var b = try parse("c1ccccc1CCN");
+    defer b.deinit();
+    var net = try createDefault(testing.allocator, &.{ .{ .mol = &a }, .{ .mol = &b } });
+    defer net.deinit();
+    try expectNetwork(
+        &net,
+        &.{ "CC(=O)Oc1ccccc1C(=O)O", "c1ccccc1", "=*:1:*:*:*:*:*1", "NCCc1ccccc1" },
+        &.{ 1, 2, 2, 1 },
+        &.{ 1, 2, 2, 1 },
+        &.{ .{ 0, 1, .initialize }, .{ 1, 2, .generic }, .{ 3, 1, .initialize } },
+    );
+}
+
+test "BRICS network" {
+    var m = try parse("c1ccccc1Oc1ncccc1");
+    defer m.deinit();
+    var gen = try Generator.init(testing.allocator, Params.brics());
+    defer gen.deinit();
+    var net = try gen.create(testing.allocator, &.{.{ .mol = &m }});
+    defer net.deinit();
+    try expectNetwork(
+        &net,
+        &.{ "c1ccc(Oc2ccccn2)cc1", "[3*]Oc1ccccc1", "=***:1:*:*:*:*:*1", "Oc1ccccc1", "=**:1:*:*:*:*:*1", "[14*]c1ccccn1", "c1ccncc1", "=*:1:*:*:*:*:*1", "[3*]Oc1ccccn1", "Oc1ccccn1", "[16*]c1ccccc1", "c1ccccc1", "[3*]O[3*]", "***", "O", "*" },
+        &.{ 1, 1, 2, 1, 6, 2, 2, 4, 1, 1, 2, 2, 2, 2, 2, 2 },
+        &.{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 },
+        &.{
+            .{ 0, 1, .fragment },  .{ 1, 2, .generic },   .{ 1, 3, .remove_attachment },   .{ 3, 4, .generic },
+            .{ 0, 5, .fragment },  .{ 5, 4, .generic },   .{ 5, 6, .remove_attachment },   .{ 6, 7, .generic },
+            .{ 0, 8, .fragment },  .{ 8, 2, .generic },   .{ 8, 9, .remove_attachment },   .{ 9, 4, .generic },
+            .{ 0, 10, .fragment }, .{ 10, 4, .generic },  .{ 10, 11, .remove_attachment }, .{ 11, 7, .generic },
+            .{ 1, 12, .fragment }, .{ 12, 13, .generic }, .{ 12, 14, .remove_attachment }, .{ 14, 15, .generic },
+            .{ 1, 10, .fragment }, .{ 8, 12, .fragment }, .{ 8, 5, .fragment },
+        },
+    );
+}
+
+test "generic bond scaffolds without attachments" {
+    var m = try parse("C1CC1c1ccc(N)cc1");
+    defer m.deinit();
+    var gen = try Generator.init(testing.allocator, .{ .include_generic_bond_scaffolds = true, .include_scaffolds_with_attachments = false });
+    defer gen.deinit();
+    var net = try gen.create(testing.allocator, &.{.{ .mol = &m }});
+    defer net.deinit();
+    try expectNetwork(
+        &net,
+        &.{ "Nc1ccc(C2CC2)cc1", "c1ccc(C2CC2)cc1", "=*1**1*:1:*:*:*:*:*1", "*1**1*1*****1", "C1CC1", "*1**1", "c1ccccc1", "=*:1:*:*:*:*:*1", "*1*****1" },
+        &.{ 1, 1, 1, 1, 1, 2, 1, 1, 1 },
+        &.{ 1, 1, 1, 1, 1, 1, 1, 1, 1 },
+        &.{ .{ 0, 1, .initialize }, .{ 1, 2, .generic }, .{ 2, 3, .generic_bond }, .{ 1, 4, .fragment }, .{ 4, 5, .generic }, .{ 1, 6, .fragment }, .{ 6, 7, .generic }, .{ 7, 8, .generic_bond } },
+    );
+}
+
+test "a network needs some kind of scaffold" {
+    var gen = try Generator.init(testing.allocator, .{ .include_scaffolds_with_attachments = false, .include_scaffolds_without_attachments = false });
+    defer gen.deinit();
+    try testing.expectError(error.NothingIncluded, gen.create(testing.allocator, &.{}));
+    try testing.expectError(error.BadBondBreaker, Generator.init(testing.allocator, .{ .bond_breakers = &.{"[C:1][C:2]>>[C:1].[C:2].[O]"} }));
+}

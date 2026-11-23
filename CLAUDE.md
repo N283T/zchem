@@ -112,6 +112,21 @@ as relevant.
   coordinates (RDKit's `setTerminalAtomCoords`); `zchem addhs`
 - `scripts/compare_3d.py` — 3D descriptors, RMSD, hydrogen placement and
   conformer sets against RDKit
+- `src/usr.zig` — USR and USRCAT (`usr`, `usrcat` with a compiled
+  `Model`, `score`, the distance-distribution helpers); `zchem usr`,
+  `zchem usrscore`
+- `src/shape.zig` — `Grid` (RDKit's `UniformGrid3D`), `encodeShape`,
+  `tanimotoDist`, `tverskyIndex`, `protrudeDist` on molecules as placed,
+  `orientedTanimotoDist`; `zchem shape`
+- `src/mol_transforms.zig` — centroid, principal axes,
+  `computeCanonicalTransform` / `canonicalizeConformer` (Eigen's solver
+  repeated for RDKit's axis signs), bond length, angle and dihedral getters
+  and setters; `zchem orient`, `zchem setgeom`
+- `src/scaffold_network.zig` — `Generator` (compiled `Params` with
+  RDKit's defaults, `Params.brics()`), `Network` (nodes, counts,
+  mol_counts, edges); `zchem network`
+- `scripts/compare_shape.py` — USR/USRCAT, shape distances, transforms and
+  scaffold networks against RDKit
 - `src/tfd.zig` — torsion fingerprints (`zchem.tfd`, RDKit's
   `TorsionFingerprints.py` function by function): `torsionLists`,
   `torsionAngles`, `torsionWeights`, `tfd`, `tfdBetweenConformers`,
@@ -137,9 +152,25 @@ as relevant.
   writers; each has a `Reader` for files with several records and is
   wired into `zchem convert` (`--charge` for XYZ, `--keep-hs`)
 - `src/depict.zig` — 2D coordinate generation (`compute2DCoords`); the
-  Molfile writer uses it for molecules without coordinates
+  Molfile writer uses it for molecules without coordinates.
+  `depict.Options.fixed` lays a fragment out around atoms with given
+  coordinates (ring systems containing some are fitted to them as rigid
+  bodies; clean-up never moves them)
+- `src/depict_align.zig` — depictions that follow a reference:
+  `generateMatching` (RDKit's `GenerateDepictionMatching2DStructure`),
+  `matchStructure`/`matchQuery`, `alignDepiction` (`AlignDepict`),
+  `straighten` (`StraightenDepiction`, bonds on multiples of 30 degrees)
 - `src/svg.zig` — structure drawings as SVG (`svg.write`): Kekule bonds,
-  wedges from `coord_stereo.wedgesFromChiralTags`, labels, highlight
+  wedges from `coord_stereo.wedgesFromChiralTags`, labels, highlight.
+  Optional (default off, plain output byte-identical): atom/bond indices,
+  notes, CIP and enhanced stereo labels, wavy bonds, per-atom highlights,
+  legend, fixed size (`render` is the one place that lays a drawing out;
+  a fixed size puts the legend in a band of its own, `emitFixed`).
+  `writeGrid` (`MolsToGridImage`), `writeReaction` (`ReactionToImage`),
+  `weightHighlights` (circles for per-atom weights)
+- `src/depict_cli.zig` — what `zchem depict` does with each input line
+  (drawing, `--align-to`, `--grid`, `--reaction`, `--molfile`, `--weights`);
+  `main.zig` only reads the options
 - `src/coord_stereo.zig` — stereo from wedges and coordinates, and wedges
   from chiral tags
 - `src/builder.zig` — `build`: molecule from atom and bond tables (and 3D
@@ -225,6 +256,29 @@ as relevant.
 - `src/scaffold.zig` — Murcko scaffold (`MurckoDecompose` plus the repairs of
   `GetScaffoldForMol`) and `genericScaffold` (`MakeScaffoldGeneric`); the CLI
   is `zchem scaffold [--generic]`
+- `src/rgroup.zig` — `replaceCore`, `replaceSidechains`, `deleteSubstructs`,
+  `replaceSubstructs` (RDKit's ChemTransforms; `zchem replace MODE QUERY`)
+  and `extract`, the sub-molecule helper with dummies in place of cut bonds
+  that the modules below use
+- `src/rgroup_decomp.zig` — R-group decomposition for one core
+  (`Core.fromMol`/`fromSmarts`, `decompose`; `zchem rgd CORE`): RDKit's
+  GreedyChunks strategy and Match score, ported with their quirks
+- `src/mmpa.zig` — matched molecular pair fragmentation (`fragmentMol`,
+  `zchem mmpa`), RDKit's `rdMMPA.FragmentMol`
+- `src/resonance.zig` — resonance structures (`enumerate`,
+  `zchem resonance`), a port of RDKit's `ResonanceMolSupplier`
+- `scripts/compare_rgroups.py` — the four above against RDKit
+- `src/molhash.zig` — RDKit's `rdMolHash` (`hash`, `Function`, `Model` for
+  the compiled bond-flag patterns the v2 tautomer hashes use): every
+  function as a string, SMILES-like ones written by zchem's canonical writer
+  (explicit hydrogens, radicals, `_h_q` suffixes); the CLI is `zchem molhash`.
+  `stereo.cleanupWith(.{ .dummy_centers = true })` keeps the marks RDKit
+  keeps on dummy atoms (see "Molecular hashes" in `docs/rdkit-differences.md`)
+- `src/reghash.zig` — `RegistrationHash`: `getMolLayers` (canonical CXSMILES,
+  formula, no-stereo SMILES, tautomer hashes with and without stereo,
+  escape, SGroup data `[]`), `Layers.hash(scheme)` (SHA1); `zchem reghash`
+- `src/json.zig` — MolInterchange JSON (`parse` into a `Document` of
+  `Entry`, `Writer`/`write`); `zchem convert --in json --out json`
 - `src/filter_catalog.zig` — `Catalog` (RDKit's `FilterCatalog` with its
   built-in sets PAINS A/B/C, BRENK, NIH, ZINC, seven ChEMBL alert sets): the
   tables are `src/filter_data/*.tsv` (generated by
@@ -262,6 +316,9 @@ as relevant.
   `fingerprint.pattern`, `fingerprint.rdkit` and `fingerprint.maccs`
 - `scripts/compare_scaffold.py` — Murcko and generic scaffolds against RDKit
   (the oracle is RDKit 2025.9.1 because 2026.09.2's `MurckoDecompose` raises)
+- `scripts/compare_molhash.py` — `molhash`, `reghash` and JSON against RDKit:
+  per-function hash strings, class partitions over generated variants, JSON
+  round trips (InChI, coordinates)
 - `src/fingerprint_atompair.zig`, `src/fingerprint_torsion.zig` — atom-pair
   and topological-torsion fingerprints (RDKit's generators: count
   simulation, hashed and unfolded counts), `fingerprint.atom_pair` and
@@ -306,6 +363,25 @@ as relevant.
   `zchem.reaction`
 - `scripts/compare_reactions.py` — differential test of `zchem react` and
   `zchem standardize --normalize` against RDKit
+- `src/reaction_io.zig` — `ChemicalReaction`: reaction templates (agents
+  included) as RDKit keeps them, read from reaction SMARTS or SMILES,
+  written as `ReactionToSmarts` / `ReactionToSmiles`; `compile` gives a
+  `reaction.Reaction` (SMARTS reactions compile from their own text)
+- `src/reaction_mdl.zig` — RXN blocks (V2000, V3000) and RD files, after
+  RDKit's `MDLParser.cpp` and `ReactionWriter.cpp`
+- `src/reaction_utils.zig` — `RemoveUnmapped*Templates`,
+  `RemoveAgentTemplates`, `getReactingAtoms`, template matching
+  (`IsMoleculeReactant/ProductOfReaction`, `HasReactionSubstructMatch`),
+  `reduceProductToSideChains`, `sanitizeRxn`
+- `src/reaction_fingerprint.zig` — difference and structural reaction
+  fingerprints (`ReactionFingerprints.cpp`, RDKit's default parameters)
+- `src/reaction_enumerate.zig` — `enumerateLibraryFromReaction` and
+  `Enumerator` (RDKit's `EnumerateLibrary`: cartesian, random and
+  random-all-building-blocks strategies with RDKit's random generator)
+- `src/cli_rxn.zig` — `zchem rxn` (convert, reacting-atoms, roles,
+  has-match, side-chains, fp, enumerate)
+- `scripts/compare_reaction_extras.py` — differential test of `zchem rxn`
+  against `rdChemReactions`
 - `scripts/gen_salt_set.py` — salts and charged variants of CCD molecules,
   the second test set of `compare_standardize.py`
 - `scripts/compare_standardize.py` — differential test of `zchem
@@ -354,6 +430,8 @@ as relevant.
 - `scripts/compare_molfile.py` — the same for Molfile reading and writing
 - `scripts/compare_formats.py` — XYZ, PDB and Mol2 reading (and bond
   perception) against RDKit-embedded molecules and `rdDetermineBonds`
+- `scripts/compare_depict_align.py` — `--align-to`: scaffold atoms at the
+  reference coordinates, InChI unchanged (see "Validation")
 - `scripts/compare_cxsmiles.py` — CXSMILES with random stereo groups and 2D
   or 3D coordinates, written by RDKit, read and written back by zchem
 - `scripts/compare_ccd.py` — `zchem ccd` against ccd2rdmol + RDKit and the
@@ -428,6 +506,32 @@ so the metal is or is not in a ring) and one bicyclic pseudo-asymmetric ring
 carbon; see `docs/rdkit-differences.md`. RDKit 2026.09.2's own
 `MurckoDecompose` raises, so the script runs RDKit 2025.9.1 in a child
 process for the oracle.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_molhash.py work/ccd_openeye.smi --parts hashes --limit 15000
+uv run scripts/compare_molhash.py work/ccd_openeye.smi --parts partition,reghash,json \
+    --limit 8000 --variants 2500 --json-limit 2000
+```
+
+Molecular hashes, registration hash and JSON against RDKit 2026.09.2, on
+organic molecules (no metals, up to 60 heavy atoms). `hashes`: zchem's hash
+read and written by RDKit against RDKit's; `unreadable` and `rdkit_err` must
+be 0, and `differ` is 0 for the formula, counts, charge, small-world and
+Arthor hashes and a handful (at most 30 of 15,000) for the others, all at
+stereocentres where the canonical SMILES already differ; `rd_order` counts
+molecules whose RDKit hash depends on the atom order (about 420 for Murcko
+and Regioisomer), `dir_text` v2 hashes whose text has direction marks.
+`partition`: molecules plus variants (shuffles, tautomers, protomers,
+stereoisomers) put into classes by each toolkit's hash must give the same
+classes; `z_order` (zchem's hash changing with the atom order) must stay 0
+(one molecule, a triazolium whose canonical SMILES depends on the order, is
+known). `reghash`: the same for the registration hash with three schemes and
+both tautomer hashes, with enhanced stereo groups on some variants. `json`:
+`inchi_roundtrip`, `coords`, `zchem_fail` must be 0; `smiles_to_json_inchi`
+(3) and `groups_differ` (2) are macrocycle double bonds. See "Molecular
+hashes" in `docs/rdkit-differences.md` for every difference. A bigger run
+takes about twenty minutes.
 
 ```bash
 uv run scripts/compare_filters.py work/ccd_openeye.smi
@@ -615,6 +719,38 @@ in `docs/rdkit-differences.md`). For the conformer sets (200 molecules,
 `stereo_changed` and `embed_failed` must stay at 0.
 
 ```bash
+uv run scripts/compare_shape.py --brief work/ccd_openeye.smi
+```
+
+1,500 organic molecules with at most 40 heavy atoms (about four minutes):
+RDKit embeds two conformers each, both toolkits read the same SD files.
+`usr`, `usr_score`, `usrcat_score`, `tanimoto_*`, `tversky`, `protrude`,
+`shape_options_*`, `canonicalize*`, `set_*` and `network_*` must stay at 0
+(`network_nodes` at 1 for the `no_flatten` set, `usrcat` at 0 with its
+`_hypervalent_s` and `_ill_conditioned` counts informational; see "USR,
+shape comparison, molecule transforms and scaffold networks" in
+`docs/rdkit-differences.md`). The scaffold networks are compared with
+RDKit 2025.9.1, run in a child process, because 2026.09.2's
+`MurckoDecompose` raises.
+
+```bash
+uv run scripts/compare_depict_align.py work/ccd_openeye.smi --groups 400 --max-group 12 --min-group 2
+```
+
+Molecules that share a Murcko scaffold are drawn with `zchem depict
+--molfile --align-to SCAFFOLD`. `core` (scaffold atoms not at the reference
+coordinates), `rd_fail` and `inchi` must stay at 0, except that `core` lists
+the molecules whose scaffold has a stereo double bond drawn the other way
+round in the reference (2 on the CCD: they get their own layout, and their
+InChI is right). `no_match` is RDKit not finding the scaffold in the block
+(aromaticity differences, 12 on the CCD). `close_atoms` counts bridged cages
+(adamantane substituents, 5) and is informational. `svg.zig` tests include a
+byte-exact drawing of ethanol: a plain drawing must not change, so check
+`zchem depict` output of a few hundred molecules before and after a change
+to it. There is no oracle for drawings; render some to PNG
+(`uv run --with resvg-py`, `svg_string=`) and look at them.
+
+```bash
 zig build -Doptimize=ReleaseSafe
 uv run scripts/compare_torsions.py work/ccd_openeye.smi --parts tfd,matrix
 ```
@@ -747,6 +883,42 @@ system that has no aromatic form; see "Reactions" in
 each toolkit takes the product that sorts first in its own canonical
 SMILES. The script takes about ten minutes; `--limit 3000` gives a quick
 check in two.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_rgroups.py work/ccd_openeye.smi --groups 300 --limit-subst 3000 --limit-mmpa 3000 --limit-resonance 20000
+```
+
+Core replacement, R-group decomposition, MMPA and resonance against RDKit
+on organic CCD molecules (about eight minutes). Every `self` must stay at
+0 except resonance (1: a charged fused ring written in the Kekulé form found
+first). replace: `core_nolabel`, `delete`, `subst_all`, `subst` 0;
+`subst*_stereo` are RDKit's inverted centres (`*_wrong` only methoxy cases
+where RDKit's reaction disagrees too); `core`/`sidechains` only label
+numbers. rgd: `unmatched` and `rgroups` 0; `rows` (18 of 300) are RDKit
+tie breaks by match order and core double-bond stereo. mmpa: everything
+in `pairs` must be `rd_dedup` (RDKit merges results by a hash) or `stereo`
+(P/S marks). resonance: `only_rd` 0; `only_z` diazo compounds and other
+structures RDKit's walk order drops. See "Core replacement" and the
+following sections of `docs/rdkit-differences.md`.
+
+```bash
+uv run scripts/compare_reaction_extras.py --brief work/ccd_openeye.smi --limit 3000 --rdkit-src ~/ghq/github.com/rdkit/rdkit
+```
+
+Reaction files, utilities, fingerprints and enumeration on organic
+molecules. Every `io` line (`smarts`, `smiles`, `rxn`, `rxn3000`,
+`rxn_sep`, `rxn3000_sep`, `files_*`) must have `differ`, `z_fail` and
+`rd_fail` at 0 (`rd_loss`: RDKit's own V3000 round trip loses a radical).
+The utility lines must have `differ` and `z_fail` at 0; `rd_aromatized` (2)
+and `dummy_stereo` (side chains) are the deliberate differences in
+"Reaction files, utilities, fingerprints and enumeration" in
+`docs/rdkit-differences.md`. `fp_difference`, `fp_structural` and the
+atom-pair and torsion variants must be all `same`; Morgan and RDKit-path
+variants are informational. `enum_*` must be all `same`. The `run_*` lines
+(zchem running reactions read from RXN files and reaction SMILES) are
+informational: RDKit runs RXN reactions without implicit properties.
+The script takes about two minutes.
 
 ```bash
 uv run scripts/compare_mcs.py --brief --rdkit-timeout 20 work/ccd_openeye.smi
