@@ -28,4 +28,49 @@ pub fn build(b: *std.Build) void {
 
     const tests = b.addTest(.{ .root_module = library });
     b.step("test", "Run library tests").dependOn(&b.addRunArtifact(tests).step);
+
+    addPgExtension(b, library, target, optimize);
+}
+
+/// `zig build pg -Dpg-config=/path/to/pg_config`: the PostgreSQL extension
+/// (see `pg/README.md`), built against the server that `pg_config` belongs
+/// to. The files end up in `zig-out/pg`, laid out like an installation:
+/// `lib/zchem.{so,dylib}` and `share/extension/zchem.control`, `zchem--*.sql`.
+fn addPgExtension(
+    b: *std.Build,
+    library: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) void {
+    const step = b.step("pg", "Build the PostgreSQL extension (needs -Dpg-config)");
+    const pg_config = b.option([]const u8, "pg-config", "pg_config of the PostgreSQL to build the extension for") orelse {
+        step.dependOn(&b.addFail("the pg step needs -Dpg-config=/path/to/pg_config").step);
+        return;
+    };
+    const include_dir = std.mem.trim(u8, b.run(&.{ pg_config, "--includedir-server" }), " \r\n");
+
+    const module = b.createModule(.{
+        .root_source_file = b.path("pg/src/glue.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "zchem", .module = library }},
+    });
+    module.addIncludePath(.{ .cwd_relative = include_dir });
+    if (target.result.os.tag == .linux) module.addIncludePath(b.path("pg/src/compat"));
+    module.addCSourceFile(.{
+        .file = b.path("pg/src/zchem_pg.c"),
+        .flags = &.{ "-std=gnu11", "-fno-strict-aliasing", "-fwrapv", "-Wall", "-Wmissing-prototypes" },
+    });
+
+    const lib = b.addLibrary(.{ .name = "zchem", .linkage = .dynamic, .root_module = module });
+    // The server's own symbols are resolved when it loads the module.
+    lib.linker_allow_shlib_undefined = true;
+
+    // PostgreSQL loads `zchem` plus the platform's suffix, without `lib`.
+    const suffix = if (target.result.os.tag.isDarwin()) ".dylib" else target.result.dynamicLibSuffix();
+    const install_lib = b.addInstallFileWithDir(lib.getEmittedBin(), .{ .custom = "pg/lib" }, b.fmt("zchem{s}", .{suffix}));
+    step.dependOn(&install_lib.step);
+    step.dependOn(&b.addInstallFileWithDir(b.path("pg/zchem.control"), .{ .custom = "pg/share/extension" }, "zchem.control").step);
+    step.dependOn(&b.addInstallFileWithDir(b.path("pg/sql/zchem--0.1.sql"), .{ .custom = "pg/share/extension" }, "zchem--0.1.sql").step);
 }

@@ -45,6 +45,11 @@ instead of copying it.
   zigzag, cis/trans double bonds drawn as marked, a clean-up pass for
   collisions. A molecule without coordinates (read from SMILES) is drawn
   when it is written to a Molfile, so its stereo survives
+- A compact binary form of a molecule for storage (`zchem.serialize`)
+- A PostgreSQL extension: `mol`, `qmol` and `bfp` types, substructure search
+  (`@>`, `<@`) and similarity search (`%`, nearest neighbours) with GiST
+  indexes, descriptors and fingerprints as SQL functions; see
+  [pg/README.md](pg/README.md)
 
 ## Command line
 
@@ -173,6 +178,7 @@ Requires Zig 0.16.
 zig build                          # debug build, binary in zig-out/bin/zchem
 zig build -Doptimize=ReleaseFast   # optimized build
 zig build test --summary all       # unit tests
+zig build pg -Dpg-config=$(which pg_config)   # PostgreSQL extension, see pg/README.md
 ```
 
 ## Validation

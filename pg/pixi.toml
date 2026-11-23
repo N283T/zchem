@@ -1,0 +1,13 @@
+[workspace]
+name = "zchem-pg"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+
+# PostgreSQL to build the extension against and to run its tests in.
+# Zig comes from the system, as for the rest of zchem.
+[dependencies]
+postgresql = ">=18,<19"
+
+[tasks]
+build = { cmd = "zig build pg -Doptimize=ReleaseSafe -Dpg-config=$CONDA_PREFIX/bin/pg_config", cwd = ".." }
+test = { cmd = "./test/run.sh", depends-on = ["build"] }
