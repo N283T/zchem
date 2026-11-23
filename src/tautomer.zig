@@ -189,6 +189,13 @@ pub const Options = struct {
     /// tautomers for some spellings of a molecule and 11 for others. With
     /// this off zchem does the same, with its own search order.
     all_mappings: bool = true,
+    /// A diagnostic, not RDKit: match the transforms against every Kekule
+    /// structure of a tautomer that flipping alternating rings reaches (up
+    /// to 64), not only the canonical one. Both toolkits use one Kekule
+    /// structure, each its own canonical one, and where the transforms fit
+    /// only some of them the two sets differ; with this the set contains
+    /// both.
+    all_kekule: bool = false,
 };
 
 pub const Status = enum {
@@ -304,7 +311,6 @@ pub const TautomerEnumerator = struct {
     const Entry = struct {
         smiles: []u8,
         mol: Mol,
-        kekule: ?Mol = null,
         modified_atoms: usize,
         modified_bonds: usize,
         done: bool = false,
@@ -312,7 +318,6 @@ pub const TautomerEnumerator = struct {
         fn deinit(self: *Entry, allocator: Allocator) void {
             allocator.free(self.smiles);
             self.mol.deinit();
-            if (self.kekule) |*k| k.deinit();
         }
     };
 
@@ -396,27 +401,36 @@ pub const TautomerEnumerator = struct {
                 }
                 const key = try allocator.dupe(u8, state.entries.items[i].smiles);
                 defer allocator.free(key);
+                // The Kekule forms the transforms are matched against: the
+                // canonical one, or with `all_kekule` every one.
+                const forms = try kekuleForms(allocator, &state.entries.items[i].mol, if (self.options.all_kekule) 64 else 1);
+                defer {
+                    for (forms) |*f| f.deinit();
+                    allocator.free(forms);
+                }
                 for (self.transforms) |*t| {
                     if (bail_out) break;
-                    const here = state.find(key).index;
-                    const kmol = try kekuleOf(allocator, &state.entries.items[here]);
-                    var target = try substructure.Target.init(allocator, kmol);
-                    defer target.deinit();
-                    var matches = try target.allMatches(allocator, &t.query, if (self.options.all_mappings) .{ .uniquify = false, .max_matches = 10_000 } else .{});
-                    defer matches.deinit();
-                    if (matches.len() == 0) continue;
-                    n_transforms += 1;
-                    for (0..matches.len()) |m| {
-                        if (n_transforms >= self.options.max_transforms) {
-                            status = .max_transforms_reached;
-                            bail_out = true;
-                        } else if (state.entries.items.len >= self.options.max_tautomers) {
-                            status = .max_tautomers_reached;
-                            bail_out = true;
+                    var matched = false;
+                    for (forms) |*kmol| {
+                        var target = try substructure.Target.init(allocator, kmol);
+                        defer target.deinit();
+                        var matches = try target.allMatches(allocator, &t.query, if (self.options.all_mappings) .{ .uniquify = false, .max_matches = 10_000 } else .{});
+                        defer matches.deinit();
+                        if (matches.len() == 0) continue;
+                        if (!matched) n_transforms += 1;
+                        matched = true;
+                        for (0..matches.len()) |m| {
+                            if (n_transforms >= self.options.max_transforms) {
+                                status = .max_transforms_reached;
+                                bail_out = true;
+                            } else if (state.entries.items.len >= self.options.max_tautomers) {
+                                status = .max_tautomers_reached;
+                                bail_out = true;
+                            }
+                            if (bail_out) break;
+                            try self.applyTransform(allocator, &state, mol, kmol, t, matches.get(m));
                         }
                         if (bail_out) break;
-                        const k = state.find(key).index;
-                        try self.applyTransform(allocator, &state, mol, k, t, matches.get(m));
                     }
                 }
                 const here = state.find(key).index;
@@ -439,8 +453,6 @@ pub const TautomerEnumerator = struct {
                     stored.modified_bonds = max_bonds;
                     allocator.free(stored.smiles);
                     stored.smiles = &.{};
-                    if (stored.kekule) |*km| km.deinit();
-                    stored.kekule = null;
                     stored.smiles = smiles_writer.write(allocator, &stored.mol, .{}) catch |err| {
                         stored.mol.deinit();
                         return err;
@@ -469,7 +481,6 @@ pub const TautomerEnumerator = struct {
         const smiles = try allocator.alloc([]u8, n);
         errdefer allocator.free(smiles);
         for (state.entries.items, tautomers, smiles) |*e, *t, *s| {
-            if (e.kekule) |*k| k.deinit();
             t.* = e.mol;
             s.* = e.smiles;
         }
@@ -490,8 +501,7 @@ pub const TautomerEnumerator = struct {
 
     /// One transform at one match of the tautomer at `index`; the product
     /// goes into the table if it is new.
-    fn applyTransform(self: *const TautomerEnumerator, allocator: Allocator, state: *State, mol: *const Mol, index: usize, t: *const Transform, match: []const AtomIdx) Error!void {
-        const kmol = &state.entries.items[index].kekule.?;
+    fn applyTransform(self: *const TautomerEnumerator, allocator: Allocator, state: *State, mol: *const Mol, kmol: *const Mol, t: *const Transform, match: []const AtomIdx) Error!void {
         var product = try kmol.clone(allocator);
         var keep = false;
         defer if (!keep) product.deinit();
@@ -790,16 +800,60 @@ fn countStereo(mol: *const Mol) u32 {
     return n;
 }
 
-/// The Kekule form transforms are matched against: bond orders single and
+/// The Kekule forms transforms are matched against: bond orders single and
 /// double, aromatic flags kept (RDKit: `Kekulize(mol, false, canonical)`).
-/// The Kekule structure is chosen in canonical atom order, so that it does
-/// not depend on how the molecule is numbered.
-fn kekuleOf(allocator: Allocator, e: *TautomerEnumerator.Entry) Error!*Mol {
-    if (e.kekule) |*k| return k;
-    var k = try canonicalKekule(allocator, &e.mol);
-    errdefer k.deinit();
-    e.kekule = k;
-    return &e.kekule.?;
+/// The first is chosen in canonical atom order, so that it does not depend
+/// on how the molecule is numbered. With `limit` above 1 more follow, made
+/// by flipping the double bonds of rings whose bonds alternate, up to
+/// `limit` in all.
+fn kekuleForms(allocator: Allocator, mol: *Mol, limit: usize) Error![]Mol {
+    var forms: std.ArrayList(Mol) = .empty;
+    errdefer {
+        for (forms.items) |*f| f.deinit();
+        forms.deinit(allocator);
+    }
+    var first = try canonicalKekule(allocator, mol);
+    errdefer first.deinit();
+    try forms.append(allocator, first);
+    if (limit > 1) {
+        const info = try mol.ringInfo();
+        var i: usize = 0;
+        while (i < forms.items.len and forms.items.len < limit) : (i += 1) {
+            for (info.bond_rings) |ring| {
+                if (forms.items.len >= limit) break;
+                const base = &forms.items[i];
+                if (ring.len % 2 != 0) continue;
+                var alternates = true;
+                for (ring, 0..) |bi, k| {
+                    const b = base.bonds.items[bi];
+                    const next = base.bonds.items[ring[(k + 1) % ring.len]];
+                    if (!b.is_aromatic or (b.order != .single and b.order != .double) or b.order == next.order) {
+                        alternates = false;
+                        break;
+                    }
+                }
+                if (!alternates) continue;
+                var flipped = try base.clone(allocator);
+                errdefer flipped.deinit();
+                for (ring) |bi| {
+                    const b = &flipped.bonds.items[bi];
+                    b.order = if (b.order == .single) .double else .single;
+                }
+                var seen = false;
+                for (forms.items) |*f| {
+                    var same = true;
+                    for (f.bonds.items, flipped.bonds.items) |x, y| same = same and x.order == y.order;
+                    seen = seen or same;
+                }
+                if (seen) {
+                    flipped.deinit();
+                    continue;
+                }
+                try forms.append(allocator, flipped);
+            }
+        }
+    }
+    return forms.toOwnedSlice(allocator);
 }
 
 fn canonicalKekule(allocator: Allocator, mol: *Mol) Error!Mol {
@@ -879,8 +933,8 @@ const Permuted = struct {
         std.mem.sort(BondIdx, bond_order, ctx, BondKey.lessThan);
         for (bond_order) |bi| {
             const b = mol.bonds.items[bi];
-            const k = ctx.key(bi);
-            const nb = try perm.addBond(k[0], k[1], b.order);
+            // A dative bond keeps its direction.
+            const nb = try perm.addBond(new_of[b.begin], new_of[b.end], b.order);
             perm.bonds.items[nb].is_aromatic = b.is_aromatic;
         }
         return .{ .mol = perm, .new_of = new_of };
