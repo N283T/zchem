@@ -19,6 +19,11 @@ canonical, so zchem reads the atoms in an arbitrary order. zchem reads each
 line and writes canonical CXSMILES (`zchem canon --cx --smiles-dialect
 rdkit`); RDKit reads that back. Checks, per kind:
 
+  rdkit_loss  RDKit reads its own CXSMILES as a molecule with other stereo
+           or groups than the one it wrote: wedges at metals and some
+           bridgeheads in 2D, centres the SMILES left open that the 3D
+           geometry decides (see docs/rdkit-differences.md). Informational;
+           the checks below then accept agreement with either molecule
   zfail    zchem rejects the CXSMILES (the reasons are in the details)
   rfail    RDKit cannot read what zchem wrote
   smiles   RDKit's canonical SMILES (no extensions) of zchem's output
@@ -31,10 +36,11 @@ rdkit`); RDKit reads that back. Checks, per kind:
            every molecule with groups (informational: an entry here
            without one in `groups` is RDKit's)
   members  the stereo groups differ as sets of atoms (kind and members,
-           not numbers), with atoms mapped from zchem's output to RDKit's
-           reading of the input
-  coords   coordinates differ by more than `--tol` after atom mapping, or
-           are missing, or 2D/3D differs
+           not numbers), atoms named by their symmetry class in the
+           constitution, which needs no atom mapping
+  coords   coordinates differ by more than `--tol`, compared within each
+           symmetry class (positions sorted), or are missing, or 2D/3D
+           differs
   self     zchem's canonical CXSMILES of its own output written in a
            shuffled atom order (`--shuffle`) differs from its canonical
            CXSMILES: order independence. The coordinates are left out of
@@ -53,6 +59,7 @@ from __future__ import annotations
 import argparse
 import random
 import subprocess
+import zlib
 import sys
 from collections import Counter
 from pathlib import Path
@@ -63,7 +70,17 @@ from rdkit.Chem import AllChem
 RDLogger.DisableLog("rdApp.*")
 
 KINDS = ("none", "2d", "3d")
-CHECKS = ("zfail", "rfail", "smiles", "groups", "rdcx", "members", "coords", "self")
+CHECKS = (
+    "rdkit_loss",
+    "zfail",
+    "rfail",
+    "smiles",
+    "groups",
+    "rdcx",
+    "members",
+    "coords",
+    "self",
+)
 
 
 def read_smiles(path: Path, limit: int | None) -> list[str]:
@@ -184,117 +201,138 @@ def write_cx(mol: Chem.Mol) -> str | None:
         return None
 
 
-def groups_of(mol: Chem.Mol, mapping: tuple[int, ...] | None = None) -> set[tuple[int, frozenset[int]]]:
-    """Stereo groups as (type, atoms), atoms through `mapping` if given.
+def classes(mol: Chem.Mol) -> list[int]:
+    """Symmetry classes of the constitution: equal for atoms no graph
+    property tells apart, and comparable between two readings of the same
+    molecule."""
+    return list(Chem.CanonicalRankAtoms(mol, breakTies=False, includeChirality=False))
+
+
+def groups_of(mol: Chem.Mol) -> set[tuple[int, tuple[int, ...]]]:
+    """Stereo groups as (type, sorted symmetry classes of the members).
     Absolute groups are merged, as zchem writes them."""
-    out: dict[int, set[int]] = {}
-    res: set[tuple[int, frozenset[int]]] = set()
+    cls = classes(mol)
+    absolute: list[int] = []
+    res: set[tuple[int, tuple[int, ...]]] = set()
     for g in mol.GetStereoGroups():
-        atoms = [mapping[a.GetIdx()] if mapping else a.GetIdx() for a in g.GetAtoms()]
+        members = [cls[a.GetIdx()] for a in g.GetAtoms()]
         if g.GetGroupType() == Chem.StereoGroupType.STEREO_ABSOLUTE:
-            out.setdefault(0, set()).update(atoms)
+            absolute.extend(members)
         else:
-            res.add((int(g.GetGroupType()), frozenset(atoms)))
-    for t, atoms in out.items():
-        res.add((t, frozenset(atoms)))
+            res.add((int(g.GetGroupType()), tuple(sorted(members))))
+    if absolute:
+        res.add((0, tuple(sorted(absolute))))
     return res
 
 
-def coord_deviation(a: Chem.Mol, b: Chem.Mol, mapping: tuple[int, ...]) -> float:
-    ca = a.GetConformer()
-    cb = b.GetConformer()
+def coord_deviation(a: Chem.Mol, b: Chem.Mol) -> float:
+    """Largest coordinate difference after pairing every atom of `a` with
+    the nearest unpaired atom of its symmetry class in `b`, so that no atom
+    mapping is needed."""
+    ca, cb = a.GetConformer(), b.GetConformer()
+    by_class: dict[int, tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]] = {}
+    for mol, conf, side in ((a, ca, 0), (b, cb, 1)):
+        for atom, c in zip(mol.GetAtoms(), classes(mol), strict=True):
+            p = conf.GetAtomPosition(atom.GetIdx())
+            by_class.setdefault(c, ([], []))[side].append((p.x, p.y, p.z))
     worst = 0.0
-    for ib, ia in enumerate(mapping):
-        pa = ca.GetAtomPosition(ia)
-        pb = cb.GetAtomPosition(ib)
-        worst = max(worst, abs(pa.x - pb.x), abs(pa.y - pb.y), abs(pa.z - pb.z))
+    for xs, ys in by_class.values():
+        if len(xs) != len(ys):
+            return float("inf")
+        free = list(ys)
+        for x in xs:
+            dist = [max(abs(x[k] - y[k]) for k in range(3)) for y in free]
+            j = min(range(len(free)), key=dist.__getitem__)
+            worst = max(worst, dist[j])
+            free.pop(j)
     return worst
-
-
-def matches(ref: Chem.Mol, other: Chem.Mol) -> tuple[tuple[int, ...], ...]:
-    """Mappings of `other`'s atoms onto `ref`'s, as atom index tuples
-    indexed by `other`'s atoms."""
-    params = Chem.SubstructMatchParameters()
-    params.useChirality = False
-    params.uniquify = False
-    params.maxMatches = 2000
-    try:
-        return ref.GetSubstructMatches(other, params)
-    except Exception:  # noqa: BLE001
-        return ()
 
 
 def compare_kind(
     kind: str,
-    items: list[tuple[int, Chem.Mol, str]],
+    items: list[tuple[int, Chem.Mol, str, Chem.Mol]],
     smiles: list[str],
     args: argparse.Namespace,
     stats: Counter[str],
     failures: dict[str, list[str]],
 ) -> None:
-    """`items` are (molecule index, RDKit's reading of the input, input CXSMILES)."""
+    """`items` are (molecule index, RDKit's reading of the input, input
+    CXSMILES, the molecule RDKit wrote)."""
 
     def fail(check: str, row: str) -> None:
         stats[f"{kind}_{check}"] += 1
         failures.setdefault(f"{kind}.{check}", []).append(row)
 
-    lines = [cx for _, _, cx in items]
+    lines = [cx for _, _, cx, _ in items]
     z_out, z_err = zchem_canon(args.zchem, lines, [])
     # Order independence: zchem's own output in a shuffled atom order.
     shuffled_in = [z if z is not None else "C" for z in z_out]
     z_shuf, _ = zchem_canon(args.zchem, shuffled_in, ["--shuffle", str(args.seed)])
     z_back, _ = zchem_canon(args.zchem, [z if z is not None else "C" for z in z_shuf], [])
 
-    for k, (i, ref, cx) in enumerate(items):
+    for k, (i, read, cx, src) in enumerate(items):
         stats[f"{kind}_total"] += 1
+        # Where RDKit's reading of its own drawing lost stereo, the molecule
+        # it wrote is the reference. A 3D geometry decides the stereo on
+        # reading (in both toolkits), so there RDKit's reading stays the
+        # reference.
+        ref = read
+        if group_canon(read) != group_canon(src):
+            fail(
+                "rdkit_loss",
+                f"{smiles[i]}\t{cx}\t{group_canon(src)}\t{group_canon(read)}",
+            )
+            if kind != "3d":
+                ref = src
         z = z_out[k]
         if z is None:
             fail("zfail", f"{smiles[i]}\t{cx}\t{z_err.get(k, '')}")
             continue
         if z_back[k] is None or without_coords(z_back[k]) != without_coords(z):
-            fail("self", f"{cx}\t{z}\t{z_shuf[k]}\t{z_back[k]}")
+            fail("self", f"{smiles[i]}\t{cx}\t{z}\t{z_shuf[k]}\t{z_back[k]}")
         back = Chem.MolFromSmiles(z)
         if back is None:
-            fail("rfail", f"{cx}\t{z}")
+            fail("rfail", f"{smiles[i]}\t{cx}\t{z}")
             continue
+        # With a loss, agreeing with either reading is fine.
+        if ref is read and group_canon(back) == group_canon(src):
+            ref = src
+        elif ref is src and group_canon(back) == group_canon(read):
+            ref = read
         relative = any(g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE for g in ref.GetStereoGroups())
         if not relative and Chem.MolToSmiles(back) != Chem.MolToSmiles(ref):
             fail(
                 "smiles",
-                f"{cx}\t{z}\t{Chem.MolToSmiles(ref)}\t{Chem.MolToSmiles(back)}",
+                f"{smiles[i]}\t{cx}\t{z}\t{Chem.MolToSmiles(ref)}\t{Chem.MolToSmiles(back)}",
             )
         if group_canon(back) != group_canon(ref):
-            fail("groups", f"{cx}\t{z}\t{group_canon(ref)}\t{group_canon(back)}")
+            fail(
+                "groups",
+                f"{smiles[i]}\t{cx}\t{z}\t{group_canon(ref)}\t{group_canon(back)}",
+            )
         if plain_cx(back) != plain_cx(ref):
-            fail("rdcx", f"{cx}\t{z}\t{plain_cx(ref)}\t{plain_cx(back)}")
+            fail("rdcx", f"{smiles[i]}\t{cx}\t{z}\t{plain_cx(ref)}\t{plain_cx(back)}")
 
-        maps = matches(ref, back) if back.GetNumAtoms() == ref.GetNumAtoms() else ()
-        if not maps:
-            fail("members", f"{cx}\t{z}\tno atom mapping")
+        if back.GetNumAtoms() != read.GetNumAtoms():
+            fail("members", f"{smiles[i]}\t{cx}\t{z}\tdifferent atom count")
             continue
-        ref_groups = groups_of(ref)
+        if groups_of(back) != groups_of(ref):
+            fail("members", f"{smiles[i]}\t{cx}\t{z}")
         if kind == "none":
             if back.GetNumConformers():
-                fail("coords", f"{cx}\t{z}\tcoordinates out of nowhere")
-            if not any(groups_of(back, m) == ref_groups for m in maps):
-                fail("members", f"{cx}\t{z}")
+                fail("coords", f"{smiles[i]}\t{cx}\t{z}\tcoordinates out of nowhere")
             continue
         if not back.GetNumConformers():
-            fail("coords", f"{cx}\t{z}\tno coordinates")
+            fail("coords", f"{smiles[i]}\t{cx}\t{z}\tno coordinates")
             continue
-        if back.GetConformer().Is3D() != ref.GetConformer().Is3D():
+        if back.GetConformer().Is3D() != read.GetConformer().Is3D():
             fail(
                 "coords",
-                f"{cx}\t{z}\t3D: {ref.GetConformer().Is3D()} -> {back.GetConformer().Is3D()}",
+                f"{smiles[i]}\t{cx}\t{z}\t3D: {read.GetConformer().Is3D()} -> {back.GetConformer().Is3D()}",
             )
-        best = min(maps, key=lambda m: coord_deviation(ref, back, m))
-        dev = coord_deviation(ref, back, best)
+        dev = coord_deviation(read, back)
         if dev > args.tol:
-            fail("coords", f"{cx}\t{z}\tdeviation {dev:.4g}")
-        # Among the mappings that keep the coordinates, one must keep the groups.
-        close = [m for m in maps if coord_deviation(ref, back, m) <= args.tol] or [best]
-        if not any(groups_of(back, m) == ref_groups for m in close):
-            fail("members", f"{cx}\t{z}")
+            fail("coords", f"{smiles[i]}\t{cx}\t{z}\tdeviation {dev:.4g}")
 
 
 def main() -> None:
@@ -315,6 +353,8 @@ def main() -> None:
     ap.add_argument("--brief", action="store_true", help="one summary line per kind")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    for old in args.out.glob(f"{args.file.stem}.*.tsv"):
+        old.unlink()
 
     smiles: list[str] = []
     mols: list[Chem.Mol] = []
@@ -332,11 +372,11 @@ def main() -> None:
     embed = set(embed_candidates[::step][: args.embed]) if args.embed > 0 else set()
 
     for kind in KINDS:
-        items: list[tuple[int, Chem.Mol, str]] = []
+        items: list[tuple[int, Chem.Mol, str, Chem.Mol]] = []
         for i, m in enumerate(mols):
             if kind == "3d" and i not in embed:
                 continue
-            rng = random.Random(args.seed * 1_000_003 + i)
+            rng = random.Random(args.seed * 1_000_003 + zlib.crc32(smiles[i].encode()))
             grouped = assign_groups(m, rng)
             if kind != "none":
                 grouped = with_coords(grouped, kind, args.seed)
@@ -349,7 +389,7 @@ def main() -> None:
             if ref is None:
                 stats[f"{kind}_rdkit_rejects_own"] += 1
                 continue
-            items.append((i, ref, cx))
+            items.append((i, ref, cx, grouped))
         compare_kind(kind, items, smiles, args, stats, failures)
 
     for name, rows in failures.items():
