@@ -140,21 +140,81 @@ const Writer = struct {
         return self;
     }
 
+    /// Whether `idx` is a stereocentre with a lone pair that readers
+    /// disagree about once it carries a ring-closure digit: zchem and
+    /// OpenEye take the lone pair as the last neighbour whatever is written
+    /// on the atom, RDKit and mostly CACTVS read the other configuration
+    /// when there is exactly one digit. `walk` keeps digits away from these
+    /// atoms where it can.
+    fn isDigitSensitive(self: *const Writer, idx: AtomIdx) bool {
+        const a = self.mol.atoms.items[idx];
+        if (!self.options.isomeric or a.chiral_tag == .none) return false;
+        const bonds = self.mol.bondsOf(idx);
+        if (bonds.len != 3 or a.totalHs() != 0) return false;
+        for (bonds) |bi| {
+            switch (self.mol.bonds.items[bi].order) {
+                .double, .triple, .quadruple, .aromatic => return false,
+                else => {},
+            }
+        }
+        return true;
+    }
+
+    /// Makes `u` a child of `v` without visiting it yet.
+    fn claim(self: *Writer, v: AtomIdx, bi: BondIdx) Allocator.Error!void {
+        const u = self.mol.neighbor(v, bi);
+        self.visited[u] = true;
+        self.parent_bond[u] = bi;
+        self.bond_from[bi] = v;
+        try self.children[v].append(self.arena, bi);
+    }
+
     /// Depth-first walk from `root`, recording tree bonds and ring closures.
     /// Returns the atoms of the fragment in visiting order.
+    ///
+    /// A plain depth-first walk closes every ring at the first of its atoms
+    /// it reached. To keep ring-closure digits off the atoms described at
+    /// `isDigitSensitive`, such an atom is made a child of the first of its
+    /// neighbours that is visited and is visited before that neighbour's
+    /// other children, and it takes all of its own unvisited neighbours as
+    /// children. Its rings then close between two other atoms, as in
+    /// `C[S@+](C1)CCC1C` rather than `C[S@+]1CCC(C)C1`. Two such atoms in
+    /// one small ring can still leave a digit on one of them.
     fn walk(self: *Writer, root: AtomIdx, counter: *u32) Allocator.Error![]AtomIdx {
-        const Frame = struct { atom: AtomIdx, next: u32 };
+        // `claimed` counts the children that were set aside when the atom
+        // was entered; `child` runs over them, `next` over all neighbours.
+        const Frame = struct { atom: AtomIdx, claimed: u32, child: u32 = 0, next: u32 = 0 };
         var stack: std.ArrayList(Frame) = .empty;
         var atoms: std.ArrayList(AtomIdx) = .empty;
 
         self.visited[root] = true;
-        self.preorder[root] = counter.*;
-        counter.* += 1;
-        try atoms.append(self.arena, root);
-        try stack.append(self.arena, .{ .atom = root, .next = 0 });
-        while (stack.items.len > 0) {
+        var entering: ?AtomIdx = root;
+        while (true) {
+            if (entering) |v| {
+                entering = null;
+                self.preorder[v] = counter.*;
+                counter.* += 1;
+                try atoms.append(self.arena, v);
+                const nbrs = self.sorted[self.sorted_start[v]..self.sorted_start[v + 1]];
+                for (nbrs) |bi| {
+                    const u = self.mol.neighbor(v, bi);
+                    if (!self.visited[u] and self.isDigitSensitive(u)) try self.claim(v, bi);
+                }
+                if (self.isDigitSensitive(v)) {
+                    for (nbrs) |bi| {
+                        if (!self.visited[self.mol.neighbor(v, bi)]) try self.claim(v, bi);
+                    }
+                }
+                try stack.append(self.arena, .{ .atom = v, .claimed = @intCast(self.children[v].items.len) });
+            }
+            if (stack.items.len == 0) break;
             const top = &stack.items[stack.items.len - 1];
             const v = top.atom;
+            if (top.child < top.claimed) {
+                entering = self.mol.neighbor(v, self.children[v].items[top.child]);
+                top.child += 1;
+                continue;
+            }
             const nbrs = self.sorted[self.sorted_start[v]..self.sorted_start[v + 1]];
             if (top.next >= nbrs.len) {
                 _ = stack.pop();
@@ -162,23 +222,25 @@ const Writer = struct {
             }
             const bi = nbrs[top.next];
             top.next += 1;
-            if (bi == self.parent_bond[v] or self.bond_from[bi] != none) continue;
+            if (self.bond_from[bi] != none) continue;
             const u = self.mol.neighbor(v, bi);
-            if (self.visited[u]) {
-                // Back edge: the ring opens at the ancestor `u`, closes here.
+            if (!self.visited[u]) {
+                try self.claim(v, bi);
+                entering = u;
+            } else if (self.preorder[u] != none) {
+                // The ring opens at `u`, which is already written, and
+                // closes here.
                 self.is_closure[bi] = true;
                 self.bond_from[bi] = u;
                 try self.openings[u].append(self.arena, bi);
                 try self.closings[v].append(self.arena, bi);
             } else {
-                self.visited[u] = true;
-                self.preorder[u] = counter.*;
-                counter.* += 1;
-                self.parent_bond[u] = bi;
+                // `u` is set aside as a child of another atom and is written
+                // later: the ring opens here.
+                self.is_closure[bi] = true;
                 self.bond_from[bi] = v;
-                try self.children[v].append(self.arena, bi);
-                try atoms.append(self.arena, u);
-                try stack.append(self.arena, .{ .atom = u, .next = 0 });
+                try self.openings[v].append(self.arena, bi);
+                try self.closings[u].append(self.arena, bi);
             }
         }
         return atoms.toOwnedSlice(self.arena);
@@ -768,4 +830,31 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         }.f);
     }
     return std.mem.join(allocator, ".", fragments.items);
+}
+
+test "lone-pair stereocentres carry no ring-closure digit" {
+    const testing = std.testing;
+    const parse = @import("root.zig").parseSmiles;
+    const cases = [_][2][]const u8{
+        // Ring opened at the centre, ring closed at the centre, bridgehead.
+        .{ "C[S@+]1CCC(C)C1", "CC1CC[S@+](C)C1" },
+        .{ "CC1CC[S@+](C)C1", "CC1CC[S@+](C)C1" },
+        .{ "C1CC[S@@+]2C[C@H]([C@H]([C@@H]2C1)O)O", "O[C@@H]1C[S@@+](CCCC2)[C@@H]2[C@@H]1O" },
+        // With a hydrogen or a double bond every reader agrees; the digit stays.
+        .{ "C[P@H+]1CCC(C)C1", "CC1CC[P@H+](C)C1" },
+        .{ "C[P@]1(=O)CCC(C)C1", "CC1CC[P@](C)(=O)C1" },
+    };
+    for (cases) |case| {
+        var m = try parse(testing.allocator, case[0], .{});
+        defer m.deinit();
+        const out = try write(testing.allocator, &m, .{});
+        defer testing.allocator.free(out);
+        try testing.expectEqualStrings(case[1], out);
+        // The output is read back as the same molecule.
+        var again = try parse(testing.allocator, out, .{});
+        defer again.deinit();
+        const out2 = try write(testing.allocator, &again, .{});
+        defer testing.allocator.free(out2);
+        try testing.expectEqualStrings(out, out2);
+    }
 }

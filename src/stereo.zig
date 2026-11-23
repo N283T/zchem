@@ -223,7 +223,10 @@ pub fn removeImpossibleCenters(allocator: Allocator, mol: *Mol, info: *const Rin
     for (mol.atoms.items, 0..) |*a, i| {
         if (a.chiral_tag == .none) continue;
         const atom: AtomIdx = @intCast(i);
-        if (!isSp3(mol, conjugated, atom) or !isPotentialCenter(mol, info, conjugated, atom)) a.chiral_tag = .none;
+        // An aromatic atom is planar. It only has a fourth neighbour when
+        // the ring coordinates a metal, and a mark there would say on which
+        // face the metal sits, once per ring atom.
+        if (a.is_aromatic or !isSp3(mol, conjugated, atom) or !isPotentialCenter(mol, info, conjugated, atom)) a.chiral_tag = .none;
     }
 }
 

@@ -20,12 +20,16 @@ instead of copying it.
 - Valence checking and implicit hydrogens (RDKit's model)
 - Ring perception, kekulization, aromaticity (RDKit's default model)
 - Tetrahedral and cis/trans stereo, including ring and spiro stereo
+- CIP descriptors (R/S, r/s, E/Z) by the hierarchical-digraph algorithm with
+  sequence rules 1a to 6, as in RDKit's new CIP labeler
 - Canonical SMILES writing
 - Descriptors: formula, average and monoisotopic mass, atom and ring counts,
   rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
-  carbons, stereocentres, TPSA
+  carbons, stereocentres, TPSA, Crippen logP and molar refractivity
 - Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
   to RDKit's, with Tanimoto and Dice similarity
+- RDKit's pattern fingerprint for substructure screening, its hashed-subgraph
+  fingerprint (`RDKFingerprint`) and MACCS keys, bit-for-bit as well
 - SMARTS reading (RDKit's dialect, including recursive SMARTS and ranges)
 - Substructure search: has-match, first match, all or unique matches,
   optional tetrahedral and cis/trans stereo; a molecule can serve as the
@@ -50,13 +54,19 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
+zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs
 zig-out/bin/zchem sim 'OC(=O)c1ccccc1O' mols.smi
 # 0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
+echo 'C/C=C/[C@H](N)C(=O)O' | zig-out/bin/zchem cip
+# 3:S 1-2:E	C/C=C/[C@H](N)C(=O)O
 ```
 
 Every command reads one SMILES per line and copies the rest of each line
-through. `desc` writes one column per descriptor, `fp` the Morgan fingerprint
-and `sim` the Tanimoto (or `--dice`) similarity to a query. `match` filters a
+through. `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
+unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`)
+similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
+of every stereocentre (by atom number, from 0) and stereo double bond (by the
+numbers of its two atoms). `match` filters a
 file by a SMARTS pattern, like `grep`:
 
 ```bash
@@ -80,6 +90,15 @@ zig-out/bin/zchem convert --in smi --out sdf < molecules.smi > molecules.sdf
 `.mol`) or from `--in` and `--out`. Records that cannot be read are reported
 on standard error and skipped. See `zchem --help` for options.
 
+`ccd` builds every component of a file in the wwPDB Chemical Component
+Dictionary format from its atom and bond tables, with stereo read from the
+ideal (or model) coordinates:
+
+```bash
+zig-out/bin/zchem ccd components.cif.gz > components.smi   # "SMILES<TAB>id" per component
+zig-out/bin/zchem ccd --keep-invalid prdcc-all.cif.gz      # bare graph where valences fail
+```
+
 ## Library
 
 ```zig
@@ -95,6 +114,23 @@ const tpsa = try zchem.descriptors.tpsa(&mol, .{});
 
 const a = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .radius = 2 });
 const similarity = a.tanimoto(&a);
+
+// Pattern tables are compiled once and reused for every molecule.
+var crippen = try zchem.crippen.Model.init(allocator);
+defer crippen.deinit();
+const logp = (try crippen.calc(allocator, &mol)).logp;
+
+var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
+defer screen.deinit();
+const pattern_fp = try screen.bitVector(2048, allocator, &mol);
+const rdkit_fp = try zchem.fingerprint.rdkit.bitVector(2048, allocator, &mol, .{});
+var maccs = try zchem.fingerprint.maccs.Generator.init(allocator);
+defer maccs.deinit();
+const keys = try maccs.bits(allocator, &mol);
+
+// From tables: atoms, bonds and optional 3D coordinates for stereo.
+var water = try zchem.buildMol(allocator, &.{.{ .atomic_num = 8, .hydrogens = 2 }}, &.{}, .{});
+defer water.deinit();
 
 var phenol = try zchem.parseSmarts(allocator, "c[OX2H]", .{});
 defer phenol.deinit();
@@ -153,9 +189,26 @@ On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 (RDKit 2026.09.2): zchem rejects nothing RDKit accepts, InChI reports no
 changed molecule, and no canonical SMILES depends on atom order. Descriptors
 agree with RDKit on all of them except for a handful of metal complexes and
-the stereocentre count; Morgan fingerprints are identical for all but 9 metal
-complexes. The remaining disagreements are listed in
+the stereocentre count; Crippen logP and molar refractivity agree on every
+molecule. Morgan and pattern fingerprints are identical for all but 9 metal
+complexes, the hashed-subgraph fingerprint for all but 10 and MACCS keys for
+all but 3 of them. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
+
+`scripts/compare_cip.py` compares CIP descriptors with RDKit's new labeler
+and, given the dictionary file, with the descriptors and systematic names
+stored in the Chemical Component Dictionary.
+
+```bash
+uv run scripts/compare_cip.py molecules.smi --ccd components.cif.gz
+```
+
+On the same CCD SMILES both toolkits label 86,033 stereocentres and double
+bonds identically and 31 differently, all of the latter because they read the
+SMILES differently (three-coordinate centres with a ring-closure digit), none
+because they rank ligands differently. The CACTVS SMILES of the same
+dictionary, which also mark pseudo-asymmetric centres, give 86,448 and 323
+(288 of them double bonds with a direction mark on a ring-closure digit).
 
 `scripts/compare_substruct.py` does the same for substructure search: every
 SMARTS collection that ships with RDKit (functional groups, fragment

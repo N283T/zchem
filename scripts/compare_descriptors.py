@@ -13,6 +13,9 @@ For every SMILES both toolkits accept, this compares
   with `GetMorganGenerator(radius, fpSize).GetFingerprint`;
 - the unfolded count fingerprint (`zchem fp --format counts`) with
   `GetSparseCountFingerprint`;
+- the other fingerprints (`zchem fp --type pattern|rdkit|maccs`) with
+  `Chem.PatternFingerprint`, `Chem.RDKFingerprint` (bits, and the unfolded
+  counts of `GetRDKitFPGenerator`) and `MACCSkeys.GenMACCSKeys`;
 - `zchem sim` (Tanimoto and Dice, bits and counts) against the first
   molecule of the file with RDKit's similarity functions.
 
@@ -33,7 +36,13 @@ import tempfile
 from pathlib import Path
 
 from rdkit import Chem, DataStructs, RDLogger
-from rdkit.Chem import Descriptors, rdFingerprintGenerator, rdMolDescriptors
+from rdkit.Chem import (
+    Crippen,
+    Descriptors,
+    MACCSkeys,
+    rdFingerprintGenerator,
+    rdMolDescriptors,
+)
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -43,6 +52,8 @@ FLOAT_TOLERANCE = {
     "exact_mass": 1.1e-6,
     "fraction_csp3": 1.1e-4,
     "tpsa": 1.1e-2,
+    "crippen_logp": 1.1e-4,
+    "crippen_mr": 1.1e-4,
 }
 
 
@@ -76,6 +87,8 @@ RDKIT_DESCRIPTORS = {
     "stereocenters": rdMolDescriptors.CalcNumAtomStereoCenters,
     "unspecified_stereocenters": rdMolDescriptors.CalcNumUnspecifiedAtomStereoCenters,
     "tpsa": rdMolDescriptors.CalcTPSA,
+    "crippen_logp": Crippen.MolLogP,
+    "crippen_mr": Crippen.MolMR,
 }
 
 # Derived comparisons that are not columns of `zchem desc`:
@@ -134,7 +147,8 @@ def run_zchem(
         for e in proc.stderr.splitlines()
         if e.startswith("line ")
     }
-    return [ln.rsplit("\t", 1)[0] for ln in lines], failed
+    # The header line of `desc` has no marker to remove.
+    return [ln.removesuffix("\tx") for ln in lines], failed
 
 
 def same(name: str, zchem_value: str, rdkit_value: object) -> bool:
@@ -143,6 +157,10 @@ def same(name: str, zchem_value: str, rdkit_value: object) -> bool:
     if isinstance(rdkit_value, str):
         return zchem_value == rdkit_value
     return int(zchem_value) == int(rdkit_value)
+
+
+def on_bits(fp: DataStructs.ExplicitBitVect) -> str:
+    return ",".join(str(b) for b in fp.GetOnBits())
 
 
 def main() -> None:
@@ -214,6 +232,47 @@ def main() -> None:
             mismatches["fp_counts"].append(
                 f"{smiles[i]}\t{outputs['counts'][i]}\t{expected}"
             )
+
+    # The other fingerprint types, with RDKit's default parameters apart from
+    # the size.
+    rdkit_generator = rdFingerprintGenerator.GetRDKitFPGenerator(fpSize=args.size)
+    size_args = ["--size", str(args.size)]
+    other_fps = {
+        "fp_pattern": (
+            ["--type", "pattern", *size_args, "--format", "bits"],
+            lambda m: on_bits(Chem.PatternFingerprint(m, fpSize=args.size)),
+        ),
+        "fp_rdkit": (
+            ["--type", "rdkit", *size_args, "--format", "bits"],
+            lambda m: on_bits(Chem.RDKFingerprint(m, fpSize=args.size)),
+        ),
+        "fp_rdkit_counts": (
+            ["--type", "rdkit", "--format", "counts"],
+            lambda m: ",".join(
+                f"{k}:{v}"
+                for k, v in sorted(
+                    rdkit_generator.GetSparseCountFingerprint(m)
+                    .GetNonzeroElements()
+                    .items()
+                )
+            ),
+        ),
+        "fp_maccs": (
+            ["--type", "maccs", "--format", "bits"],
+            lambda m: on_bits(MACCSkeys.GenMACCSKeys(m)),
+        ),
+    }
+    for name, (zchem_args, from_mol) in other_fps.items():
+        mismatches[name] = []
+        lines, _ = run_zchem(args.zchem, ["fp", *zchem_args], smiles)
+        if len(lines) != len(smiles):
+            sys.exit(
+                f"zchem {name} returned {len(lines)} lines for {len(smiles)} inputs"
+            )
+        for i in both:
+            expected = from_mol(mols[i])
+            if lines[i] != expected:
+                mismatches[name].append(f"{smiles[i]}\t{lines[i]}\t{expected}")
 
     # Similarity to the first molecule, as RDKit computes it from its own
     # fingerprints; a fingerprint mismatch therefore shows up here too.
