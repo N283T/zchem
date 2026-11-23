@@ -277,20 +277,20 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
 - Contradictory bond directions (`C\C(=C/F)/C`, both substituents on the same
   side) are resolved by taking the first mark on each atom, without a
   warning. RDKit resolves them differently.
-- Canonical ranking is quadratic for long symmetric chains and for many
-  identical fragments: a 20,000-atom alkane takes about six seconds, 20,000
-  methane molecules in one SMILES about a minute.
-- Other inputs that cost far more than their length suggests: ring
-  perception keeps every candidate ring of a fused system in memory (a
-  1,000-ring polyacene needs over a gigabyte), and aromaticity perception
-  tries every combination of up to six fused rings (a ladder of 120
-  non-aromatic four-electron rings takes most of a minute; RDKit is slower
-  still). Limit input size when reading untrusted data.
+- Very large or very symmetric input is bounded by the limits listed under
+  "Limits on large input" below; past them the result is still a valid
+  molecule but can be incomplete or depend on atom order.
+- In a ring of seven, eight or twelve `CH(OH)` centres that all carry the
+  same mark (`O[C@H]1[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H]1O`), the
+  clean-up of ring stereo drops one mark although inverting it gives another
+  stereoisomer; RDKit and InChI then read the output as partly unspecified.
+  Rings of five and six centres are right. Found by `scripts/stress.py`; the
+  cause has not been looked into.
 - Refinement cannot separate every pair of non-equivalent atoms. Where it
   fails (the 24 atoms of a D6d C24 cage form two orbits but one class),
   canonical SMILES can depend on atom order.
-- With more than eight doubtful ring-stereo marks that each look removable
-  on their own, all are kept without the joint test.
+- With more than eight doubtful ring-stereo marks in one fragment that each
+  look removable on their own, all are kept without the joint test.
 - A double bond left unspecified between specified ones cannot always be
   written so that every reader agrees. zchem moves marks to other bonds, and
   as a last resort onto a hydrogen written as an atom (`C(/[H])`). RDKit
@@ -320,3 +320,45 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
   and is dropped, but zchem's own 3D block shows both and reading it again
   finds a pair of marks that do mean something. Seen once in 1,861 embedded
   CCD molecules.
+
+## Limits on large input
+
+Time and memory grow close to linearly with the size of the input for
+chains, trees, peptides, polyenes, any number of fragments, and fused ring
+systems made of small rings (polyacenes, graphene flakes, nanotubes, diamond
+lattices); `scripts/stress.py` measures this. What is left is bounded by
+fixed limits. None of them is reached by a molecule of the CCD.
+
+- **Ring perception** of one ring system stops after about 10^9 steps (a few
+  seconds) or 2^25 stored numbers (about 130 MB). The rings smaller than the
+  size being worked on are reported, that size and all larger ones are not,
+  and `RingInfo.truncated` is set. Which bonds are ring bonds is found
+  separately and stays right. What reaches the limit is a system with rings
+  of many thousand atoms that are not sums of smaller ones: a prism or belt
+  of some 5,000 four-rings, a cycloparaphenylene of some 1,700 benzene
+  rings. Finding such a ring means a search of the whole system from every
+  atom, which is quadratic. Since the count of steps depends on how the
+  atoms are numbered, a system close to the limit can be cut off at
+  different sizes for different atom orders. RDKit has no such limit.
+- **Aromaticity** in a fused system of more than 300 rings is only tested
+  for single rings and pairs of rings, not for combinations of up to six.
+  This is RDKit's limit and gives RDKit's result. Below it zchem only
+  generates connected combinations, where RDKit goes through all of them: a
+  graphene flake of 145 rings with one cyclopentadienone ring fused to it
+  takes RDKit 16 s and zchem 4 ms.
+- **Canonical ranking** with stereo that the symmetry classes do not settle
+  (cis/trans ring substitution and the like) tries every way of breaking the
+  ties, per fragment, up to 4,096 complete rankings, or fewer for a fragment
+  of more than 2,048 atoms (2^23 divided by the number of atoms, at least
+  16). Past that the first choice is taken at every tie and the canonical
+  SMILES can depend on atom order. It takes thousands of symmetry-related
+  centres in one fragment to get there, a ring of 2,000 `CH(OH)` groups;
+  1,000 molecules of 1,4-dimethylcyclohexane in one SMILES are 1,000 small
+  searches.
+- **Stereo clean-up** tests each doubtful ring-stereo mark by inverting it
+  and ranking the fragment again. When marks times rankings times atoms of a
+  fragment exceeds 2^22 the test is skipped and the marks are kept, also
+  those that mean nothing; two descriptions of such a molecule that differ
+  in a meaningless mark then get different canonical SMILES. A ring of
+  about 130 `CH(OH)` centres is where this starts.
+

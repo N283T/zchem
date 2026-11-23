@@ -189,9 +189,20 @@ non-tetrahedral metal centres, cage atoms in 3D).
 ## Performance
 
 Reading, perceiving and writing canonical SMILES for the 49,540 CCD
-components takes 1.2 s on an Apple M2 Max (single thread, `ReleaseFast`),
-about 40,000 molecules per second. RDKit 2026.09.2 needs 5.6 s for the same
+components takes 1.0 s on an Apple M2 Max (single thread, `ReleaseFast`),
+about 50,000 molecules per second. RDKit 2026.09.2 needs 5.8 s for the same
 work from Python (`scripts/bench.py`).
+
+Large and awkward input is handled in close to linear time: a 50,000-atom
+alkane, 50,000 methane molecules in one SMILES, a 6,400-residue peptide, a
+graphene flake of 75,000 atoms or a diamond lattice of 110,000 each take
+under a second. `scripts/stress.py` generates such families (chains,
+fragments, dendrimers, fused ring grids, tubes, cages, polyenes, symmetric
+ring stereo) at growing sizes and reports time, peak memory and the scaling
+exponent. Where a fixed limit applies instead (rings of thousands of atoms
+around a belt, aromaticity of more than 300 fused rings, highly symmetric
+ring stereo), it is listed under "Limits on large input" in
+[docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 ## License
 

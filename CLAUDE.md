@@ -53,6 +53,8 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
   after a deliberate change to the canonical form, and review the diff)
 - `scripts/compare_rdkit.py` — differential test against RDKit and InChI
 - `scripts/bench.py` — throughput against RDKit
+- `scripts/stress.py` — time and peak memory on pathological SMILES families
+  at growing sizes (worst-case scaling), with an order-independence check
 - `scripts/compare_ccd_inchi.py` — ground-truth check against InChI stored in the CCD
 - `scripts/compare_substruct.py` — differential test of substructure search
   against RDKit over the SMARTS collections RDKit ships
@@ -96,6 +98,16 @@ RDKit writes each molecule as a 2D Mol block (and a 3D one for a subset);
 zchem reads it and writes it back. `read_fail`, `write_fail` and `write_inchi`
 must stay at 0. The other columns are explained in the script and their known
 entries in `docs/rdkit-differences.md`.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/stress.py --shuffle 1,2,3
+```
+
+Every row must end in `ok` with the shuffles agreeing, and the exponent
+column should stay near 1 (2 for the families that need a whole-system
+search per atom: `prism`, `cycloparaphenylene`). The fixed limits behind
+this are listed at the end of `docs/rdkit-differences.md`.
 
 ## Conventions
 
