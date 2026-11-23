@@ -3,7 +3,9 @@
 //! Definitions follow RDKit (`MolProps.cpp`, `Descriptors/Lipinski.cpp`,
 //! `Descriptors/MolSurf.cpp`) so that values can be compared one to one.
 //! Where RDKit defines a descriptor by a SMARTS pattern, the pattern is
-//! quoted next to the hand-written predicate that implements it.
+//! quoted next to the hand-written predicate that implements it. Crippen
+//! logP and molar refractivity, which do run on the SMARTS matcher and need
+//! a pattern table compiled first, are in `crippen.zig`.
 //!
 //! All functions expect a sanitized molecule (`parseSmiles` with default
 //! options): valences computed and aromaticity perceived.

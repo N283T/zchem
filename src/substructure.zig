@@ -577,6 +577,43 @@ const Matcher = struct {
     }
 };
 
+/// Tests the atoms of one target against the first atom of a query, one
+/// atom at a time. Meant for queries of a single atom, typically one whose
+/// environment is spelled out recursively (`[$(CO)]`): classification
+/// schemes ask "is this atom the first atom of a match" for many patterns
+/// and stop at the first that says yes.
+///
+/// Results of recursive environments are cached, so asking about every atom
+/// costs no more than one substructure search. All memory comes from
+/// `scratch` and is never freed individually; pass an arena that goes away
+/// with the target.
+pub const AtomTest = struct {
+    matcher: Matcher,
+    expr: ExprIdx,
+
+    pub fn init(scratch: Allocator, target: *Target, query: *const Query) Allocator.Error!AtomTest {
+        std.debug.assert(query.numAtoms() > 0);
+        if (query.uses_hybridization) try target.ensureHybridization();
+        const matcher: Matcher = .{
+            .scratch = scratch,
+            .target = target,
+            .query = query,
+            .use_chirality = false,
+            .recursive_results = try scratch.alloc(?[]Tristate, query.recursive.len),
+            .recursive_state = try scratch.alloc(?SearchState, query.recursive.len),
+        };
+        @memset(matcher.recursive_results, null);
+        @memset(matcher.recursive_state, null);
+        return .{ .matcher = matcher, .expr = query.pattern.atoms[0].expr };
+    }
+
+    /// Whether `atom` satisfies the expression of the query's first atom.
+    /// Bonds of the top-level pattern are not looked at.
+    pub fn matches(self: *AtomTest, atom: AtomIdx) Allocator.Error!bool {
+        return self.matcher.atomMatches(self.expr, atom);
+    }
+};
+
 /// Whether `query` occurs in the sanitized molecule `mol`.
 pub fn hasMatch(allocator: Allocator, mol: *Mol, query: *const Query, options: Options) Allocator.Error!bool {
     var target = try Target.init(allocator, mol);

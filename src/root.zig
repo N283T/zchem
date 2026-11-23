@@ -39,6 +39,7 @@ pub const query = @import("query.zig");
 pub const smarts = @import("smarts.zig");
 pub const substructure = @import("substructure.zig");
 pub const descriptors = @import("descriptors.zig");
+pub const crippen = @import("crippen.zig");
 pub const fingerprint = @import("fingerprint.zig");
 
 pub const Mol = mol.Mol;
