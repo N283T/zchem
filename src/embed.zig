@@ -52,6 +52,9 @@ const uff = @import("forcefield/uff.zig");
 const mmff = @import("forcefield/mmff.zig");
 const bfgs = @import("forcefield/bfgs.zig");
 const alignment = @import("align.zig");
+const embed_torsions = @import("embed_torsions.zig");
+/// ETKDG's experimental torsion preferences (`Options.torsions`).
+pub const torsion_preferences = embed_torsions;
 /// Platform-independent sin, cos, exp and log: see `detmath.zig`.
 const dm = @import("forcefield/detmath.zig");
 
@@ -79,9 +82,40 @@ pub const Options = struct {
     conformers: u32 = 1,
     /// Receives what happened; filled on failure too.
     diagnostic: ?*Diagnostic = null,
+    /// What the 3D stage restrains torsions with; see `Torsions`.
+    torsions: Torsions = .zchem,
+    /// The compiled patterns of `torsions` (for `.etkdg_v3` and
+    /// `.sr_etkdg_v3`, made with that table set). When null they are
+    /// compiled for each call; pass them when embedding many molecules.
+    torsion_model: ?*const embed_torsions.Model = null,
 };
 
 pub const ForceFieldKind = enum { uff, mmff94, mmff94s };
+
+/// The torsion terms of the 3D stage.
+pub const Torsions = enum {
+    /// zchem's own: saturated six-membered rings pulled to chairs and
+    /// single bonds between sp3 atoms staggered, through bounds and torsion
+    /// restraints (`Tier.chair`), flat sp2 centres as zero volumes.
+    zchem,
+    /// RDKit's ETKDGv3: the experimental torsion preferences (version 2 and
+    /// the macrocycle patterns) and the basic-knowledge terms (forced trans
+    /// amides and esters, improper torsions at sp2 centres, flat four- to
+    /// six-membered sp2 rings, straight triple bonds) in RDKit's 3D force
+    /// field, after RDKit's `minimizeWithExpTorsions`.
+    etkdg_v3,
+    /// srETKDGv3: as `etkdg_v3` with the small-ring patterns instead of the
+    /// macrocycle ones.
+    sr_etkdg_v3,
+
+    pub fn tables(self: Torsions) ?embed_torsions.Tables {
+        return switch (self) {
+            .zchem => null,
+            .etkdg_v3 => .etkdg_v3,
+            .sr_etkdg_v3 => .sr_etkdg_v3,
+        };
+    }
+};
 
 pub const Diagnostic = struct {
     /// Attempts made, summed over the fragments.
@@ -96,6 +130,9 @@ pub const Diagnostic = struct {
     /// in UFF.
     failed_geometry: u32 = 0,
     failed_stereo_check: u32 = 0,
+    /// With ETKDG torsions: the 3D stage left an sp2 centre or a triple
+    /// bond too far from flat or straight (RDKit's planarity check).
+    failed_planarity: u32 = 0,
     /// Whether the coordinates went through the UFF (or MMFF) optimization.
     /// False with `optimize` off, when the molecule has an atom without a
     /// type or a zero-order bond, and when the optimization changed the
@@ -1144,6 +1181,209 @@ fn harmonicWeight(kind: u8) f64 {
     };
 }
 
+/// RDKit's force constants of the sequential ETKDG (`ETKDGForceConsts::SEQ`)
+/// and of `construct3DForceField`.
+const etk_known_dist_tol = 0.01;
+const etk_known_dist_k = 100.0;
+const etk_bounds_k = 10.0;
+const etk_angle_k = 1.0;
+const etk_improper_scale = 10.0;
+/// The improper-only check field (`construct3DImproperForceField`).
+const etk_check_scale = 10.0;
+const etk_planarity_tolerance = 0.7;
+
+/// RDKit's 3D force field of ETKDG (`construct3DForceField`): torsion terms,
+/// UFF inversions at sp2 centres, bonds and angles held at their current
+/// lengths (angles at improper centres within their bounds, linear ones
+/// straight), every other pair within its bounds. With `check`, only the
+/// inversions and the linear angles, at RDKit's check constants
+/// (`construct3DImproperForceField`).
+const EtkField = struct {
+    torsions: []const embed_torsions.Term,
+    inversions: []const uff.InversionTerm,
+    distances: []const Restraint,
+    linear: []const [3]u32,
+    angle_k: f64,
+
+    const Restraint = struct { i: u32, j: u32, lo: f64, hi: f64, k: f64 };
+
+    fn init(arena: Allocator, bounds: *const Bounds, etk: *const Etk, pos: []const f64, check: bool) Allocator.Error!EtkField {
+        const n = bounds.n;
+        const scale: f64 = if (check) etk_check_scale else etk_improper_scale;
+        var inversions: std.ArrayList(uff.InversionTerm) = .empty;
+        const centre = try arena.alloc(bool, n);
+        @memset(centre, false);
+        for (etk.impropers) |imp| {
+            const c = uff.inversionCoefficients(imp.atomic_num, imp.bound_to_sp2_o);
+            const a = imp.atoms;
+            // RDKit's three permutations: (0, 2, 3), (0, 3, 2), (2, 3, 0).
+            const perms = [3][3]u32{ .{ a[0], a[2], a[3] }, .{ a[0], a[3], a[2] }, .{ a[2], a[3], a[0] } };
+            for (perms) |p| {
+                try inversions.append(arena, .{ .i = p[0], .j = a[1], .k = p[1], .l = p[2], .force = c.force * scale, .c0 = c.c0, .c1 = c.c1, .c2 = c.c2 });
+            }
+            centre[a[1]] = true;
+        }
+        var linear: std.ArrayList([3]u32) = .empty;
+        for (etk.angles) |ang| {
+            if (ang.linear) try linear.append(arena, ang.idx);
+        }
+        if (check) return .{ .torsions = &.{}, .inversions = inversions.items, .distances = &.{}, .linear = linear.items, .angle_k = etk_check_scale };
+
+        // Pairs restrained so far; the rest get their bounds.
+        const paired = try arena.alloc(bool, n * n);
+        @memset(paired, false);
+        const mark = struct {
+            fn f(p: []bool, nn: usize, i: u32, j: u32) void {
+                p[@min(i, j) * nn + @max(i, j)] = true;
+            }
+        }.f;
+        var torsions: std.ArrayList(embed_torsions.Term) = .empty;
+        const done_bond = try arena.alloc(bool, n * n);
+        @memset(done_bond, false);
+        for (etk.torsions) |t| {
+            const key = @min(t.atoms[1], t.atoms[2]) * n + @max(t.atoms[1], t.atoms[2]);
+            if (done_bond[key]) continue;
+            done_bond[key] = true;
+            mark(paired, n, t.atoms[0], t.atoms[3]);
+            try torsions.append(arena, t);
+        }
+        var distances: std.ArrayList(Restraint) = .empty;
+        for (etk.bonds) |b| {
+            mark(paired, n, b[0], b[1]);
+            const d = dist3(pos, b[0], b[1]);
+            try distances.append(arena, .{ .i = b[0], .j = b[1], .lo = d - etk_known_dist_tol, .hi = d + etk_known_dist_tol, .k = etk_known_dist_k });
+        }
+        for (etk.angles) |ang| {
+            const i = ang.idx[0];
+            const k = ang.idx[2];
+            mark(paired, n, i, k);
+            if (ang.linear) continue;
+            if (centre[ang.idx[1]]) {
+                try distances.append(arena, .{ .i = i, .j = k, .lo = bounds.lower(i, k).*, .hi = bounds.upper(i, k).*, .k = etk_known_dist_k });
+            } else {
+                const d = dist3(pos, i, k);
+                try distances.append(arena, .{ .i = i, .j = k, .lo = d - etk_known_dist_tol, .hi = d + etk_known_dist_tol, .k = etk_known_dist_k });
+            }
+        }
+        for (1..n) |i| {
+            for (0..i) |j| {
+                if (paired[j * n + i]) continue;
+                try distances.append(arena, .{ .i = @intCast(i), .j = @intCast(j), .lo = bounds.lower(i, j).*, .hi = bounds.upper(i, j).*, .k = etk_bounds_k });
+            }
+        }
+        return .{ .torsions = torsions.items, .inversions = inversions.items, .distances = distances.items, .linear = linear.items, .angle_k = etk_angle_k };
+    }
+
+    fn dist3(pos: []const f64, i: u32, j: u32) f64 {
+        const d = sub3(pos[i * 3 ..][0..3].*, pos[j * 3 ..][0..3].*);
+        return @sqrt(dot3(d, d));
+    }
+
+    fn torsionEnergy(t: embed_torsions.Term, tau: f64) f64 {
+        var e: f64 = 0;
+        for (0..6) |m| {
+            if (t.v[m] == 0) continue;
+            const s: f64 = @floatFromInt(t.signs[m]);
+            e += t.v[m] * (1.0 + s * dm.cos(@as(f64, @floatFromInt(m + 1)) * tau));
+        }
+        return e;
+    }
+
+    fn torsionSlope(t: embed_torsions.Term, tau: f64) f64 {
+        var g: f64 = 0;
+        for (0..6) |m| {
+            if (t.v[m] == 0) continue;
+            const s: f64 = @floatFromInt(t.signs[m]);
+            const mf: f64 = @floatFromInt(m + 1);
+            g -= t.v[m] * s * mf * dm.sin(mf * tau);
+        }
+        return g;
+    }
+
+    /// The angle at `idx[1]` in degrees, RDKit's way (lengths at least
+    /// 1e-5 squared).
+    fn angleDeg(pos: []const f64, idx: [3]u32) struct { deg: f64, r0: [3]f64, r1: [3]f64, l0: f64, l1: f64 } {
+        const p = pos[idx[1] * 3 ..][0..3].*;
+        const r0 = sub3(pos[idx[0] * 3 ..][0..3].*, p);
+        const r1 = sub3(pos[idx[2] * 3 ..][0..3].*, p);
+        const l0 = @max(1.0e-5, dot3(r0, r0));
+        const l1 = @max(1.0e-5, dot3(r1, r1));
+        const cos = std.math.clamp(dot3(r0, r1) / @sqrt(l0 * l1), -1.0, 1.0);
+        return .{ .deg = std.math.acos(cos) * 180.0 / pi, .r0 = r0, .r1 = r1, .l0 = l0, .l1 = l1 };
+    }
+
+    pub fn energy(self: *const EtkField, pos: []const f64) f64 {
+        var e: f64 = 0;
+        for (self.torsions) |t| {
+            e += torsionEnergy(t, torsionWithGradient(DistanceField.torsionPoints(pos, .{ .idx = t.atoms, .target = 0, .tolerance = 0 })).tau);
+        }
+        for (self.inversions) |x| e += uff.inversionEnergy(x, pos);
+        for (self.distances) |r| {
+            const d = dist3(pos, r.i, r.j);
+            const off = if (d < r.lo) r.lo - d else if (d > r.hi) d - r.hi else continue;
+            e += 0.5 * r.k * off * off;
+        }
+        for (self.linear) |idx| {
+            const a = angleDeg(pos, idx);
+            if (a.deg < 179.0) e += self.angle_k * (a.deg - 179.0) * (a.deg - 179.0);
+        }
+        return e;
+    }
+
+    pub fn gradient(self: *const EtkField, pos: []const f64, grad: []f64) f64 {
+        @memset(grad, 0);
+        for (self.torsions) |t| {
+            const r = torsionWithGradient(DistanceField.torsionPoints(pos, .{ .idx = t.atoms, .target = 0, .tolerance = 0 }));
+            const slope = torsionSlope(t, r.tau);
+            for (0..4) |a| {
+                for (0..3) |x| grad[t.atoms[a] * 3 + x] += slope * r.grad[a][x];
+            }
+        }
+        for (self.inversions) |x| uff.inversionGradient(x, pos, grad);
+        for (self.distances) |r| {
+            const d = dist3(pos, r.i, r.j);
+            const off = if (d < r.lo) d - r.lo else if (d > r.hi) d - r.hi else continue;
+            const pre = r.k * off / @max(1.0e-8, d);
+            for (0..3) |x| {
+                const g = pre * (pos[r.i * 3 + x] - pos[r.j * 3 + x]);
+                grad[r.i * 3 + x] += g;
+                grad[r.j * 3 + x] -= g;
+            }
+        }
+        for (self.linear) |idx| {
+            const a = angleDeg(pos, idx);
+            if (!(a.deg < 179.0)) continue;
+            // RDKit's `AngleConstraintContribs::getGrad`.
+            const de = 2.0 * (180.0 / pi) * self.angle_k * (a.deg - 179.0);
+            const rp = cross3(a.r1, a.r0);
+            const pre = de / @max(1.0e-5, @sqrt(dot3(rp, rp)));
+            const t0 = -pre / a.l0;
+            const t1 = pre / a.l1;
+            const d0 = cross3(a.r0, rp);
+            const d2 = cross3(a.r1, rp);
+            for (0..3) |x| {
+                grad[idx[0] * 3 + x] += d0[x] * t0;
+                grad[idx[2] * 3 + x] += d2[x] * t1;
+                grad[idx[1] * 3 + x] -= d0[x] * t0 + d2[x] * t1;
+            }
+        }
+        return bfgs.scaleGradient(grad);
+    }
+};
+
+/// RDKit's `minimizeWithExpTorsions`: one round of 300 steps in the ETKDG
+/// field from the coordinates in `out` (three per atom), then the check
+/// that sp2 centres are flat and triple bonds straight. False when that
+/// check fails.
+fn etkMinimize(arena: Allocator, bounds: *const Bounds, etk: *const Etk, out: []f64) Allocator.Error!bool {
+    const field = try EtkField.init(arena, bounds, etk, out, false);
+    if (field.energy(out) > 1e-5) {
+        _ = try bfgs.minimize(arena, &field, out, .{ .max_iterations = 300, .gradient_tolerance = 1e-3 });
+    }
+    const check = try EtkField.init(arena, bounds, etk, out, true);
+    return check.energy(out) <= @as(f64, @floatFromInt(etk.impropers.len)) * etk_planarity_tolerance;
+}
+
 fn cross3(a: [3]f64, b: [3]f64) [3]f64 {
     return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
 }
@@ -1307,7 +1547,7 @@ fn chiralVolumesOk(field: *const DistanceField, chiral: []const VolumeSet, pos: 
     return true;
 }
 
-const Stage = enum { ok, minimization, tetrahedral, chirality };
+const Stage = enum { ok, minimization, tetrahedral, chirality, planarity };
 
 /// Signed-volume constraints of a fragment, in fragment indices.
 const Constraints = struct {
@@ -1323,11 +1563,99 @@ const Constraints = struct {
     /// One torsion for every single bond between sp3 atoms outside rings:
     /// it will be staggered, and anti when it is one between heavy atoms.
     staggered: []Staggered,
+    /// With ETKDG torsions, the terms of RDKit's 3D force field.
+    etk: ?Etk = null,
 
     const Staggered = struct { idx: [4]u32, anti: bool };
 };
 
-fn buildConstraints(arena: Allocator, topo: *const Topology, frag: *const Fragment) Allocator.Error!Constraints {
+/// The terms of ETKDG's 3D stage (RDKit's `construct3DForceField`) in
+/// fragment indices.
+const Etk = struct {
+    torsions: []embed_torsions.Term,
+    impropers: []embed_torsions.Improper,
+    bonds: [][2]u32,
+    angles: []Angle,
+
+    const Angle = struct {
+        idx: [3]u32,
+        /// At an atom of a triple bond, or the middle of an allene: held
+        /// straight.
+        linear: bool,
+    };
+};
+
+/// The ETKDG terms of the atoms of `frag`, in its indices.
+fn buildEtk(arena: Allocator, topo: *const Topology, frag: *const Fragment, terms: *const embed_torsions.Terms) Allocator.Error!Etk {
+    const mol = topo.mol;
+    const local = frag.local;
+    var torsions: std.ArrayList(embed_torsions.Term) = .empty;
+    for (terms.torsions) |t| {
+        if (local[t.atoms[0]] == Topology.none) continue;
+        var lt = t;
+        for (&lt.atoms) |*a| a.* = local[a.*];
+        try torsions.append(arena, lt);
+    }
+    var impropers: std.ArrayList(embed_torsions.Improper) = .empty;
+    for (terms.impropers) |t| {
+        if (local[t.atoms[1]] == Topology.none) continue;
+        var lt = t;
+        for (&lt.atoms) |*a| a.* = local[a.*];
+        try impropers.append(arena, lt);
+    }
+    var bonds: std.ArrayList([2]u32) = .empty;
+    for (mol.bonds.items) |b| {
+        if (local[b.begin] == Topology.none) continue;
+        try bonds.append(arena, .{ local[b.begin], local[b.end] });
+    }
+    // Every pair of bonds at an atom, in RDKit's order: bond pairs (i < j)
+    // sharing an atom.
+    var angles: std.ArrayList(Etk.Angle) = .empty;
+    for (mol.bonds.items, 0..) |bi, i| {
+        if (local[bi.begin] == Topology.none) continue;
+        for (mol.bonds.items[i + 1 ..]) |bj| {
+            const shared: AtomIdx = if (bi.begin == bj.begin or bi.begin == bj.end) bi.begin else if (bi.end == bj.begin or bi.end == bj.end) bi.end else continue;
+            const a1 = bi.other(shared);
+            const a3 = bj.other(shared);
+            const linear = bi.order == .triple or bj.order == .triple or
+                (bi.order == .double and bj.order == .double and mol.degree(shared) == 2);
+            try angles.append(arena, .{ .idx = .{ local[a1], local[shared], local[a3] }, .linear = linear });
+        }
+    }
+    return .{ .torsions = torsions.items, .impropers = impropers.items, .bonds = bonds.items, .angles = angles.items };
+}
+
+/// RDKit's forced 1-4 configurations (`path14Configs` with `isForced`) for
+/// bonds outside rings: secondary amides and esters, as `chainTorsion`
+/// fixes them in the bounds.
+fn forcedPaths(arena: Allocator, topo: *const Topology) Allocator.Error![]embed_torsions.ForcedPath {
+    const mol = topo.mol;
+    var list: std.ArrayList(embed_torsions.ForcedPath) = .empty;
+    for (mol.bonds.items, 0..) |bond2, bi2| {
+        const b2: BondIdx = @intCast(bi2);
+        if (bond2.order != .single or topo.info.bond_in_ring[b2]) continue;
+        const a2 = bond2.begin;
+        const a3 = bond2.end;
+        for (mol.bondsOf(a2)) |b1| {
+            if (b1 == b2) continue;
+            const a1 = mol.neighbor(a2, b1);
+            for (mol.bondsOf(a3)) |b3| {
+                if (b3 == b2) continue;
+                const a4 = mol.neighbor(a3, b3);
+                if (a4 == a1) continue;
+                const amide_h = isAmideH(mol, a1, a2) or isAmideH(mol, a4, a3);
+                if (amideEster14(mol, b1, b3, a2, a3, a4) or amideEster14(mol, b3, b1, a3, a2, a1)) {
+                    try list.append(arena, .{ .atoms = .{ a1, a2, a3, a4 }, .cis = !amide_h });
+                } else if (amideEster15(mol, b1, b3, a2, a3) or amideEster15(mol, b3, b1, a3, a2)) {
+                    try list.append(arena, .{ .atoms = .{ a1, a2, a3, a4 }, .cis = amide_h });
+                }
+            }
+        }
+    }
+    return list.items;
+}
+
+fn buildConstraints(arena: Allocator, topo: *const Topology, frag: *const Fragment, terms: ?*const embed_torsions.Terms) Allocator.Error!Constraints {
     const mol = topo.mol;
     var chiral: std.ArrayList(VolumeSet) = .empty;
     var tetrahedral: std.ArrayList(VolumeSet) = .empty;
@@ -1411,6 +1739,7 @@ fn buildConstraints(arena: Allocator, topo: *const Topology, frag: *const Fragme
         .planar = planar.items,
         .chairs = chairs.items,
         .staggered = staggered.items,
+        .etk = if (terms) |t| try buildEtk(arena, topo, frag, t) else null,
     };
 }
 
@@ -1455,6 +1784,16 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
 
     // In 3D: distances, chirality, and flat sp2 centres.
     for (0..n) |i| out[3 * i ..][0..3].* = pos4[4 * i ..][0..3].*;
+    if (cons.etk) |*etk| {
+        // ETKDG: RDKit's 3D force field instead, without chirality terms.
+        if (!try etkMinimize(arena, bounds, etk, out)) return .planarity;
+        const check: DistanceField = .{ .dim = 3, .bounds = bounds, .volumes = cons.chiral, .volume_weight = 1.0, .fourth_dim_weight = 0.0 };
+        if (!chiralVolumesOk(&check, cons.chiral, out)) return .chirality;
+        for (cons.chiral) |set| {
+            if (!centerInVolume(set, out, 3, 0.1)) return .chirality;
+        }
+        return .ok;
+    }
     const all = try arena.alloc(VolumeSet, cons.chiral.len + cons.planar.len);
     @memcpy(all[0..cons.chiral.len], cons.chiral);
     @memcpy(all[cons.chiral.len..], cons.planar);
@@ -1685,6 +2024,7 @@ fn embedFragment(
     max_attempts: u32,
     coords: []Coord,
     diag: *Diagnostic,
+    etk_terms: ?*const embed_torsions.Terms,
 ) Allocator.Error!bool {
     const scratch = scratch_state.allocator();
     const atoms = frag.atoms;
@@ -1694,11 +2034,13 @@ fn embedFragment(
         return true;
     }
     var bounds: Bounds = .{ .n = m, .v = try arena.alloc(f64, m * m), .kind = try arena.alloc(u8, m * m) };
-    var tier = try loosestNeeded(scratch, topo, frag, &bounds, .chair) orelse {
+    // ETKDG's torsion terms take the place of the chairs and staggered
+    // chains.
+    var tier = try loosestNeeded(scratch, topo, frag, &bounds, if (etk_terms != null) .standard else .chair) orelse {
         diag.failed_bounds += 1;
         return false;
     };
-    const cons = try buildConstraints(arena, topo, frag);
+    const cons = try buildConstraints(arena, topo, frag, etk_terms);
     var rng = Rng.init(seed);
     const limit: u32 = if (max_attempts != 0) max_attempts else @min(200, @max(30, 10 * @as(u32, @intCast(m))));
     const pos = try arena.alloc(f64, 3 * m);
@@ -1728,6 +2070,10 @@ fn embedFragment(
             },
             .chirality => {
                 diag.failed_chirality += 1;
+                continue;
+            },
+            .planarity => {
+                diag.failed_planarity += 1;
                 continue;
             },
         }
@@ -1781,6 +2127,9 @@ const Run = struct {
     optimized: []Coord,
     options: Options,
     diag: *Diagnostic,
+    /// The ETKDG terms of the whole molecule, with `options.torsions` other
+    /// than `.zchem`.
+    etk: ?embed_torsions.Terms = null,
 
     /// What a round gave.
     const Outcome = union(enum) {
@@ -1814,6 +2163,16 @@ const Run = struct {
         self.local = try arena.alloc(u32, n);
         self.coords = try arena.alloc(Coord, n);
         self.optimized = try arena.alloc(Coord, n);
+        self.etk = null;
+        if (options.torsions.tables()) |tables| {
+            var own: embed_torsions.Model = undefined;
+            const model = options.torsion_model orelse blk: {
+                own = try embed_torsions.Model.init(arena, tables);
+                break :blk &own;
+            };
+            const forced = try forcedPaths(arena, &self.topo);
+            self.etk = try embed_torsions.collect(arena, model, &self.out, self.topo.hyb, forced);
+        }
     }
 
     /// Frees the buffers and the molecule unless it was taken with
@@ -1839,7 +2198,8 @@ const Run = struct {
             for (atoms, 0..) |a, i| self.local[a] = @intCast(i);
             const frag: Fragment = .{ .atoms = atoms, .local = self.local };
             const seed = self.options.seed +% 0x9e3779b97f4a7c15 *% @as(u64, fi) +% 0x2545f4914f6cdd1d *% @as(u64, r);
-            if (!try embedFragment(arena, &self.scratch_state, &self.topo, &frag, seed, self.options.max_attempts, self.coords, self.diag)) return .failed;
+            const etk: ?*const embed_torsions.Terms = if (self.etk) |*t| t else null;
+            if (!try embedFragment(arena, &self.scratch_state, &self.topo, &frag, seed, self.options.max_attempts, self.coords, self.diag, etk)) return .failed;
         }
         placeFragments(self.fragments, self.coords);
         if (!self.options.optimize) return .unoptimized;
@@ -2208,6 +2568,43 @@ test "the geometry is reasonable" {
     const ring = [_]u32{ 5, 6, 7, 8, 9, 10 };
     const normal = unit3(cross3(sub3(coords[ring[1]], coords[ring[0]]), sub3(coords[ring[2]], coords[ring[0]])));
     for (ring[3..]) |a| try testing.expect(@abs(dot3(normal, sub3(coords[a], coords[ring[0]]))) < 0.1);
+}
+
+test "ETKDG torsions keep the stereo, flatten sp2 centres and make amides trans" {
+    const allocator = testing.allocator;
+    var model = try embed_torsions.Model.init(allocator, .etkdg_v3);
+    defer model.deinit();
+    const cases = [_][]const u8{
+        "C[C@H](N)C(=O)O",
+        "F/C=C\\Cl",
+        "C[C@H](O)[C@@H](N)C(=O)O",
+        "C[C@H]1CC[C@@H](O)CC1",
+        "c1ccc2ccccc2c1",
+        "CC#CC(=O)Nc1ccccc1",
+        "C1CC2CCC1C2",
+        "CCO.C[C@H](N)C(=O)O",
+    };
+    for (cases) |smiles| {
+        expectRoundTrip(smiles, .{ .torsions = .etkdg_v3, .torsion_model = &model }) catch |err| {
+            std.debug.print("embedding failed for {s}\n", .{smiles});
+            return err;
+        };
+        // The patterns are compiled on the fly without a model.
+        try expectRoundTrip(smiles, .{ .torsions = .sr_etkdg_v3, .optimize = false });
+    }
+    // N-methylacetamide straight from distance geometry: trans (the methyls
+    // anti), the carbonyl carbon flat.
+    for ([_]u64{ 1, 2, 3 }) |seed| {
+        var m = try root.parseSmiles(allocator, "CC(=O)NC", .{});
+        defer m.deinit();
+        var conformer = try embed(allocator, &m, .{ .seed = seed, .optimize = false, .torsions = .etkdg_v3, .torsion_model = &model });
+        defer conformer.deinit();
+        const c = conformer.coords.?;
+        try testing.expect(@abs(torsionOf(c, 0, 1, 3, 4)) > 160.0);
+        try testing.expect(@abs(torsionOf(c, 2, 1, 3, 4)) < 20.0);
+        const v = dot3(sub3(c[0], c[1]), unit3(cross3(sub3(c[2], c[1]), sub3(c[3], c[1]))));
+        try testing.expect(@abs(v) < 0.1);
+    }
 }
 
 fn torsionOf(coords: []const Coord, a: u32, b: u32, c: u32, d: u32) f64 {

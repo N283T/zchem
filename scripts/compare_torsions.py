@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["rdkit", "numpy"]
 # ///
-"""Torsion fingerprints (TFD) against RDKit's TorsionFingerprints.
+"""Torsion fingerprints, ETKDG torsion preferences and Open3DAlign against RDKit.
 
 The molecules are a random sample (`--sample`) of the ordinary organic
 molecules of the input file: H, B, C, N, O, F, Si, P, S, Cl, Br and I only,
@@ -34,11 +34,43 @@ the defaults, `--no-weights --max-dev spec`, `--symm-radius 1` and
 records of one SD file; `zchem tfd FILE` against `GetTFDMatrix`. `differ`
 counts molecules with an entry more than 1e-4 away.
 
+`prefs`: ETKDG's experimental torsions, `rdDistGeom.GetExperimentalTorsions`
+(ETKDGv3 and srETKDGv3 parameters, hydrogens added) against `zchem embed
+--exp-torsions`, keyed by the central bond:
+
+  terms        RDKit's torsions
+  differ       molecules with any of the next three
+  only_rdkit, only_zchem   bonds with a torsion in one toolkit only
+  pattern      the same bond, another pattern
+  atoms        the same bond and pattern, other end atoms (another match of
+               the pattern; informational)
+  params       RDKit's SMARTS, signs or force constants differ from zchem's
+               table entry of that index
+
+`quality`: conformers of `--quality` molecules from `zchem embed` with
+`--torsions zchem` and `etkdg_v3`, with and without the UFF step (`_dg`),
+and RDKit's first ETKDGv3 conformer (`rdkit_dg`) and the lowest UFF energy
+of `--rd-confs` ETKDGv3 conformers each UFF-optimized (`rdkit_best`, the
+reference). Per configuration: molecules embedded and failed, stereo read
+back by RDKit that differs from the input (canonical SMILES and InChI),
+conformers with a bond more than 0.1 A off its UFF length, an angle more
+than 20 degrees off, a contact below 1.5 A; the UFF energy per heavy atom
+above RDKit's conformer of the same stage, the TFD and the heavy-atom RMSD
+to the reference (median and 95th percentile), and the seconds taken.
+
+`o3a`: `--o3a` pairs of similar molecules (Morgan Tanimoto 0.4 to 0.95),
+each an MMFF-optimized ETKDGv3 conformer; `rdMolAlign.GetO3A` and
+`GetCrippenO3A` against `zchem align --o3a|--crippen --table`. `matches`
+counts pairs whose matched atoms differ, `score` scores more than 1e-5
+(relative) apart, `rmsd` RMSDs more than 1e-4 A apart, `worse` pairs where
+zchem's score is lower by more than 0.01.
+
 Rows behind each count are written to `--out`.
 
 Usage:
     uv run scripts/compare_torsions.py FILE.smi [--sample N] [--zchem PATH]
-                                       [--out DIR] [--parts tfd,matrix]
+        [--out DIR] [--parts tfd,matrix,prefs,quality,o3a] [--quality N]
+        [--rd-confs N] [--processes N] [--o3a N]
 """
 
 from __future__ import annotations
@@ -50,8 +82,11 @@ import sys
 from pathlib import Path
 
 from rdkit import Chem, RDLogger
-from rdkit.Chem import AllChem
+from rdkit.Chem import AllChem, rdDistGeom
 from rdkit.Chem import TorsionFingerprints as TF
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compare_embed as ce  # noqa: E402 - the helpers of the embedding test
 
 ORGANIC = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53}
 
@@ -385,6 +420,422 @@ def part_matrix(chosen, args, out: Path) -> None:
     print(f"matrix: tested {tested} differ {differ}")
 
 
+# ---------------------------------------------------------------------------
+# Experimental torsion preferences
+
+
+def zchem_table(path: Path) -> list[tuple[str, list[int], list[float]]]:
+    """The patterns of src/embed_torsions_data.zig in table order:
+    version 2, small rings, macrocycles."""
+    import re
+
+    text = path.read_text()
+    tables = {}
+    for name, body in re.findall(
+        r"pub const (\w+) = \[_\]Entry\{\n(.*?)\n\};", text, flags=re.S
+    ):
+        rows = []
+        for m in re.finditer(
+            r'\.smarts = "((?:[^"\\]|\\.)*)", \.signs = \.\{ ([^}]*) \}, \.v = \.\{ ([^}]*) \}',
+            body,
+        ):
+            smarts = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
+            rows.append(
+                (
+                    smarts,
+                    [int(x) for x in m.group(2).split(",")],
+                    [float(x) for x in m.group(3).split(",")],
+                )
+            )
+        tables[name] = rows
+    return tables["v2"], tables["small_rings"], tables["macrocycles"]
+
+
+def part_prefs(chosen, args, out: Path, small_rings: bool) -> None:
+    """GetExperimentalTorsions against `zchem embed --exp-torsions`."""
+    v2, sr, mc = zchem_table(Path("src/embed_torsions_data.zig"))
+    table = v2 + (sr if small_rings else mc)
+    params = AllChem.srETKDGv3() if small_rings else AllChem.ETKDGv3()
+    name = "sr_etkdg_v3" if small_rings else "etkdg_v3"
+    smi = "".join(f"{s}\t{i}\n" for i, (s, _) in enumerate(chosen))
+    proc = run(
+        [
+            args.zchem,
+            "embed",
+            "--smiles-dialect",
+            "rdkit",
+            "--exp-torsions",
+            "--torsions",
+            name,
+        ],
+        stdin=smi,
+    )
+    zlines = proc.stdout.splitlines()
+    counts = {
+        k: 0
+        for k in (
+            "molecules",
+            "terms",
+            "differ",
+            "only_rdkit",
+            "only_zchem",
+            "pattern",
+            "atoms",
+            "params",
+            "hcount",
+        )
+    }
+    rows = []
+    for i, (s, _) in enumerate(chosen):
+        mol = Chem.AddHs(Chem.MolFromSmiles(s))
+        counts["molecules"] += 1
+        rd = {}
+        for d in rdDistGeom.GetExperimentalTorsions(mol, params):
+            a = tuple(d["atomIndices"])
+            rd[frozenset(a[1:3])] = (d["torsionIndex"], a)
+            entry = table[d["torsionIndex"]] if d["torsionIndex"] < len(table) else None
+            if (
+                entry is None
+                or entry[0] != d["smarts"]
+                or list(entry[1]) != list(d["signs"])
+                or any(abs(x - y) > 1e-9 for x, y in zip(entry[2], d["V"]))
+            ):
+                counts["params"] += 1
+                rows.append(f"params\t{i}\t{d['torsionIndex']}\t{d['smarts']}")
+        fields = zlines[i].split("\t") if i < len(zlines) else [""]
+        z = {}
+        if fields[0]:
+            for item in fields[0].split(" "):
+                bond, pattern, atoms = item.split(":")
+                a = tuple(int(x) for x in atoms.split("-"))
+                z[frozenset(a[1:3])] = (int(pattern), a)
+        counts["terms"] += len(rd)
+        bad = False
+        for key in rd.keys() - z.keys():
+            counts["only_rdkit"] += 1
+            bad = True
+            p = rd[key][0]
+            rows.append(f"only_rdkit\t{i}\t{rd[key][1]}\t{p}\t{table[p][0]}\t{s}")
+        for key in z.keys() - rd.keys():
+            counts["only_zchem"] += 1
+            bad = True
+            p = z[key][0]
+            rows.append(f"only_zchem\t{i}\t{z[key][1]}\t{p}\t{table[p][0]}\t{s}")
+        for key in rd.keys() & z.keys():
+            if rd[key][0] != z[key][0]:
+                counts["pattern"] += 1
+                bad = True
+                rows.append(
+                    f"pattern\t{i}\t{rd[key]}\t{z[key]}\t{table[rd[key][0]][0]}\t{table[z[key][0]][0]}\t{s}"
+                )
+            elif rd[key][1] != z[key][1]:
+                # The same pattern on the same bond from another match: a
+                # torsion through other end atoms.
+                counts["atoms"] += 1
+                rows.append(
+                    f"atoms\t{i}\t{rd[key]}\t{z[key]}\t{table[rd[key][0]][0]}\t{s}"
+                )
+        counts["differ"] += bad
+    write_rows(
+        out / f"prefs_{name}.tsv", "check\tindex\trdkit\tzchem\tsmarts\tsmiles", rows
+    )
+    print(
+        f"prefs {name}: "
+        + " ".join(f"{k} {v}" for k, v in counts.items() if k != "hcount")
+    )
+
+
+# ---------------------------------------------------------------------------
+# Conformer quality
+
+
+def rdkit_reference(job):
+    """RDKit's conformers of one molecule: the first ETKDGv3 conformer as it
+    comes out of distance geometry, and the lowest UFF energy of
+    `n` ETKDGv3 conformers, each optimized."""
+    idx, smi, n = job
+    RDLogger.DisableLog("rdApp.*")
+    mol = Chem.AddHs(Chem.MolFromSmiles(smi))
+    params = etkdg(0xC0FFEE + idx)
+    cids = list(AllChem.EmbedMultipleConfs(mol, n, params))
+    if not cids:
+        return idx, None, None, None, None
+    raw = Chem.MolToMolBlock(mol, confId=cids[0])
+    raw_e = ce.uff_energy(Chem.Mol(mol, confId=cids[0]))
+    res = AllChem.UFFOptimizeMoleculeConfs(mol, maxIters=1000)
+    best, best_e = None, None
+    for cid, (_, e) in zip(cids, res):
+        if best_e is None or e < best_e:
+            best, best_e = cid, e
+    return idx, raw, raw_e, Chem.MolToMolBlock(mol, confId=best), best_e
+
+
+def conformer_of(template: Chem.Mol, block: str) -> Chem.Mol | None:
+    return ce.with_positions(template, block)
+
+
+def quantiles(values: list[float], qs=(50, 95)) -> str:
+    if not values:
+        return "-"
+    import numpy as np
+
+    return "/".join(f"{np.percentile(values, q):.3f}" for q in qs)
+
+
+def part_quality(chosen, args, out: Path) -> None:
+    """zchem's two torsion modes against each other and against RDKit."""
+    import time
+    from multiprocessing import Pool
+
+    from rdkit.Chem import rdMolAlign
+
+    mols = chosen[: args.quality]
+    jobs = [(i, s, args.rd_confs) for i, (s, _) in enumerate(mols)]
+    t0 = time.time()
+    with Pool(args.processes) as pool:
+        ref = {r[0]: r for r in pool.map(rdkit_reference, jobs, chunksize=4)}
+    rd_seconds = time.time() - t0
+    smi = "".join(f"{s}\t{i}\n" for i, (s, _) in enumerate(mols))
+    configs = [
+        ("zchem", ["--torsions", "zchem"]),
+        ("etkdg_v3", ["--torsions", "etkdg_v3"]),
+        ("zchem_dg", ["--torsions", "zchem", "--no-optimize"]),
+        ("etkdg_v3_dg", ["--torsions", "etkdg_v3", "--no-optimize"]),
+    ]
+    blocks = {}
+    seconds = {}
+    for name, flags in configs:
+        t0 = time.time()
+        proc = run(
+            [args.zchem, "embed", "--smiles-dialect", "rdkit", *flags], stdin=smi
+        )
+        seconds[name] = time.time() - t0
+        blocks[name] = ce.read_sdf(proc.stdout)
+    # RDKit's own rows: its first conformer raw and optimized-lowest.
+    blocks["rdkit_dg"] = {i: r[1] for i, r in ref.items() if r[1] is not None}
+    blocks["rdkit_best"] = {i: r[3] for i, r in ref.items() if r[3] is not None}
+    seconds["rdkit_dg"] = seconds["rdkit_best"] = rd_seconds
+
+    header = f"{'config':12s} {'embedded':>8s} {'failed':>6s} {'stereo':>6s} {'bond':>5s} {'angle':>5s} {'contact':>7s} {'dE/heavy 50/95':>16s} {'TFD 50/95':>12s} {'RMSD 50/95':>12s} {'seconds':>8s}"
+    print(
+        f"quality: {len(mols)} molecules, RDKit lowest UFF energy of {args.rd_confs} ETKDGv3 conformers as reference"
+    )
+    print(header)
+    rows = []
+    for name in [
+        "zchem",
+        "etkdg_v3",
+        "rdkit_best",
+        "zchem_dg",
+        "etkdg_v3_dg",
+        "rdkit_dg",
+    ]:
+        got = blocks[name]
+        embedded = failed = stereo = bond = angle = contact = 0
+        de, tfds, rmsds = [], [], []
+        for i, (s, _) in enumerate(mols):
+            r = ref.get(i)
+            if i not in got:
+                failed += 1
+                rows.append(f"{name}\tfailed\t{i}\t{s}")
+                continue
+            embedded += 1
+            reference = Chem.MolFromSmiles(s)
+            template = Chem.AddHs(reference)
+            conf = conformer_of(template, got[i])
+            if conf is None:
+                rows.append(f"{name}\tatoms\t{i}\t{s}")
+                continue
+            msmi, minchi = ce.masked_smiles(reference, got[i])
+            if msmi != Chem.MolToSmiles(reference) and minchi != Chem.MolToInchi(
+                reference
+            ):
+                stereo += 1
+                rows.append(f"{name}\tstereo\t{i}\t{s}\t{msmi}")
+            b_max, _, a_max, _, c_min = ce.geometry(conf)
+            bond += b_max > 0.1
+            angle += a_max > 20.0
+            contact += c_min < 1.5
+            if r is None or r[3] is None:
+                continue
+            best = conformer_of(template, r[3])
+            heavy = reference.GetNumAtoms()
+            e = ce.uff_energy(conf)
+            # Against RDKit's conformer of the same stage: raw against raw,
+            # optimized against the lowest optimized.
+            ref_e = r[2] if name.endswith("_dg") else r[4]
+            if e is not None and ref_e is not None:
+                de.append((e - ref_e) / heavy)
+            if name == "rdkit_best":
+                continue
+            pair = Chem.Mol(template)
+            pair.RemoveAllConformers()
+            pair.AddConformer(Chem.Conformer(best.GetConformer()), assignId=True)
+            pair.AddConformer(Chem.Conformer(conf.GetConformer()), assignId=True)
+            try:
+                tfds.append(TF.GetTFDBetweenConformers(pair, [0], [1])[0])
+            except Exception:  # noqa: BLE001 - no central bond and the like
+                pass
+            try:
+                rmsds.append(
+                    rdMolAlign.GetBestRMS(
+                        Chem.RemoveHs(conf), Chem.RemoveHs(best), maxMatches=1000
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        print(
+            f"{name:12s} {embedded:>8d} {failed:>6d} {stereo:>6d} {bond:>5d} {angle:>5d} {contact:>7d} "
+            f"{quantiles(de):>16s} {quantiles(tfds):>12s} {quantiles(rmsds):>12s} {seconds[name]:>8.1f}"
+        )
+    write_rows(out / "quality.tsv", "config\tcheck\tindex\tsmiles\tdetail", rows)
+
+
+# ---------------------------------------------------------------------------
+# Open3DAlign
+
+
+def similar_pairs(chosen, n: int, seed: int) -> list[tuple[int, int, float]]:
+    """Pairs (probe, reference, Tanimoto) of different molecules of the
+    sample that are similar (Morgan radius 2, 0.4 to 0.95): each molecule's
+    nearest neighbour, at most `n`."""
+    from rdkit import DataStructs
+    from rdkit.Chem import rdFingerprintGenerator
+
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    fps = [gen.GetFingerprint(Chem.MolFromSmiles(s)) for s, _ in chosen]
+    order = list(range(len(chosen)))
+    random.Random(seed).shuffle(order)
+    pairs = []
+    used = set()
+    for i in order:
+        sims = DataStructs.BulkTanimotoSimilarity(fps[i], fps)
+        best, best_sim = None, 0.0
+        for j, s in enumerate(sims):
+            if j != i and 0.4 <= s < 0.95 and s > best_sim:
+                best, best_sim = j, s
+        if best is None or (best, i) in used:
+            continue
+        used.add((i, best))
+        pairs.append((i, best, best_sim))
+        if len(pairs) >= n:
+            break
+    return pairs
+
+
+def mmff_conformer(smi: str, seed: int) -> Chem.Mol | None:
+    mol = Chem.AddHs(Chem.MolFromSmiles(smi))
+    if AllChem.EmbedMolecule(mol, etkdg(seed)) < 0:
+        return None
+    AllChem.MMFFOptimizeMolecule(mol, maxIters=1000)
+    return mol
+
+
+def part_o3a(chosen, args, out: Path) -> None:
+    """GetO3A and GetCrippenO3A against `zchem align --table`."""
+    from rdkit.Chem import rdMolAlign
+    from rdkit.Chem import rdMolDescriptors
+    from rdkit.Chem import rdForceFieldHelpers as ffh
+
+    pairs = similar_pairs(chosen, args.o3a, args.seed)
+    ref_blocks, prb_blocks, kept = [], [], []
+    for k, (i, j, sim) in enumerate(pairs):
+        prb = mmff_conformer(chosen[i][0], 0xABC + i)
+        ref = mmff_conformer(chosen[j][0], 0xABC + j)
+        if prb is None or ref is None:
+            continue
+        if not ffh.MMFFHasAllMoleculeParams(prb) or not ffh.MMFFHasAllMoleculeParams(
+            ref
+        ):
+            continue
+        prb.SetProp("_Name", str(k))
+        ref.SetProp("_Name", str(k))
+        prb_blocks.append(Chem.MolToMolBlock(prb) + "$$$$\n")
+        ref_blocks.append(Chem.MolToMolBlock(ref) + "$$$$\n")
+        kept.append((i, j, sim))
+    (out / "o3a_ref.sdf").write_text("".join(ref_blocks))
+    (out / "o3a_probe.sdf").write_text("".join(prb_blocks))
+    refs = list(Chem.SDMolSupplier(str(out / "o3a_ref.sdf"), removeHs=False))
+    prbs = list(Chem.SDMolSupplier(str(out / "o3a_probe.sdf"), removeHs=False))
+    print(
+        f"o3a: {len(kept)} pairs of similar molecules (Tanimoto 0.4 to 0.95), MMFF-optimized ETKDGv3 conformers"
+    )
+    print(
+        f"{'scheme':8s} {'pairs':>6s} {'z_fail':>6s} {'matches':>8s} {'score':>6s} {'rmsd':>6s} {'max_dscore':>11s} {'max_drmsd':>10s} {'worse':>6s}"
+    )
+    for scheme, flag in (("mmff", "--o3a"), ("crippen", "--crippen")):
+        proc = run(
+            [
+                args.zchem,
+                "align",
+                flag,
+                "--table",
+                str(out / "o3a_ref.sdf"),
+                str(out / "o3a_probe.sdf"),
+            ]
+        )
+        zl = proc.stdout.splitlines()
+        counts = dict.fromkeys(
+            ("pairs", "z_fail", "matches", "score", "rmsd", "worse"), 0
+        )
+        max_ds = max_dr = 0.0
+        rows = []
+        for k, (ref, prb) in enumerate(zip(refs, prbs)):
+            counts["pairs"] += 1
+            # Fresh copies of both: RDKit's MMFF set-up leaves marks on a
+            # molecule that change a later GetCrippenO3A on it.
+            p = Chem.Mol(prb)
+            r = Chem.Mol(ref)
+            if scheme == "mmff":
+                o = rdMolAlign.GetO3A(p, r)
+            else:
+                o = rdMolAlign.GetCrippenO3A(p, r)
+            rd_rmsd = o.Align()
+            rd_score = o.Score()
+            rd_matches = sorted((int(a), int(b)) for a, b in o.Matches())
+            f = zl[k].split("\t") if k < len(zl) else [""]
+            if not f[0]:
+                counts["z_fail"] += 1
+                rows.append(f"{scheme}\tz_fail\t{k}")
+                continue
+            z_score, z_rmsd = float(f[0]), float(f[1])
+            z_matches = (
+                sorted(tuple(int(x) for x in m.split(":")) for m in f[2].split(","))
+                if f[2]
+                else []
+            )
+            ds = abs(z_score - rd_score)
+            dr = abs(z_rmsd - rd_rmsd)
+            bad = []
+            if z_matches != rd_matches:
+                bad.append("matches")
+            # The score is printed to six decimals.
+            if ds > 1e-5 * max(1.0, abs(rd_score)):
+                bad.append("score")
+                max_ds = max(max_ds, ds)
+            if dr > 1e-4:
+                bad.append("rmsd")
+                max_dr = max(max_dr, dr)
+            if z_score < rd_score - 0.01:
+                bad.append("worse")
+            for b in bad:
+                counts[b] += 1
+            if bad:
+                i, j, sim = kept[k]
+                rows.append(
+                    f"{scheme}\t{','.join(bad)}\t{k}\t{rd_score:.6f}\t{z_score:.6f}\t{rd_rmsd:.6f}\t{z_rmsd:.6f}\t{len(rd_matches)}\t{len(z_matches)}\t{chosen[i][0]}\t{chosen[j][0]}"
+                )
+        write_rows(
+            out / f"o3a_{scheme}.tsv",
+            "scheme\tcheck\tpair\trd_score\tz_score\trd_rmsd\tz_rmsd\trd_n\tz_n\tprobe\tref",
+            rows,
+        )
+        print(
+            f"{scheme:8s} {counts['pairs']:>6d} {counts['z_fail']:>6d} {counts['matches']:>8d} {counts['score']:>6d} {counts['rmsd']:>6d} {max_ds:>11.6f} {max_dr:>10.6f} {counts['worse']:>6d}"
+        )
+    _ = rdMolDescriptors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -396,7 +847,20 @@ def main() -> int:
     parser.add_argument("--matrix", type=int, default=100)
     parser.add_argument("--zchem", default="zig-out/bin/zchem")
     parser.add_argument("--out", type=Path, default=Path("work/compare_torsions"))
-    parser.add_argument("--parts", default="tfd,matrix")
+    parser.add_argument("--parts", default="tfd,matrix,prefs,quality,o3a")
+    parser.add_argument(
+        "--quality", type=int, default=2000, help="molecules of the quality part"
+    )
+    parser.add_argument(
+        "--rd-confs",
+        type=int,
+        default=20,
+        help="RDKit conformers per molecule for the reference",
+    )
+    parser.add_argument("--processes", type=int, default=8)
+    parser.add_argument(
+        "--o3a", type=int, default=300, help="molecule pairs of the o3a part"
+    )
     args = parser.parse_args()
     RDLogger.DisableLog("rdApp.*")
     args.out.mkdir(parents=True, exist_ok=True)
@@ -408,6 +872,13 @@ def main() -> int:
         part_tfd(chosen, args, args.out)
     if "matrix" in parts:
         part_matrix(chosen, args, args.out)
+    if "prefs" in parts:
+        part_prefs(chosen, args, args.out, False)
+        part_prefs(chosen, args, args.out, True)
+    if "quality" in parts:
+        part_quality(chosen, args, args.out)
+    if "o3a" in parts:
+        part_o3a(chosen, args, args.out)
     return 0
 
 

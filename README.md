@@ -107,6 +107,10 @@ instead of copying it.
   RDKit's `AlignMol`, `GetBestRMS` and `CalcRMS`, RDKit's 3D descriptors
   (PMI, NPR, radius of gyration, PBF and the rest), and hydrogens placed on
   existing coordinates (`hydrogens.addHsWithCoords`)
+- ETKDG torsion preferences (`zchem embed --torsions etkdg_v3`,
+  `embed.Options.torsions`): RDKit's experimental torsion terms and
+  basic-knowledge terms in the 3D stage of the embedder, as an alternative
+  to zchem's chair and staggering terms
 - Torsion fingerprints (`zchem.tfd`, `zchem tfd`): RDKit's
   `TorsionFingerprints` (torsion lists, weights and the TFD between
   conformers or between two instances of a molecule)

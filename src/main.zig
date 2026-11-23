@@ -390,6 +390,13 @@ const usage_text =
     \\                    (symmetry-aware)
     \\  --verbose         Report the attempts and the final energy of every
     \\                    molecule on standard error
+    \\  --torsions NAME   zchem (default: chairs and staggered chains),
+    \\                    etkdg_v3 or sr_etkdg_v3 (RDKit's experimental
+    \\                    torsion preferences and basic-knowledge terms)
+    \\  --exp-torsions    Write the torsions the ETKDG patterns assign
+    \\                    (BOND:PATTERN:A1-A2-A3-A4, hydrogens as atoms; the
+    \\                    etkdg_v3 tables unless --torsions says otherwise)
+    \\                    and the input line instead of conformers
     \\
     \\The record title is the text after the SMILES. A molecule for which no
     \\conformer with the stereo of the SMILES is found is reported on standard
@@ -2715,18 +2722,22 @@ const Embed = struct {
     /// Write every conformer kept (`--all`), not only the best one.
     all: bool = false,
     prune_rms: f64 = 0,
+    /// `--exp-torsions`: list the pattern torsions instead of embedding.
+    exp_torsions: bool = false,
+    model: ?*const zchem.embed.torsion_preferences.Model = null,
 
     pub fn molecule(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        if (self.exp_torsions) return self.listTorsions(allocator, mol, line, out);
         if (self.all) return self.moleculeAll(allocator, mol, line, out);
         var diag: zchem.embed.Diagnostic = .{};
         var options = self.options;
         options.diagnostic = &diag;
         const result = zchem.embed.embed(allocator, mol, options);
         if (self.verbose) {
-            try self.stderr.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}), optimized {}, converged {}, energy {d:.4}\n", .{
+            try self.stderr.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}, planarity {d}), optimized {}, converged {}, energy {d:.4}\n", .{
                 line.number,             diag.attempts,         diag.failed_bounds,   diag.failed_minimization,
                 diag.failed_tetrahedral, diag.failed_chirality, diag.failed_geometry, diag.failed_stereo_check,
-                diag.optimized,          diag.converged,        diag.energy,
+                diag.failed_planarity,   diag.optimized,        diag.converged,       diag.energy,
             });
         }
         var conformer = result catch |err| switch (err) {
@@ -2804,7 +2815,26 @@ const Embed = struct {
         }
     }
 
-    pub fn failed(_: *Embed, _: Line, _: *Io.Writer) !void {}
+    /// `--exp-torsions`: RDKit's `GetExperimentalTorsions` of the molecule
+    /// with its hydrogens as atoms, as BOND:PATTERN:A1-A2-A3-A4 items (0-based
+    /// indices, pattern numbers in table order) separated by spaces, then a
+    /// tab and the input line.
+    fn listTorsions(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var withh = try mol.clone(allocator);
+        defer withh.deinit();
+        try zchem.hydrogens.addHs(&withh);
+        const list = try zchem.embed.torsion_preferences.experimentalTorsions(allocator, self.model.?, &withh);
+        defer allocator.free(list);
+        for (list, 0..) |t, i| {
+            if (i > 0) try out.writeByte(' ');
+            try out.print("{d}:{d}:{d}-{d}-{d}-{d}", .{ t.bond, t.pattern, t.atoms[0], t.atoms[1], t.atoms[2], t.atoms[3] });
+        }
+        try out.print("\t{s}\n", .{line.text});
+    }
+
+    pub fn failed(self: *Embed, line: Line, out: *Io.Writer) !void {
+        if (self.exp_torsions) try out.print("\t{s}\n", .{line.text});
+    }
 };
 
 /// `zchem embed`: a 3D conformer of each SMILES, as an SD file.
@@ -2832,9 +2862,22 @@ fn embedCommand(cli: *Cli) !u8 {
         } else if (std.mem.eql(u8, option, "--prune-rms")) {
             const text = try cli.value("a distance in Angstrom", option);
             handler.prune_rms = std.fmt.parseFloat(f64, text) catch return cli.fail("invalid RMSD threshold '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--torsions")) {
+            const text = try cli.value("zchem, etkdg_v3 or sr_etkdg_v3", option);
+            handler.options.torsions = std.meta.stringToEnum(zchem.embed.Torsions, text) orelse
+                return cli.fail("unknown torsions '{s}' (zchem, etkdg_v3 or sr_etkdg_v3)", .{text});
+        } else if (std.mem.eql(u8, option, "--exp-torsions")) {
+            handler.exp_torsions = true;
         } else return cli.unknownOption(option);
     }
     if (handler.prune_rms > 0 and !handler.all) return cli.fail("--prune-rms needs --all", .{});
+    var model: ?zchem.embed.torsion_preferences.Model = null;
+    defer if (model) |*m| m.deinit();
+    if (handler.options.torsions.tables() != null or handler.exp_torsions) {
+        model = try .init(cli.init.gpa, handler.options.torsions.tables() orelse .etkdg_v3);
+        handler.model = &model.?;
+        handler.options.torsion_model = &model.?;
+    }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;

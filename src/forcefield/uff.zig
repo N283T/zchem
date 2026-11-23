@@ -219,7 +219,7 @@ const TorsionTerm = struct {
     force: f64,
 };
 
-const InversionTerm = struct {
+pub const InversionTerm = struct {
     i: u32,
     j: u32,
     k: u32,
@@ -845,9 +845,9 @@ fn makeTorsion(
     return t;
 }
 
-const InversionCoefficients = struct { force: f64, c0: f64, c1: f64, c2: f64 };
+pub const InversionCoefficients = struct { force: f64, c0: f64, c1: f64, c2: f64 };
 
-fn inversionCoefficients(z: u8, c_bound_to_o: bool) InversionCoefficients {
+pub fn inversionCoefficients(z: u8, c_bound_to_o: bool) InversionCoefficients {
     var res: InversionCoefficients = undefined;
     if (z == 6 or z == 7 or z == 8) {
         res = .{ .c0 = 1.0, .c1 = -1.0, .c2 = 0.0, .force = if (c_bound_to_o) 50.0 else 6.0 };
@@ -1014,7 +1014,7 @@ fn torsionGradient(t: TorsionTerm, pos: []const f64, grad: []f64) void {
     });
 }
 
-fn inversionEnergy(t: InversionTerm, pos: []const f64) f64 {
+pub fn inversionEnergy(t: InversionTerm, pos: []const f64) f64 {
     const pj = at(pos, t.j);
     const r_ji = sub(at(pos, t.i), pj);
     const r_jk = sub(at(pos, t.k), pj);
@@ -1035,7 +1035,7 @@ fn inversionEnergy(t: InversionTerm, pos: []const f64) f64 {
     return t.force * (t.c0 + t.c1 * sin_y + t.c2 * cos_2w);
 }
 
-fn inversionGradient(t: InversionTerm, pos: []const f64, grad: []f64) void {
+pub fn inversionGradient(t: InversionTerm, pos: []const f64, grad: []f64) void {
     const pj = at(pos, t.j);
     var r_ji = sub(at(pos, t.i), pj);
     var r_jk = sub(at(pos, t.k), pj);
