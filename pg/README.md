@@ -44,7 +44,7 @@ Keep `ReleaseSafe`: a failed safety check then ends the one session with a
 
 | Type | Text form | Stored as |
 | --- | --- | --- |
-| `mol` | SMILES in, canonical SMILES out | zchem's binary form after perception (`src/serialize.zig`) |
+| `mol` | SMILES or CXSMILES in, canonical SMILES out (with the enhanced stereo groups, if any) | zchem's binary form after perception (`src/serialize.zig`) |
 | `qmol` | SMARTS | the SMARTS text |
 | `bfp` | hexadecimal, FPS byte order | the bytes; casts to and from `bytea` |
 
@@ -78,10 +78,12 @@ used as a pattern. Stereochemistry of the pattern counts only with
   with the atoms a pattern matches marked), `qmol_from_smarts`, `is_valid_smiles`,
   `is_valid_ctab`, `is_valid_smarts`
 - Standardization: `mol_fragments(mol)` (one row per connected component),
-  `mol_largest_fragment(mol, prefer_organic, heavy_atoms_only)`, `mol_uncharge(mol, force)`, `mol_charge_parent(mol)`,
+  `mol_largest_fragment(mol, prefer_organic, heavy_atoms_only)`, `mol_uncharge(mol, force)`, `mol_normalize(mol)`, `mol_charge_parent(mol)`,
   `mol_remove_stereo`, `mol_remove_isotopes`. A unique index on
   `mol_charge_parent(m)` treats salt forms and charge states of one compound
   as the same entry
+- Reactions: `mol_react(mol, reaction)` and `mol_react(mol, mol, reaction)`
+  return one row per product for a reaction SMARTS; `is_valid_reaction`
 - Search: `substruct(mol, mol | qmol)`, `substruct_count(mol, mol | qmol)`
 - Stereo: `mol_cip(mol)`, CIP descriptors as text (`2:S 4-5:E`)
 - Descriptors: `mol_amw`, `mol_exactmw`, `mol_formula`, `mol_logp`, `mol_mr`
@@ -90,7 +92,12 @@ used as a pattern. Stereochemistry of the pattern counts only with
   `mol_numrings`, `mol_numaromaticrings`, `mol_fractioncsp3`,
   `mol_formal_charge`, `mol_numstereocenters`,
   `mol_numunspecifiedstereocenters`
-- Fingerprints: `morganbv_fp(mol, radius, nbits)`, `rdkit_fp(mol, max_path,
+- Scaffolds: `mol_murckoscaffold(mol, generic)`
+- More descriptors: `mol_qed`, `mol_labuteasa`, `mol_balabanj`, `mol_bertzct`,
+  `mol_hallkieralpha`, `mol_kappa1` to `mol_kappa3`, `mol_numspiroatoms`,
+  `mol_numbridgeheadatoms`, `mol_numamidebonds`
+- Fingerprints: `featmorganbv_fp(mol, radius, nbits)`, `atompairbv_fp(mol,
+  nbits)`, `torsionbv_fp(mol, nbits)`, `morganbv_fp(mol, radius, nbits)`, `rdkit_fp(mol, max_path,
   nbits)`, `pattern_fp(mol, nbits)`, `maccs_fp(mol)`, `bfp_size`,
   `bfp_popcount`, `tanimoto_sml`, `dice_sml`, `tanimoto_dist`, `dice_dist`
 - `zchem_version()`
@@ -149,9 +156,10 @@ fingerprint and Crippen tables.
 
 ## Limits
 
-- A `mol` is dumped as SMILES. Coordinates read from a Molfile are kept in
-  the stored value (and written by `mol_to_ctab`) but do not survive
-  `pg_dump`; keep the Molfile in a text column if they matter.
+- A `mol` is dumped as SMILES with its enhanced stereo groups. Coordinates
+  are kept in the stored value (`mol_to_ctab`, `mol_to_cxsmiles`) and by the
+  binary protocol (`COPY ... WITH (FORMAT binary)`), but not by a plain-text
+  `pg_dump`; keep `mol_to_cxsmiles(m)` in a text column if they matter.
 - Long searches poll the server's interrupt flag, so `statement_timeout`
   and query cancel work inside a substructure match and a signature
   computation. Other functions (the RDKit fingerprint, Crippen) only end

@@ -139,6 +139,10 @@ CREATE FUNCTION qmol_from_smarts(text) RETURNS qmol
 
 CREATE FUNCTION mol_to_smiles(mol, canonical boolean DEFAULT true, isomeric boolean DEFAULT true) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+-- Canonical SMILES with a CXSMILES block for what SMILES cannot say:
+-- enhanced stereo groups, radicals, and the coordinates the molecule has.
+CREATE FUNCTION mol_to_cxsmiles(mol) RETURNS text
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION mol_to_ctab(mol, v3000 boolean DEFAULT false) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 
@@ -278,6 +282,21 @@ CREATE OPERATOR <@ (
 CREATE FUNCTION mol_largest_fragment(mol, prefer_organic boolean DEFAULT false,
                                      heavy_atoms_only boolean DEFAULT false) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500;
+-- Functional groups rewritten to their conventional form (nitro groups,
+-- sulfoxides, separated charges ...), with RDKit's transforms.
+CREATE FUNCTION mol_normalize(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 5000;
+
+-- Reactions, written as reaction SMARTS ("reactants>>products" with atom
+-- maps). One row per product of every way the reaction applies, at most
+-- 1000 product sets; products that are not valid molecules are left out.
+CREATE FUNCTION mol_react(mol, reaction text) RETURNS SETOF mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 5000 ROWS 2;
+CREATE FUNCTION mol_react(mol, mol, reaction text) RETURNS SETOF mol
+    AS 'MODULE_PATHNAME', 'mol_react2' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 5000 ROWS 2;
+CREATE FUNCTION is_valid_reaction(text) RETURNS boolean
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+
 -- One row per connected component.
 CREATE FUNCTION mol_fragments(mol) RETURNS SETOF mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500 ROWS 2;
@@ -288,6 +307,10 @@ CREATE FUNCTION mol_uncharge(mol, force boolean DEFAULT false) RETURNS mol
 -- The largest fragment, neutralized: what to compare when salt forms and
 -- charge states of one compound should count as the same.
 CREATE FUNCTION mol_charge_parent(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+-- Ring systems and the linkers between them; generic: all atoms carbon,
+-- all bonds single.
+CREATE FUNCTION mol_murckoscaffold(mol, generic boolean DEFAULT false) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
 CREATE FUNCTION mol_remove_stereo(mol) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
@@ -336,6 +359,30 @@ CREATE FUNCTION mol_numunspecifiedstereocenters(mol) RETURNS integer
 -- mol_to_smiles(m, canonical => false).
 CREATE FUNCTION mol_cip(mol) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+-- Quantitative estimate of drug-likeness, surface area, topological
+-- indices and more counts, as RDKit computes them.
+CREATE FUNCTION mol_qed(mol) RETURNS double precision
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 2000;
+CREATE FUNCTION mol_labuteasa(mol) RETURNS double precision
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
+CREATE FUNCTION mol_balabanj(mol) RETURNS double precision
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500;
+CREATE FUNCTION mol_bertzct(mol) RETURNS double precision
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500;
+CREATE FUNCTION mol_hallkieralpha(mol) RETURNS double precision
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+CREATE FUNCTION mol_kappa1(mol) RETURNS double precision
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+CREATE FUNCTION mol_kappa2(mol) RETURNS double precision
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
+CREATE FUNCTION mol_kappa3(mol) RETURNS double precision
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
+CREATE FUNCTION mol_numspiroatoms(mol) RETURNS integer
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+CREATE FUNCTION mol_numbridgeheadatoms(mol) RETURNS integer
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+CREATE FUNCTION mol_numamidebonds(mol) RETURNS integer
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
 CREATE FUNCTION mol_formula(mol) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 10;
 
@@ -350,6 +397,14 @@ CREATE FUNCTION rdkit_fp(mol, max_path integer DEFAULT 7, nbits integer DEFAULT 
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
 -- RDKit's pattern fingerprint, the signature used for substructure screening.
 CREATE FUNCTION pattern_fp(mol, nbits integer DEFAULT 2048) RETURNS bfp
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+-- Feature Morgan fingerprint; radius 2 corresponds to FCFP4.
+CREATE FUNCTION featmorganbv_fp(mol, radius integer DEFAULT 2, nbits integer DEFAULT 2048) RETURNS bfp
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+-- Atom-pair and topological-torsion fingerprints.
+CREATE FUNCTION atompairbv_fp(mol, nbits integer DEFAULT 2048) RETURNS bfp
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+CREATE FUNCTION torsionbv_fp(mol, nbits integer DEFAULT 2048) RETURNS bfp
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
 -- The 166 MACCS keys (167 bits; bit 0 is unused).
 CREATE FUNCTION maccs_fp(mol) RETURNS bfp

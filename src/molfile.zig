@@ -430,15 +430,70 @@ const Parser = struct {
             try self.v30Expect("END BOND");
         }
 
-        // S-groups, collections and 3D constraints are not interpreted.
+        // Of S-groups, collections and 3D constraints only the stereo group
+        // collections are interpreted.
+        var in_collection = false;
         while (true) {
             const line = try self.v30Line();
             if (std.ascii.eqlIgnoreCase(line, "END CTAB")) break;
+            if (std.ascii.eqlIgnoreCase(line, "BEGIN COLLECTION")) {
+                in_collection = true;
+            } else if (std.ascii.eqlIgnoreCase(line, "END COLLECTION")) {
+                in_collection = false;
+            } else if (in_collection) {
+                try self.stereoCollection(line, &index);
+            }
         }
         while (true) {
             const line = try self.expectLine("missing M  END");
             if (std.mem.startsWith(u8, line, "M  END")) return chiral_flag;
         }
+    }
+
+    /// Reads one collection entry; `MDLV30/STEABS`, `STERELn` and `STERACn`
+    /// become stereo groups, other collections are passed over.
+    fn stereoCollection(self: *Parser, line: []const u8, index: *const std.AutoHashMapUnmanaged(i32, AtomIdx)) ParseError!void {
+        var tokens = V30Tokens{ .line = line };
+        const name = tokens.next() orelse return;
+        const prefix = "MDLV30/";
+        if (!std.ascii.startsWithIgnoreCase(name, prefix)) return;
+        const what = name[prefix.len..];
+        var kind: mol_mod.StereoGroupKind = undefined;
+        var id: u32 = 0;
+        if (std.ascii.eqlIgnoreCase(what, "STEABS")) {
+            kind = .absolute;
+        } else if (what.len > 6 and (std.ascii.startsWithIgnoreCase(what, "STEREL") or std.ascii.startsWithIgnoreCase(what, "STERAC"))) {
+            kind = if (std.ascii.startsWithIgnoreCase(what, "STEREL")) .@"or" else .@"and";
+            id = std.fmt.parseInt(u32, what[6..], 10) catch return self.fail("invalid stereo group number");
+        } else return;
+        var atoms: std.ArrayList(AtomIdx) = .empty;
+        defer atoms.deinit(self.allocator);
+        while (tokens.next()) |token| {
+            if (!std.ascii.startsWithIgnoreCase(token, "ATOMS=(") or token[token.len - 1] != ')') continue;
+            var list = std.mem.tokenizeScalar(u8, token["ATOMS=(".len .. token.len - 1], ' ');
+            const count = try self.v30Int(list.next());
+            var seen: usize = 0;
+            while (list.next()) |t| : (seen += 1) {
+                const a = index.get(try self.v30Int(t)) orelse return self.fail("stereo group with an unknown atom");
+                if (self.mol.stereoGroupOf(a) != null or std.mem.indexOfScalar(AtomIdx, atoms.items, a) != null) {
+                    return self.fail("atom in more than one stereo group");
+                }
+                try atoms.append(self.allocator, a);
+            }
+            if (seen != count) return self.fail("wrong number of atoms in a stereo group");
+        }
+        if (atoms.items.len == 0) return;
+        // Entries of the same kind and number form one group.
+        for (self.mol.stereo_groups.items) |*g| {
+            if (g.kind != kind or g.id != id) continue;
+            const merged = try self.allocator.alloc(AtomIdx, g.atoms.len + atoms.items.len);
+            @memcpy(merged[0..g.atoms.len], g.atoms);
+            @memcpy(merged[g.atoms.len..], atoms.items);
+            self.allocator.free(g.atoms);
+            g.atoms = merged;
+            return;
+        }
+        try self.mol.addStereoGroup(kind, id, atoms.items);
     }
 
     /// Turns the valence fields into hydrogen counts.
@@ -770,7 +825,8 @@ pub fn write(allocator: Allocator, given: *Mol, options: WriteOptions) WriteErro
     }
     if (options.diagnostic) |d| d.* = lost;
 
-    var v3000 = options.force_v3000 or n_atoms > 999 or n_bonds > 999;
+    // Stereo groups exist only in V3000.
+    var v3000 = options.force_v3000 or n_atoms > 999 or n_bonds > 999 or mol.stereo_groups.items.len != 0;
     for (kekule.bonds.items) |b| {
         _ = try bondCode(b.order);
         v3000 = v3000 or b.order == .dative;
@@ -822,6 +878,108 @@ const Body = struct {
     }
 };
 
+/// Writes the stereo groups as `MDLV30/STEABS`, `STERELn` and `STERACn`
+/// collections, numbered per kind in the order of each group's lowest atom
+/// (absolute groups merged into one), as RDKit writes them.
+fn writeStereoCollections(w: *std.Io.Writer, mol: *const Mol) std.Io.Writer.Error!void {
+    const groups = mol.stereo_groups.items;
+    if (groups.len == 0) return;
+    try w.writeAll("M  V30 BEGIN COLLECTION\n");
+    var n_abs: usize = 0;
+    for (groups) |g| {
+        if (g.kind == .absolute) n_abs += g.atoms.len;
+    }
+    if (n_abs > 0) {
+        var line: V30LineWriter = .{ .w = w };
+        try line.add("MDLV30/STEABS");
+        try line.print("ATOMS=({d}", .{n_abs});
+        // Ascending over the merged groups.
+        var last: ?AtomIdx = null;
+        while (true) {
+            var next: ?AtomIdx = null;
+            for (groups) |g| {
+                if (g.kind != .absolute) continue;
+                for (g.atoms) |a| {
+                    if ((last == null or a > last.?) and (next == null or a < next.?)) next = a;
+                }
+            }
+            const a = next orelse break;
+            try line.print("{d}", .{a + 1});
+            last = a;
+        }
+        try line.finishList();
+    }
+    for ([_]mol_mod.StereoGroupKind{ .@"or", .@"and" }) |kind| {
+        var number: usize = 0;
+        var last_min: ?AtomIdx = null;
+        while (true) {
+            // Groups of this kind by their lowest atom.
+            var pick: ?mol_mod.StereoGroup = null;
+            var pick_min: AtomIdx = 0;
+            for (groups) |g| {
+                if (g.kind != kind) continue;
+                const lo = std.mem.min(AtomIdx, g.atoms);
+                if (last_min != null and lo <= last_min.?) continue;
+                if (pick == null or lo < pick_min) {
+                    pick = g;
+                    pick_min = lo;
+                }
+            }
+            const g = pick orelse break;
+            last_min = pick_min;
+            number += 1;
+            var line: V30LineWriter = .{ .w = w };
+            try line.print("MDLV30/{s}{d}", .{ if (kind == .@"or") "STEREL" else "STERAC", number });
+            try line.print("ATOMS=({d}", .{g.atoms.len});
+            var sorted_last: ?AtomIdx = null;
+            for (0..g.atoms.len) |_| {
+                var next: ?AtomIdx = null;
+                for (g.atoms) |a| {
+                    if ((sorted_last == null or a > sorted_last.?) and (next == null or a < next.?)) next = a;
+                }
+                try line.print("{d}", .{next.? + 1});
+                sorted_last = next;
+            }
+            try line.finishList();
+        }
+    }
+    try w.writeAll("M  V30 END COLLECTION\n");
+}
+
+/// Writes one V3000 entry, space-separated tokens, continued on a new line
+/// (trailing `-`) before it would exceed 80 columns.
+const V30LineWriter = struct {
+    w: *std.Io.Writer,
+    len: usize = 0,
+
+    fn add(self: *V30LineWriter, token: []const u8) std.Io.Writer.Error!void {
+        const prefix = "M  V30 ";
+        if (self.len == 0) {
+            try self.w.writeAll(prefix);
+            self.len = prefix.len;
+        } else if (self.len + 1 + token.len > 78) {
+            try self.w.writeAll(" -\n" ++ prefix);
+            self.len = prefix.len;
+        } else {
+            try self.w.writeByte(' ');
+            self.len += 1;
+        }
+        try self.w.writeAll(token);
+        self.len += token.len;
+    }
+
+    fn print(self: *V30LineWriter, comptime fmt: []const u8, args: anytype) std.Io.Writer.Error!void {
+        var buf: [64]u8 = undefined;
+        try self.add(std.fmt.bufPrint(&buf, fmt, args) catch unreachable);
+    }
+
+    /// Closes the parenthesized list and the line.
+    fn finishList(self: *V30LineWriter) std.Io.Writer.Error!void {
+        try self.w.writeAll(")\n");
+        self.len = 0;
+    }
+};
+
 fn writeBody(w: *std.Io.Writer, body: Body) std.Io.Writer.Error!void {
     for (body.name) |c| try w.writeByte(if (c == '\n' or c == '\r') ' ' else c);
     // Program name in columns 3 to 10, dimension code in 21 and 22.
@@ -865,6 +1023,7 @@ fn writeBody(w: *std.Io.Writer, body: Body) std.Io.Writer.Error!void {
             }
             try w.writeAll("M  V30 END BOND\n");
         }
+        try writeStereoCollections(w, body.mol);
         try w.writeAll("M  V30 END CTAB\nM  END\n");
         return;
     }
@@ -1335,4 +1494,81 @@ test "without coordinate generation the stereo is reported as lost" {
     try testing.expectEqual(WriteDiagnostic{ .undrawn_centres = 1, .undrawn_double_bonds = 1 }, lost);
     try testing.expect(std.mem.indexOf(u8, text, "    0.0000    0.0000    0.0000 N ") != null);
     try expectSmiles("CC=COC(=O)C(C)N", text);
+}
+
+fn cxOf(m: *Mol) ![]u8 {
+    return smiles_writer.write(testing.allocator, m, .{ .cx = true, .cx_fields = .{ .coords = false } });
+}
+
+test "stereo groups as V3000 collections" {
+    const root = @import("root.zig");
+    const inputs = [_][]const u8{
+        "C[C@H](O)[C@@H](C)[C@H](F)Cl |a:5,o3:1,&2:3|",
+        "C[C@H](O)[C@H](C)F |&1:1,3|",
+        // Enough members to need a continuation line.
+        "C[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)" ++
+            "[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)[C@H](O)CO " ++
+            "|&1:1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39|",
+    };
+    for (inputs) |input| {
+        var m = try root.parseSmiles(testing.allocator, input, .{});
+        defer m.deinit();
+        const expected = try cxOf(&m);
+        defer testing.allocator.free(expected);
+        const text = try write(testing.allocator, &m, .{});
+        defer testing.allocator.free(text);
+        errdefer std.debug.print("{s}\n", .{text});
+        try testing.expect(std.mem.indexOf(u8, text, "V3000") != null);
+        try testing.expect(std.mem.indexOf(u8, text, "M  V30 BEGIN COLLECTION") != null);
+        var back = try parse(testing.allocator, text, .{});
+        defer back.deinit();
+        const got = try cxOf(&back);
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(expected, got);
+    }
+}
+
+test "stereo group collections as other programs write them" {
+    const text =
+        \\
+        \\     RDKit          2D
+        \\
+        \\  0  0  0  0  0  0  0  0  0  0999 V3000
+        \\M  V30 BEGIN CTAB
+        \\M  V30 COUNTS 6 5 0 0 0
+        \\M  V30 BEGIN ATOM
+        \\M  V30 1 C 0.000000 0.000000 0.000000 0
+        \\M  V30 2 C 1.299038 0.750000 0.000000 0
+        \\M  V30 3 O 1.299038 2.250000 0.000000 0
+        \\M  V30 4 C 2.598076 -0.000000 0.000000 0
+        \\M  V30 5 C 3.897114 0.750000 0.000000 0
+        \\M  V30 6 F 2.598076 -1.500000 0.000000 0
+        \\M  V30 END ATOM
+        \\M  V30 BEGIN BOND
+        \\M  V30 1 1 1 2
+        \\M  V30 2 1 2 3 CFG=1
+        \\M  V30 3 1 2 4
+        \\M  V30 4 1 4 5
+        \\M  V30 5 1 4 6 CFG=3
+        \\M  V30 END BOND
+        \\M  V30 BEGIN COLLECTION
+        \\M  V30 MDLV30/STERAC1 ATOMS=(1 2)
+        \\M  V30 MDLV30/STEREL7 ATOMS=(1 4)
+        \\M  V30 END COLLECTION
+        \\M  V30 END CTAB
+        \\M  END
+        \\
+    ;
+    var m = try parse(testing.allocator, text, .{});
+    defer m.deinit();
+    try testing.expectEqual(@as(usize, 2), m.stereo_groups.items.len);
+    try testing.expectEqual(mol_mod.StereoGroupKind.@"and", m.stereo_groups.items[0].kind);
+    try testing.expectEqual(@as(u32, 7), m.stereo_groups.items[1].id);
+    const cx = try cxOf(&m);
+    defer testing.allocator.free(cx);
+    try testing.expect(std.mem.endsWith(u8, cx, "|o1:3,&1:1|") or std.mem.endsWith(u8, cx, "|o1:1,&1:3|"));
+
+    const twice = try std.mem.replaceOwned(u8, testing.allocator, text, "STEREL7 ATOMS=(1 4)", "STEREL7 ATOMS=(1 2)");
+    defer testing.allocator.free(twice);
+    try testing.expectError(error.InvalidMolfile, parse(testing.allocator, twice, .{}));
 }

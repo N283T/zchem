@@ -31,6 +31,7 @@ __all__ = [
     "FingerprintType",
     "Mol",
     "Query",
+    "Reaction",
     "ZchemError",
     "__version__",
 ]
@@ -65,6 +66,17 @@ class Descriptor(IntEnum):
     FORMAL_CHARGE = 13
     STEREOCENTERS = 14
     UNSPECIFIED_STEREOCENTERS = 15
+    QED = 16
+    LABUTE_ASA = 17
+    BALABAN_J = 18
+    BERTZ_CT = 19
+    HALL_KIER_ALPHA = 20
+    KAPPA1 = 21
+    KAPPA2 = 22
+    KAPPA3 = 23
+    SPIRO_ATOMS = 24
+    BRIDGEHEAD_ATOMS = 25
+    AMIDE_BONDS = 26
 
 
 _WHOLE_NUMBERS = frozenset(Descriptor) - {
@@ -74,6 +86,14 @@ _WHOLE_NUMBERS = frozenset(Descriptor) - {
     Descriptor.CRIPPEN_MR,
     Descriptor.TPSA,
     Descriptor.FRACTION_CSP3,
+    Descriptor.QED,
+    Descriptor.LABUTE_ASA,
+    Descriptor.BALABAN_J,
+    Descriptor.BERTZ_CT,
+    Descriptor.HALL_KIER_ALPHA,
+    Descriptor.KAPPA1,
+    Descriptor.KAPPA2,
+    Descriptor.KAPPA3,
 }
 
 
@@ -82,6 +102,9 @@ class FingerprintType(IntEnum):
     RDKIT = 1
     PATTERN = 2
     MACCS = 3
+    ATOM_PAIR = 4
+    TORSION = 5
+    FEATURE_MORGAN = 6
 
 
 @dataclass(frozen=True)
@@ -186,8 +209,13 @@ class Mol:
     def copy(self) -> Mol:
         return Mol(lib.zchem_mol_clone(self._handle))
 
-    def to_smiles(self, *, canonical: bool = True, isomeric: bool = True) -> str:
-        flags = (0 if canonical else 1) | (0 if isomeric else 2)
+    def to_smiles(
+        self, *, canonical: bool = True, isomeric: bool = True, cx: bool = False, coords: bool = False
+    ) -> str:
+        """SMILES. `cx` appends a CXSMILES block with the enhanced stereo groups,
+        `coords` one that also has radicals and the molecule's coordinates;
+        `from_smiles` reads both back."""
+        flags = (0 if canonical else 1) | (0 if isomeric else 2) | (4 if cx else 0) | (8 if coords else 0)
         return take_string(lib.zchem_mol_to_smiles(self._handle, flags))
 
     def to_molblock(self, *, v3000: bool = False, generate_coords: bool = True) -> str:
@@ -222,13 +250,13 @@ class Mol:
         return f"zchem.Mol({self.to_smiles()!r})"
 
     def __eq__(self, other: object) -> bool:
-        """Same canonical SMILES."""
+        """Same canonical SMILES, enhanced stereo groups included."""
         if not isinstance(other, Mol):
             return NotImplemented
-        return self.to_smiles() == other.to_smiles()
+        return self.to_smiles(cx=True) == other.to_smiles(cx=True)
 
     def __hash__(self) -> int:
-        return hash(self.to_smiles())
+        return hash(self.to_smiles(cx=True))
 
     @property
     def num_atoms(self) -> int:
@@ -313,9 +341,19 @@ class Mol:
         flags = (1 if force else 0) | (2 if protonation_only else 0)
         return Mol(lib.zchem_mol_uncharge(self._handle, flags))
 
+    def normalize(self) -> Mol:
+        """A copy with functional groups in their conventional form (nitro
+        groups, sulfoxides, separated charges ...): RDKit's Normalizer."""
+        return Mol(lib.zchem_mol_normalize(self._handle))
+
     def charge_parent(self) -> Mol:
         """The largest fragment, neutralized."""
         return Mol(lib.zchem_mol_charge_parent(self._handle))
+
+    def murcko_scaffold(self, *, generic: bool = False) -> Mol:
+        """Ring systems and the linkers between them; `generic` makes every
+        atom carbon and every bond single."""
+        return Mol(lib.zchem_mol_murcko_scaffold(self._handle, 1 if generic else 0))
 
     def remove_stereo(self) -> None:
         """Drops every stereo mark, in place."""
@@ -375,14 +413,22 @@ class Mol:
         radius: int = 2,
         max_path: int = 7,
         n_bits: int = 2048,
+        chirality: bool = False,
     ) -> Fingerprint:
-        """`radius` applies to Morgan, `max_path` to the RDKit fingerprint; MACCS keys are 167 bits."""
+        """`radius` applies to Morgan and feature Morgan, `max_path` to the RDKit
+        fingerprint; MACCS keys are 167 bits. `chirality` hashes stereo into Morgan,
+        feature Morgan, atom-pair and torsion fingerprints as RDKit's includeChirality does."""
         size = lib.zchem_fingerprint_bytes(int(kind), n_bits)
         if size == 0:
             raise ValueError(f"unsupported fingerprint size: {n_bits} bits")
-        param = {FingerprintType.MORGAN: radius, FingerprintType.RDKIT: max_path}.get(kind, 0)
+        param = {
+            FingerprintType.MORGAN: radius,
+            FingerprintType.FEATURE_MORGAN: radius,
+            FingerprintType.RDKIT: max_path,
+        }.get(kind, 0)
         buffer = (ctypes.c_uint8 * size)()
-        _check(lib.zchem_mol_fingerprint(self._handle, int(kind), param, n_bits, buffer))
+        flags = 0x100 if chirality else 0
+        _check(lib.zchem_mol_fingerprint(self._handle, int(kind) | flags, param, n_bits, buffer))
         return Fingerprint(bytes(buffer))
 
 
@@ -424,3 +470,48 @@ class Query:
         buffer = (ctypes.c_uint8 * size)()
         _check(lib.zchem_query_screen(self._handle, n_bits, buffer))
         return Fingerprint(bytes(buffer))
+
+
+class Reaction:
+    """A reaction written as reaction SMARTS (`reactants>>products` with atom maps)."""
+
+    __slots__ = ("_handle",)
+
+    def __init__(self, smarts: str) -> None:
+        text = smarts.encode()
+        handle = lib.zchem_reaction_from_smarts(text, len(text))
+        if not handle:
+            raise ZchemError(last_error())
+        self._handle = handle
+
+    def __del__(self) -> None:
+        handle = getattr(self, "_handle", None)
+        if handle:
+            lib.zchem_reaction_free(handle)
+            self._handle = None
+
+    @property
+    def num_reactants(self) -> int:
+        return lib.zchem_reaction_num_reactants(self._handle)
+
+    @property
+    def num_products(self) -> int:
+        return lib.zchem_reaction_num_products(self._handle)
+
+    def run(self, *reactants: Mol, max_sets: int = 1000) -> list[tuple[Mol, ...]]:
+        """Product sets, one per way the reaction applies to the reactants (given
+        in the order of the reactant templates). Products are sanitized; a set with
+        a product that is not a valid molecule is left out."""
+        if len(reactants) != self.num_reactants:
+            raise ValueError(f"the reaction takes {self.num_reactants} reactants, got {len(reactants)}")
+        array = (ctypes.c_void_p * len(reactants))(*(m._handle for m in reactants))
+        products = ctypes.POINTER(ctypes.c_void_p)()
+        count = lib.zchem_reaction_run(self._handle, array, max_sets, ctypes.byref(products))
+        _check(count)
+        if count == 0:
+            return []
+        try:
+            width = self.num_products
+            return [tuple(Mol(products[i * width + k]) for k in range(width)) for i in range(count)]
+        finally:
+            lib.zchem_free(ctypes.cast(products, ctypes.c_void_p))

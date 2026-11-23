@@ -25,6 +25,7 @@ extern "C" {
 
 typedef struct zchem_mol zchem_mol;
 typedef struct zchem_query zchem_query;
+typedef struct zchem_reaction zchem_reaction;
 
 /* Library version, e.g. "0.1.0". */
 const char *zchem_version(void);
@@ -52,9 +53,12 @@ void zchem_mol_free(zchem_mol *mol);
 enum {
     ZCHEM_SMILES_DEFAULT = 0,      /* canonical, with stereo and isotopes */
     ZCHEM_SMILES_NOT_CANONICAL = 1, /* atoms in their own order */
-    ZCHEM_SMILES_NOT_ISOMERIC = 2   /* without stereo and isotopes */
+    ZCHEM_SMILES_NOT_ISOMERIC = 2,  /* without stereo and isotopes */
+    ZCHEM_SMILES_CX = 4,            /* append a CXSMILES block with enhanced stereo groups */
+    ZCHEM_SMILES_CX_COORDS = 8      /* ... and with radicals and the molecule's coordinates */
 };
-/* NUL-terminated SMILES. */
+/* NUL-terminated SMILES. zchem_mol_from_smiles reads the CXSMILES block
+ * back (coordinates, enhanced stereo). */
 char *zchem_mol_to_smiles(zchem_mol *mol, int flags);
 
 enum {
@@ -144,6 +148,12 @@ enum {
 /* A neutralized copy: charges removed by adding and removing hydrogens
  * where that is possible (RDKit's Uncharger). */
 zchem_mol *zchem_mol_uncharge(const zchem_mol *mol, int flags);
+/* The Murcko scaffold: ring systems and the linkers between them. With
+ * generic != 0, every atom becomes carbon and every bond single. */
+zchem_mol *zchem_mol_murcko_scaffold(const zchem_mol *mol, int generic);
+/* A copy with functional groups in their conventional form (nitro groups,
+ * sulfoxides, separated charges ...): RDKit's Normalizer. */
+zchem_mol *zchem_mol_normalize(const zchem_mol *mol);
 /* The largest fragment, neutralized. */
 zchem_mol *zchem_mol_charge_parent(const zchem_mol *mol);
 /* Drop all stereo marks, or all isotope labels, in place. 0 on success. */
@@ -168,7 +178,18 @@ typedef enum zchem_descriptor {
     ZCHEM_FRACTION_CSP3 = 12,
     ZCHEM_FORMAL_CHARGE = 13,
     ZCHEM_STEREOCENTERS = 14,
-    ZCHEM_UNSPECIFIED_STEREOCENTERS = 15
+    ZCHEM_UNSPECIFIED_STEREOCENTERS = 15,
+    ZCHEM_QED = 16,
+    ZCHEM_LABUTE_ASA = 17,
+    ZCHEM_BALABAN_J = 18,
+    ZCHEM_BERTZ_CT = 19,
+    ZCHEM_HALL_KIER_ALPHA = 20,
+    ZCHEM_KAPPA1 = 21,
+    ZCHEM_KAPPA2 = 22,
+    ZCHEM_KAPPA3 = 23,
+    ZCHEM_SPIRO_ATOMS = 24,
+    ZCHEM_BRIDGEHEAD_ATOMS = 25,
+    ZCHEM_AMIDE_BONDS = 26
 } zchem_descriptor;
 
 /* 0 on success with the value in *out (counts as whole numbers). */
@@ -200,13 +221,37 @@ int zchem_has_substruct_match(zchem_mol *mol, const zchem_query *query, int flag
 long zchem_substruct_matches(zchem_mol *mol, const zchem_query *query, int flags,
                              size_t max_matches, uint32_t **atoms);
 
+/* --- reactions ---------------------------------------------------------- */
+
+/* A reaction written as reaction SMARTS: "reactants>>products" with atom
+ * maps, as RDKit reads it. */
+zchem_reaction *zchem_reaction_from_smarts(const char *smarts, size_t len);
+void zchem_reaction_free(zchem_reaction *reaction);
+uint32_t zchem_reaction_num_reactants(const zchem_reaction *reaction);
+uint32_t zchem_reaction_num_products(const zchem_reaction *reaction);
+/* Applies the reaction to zchem_reaction_num_reactants molecules, in the
+ * order of its reactant templates. Returns the number of product sets (one
+ * per way the reaction applies, at most max_sets), or -1. *products
+ * receives a malloc'ed array of that many rows of
+ * zchem_reaction_num_products handles (NULL when there is none): free each
+ * handle and then the array. Products are sanitized; a set with a product
+ * that is not a valid molecule is left out. */
+long zchem_reaction_run(const zchem_reaction *reaction, zchem_mol *const *reactants,
+                        size_t max_sets, zchem_mol ***products);
+
 /* --- fingerprints ------------------------------------------------------ */
 
 typedef enum zchem_fingerprint_type {
     ZCHEM_FP_MORGAN = 0,  /* param: radius (2 = ECFP4) */
     ZCHEM_FP_RDKIT = 1,   /* param: longest path in bonds (RDKit: 7) */
     ZCHEM_FP_PATTERN = 2, /* param unused */
-    ZCHEM_FP_MACCS = 3    /* param and n_bits unused; 167 bits */
+    ZCHEM_FP_MACCS = 3,   /* param and n_bits unused; 167 bits */
+    ZCHEM_FP_ATOM_PAIR = 4,      /* param unused */
+    ZCHEM_FP_TORSION = 5,        /* param unused */
+    ZCHEM_FP_FEATURE_MORGAN = 6, /* param: radius (2 = FCFP4) */
+    /* Or into a Morgan, feature Morgan, atom-pair or torsion type to hash
+     * stereo the way RDKit's includeChirality does. */
+    ZCHEM_FP_CHIRALITY = 0x100
 } zchem_fingerprint_type;
 
 /* Bytes a fingerprint of this type and size takes: (n_bits + 7) / 8, or 21
@@ -214,7 +259,7 @@ typedef enum zchem_fingerprint_type {
 size_t zchem_fingerprint_bytes(zchem_fingerprint_type type, uint32_t n_bits);
 /* Writes the fingerprint into out, zchem_fingerprint_bytes(type, n_bits)
  * bytes: bit i is bit i % 8 of byte i / 8. 0 on success. */
-int zchem_mol_fingerprint(zchem_mol *mol, zchem_fingerprint_type type, uint32_t param,
+int zchem_mol_fingerprint(zchem_mol *mol, int type, uint32_t param,
                           uint32_t n_bits, uint8_t *out);
 /* Bits every molecule matching the query has in its pattern fingerprint of
  * n_bits bits: a molecule lacking one of them cannot match. 0 on success. */

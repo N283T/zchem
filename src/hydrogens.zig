@@ -106,8 +106,7 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
     const map = try allocator.alloc(AtomIdx, n);
     defer allocator.free(map);
     for (mol.atoms.items, 0..) |a, i| {
-        if (remove[i]) continue;
-        map[i] = try out.addAtom(a);
+        map[i] = if (remove[i]) mol_mod.removed_atom else try out.addAtom(a);
     }
     for (mol.bonds.items) |b| {
         if (remove[b.begin] or remove[b.end]) continue;
@@ -126,6 +125,9 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
         out.coords = kept;
         out.coords_3d = mol.coords_3d;
     }
+    // A hydrogen is never a stereocentre, but a group may name one.
+    std.mem.swap(std.ArrayList(mol_mod.StereoGroup), &out.stereo_groups, &mol.stereo_groups);
+    try out.remapStereoGroups(map);
     const removed = out.numAtoms() != n;
     if (origin) |o| {
         for (0..n) |i| {

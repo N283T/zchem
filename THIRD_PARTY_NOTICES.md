@@ -20,6 +20,15 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/Fingerprints/PatternFingerprints.cpp` and `MACCS.cpp`. The
   fingerprint algorithms, including that of `src/fingerprint_rdkit.zig`,
   reproduce RDKit's.
+- `src/reaction.zig` is a port of the reaction SMARTS parser and the
+  reaction runner in `Code/GraphMol/ChemReactions` (`DaylightParser.cpp`,
+  `Reaction.cpp`, `ReactionUtils.cpp`, `ReactionRunner.cpp`; Copyright (c)
+  2007-2023, Novartis Institutes for BioMedical Research Inc. and other
+  RDKit contributors, distributed under the same three-clause BSD terms).
+- The normalization transforms of `src/standardize.zig` are those of
+  `Code/GraphMol/MolStandardize/TransformCatalog/normalizations.in`, and its
+  `Normalizer` follows `Code/GraphMol/MolStandardize/Normalize.cpp`
+  (Copyright (C) 2018-2021 Susan H. Leung and other RDKit contributors).
 - The E-state atom types and indices of `src/mordred/estate.zig` and
   `src/mordred/moe.zig` are those of `rdkit/Chem/EState` (`AtomTypes.py`,
   `EState.py`, `EState_VSA.py`).

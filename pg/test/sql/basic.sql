@@ -80,6 +80,31 @@ SELECT id, count(*) FROM (VALUES (1, 'CCO.O'::mol), (2, 'c1ccccc1')) t(id, m), m
 SELECT mol_cip('C[C@H](N)C(=O)O'::mol) AS alanine, mol_cip('F/C=C/Cl'::mol) AS alkene, mol_cip('CCO'::mol) AS none;
 SELECT mol_from_smiles('C[S@+]1CCC(C)C1') = mol_from_rdkit_smiles('C[S@+]1CCC(C)C1') AS same_reading;
 
+SELECT mol_murckoscaffold(m), mol_murckoscaffold(m, generic => true), mol_murckoscaffold('CCO'::mol) AS no_rings
+FROM (SELECT 'CC(C)Cc1ccc(cc1)C(C)C(=O)NC1CCOCC1'::mol AS m);
+SELECT round(mol_qed(m)::numeric, 4) AS qed, round(mol_labuteasa(m)::numeric, 3) AS labute, round(mol_balabanj(m)::numeric, 4) AS balaban,
+       round(mol_bertzct(m)::numeric, 3) AS bertz, round(mol_hallkieralpha(m)::numeric, 3) AS alpha, round(mol_kappa1(m)::numeric, 3) AS k1,
+       round(mol_kappa2(m)::numeric, 3) AS k2, round(mol_kappa3(m)::numeric, 3) AS k3
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+SELECT mol_numspiroatoms('C1CCC2(CC1)CCCC2'::mol), mol_numbridgeheadatoms('C1CC2CCC1C2'::mol), mol_numamidebonds('CC(=O)NCC(=O)N'::mol);
+SELECT bfp_size(featmorganbv_fp(m)), bfp_popcount(featmorganbv_fp(m)) AS feat, bfp_popcount(atompairbv_fp(m)) AS pairs,
+       bfp_popcount(torsionbv_fp(m)) AS torsions
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+
+-- Enhanced stereo: a racemate is neither enantiomer, and is shown as what it is.
+SELECT 'C[C@H](N)C(=O)O |&1:1|'::mol AS racemate, 'C[C@H](N)C(=O)O |o1:1|'::mol AS one_of,
+       'C[C@H](N)C(=O)O |&1:1|'::mol = 'C[C@H](N)C(=O)O'::mol AS same_as_enantiomer,
+       'C[C@H](N)C(=O)O |&1:1|'::mol = 'C[C@@H](N)C(=O)O |&1:1|'::mol AS same_racemate;
+SELECT mol_to_cxsmiles(mol_from_ctab(mol_to_ctab('CO'::mol))) AS with_coordinates, mol_to_smiles('C[C@H](N)C(=O)O |&1:1|'::mol) AS plain;
+SELECT mol_normalize('C[N+](C)(C)[O-]'::mol) AS n_oxide, mol_normalize('CS(C)=O'::mol) AS sulfoxide, mol_normalize('CN(=O)=O'::mol) AS nitro;
+
+-- Reactions.
+SELECT p FROM mol_react('CC(=O)O'::mol, 'CCN'::mol, '[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]') p;
+SELECT p FROM mol_react('OCC(O)CO'::mol, '[C:1][OH]>>[C:1]Cl') p ORDER BY p;
+SELECT count(*) FROM mol_react('CCC'::mol, '[C:1][OH]>>[C:1]Cl');
+SELECT is_valid_reaction('[C:1][OH]>>[C:1]Cl'), is_valid_reaction('[C:1][OH]>'), is_valid_reaction('CC');
+SELECT p FROM mol_react('CCO'::mol, '[C:1][OH].[N:2]>>[C:1][N:2]') p;
+
 -- Fingerprints.
 SELECT bfp_size(morganbv_fp(m)), bfp_size(morganbv_fp(m, 3, 512)), bfp_size(rdkit_fp(m)),
        bfp_size(pattern_fp(m)), bfp_size(maccs_fp(m)), bfp_popcount(morganbv_fp(m)) AS morgan_bits,

@@ -16,6 +16,7 @@ const usage_text =
     \\  zchem match [options] -f PATTERNS [FILE]
     \\  zchem convert [options] [FILE]
     \\  zchem standardize [options] [FILE]
+    \\  zchem react [options] REACTION_SMARTS [FILE]
     \\  zchem scaffold [--generic] [FILE]
     \\  zchem depict [options] [FILE]
     \\
@@ -42,6 +43,8 @@ const usage_text =
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
+    \\  react    Apply a reaction to the molecules of each line and write the
+    \\           products, one line per product set.
     \\  scaffold Write the Murcko scaffold (ring systems and the linkers
     \\           between them, exocyclic double bonds kept) of each molecule;
     \\           --generic makes every atom carbon and every bond single. A
@@ -53,7 +56,9 @@ const usage_text =
     \\
     \\Every command reads one SMILES per line. Text after the first whitespace
     \\on a line (a name or other columns) is copied through unchanged after
-    \\the output for that line.
+    \\the output for that line, except a CXSMILES block |...| right after the
+    \\whitespace, which belongs to the molecule (coordinates, enhanced stereo
+    \\groups, radicals, coordinate and zero-order bonds, wedges).
     \\
     \\Option for every command that reads SMILES (all but ccd):
     \\  --smiles-dialect D  opensmiles (default) or rdkit. Use rdkit for
@@ -68,6 +73,8 @@ const usage_text =
     \\  --no-canonical  Keep the input atom order
     \\  --no-sanitize   Skip valence, aromaticity and stereo perception
     \\  --shuffle SEED  Write atoms in a pseudo-random order (for testing)
+    \\  --cx            Write CXSMILES: coordinates, radicals and enhanced
+    \\                  stereo groups in a |...| block after the SMILES
     \\
     \\Options for fp and sim:
     \\  --radius N      Radius of the Morgan atom environments (default 2)
@@ -109,11 +116,14 @@ const usage_text =
     \\  -o, --output F  Write to F instead of standard output
     \\  --v3000         Write V3000 Molfiles even where V2000 would do
     \\  --no-coords     Do not draw molecules that have no coordinates
-    \\  --no-isomeric, --no-canonical, --no-sanitize   As for canon
+    \\  --no-isomeric, --no-canonical, --no-sanitize, --cx   As for canon
     \\
     \\SMILES lines are "SMILES NAME"; the name becomes the Molfile title and
     \\back. SD data fields are kept from SD to SD and dropped otherwise.
-    \\Molecules read from SMILES have no coordinates; for SD output they are
+    \\Enhanced stereo groups travel both ways (CXSMILES with --cx on output,
+    \\V3000 collections in SD files, which a molecule with groups forces).
+    \\Molecules read from SMILES have no coordinates unless CXSMILES gives
+    \\them; for SD output the others are
     \\drawn in 2D, with wedge bonds for their stereocentres. Stereo that the
     \\drawing cannot show is reported on standard error. With --no-coords
     \\all atoms are written at the origin, without stereo. Records that fail
@@ -124,6 +134,10 @@ const usage_text =
     \\  --fragments         Write the fragments as separate molecules, in
     \\                      input order, joined by "."; the options below
     \\                      then apply to each fragment on its own
+    \\  --normalize         Rewrite functional groups into a preferred form
+    \\                      with RDKit's normalization transforms: nitro
+    \\                      groups and sulfoxides charge separated, charges
+    \\                      three or five atoms apart recombined, ...
     \\  --largest-fragment  Keep the largest fragment: most atoms (hydrogens
     \\                      included), then heaviest, then first by SMILES
     \\  --prefer-organic    With --largest-fragment or --parent: a fragment
@@ -143,11 +157,33 @@ const usage_text =
     \\  --no-stereo         Remove stereochemistry
     \\  --no-atom-maps      Remove atom-map numbers
     \\
-    \\These follow RDKit's rdMolStandardize (LargestFragmentChooser,
-    \\Uncharger, FragmentParent and ChargeParent with skipStandardize).
-    \\Functional groups are not normalized and metals are not disconnected.
+    \\These follow RDKit's rdMolStandardize (Normalizer,
+    \\LargestFragmentChooser, Uncharger, FragmentParent and ChargeParent
+    \\with skipStandardize). Metals are not disconnected and molecules
+    \\are not reionized.
     \\A molecule that cannot be standardized is reported on standard error
     \\and written with an empty SMILES.
+    \\
+    \\Options for react:
+    \\  --no-sanitize     Write the products as the reaction leaves them: no
+    \\                    valence check, no aromaticity or stereo perception,
+    \\                    atoms in the order they were built
+    \\  --unique          Write each distinct product set of a line once
+    \\  --max-products N  Stop after N matches per reactant and N product
+    \\                    sets per line (default 1000)
+    \\  --check           Only read the reaction: write the number of its
+    \\                    templates and of the errors and warnings RDKit's
+    \\                    Validate would count; exit status 1 on errors
+    \\
+    \\REACTION_SMARTS is "reactants>>products" or "reactants>agents>products"
+    \\with atom maps, as RDKit reads it. A reaction with N reactant templates
+    \\reads N SMILES per line, separated by blanks or tabs, in the order of
+    \\the templates; the rest of the line is copied after every product set.
+    \\Each combination of matches gives one product set, written as the
+    \\canonical SMILES of its products joined by "."; symmetric matches give
+    \\the same set more than once unless --unique is given. A line whose
+    \\molecules do not all match writes nothing. A product set with a product
+    \\that cannot be sanitized is reported on standard error and left out.
     \\
     \\Options for depict:
     \\  --highlight SMARTS  Mark the atoms the pattern matches
@@ -244,6 +280,14 @@ fn run(init: std.process.Init) !u8 {
     }
     if (std.mem.eql(u8, name, "match")) return match(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "convert")) return convert(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "react")) {
+        var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
+        return react(&react_cli) catch |err| switch (err) {
+            error.Usage => 1,
+            error.Help => 0,
+            else => err,
+        };
+    }
     const command = std.meta.stringToEnum(Command, name) orelse {
         try stderr.print("zchem: unknown command '{s}'\n\n", .{name});
         try stderr.writeAll(usage_text);
@@ -393,7 +437,7 @@ const Cli = struct {
             } orelse break;
             line_no += 1;
             const text = std.mem.trimEnd(u8, raw, "\r");
-            const smiles_end = std.mem.indexOfAny(u8, text, " \t") orelse text.len;
+            const smiles_end = moleculeEnd(text);
             const line: Line = .{
                 .number = line_no,
                 .text = text,
@@ -430,10 +474,20 @@ const Line = struct {
     number: usize,
     /// The whole line without its line ending.
     text: []const u8,
+    /// The SMILES, with its CXSMILES extension block if it has one.
     smiles: []const u8,
     /// Everything after the SMILES, starting with the separating whitespace.
     rest: []const u8,
 };
+
+/// Where the molecule ends on a line: after the SMILES, or after the
+/// CXSMILES block `|...|` that follows it (as RDKit reads a line). What
+/// comes after is a name or other columns.
+fn moleculeEnd(text: []const u8) usize {
+    const parts = zchem.cxsmiles.split(text);
+    if (parts.block) |b| return parts.block_pos + b.len;
+    return parts.smiles.len;
+}
 
 // ---------------------------------------------------------------------------
 
@@ -512,6 +566,8 @@ fn canon(cli: *Cli) !u8 {
             handler.options.canonical = false;
         } else if (std.mem.eql(u8, option, "--no-sanitize")) {
             parse_options.sanitize = false;
+        } else if (std.mem.eql(u8, option, "--cx")) {
+            handler.options.cx = true;
         } else return cli.unknownOption(option);
     }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
@@ -1108,7 +1164,7 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
         } orelse break;
         line_no += 1;
         const line = std.mem.trimEnd(u8, raw, "\r");
-        const smiles_end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+        const smiles_end = moleculeEnd(line);
         const smiles = line[0..smiles_end];
 
         _ = line_arena.reset(.retain_capacity);
@@ -1230,6 +1286,8 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             write_options.canonical = false;
         } else if (std.mem.eql(u8, arg, "--no-sanitize")) {
             parse_options.sanitize = false;
+        } else if (std.mem.eql(u8, arg, "--cx")) {
+            write_options.cx = true;
         } else if (std.mem.eql(u8, arg, dialect_option)) {
             i += 1;
             parse_options.smiles_dialect = try dialectValue(stderr, "convert", if (i < args.len) args[i] else null) orelse return 1;
@@ -1317,7 +1375,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 } orelse break;
                 const line = std.mem.trim(u8, raw, " \t\r");
                 if (line.len == 0) continue;
-                const smiles_end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+                const smiles_end = moleculeEnd(line);
                 // The line buffer is reused; the name has to outlive it.
                 name = try allocator.dupe(u8, std.mem.trim(u8, line[smiles_end..], " \t"));
                 var diag: zchem.Diagnostic = .{};
@@ -1508,6 +1566,7 @@ fn ccd(cli: *Cli) !u8 {
 
 const Standardize = struct {
     uncharger: zchem.standardize.Uncharger,
+    normalizer: ?zchem.standardize.Normalizer = null,
     stderr: *Io.Writer,
     split: bool = false,
     largest_fragment: bool = false,
@@ -1521,6 +1580,11 @@ const Standardize = struct {
 
     fn apply(self: *const Standardize, allocator: std.mem.Allocator, m: *zchem.Mol) zchem.standardize.Error!void {
         const ops = zchem.standardize;
+        if (self.normalizer) |*normalizer| {
+            const normalized = try normalizer.normalize(allocator, m);
+            m.deinit();
+            m.* = normalized;
+        }
         if (self.largest_fragment) {
             const largest = try ops.largestFragment(allocator, m, self.fragment_options);
             m.deinit();
@@ -1568,9 +1632,12 @@ const Standardize = struct {
 
 fn standardize(cli: *Cli) !u8 {
     var handler: Standardize = .{ .uncharger = undefined, .stderr = cli.stderr };
+    var normalize = false;
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--fragments")) {
             handler.split = true;
+        } else if (std.mem.eql(u8, option, "--normalize")) {
+            normalize = true;
         } else if (std.mem.eql(u8, option, "--largest-fragment")) {
             handler.largest_fragment = true;
         } else if (std.mem.eql(u8, option, "--prefer-organic")) {
@@ -1604,12 +1671,145 @@ fn standardize(cli: *Cli) !u8 {
     }
     handler.uncharger = try .init(cli.init.gpa);
     defer handler.uncharger.deinit();
+    if (normalize) handler.normalizer = try .init(cli.init.gpa);
+    defer if (handler.normalizer) |*n| n.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;
 }
 
 // ---------------------------------------------------------------------------
+
+fn react(cli: *Cli) !u8 {
+    var sanitize = true;
+    var unique = false;
+    var check = false;
+    var run_options: zchem.reaction.RunOptions = .{};
+    while (try cli.nextOption(2)) |option| {
+        if (std.mem.eql(u8, option, "--no-sanitize")) {
+            sanitize = false;
+        } else if (std.mem.eql(u8, option, "--check")) {
+            check = true;
+        } else if (std.mem.eql(u8, option, "--unique")) {
+            unique = true;
+        } else if (std.mem.eql(u8, option, "--max-products")) {
+            run_options.max_products = try cli.intValue(usize, "number", option);
+        } else return cli.unknownOption(option);
+    }
+    if (cli.n_positional == 0) return cli.fail("missing reaction SMARTS", .{});
+    const gpa = cli.init.gpa;
+    const io = cli.init.io;
+
+    var rdiag: zchem.reaction.Diagnostic = .{};
+    var rxn = zchem.reaction.Reaction.parse(gpa, cli.positional[0], &rdiag) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.InvalidReaction => return cli.fail("cannot parse reaction at position {d}: {s}", .{ rdiag.pos + 1, rdiag.message }),
+    };
+    defer rxn.deinit();
+    if (check) {
+        try cli.stdout.print("reactants={d} products={d} agents={d} errors={d} warnings={d}\n", .{
+            rxn.numReactants(),
+            rxn.numProducts(),
+            rxn.num_agents,
+            rxn.validation.errors,
+            rxn.validation.warnings,
+        });
+        return if (rxn.validation.errors > 0) 1 else 0;
+    }
+    if (rxn.validation.errors > 0) {
+        return cli.fail("reaction is not valid: it needs reactants and products, and a map number may occur only once among the reactants", .{});
+    }
+    const n_reactants = rxn.numReactants();
+
+    var file: Io.File = .stdin();
+    var close_file = false;
+    if (cli.n_positional > 1 and !std.mem.eql(u8, cli.positional[1], "-")) {
+        file = Io.Dir.cwd().openFile(io, cli.positional[1], .{}) catch |err| {
+            return cli.fail("cannot open '{s}': {s}", .{ cli.positional[1], @errorName(err) });
+        };
+        close_file = true;
+    }
+    defer if (close_file) file.close(io);
+    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
+    defer gpa.free(read_buffer);
+    var file_reader = file.readerStreaming(io, read_buffer);
+    const reader = &file_reader.interface;
+
+    var line_arena = std.heap.ArenaAllocator.init(gpa);
+    defer line_arena.deinit();
+    var failures: usize = 0;
+    var line_no: usize = 0;
+    lines: while (true) {
+        const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
+            error.StreamTooLong => {
+                try cli.stderr.print("zchem react: line {d} is too long\n", .{line_no + 1});
+                return 1;
+            },
+            else => return err,
+        } orelse break;
+        line_no += 1;
+        const text = std.mem.trimEnd(u8, raw, "\r");
+        _ = line_arena.reset(.retain_capacity);
+        const allocator = line_arena.allocator();
+
+        // One column per reactant template; the rest is copied through.
+        const mols = try allocator.alloc(zchem.Mol, n_reactants);
+        const ptrs = try allocator.alloc(*zchem.Mol, n_reactants);
+        var pos: usize = 0;
+        for (mols, ptrs, 0..) |*m, *ptr, column| {
+            if (column > 0) {
+                while (pos < text.len and (text[pos] == ' ' or text[pos] == '\t')) pos += 1;
+            }
+            const end = std.mem.indexOfAnyPos(u8, text, pos, " \t") orelse text.len;
+            const smiles = text[pos..end];
+            pos = end;
+            if (smiles.len == 0 and column > 0) {
+                failures += 1;
+                try cli.stderr.print("line {d}: expected {d} SMILES, found {d}\n", .{ line_no, n_reactants, column });
+                continue :lines;
+            }
+            var diag: zchem.Diagnostic = .{};
+            m.* = zchem.parseSmiles(allocator, smiles, .{ .smiles_dialect = cli.dialect, .diagnostic = &diag }) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    failures += 1;
+                    try cli.stderr.print("line {d}: {s}", .{ line_no, @errorName(err) });
+                    if (diag.pos) |p| try cli.stderr.print(" at position {d}", .{p + 1});
+                    if (diag.atom) |atom| try cli.stderr.print(" at atom {d}", .{atom + 1});
+                    if (diag.message.len > 0) try cli.stderr.print(": {s}", .{diag.message});
+                    try cli.stderr.print(": {s}\n", .{smiles});
+                    continue :lines;
+                },
+            };
+            ptr.* = m;
+        }
+        const rest = text[pos..];
+
+        var sets = try rxn.runReactants(allocator, ptrs, run_options);
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        sets: for (0..sets.len()) |i| {
+            var out: std.ArrayList(u8) = .empty;
+            for (sets.get(i), 0..) |*product, k| {
+                if (k > 0) try out.append(allocator, '.');
+                if (sanitize) {
+                    zchem.reaction.sanitizeProduct(allocator, product) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => {
+                            try cli.stderr.print("line {d}: product set {d}: product {d} cannot be sanitized ({s})\n", .{ line_no, i + 1, k + 1, @errorName(err) });
+                            continue :sets;
+                        },
+                    };
+                }
+                try out.appendSlice(allocator, try zchem.writeSmiles(allocator, product, .{ .canonical = sanitize }));
+            }
+            if (unique and (try seen.fetchPut(allocator, out.items, {})) != null) continue;
+            try cli.stdout.writeAll(out.items);
+            try cli.stdout.writeAll(rest);
+            try cli.stdout.writeByte('\n');
+        }
+    }
+    return if (failures > 0) 2 else 0;
+}
 
 const Scaffold = struct {
     generic: bool = false,

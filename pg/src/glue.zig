@@ -40,6 +40,8 @@ var pattern_generator: ?zchem.fingerprint.pattern.Generator = null;
 var maccs_generator: ?zchem.fingerprint.maccs.Generator = null;
 var crippen_model: ?zchem.crippen.Model = null;
 var uncharger: ?zchem.standardize.Uncharger = null;
+var qed_model: ?zchem.qed.Model = null;
+var feature_patterns: ?zchem.fingerprint.feature.Patterns = null;
 
 const Status = enum(c_int) {
     ok = 0,
@@ -68,6 +70,7 @@ const max_counted_matches = 1000;
 /// whose environments soon cover most of it (a lattice, a random cubic
 /// graph) at a large radius is the exception this cap is for.
 const max_morgan_bytes = 1 << 30;
+const max_atom_pair_atoms = 10_000;
 
 /// Hands out memory from `child` until `limit` bytes are in use.
 const CappedAllocator = struct {
@@ -237,10 +240,30 @@ export fn zpg_mol_from_ctab(text: [*]const u8, len: usize, out: *Bytes) c_int {
     return emitMol(&mol, out);
 }
 
-export fn zpg_mol_to_smiles(ptr: [*]const u8, len: usize, canonical: c_int, isomeric: c_int, out: *Bytes) c_int {
+/// What of a molecule its text form carries beyond plain SMILES.
+const Cx = enum(c_int) {
+    /// Plain SMILES.
+    none = 0,
+    /// Enhanced stereo groups, which are part of what the molecule is.
+    identity = 1,
+    /// Everything the CXSMILES writer has: groups, radicals, coordinates.
+    all = 2,
+
+    fn options(self: Cx, canonical: bool, isomeric: bool) zchem.WriteOptions {
+        return .{
+            .canonical = canonical,
+            .isomeric = isomeric,
+            .cx = self != .none,
+            .cx_fields = if (self == .all) .{} else .{ .coords = false, .radicals = false },
+        };
+    }
+};
+
+export fn zpg_mol_to_smiles(ptr: [*]const u8, len: usize, canonical: c_int, isomeric: c_int, cx: c_int, out: *Bytes) c_int {
     const a = scratch();
+    const fields = std.enums.fromInt(Cx, cx) orelse .none;
     var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
-    const text = zchem.writeSmiles(a, &mol, .{ .canonical = canonical != 0, .isomeric = isomeric != 0 }) catch return oom();
+    const text = zchem.writeSmiles(a, &mol, fields.options(canonical != 0, isomeric != 0)) catch return oom();
     result.clearRetainingCapacity();
     result.appendSlice(gpa, text) catch return oom();
     return emit(out);
@@ -522,7 +545,8 @@ const CanonCache = struct {
         };
         const key = try gpa.dupe(u8, bytes);
         errdefer gpa.free(key);
-        const smiles = try zchem.writeSmiles(gpa, &mol, .{});
+        // With stereo groups: a racemate is not its enantiomer.
+        const smiles = try zchem.writeSmiles(gpa, &mol, Cx.identity.options(true, true));
         gpa.free(oldest.key);
         gpa.free(oldest.smiles);
         oldest.* = .{ .key = key, .smiles = smiles, .used = self.clock };
@@ -564,12 +588,115 @@ export fn zpg_mol_hash(ptr: [*]const u8, len: usize, out: *u32) c_int {
 // ---------------------------------------------------------------------------
 // Standardization.
 
+/// The reaction of the last call, compiled.
+const ReactionCache = struct {
+    key: []u8 = &.{},
+    reaction: ?zchem.reaction.Reaction = null,
+
+    fn get(self: *ReactionCache, text: []const u8) error{ Failed, OutOfMemory }!*const zchem.reaction.Reaction {
+        if (self.reaction != null and std.mem.eql(u8, self.key, text)) return &self.reaction.?;
+        if (self.reaction) |*r| r.deinit();
+        self.reaction = null;
+        gpa.free(self.key);
+        self.key = &.{};
+        if (text.len > max_smarts_len) {
+            setError("reaction SMARTS is longer than {d} characters", .{max_smarts_len});
+            return error.Failed;
+        }
+        const key = try gpa.dupe(u8, text);
+        errdefer gpa.free(key);
+        var diag: zchem.reaction.Diagnostic = .{};
+        const reaction = zchem.reaction.Reaction.parse(gpa, text, &diag) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                setError("invalid reaction SMARTS: {s}", .{if (diag.message.len != 0) diag.message else @errorName(err)});
+                return error.Failed;
+            },
+        };
+        self.key = key;
+        self.reaction = reaction;
+        return &self.reaction.?;
+    }
+};
+
+var reaction_cache: ReactionCache = .{};
+
+export fn zpg_reaction_check(text: [*]const u8, len: usize, n_reactants: *u32) c_int {
+    const reaction = reaction_cache.get(text[0..len]) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        error.Failed => return status(.invalid_input),
+    };
+    n_reactants.* = @intCast(reaction.numReactants());
+    return status(.ok);
+}
+
+/// Applies a reaction to one or two reactants (`b_len` 0 for one). The
+/// products of every product set, sanitized, in the format of
+/// `zpg_mol_fragments`; a set with a product that cannot be sanitized is
+/// left out. At most `max_counted_matches` sets.
+export fn zpg_react(
+    text: [*]const u8,
+    text_len: usize,
+    a_ptr: [*]const u8,
+    a_len: usize,
+    b_ptr: [*]const u8,
+    b_len: usize,
+    count: *u32,
+    out: *Bytes,
+) c_int {
+    const a = scratch();
+    const reaction = reaction_cache.get(text[0..text_len]) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        error.Failed => return status(.invalid_input),
+    };
+    const given: usize = if (b_len == 0) 1 else 2;
+    if (reaction.numReactants() != given) {
+        setError("the reaction has {d} reactant templates, {d} molecules were given", .{ reaction.numReactants(), given });
+        return status(.invalid_input);
+    }
+    var first = loadMol(a, a_ptr, a_len) catch |err| return loadFailure(err);
+    var second: Mol = undefined;
+    var mols: [2]*Mol = .{ &first, &second };
+    if (given == 2) second = loadMol(a, b_ptr, b_len) catch |err| return loadFailure(err);
+
+    var sets = reaction.runReactants(a, mols[0..given], .{ .max_products = max_counted_matches }) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        else => {
+            setError("the reaction could not be applied: {s}", .{@errorName(err)});
+            return status(.unsupported);
+        },
+    };
+    const ok = a.alloc(bool, sets.mols.len) catch return oom();
+    _ = zchem.reaction.sanitizeProducts(a, &sets, ok) catch return oom();
+
+    result.clearRetainingCapacity();
+    var n: u32 = 0;
+    for (0..sets.len()) |i| {
+        const flags = ok[i * sets.width ..][0..sets.width];
+        if (std.mem.indexOfScalar(bool, flags, false) != null) continue;
+        for (sets.get(i)) |*product| {
+            const at = result.items.len;
+            result.appendNTimes(gpa, 0, 4) catch return oom();
+            zchem.serialize.writeTo(gpa, &result, product) catch return oom();
+            std.mem.writeInt(u32, result.items[at..][0..4], @intCast(result.items.len - at - 4), .little);
+            n += 1;
+        }
+    }
+    count.* = n;
+    return emit(out);
+}
+
+var normalizer: ?zchem.standardize.Normalizer = null;
+
 const Standardization = enum(c_int) {
     largest_fragment = 0,
     uncharge = 1,
     charge_parent = 2,
     remove_stereo = 3,
     remove_isotopes = 4,
+    murcko_scaffold = 5,
+    generic_scaffold = 6,
+    normalize = 7,
 };
 
 /// `flags`: for `largest_fragment` 1 prefer organic, 2 heavy atoms only;
@@ -611,6 +738,15 @@ fn standardize(a: Allocator, mol: *Mol, op: Standardization, flags: c_int) zchem
         .remove_isotopes => {
             try s.removeIsotopes(a, mol);
             return mol.*;
+        },
+        .normalize => {
+            if (normalizer == null) normalizer = try s.Normalizer.init(gpa);
+            return normalizer.?.normalize(a, mol);
+        },
+        .murcko_scaffold => return zchem.scaffold.murckoScaffold(a, mol),
+        .generic_scaffold => {
+            const scaffold = try zchem.scaffold.murckoScaffold(a, mol);
+            return zchem.scaffold.genericScaffold(a, &scaffold);
         },
     }
 }
@@ -689,7 +825,24 @@ const Descriptor = enum(c_int) {
     formal_charge = 14,
     num_stereocenters = 15,
     num_unspecified_stereocenters = 16,
+    qed = 17,
+    labute_asa = 18,
+    balaban_j = 19,
+    bertz_ct = 20,
+    hall_kier_alpha = 21,
+    kappa1 = 22,
+    kappa2 = 23,
+    kappa3 = 24,
+    spiro_atoms = 25,
+    bridgehead_atoms = 26,
+    amide_bonds = 27,
 };
+
+fn qedValue(a: Allocator, mol: *Mol) Allocator.Error!f64 {
+    if (qed_model == null) qed_model = try zchem.qed.Model.init(gpa);
+    if (crippen_model == null) crippen_model = try zchem.crippen.Model.init(gpa);
+    return qed_model.?.calc(a, mol, &crippen_model.?, zchem.qed.weights_mean);
+}
 
 fn crippen(a: Allocator, mol: *Mol) Allocator.Error!zchem.crippen.Params {
     if (crippen_model == null) crippen_model = try zchem.crippen.Model.init(gpa);
@@ -721,6 +874,17 @@ fn descriptor(a: Allocator, mol: *Mol, which: Descriptor) Allocator.Error!f64 {
         .formal_charge => @floatFromInt(d.formalCharge(mol)),
         .num_stereocenters => @floatFromInt(try d.stereocenterCount(a, mol)),
         .num_unspecified_stereocenters => @floatFromInt(try d.unspecifiedStereocenterCount(a, mol)),
+        .qed => try qedValue(a, mol),
+        .labute_asa => try zchem.surface.labuteAsa(a, mol),
+        .balaban_j => try zchem.topological.balabanJ(a, mol),
+        .bertz_ct => try zchem.topological.bertzCT(a, mol),
+        .hall_kier_alpha => try zchem.topological.hallKierAlpha(a, mol),
+        .kappa1 => try zchem.topological.kappa1(a, mol),
+        .kappa2 => try zchem.topological.kappa2(a, mol),
+        .kappa3 => try zchem.topological.kappa3(a, mol),
+        .spiro_atoms => @floatFromInt(try d.spiroAtomCount(mol)),
+        .bridgehead_atoms => @floatFromInt(try d.bridgeheadAtomCount(mol)),
+        .amide_bonds => @floatFromInt(try d.amideBondCount(mol)),
     };
 }
 
@@ -747,7 +911,7 @@ export fn zpg_mol_formula(ptr: [*]const u8, len: usize, out: *Bytes) c_int {
 // ---------------------------------------------------------------------------
 // Fingerprints.
 
-const FingerprintKind = enum(c_int) { morgan = 0, rdkit = 1, pattern = 2, maccs = 3 };
+const FingerprintKind = enum(c_int) { morgan = 0, rdkit = 1, pattern = 2, maccs = 3, atom_pair = 4, torsion = 5, feature_morgan = 6 };
 
 /// Largest fingerprint a caller may ask for, in bits.
 const max_fp_bits = 1 << 16;
@@ -799,6 +963,28 @@ export fn zpg_fingerprint(
                 return status(.unsupported);
             };
         },
+        .feature_morgan => {
+            if (feature_patterns == null) feature_patterns = fp.feature.Patterns.init(gpa) catch return oom();
+            var capped: CappedAllocator = .{ .child = gpa, .limit = max_morgan_bytes };
+            fp.morganBits(capped.allocator(), &mol, .{
+                .radius = @intCast(param),
+                .features = true,
+                .feature_patterns = &feature_patterns.?,
+            }, bits, words) catch {
+                if (!capped.hit) return oom();
+                setError("a Morgan fingerprint of radius {d} of this molecule needs more than {d} MB", .{ param, max_morgan_bytes >> 20 });
+                return status(.unsupported);
+            };
+        },
+        .atom_pair => {
+            // All pairs of atoms: quadratic in the size of the molecule.
+            if (mol.numAtoms() > max_atom_pair_atoms) {
+                setError("molecule has more than {d} atoms, too many for an atom-pair fingerprint", .{max_atom_pair_atoms});
+                return status(.unsupported);
+            }
+            fp.atom_pair.bits(a, &mol, .{}, bits, words) catch return oom();
+        },
+        .torsion => fp.torsion.bits(a, &mol, .{}, bits, words) catch return oom(),
         .rdkit => {
             if (param < 1) {
                 setError("path length must be at least 1", .{});
