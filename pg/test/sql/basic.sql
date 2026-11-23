@@ -22,6 +22,11 @@ SELECT mol_from_ctab(:'ctab'), is_valid_ctab(:'ctab'), is_valid_ctab('nonsense')
 SELECT split_part(mol_to_ctab('C[C@H](N)O'::mol, v3000 => true), E'\n', 4);
 SELECT try_mol_from_ctab('nonsense') IS NULL;
 
+-- Drawings.
+SELECT left(mol_to_svg('CCO'::mol), 40) AS svg, mol_to_svg('CCO'::mol) LIKE '%</svg>%' AS complete,
+       (length(mol_to_svg('c1ccccc1O'::mol, 'c[OH]'::qmol)) - length(replace(mol_to_svg('c1ccccc1O'::mol, 'c[OH]'::qmol), '<circle', ''))) / 7 AS marked_atoms,
+       mol_to_svg('CCO'::mol, 'CO'::mol) LIKE '%<circle%' AS marked_by_molecule;
+
 -- Comparison is on the canonical form.
 SELECT 'OCC'::mol = 'CCO'::mol AS same, 'OCC'::mol = 'CCN'::mol AS different,
        'C1=CC=CC=C1'::mol = 'c1ccccc1'::mol AS kekule,
@@ -68,6 +73,12 @@ SELECT mol_uncharge('C[N+](C)(C)CC(=O)[O-]'::mol) AS betaine, mol_uncharge('C[N+
 -- Salt forms of one compound, found through their parent.
 SELECT count(*) AS forms, count(DISTINCT mol_charge_parent(m)) AS compounds
 FROM (VALUES ('CC(=O)O'::mol), ('CC(=O)[O-].[Na+]'), ('CC(=O)[O-].[K+]'), ('CC(=O)O.O'), ('CCO')) t(m);
+
+SELECT f FROM mol_fragments('CC(=O)[O-].[Na+].O'::mol) f ORDER BY f;
+SELECT count(*) FROM mol_fragments(''::mol);
+SELECT id, count(*) FROM (VALUES (1, 'CCO.O'::mol), (2, 'c1ccccc1')) t(id, m), mol_fragments(m) GROUP BY id ORDER BY id;
+SELECT mol_cip('C[C@H](N)C(=O)O'::mol) AS alanine, mol_cip('F/C=C/Cl'::mol) AS alkene, mol_cip('CCO'::mol) AS none;
+SELECT mol_from_smiles('C[S@+]1CCC(C)C1') = mol_from_rdkit_smiles('C[S@+]1CCC(C)C1') AS same_reading;
 
 -- Fingerprints.
 SELECT bfp_size(morganbv_fp(m)), bfp_size(morganbv_fp(m, 3, 512)), bfp_size(rdkit_fp(m)),

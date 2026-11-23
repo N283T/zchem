@@ -14,6 +14,12 @@ zig build lib -Doptimize=ReleaseSafe && (cd python && uv run pytest)
 Zig 0.16: `std.ArrayList` is unmanaged (pass the allocator to every call),
 I/O goes through `std.Io` and `main` takes `std.process.Init`.
 
+CI (`.github/workflows/ci.yml`) only runs when started by hand, to save
+Actions minutes while the repository is private. Before merging, run locally
+what the change touches: the unit tests always, plus `zig build test-c`,
+the Python tests, `cd pg && pixi run test` and the comparison scripts below
+as relevant.
+
 ## Layout
 
 - `src/root.zig` — public API (`parseSmiles`, `writeSmiles`, `parseSmarts`,
@@ -44,6 +50,8 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
 - `src/sdf.zig` — SD file record reader and writer
 - `src/depict.zig` — 2D coordinate generation (`compute2DCoords`); the
   Molfile writer uses it for molecules without coordinates
+- `src/svg.zig` — structure drawings as SVG (`svg.write`): Kekule bonds,
+  wedges from `coord_stereo.wedgesFromChiralTags`, labels, highlight
 - `src/coord_stereo.zig` — stereo from wedges and coordinates, and wedges
   from chiral tags
 - `src/builder.zig` — `build`: molecule from atom and bond tables (and 3D
@@ -59,6 +67,8 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
 - `python/` — Python package `zchem`: `ctypes` bindings over `libzchem`
   (`zchem/_lib.py` declares the C functions, `zchem/__init__.py` is the API).
   A function added to the header gets its signature in `_lib.py`
+- `scripts/build_wheels.py` — Python wheels for every platform, by
+  cross-compiling `libzchem`; CI builds them and tests each on its OS
 - `pg/` — PostgreSQL extension (`mol`, `qmol`, `bfp` types, substructure and
   similarity operators, GiST indexes); see `pg/README.md`. `pg/src/zchem_pg.c`
   is the only code that calls the server, `pg/src/glue.zig` the only code it

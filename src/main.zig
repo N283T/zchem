@@ -15,6 +15,7 @@ const usage_text =
     \\  zchem match [options] -f PATTERNS [FILE]
     \\  zchem convert [options] [FILE]
     \\  zchem standardize [options] [FILE]
+    \\  zchem depict [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -34,6 +35,7 @@ const usage_text =
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
+    \\  depict   Draw each molecule as SVG, one <svg> element after another.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -136,6 +138,13 @@ const usage_text =
     \\A molecule that cannot be standardized is reported on standard error
     \\and written with an empty SMILES.
     \\
+    \\Options for depict:
+    \\  --highlight SMARTS  Mark the atoms the pattern matches
+    \\  --bond-length N     Length of a bond in pixels (default 36)
+    \\  --background COLOR  Fill behind the drawing (default: transparent)
+    \\  --no-color          One colour, taken from the surrounding text
+    \\  --methyl            Label terminal carbon atoms
+    \\
     \\Options for ccd:
     \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
     \\                  or best (default: ideal, else model, else none)
@@ -180,7 +189,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, cip, fp, sim, ccd, standardize };
+const Command = enum { canon, desc, cip, fp, sim, ccd, standardize, depict };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -244,6 +253,7 @@ fn run(init: std.process.Init) !u8 {
         .sim => sim(&cli),
         .ccd => ccd(&cli),
         .standardize => standardize(&cli),
+        .depict => depictCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -430,6 +440,50 @@ const Canon = struct {
         try out.writeByte('\n');
     }
 };
+
+const Depict = struct {
+    options: zchem.svg.Options = .{},
+    highlight: ?zchem.Query = null,
+
+    fn molecule(self: *const Depict, allocator: std.mem.Allocator, m: *zchem.Mol, _: Line, out: *Io.Writer) !void {
+        var options = self.options;
+        if (self.highlight) |*query| {
+            // Every atom some match covers.
+            const matches = try zchem.getSubstructMatches(allocator, m, query, .{});
+            options.highlight_atoms = matches.atoms;
+        }
+        try out.writeAll(try zchem.svg.write(allocator, m, options));
+    }
+
+    fn failed(_: *const Depict, _: Line, _: *Io.Writer) !void {}
+};
+
+fn depictCommand(cli: *Cli) !u8 {
+    var handler: Depict = .{};
+    defer if (handler.highlight) |*q| q.deinit();
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--highlight")) {
+            const text = try cli.value("a SMARTS pattern", option);
+            if (handler.highlight) |*q| q.deinit();
+            handler.highlight = zchem.parseSmarts(cli.init.gpa, text, .{}) catch
+                return cli.fail("invalid SMARTS '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--bond-length")) {
+            const text = try cli.value("a length in pixels", option);
+            const length = std.fmt.parseFloat(f64, text) catch 0;
+            if (!(length >= 4 and length <= 1000)) return cli.fail("invalid bond length '{s}'", .{text});
+            handler.options.bond_length = length;
+        } else if (std.mem.eql(u8, option, "--background")) {
+            handler.options.background = try cli.value("a colour", option);
+        } else if (std.mem.eql(u8, option, "--no-color")) {
+            handler.options.element_colors = false;
+            handler.options.color = "currentColor";
+        } else if (std.mem.eql(u8, option, "--methyl")) {
+            handler.options.label_terminal_carbons = true;
+        } else return cli.unknownOption(option);
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
+}
 
 fn canon(cli: *Cli) !u8 {
     var parse_options: zchem.ParseOptions = .{};

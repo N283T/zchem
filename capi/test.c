@@ -57,6 +57,14 @@ static void test_conversion(void) {
     zchem_mol_free(drawn);
     CHECK(zchem_mol_compute_2d_coords(m) == 0 && zchem_mol_coords(m, xyz) == 2);
 
+    uint32_t marked[2] = {0, 1};
+    char *svg = zchem_mol_to_svg(m, marked, 2);
+    CHECK(svg && strncmp(svg, "<svg ", 5) == 0 && strstr(svg, "<circle "));
+    zchem_free(svg);
+    svg = zchem_mol_to_svg(m, NULL, 0);
+    CHECK(svg && !strstr(svg, "<circle "));
+    zchem_free(svg);
+
     zchem_mol *copy = zchem_mol_clone(m);
     CHECK(copy && zchem_mol_num_atoms(copy) == 13);
     zchem_mol_free(copy);

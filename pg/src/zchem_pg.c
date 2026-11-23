@@ -14,6 +14,7 @@
 #include "access/gist.h"
 #include "access/stratnum.h"
 #include "fmgr.h"
+#include "funcapi.h"
 #include "libpq/pqformat.h"
 #include "miscadmin.h"
 #include "nodes/miscnodes.h"
@@ -61,9 +62,13 @@ extern void zpg_error(ZBytes *out);
 extern void zpg_version(ZBytes *out);
 extern size_t zpg_signature_bytes(void);
 extern int	zpg_mol_from_smiles(const char *text, size_t len, ZBytes *out);
+extern int	zpg_mol_from_rdkit_smiles(const char *text, size_t len, ZBytes *out);
+extern int	zpg_mol_fragments(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
+extern int	zpg_mol_cip(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_mol_from_ctab(const char *text, size_t len, ZBytes *out);
 extern int	zpg_mol_to_smiles(const uint8 *mol, size_t len, int canonical, int isomeric, ZBytes *out);
 extern int	zpg_mol_to_ctab(const uint8 *mol, size_t len, int v3000, ZBytes *out);
+extern int	zpg_mol_to_svg(const uint8 *mol, size_t len, const uint8 *query, size_t query_len, int kind, ZBytes *out);
 extern int	zpg_smarts_check(const char *text, size_t len);
 extern int	zpg_mol_counts(const uint8 *mol, size_t len, uint32 *atoms, uint32 *bonds);
 extern int	zpg_substruct(const uint8 *mol, size_t mol_len, const uint8 *query, size_t query_len,
@@ -336,6 +341,18 @@ try_mol_from_smiles(PG_FUNCTION_ARGS)
 	PG_RETURN_DATUM(result);
 }
 
+PG_FUNCTION_INFO_V1(mol_from_rdkit_smiles);
+Datum
+mol_from_rdkit_smiles(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_rdkit_smiles, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), false, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
 PG_FUNCTION_INFO_V1(mol_from_ctab);
 Datum
 mol_from_ctab(PG_FUNCTION_ARGS)
@@ -383,6 +400,43 @@ mol_to_ctab(PG_FUNCTION_ARGS)
 
 	ZPG_CHECK(zpg_mol_to_ctab(V_DATA(mol), V_LEN(mol), v3000, &out));
 	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_to_svg);
+Datum
+mol_to_svg(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_svg(V_DATA(mol), V_LEN(mol), NULL, 0, 0, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+/* mol_to_svg(mol, qmol) and mol_to_svg(mol, mol): the matched atoms marked. */
+static Datum
+svg_highlighted(FunctionCallInfo fcinfo, int kind)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	struct varlena *query = ARG_VARLENA(1);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_svg(V_DATA(mol), V_LEN(mol), V_DATA(query), V_LEN(query), kind, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_to_svg_qmol);
+Datum
+mol_to_svg_qmol(PG_FUNCTION_ARGS)
+{
+	return svg_highlighted(fcinfo, ZPG_QUERY_SMARTS);
+}
+
+PG_FUNCTION_INFO_V1(mol_to_svg_mol);
+Datum
+mol_to_svg_mol(PG_FUNCTION_ARGS)
+{
+	return svg_highlighted(fcinfo, ZPG_QUERY_MOL);
 }
 
 /* --- qmol: a SMARTS pattern, stored as written -------------------------- */
@@ -659,6 +713,55 @@ Datum
 mol_remove_isotopes(PG_FUNCTION_ARGS)
 {
 	return standardize(fcinfo, 4, 0);
+}
+
+/* One row per connected component. */
+PG_FUNCTION_INFO_V1(mol_fragments);
+Datum
+mol_fragments(PG_FUNCTION_ARGS)
+{
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	struct varlena *mol = ARG_VARLENA(0);
+	uint32		count;
+	ZBytes		packed;
+	uint8	   *copy;
+	size_t		at = 0;
+
+	InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+	ZPG_CHECK(zpg_mol_fragments(V_DATA(mol), V_LEN(mol), &count, &packed));
+	/* The glue's buffer is reused by its next call; rows are built from a copy. */
+	copy = (uint8 *) palloc(packed.len + 1);
+	memcpy(copy, packed.ptr, packed.len);
+
+	for (uint32 i = 0; i < count; i++)
+	{
+		uint32		len;
+		ZBytes		one;
+		Datum		values[1];
+		bool		nulls[1] = {false};
+
+		memcpy(&len, copy + at, sizeof(len));
+#ifdef WORDS_BIGENDIAN
+		len = pg_bswap32(len);
+#endif
+		one.ptr = copy + at + 4;
+		one.len = len;
+		at += 4 + (size_t) len;
+		values[0] = PointerGetDatum(to_varlena(one));
+		tuplestore_putvalues(rsinfo->setResult, rsinfo->setDesc, values, nulls);
+	}
+	return (Datum) 0;
+}
+
+PG_FUNCTION_INFO_V1(mol_cip);
+Datum
+mol_cip(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_cip(V_DATA(mol), V_LEN(mol), &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
 }
 
 /* --- descriptors -------------------------------------------------------- */
