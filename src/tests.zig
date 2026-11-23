@@ -363,3 +363,49 @@ test "many fragments with ring stereo" {
     while (parts.next()) |part| : (n += 1) try testing.expectEqualStrings(one, part);
     try testing.expectEqual(@as(usize, 100), n);
 }
+
+test "ring polyols: every stereoisomer keeps its own canonical form" {
+    // All assignments of marks to the ring carbons of a cyclic polyol. The
+    // number of stereoisomers is known (inositols: 9), and a mark may only
+    // be dropped where both ways of putting it back give the molecule again.
+    const allocator = testing.allocator;
+    const expected = [_]struct { usize, usize }{ .{ 5, 4 }, .{ 6, 9 }, .{ 7, 10 }, .{ 8, 22 } };
+    for (expected) |e| {
+        const n = e[0];
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer {
+            var it = seen.keyIterator();
+            while (it.next()) |k| allocator.free(k.*);
+            seen.deinit(allocator);
+        }
+        for (0..@as(usize, 1) << @intCast(n)) |mask| {
+            var smiles: std.ArrayList(u8) = .empty;
+            defer smiles.deinit(allocator);
+            for (0..n) |i| {
+                const mark = if ((mask >> @intCast(i)) & 1 == 1) "[C@@H]" else "[C@H]";
+                if (i == 0) {
+                    try smiles.print(allocator, "O{s}1", .{mark});
+                } else if (i == n - 1) {
+                    try smiles.print(allocator, "{s}1O", .{mark});
+                } else {
+                    try smiles.print(allocator, "{s}(O)", .{mark});
+                }
+            }
+            var m = try zchem.parseSmiles(allocator, smiles.items, .{});
+            defer m.deinit();
+            const canonical = try zchem.writeSmiles(allocator, &m, .{});
+            var keep = false;
+            defer if (!keep) allocator.free(canonical);
+
+            var again = try zchem.parseSmiles(allocator, canonical, .{});
+            defer again.deinit();
+            const second = try zchem.writeSmiles(allocator, &again, .{});
+            defer allocator.free(second);
+            try testing.expectEqualStrings(canonical, second);
+
+            const entry = try seen.getOrPut(allocator, canonical);
+            keep = !entry.found_existing;
+        }
+        try testing.expectEqual(e[1], seen.count());
+    }
+}
