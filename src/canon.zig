@@ -684,7 +684,7 @@ const Ranker = struct {
     const max_leaves = 4096;
     /// The bound is lowered for large inputs so that rankings times atoms
     /// stays below this.
-    const max_leaf_atoms = max_leaves << 13;
+    const max_leaf_atoms = max_leaves << 11;
 
     fn leafLimit(self: *const Ranker) usize {
         return std.math.clamp(max_leaf_atoms / @max(self.n, 1), 16, max_leaves);
