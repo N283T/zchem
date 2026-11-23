@@ -35,6 +35,8 @@ const usage_text =
     \\  zchem sascore [FILE]
     \\  zchem desc3d [--no-masses] [FILE.sdf]
     \\  zchem rms [options] REF.sdf PROBE.sdf
+    \\  zchem tfd [options] REF.sdf [PROBE.sdf]
+    \\  zchem align --o3a|--crippen [options] REF.sdf PROBE.sdf
     \\  zchem addhs [FILE.sdf]
     \\  zchem brics [options] [FILE]
     \\  zchem recap [--all] [--min-size N] [FILE]
@@ -153,6 +155,11 @@ const usage_text =
     \\           spherocity index, PBF) as a tab-separated table with a
     \\           header line. Hydrogens count when they are atoms;
     \\           --no-masses weighs every atom 1.
+    \\  tfd      Torsion fingerprint deviation (RDKit's TorsionFingerprints):
+    \\           with two SD files, the TFD between their records pair by
+    \\           pair, then a tab and the probe's name; with one, the
+    \\           records are conformers of one molecule and line i lists
+    \\           the TFD of record i + 1 to records 1 to i (GetTFDMatrix).
     \\  rms      Read two SD files and write the RMSD between their records,
     \\           record by record, after superposition and minimized over
     \\           the ways the probe maps onto the reference (RDKit's
@@ -478,6 +485,13 @@ const usage_text =
     \\                    (symmetry-aware)
     \\  --verbose         Report the attempts and the final energy of every
     \\                    molecule on standard error
+    \\  --torsions NAME   zchem (default: chairs and staggered chains),
+    \\                    etkdg_v3 or sr_etkdg_v3 (RDKit's experimental
+    \\                    torsion preferences and basic-knowledge terms)
+    \\  --exp-torsions    Write the torsions the ETKDG patterns assign
+    \\                    (BOND:PATTERN:A1-A2-A3-A4, hydrogens as atoms; the
+    \\                    etkdg_v3 tables unless --torsions says otherwise)
+    \\                    and the input line instead of conformers
     \\
     \\The record title is the text after the SMILES. A molecule for which no
     \\conformer with the stereo of the SMILES is found is reported on standard
@@ -506,6 +520,28 @@ const usage_text =
     \\  --no-symmetry     Pair atom i with atom i instead of trying every map
     \\  --no-align        Compare the coordinates as they are (CalcRMS)
     \\  --max-matches N   Maps tried at most (default 1000000)
+    \\
+    \\Options for tfd:
+    \\  --no-weights      Every torsion counts alike
+    \\  --max-dev spec    Normalize each torsion by its own largest
+    \\                    deviation (default: equal, 180 degrees)
+    \\  --symm-radius N   Radius of the invariants that make neighbours
+    \\                    equivalent (default 2)
+    \\  --keep-colinear   Measure torsions across triple bonds instead of
+    \\                    leaving those bonds out
+    \\  --details         With two files: add the torsions, the weights
+    \\                    and the angles of both records (tfd.writeDetails)
+    \\
+    \\Options for align (Open3DAlign, record i of PROBE onto record i of REF;
+    \\hydrogens as atoms; the aligned probes are written as an SD file with
+    \\the fields O3A_SCORE and O3A_RMSD):
+    \\  --o3a             MMFF94 atom types and charges (RDKit's GetO3A)
+    \\  --crippen         Crippen logP contributions (GetCrippenO3A)
+    \\  --reflect         Allow the probe's mirror image
+    \\  --accuracy N      0 (default) to 3, faster and coarser
+    \\  --local           Refine the superposition the records already have
+    \\  --table           Write score, RMSD, the matched atoms (PROBE:REF,
+    \\                    0-based) and the probe's name instead
     \\
     \\Options for mcs (they follow RDKit's rdFMCS.FindMCS):
     \\  --atom-compare C    elements (default), any, or isotopes
@@ -609,7 +645,7 @@ pub fn main(init: std.process.Init) void {
 
 const depict_cli = @import("depict_cli.zig");
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs, brics, recap, stereoisomers, mmff, replace, rgd, mmpa, resonance, usr, usrscore, shape, orient, setgeom, network, molhash, reghash };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs, brics, recap, stereoisomers, mmff, replace, rgd, mmpa, resonance, usr, usrscore, shape, orient, setgeom, network, molhash, reghash, tfd, @"align" };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -700,6 +736,8 @@ fn run(init: std.process.Init) !u8 {
         .sascore => sascoreCommand(&cli),
         .desc3d => desc3dCommand(&cli),
         .rms => rmsCommand(&cli),
+        .tfd => tfdCommand(&cli),
+        .@"align" => alignCommand(&cli),
         .addhs => addhsCommand(&cli),
         .brics => bricsCommand(&cli),
         .recap => recapCommand(&cli),
@@ -3046,18 +3084,22 @@ const Embed = struct {
     /// Write every conformer kept (`--all`), not only the best one.
     all: bool = false,
     prune_rms: f64 = 0,
+    /// `--exp-torsions`: list the pattern torsions instead of embedding.
+    exp_torsions: bool = false,
+    model: ?*const zchem.embed.torsion_preferences.Model = null,
 
     pub fn molecule(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        if (self.exp_torsions) return self.listTorsions(allocator, mol, line, out);
         if (self.all) return self.moleculeAll(allocator, mol, line, out);
         var diag: zchem.embed.Diagnostic = .{};
         var options = self.options;
         options.diagnostic = &diag;
         const result = zchem.embed.embed(allocator, mol, options);
         if (self.verbose) {
-            try self.stderr.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}), optimized {}, converged {}, energy {d:.4}\n", .{
+            try self.stderr.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}, planarity {d}), optimized {}, converged {}, energy {d:.4}\n", .{
                 line.number,             diag.attempts,         diag.failed_bounds,   diag.failed_minimization,
                 diag.failed_tetrahedral, diag.failed_chirality, diag.failed_geometry, diag.failed_stereo_check,
-                diag.optimized,          diag.converged,        diag.energy,
+                diag.failed_planarity,   diag.optimized,        diag.converged,       diag.energy,
             });
         }
         var conformer = result catch |err| switch (err) {
@@ -3135,7 +3177,26 @@ const Embed = struct {
         }
     }
 
-    pub fn failed(_: *Embed, _: Line, _: *Io.Writer) !void {}
+    /// `--exp-torsions`: RDKit's `GetExperimentalTorsions` of the molecule
+    /// with its hydrogens as atoms, as BOND:PATTERN:A1-A2-A3-A4 items (0-based
+    /// indices, pattern numbers in table order) separated by spaces, then a
+    /// tab and the input line.
+    fn listTorsions(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var withh = try mol.clone(allocator);
+        defer withh.deinit();
+        try zchem.hydrogens.addHs(&withh);
+        const list = try zchem.embed.torsion_preferences.experimentalTorsions(allocator, self.model.?, &withh);
+        defer allocator.free(list);
+        for (list, 0..) |t, i| {
+            if (i > 0) try out.writeByte(' ');
+            try out.print("{d}:{d}:{d}-{d}-{d}-{d}", .{ t.bond, t.pattern, t.atoms[0], t.atoms[1], t.atoms[2], t.atoms[3] });
+        }
+        try out.print("\t{s}\n", .{line.text});
+    }
+
+    pub fn failed(self: *Embed, line: Line, out: *Io.Writer) !void {
+        if (self.exp_torsions) try out.print("\t{s}\n", .{line.text});
+    }
 };
 
 /// `zchem embed`: a 3D conformer of each SMILES, as an SD file.
@@ -3163,9 +3224,22 @@ fn embedCommand(cli: *Cli) !u8 {
         } else if (std.mem.eql(u8, option, "--prune-rms")) {
             const text = try cli.value("a distance in Angstrom", option);
             handler.prune_rms = std.fmt.parseFloat(f64, text) catch return cli.fail("invalid RMSD threshold '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--torsions")) {
+            const text = try cli.value("zchem, etkdg_v3 or sr_etkdg_v3", option);
+            handler.options.torsions = std.meta.stringToEnum(zchem.embed.Torsions, text) orelse
+                return cli.fail("unknown torsions '{s}' (zchem, etkdg_v3 or sr_etkdg_v3)", .{text});
+        } else if (std.mem.eql(u8, option, "--exp-torsions")) {
+            handler.exp_torsions = true;
         } else return cli.unknownOption(option);
     }
     if (handler.prune_rms > 0 and !handler.all) return cli.fail("--prune-rms needs --all", .{});
+    var model: ?zchem.embed.torsion_preferences.Model = null;
+    defer if (model) |*m| m.deinit();
+    if (handler.options.torsions.tables() != null or handler.exp_torsions) {
+        model = try .init(cli.init.gpa, handler.options.torsions.tables() orelse .etkdg_v3);
+        handler.model = &model.?;
+        handler.options.torsion_model = &model.?;
+    }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;
@@ -3364,6 +3438,249 @@ fn rmsCommand(cli: *Cli) !u8 {
         try cli.stdout.print("{d:.8}\t{s}\n", .{ value, name });
     }
     return if (failures > 0) 2 else 0;
+}
+
+/// `zchem tfd`: torsion fingerprint deviations between the records of two
+/// SD files, or between the records of one.
+fn tfdCommand(cli: *Cli) !u8 {
+    const tfd = zchem.tfd;
+    var options: tfd.Options = .{};
+    var details = false;
+    while (try cli.nextOption(2)) |option| {
+        if (std.mem.eql(u8, option, "--details")) {
+            details = true;
+        } else if (std.mem.eql(u8, option, "--no-weights")) {
+            options.use_weights = false;
+        } else if (std.mem.eql(u8, option, "--max-dev")) {
+            const text = try cli.value("equal or spec", option);
+            options.max_dev = std.meta.stringToEnum(tfd.MaxDev, text) orelse return cli.fail("invalid --max-dev '{s}' (equal or spec)", .{text});
+        } else if (std.mem.eql(u8, option, "--symm-radius")) {
+            options.symm_radius = try cli.intValue(u32, "radius", option);
+        } else if (std.mem.eql(u8, option, "--keep-colinear")) {
+            options.ignore_colinear_bonds = false;
+        } else return cli.unknownOption(option);
+    }
+    if (cli.n_positional == 0) return cli.fail("needs one or two SD files", .{});
+    const gpa = cli.init.gpa;
+    var ref_input: SdInput = undefined;
+    try ref_input.open(cli, cli.positional[0]);
+    defer ref_input.deinit(gpa);
+    if (cli.n_positional == 1) return tfdMatrixCommand(cli, &ref_input, options);
+    var probe_input: SdInput = undefined;
+    try probe_input.open(cli, cli.positional[1]);
+    defer probe_input.deinit(gpa);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var failures: usize = 0;
+    while (true) {
+        _ = arena_state.reset(.retain_capacity);
+        var bad = false;
+        var ref = ref_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
+            else => return err,
+        };
+        defer if (ref) |*r| r.deinit();
+        var probe = probe_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
+            else => return err,
+        };
+        defer if (probe) |*p| p.deinit();
+        if (ref == null and probe == null and !bad) break;
+        if (ref == null or probe == null) {
+            failures += 1;
+            if (bad) {
+                try cli.stdout.writeAll("\t\n");
+                continue;
+            }
+            try cli.stderr.print("record {d}: the files have different numbers of records\n", .{ref_input.number});
+            break;
+        }
+        const name = probe.?.name;
+        const value = tfd.tfdBetweenMolecules(arena_state.allocator(), &ref.?.mol, &probe.?.mol, options) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", ref_input.number, err, .{}, name);
+                try cli.stdout.print("\t{s}\n", .{name});
+                continue;
+            },
+        };
+        try cli.stdout.print("{d:.8}\t{s}", .{ value, name });
+        if (details) {
+            try cli.stdout.writeByte('\t');
+            try tfd.writeDetails(cli.stdout, arena_state.allocator(), &ref.?.mol, &probe.?.mol, options);
+        }
+        try cli.stdout.writeByte('\n');
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+/// `zchem align`: Open3DAlign of the records of PROBE onto those of REF.
+fn alignCommand(cli: *Cli) !u8 {
+    const o3a = zchem.o3a;
+    var options: o3a.Options = .{};
+    var kind: ?enum { mmff, crippen } = null;
+    var table = false;
+    while (try cli.nextOption(2)) |option| {
+        if (std.mem.eql(u8, option, "--o3a")) {
+            kind = .mmff;
+        } else if (std.mem.eql(u8, option, "--crippen")) {
+            kind = .crippen;
+        } else if (std.mem.eql(u8, option, "--reflect")) {
+            options.reflect = true;
+        } else if (std.mem.eql(u8, option, "--accuracy")) {
+            options.accuracy = try cli.intValue(u2, "accuracy (0 to 3)", option);
+        } else if (std.mem.eql(u8, option, "--local")) {
+            options.local_only = true;
+        } else if (std.mem.eql(u8, option, "--table")) {
+            table = true;
+        } else return cli.unknownOption(option);
+    }
+    if (kind == null) return cli.fail("needs --o3a or --crippen", .{});
+    if (cli.n_positional != 2) return cli.fail("needs two SD files", .{});
+    const gpa = cli.init.gpa;
+    var ref_input: SdInput = undefined;
+    try ref_input.open(cli, cli.positional[0]);
+    defer ref_input.deinit(gpa);
+    var probe_input: SdInput = undefined;
+    try probe_input.open(cli, cli.positional[1]);
+    defer probe_input.deinit(gpa);
+    var model: ?zchem.crippen.Model = null;
+    defer if (model) |*m| m.deinit();
+    if (kind == .crippen) model = try .init(gpa);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var failures: usize = 0;
+    while (true) {
+        _ = arena_state.reset(.retain_capacity);
+        const allocator = arena_state.allocator();
+        var ref = ref_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => null,
+            else => return err,
+        };
+        defer if (ref) |*r| r.deinit();
+        var probe = probe_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => null,
+            else => return err,
+        };
+        defer if (probe) |*p| p.deinit();
+        if (ref == null and probe == null) {
+            if (ref_input.reader.at_end and probe_input.reader.at_end) break;
+            failures += 1;
+            continue;
+        }
+        if (ref == null or probe == null) {
+            failures += 1;
+            if (ref_input.reader.at_end != probe_input.reader.at_end) {
+                try cli.stderr.print("record {d}: the files have different numbers of records\n", .{ref_input.number});
+                break;
+            }
+            continue;
+        }
+        const p = &probe.?.mol;
+        const r = &ref.?.mol;
+        var result = (switch (kind.?) {
+            .mmff => o3a.computeMmff(allocator, p, r, options),
+            .crippen => o3a.computeCrippenWith(allocator, &model.?, p, r, options),
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", ref_input.number, err, .{}, probe.?.name);
+                if (table) try cli.stdout.print("\t\t\t{s}\n", .{probe.?.name});
+                continue;
+            },
+        };
+        defer result.deinit();
+        const rmsd = try result.apply(p, r);
+        if (table) {
+            try cli.stdout.print("{d:.6}\t{d:.6}\t", .{ result.score, rmsd });
+            for (result.matches, 0..) |m, i| {
+                if (i > 0) try cli.stdout.writeByte(',');
+                try cli.stdout.print("{d}:{d}", .{ m.probe, m.ref });
+            }
+            try cli.stdout.print("\t{s}\n", .{probe.?.name});
+            continue;
+        }
+        const score_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{result.score});
+        const rmsd_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{rmsd});
+        var fields: std.ArrayList(zchem.SdfField) = .empty;
+        try fields.appendSlice(allocator, probe.?.fields);
+        try fields.append(allocator, .{ .name = "O3A_SCORE", .value = score_text });
+        try fields.append(allocator, .{ .name = "O3A_RMSD", .value = rmsd_text });
+        var writer = zchem.SdfWriter.init(allocator, cli.stdout);
+        writer.generate_coords = false;
+        writer.write(p, probe.?.name, fields.items) catch |err| switch (err) {
+            error.UnsupportedBondOrder => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", ref_input.number, err, .{}, probe.?.name);
+            },
+            else => return err,
+        };
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+/// `zchem tfd FILE`: every record against every earlier one, in the atom
+/// order and with the torsions of the first record.
+fn tfdMatrixCommand(cli: *Cli, input: *SdInput, options: zchem.tfd.Options) !u8 {
+    const tfd = zchem.tfd;
+    const gpa = cli.init.gpa;
+    var records: std.ArrayList(zchem.sdf.Record) = .empty;
+    defer {
+        for (records.items) |*r| r.deinit();
+        records.deinit(gpa);
+    }
+    while (true) {
+        const record = (input.next(cli) catch |err| switch (err) {
+            error.BadRecord => return 2,
+            else => return err,
+        }) orelse break;
+        try records.append(gpa, record);
+    }
+    if (records.items.len == 0) return 0;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const first = &records.items[0].mol;
+    const confs = try arena.alloc([]const zchem.mol.Coord, records.items.len);
+    for (records.items, confs, 1..) |*r, *c, number| {
+        const err: anyerror = blk: {
+            // As GetTFDMatrix, which takes the conformers of one molecule,
+            // stereo read from the coordinates is not compared.
+            if (number > 1 and !try tfd.sameMolecule(arena, first, &r.mol, false)) break :blk error.DifferentMolecules;
+            c.* = tfd.coordsInAtomOrder(arena, first, &r.mol) catch |e| switch (e) {
+                error.OutOfMemory => return e,
+                else => break :blk e,
+            };
+            continue;
+        };
+        try reportFailure(cli.stderr, "record", number, err, .{}, r.name);
+        return 2;
+    }
+    const matrix = tfd.tfdMatrix(arena, first, confs, options) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            try reportFailure(cli.stderr, "record", 1, err, .{}, records.items[0].name);
+            return 2;
+        },
+    };
+    var k: usize = 0;
+    for (1..confs.len) |i| {
+        for (0..i) |j| {
+            if (j > 0) try cli.stdout.writeByte('\t');
+            try cli.stdout.print("{d:.8}", .{matrix[k]});
+            k += 1;
+        }
+        try cli.stdout.writeByte('\n');
+    }
+    return 0;
 }
 
 fn rmsOf(allocator: std.mem.Allocator, probe: *zchem.Mol, ref: *zchem.Mol, symmetry: bool, superpose: bool, options: zchem.alignment.MatchOptions) !f64 {

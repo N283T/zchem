@@ -87,6 +87,10 @@ pub const determine_bonds = @import("determine_bonds.zig");
 pub const xyz = @import("xyz.zig");
 pub const mol2 = @import("mol2.zig");
 pub const pdb = @import("pdb.zig");
+/// Torsion fingerprints and TFD (`TorsionFingerprints.py`).
+pub const tfd = @import("tfd.zig");
+/// Open3DAlign (`O3AAlignMolecules.cpp`).
+pub const o3a = @import("o3a.zig");
 pub const fragment = @import("fragment.zig");
 pub const brics = @import("brics.zig");
 pub const recap = @import("recap.zig");

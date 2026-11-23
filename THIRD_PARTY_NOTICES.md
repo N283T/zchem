@@ -92,6 +92,19 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   of the bounds matrix, triangle smoothing, the error function and the checks
   on tetrahedral and chiral centres. It is written to that recipe, not
   translated; the differences are listed in `docs/rdkit-differences.md`.
+- `src/embed_torsions.zig` is a port of
+  `Code/GraphMol/ForceFieldHelpers/CrystalFF/TorsionPreferences.cpp`
+  (Copyright (C) 2017-2026 Sereina Riniker and other RDKit contributors),
+  and the ETKDG field of `src/embed.zig` follows `construct3DForceField` in
+  `Code/DistGeom/DistGeomUtils.cpp` and `minimizeWithExpTorsions` in
+  `Code/GraphMol/DistGeomHelpers/Embedder.cpp`. `src/embed_torsions_data.zig`
+  is generated from RDKit's `torsionPreferences_v2.in`,
+  `torsionPreferences_smallrings.in` and `torsionPreferences_macrocycles.in`:
+  the experimental torsion preferences of Riniker and Landrum (J. Chem. Inf.
+  Model. 2015, 55, 2562) with the SMARTS patterns of Guba, Meyder, Rarey and
+  Hert (J. Chem. Inf. Model. 2016, 56, 1), and the small-ring and macrocycle
+  patterns of Wang, Witek, Landrum and Riniker (J. Chem. Inf. Model. 2020,
+  60, 2044).
 - `src/reaction.zig` is a port of the reaction SMARTS parser and the
   reaction runner in `Code/GraphMol/ChemReactions` (`DaylightParser.cpp`,
   `Reaction.cpp`, `ReactionUtils.cpp`, `ReactionRunner.cpp`; Copyright (c)
@@ -163,6 +176,16 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `CalcRMS`, the symmetrization of conjugated terminal groups); the
   RMSD pruning of `embed.embedMultiple` follows `_isConfFarFromRest` and
   `getMolSelfMatches` in `Code/GraphMol/DistGeomHelpers/Embedder.cpp`.
+- `src/o3a.zig` is a port of `Code/GraphMol/MolAlign/O3AAlignMolecules.cpp`
+  (Copyright (C) 2013-2018 Paolo Tosco, Greg Landrum), the Open3DAlign
+  algorithm of Tosco, Balle and Shiri (J. Comput.-Aided Mol. Des. 2011, 25,
+  777), including its transcription of the linear assignment solver of
+  Jonker and Volgenant (Computing 1987, 38, 325); `src/o3a_data.zig` is its
+  MMFF atom-type similarity matrix (`mmffSimMatrix`).
+- `src/tfd.zig` is a port of `rdkit/Chem/TorsionFingerprints.py`
+  (Copyright (C) 2014-2024 Sereina Riniker and other RDKit contributors),
+  after Schulz-Gasch, Schaerfe, Guba and Rarey, J. Chem. Inf. Model. 2012,
+  52, 1499.
 - `src/descriptors3d.zig` follows `Code/GraphMol/Descriptors/PMI.cpp` and
   the inertia and gyration tensors of
   `Code/GraphMol/MolTransforms/MolTransforms.cpp`; its PBF follows
