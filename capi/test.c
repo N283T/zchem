@@ -1,0 +1,175 @@
+/* Exercises the C interface; run by `zig build test-c`. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "zchem.h"
+
+static int failures = 0;
+
+#define CHECK(cond) \
+    do { \
+        if (!(cond)) { \
+            fprintf(stderr, "%s:%d: check failed: %s (last error: %s)\n", __FILE__, __LINE__, #cond, zchem_last_error()); \
+            failures++; \
+        } \
+    } while (0)
+
+static zchem_mol *mol(const char *smiles) { return zchem_mol_from_smiles(smiles, strlen(smiles)); }
+static zchem_query *smarts(const char *text) { return zchem_query_from_smarts(text, strlen(text)); }
+
+static void test_conversion(void) {
+    zchem_mol *m = mol("OC(=O)c1ccccc1OC(C)=O");
+    CHECK(m != NULL);
+    char *smi = zchem_mol_to_smiles(m, ZCHEM_SMILES_DEFAULT);
+    CHECK(smi && strcmp(smi, "CC(=O)Oc1ccccc1C(=O)O") == 0);
+    zchem_free(smi);
+    CHECK(zchem_mol_num_atoms(m) == 13 && zchem_mol_num_bonds(m) == 13);
+
+    zchem_atom atom;
+    zchem_bond bond;
+    CHECK(zchem_mol_atom(m, 0, &atom) == 0 && atom.atomic_num == 8 && atom.hydrogens == 1 && atom.degree == 1);
+    CHECK(zchem_mol_atom(m, 3, &atom) == 0 && atom.atomic_num == 6 && atom.is_aromatic);
+    CHECK(zchem_mol_bond(m, 1, &bond) == 0 && bond.order == ZCHEM_BOND_DOUBLE && bond.begin == 1 && bond.end == 2);
+    CHECK(zchem_mol_atom(m, 99, &atom) == -1 && strlen(zchem_last_error()) > 0);
+
+    /* Binary and Molfile round trips. */
+    size_t len = 0;
+    uint8_t *bytes = zchem_mol_to_bytes(m, &len);
+    CHECK(bytes && len > 0);
+    zchem_mol *back = zchem_mol_from_bytes(bytes, len);
+    CHECK(back != NULL);
+    char *again = back ? zchem_mol_to_smiles(back, 0) : NULL;
+    CHECK(again && strcmp(again, "CC(=O)Oc1ccccc1C(=O)O") == 0);
+    zchem_free(again);
+    CHECK(zchem_mol_from_bytes(bytes, len - 1) == NULL);
+    zchem_free(bytes);
+    zchem_mol_free(back);
+
+    double xyz[3 * 13];
+    CHECK(zchem_mol_coords(m, xyz) == 0);
+    char *block = zchem_mol_to_molblock(m, ZCHEM_MOLBLOCK_DEFAULT);
+    CHECK(block && strstr(block, "V2000"));
+    zchem_mol *drawn = zchem_mol_from_molblock(block, strlen(block));
+    CHECK(drawn && zchem_mol_coords(drawn, xyz) == 2);
+    zchem_free(block);
+    zchem_mol_free(drawn);
+    CHECK(zchem_mol_compute_2d_coords(m) == 0 && zchem_mol_coords(m, xyz) == 2);
+
+    zchem_mol *copy = zchem_mol_clone(m);
+    CHECK(copy && zchem_mol_num_atoms(copy) == 13);
+    zchem_mol_free(copy);
+    zchem_mol_free(m);
+
+    CHECK(mol("C1CC") == NULL && strstr(zchem_last_error(), "SMILES"));
+    CHECK(mol("C(C)(C)(C)(C)C") == NULL);
+    zchem_mol_free(NULL);
+
+    /* RDKit's reading of a lone-pair centre with a ring-closure digit. */
+    const char *sulfonium = "C[S@+]1CCC(C)C1";
+    zchem_mol *a = mol(sulfonium);
+    zchem_mol *b = zchem_mol_from_rdkit_smiles(sulfonium, strlen(sulfonium));
+    char *sa = zchem_mol_to_smiles(a, 0), *sb = zchem_mol_to_smiles(b, 0);
+    CHECK(sa && sb && strcmp(sa, sb) != 0);
+    zchem_free(sa);
+    zchem_free(sb);
+    zchem_mol_free(a);
+    zchem_mol_free(b);
+}
+
+static void test_descriptors(void) {
+    zchem_mol *m = mol("CC(=O)Oc1ccccc1C(=O)O");
+    double v = 0;
+    CHECK(zchem_mol_descriptor(m, ZCHEM_MOL_WEIGHT, &v) == 0 && fabs(v - 180.159) < 1e-3);
+    CHECK(zchem_mol_descriptor(m, ZCHEM_CRIPPEN_LOGP, &v) == 0 && fabs(v - 1.3101) < 1e-4);
+    CHECK(zchem_mol_descriptor(m, ZCHEM_TPSA, &v) == 0 && fabs(v - 63.6) < 1e-2);
+    CHECK(zchem_mol_descriptor(m, ZCHEM_HBOND_ACCEPTORS, &v) == 0 && v == 3);
+    CHECK(zchem_mol_descriptor(m, ZCHEM_ROTATABLE_BONDS, &v) == 0 && v == 2);
+    CHECK(zchem_mol_descriptor(m, (zchem_descriptor) 999, &v) == -1);
+    char *formula = zchem_mol_formula(m);
+    CHECK(formula && strcmp(formula, "C9H8O4") == 0);
+    zchem_free(formula);
+    zchem_mol_free(m);
+
+    zchem_mol *alanine = mol("C[C@H](N)C(=O)O");
+    char labels[6];
+    CHECK(zchem_mol_cip_labels(alanine, labels, NULL) == 0 && labels[1] == 'S' && labels[0] == ' ');
+    zchem_mol_free(alanine);
+}
+
+static void test_search(void) {
+    zchem_mol *m = mol("OCCO");
+    zchem_query *q = smarts("[OH]C");
+    CHECK(q && zchem_query_num_atoms(q) == 2);
+    CHECK(zchem_has_substruct_match(m, q, 0) == 1);
+    uint32_t *atoms = NULL;
+    long n = zchem_substruct_matches(m, q, 0, 100, &atoms);
+    CHECK(n == 2 && atoms && atoms[0] == 0 && atoms[1] == 1 && atoms[2] == 3 && atoms[3] == 2);
+    zchem_free(atoms);
+    CHECK(zchem_substruct_matches(m, q, 0, 1, &atoms) == 1);
+    zchem_free(atoms);
+    zchem_query_free(q);
+
+    q = smarts("N");
+    CHECK(zchem_has_substruct_match(m, q, 0) == 0);
+    CHECK(zchem_substruct_matches(m, q, 0, 100, &atoms) == 0 && atoms == NULL);
+    zchem_query_free(q);
+    CHECK(smarts("[C") == NULL && strstr(zchem_last_error(), "SMARTS"));
+
+    zchem_mol *pattern = mol("CO");
+    q = zchem_query_from_mol(pattern);
+    CHECK(q && zchem_has_substruct_match(m, q, 0) == 1);
+    zchem_query_free(q);
+    zchem_mol_free(pattern);
+
+    zchem_mol *l = mol("N[C@@H](C)C(=O)O"), *d = mol("N[C@H](C)C(=O)O");
+    q = zchem_query_from_mol(d);
+    CHECK(zchem_has_substruct_match(l, q, 0) == 1);
+    CHECK(zchem_has_substruct_match(l, q, ZCHEM_MATCH_CHIRALITY) == 0);
+    CHECK(zchem_has_substruct_match(d, q, ZCHEM_MATCH_CHIRALITY) == 1);
+    zchem_query_free(q);
+    zchem_mol_free(l);
+    zchem_mol_free(d);
+    zchem_mol_free(m);
+    zchem_query_free(NULL);
+}
+
+static void test_fingerprints(void) {
+    zchem_mol *aspirin = mol("CC(=O)Oc1ccccc1C(=O)O"), *salicylic = mol("OC(=O)c1ccccc1O");
+    size_t len = zchem_fingerprint_bytes(ZCHEM_FP_MORGAN, 2048);
+    CHECK(len == 256 && zchem_fingerprint_bytes(ZCHEM_FP_MACCS, 0) == 21 && zchem_fingerprint_bytes(ZCHEM_FP_MORGAN, 0) == 0);
+    uint8_t a[256], b[256];
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_MORGAN, 2, 2048, a) == 0);
+    CHECK(zchem_mol_fingerprint(salicylic, ZCHEM_FP_MORGAN, 2, 2048, b) == 0);
+    CHECK(fabs(zchem_tanimoto(a, b, len) - 0.4483) < 1e-4 && fabs(zchem_dice(a, b, len) - 0.6190) < 1e-4);
+    CHECK(zchem_tanimoto(a, a, len) == 1.0);
+    uint8_t keys[21];
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_MACCS, 0, 0, keys) == 0);
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 7, 2048, a) == 0);
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 0, 2048, a) == -1);
+
+    /* Screening: the acid matches and passes, benzene has no oxygen bits. */
+    zchem_query *acid = smarts("c1ccccc1C(=O)[OH]");
+    zchem_mol *benzene = mol("c1ccccc1");
+    uint8_t screen[256], fp[256];
+    CHECK(zchem_query_screen(acid, 2048, screen) == 0);
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_PATTERN, 0, 2048, fp) == 0);
+    CHECK(zchem_bits_subset(screen, fp, 256) == 1 && zchem_has_substruct_match(aspirin, acid, 0) == 1);
+    CHECK(zchem_mol_fingerprint(benzene, ZCHEM_FP_PATTERN, 0, 2048, fp) == 0);
+    CHECK(zchem_bits_subset(screen, fp, 256) == 0);
+    zchem_query_free(acid);
+    zchem_mol_free(benzene);
+    zchem_mol_free(aspirin);
+    zchem_mol_free(salicylic);
+}
+
+int main(void) {
+    CHECK(strlen(zchem_version()) > 0);
+    test_conversion();
+    test_descriptors();
+    test_search();
+    test_fingerprints();
+    if (failures == 0) printf("C interface: all checks passed\n");
+    return failures == 0 ? 0 : 1;
+}
