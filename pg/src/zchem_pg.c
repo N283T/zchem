@@ -1,0 +1,1353 @@
+/*
+ * PostgreSQL extension for zchem: molecule, pattern and fingerprint types,
+ * substructure and similarity operators, and GiST support for both.
+ *
+ * Everything that talks to the server lives here. The chemistry is in Zig
+ * (glue.zig) behind functions that take bytes and return a status, so that
+ * no PostgreSQL error unwinds through Zig code.
+ */
+
+#include "postgres.h"
+
+#include <math.h>
+
+#include "access/gist.h"
+#include "access/stratnum.h"
+#include "fmgr.h"
+#include "libpq/pqformat.h"
+#include "miscadmin.h"
+#include "nodes/miscnodes.h"
+#include "port/pg_bitutils.h"
+#include "utils/builtins.h"
+#include "utils/guc.h"
+#include "utils/memutils.h"
+#include "varatt.h"
+
+#ifdef PG_MODULE_MAGIC_EXT
+PG_MODULE_MAGIC_EXT(.name = "zchem", .version = "0.1.0");
+#else
+PG_MODULE_MAGIC;
+#endif
+
+#ifndef pg_noreturn
+#define pg_noreturn pg_attribute_noreturn()
+#endif
+
+/* --- glue.zig ----------------------------------------------------------- */
+
+typedef struct ZBytes
+{
+	const uint8 *ptr;
+	size_t		len;
+} ZBytes;
+
+enum
+{
+	ZPG_OK = 0,
+	ZPG_INVALID_INPUT = 1,
+	ZPG_OUT_OF_MEMORY = 2,
+	ZPG_CORRUPT = 3,
+	ZPG_UNSUPPORTED = 4,
+	ZPG_INTERRUPTED = 5,
+};
+
+enum
+{
+	ZPG_QUERY_MOL = 0,
+	ZPG_QUERY_SMARTS = 1,
+};
+
+extern void zpg_error(ZBytes *out);
+extern void zpg_version(ZBytes *out);
+extern size_t zpg_signature_bytes(void);
+extern int	zpg_mol_from_smiles(const char *text, size_t len, ZBytes *out);
+extern int	zpg_mol_from_ctab(const char *text, size_t len, ZBytes *out);
+extern int	zpg_mol_to_smiles(const uint8 *mol, size_t len, int canonical, int isomeric, ZBytes *out);
+extern int	zpg_mol_to_ctab(const uint8 *mol, size_t len, int v3000, ZBytes *out);
+extern int	zpg_smarts_check(const char *text, size_t len);
+extern int	zpg_mol_counts(const uint8 *mol, size_t len, uint32 *atoms, uint32 *bonds);
+extern int	zpg_substruct(const uint8 *mol, size_t mol_len, const uint8 *query, size_t query_len,
+						  int kind, int use_chirality, int count_mode, int interruptible, int *out);
+extern int	zpg_mol_signature(const uint8 *mol, size_t len, int interruptible, ZBytes *out);
+extern int	zpg_mol_cmp(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len, int *out);
+extern int	zpg_mol_hash(const uint8 *mol, size_t len, uint32 *out);
+extern int	zpg_descriptor(const uint8 *mol, size_t len, int which, double *out);
+extern int	zpg_mol_formula(const uint8 *mol, size_t len, ZBytes *out);
+extern int	zpg_fingerprint(const uint8 *mol, size_t len, int kind, int param, int n_bits,
+							int interruptible, ZBytes *out);
+
+/* Polled by long searches in the glue. */
+bool		zpg_interrupt_pending(void);
+
+bool
+zpg_interrupt_pending(void)
+{
+	return InterruptPending;
+}
+
+/* --- settings ----------------------------------------------------------- */
+
+static bool zchem_do_chiral_sss = false;
+static double zchem_tanimoto_threshold = 0.5;
+static double zchem_dice_threshold = 0.5;
+
+void		_PG_init(void);
+
+void
+_PG_init(void)
+{
+	DefineCustomBoolVariable("zchem.do_chiral_sss",
+							 "Substructure search takes the stereochemistry of the pattern into account.",
+							 NULL,
+							 &zchem_do_chiral_sss,
+							 false,
+							 PGC_USERSET, 0, NULL, NULL, NULL);
+	DefineCustomRealVariable("zchem.tanimoto_threshold",
+							 "Lowest Tanimoto similarity the % operator accepts.",
+							 NULL,
+							 &zchem_tanimoto_threshold,
+							 0.5, 0.0, 1.0,
+							 PGC_USERSET, 0, NULL, NULL, NULL);
+	DefineCustomRealVariable("zchem.dice_threshold",
+							 "Lowest Dice similarity the # operator accepts.",
+							 NULL,
+							 &zchem_dice_threshold,
+							 0.5, 0.0, 1.0,
+							 PGC_USERSET, 0, NULL, NULL, NULL);
+	MarkGUCPrefixReserved("zchem");
+}
+
+/* --- helpers ------------------------------------------------------------ */
+
+static int
+status_errcode(int status)
+{
+	switch (status)
+	{
+		case ZPG_INVALID_INPUT:
+			return ERRCODE_INVALID_TEXT_REPRESENTATION;
+		case ZPG_OUT_OF_MEMORY:
+			return ERRCODE_OUT_OF_MEMORY;
+		case ZPG_CORRUPT:
+			return ERRCODE_DATA_CORRUPTED;
+		case ZPG_UNSUPPORTED:
+			return ERRCODE_FEATURE_NOT_SUPPORTED;
+		default:
+			return ERRCODE_INTERNAL_ERROR;
+	}
+}
+
+static pg_noreturn void
+zpg_raise(int status)
+{
+	ZBytes		msg;
+
+	zpg_error(&msg);
+	ereport(ERROR,
+			(errcode(status_errcode(status)),
+			 errmsg("%.*s", (int) msg.len, (const char *) msg.ptr)));
+}
+
+/* Called by the Zig panic handler: see glue.zig. */
+pg_noreturn void zpg_panic(const char *message, size_t len);
+
+void
+zpg_panic(const char *message, size_t len)
+{
+	ereport(FATAL,
+			(errcode(ERRCODE_INTERNAL_ERROR),
+			 errmsg("internal error in zchem: %.*s", (int) len, message),
+			 errhint("This is a bug in zchem. The session was closed; other sessions are not affected.")));
+	abort();
+}
+
+#define ZPG_CHECK(call) \
+	do { \
+		int zpg_status_ = (call); \
+		if (zpg_status_ != ZPG_OK) \
+			zpg_raise(zpg_status_); \
+	} while (0)
+
+/*
+ * Runs a glue call that gives up when the server has an interrupt pending.
+ * The interrupt is handled here, outside Zig: a cancel or a termination
+ * does not return; anything else (a configuration reload, say) does, and
+ * the call starts over. `call` uses the variable `interruptible`, which is
+ * cleared when interrupts are held off, so that the call can finish.
+ */
+#define ZPG_CHECK_INTERRUPTIBLE(call) \
+	do { \
+		int interruptible = 1; \
+		for (;;) \
+		{ \
+			int zpg_status_ = (call); \
+			if (zpg_status_ == ZPG_OK) \
+				break; \
+			if (zpg_status_ != ZPG_INTERRUPTED) \
+				zpg_raise(zpg_status_); \
+			CHECK_FOR_INTERRUPTS(); \
+			if (InterruptPending) \
+				interruptible = 0; \
+		} \
+	} while (0)
+
+/* Copies a result of the glue into a varlena in the current context. */
+static struct varlena *
+to_varlena(ZBytes bytes)
+{
+	struct varlena *out;
+
+	if (bytes.len > MaxAllocSize - VARHDRSZ)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("value is too large")));
+	out = (struct varlena *) palloc(VARHDRSZ + bytes.len);
+	SET_VARSIZE(out, VARHDRSZ + bytes.len);
+	if (bytes.len > 0)
+		memcpy(VARDATA(out), bytes.ptr, bytes.len);
+	return out;
+}
+
+static char *
+to_cstring(ZBytes bytes)
+{
+	char	   *out = (char *) palloc(bytes.len + 1);
+
+	if (bytes.len > 0)
+		memcpy(out, bytes.ptr, bytes.len);
+	out[bytes.len] = '\0';
+	return out;
+}
+
+#define ARG_VARLENA(n)	((struct varlena *) PG_DETOAST_DATUM_PACKED(PG_GETARG_DATUM(n)))
+#define V_DATA(v)		((const uint8 *) VARDATA_ANY(v))
+#define V_LEN(v)		((size_t) VARSIZE_ANY_EXHDR(v))
+
+/* --- mol: input and output ---------------------------------------------- */
+
+typedef int (*MolReader) (const char *text, size_t len, ZBytes *out);
+
+/*
+ * Reads a molecule. Text that is not a valid molecule is a soft error when
+ * the caller asked for one (pg_input_is_valid), NULL when `null_on_invalid`,
+ * and an error otherwise.
+ */
+static bool
+read_mol(FunctionCallInfo fcinfo, MolReader reader, const char *text, size_t len,
+		 bool null_on_invalid, Datum *result)
+{
+	ZBytes		out;
+	int			status = reader(text, len, &out);
+
+	if (status == ZPG_INVALID_INPUT)
+	{
+		ZBytes		msg;
+
+		if (null_on_invalid)
+			return false;
+		zpg_error(&msg);
+		errsave(fcinfo->context,
+				(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+				 errmsg("%.*s", (int) msg.len, (const char *) msg.ptr)));
+		return false;
+	}
+	if (status != ZPG_OK)
+		zpg_raise(status);
+	*result = PointerGetDatum(to_varlena(out));
+	return true;
+}
+
+PG_FUNCTION_INFO_V1(mol_in);
+Datum
+mol_in(PG_FUNCTION_ARGS)
+{
+	char	   *text = PG_GETARG_CSTRING(0);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_smiles, text, strlen(text), false, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(mol_out);
+Datum
+mol_out(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), 1, 1, &out));
+	PG_RETURN_CSTRING(to_cstring(out));
+}
+
+/* The binary protocol carries SMILES too: stored bytes are never taken
+ * from a client. */
+PG_FUNCTION_INFO_V1(mol_recv);
+Datum
+mol_recv(PG_FUNCTION_ARGS)
+{
+	StringInfo	buf = (StringInfo) PG_GETARG_POINTER(0);
+	int			len;
+	char	   *text = pq_getmsgtext(buf, buf->len - buf->cursor, &len);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_smiles, text, len, false, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(mol_send);
+Datum
+mol_send(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+	StringInfoData buf;
+
+	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), 1, 1, &out));
+	pq_begintypsend(&buf);
+	pq_sendtext(&buf, (const char *) out.ptr, (int) out.len);
+	PG_RETURN_BYTEA_P(pq_endtypsend(&buf));
+}
+
+PG_FUNCTION_INFO_V1(mol_from_smiles);
+Datum
+mol_from_smiles(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_smiles, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), false, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(try_mol_from_smiles);
+Datum
+try_mol_from_smiles(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_smiles, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), true, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(mol_from_ctab);
+Datum
+mol_from_ctab(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_ctab, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), false, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(try_mol_from_ctab);
+Datum
+try_mol_from_ctab(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_ctab, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), true, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(mol_to_smiles);
+Datum
+mol_to_smiles(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	bool		canonical = PG_GETARG_BOOL(1);
+	bool		isomeric = PG_GETARG_BOOL(2);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), canonical, isomeric, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_to_ctab);
+Datum
+mol_to_ctab(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	bool		v3000 = PG_GETARG_BOOL(1);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_ctab(V_DATA(mol), V_LEN(mol), v3000, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+/* --- qmol: a SMARTS pattern, stored as written -------------------------- */
+
+static bool
+read_qmol(FunctionCallInfo fcinfo, const char *text, size_t len, Datum *result)
+{
+	int			status = zpg_smarts_check(text, len);
+	ZBytes		bytes;
+
+	if (status == ZPG_INVALID_INPUT)
+	{
+		ZBytes		msg;
+
+		zpg_error(&msg);
+		errsave(fcinfo->context,
+				(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+				 errmsg("%.*s", (int) msg.len, (const char *) msg.ptr)));
+		return false;
+	}
+	if (status != ZPG_OK)
+		zpg_raise(status);
+	bytes.ptr = (const uint8 *) text;
+	bytes.len = len;
+	*result = PointerGetDatum(to_varlena(bytes));
+	return true;
+}
+
+PG_FUNCTION_INFO_V1(qmol_in);
+Datum
+qmol_in(PG_FUNCTION_ARGS)
+{
+	char	   *text = PG_GETARG_CSTRING(0);
+	Datum		result;
+
+	if (!read_qmol(fcinfo, text, strlen(text), &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(qmol_out);
+Datum
+qmol_out(PG_FUNCTION_ARGS)
+{
+	struct varlena *q = ARG_VARLENA(0);
+	ZBytes		bytes = {V_DATA(q), V_LEN(q)};
+
+	PG_RETURN_CSTRING(to_cstring(bytes));
+}
+
+PG_FUNCTION_INFO_V1(qmol_recv);
+Datum
+qmol_recv(PG_FUNCTION_ARGS)
+{
+	StringInfo	buf = (StringInfo) PG_GETARG_POINTER(0);
+	int			len;
+	char	   *text = pq_getmsgtext(buf, buf->len - buf->cursor, &len);
+	Datum		result;
+
+	if (!read_qmol(fcinfo, text, len, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(qmol_send);
+Datum
+qmol_send(PG_FUNCTION_ARGS)
+{
+	struct varlena *q = ARG_VARLENA(0);
+	StringInfoData buf;
+
+	pq_begintypsend(&buf);
+	pq_sendtext(&buf, (const char *) V_DATA(q), (int) V_LEN(q));
+	PG_RETURN_BYTEA_P(pq_endtypsend(&buf));
+}
+
+PG_FUNCTION_INFO_V1(qmol_from_smarts);
+Datum
+qmol_from_smarts(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	Datum		result;
+
+	if (!read_qmol(fcinfo, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(is_valid_smiles);
+Datum
+is_valid_smiles(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	ZBytes		out;
+	int			status = zpg_mol_from_smiles(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), &out);
+
+	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
+		zpg_raise(status);
+	PG_RETURN_BOOL(status == ZPG_OK);
+}
+
+PG_FUNCTION_INFO_V1(is_valid_ctab);
+Datum
+is_valid_ctab(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	ZBytes		out;
+	int			status = zpg_mol_from_ctab(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), &out);
+
+	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
+		zpg_raise(status);
+	PG_RETURN_BOOL(status == ZPG_OK);
+}
+
+PG_FUNCTION_INFO_V1(is_valid_smarts);
+Datum
+is_valid_smarts(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	int			status = zpg_smarts_check(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input));
+
+	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
+		zpg_raise(status);
+	PG_RETURN_BOOL(status == ZPG_OK);
+}
+
+/* --- substructure search ------------------------------------------------ */
+
+static int
+substruct(struct varlena *mol, struct varlena *query, int kind, int count_mode)
+{
+	int			out;
+
+	ZPG_CHECK_INTERRUPTIBLE(zpg_substruct(V_DATA(mol), V_LEN(mol), V_DATA(query), V_LEN(query),
+										  kind, zchem_do_chiral_sss, count_mode, interruptible, &out));
+	return out;
+}
+
+/* mol @> mol: the left molecule contains the right one. */
+PG_FUNCTION_INFO_V1(mol_contains);
+Datum
+mol_contains(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(substruct(ARG_VARLENA(0), ARG_VARLENA(1), ZPG_QUERY_MOL, 0));
+}
+
+/* mol <@ mol */
+PG_FUNCTION_INFO_V1(mol_contained);
+Datum
+mol_contained(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(substruct(ARG_VARLENA(1), ARG_VARLENA(0), ZPG_QUERY_MOL, 0));
+}
+
+/* mol @> qmol */
+PG_FUNCTION_INFO_V1(mol_contains_qmol);
+Datum
+mol_contains_qmol(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(substruct(ARG_VARLENA(0), ARG_VARLENA(1), ZPG_QUERY_SMARTS, 0));
+}
+
+/* qmol <@ mol */
+PG_FUNCTION_INFO_V1(qmol_contained);
+Datum
+qmol_contained(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(substruct(ARG_VARLENA(1), ARG_VARLENA(0), ZPG_QUERY_SMARTS, 0));
+}
+
+PG_FUNCTION_INFO_V1(mol_substruct_count);
+Datum
+mol_substruct_count(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_INT32(substruct(ARG_VARLENA(0), ARG_VARLENA(1), ZPG_QUERY_MOL, 1));
+}
+
+PG_FUNCTION_INFO_V1(qmol_substruct_count);
+Datum
+qmol_substruct_count(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_INT32(substruct(ARG_VARLENA(0), ARG_VARLENA(1), ZPG_QUERY_SMARTS, 1));
+}
+
+/* --- comparison --------------------------------------------------------- */
+
+static int
+mol_compare(FunctionCallInfo fcinfo)
+{
+	struct varlena *a = ARG_VARLENA(0);
+	struct varlena *b = ARG_VARLENA(1);
+	int			out;
+
+	ZPG_CHECK(zpg_mol_cmp(V_DATA(a), V_LEN(a), V_DATA(b), V_LEN(b), &out));
+	return out;
+}
+
+PG_FUNCTION_INFO_V1(mol_cmp);
+Datum
+mol_cmp(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_INT32(mol_compare(fcinfo));
+}
+
+#define MOL_COMPARISON(name, test) \
+	PG_FUNCTION_INFO_V1(name); \
+	Datum \
+	name(PG_FUNCTION_ARGS) \
+	{ \
+		PG_RETURN_BOOL(mol_compare(fcinfo) test); \
+	}
+
+MOL_COMPARISON(mol_eq, == 0)
+MOL_COMPARISON(mol_ne, != 0)
+MOL_COMPARISON(mol_lt, < 0)
+MOL_COMPARISON(mol_le, <= 0)
+MOL_COMPARISON(mol_gt, > 0)
+MOL_COMPARISON(mol_ge, >= 0)
+
+PG_FUNCTION_INFO_V1(mol_hash);
+Datum
+mol_hash(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	uint32		hash;
+
+	ZPG_CHECK(zpg_mol_hash(V_DATA(mol), V_LEN(mol), &hash));
+	PG_RETURN_UINT32(hash);
+}
+
+/* --- descriptors -------------------------------------------------------- */
+
+static double
+descriptor(FunctionCallInfo fcinfo, int which)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	double		out;
+
+	ZPG_CHECK(zpg_descriptor(V_DATA(mol), V_LEN(mol), which, &out));
+	return out;
+}
+
+#define MOL_FLOAT_DESCRIPTOR(name, which) \
+	PG_FUNCTION_INFO_V1(name); \
+	Datum \
+	name(PG_FUNCTION_ARGS) \
+	{ \
+		PG_RETURN_FLOAT8(descriptor(fcinfo, which)); \
+	}
+
+#define MOL_INT_DESCRIPTOR(name, which) \
+	PG_FUNCTION_INFO_V1(name); \
+	Datum \
+	name(PG_FUNCTION_ARGS) \
+	{ \
+		PG_RETURN_INT32((int32) descriptor(fcinfo, which)); \
+	}
+
+/* The numbers are `Descriptor` in glue.zig. */
+MOL_FLOAT_DESCRIPTOR(mol_amw, 0)
+MOL_FLOAT_DESCRIPTOR(mol_exactmw, 1)
+MOL_FLOAT_DESCRIPTOR(mol_logp, 2)
+MOL_FLOAT_DESCRIPTOR(mol_mr, 3)
+MOL_FLOAT_DESCRIPTOR(mol_tpsa, 4)
+MOL_INT_DESCRIPTOR(mol_hba, 5)
+MOL_INT_DESCRIPTOR(mol_hbd, 6)
+MOL_INT_DESCRIPTOR(mol_numatoms, 7)
+MOL_INT_DESCRIPTOR(mol_numheavyatoms, 8)
+MOL_INT_DESCRIPTOR(mol_numrotatablebonds, 9)
+MOL_INT_DESCRIPTOR(mol_numrings, 10)
+MOL_INT_DESCRIPTOR(mol_numaromaticrings, 11)
+MOL_INT_DESCRIPTOR(mol_numheteroatoms, 12)
+MOL_FLOAT_DESCRIPTOR(mol_fractioncsp3, 13)
+MOL_INT_DESCRIPTOR(mol_formal_charge, 14)
+MOL_INT_DESCRIPTOR(mol_numstereocenters, 15)
+MOL_INT_DESCRIPTOR(mol_numunspecifiedstereocenters, 16)
+
+PG_FUNCTION_INFO_V1(mol_formula);
+Datum
+mol_formula(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_formula(V_DATA(mol), V_LEN(mol), &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(zchem_version);
+Datum
+zchem_version(PG_FUNCTION_ARGS)
+{
+	ZBytes		out;
+
+	zpg_version(&out);
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+/* --- bfp: a bit-vector fingerprint --------------------------------------
+ *
+ * Stored as its bytes, bit i being bit i % 8 of byte i / 8. The text form
+ * is hexadecimal, two digits per byte (the FPS convention).
+ */
+
+static int
+hex_value(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+PG_FUNCTION_INFO_V1(bfp_in);
+Datum
+bfp_in(PG_FUNCTION_ARGS)
+{
+	char	   *text = PG_GETARG_CSTRING(0);
+	size_t		len;
+	struct varlena *out;
+	uint8	   *bytes;
+
+	if (text[0] == '\\' && text[1] == 'x')
+		text += 2;
+	len = strlen(text);
+	if (len % 2 != 0)
+		ereturn(fcinfo->context, (Datum) 0,
+				(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+				 errmsg("invalid fingerprint: odd number of hexadecimal digits")));
+	out = (struct varlena *) palloc(VARHDRSZ + len / 2);
+	SET_VARSIZE(out, VARHDRSZ + len / 2);
+	bytes = (uint8 *) VARDATA(out);
+	for (size_t i = 0; i < len / 2; i++)
+	{
+		int			hi = hex_value(text[2 * i]);
+		int			lo = hex_value(text[2 * i + 1]);
+
+		if (hi < 0 || lo < 0)
+			ereturn(fcinfo->context, (Datum) 0,
+					(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+					 errmsg("invalid fingerprint: not a hexadecimal digit")));
+		bytes[i] = (uint8) (hi << 4 | lo);
+	}
+	PG_RETURN_POINTER(out);
+}
+
+PG_FUNCTION_INFO_V1(bfp_out);
+Datum
+bfp_out(PG_FUNCTION_ARGS)
+{
+	static const char digits[] = "0123456789abcdef";
+	struct varlena *fp = ARG_VARLENA(0);
+	const uint8 *bytes = V_DATA(fp);
+	size_t		len = V_LEN(fp);
+	char	   *out = (char *) palloc(2 * len + 1);
+
+	for (size_t i = 0; i < len; i++)
+	{
+		out[2 * i] = digits[bytes[i] >> 4];
+		out[2 * i + 1] = digits[bytes[i] & 0xf];
+	}
+	out[2 * len] = '\0';
+	PG_RETURN_CSTRING(out);
+}
+
+PG_FUNCTION_INFO_V1(bfp_recv);
+Datum
+bfp_recv(PG_FUNCTION_ARGS)
+{
+	StringInfo	buf = (StringInfo) PG_GETARG_POINTER(0);
+	int			len = buf->len - buf->cursor;
+	struct varlena *out = (struct varlena *) palloc(VARHDRSZ + len);
+
+	SET_VARSIZE(out, VARHDRSZ + len);
+	pq_copymsgbytes(buf, VARDATA(out), len);
+	PG_RETURN_POINTER(out);
+}
+
+PG_FUNCTION_INFO_V1(bfp_send);
+Datum
+bfp_send(PG_FUNCTION_ARGS)
+{
+	struct varlena *fp = ARG_VARLENA(0);
+	StringInfoData buf;
+
+	pq_begintypsend(&buf);
+	pq_sendbytes(&buf, V_DATA(fp), (int) V_LEN(fp));
+	PG_RETURN_BYTEA_P(pq_endtypsend(&buf));
+}
+
+static Datum
+fingerprint(FunctionCallInfo fcinfo, int kind, int param, int n_bits)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK_INTERRUPTIBLE(zpg_fingerprint(V_DATA(mol), V_LEN(mol), kind, param, n_bits, interruptible, &out));
+	return PointerGetDatum(to_varlena(out));
+}
+
+/* The numbers are `FingerprintKind` in glue.zig. */
+PG_FUNCTION_INFO_V1(morganbv_fp);
+Datum
+morganbv_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 0, PG_GETARG_INT32(1), PG_GETARG_INT32(2));
+}
+
+PG_FUNCTION_INFO_V1(rdkit_fp);
+Datum
+rdkit_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 1, PG_GETARG_INT32(1), PG_GETARG_INT32(2));
+}
+
+PG_FUNCTION_INFO_V1(pattern_fp);
+Datum
+pattern_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 2, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(maccs_fp);
+Datum
+maccs_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 3, 0, 0);
+}
+
+/* --- bit counting ------------------------------------------------------- */
+
+static inline uint64
+load64(const uint8 *p)
+{
+	uint64		v;
+
+	memcpy(&v, p, sizeof(v));
+	return v;
+}
+
+/* Number of bits set in both. */
+static uint32
+bits_common(const uint8 *a, const uint8 *b, size_t len)
+{
+	uint32		n = 0;
+	size_t		i = 0;
+
+	for (; i + 8 <= len; i += 8)
+		n += pg_popcount64(load64(a + i) & load64(b + i));
+	for (; i < len; i++)
+		n += pg_number_of_ones[a[i] & b[i]];
+	return n;
+}
+
+/* Number of bits set in `a` and not in `b`. */
+static uint32
+bits_missing(const uint8 *a, const uint8 *b, size_t len)
+{
+	uint32		n = 0;
+	size_t		i = 0;
+
+	for (; i + 8 <= len; i += 8)
+		n += pg_popcount64(load64(a + i) & ~load64(b + i));
+	for (; i < len; i++)
+		n += pg_number_of_ones[a[i] & (uint8) ~b[i]];
+	return n;
+}
+
+static uint32
+bits_differing(const uint8 *a, const uint8 *b, size_t len)
+{
+	uint32		n = 0;
+	size_t		i = 0;
+
+	for (; i + 8 <= len; i += 8)
+		n += pg_popcount64(load64(a + i) ^ load64(b + i));
+	for (; i < len; i++)
+		n += pg_number_of_ones[a[i] ^ b[i]];
+	return n;
+}
+
+static inline uint32
+bits_set(const uint8 *a, size_t len)
+{
+	return (uint32) pg_popcount((const char *) a, (int) len);
+}
+
+static void
+require_same_size(size_t a, size_t b)
+{
+	if (a != b)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 errmsg("fingerprints have different sizes (%zu and %zu bits)", a * 8, b * 8)));
+}
+
+static double
+tanimoto_from(uint32 a, uint32 b, uint32 both)
+{
+	uint32		either = a + b - both;
+
+	return either == 0 ? 0.0 : (double) both / (double) either;
+}
+
+static double
+dice_from(uint32 a, uint32 b, uint32 both)
+{
+	return a + b == 0 ? 0.0 : 2.0 * (double) both / (double) (a + b);
+}
+
+typedef double (*Similarity) (uint32 a, uint32 b, uint32 both);
+
+static double
+bfp_similarity(struct varlena *a, struct varlena *b, Similarity measure)
+{
+	size_t		len = V_LEN(a);
+
+	require_same_size(len, V_LEN(b));
+	return measure(bits_set(V_DATA(a), len), bits_set(V_DATA(b), len),
+				   bits_common(V_DATA(a), V_DATA(b), len));
+}
+
+PG_FUNCTION_INFO_V1(tanimoto_sml);
+Datum
+tanimoto_sml(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_FLOAT8(bfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), tanimoto_from));
+}
+
+PG_FUNCTION_INFO_V1(dice_sml);
+Datum
+dice_sml(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_FLOAT8(bfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), dice_from));
+}
+
+PG_FUNCTION_INFO_V1(tanimoto_dist);
+Datum
+tanimoto_dist(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_FLOAT8(1.0 - bfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), tanimoto_from));
+}
+
+PG_FUNCTION_INFO_V1(dice_dist);
+Datum
+dice_dist(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_FLOAT8(1.0 - bfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), dice_from));
+}
+
+/* bfp % bfp */
+PG_FUNCTION_INFO_V1(tanimoto_sml_op);
+Datum
+tanimoto_sml_op(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(bfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), tanimoto_from) >= zchem_tanimoto_threshold);
+}
+
+/* bfp # bfp */
+PG_FUNCTION_INFO_V1(dice_sml_op);
+Datum
+dice_sml_op(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(bfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), dice_from) >= zchem_dice_threshold);
+}
+
+PG_FUNCTION_INFO_V1(bfp_size);
+Datum
+bfp_size(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_INT32((int32) (V_LEN(ARG_VARLENA(0)) * 8));
+}
+
+PG_FUNCTION_INFO_V1(bfp_popcount);
+Datum
+bfp_popcount(PG_FUNCTION_ARGS)
+{
+	struct varlena *fp = ARG_VARLENA(0);
+
+	PG_RETURN_INT32((int32) bits_set(V_DATA(fp), V_LEN(fp)));
+}
+
+/* --- GiST: keys are bit strings -----------------------------------------
+ *
+ * Both operator classes keep a bit string per entry: for mol the screening
+ * signature, for bfp the fingerprint itself. The key of an inner entry is
+ * the union (bitwise or) of everything below it, so the tree functions are
+ * shared; only `consistent` differs.
+ */
+
+#define KEY(entry)		((struct varlena *) PG_DETOAST_DATUM((entry).key))
+
+PG_FUNCTION_INFO_V1(zbits_union);
+Datum
+zbits_union(PG_FUNCTION_ARGS)
+{
+	GistEntryVector *entryvec = (GistEntryVector *) PG_GETARG_POINTER(0);
+	int		   *size = (int *) PG_GETARG_POINTER(1);
+	struct varlena *first = KEY(entryvec->vector[0]);
+	size_t		len = VARSIZE(first) - VARHDRSZ;
+	struct varlena *out = (struct varlena *) palloc(VARSIZE(first));
+	uint8	   *bits = (uint8 *) VARDATA(out);
+
+	memcpy(out, first, VARSIZE(first));
+	for (int i = 1; i < entryvec->n; i++)
+	{
+		struct varlena *key = KEY(entryvec->vector[i]);
+		const uint8 *other = (const uint8 *) VARDATA(key);
+
+		require_same_size(len, VARSIZE(key) - VARHDRSZ);
+		for (size_t k = 0; k < len; k++)
+			bits[k] |= other[k];
+	}
+	*size = VARSIZE(out);
+	PG_RETURN_POINTER(out);
+}
+
+PG_FUNCTION_INFO_V1(zbits_same);
+Datum
+zbits_same(PG_FUNCTION_ARGS)
+{
+	struct varlena *a = (struct varlena *) PG_DETOAST_DATUM(PG_GETARG_DATUM(0));
+	struct varlena *b = (struct varlena *) PG_DETOAST_DATUM(PG_GETARG_DATUM(1));
+	bool	   *result = (bool *) PG_GETARG_POINTER(2);
+
+	*result = VARSIZE(a) == VARSIZE(b) &&
+		memcmp(VARDATA(a), VARDATA(b), VARSIZE(a) - VARHDRSZ) == 0;
+	PG_RETURN_POINTER(result);
+}
+
+/* Cost of adding an entry below a node: the bits its key would gain. */
+PG_FUNCTION_INFO_V1(zbits_penalty);
+Datum
+zbits_penalty(PG_FUNCTION_ARGS)
+{
+	GISTENTRY  *orig = (GISTENTRY *) PG_GETARG_POINTER(0);
+	GISTENTRY  *added = (GISTENTRY *) PG_GETARG_POINTER(1);
+	float	   *penalty = (float *) PG_GETARG_POINTER(2);
+	struct varlena *a = KEY(*orig);
+	struct varlena *b = KEY(*added);
+	size_t		len = VARSIZE(a) - VARHDRSZ;
+
+	require_same_size(len, VARSIZE(b) - VARHDRSZ);
+	*penalty = (float) bits_missing((const uint8 *) VARDATA(b), (const uint8 *) VARDATA(a), len);
+	PG_RETURN_POINTER(penalty);
+}
+
+typedef struct SplitCost
+{
+	OffsetNumber pos;
+	int32		cost;
+} SplitCost;
+
+static int
+compare_split_cost(const void *a, const void *b)
+{
+	int32		ca = ((const SplitCost *) a)->cost;
+	int32		cb = ((const SplitCost *) b)->cost;
+
+	return (ca < cb) - (ca > cb);
+}
+
+/* Favours the smaller side, more so the more lopsided the split is. */
+#define WISH_F(a, b, c) (double) (-(double) (((a) - (b)) * ((a) - (b)) * ((a) - (b))) * (c))
+
+/*
+ * Splits a page: the two entries furthest apart become the seeds, and the
+ * rest go to the side whose union they change least, the clearest cases
+ * first.
+ */
+PG_FUNCTION_INFO_V1(zbits_picksplit);
+Datum
+zbits_picksplit(PG_FUNCTION_ARGS)
+{
+	GistEntryVector *entryvec = (GistEntryVector *) PG_GETARG_POINTER(0);
+	GIST_SPLITVEC *v = (GIST_SPLITVEC *) PG_GETARG_POINTER(1);
+	OffsetNumber maxoff = entryvec->n - 1;
+	OffsetNumber seed_left = FirstOffsetNumber;
+	OffsetNumber seed_right = OffsetNumberNext(FirstOffsetNumber);
+	int32		widest = -1;
+	const uint8 **keys = (const uint8 **) palloc(sizeof(uint8 *) * (maxoff + 1));
+	size_t		len = 0;
+	struct varlena *union_left;
+	struct varlena *union_right;
+	uint8	   *bits_left;
+	uint8	   *bits_right;
+	SplitCost  *costs;
+
+	for (OffsetNumber k = FirstOffsetNumber; k <= maxoff; k = OffsetNumberNext(k))
+	{
+		struct varlena *key = KEY(entryvec->vector[k]);
+
+		if (k == FirstOffsetNumber)
+			len = VARSIZE(key) - VARHDRSZ;
+		else
+			require_same_size(len, VARSIZE(key) - VARHDRSZ);
+		keys[k] = (const uint8 *) VARDATA(key);
+	}
+
+	for (OffsetNumber k = FirstOffsetNumber; k < maxoff; k = OffsetNumberNext(k))
+	{
+		for (OffsetNumber j = OffsetNumberNext(k); j <= maxoff; j = OffsetNumberNext(j))
+		{
+			int32		distance = (int32) bits_differing(keys[k], keys[j], len);
+
+			if (distance > widest)
+			{
+				widest = distance;
+				seed_left = k;
+				seed_right = j;
+			}
+		}
+	}
+
+	v->spl_left = (OffsetNumber *) palloc(sizeof(OffsetNumber) * (maxoff + 2));
+	v->spl_right = (OffsetNumber *) palloc(sizeof(OffsetNumber) * (maxoff + 2));
+	v->spl_nleft = 0;
+	v->spl_nright = 0;
+
+	union_left = (struct varlena *) palloc(VARHDRSZ + len);
+	union_right = (struct varlena *) palloc(VARHDRSZ + len);
+	SET_VARSIZE(union_left, VARHDRSZ + len);
+	SET_VARSIZE(union_right, VARHDRSZ + len);
+	bits_left = (uint8 *) VARDATA(union_left);
+	bits_right = (uint8 *) VARDATA(union_right);
+	memcpy(bits_left, keys[seed_left], len);
+	memcpy(bits_right, keys[seed_right], len);
+
+	costs = (SplitCost *) palloc(sizeof(SplitCost) * (maxoff + 1));
+	for (OffsetNumber j = FirstOffsetNumber; j <= maxoff; j = OffsetNumberNext(j))
+	{
+		int32		to_left = (int32) bits_differing(keys[j], bits_left, len);
+		int32		to_right = (int32) bits_differing(keys[j], bits_right, len);
+
+		costs[j].pos = j;
+		costs[j].cost = abs(to_left - to_right);
+	}
+	qsort(costs + FirstOffsetNumber, maxoff, sizeof(SplitCost), compare_split_cost);
+
+	for (OffsetNumber k = FirstOffsetNumber; k <= maxoff; k = OffsetNumberNext(k))
+	{
+		OffsetNumber j = costs[k].pos;
+		bool		left;
+
+		if (j == seed_left)
+			left = true;
+		else if (j == seed_right)
+			left = false;
+		else
+		{
+			double		to_left = bits_missing(keys[j], bits_left, len);
+			double		to_right = bits_missing(keys[j], bits_right, len);
+
+			left = to_left < to_right + WISH_F(v->spl_nleft, v->spl_nright, 0.1);
+		}
+
+		if (left)
+		{
+			for (size_t i = 0; i < len; i++)
+				bits_left[i] |= keys[j][i];
+			v->spl_left[v->spl_nleft++] = j;
+		}
+		else
+		{
+			for (size_t i = 0; i < len; i++)
+				bits_right[i] |= keys[j][i];
+			v->spl_right[v->spl_nright++] = j;
+		}
+	}
+
+	v->spl_ldatum = PointerGetDatum(union_left);
+	v->spl_rdatum = PointerGetDatum(union_right);
+	PG_RETURN_POINTER(v);
+}
+
+/* --- GiST for mol ------------------------------------------------------- */
+
+#define MOL_CONTAINS_STRATEGY		1	/* column @> mol */
+#define MOL_CONTAINED_STRATEGY		2	/* column <@ mol */
+#define MOL_EQUAL_STRATEGY			3	/* column = mol */
+#define MOL_CONTAINS_QMOL_STRATEGY	4	/* column @> qmol */
+
+/* A leaf stores the signature of the molecule instead of the molecule. */
+PG_FUNCTION_INFO_V1(gmol_compress);
+Datum
+gmol_compress(PG_FUNCTION_ARGS)
+{
+	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
+	GISTENTRY  *out;
+	struct varlena *mol;
+	ZBytes		signature;
+
+	if (!entry->leafkey)
+		PG_RETURN_POINTER(entry);
+
+	mol = (struct varlena *) PG_DETOAST_DATUM_PACKED(entry->key);
+	ZPG_CHECK_INTERRUPTIBLE(zpg_mol_signature(V_DATA(mol), V_LEN(mol), interruptible, &signature));
+	out = (GISTENTRY *) palloc(sizeof(GISTENTRY));
+	gistentryinit(*out, PointerGetDatum(to_varlena(signature)),
+				  entry->rel, entry->page, entry->offset, false);
+	PG_RETURN_POINTER(out);
+}
+
+/* Signature of the molecule a scan searches for, kept for the scan. */
+typedef struct QuerySignature
+{
+	size_t		mol_len;
+	uint8	   *mol;
+	size_t		len;
+	uint8	   *bits;
+} QuerySignature;
+
+static QuerySignature *
+query_signature(FunctionCallInfo fcinfo, struct varlena *query)
+{
+	QuerySignature *cache = (QuerySignature *) fcinfo->flinfo->fn_extra;
+	ZBytes		signature;
+
+	if (cache != NULL && cache->mol_len == V_LEN(query) &&
+		memcmp(cache->mol, V_DATA(query), cache->mol_len) == 0)
+		return cache;
+
+	ZPG_CHECK_INTERRUPTIBLE(zpg_mol_signature(V_DATA(query), V_LEN(query), interruptible, &signature));
+	if (cache == NULL)
+	{
+		cache = (QuerySignature *) MemoryContextAllocZero(fcinfo->flinfo->fn_mcxt, sizeof(QuerySignature));
+		fcinfo->flinfo->fn_extra = cache;
+	}
+	else
+	{
+		pfree(cache->mol);
+		pfree(cache->bits);
+		cache->mol = NULL;
+		cache->bits = NULL;
+		cache->mol_len = 0;
+	}
+	cache->bits = (uint8 *) MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, signature.len);
+	memcpy(cache->bits, signature.ptr, signature.len);
+	cache->len = signature.len;
+	cache->mol = (uint8 *) MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, V_LEN(query) + 1);
+	memcpy(cache->mol, V_DATA(query), V_LEN(query));
+	cache->mol_len = V_LEN(query);
+	return cache;
+}
+
+PG_FUNCTION_INFO_V1(gmol_consistent);
+Datum
+gmol_consistent(PG_FUNCTION_ARGS)
+{
+	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
+	StrategyNumber strategy = (StrategyNumber) PG_GETARG_UINT16(2);
+	bool	   *recheck = (bool *) PG_GETARG_POINTER(4);
+	struct varlena *key = KEY(*entry);
+	const uint8 *bits = (const uint8 *) VARDATA(key);
+	size_t		len = VARSIZE(key) - VARHDRSZ;
+	QuerySignature *query;
+
+	/* The signature only rules rows out. */
+	*recheck = true;
+
+	/* No signature is derived from SMARTS yet: every row is a candidate. */
+	if (strategy == MOL_CONTAINS_QMOL_STRATEGY)
+		PG_RETURN_BOOL(true);
+
+	query = query_signature(fcinfo, ARG_VARLENA(1));
+	require_same_size(len, query->len);
+
+	switch (strategy)
+	{
+		case MOL_CONTAINS_STRATEGY:
+			/* Whatever contains the pattern has all its bits, and so does
+			 * the union above it. */
+			PG_RETURN_BOOL(bits_missing(query->bits, bits, len) == 0);
+		case MOL_CONTAINED_STRATEGY:
+			/* A union says nothing about whether one member is a subset. */
+			if (!GIST_LEAF(entry))
+				PG_RETURN_BOOL(true);
+			PG_RETURN_BOOL(bits_missing(bits, query->bits, len) == 0);
+		case MOL_EQUAL_STRATEGY:
+			if (!GIST_LEAF(entry))
+				PG_RETURN_BOOL(bits_missing(query->bits, bits, len) == 0);
+			PG_RETURN_BOOL(memcmp(bits, query->bits, len) == 0);
+		default:
+			elog(ERROR, "unknown strategy number: %d", strategy);
+	}
+	PG_RETURN_BOOL(false);
+}
+
+/* --- GiST for bfp ------------------------------------------------------- */
+
+#define BFP_TANIMOTO_STRATEGY		1	/* column % bfp */
+#define BFP_DICE_STRATEGY			2	/* column # bfp */
+#define BFP_TANIMOTO_DIST_STRATEGY	3	/* column <%> bfp */
+#define BFP_DICE_DIST_STRATEGY		4	/* column <#> bfp */
+
+/*
+ * Similarity of the query to an entry: exact on a leaf, and on an inner
+ * entry the most any fingerprint below it can reach. A fingerprint x below
+ * a union u shares at most c = |q & u| bits with q, and both measures grow
+ * with the shared bits and shrink with |x| >= c.
+ */
+static double
+bfp_entry_similarity(GISTENTRY *entry, struct varlena *query, bool tanimoto)
+{
+	struct varlena *key = KEY(*entry);
+	const uint8 *bits = (const uint8 *) VARDATA(key);
+	size_t		len = VARSIZE(key) - VARHDRSZ;
+	uint32		q;
+	uint32		both;
+
+	require_same_size(len, V_LEN(query));
+	q = bits_set(V_DATA(query), len);
+	both = bits_common(V_DATA(query), bits, len);
+	if (GIST_LEAF(entry))
+	{
+		uint32		x = bits_set(bits, len);
+
+		return tanimoto ? tanimoto_from(q, x, both) : dice_from(q, x, both);
+	}
+	if (q == 0)
+		return 0.0;
+	return tanimoto ? (double) both / (double) q : dice_from(q, both, both);
+}
+
+PG_FUNCTION_INFO_V1(gbfp_consistent);
+Datum
+gbfp_consistent(PG_FUNCTION_ARGS)
+{
+	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
+	struct varlena *query = ARG_VARLENA(1);
+	StrategyNumber strategy = (StrategyNumber) PG_GETARG_UINT16(2);
+	bool	   *recheck = (bool *) PG_GETARG_POINTER(4);
+
+	*recheck = false;
+	switch (strategy)
+	{
+		case BFP_TANIMOTO_STRATEGY:
+			PG_RETURN_BOOL(bfp_entry_similarity(entry, query, true) >= zchem_tanimoto_threshold);
+		case BFP_DICE_STRATEGY:
+			PG_RETURN_BOOL(bfp_entry_similarity(entry, query, false) >= zchem_dice_threshold);
+		default:
+			elog(ERROR, "unknown strategy number: %d", strategy);
+	}
+	PG_RETURN_BOOL(false);
+}
+
+PG_FUNCTION_INFO_V1(gbfp_distance);
+Datum
+gbfp_distance(PG_FUNCTION_ARGS)
+{
+	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
+	struct varlena *query = ARG_VARLENA(1);
+	StrategyNumber strategy = (StrategyNumber) PG_GETARG_UINT16(2);
+	bool	   *recheck = (bool *) PG_GETARG_POINTER(4);
+
+	*recheck = false;
+	switch (strategy)
+	{
+		case BFP_TANIMOTO_DIST_STRATEGY:
+			PG_RETURN_FLOAT8(1.0 - bfp_entry_similarity(entry, query, true));
+		case BFP_DICE_DIST_STRATEGY:
+			PG_RETURN_FLOAT8(1.0 - bfp_entry_similarity(entry, query, false));
+		default:
+			elog(ERROR, "unknown strategy number: %d", strategy);
+	}
+	PG_RETURN_FLOAT8(0.0);
+}

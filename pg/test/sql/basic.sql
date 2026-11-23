@@ -1,0 +1,96 @@
+CREATE EXTENSION zchem;
+SELECT zchem_version();
+
+-- Molecules are written back as canonical SMILES.
+SELECT 'OCC'::mol, 'c1ccccc1O'::mol, 'C1=CC=CC=C1'::mol, 'N[C@@H](C)C(=O)O'::mol;
+SELECT mol_from_smiles('OC(=O)C'), mol_to_smiles('OCC'::mol, canonical => false);
+SELECT mol_to_smiles('F/C=C/F'::mol, isomeric => false);
+SELECT ''::mol;
+
+-- Invalid input.
+SELECT 'C1CC'::mol;
+SELECT 'C(C)(C)(C)(C)C'::mol;
+SELECT mol_from_smiles('c1cccc1');
+SELECT try_mol_from_smiles('c1cccc1') IS NULL AS is_null, try_mol_from_smiles('CCO');
+SELECT is_valid_smiles('CCO'), is_valid_smiles('CC('), is_valid_smarts('[#6;R]'), is_valid_smarts('[#6');
+SELECT pg_input_is_valid('CCO', 'mol'), pg_input_is_valid('CC(', 'mol'), pg_input_is_valid('[C', 'qmol');
+SELECT message FROM pg_input_error_info('CC(C', 'mol');
+
+-- Molfiles.
+SELECT mol_to_ctab('CCO'::mol) AS ctab \gset
+SELECT mol_from_ctab(:'ctab'), is_valid_ctab(:'ctab'), is_valid_ctab('nonsense');
+SELECT split_part(mol_to_ctab('C[C@H](N)O'::mol, v3000 => true), E'\n', 4);
+SELECT try_mol_from_ctab('nonsense') IS NULL;
+
+-- Comparison is on the canonical form.
+SELECT 'OCC'::mol = 'CCO'::mol AS same, 'OCC'::mol = 'CCN'::mol AS different,
+       'C1=CC=CC=C1'::mol = 'c1ccccc1'::mol AS kekule,
+       'N[C@@H](C)C(=O)O'::mol = 'N[C@H](C)C(=O)O'::mol AS enantiomers,
+       'N[C@@H](C)C(=O)O'::mol = 'C[C@H](N)C(=O)O'::mol AS rewritten;
+SELECT m FROM (VALUES ('CCO'::mol), ('C'), ('OCC'), ('c1ccccc1'), ('CCN'), ('CC')) t(m) ORDER BY m;
+SELECT m, count(*) FROM (VALUES ('CCO'::mol), ('OCC'), ('C(O)C'), ('CCN')) t(m) GROUP BY m ORDER BY m;
+SELECT count(DISTINCT m) FROM (VALUES ('CCO'::mol), ('OCC'), ('C(O)C'), ('CCN')) t(m);
+CREATE TABLE uniq (m mol PRIMARY KEY);
+INSERT INTO uniq VALUES ('CCO'), ('CCN');
+INSERT INTO uniq VALUES ('OCC');
+
+-- Substructure search.
+SELECT 'c1ccccc1O'::mol @> 'c1ccccc1'::mol AS benzene, 'c1ccccc1O'::mol @> 'CCO'::mol AS ethanol,
+       'c1ccccc1'::mol <@ 'c1ccccc1O'::mol AS contained, 'CC'::mol @> 'CCC'::mol AS larger;
+SELECT 'c1ccccc1O'::mol @> 'c[OX2H]'::qmol AS phenol, 'COc1ccccc1'::mol @> 'c[OX2H]'::qmol AS ether,
+       '[#6]~[#8]'::qmol <@ 'CC=O'::mol AS reversed;
+SELECT substruct('CCO'::mol, 'CO'::mol), substruct('CCO'::mol, '[OH]'::qmol);
+SELECT substruct_count('OCCO'::mol, 'CO'::mol), substruct_count('c1ccccc1'::mol, 'c:c'::qmol),
+       substruct_count('CCC'::mol, 'N'::qmol);
+SELECT 'N[C@@H](C)C(=O)O'::mol @> 'N[C@H](C)C(=O)O'::mol AS ignoring_stereo;
+SET zchem.do_chiral_sss = on;
+SELECT 'N[C@@H](C)C(=O)O'::mol @> 'N[C@H](C)C(=O)O'::mol AS other_hand,
+       'N[C@@H](C)C(=O)O'::mol @> 'N[C@@H](C)C(=O)O'::mol AS same_hand,
+       'N[C@@H](C)C(=O)O'::mol @> 'NC(C)C(=O)O'::mol AS unmarked;
+RESET zchem.do_chiral_sss;
+
+-- Descriptors (aspirin).
+SELECT round(mol_amw(m)::numeric, 3) AS amw, round(mol_exactmw(m)::numeric, 4) AS exactmw,
+       round(mol_logp(m)::numeric, 4) AS logp, round(mol_mr(m)::numeric, 4) AS mr,
+       round(mol_tpsa(m)::numeric, 2) AS tpsa, round(mol_fractioncsp3(m)::numeric, 3) AS fsp3
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+SELECT mol_formula(m), mol_hba(m), mol_hbd(m), mol_numatoms(m), mol_numheavyatoms(m), mol_numheteroatoms(m),
+       mol_numrotatablebonds(m), mol_numrings(m), mol_numaromaticrings(m), mol_formal_charge(m)
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+SELECT mol_numstereocenters(m), mol_numunspecifiedstereocenters(m), mol_formal_charge('C[N+](C)(C)C'::mol)
+FROM (SELECT 'CC(N)C(=O)N[C@@H](C)C(=O)O'::mol AS m);
+
+-- Fingerprints.
+SELECT bfp_size(morganbv_fp(m)), bfp_size(morganbv_fp(m, 3, 512)), bfp_size(rdkit_fp(m)),
+       bfp_size(pattern_fp(m)), bfp_size(maccs_fp(m)), bfp_popcount(morganbv_fp(m)) AS morgan_bits,
+       bfp_popcount(maccs_fp(m)) AS maccs_bits
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+SELECT morganbv_fp('CCO'::mol, 2, 64), maccs_fp('CCO'::mol);
+SELECT morganbv_fp('CCO'::mol, 2, 64)::text::bfp = morganbv_fp('CCO'::mol, 2, 64) AS text_round_trip;
+SELECT 'ff00'::bfp::bytea, '\x0f'::bytea::bfp, bfp_popcount('ff01'::bfp), 'xyz'::bfp;
+SELECT morganbv_fp('CCO'::mol, 2, 100);
+SELECT round(tanimoto_sml(a, b)::numeric, 4) AS tanimoto, round(dice_sml(a, b)::numeric, 4) AS dice,
+       round((a <%> b)::numeric, 4) AS tanimoto_dist, a % b AS similar, tanimoto_sml(a, a) AS self
+FROM (SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) AS a, morganbv_fp('OC(=O)c1ccccc1O'::mol) AS b);
+SELECT tanimoto_sml('ff'::bfp, 'ffff'::bfp);
+SET zchem.tanimoto_threshold = 0.3;
+SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) % morganbv_fp('OC(=O)c1ccccc1O'::mol) AS similar_at_03;
+
+-- The operator classes are what the access methods expect.
+SELECT opcname, amvalidate(oid) FROM pg_opclass WHERE opcname ~ '^(gist_)?(mol|bfp)' ORDER BY 1;
+
+-- Input that would exhaust the stack or the memory is refused.
+SELECT is_valid_smarts(repeat('[$(', 5000) || 'C' || repeat(')]', 5000)) AS nested,
+       is_valid_smarts('[' || repeat('!', 50000) || 'C]') AS negated,
+       is_valid_smarts('[' || repeat('C,', 150000) || 'N]') AS alternatives,
+       is_valid_smarts(repeat('C', 150000)) AS long;
+SELECT repeat('C', 5000)::mol @> repeat('C', 4097)::mol;
+SELECT repeat('C', 5000)::mol @> repeat('C', 4000)::mol AS long_chain;
+SELECT substruct_count((repeat('C.', 200) || 'C')::mol, 'C.C.C.C.C.C.C.C'::qmol) AS capped;
+SELECT bfp_popcount(morganbv_fp(repeat('CN', 50000)::mol, 32, 65536));
+SELECT bfp_popcount(morganbv_fp(repeat('CN', 5000)::mol)) AS large_molecule;
+
+-- A search that takes too long can be cancelled.
+SET statement_timeout = '200ms';
+SELECT (repeat('CC.', 12) || repeat('C.', 12) || 'CO')::mol @> (repeat('CC.', 12) || 'CC')::mol;
+RESET statement_timeout;

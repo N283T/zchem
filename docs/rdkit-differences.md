@@ -668,6 +668,10 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   generates connected combinations, where RDKit goes through all of them: a
   graphene flake of 145 rings with one cyclopentadienone ring fused to it
   takes RDKit 16 s and zchem 4 ms.
+- **SMARTS** may nest `$(` 32 deep, negate 32 times in a row and hold 1,024
+  primitives in one atom or bond expression; more is a syntax error.
+  Expressions are evaluated recursively, and without a bound a long enough
+  pattern overflows the stack. RDKit has no such limits.
 - **Canonical ranking** with stereo that the symmetry classes do not settle
   (cis/trans ring substitution and the like) tries every way of breaking the
   ties, per fragment, up to 4,096 complete rankings, or fewer for a fragment
