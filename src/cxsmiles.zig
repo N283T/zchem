@@ -632,13 +632,25 @@ fn appendGroups(allocator: Allocator, block: *std.ArrayList(u8), mol: *const Mol
     }
     var absolute: std.ArrayList(u32) = .empty;
     defer absolute.deinit(allocator);
+    // Members without a mark (stereo removed after the groups were made)
+    // have nothing to say and are left out.
     for (mol.stereo_groups.items) |g| {
         if (g.kind == .absolute) {
-            for (g.atoms) |a| try absolute.append(allocator, pos[a]);
+            for (g.atoms) |a| {
+                if (mol.atoms.items[a].chiral_tag != .none) try absolute.append(allocator, pos[a]);
+            }
             continue;
         }
-        const atoms = try allocator.alloc(u32, g.atoms.len);
-        for (g.atoms, atoms) |a, *p| p.* = pos[a];
+        var n_marked: usize = 0;
+        for (g.atoms) |a| n_marked += @intFromBool(mol.atoms.items[a].chiral_tag != .none);
+        if (n_marked == 0) continue;
+        const atoms = try allocator.alloc(u32, n_marked);
+        var k: usize = 0;
+        for (g.atoms) |a| {
+            if (mol.atoms.items[a].chiral_tag == .none) continue;
+            atoms[k] = pos[a];
+            k += 1;
+        }
         std.mem.sort(u32, atoms, {}, std.sort.asc(u32));
         entries.append(allocator, .{ .kind = g.kind, .first = atoms[0], .atoms = atoms }) catch |err| {
             allocator.free(atoms);
@@ -771,6 +783,14 @@ test "enhanced stereo groups" {
     // An atom that is no stereocentre leaves its group.
     try expectCx("C[C@@H](O)CF |&1:1|", "C[C@H](O)CF |&1:1,3|");
     try expectCx("CC(O)F", "CC(O)F |&1:1|");
+
+    // Stereo removed later: the member without a mark is not written.
+    var cleared = try parseCx("C[C@H](O)[C@H](C)F |&1:1,3|");
+    defer cleared.deinit();
+    cleared.atoms.items[3].chiral_tag = .none;
+    const out = try root.writeSmiles(testing.allocator, &cleared, .{ .cx = true });
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings("C[C@@H](O)C(C)F |&1:1|", out);
 }
 
 test "an OR or AND group is written the same whichever way it is drawn" {
