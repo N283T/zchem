@@ -69,6 +69,12 @@ pub const filter_catalog = @import("filter_catalog.zig");
 pub const sascore = @import("sascore.zig");
 pub const rules = @import("rules.zig");
 pub const features = @import("features.zig");
+pub const estate = @import("estate.zig");
+pub const bcut = @import("bcut.zig");
+pub const fragments = @import("fragments.zig");
+pub const spacial_score = @import("spacial_score.zig");
+/// All descriptors of RDKit's `Descriptors.CalcMolDescriptors`.
+pub const rdkit_descriptors = @import("descriptor_list.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

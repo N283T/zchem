@@ -566,6 +566,19 @@ const Mark = union(enum) {
 /// 1,4-dimethylcyclohexane) is not counted: whether such an atom is a
 /// centre depends on its partners having a configuration too.
 pub fn countUnspecifiedCenters(allocator: Allocator, mol: *Mol) Allocator.Error!u32 {
+    const flags = try allocator.alloc(bool, mol.numAtoms());
+    defer allocator.free(flags);
+    try unspecifiedCenters(allocator, mol, flags);
+    var n: u32 = 0;
+    for (flags) |f| n += @intFromBool(f);
+    return n;
+}
+
+/// Sets `flags[i]` for the atoms `countUnspecifiedCenters` counts.
+/// `flags` must have one entry per atom.
+pub fn unspecifiedCenters(allocator: Allocator, mol: *Mol, flags: []bool) Allocator.Error!void {
+    std.debug.assert(flags.len == mol.numAtoms());
+    @memset(flags, false);
     const info = try mol.ringInfo();
     const conjugated = try allocator.alloc(bool, mol.numBonds());
     defer allocator.free(conjugated);
@@ -573,7 +586,6 @@ pub fn countUnspecifiedCenters(allocator: Allocator, mol: *Mol) Allocator.Error!
 
     var class: ?[]u32 = null;
     defer if (class) |c| allocator.free(c);
-    var n: u32 = 0;
     for (mol.atoms.items, 0..) |a, i| {
         const atom: AtomIdx = @intCast(i);
         // Two hydrogens are two equal neighbours.
@@ -581,9 +593,8 @@ pub fn countUnspecifiedCenters(allocator: Allocator, mol: *Mol) Allocator.Error!
         if (!isSp3(mol, conjugated, atom) or !isPotentialCenter(mol, info, conjugated, atom)) continue;
         // Ranking is the expensive part; most molecules get here rarely.
         if (class == null) class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false });
-        if (try classifyTies(allocator, mol, info, class.?, atom, null) == .none) n += 1;
+        if (try classifyTies(allocator, mol, info, class.?, atom, null) == .none) flags[i] = true;
     }
-    return n;
 }
 
 const testing = std.testing;
