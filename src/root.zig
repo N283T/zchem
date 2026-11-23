@@ -50,6 +50,7 @@ pub const cip = @import("cip.zig");
 pub const builder = @import("builder.zig");
 pub const ccd = @import("ccd.zig");
 pub const serialize = @import("serialize.zig");
+pub const standardize = @import("standardize.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

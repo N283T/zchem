@@ -622,8 +622,141 @@ wedge: a selenoxide and three metal centres with a double bond to oxygen
 read for phosphorus and sulfur only, by RDKit and by zchem's Molfile reader
 alike.
 
+### Standardization
+
+`zchem.standardize` follows `rdMolStandardize` for the fragment chooser, the
+uncharger and the two parents built from them. RDKit's `cleanup`
+(`MetalDisconnector`, `Normalizer`, `Reionizer`), which its parent functions
+run first unless `skipStandardize` is set and `ChargeParent` runs once more
+at the end, is not implemented (see "Known gaps"). The correspondence is
+therefore:
+
+| zchem | RDKit |
+| --- | --- |
+| `fragments` | `Chem.GetMolFrags(mol, asMols=True)` |
+| `largestFragment` | `LargestFragmentChooser(...).choose(mol)` |
+| `Uncharger.uncharge` | `Uncharger(...).uncharge(mol)` |
+| `fragmentParent` | `FragmentParent(mol, skipStandardize=True)` |
+| `chargeParent` | `Uncharger().uncharge(LargestFragmentChooser().choose(mol))` |
+| `removeStereo` | `Chem.RemoveStereochemistry(mol)` |
+| `removeIsotopes` | `IsotopeParent(mol, skipStandardize=True)` |
+| `clearAtomMaps` | `atom.SetAtomMapNum(0)` on every atom |
+
+`ChargeParent(mol, skipStandardize=True)` is that composition followed by
+`cleanup`. On the first 6,000 molecules of the salt set described below the
+composition gives the same molecule as `ChargeParent(mol,
+skipStandardize=True)` for 5,943 of 5,996 and as `ChargeParent(mol)` for
+5,920; the rest are molecules RDKit's normalizer or reionizer rewrites.
+
+Within that scope the two agree except in the following points.
+
+- **Results are sanitized.** RDKit's `Uncharger` changes charges and
+  hydrogen counts and returns the molecule as it is: aromatic flags stay on
+  a ring that is no longer aromatic (cyclopentadienide `c1ccc[cH-]1` comes
+  back as `c1cccc1`, a SMILES nothing can read), and a chiral tag stays on
+  an atom that is no longer a centre (`C[N@H+](CC)C(C)C` comes back as
+  `CC[N@](C)C(C)C`). Written as SMILES in that state a molecule can even
+  lose an atom's hydrogen: `[Mo@@-]` neutralized to `[Mo@@H]` is written
+  `[Mo]` when the molecule has other fragments. zchem runs the tail of its
+  reader pipeline after every change (sanitization, stereo clean-up), so
+  the result is cyclopentadiene and the amine has no mark. RDKit arrives at
+  the same molecules once `SanitizeMol` and `AssignStereochemistry(cleanIt,
+  force)` have run, which is what the comparison does to its results.
+- **A site whose neutral form would break the valence rules stays
+  charged.** RDKit gives hexafluorophosphate a hydrogen
+  (`F[P-](F)(F)(F)(F)F` to `F[PH](F)(F)(F)(F)F`), likewise
+  hexafluoroarsenate and a pentacoordinate silicate, and then cannot
+  sanitize or read back what it made. zchem checks the valence first and
+  counts such a site as one that cannot be neutralized, both when it
+  decides how many anions have to stay and when it protonates them: the
+  salt of a betaine with hexafluorophosphate,
+  `F[P-](F)(F)(F)(F)F.C[N+](C)(C)CC(=O)[O-]`, becomes the hexafluorophosphate
+  of the acid.
+- **Cations are chosen by canonical rank too.** With `canonicalOrder` RDKit
+  ranks the anions it protonates, so that the ones left to balance a
+  quaternary nitrogen do not depend on the atom order. The cations are
+  taken in atom order, and that matters as well: when the molecule turns
+  neutral before all of them are deprotonated (two ammonium groups and one
+  anion that stays, such as a borate `[B-]`), RDKit's result depends on
+  which is written first. zchem ranks both lists.
+  `UnchargeOptions.canonical_order = false` uses atom order for both and
+  then agrees with `Uncharger(canonicalOrder=False)`.
+- **Choices by canonical rank fall differently.** Which sites keep their
+  charge is decided by canonical atom rank in both toolkits, and the ranks
+  are not the same (see "Canonical SMILES strings differ"). They mostly
+  fall the same way (both keep the carboxylate nearer the nitrogen in
+  `C[N+](C)(C)CC(C(=O)[O-])CCC(=O)[O-]`), but not always: of the three
+  alkoxides in `[Li+].[NH3+][C@H]1C=C(C[O-])C[C@H]([O-])[C@H]1[O-]` RDKit
+  keeps the ring alkoxide further from the amine and zchem the one next to
+  it. Each result is independent of the input order within its toolkit,
+  but a registration system must not mix the two. The same holds for the last tie-break of the
+  largest fragment, the SMILES of the fragment: of two fragments with the
+  same number of atoms and the same weight (isomers; the two enantiomers of
+  a racemate written as two fragments) each toolkit keeps the one whose
+  SMILES sorts first in its own canonical form.
+- **The weight of a fragment is summed exactly.** RDKit adds
+  `100 * Z + isotope - 0.1 * charge` per atom in doubles and compares the
+  sums for equality before it falls back on the SMILES. zchem sums tenths
+  as integers, so that fragments of the same composition tie whatever the
+  order of their atoms. No molecule was found where this changes the
+  result.
+
+Kept as RDKit has them, although they may surprise:
+
+- The largest fragment is the one with the most atoms *including
+  hydrogens*, then the highest "weight" by the formula above. Ethylamine
+  (10 atoms) beats trifluoroacetic acid (8), methylammonium beats sulfate.
+  `LargestFragmentOptions.heavy_atoms_only` is RDKit's
+  `largestFragmentChooserCountHeavyAtomsOnly`.
+- The number of anions the uncharger neutralizes is the number of anionic
+  sites minus the positive charge that cannot be removed. When that is
+  negative (`[Fe+3].CC(=O)[O-]`) every anion is neutralized, not none; when
+  it is zero (`[Na+].CC(=O)[O-]`) none is.
+- Only charges of -1 are neutralized: `[O-2]` and `[S-2]` stay.
+- Hydrides count: `[BH4-]` becomes `B`, a carbocation takes up a hydride,
+  and a metal anion gets a hydrogen (`[Fe-]` to `[FeH]`) unless
+  `protonation_only` is set.
+
+Not reproduced: RDKit collects the charged sites with `SubstructMatch`,
+which stops at 1,000 matches, so a molecule with more than 1,000 sites of
+one kind is only partly neutralized. zchem has no such limit.
+
+`scripts/compare_standardize.py` runs every operation in both toolkits and
+compares RDKit canonical SMILES of the results; it also repeats every zchem
+operation on two shuffled atom orders. Over the CCD (49,230 molecules both
+toolkits read the same way) and over a set of 36,726 salts and charged
+variants made from it (`scripts/gen_salt_set.py`: counter-ions, acids and
+solvents added, acidic and basic groups ionized, amines quaternized or
+oxidized, racemates), no operation gives a different molecule except in the
+classes above:
+
+| operation | CCD: invalid in RDKit | CCD: rank | salts: invalid in RDKit | salts: rank |
+| --- | --- | --- | --- | --- |
+| fragments | 0 | 0 | 0 | 0 |
+| largest fragment (also with `preferOrganic`), fragment parent | 0 | 0 | 0 | 53 |
+| uncharge (also with `protonationOnly`) | 1 | 4 | 264 | 331 |
+| uncharge with `force` | 1 | 0 | 309 | 0 |
+| uncharge with `canonicalOrder=False` | 1 | 0 | 269 | 0 |
+| charge parent | 1 | 4 | 4 | 154 |
+| stereo, isotopes, atom maps removed | 0 | 0 | 0 | 0 |
+
+"Invalid in RDKit" are results RDKit cannot sanitize (the second point
+above; in the CCD one molecule, O5W, with `[P-](=O)(=O)` groups). "Rank" are the choices of the
+third and fourth point: the 53 are racemates and the like, where the two
+toolkits keep different fragments of the same size. With `force` and with
+`canonicalOrder=False` nothing is left to choose, and the results are the
+same throughout. No zchem result depends on the atom order.
+
 ## Known gaps (not intended)
 
+- Standardization stops short of RDKit's `cleanup`: there is no
+  `Normalizer` (functional groups rewritten by reaction transforms: nitro
+  groups, sulfoxides, charge recombination), no `MetalDisconnector`, no
+  `Reionizer`, no `FragmentRemover` (salt and solvent patterns) and no
+  tautomer canonicalization. The first and the last need a reaction engine,
+  which zchem does not have yet; `superParent` and `tautomerParent` are
+  therefore missing too. See "Standardization" for what the existing
+  functions correspond to.
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
 - CIP descriptors exist for tetrahedral centres and double bonds only: no
   M/P for allenes and atropisomers, no descriptors for other geometries.
