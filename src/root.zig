@@ -39,6 +39,8 @@ pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
 pub const coord_stereo = @import("coord_stereo.zig");
 pub const depict = @import("depict.zig");
+/// Depictions that follow a reference, and straightening (`depict_align.zig`).
+pub const depict_align = @import("depict_align.zig");
 pub const molfile = @import("molfile.zig");
 pub const sdf = @import("sdf.zig");
 pub const query = @import("query.zig");
