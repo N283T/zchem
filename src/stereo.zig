@@ -142,7 +142,7 @@ pub fn stericNumber(mol: *const Mol, atom: AtomIdx) i32 {
     return deg + @divTrunc(free, 2);
 }
 
-fn isSp3(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
+pub fn isSp3(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
     const a = mol.atoms.items[atom];
     if (a.atomic_num == 0) return false;
     const td = totalDegree(mol, atom);

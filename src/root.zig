@@ -50,8 +50,14 @@ pub const cip = @import("cip.zig");
 pub const builder = @import("builder.zig");
 pub const ccd = @import("ccd.zig");
 pub const serialize = @import("serialize.zig");
+pub const svg = @import("svg.zig");
 pub const standardize = @import("standardize.zig");
 pub const reaction = @import("reaction.zig");
+pub const scaffold = @import("scaffold.zig");
+pub const topological = @import("topological.zig");
+pub const qed = @import("qed.zig");
+pub const gasteiger = @import("gasteiger.zig");
+pub const surface = @import("surface.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

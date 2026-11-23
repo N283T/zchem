@@ -27,9 +27,24 @@ instead of copying it.
 - Canonical SMILES writing
 - Descriptors: formula, average and monoisotopic mass, atom and ring counts,
   rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
-  carbons, stereocentres, TPSA, Crippen logP and molar refractivity
+  carbons, stereocentres, TPSA, Crippen logP and molar refractivity; amide,
+  spiro and bridgehead counts, the ring-kind counts of RDKit's `Lipinski`
+  module (aromatic, saturated and aliphatic carbo- and heterocycles),
+  valence and radical electrons; the topological indices of
+  `GraphDescriptors` (Balaban J, Bertz CT, Chi0 to Chi4 in simple, valence
+  and `n` form, Kappa1 to 3, Hall-Kier alpha); QED; Gasteiger charges, Labute
+  ASA and the PEOE, SMR and SlogP VSA families (`Ipc` is not implemented)
+- Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
+  exocyclic double bonds, and the generic scaffold with every atom carbon
+  and every bond single
 - Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
-  to RDKit's, with Tanimoto and Dice similarity
+  to RDKit's, also as feature Morgan (FCFP) and with chirality (RDKit's
+  `includeChirality`, which hashes RDKit's legacy CIP labels; zchem has a port
+  of those for the purpose); Tanimoto, Dice, Tversky, cosine, Sokal,
+  Kulczynski and McConnaughey similarity
+- Atom-pair and topological-torsion fingerprints as RDKit's fingerprint
+  generators make them: folded with count simulation, hashed counts and
+  unfolded counts, bit-for-bit
 - Screening bits for a SMARTS (what every match must have in its pattern
   fingerprint), so that a substructure search can skip most candidates
 - RDKit's pattern fingerprint for substructure screening, its hashed-subgraph
@@ -62,6 +77,10 @@ instead of copying it.
   parents, and removal of stereo, isotope labels and atom maps, following
   RDKit's `rdMolStandardize`. Metal disconnection, reionization and
   tautomer canonicalization are not there yet
+- Structure drawings as SVG (`zchem.svg`, `zchem depict`): skeletal formula
+  with wedges, charges, isotopes and an optional substructure highlight
+
+  ![estradiol, drawn by zchem](docs/estradiol.svg)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
@@ -79,8 +98,10 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
+zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
-zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs
+zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
+zig-out/bin/zchem fp --features --chirality mols.smi  # FCFP4 with stereo
 zig-out/bin/zchem sim 'OC(=O)c1ccccc1O' mols.smi
 # 0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
 echo 'C/C=C/[C@H](N)C(=O)O' | zig-out/bin/zchem cip
@@ -93,8 +114,8 @@ OpenSMILES disagree on a stereocentre with a lone pair and one ring-closure
 digit (`C[S@+]1CCCC1C`), and zchem follows OpenSMILES unless told otherwise
 (`ParseOptions.smiles_dialect` in the library; see
 [docs/rdkit-differences.md](docs/rdkit-differences.md)). `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
-unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`)
-similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
+unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`,
+`--tversky A,B`) similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
 of every stereocentre (by atom number, from 0) and stereo double bond (by the
 numbers of its two atoms). `match` filters a
 file by a SMARTS pattern, like `grep`:
@@ -191,11 +212,23 @@ const tpsa = try zchem.descriptors.tpsa(&mol, .{});
 
 const a = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .radius = 2 });
 const similarity = a.tanimoto(&a);
+const fcfp = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .features = true });
+const pairs = try zchem.fingerprint.atom_pair.bitVector(2048, allocator, &mol, .{});
+var torsions = try zchem.fingerprint.torsion.counts(allocator, &mol, .{ .include_chirality = true });
+defer torsions.deinit();
 
 // Pattern tables are compiled once and reused for every molecule.
 var crippen = try zchem.crippen.Model.init(allocator);
 defer crippen.deinit();
 const logp = (try crippen.calc(allocator, &mol)).logp;
+var qed_model = try zchem.qed.Model.init(allocator);
+defer qed_model.deinit();
+const qed = try qed_model.calc(allocator, &mol, &crippen, zchem.qed.weights_mean);
+const balaban = try zchem.topological.balabanJ(allocator, &mol);
+const asa = try zchem.surface.labuteAsa(allocator, &mol);
+
+var scaffold = try zchem.scaffold.murckoScaffold(allocator, &mol);
+defer scaffold.deinit();
 
 var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
 defer screen.deinit();
@@ -277,8 +310,8 @@ zchem_mol_free(mol);
 ```
 
 The header documents every function: conversion (SMILES, Molfile, binary),
-atom and bond tables, coordinates, CIP labels, descriptors, substructure
-search, fingerprints and similarity. Any language with a C FFI can load the
+atom and bond tables, coordinates, CIP labels, standardization, descriptors,
+substructure search, fingerprints and similarity. Any language with a C FFI can load the
 shared library; `capi/test.c` is a complete example.
 
 ## Build
@@ -318,10 +351,25 @@ On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 changed molecule, and no canonical SMILES depends on atom order. Descriptors
 agree with RDKit on all of them except for a handful of metal complexes and
 the stereocentre count; Crippen logP and molar refractivity agree on every
-molecule. Morgan and pattern fingerprints are identical for all but 9 metal
-complexes, the hashed-subgraph fingerprint for all but 10 and MACCS keys for
-all but 3 of them. The remaining disagreements are listed in
+molecule. Morgan (also feature Morgan) and pattern fingerprints are
+identical for all but 9 metal complexes, the hashed-subgraph fingerprint for
+all but 10 and MACCS keys for all but 3 of them; atom pairs and torsions for
+all. With chirality, the remaining differences come from reading
+three-coordinate centres with a ring-closure digit and from the few
+molecules whose stereo marks differ. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
+
+The columns of `zchem desc` beyond Crippen (ring kinds, amide, spiro and
+bridgehead counts, electrons, the topological indices, QED, Labute ASA and
+the 36 VSA bins) agree on 49,247 of the 49,268 molecules both toolkits read;
+the other 21 are 12 macrocycles whose ring set differs (relevant cycles
+against RDKit's symmetrized SSSR) and 9 metal complexes.
+
+`scripts/compare_scaffold.py` compares Murcko and generic scaffolds as
+RDKit-canonical SMILES: 26 of 49,268 differ, 25 of them metal complexes and
+one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
+scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
+`MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
 
 `scripts/compare_cip.py` compares CIP descriptors with RDKit's new labeler
 and, given the dictionary file, with the descriptors and systematic names

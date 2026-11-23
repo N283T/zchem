@@ -71,18 +71,31 @@ used as a pattern. Stereochemistry of the pattern counts only with
 
 ## Functions
 
-- Conversion: `mol_from_smiles`, `try_mol_from_smiles`, `mol_to_smiles(mol,
+- Conversion: `mol_from_smiles`, `try_mol_from_smiles`,
+  `mol_from_rdkit_smiles` (SMILES written by RDKit), `mol_to_smiles(mol,
   canonical, isomeric)`, `mol_from_ctab`, `try_mol_from_ctab`,
-  `mol_to_ctab(mol, v3000)`, `qmol_from_smarts`, `is_valid_smiles`,
+  `mol_to_ctab(mol, v3000)`, `mol_to_svg(mol [, qmol | mol])` (a drawing,
+  with the atoms a pattern matches marked), `qmol_from_smarts`, `is_valid_smiles`,
   `is_valid_ctab`, `is_valid_smarts`
+- Standardization: `mol_fragments(mol)` (one row per connected component),
+  `mol_largest_fragment(mol, prefer_organic, heavy_atoms_only)`, `mol_uncharge(mol, force)`, `mol_charge_parent(mol)`,
+  `mol_remove_stereo`, `mol_remove_isotopes`. A unique index on
+  `mol_charge_parent(m)` treats salt forms and charge states of one compound
+  as the same entry
 - Search: `substruct(mol, mol | qmol)`, `substruct_count(mol, mol | qmol)`
+- Stereo: `mol_cip(mol)`, CIP descriptors as text (`2:S 4-5:E`)
 - Descriptors: `mol_amw`, `mol_exactmw`, `mol_formula`, `mol_logp`, `mol_mr`
   (Crippen), `mol_tpsa`, `mol_hba`, `mol_hbd`, `mol_numatoms`,
   `mol_numheavyatoms`, `mol_numheteroatoms`, `mol_numrotatablebonds`,
   `mol_numrings`, `mol_numaromaticrings`, `mol_fractioncsp3`,
   `mol_formal_charge`, `mol_numstereocenters`,
   `mol_numunspecifiedstereocenters`
-- Fingerprints: `morganbv_fp(mol, radius, nbits)`, `rdkit_fp(mol, max_path,
+- Scaffolds: `mol_murckoscaffold(mol, generic)`
+- More descriptors: `mol_qed`, `mol_labuteasa`, `mol_balabanj`, `mol_bertzct`,
+  `mol_hallkieralpha`, `mol_kappa1` to `mol_kappa3`, `mol_numspiroatoms`,
+  `mol_numbridgeheadatoms`, `mol_numamidebonds`
+- Fingerprints: `featmorganbv_fp(mol, radius, nbits)`, `atompairbv_fp(mol,
+  nbits)`, `torsionbv_fp(mol, nbits)`, `morganbv_fp(mol, radius, nbits)`, `rdkit_fp(mol, max_path,
   nbits)`, `pattern_fp(mol, nbits)`, `maccs_fp(mol)`, `bfp_size`,
   `bfp_popcount`, `tanimoto_sml`, `dice_sml`, `tanimoto_dist`, `dice_dist`
 - `zchem_version()`

@@ -270,6 +270,61 @@ counts its symmetrized ring set instead, which has extra rings for cages
 `descriptors.aromaticRingCount` counts over zchem's relevant cycles, like
 RDKit counts over its symmetrized set. The two agree on all test molecules.
 
+The ring-kind counts of RDKit's `Lipinski` module (`descriptors.ringKinds`),
+`spiroAtomCount` and `bridgeheadAtomCount` read the same relevant cycles and
+agree with RDKit's symmetrized set except where the two ring sets differ.
+On the Chemical Component Dictionary that is 21 of 49,268 molecules over all
+the columns added with the new descriptors: 12 organic macrocycles (the
+cyclodextrins, cyclic peptides and a cycloparaphenylene whose relevant
+cycles outnumber RDKit's symmetrized set, all of them among the
+`rings_vs_symmetrized` differences) and 9 metal clusters and complexes (ring
+sets that depend on which bonds are dative, and radical electrons on atoms
+next to metals). Everything else (the amide, spiro and bridgehead counts, the
+topological indices, QED, Labute ASA and the VSA families) agrees to the
+printed four decimals.
+
+### Scaffolds and the new descriptors
+
+`scaffold.murckoScaffold` follows `MurckoDecompose` and the repairs of
+`GetScaffoldForMol`, and `scaffold.genericScaffold` `MakeScaffoldGeneric`.
+
+- RDKit 2026.09.2 cannot be the oracle for the Murcko scaffold: its
+  `MurckoDecompose` raises "bad any cast" for every molecule that has atoms
+  (it asks the molecule for a path matrix that `getDistanceMat` no longer
+  caches under that name). `scripts/compare_scaffold.py` takes the RDKit
+  scaffolds from release 2025.9.1, whose code is the same, and canonicalizes
+  them with the newer toolkit.
+- Scaffolds of metal complexes can differ (25 of the 49,268 molecules of
+  the Chemical Component Dictionary; 15 of their generic scaffolds). RDKit
+  keeps every atom on a shortest path between two rings, taken from the first
+  atom of each ring and with Floyd-Warshall tie-breaking, over all bonds,
+  dative ones included. A metal that bonds to several atoms of one ring
+  (metal clusters, porphyrin-type complexes, a cyclopentadienyl bound to
+  `[Rh+]`) is in no ring, since dative bonds close none, but is as
+  close to a ring atom as the ring neighbours are, so whether it is on the
+  path depends on which ring atom is first in RDKit's list. zchem takes the
+  lowest atom of each ring system and the first path of a breadth-first
+  search. Neither answer is better: the scaffold of such a complex is not
+  defined by the algorithm. Which bonds are dative at all also differs, see
+  "Dative bonds to metals are assigned until the valence fits". Without its
+  metal the scaffold of one of them (a chlorophyll) is an aromatic ring
+  system RDKit cannot kekulize, so RDKit cannot read the SMILES back.
+- A stereocentre RDKit's legacy perception keeps in a scaffold and zchem's
+  `stereo.cleanup` does not: the ring carbon carrying the substituent of a
+  bicyclo[3.1.1]heptane whose bridgeheads are marked
+  (`N[C@H]1C[C@H]3C[C@H](C3)C1`). The two bridges are equivalent, so zchem
+  takes the mark for meaningless. This is a difference of stereo perception
+  rather than of scaffolds, and is not specific to them.
+
+`topological.zig` implements `BalabanJ`, `BertzCT`, `Chi0` to `Chi4` (all
+three forms), `HallKierAlpha` and `Kappa1` to `3`. `Ipc` and `AvgIpc` are
+not: RDKit evaluates the characteristic polynomial of the adjacency matrix in
+floating point and the coefficients overflow for large molecules. Balaban J
+and Bertz CT build an all-pairs distance matrix, so they need time and memory
+quadratic to cubic in the number of atoms; a molecule of several thousand
+atoms is slow. The valence indices give NaN where RDKit does, for an atom
+with more hydrogens than outer electrons (`[BH4-]`).
+
 ### Stereocentre counts
 
 `descriptors.stereocenterCount` counts what zchem's stereo perception keeps or
@@ -413,8 +468,9 @@ RDKit's legacy descriptors are another matter. They differ from its own new
 labeler on 484 of 49,268 CCD molecules: 427 centres with R and S exchanged
 (sulfoxides and other three-coordinate centres among them:
 `C[S@](=O)c1ccccc1` is `R` by the legacy code and `S` by the new one), 79
-centres labelled by only one of the two, and 9 double bonds. zchem does not
-implement the legacy ranking.
+centres labelled by only one of the two, and 9 double bonds. `cip.assign`
+does not reproduce them; `legacy_cip.assign` does, for the fingerprints that
+hash them (see "Fingerprints with chirality").
 
 ### Fingerprints of metal complexes
 
@@ -422,16 +478,6 @@ Morgan fingerprints (bits and counts, any radius and size) are identical to
 RDKit's for every molecule of the NCI sample and for all but 9 of the 49,268
 Chemical Component Dictionary molecules both toolkits read. Those 9 are metal
 complexes in which the toolkits place dative bonds differently (see above).
-
-`includeChirality` is not implemented. With RDKit's default settings (legacy
-stereo perception) the fingerprint hashes the legacy `_CIPCode` of each
-centre and the E/Z of each double bond as the legacy ranking sees it. zchem
-assigns descriptors by the new rules only (see "CIP descriptors"), which
-would give different bits for about one molecule in a hundred, so the option
-is left out rather than offered with silently different results. RDKit
-switches to the new labeler when legacy stereo perception is turned off
-(`Chem.SetUseLegacyStereoPerception(False)`); matching that mode would be
-possible but has not been done.
 
 The other fingerprints differ on the same molecules and for the same reason:
 
@@ -445,6 +491,46 @@ The other fingerprints differ on the same molecules and for the same reason:
   two placements apart; subgraphs of up to seven bonds do.
 - MACCS keys (`fingerprint.maccs`) differ for 3 of the 9: the dative bonds
   decide which rings exist, and with them the ring keys.
+- Feature Morgan fingerprints (`MorganOptions.features`, FCFP; RDKit
+  `GetMorganFeatureAtomInvGen`) differ for the same 9, bits and counts.
+- Atom-pair and topological-torsion fingerprints (`fingerprint.atom_pair`,
+  `fingerprint.torsion`; bits with count simulation, and unfolded counts)
+  agree on all 49,268: their atom codes see element, degree and pi
+  electrons, not where a dative bond points.
+
+RDKit's feature patterns are matched with its default limit of 1000 matches
+per pattern, so in a molecule with more than 1000 aromatic atoms (say) only
+the first 1000 get the feature. zchem does the same.
+
+### Fingerprints with chirality
+
+With `includeChirality` RDKit's Morgan, atom-pair and torsion generators hash
+the stereo labels of the molecule: the Morgan fingerprint adds R, S or
+"unlabelled" to the identifier of a marked atom once its neighbours all
+differ, and gives double bonds labelled E or Z bond types of their own; the
+atom codes of pairs and torsions get two bits for R or S. Under RDKit's
+default (legacy) stereo perception those labels are not CIP descriptors but
+what the legacy code (`Chirality::assignAtomCIPRanks` and friends) sets when
+a SMILES is parsed: `_CIPCode` on atoms, `STEREOE`/`STEREOZ` on bonds. They
+differ from real CIP descriptors on about one molecule in a hundred (see
+"CIP descriptors"). `legacy_cip.zig` is a port of that ranking and labelling,
+and the fingerprints use it (`MorganOptions.include_chirality`,
+`include_chirality` of the atom-pair and torsion options, `zchem fp
+--chirality`). It labels the stereo marks zchem's own clean-up kept, so it
+cannot agree where the marks differ.
+
+On the 49,268 CCD molecules the Morgan fingerprint with chirality (bits and
+counts) differs for 36: the 9 metal complexes above, 23 molecules with a
+three-coordinate N, S+, Se+ or As centre that carries a ring-closure digit,
+which RDKit reads with the opposite configuration (see "Lone-pair
+stereocentres with a ring-closure digit"; with `--smiles-dialect rdkit` all
+23 agree), and 4 molecules where the two toolkits keep different marks (the
+charged bicyclic triazolium carbon of "Stereocentre counts"). The atom pairs
+with chirality differ for 31 (28 ring-closure readings, 3 metal complexes
+with different marks on nitrogen) and the torsions for 32 (29 and the same
+3). Without these causes the legacy labels agree everywhere. RDKit switches
+to real CIP labels when legacy stereo perception is turned off
+(`Chem.SetUseLegacyStereoPerception(False)`); that mode is not reproduced.
 
 MACCS key 125 (more than one aromatic ring) counts rings over zchem's relevant
 cycles, like `descriptors.aromaticRingCount`, where RDKit counts over its
@@ -467,6 +553,54 @@ enough to show the difference: logP and MR agree for all 49,268 molecules.
 Below that size the values are RDKit's to the last bit of the double: the
 contributions are added in the same order. `zchem desc` prints four
 decimals; see the note on rounding under known gaps.
+
+### Dummy atoms in aromatic rings
+
+A dummy atom (`*`) has no valence, so nothing says whether it carries a
+double bond, and an aromatic ring through one has Kekule structures that
+differ in more than the usual way. RDKit kekulizes in atom order, counts a
+dummy that received a double bond as one electron and at most one other
+dummy per ring as one or two, and so reads the same molecule differently
+from different SMILES: `*1cnccc1c2*nc*2`, written by RDKit in random atom
+orders and read again, comes back as `*1cn*c1-c1*cncc1`,
+`*1=CN=*C1c1*cncc1` or `*1C=N*C1c1*cncc1`. zchem did the same. Its rules now
+depend on the molecule alone:
+
+- **Reading.** A bond without a symbol between `*` and an aromatic atom is
+  aromatic, like one between two aromatic atoms (RDKit reads a single bond
+  and lets kekulization change it). The carbon of `*c*` in a ring therefore
+  has one hydrogen, not two: `*1c*ccc1` is an aromatic ring in zchem and
+  `*1C=CC=*C1`, with a CH2 group, in RDKit (and `*n*` is `[nH]` there).
+  Outside a ring the bond becomes single, as in `*c1ccccc1`. A bond between
+  two dummies is single unless written `:`.
+- **Kekulization.** Only aromatic bonds can become double. A dummy takes a
+  double bond when the other atoms cannot be paired up among themselves,
+  and never on top of a multiple bond it already has. RDKit instead decides
+  by the rings a dummy is in whether it may take one, and rejects some
+  SMILES zchem reads (`*1*c2c3c(*1)CCN3C(=O)CC2`; 61 of 40,000 mutated CCD
+  SMILES, none the other way round). No SMILES of that set that zchem read
+  before is rejected now.
+- **Aromaticity.** A dummy counts as one electron if it has a ring double
+  bond in every Kekule structure (the atoms with a ring double bond cannot
+  be paired up without it), and as one or two, whichever fits, otherwise,
+  however many such dummies a ring has. Which dummy has the double bond in
+  the structure at hand is not looked at. With one dummy in the molecule
+  this gives RDKit's result (the same number of aromatic atoms in each of
+  19,403 CCD SMILES with one aromatic atom replaced by `*`). With more,
+  zchem finds aromatic rings RDKit leaves alone: `C1=C*C=C*1` is
+  `*1cc*cc1`, and the middle ring of `c1ccc2*c3ccccc3*c2c1` is aromatic. Of
+  20,597 such SMILES with two or three dummies, 6,465 have more aromatic
+  atoms in zchem and 3 fewer (two of them through RDKit's `[nH]` between
+  two dummies, which completes a ring there).
+- **Writing.** A single bond in a ring between a dummy and an aromatic atom
+  is written `-` (`*-1CCc2ccccc12`), since it would be read as aromatic
+  otherwise.
+
+What is still not decided by the molecule is which Kekule structure a
+lower-case SMILES gets where its ring turns out not to be aromatic and has
+several (`Cc1ccc*c*1`, a seven-membered ring); that is no different for a
+ring without dummies, such as a substituted pentalene. Once written by
+zchem the double bonds are explicit.
 
 ### Stricter SMILES syntax
 
@@ -1000,10 +1134,15 @@ guanidine above and a cyclic one of the same kind.
   macrocycle of a cyclodextrin can be traced 2^n ways) only some are
   reported. Canonicalization does not depend on this, but aromaticity
   perception of such macrocycles could in principle depend on atom order.
+- A five-membered carbon ring with cumulated double bonds, bound to a metal
+  through every atom, is written as an aromatic ring that the reader cannot
+  kekulize: `[Ru]7891([CH]2=[CH]7[CH]8=C9=[CH]12)` gives
+  `[cH]1->2[cH]->3[cH]->4[cH]->5[cH]1->[Ru]2345` (five `[cH]` from four CH
+  and one C). Found by `scripts/fuzz_dummies.py` in a mutant of HB1, which
+  zchem rejects as it stands in the CCD.
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
-- Feature-based Morgan invariants (FCFP) are not available.
 - Of RDKit's other fingerprint options these are missing: the tautomer
   variant of the pattern fingerprint (for screening with a SMARTS, zchem
   derives the bits every match must have from the query itself,
@@ -1011,9 +1150,11 @@ guanidine above and a cyclic one of the same kind.
   molecule);
   for the hashed-subgraph fingerprint linear paths only
   (`branchedPaths=False`), paths from given atoms, custom atom invariants,
-  count simulation and density-driven folding. Atom-pair, topological
-  torsion, layered and Avalon fingerprints do not exist. `zchem sim` compares
-  Morgan fingerprints only.
+  count simulation and density-driven folding; for Morgan fingerprints count
+  simulation, custom invariants and redundant environments; for atom pairs
+  and torsions 3D distances, `onlyShortestPaths`, paths from or around given
+  atoms and custom invariants. Layered and Avalon fingerprints do not exist.
+  `zchem sim` compares Morgan fingerprints only.
 - `zchem desc` prints floating-point columns by rounding the shortest decimal
   that identifies the double, not the double itself. A logP of
   2.51544999999999996 (shortest form 2.51545) is printed as 2.5155 where
@@ -1115,6 +1256,13 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   those that mean nothing; two descriptions of such a molecule that differ
   in a meaningless mark then get different canonical SMILES. A ring of
   about 130 `CH(OH)` centres is where this starts.
+- **Atom-pair fingerprints** have no fixed limit either. They take every
+  pair of atoms at most 30 bonds apart, found by a search from each atom
+  that stops at that distance: time grows with the atoms times the size of
+  their 30-bond neighbourhoods (quadratic for a compact molecule, as in
+  RDKit, which also stores the whole distance matrix), memory with the
+  number of pairs (4 bytes each for bits, 8 for unfolded counts). Torsions
+  grow with the number of paths of four atoms, linearly for bounded degree.
 - **Morgan fingerprints** have no fixed limit; what they cost follows the
   size of the atom environments, not the size of the molecule. Up to 512
   bonds every atom keeps a bit per bond. Above that an atom keeps only the

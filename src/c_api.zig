@@ -77,6 +77,9 @@ fn Shared(comptime T: type) type {
 var pattern_generator: Shared(fp.pattern.Generator) = .{};
 var maccs_generator: Shared(fp.maccs.Generator) = .{};
 var crippen_model: Shared(zchem.crippen.Model) = .{};
+var uncharger: Shared(zchem.standardize.Uncharger) = .{};
+var qed_model: Shared(zchem.qed.Model) = .{};
+var feature_patterns: Shared(fp.feature.Patterns) = .{};
 
 fn wrapMol(mol: Mol) ?*MolHandle {
     const handle = gpa.create(MolHandle) catch {
@@ -290,6 +293,17 @@ export fn zchem_mol_compute_2d_coords(handle: *MolHandle) c_int {
     return 0;
 }
 
+export fn zchem_mol_to_svg(handle: *MolHandle, highlight: ?[*]const u32, n_highlight: usize) ?[*:0]u8 {
+    clearError();
+    const marked: []const u32 = if (highlight) |h| h[0..n_highlight] else &.{};
+    const text = zchem.svg.write(gpa, &handle.mol, .{ .highlight_atoms = marked }) catch {
+        oom();
+        return null;
+    };
+    defer gpa.free(text);
+    return dupeString(text);
+}
+
 export fn zchem_mol_cip_labels(handle: *MolHandle, atoms: ?[*]u8, bonds: ?[*]u8) c_int {
     clearError();
     var labels = zchem.cip.assign(gpa, &handle.mol, .{}) catch {
@@ -322,6 +336,120 @@ fn labelChar(label: zchem.cip.Label) u8 {
 }
 
 // ---------------------------------------------------------------------------
+// Standardization.
+
+fn standardizeError(err: zchem.standardize.Error) void {
+    switch (err) {
+        error.OutOfMemory => oom(),
+        else => setError("molecule cannot be standardized: {s}", .{@errorName(err)}),
+    }
+}
+
+export fn zchem_mol_largest_fragment(handle: *const MolHandle, flags: c_int) ?*MolHandle {
+    clearError();
+    const mol = zchem.standardize.largestFragment(gpa, &handle.mol, .{
+        .prefer_organic = flags & 1 != 0,
+        .heavy_atoms_only = flags & 2 != 0,
+    }) catch {
+        oom();
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_fragments(handle: *const MolHandle, out: *?[*]?*MolHandle) c_long {
+    clearError();
+    out.* = null;
+    const frags = zchem.standardize.fragments(gpa, &handle.mol) catch {
+        oom();
+        return -1;
+    };
+    defer gpa.free(frags);
+    if (frags.len == 0) return 0;
+    const handles = gpa.alloc(?*MolHandle, frags.len) catch {
+        for (frags) |*f| f.deinit();
+        oom();
+        return -1;
+    };
+    for (frags, handles, 0..) |frag, *slot, i| {
+        slot.* = wrapMol(frag) orelse {
+            for (handles[0..i]) |h| zchem_mol_free(h);
+            for (frags[i + 1 ..]) |*f| f.deinit();
+            gpa.free(handles);
+            return -1;
+        };
+    }
+    out.* = handles.ptr;
+    return @intCast(frags.len);
+}
+
+/// The Murcko scaffold (ring systems and linkers); with `generic`, every
+/// atom carbon and every bond single.
+export fn zchem_mol_murcko_scaffold(handle: *const MolHandle, generic: c_int) ?*MolHandle {
+    clearError();
+    var copy = handle.mol.clone(gpa) catch {
+        oom();
+        return null;
+    };
+    defer copy.deinit();
+    var scaffold = zchem.scaffold.murckoScaffold(gpa, &copy) catch |err| {
+        standardizeError(err);
+        return null;
+    };
+    if (generic == 0) return wrapMol(scaffold);
+    defer scaffold.deinit();
+    const plain = zchem.scaffold.genericScaffold(gpa, &scaffold) catch |err| {
+        standardizeError(err);
+        return null;
+    };
+    return wrapMol(plain);
+}
+
+export fn zchem_mol_uncharge(handle: *const MolHandle, flags: c_int) ?*MolHandle {
+    clearError();
+    const model = uncharger.get() catch {
+        oom();
+        return null;
+    };
+    const mol = model.uncharge(gpa, &handle.mol, .{
+        .force = flags & 1 != 0,
+        .protonation_only = flags & 2 != 0,
+    }) catch |err| {
+        standardizeError(err);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_charge_parent(handle: *const MolHandle) ?*MolHandle {
+    clearError();
+    const model = uncharger.get() catch {
+        oom();
+        return null;
+    };
+    const mol = zchem.standardize.chargeParent(model, gpa, &handle.mol, .{}) catch |err| {
+        standardizeError(err);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_remove_stereo(handle: *MolHandle) c_int {
+    clearError();
+    zchem.standardize.removeStereo(&handle.mol) catch return failOom();
+    return 0;
+}
+
+export fn zchem_mol_remove_isotopes(handle: *MolHandle) c_int {
+    clearError();
+    zchem.standardize.removeIsotopes(gpa, &handle.mol) catch |err| {
+        standardizeError(err);
+        return -1;
+    };
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // Descriptors.
 
 const Descriptor = enum(c_int) {
@@ -341,6 +469,17 @@ const Descriptor = enum(c_int) {
     formal_charge = 13,
     stereocenters = 14,
     unspecified_stereocenters = 15,
+    qed = 16,
+    labute_asa = 17,
+    balaban_j = 18,
+    bertz_ct = 19,
+    hall_kier_alpha = 20,
+    kappa1 = 21,
+    kappa2 = 22,
+    kappa3 = 23,
+    spiro_atoms = 24,
+    bridgehead_atoms = 25,
+    amide_bonds = 26,
 };
 
 fn descriptor(a: Allocator, mol: *Mol, which: Descriptor) Allocator.Error!f64 {
@@ -362,6 +501,17 @@ fn descriptor(a: Allocator, mol: *Mol, which: Descriptor) Allocator.Error!f64 {
         .formal_charge => @floatFromInt(d.formalCharge(mol)),
         .stereocenters => @floatFromInt(try d.stereocenterCount(a, mol)),
         .unspecified_stereocenters => @floatFromInt(try d.unspecifiedStereocenterCount(a, mol)),
+        .qed => try (try qed_model.get()).calc(a, mol, try crippen_model.get(), zchem.qed.weights_mean),
+        .labute_asa => try zchem.surface.labuteAsa(a, mol),
+        .balaban_j => try zchem.topological.balabanJ(a, mol),
+        .bertz_ct => try zchem.topological.bertzCT(a, mol),
+        .hall_kier_alpha => try zchem.topological.hallKierAlpha(a, mol),
+        .kappa1 => try zchem.topological.kappa1(a, mol),
+        .kappa2 => try zchem.topological.kappa2(a, mol),
+        .kappa3 => try zchem.topological.kappa3(a, mol),
+        .spiro_atoms => @floatFromInt(try d.spiroAtomCount(mol)),
+        .bridgehead_atoms => @floatFromInt(try d.bridgeheadAtomCount(mol)),
+        .amide_bonds => @floatFromInt(try d.amideBondCount(mol)),
     };
 }
 
@@ -477,7 +627,17 @@ export fn zchem_substruct_matches(
 // ---------------------------------------------------------------------------
 // Fingerprints.
 
-const FingerprintType = enum(c_int) { morgan = 0, rdkit = 1, pattern = 2, maccs = 3 };
+const FingerprintType = enum(c_int) {
+    morgan = 0,
+    rdkit = 1,
+    pattern = 2,
+    maccs = 3,
+    atom_pair = 4,
+    torsion = 5,
+    feature_morgan = 6,
+};
+/// Or-ed into the type: hash stereo as RDKit's `includeChirality` does.
+const fp_chirality_flag = 0x100;
 const max_fp_bits = 1 << 24;
 
 fn fingerprintBytes(kind: FingerprintType, n_bits: u32) usize {
@@ -495,8 +655,10 @@ fn storeBits(words: []const u64, n_bytes: usize, out: [*]u8) void {
     for (0..n_bytes) |i| out[i] = @truncate(words[i / 8] >> @intCast(8 * (i % 8)));
 }
 
-export fn zchem_mol_fingerprint(handle: *MolHandle, kind: c_int, param: u32, n_bits: u32, out: [*]u8) c_int {
+export fn zchem_mol_fingerprint(handle: *MolHandle, kind_and_flags: c_int, param: u32, n_bits: u32, out: [*]u8) c_int {
     clearError();
+    const chirality = kind_and_flags & fp_chirality_flag != 0;
+    const kind = kind_and_flags & ~@as(c_int, fp_chirality_flag);
     const t = std.enums.fromInt(FingerprintType, kind) orelse {
         setError("unknown fingerprint type {d}", .{kind});
         return -1;
@@ -519,7 +681,18 @@ export fn zchem_mol_fingerprint(handle: *MolHandle, kind: c_int, param: u32, n_b
     }
     const words = a.alloc(u64, fp.wordCount(n_bits)) catch return failOom();
     switch (t) {
-        .morgan => fp.morganBits(a, mol, .{ .radius = param }, n_bits, words) catch return failOom(),
+        .morgan => fp.morganBits(a, mol, .{ .radius = param, .include_chirality = chirality }, n_bits, words) catch return failOom(),
+        .feature_morgan => {
+            const patterns = feature_patterns.get() catch return failOom();
+            fp.morganBits(a, mol, .{
+                .radius = param,
+                .features = true,
+                .feature_patterns = patterns,
+                .include_chirality = chirality,
+            }, n_bits, words) catch return failOom();
+        },
+        .atom_pair => fp.atom_pair.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch return failOom(),
+        .torsion => fp.torsion.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch return failOom(),
         .rdkit => {
             if (param == 0) {
                 setError("path length must be at least 1", .{});

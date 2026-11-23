@@ -57,6 +57,14 @@ static void test_conversion(void) {
     zchem_mol_free(drawn);
     CHECK(zchem_mol_compute_2d_coords(m) == 0 && zchem_mol_coords(m, xyz) == 2);
 
+    uint32_t marked[2] = {0, 1};
+    char *svg = zchem_mol_to_svg(m, marked, 2);
+    CHECK(svg && strncmp(svg, "<svg ", 5) == 0 && strstr(svg, "<circle "));
+    zchem_free(svg);
+    svg = zchem_mol_to_svg(m, NULL, 0);
+    CHECK(svg && !strstr(svg, "<circle "));
+    zchem_free(svg);
+
     zchem_mol *copy = zchem_mol_clone(m);
     CHECK(copy && zchem_mol_num_atoms(copy) == 13);
     zchem_mol_free(copy);
@@ -87,6 +95,10 @@ static void test_descriptors(void) {
     CHECK(zchem_mol_descriptor(m, ZCHEM_HBOND_ACCEPTORS, &v) == 0 && v == 3);
     CHECK(zchem_mol_descriptor(m, ZCHEM_ROTATABLE_BONDS, &v) == 0 && v == 2);
     CHECK(zchem_mol_descriptor(m, (zchem_descriptor) 999, &v) == -1);
+    CHECK(zchem_mol_descriptor(m, ZCHEM_QED, &v) == 0 && fabs(v - 0.5501) < 1e-4);
+    CHECK(zchem_mol_descriptor(m, ZCHEM_BERTZ_CT, &v) == 0 && fabs(v - 343.2229) < 1e-3);
+    CHECK(zchem_mol_descriptor(m, ZCHEM_LABUTE_ASA, &v) == 0 && fabs(v - 74.7571) < 1e-3);
+    CHECK(zchem_mol_descriptor(m, ZCHEM_AMIDE_BONDS, &v) == 0 && v == 0);
     char *formula = zchem_mol_formula(m);
     CHECK(formula && strcmp(formula, "C9H8O4") == 0);
     zchem_free(formula);
@@ -144,6 +156,15 @@ static void test_fingerprints(void) {
     CHECK(zchem_mol_fingerprint(salicylic, ZCHEM_FP_MORGAN, 2, 2048, b) == 0);
     CHECK(fabs(zchem_tanimoto(a, b, len) - 0.4483) < 1e-4 && fabs(zchem_dice(a, b, len) - 0.6190) < 1e-4);
     CHECK(zchem_tanimoto(a, a, len) == 1.0);
+    uint8_t pairs[256], chiral[256];
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_ATOM_PAIR, 0, 2048, pairs) == 0);
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_TORSION, 0, 2048, pairs) == 0);
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_FEATURE_MORGAN, 2, 2048, pairs) == 0);
+    zchem_mol *ala = mol("C[C@H](N)C(=O)O");
+    CHECK(zchem_mol_fingerprint(ala, ZCHEM_FP_MORGAN, 2, 2048, pairs) == 0);
+    CHECK(zchem_mol_fingerprint(ala, ZCHEM_FP_MORGAN | ZCHEM_FP_CHIRALITY, 2, 2048, chiral) == 0);
+    CHECK(memcmp(pairs, chiral, 256) != 0);
+    zchem_mol_free(ala);
     uint8_t keys[21];
     CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_MACCS, 0, 0, keys) == 0);
     CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 7, 2048, a) == 0);
@@ -164,12 +185,70 @@ static void test_fingerprints(void) {
     zchem_mol_free(salicylic);
 }
 
+static void test_standardize(void) {
+    zchem_mol *salt = mol("CC(=O)[O-].[Na+].O");
+    zchem_mol **parts = NULL;
+    long n = zchem_mol_fragments(salt, &parts);
+    CHECK(n == 3 && parts);
+    for (long i = 0; i < n; i++) zchem_mol_free(parts[i]);
+    zchem_free(parts);
+
+    zchem_mol *largest = zchem_mol_largest_fragment(salt, ZCHEM_FRAGMENT_DEFAULT);
+    char *smi = zchem_mol_to_smiles(largest, 0);
+    CHECK(smi && strcmp(smi, "CC([O-])=O") == 0);
+    zchem_free(smi);
+    zchem_mol *parent = zchem_mol_charge_parent(salt);
+    smi = zchem_mol_to_smiles(parent, 0);
+    CHECK(smi && strcmp(smi, "CC(=O)O") == 0);
+    zchem_free(smi);
+    zchem_mol_free(largest);
+    zchem_mol_free(parent);
+    zchem_mol_free(salt);
+
+    zchem_mol *zwitterion = mol("[NH3+][C@@H](C)C(=O)[O-]");
+    zchem_mol *neutral = zchem_mol_uncharge(zwitterion, ZCHEM_UNCHARGE_DEFAULT);
+    smi = zchem_mol_to_smiles(neutral, 0);
+    CHECK(smi && strcmp(smi, "C[C@H](N)C(=O)O") == 0);
+    zchem_free(smi);
+    CHECK(zchem_mol_remove_stereo(neutral) == 0);
+    smi = zchem_mol_to_smiles(neutral, 0);
+    CHECK(smi && strcmp(smi, "CC(N)C(=O)O") == 0);
+    zchem_free(smi);
+    zchem_mol_free(neutral);
+    zchem_mol_free(zwitterion);
+
+    zchem_mol *labelled = mol("[13CH3]O");
+    CHECK(zchem_mol_remove_isotopes(labelled) == 0);
+    smi = zchem_mol_to_smiles(labelled, 0);
+    CHECK(smi && strcmp(smi, "CO") == 0);
+    zchem_free(smi);
+    zchem_mol_free(labelled);
+
+    zchem_mol *drug = mol("CC(C)Cc1ccc(cc1)C(C)C(=O)O");
+    zchem_mol *scaffold = zchem_mol_murcko_scaffold(drug, 0);
+    smi = zchem_mol_to_smiles(scaffold, 0);
+    CHECK(smi && strcmp(smi, "c1ccccc1") == 0);
+    zchem_free(smi);
+    zchem_mol_free(scaffold);
+    scaffold = zchem_mol_murcko_scaffold(drug, 1);
+    smi = zchem_mol_to_smiles(scaffold, 0);
+    CHECK(smi && strcmp(smi, "C1CCCCC1") == 0);
+    zchem_free(smi);
+    zchem_mol_free(scaffold);
+    zchem_mol_free(drug);
+
+    zchem_mol *empty = mol("");
+    CHECK(zchem_mol_fragments(empty, &parts) == 0 && parts == NULL);
+    zchem_mol_free(empty);
+}
+
 int main(void) {
     CHECK(strlen(zchem_version()) > 0);
     test_conversion();
     test_descriptors();
     test_search();
     test_fingerprints();
+    test_standardize();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }
