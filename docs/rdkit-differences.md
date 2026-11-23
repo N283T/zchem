@@ -88,10 +88,21 @@ canonical SMILES and 27 by InChI (the rest are amine nitrogens in ring
 systems, which InChI does not treat as stereocentres), and each of them
 matches once the lone-pair centres are inverted; with the option none
 differs. For the CACTVS set the numbers are 87 and 36, and again none with
-the option. (Ten more strings of that set differ in both dialects: three
-adamantanes with two substituted positions, where zchem drops a pair of
-marks that RDKit and InChI keep, and an iron-sulfur cluster with marks on
-the iron atoms.)
+the option. (Ten more strings of that set differ in both dialects: an
+iron-sulfur cluster with marks on the iron atoms, and three adamantanes
+substituted at two opposite CH2 positions, see below.)
+
+An adamantane with different substituents at positions 2 and 6
+(`C[C@]1(F)C2CC3CC1CC(C2)[C@H]3O`) is chiral in the way an allene is, and so
+is a 2,6-disubstituted spiro[3.3]heptane. Marks on the two substituted atoms
+alone do not say which enantiomer is meant: that takes the hand of the cage
+itself, a mark on a bridgehead (or on the spiro atom). RDKit writes only
+the two marks, reads three of the four ways of setting them as one molecule
+and the fourth as another, and InChI gives all four the same string. zchem
+drops marks that do not determine anything, so RDKit's SMILES for these
+comes back without stereo. Read from 3D coordinates, where the bridgeheads
+get their marks, zchem writes the two enantiomers as two SMILES and reads
+each back unchanged.
 
 ### Bond directions on ring-closure digits
 
