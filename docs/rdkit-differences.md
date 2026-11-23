@@ -1672,6 +1672,61 @@ reported can differ as well. Not available: `matchChiralTag`,
 `AnyHeavy`, an initial seed and `StoreAll`. RDKit's wall-clock `timeout`
 is a step count (`max_steps`), so a cut-short result is reproducible.
 
+### Filter catalogs, MaxMin picking and Butina clustering
+
+`filter_catalog.zig`: the tables are RDKit's (`src/filter_data`, converted
+from the sources of the working tree checked out in `~/ghq/github.com/rdkit/rdkit`;
+`scripts/compare_filters.py` checks the entry names of every set against
+RDKit 2026.09.2 first). Every pattern parses.
+
+- RDKit reads the patterns with `mergeHs`: `[#1]` atoms written as
+  neighbours (PAINS writes them everywhere) are removed and the neighbour
+  gets an "at least n hydrogens" test. `smarts.parseWith(.{ .merge_hs = true })`
+  does the same, except that a pattern with chirality marks is left as
+  written (none of the tables has one), so the atoms of a match are numbered
+  without the hydrogens, as in RDKit.
+- An entry with a count limit (ZINC: `carbons` 40, `Fluorines` 7, ...) matches
+  when the pattern has at least limit + 1 distinct (atom-set) matches; the
+  count stops at 1000 matches, RDKit's default. For an entry without a
+  limit, `Catalog.matches` reports the first match only (RDKit does the
+  same), otherwise all distinct ones.
+- The molecule is zchem's sanitized one, so anything that differs in
+  aromaticity or ring perception between the toolkits (see the sections
+  above) can flip an entry. None did on the organic test set (see the
+  validation numbers in the README).
+- The description of an entry is its name, as in RDKit's built-in tables;
+  RDKit's entry properties (`Reference`, `Scope`) are not kept. Hierarchical
+  catalogs (`FunctionalGroupHierarchy`), custom catalogs from files and
+  serialized catalogs are not implemented, and neither are `ExclusionList`,
+  `And`, `Or` and `Not` matchers.
+- The command line separates entry names with `|` because one ChEMBL LINT
+  name contains a semicolon.
+
+`diversity.zig`:
+
+- MaxMin follows `MaxMinPicker::lazyPick` step by step, including the
+  linked-list pool and the strict `>` comparisons, so ties go to the lowest
+  index exactly as in RDKit. The random first pick uses a Mersenne Twister
+  (`mt19937`, seeded with the seed) and Boost's `uniform_int` bucket method,
+  RDKit's generator, so the same seed gives the same first pick; this was
+  checked with five seeds and with given first picks. RDKit's negative seed
+  ("seed from the system") does not exist: the seed is a `u32` and defaults
+  to 0, which keeps the library deterministic.
+- `PickOptions.threshold` is RDKit's `LazyPickWithThreshold` without the
+  returned final threshold.
+- Butina follows `ClusterData` (distance data): neighbours are items with
+  distance <= cutoff, each item is its own neighbour, candidates are sorted
+  by neighbour count and then by larger index (Python sorts the tuples in
+  reverse), a centroid whose neighbours were all taken before still forms a
+  cluster of one while the stale count is above one, and `reordering`
+  recounts only the affected unassigned items. Distances come from a
+  function (1 - Tanimoto of the same fingerprints as RDKit, computed the
+  same way) instead of RDKit's dense matrix, so no n by n array is kept;
+  the neighbour lists are what grows with the cutoff.
+- The distance function must be symmetric; `Distance.at(i, j)` is only ever
+  asked for `i != j` apart from the zero self-distance, which Butina does
+  not ask for.
+
 ### Alignment, RMSD, conformer sets and 3D descriptors
 
 `align.zig`, `descriptors3d.zig`, `embed.embedMultiple` and
@@ -1925,3 +1980,58 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   with every round until the environments meet. RDKit keeps a bit per bond
   for every atom, and for every environment, whatever the size.
 
+
+### Chemical features, drug-likeness rules and the SA score
+
+`features.zig` reads RDKit's feature definition format (`FeatureParser.cpp`:
+`AtomType` combination by `,$(...)` and `[!$(...);`, `DefineFeature`
+blocks, `Weights` normalized to sum one, line continuation) and keeps its
+matching rules: definitions in file order, distinct atom sets (at most 1000
+per definition), and a match is dropped when an earlier feature of the same
+family contains its atoms. The embedded file is `Data/BaseFeatures.fdef` of
+RDKit 2026.09.2 (27 definitions; the working tree's copy differs only in how
+two SMARTS are spelled). On the organic test set (47,892 molecules, 764,442
+features) the (family, type, sorted atom ids) multisets agree with RDKit for
+every molecule, and a random atom order gives the same features.
+
+- Not implemented: `FeatureFactory` serialization, `GetFeatureFamilies` and
+  `GetFeatureDefs` listings, and the other conformers (a molecule has one
+  coordinate set in zchem). A feature's position is null instead of an error
+  when the molecule has no coordinates or the number of weights differs from
+  the number of pattern atoms (RDKit raises when asked for the position).
+- The atoms of a feature are in the order of the pattern atoms. For a pattern
+  with several automorphisms (`tButyl`) the mapping kept for an atom set may
+  differ from RDKit's; the set, and positions where the weights agree, do
+  not.
+
+`rules.zig` has no RDKit counterpart: the limits are the published ones, as
+SwissADME applies them where the paper leaves room, and are listed in the
+module header. Choices that matter:
+
+- logP is Wildman-Crippen everywhere; the papers use ClogP, ALogP98 and XLogP.
+- The rule of five passes with one violation; every other rule passes with
+  none. Veber is rotatable bonds and TPSA only (not the alternative of at most
+  12 hydrogen-bond donors and acceptors). Lead-like is 250 <= MW <= 350,
+  logP <= 3.5 and at most 7 rotatable bonds.
+- `scripts/compare_features.py` recomputes every rule from RDKit's
+  descriptors and compares the verdicts and the failed criteria. All agree
+  except Muegge's ring limit on 46 of 47,892 molecules: `ringCount` is the
+  size of an SSSR and RDKit's `CalcNumRings` counts its symmetrized set,
+  which has an extra ring for adamantane and similar cages (see "Ring
+  counts").
+
+`sascore.zig` follows `sascorer.py` (RDKit's `Contrib/SA_Score`, including the
+version 1.1 density term and the one-term macrocycle penalty). The fragment
+table is the unfolded Morgan radius-2 scores of `fpscores.pkl.gz` (705,292
+identifiers, 3,549 distinct scores), stored by `scripts/gen_sa_scores.py` as a
+2.9 MB file; every score has four decimals and is kept exactly. Morgan counts
+are bit-identical to RDKit's, so the fragment term is exact. On the organic
+test set 47,885 of 47,892 scores agree to 1e-4 (largest difference 5e-7); the
+remaining 7 differ only in the stereocentre count (`FindMolChiralCenters`
+with `includeUnassigned`, RDKit's legacy perception, as in `descriptors`):
+three small phosphorus compounds such as `[O-][PH2]=O` that RDKit counts as a
+stereocentre and zchem does not (score 0.42 lower in zchem), and four
+penem-like triazolium compounds where zchem marks one more centre (a CH whose
+two ring arms end in a neutral and a charged aromatic nitrogen, which
+RDKit's ranking apparently does not tell apart; score 0.09 to 0.11 higher).
+A macrocycle is a ring of the SSSR zchem picked with more than eight atoms.
