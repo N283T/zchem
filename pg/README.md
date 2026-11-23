@@ -87,6 +87,9 @@ used as a pattern. Stereochemistry of the pattern counts only with
   (`mol_canonical_tautomer(mol)`, `mol_tautomers(mol)` with one row each). A unique index on
   `mol_charge_parent(m)` treats salt forms and charge states of one compound
   as the same entry
+- Maximum common substructure: `mol_mcs(mol, mol, ...)` returns it as SMARTS
+  (cast to `qmol` to search with it), with RDKit's `FindMCS` options as
+  named arguments
 - Reactions: `mol_react(mol, reaction)` and `mol_react(mol, mol, reaction)`
   return one row per product for a reaction SMARTS; `is_valid_reaction`
 - Search: `substruct(mol, mol | qmol)`, `substruct_count(mol, mol | qmol)`

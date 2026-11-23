@@ -36,6 +36,9 @@ RDKit's normalizer does; `mol.to_smiles(cx=True)` writes CXSMILES.
 
 `mol.mordred()` returns mordred's 1,613 2D descriptors by name.
 
+`zchem.find_mcs(mols)` finds the maximum common substructure (RDKit's
+`FindMCS`) and returns its SMARTS, sizes and a `query` to match with.
+
 `mol.embed(seed=42)` returns a 3D conformer (explicit hydrogens, distance
 geometry and UFF); `uff_energy()` and `uff_optimize()` work on it, and
 `to_molblock()` writes it.

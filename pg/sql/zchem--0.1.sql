@@ -280,6 +280,15 @@ CREATE OPERATOR <@ (
     COMMUTATOR = @>, RESTRICT = contsel, JOIN = contjoinsel
 );
 
+-- The maximum common substructure of two molecules as SMARTS (cast it to
+-- qmol to search with it), empty when they share nothing: what RDKit's
+-- FindMCS answers, with its options.
+CREATE FUNCTION mol_mcs(mol, mol, ring_matches_ring_only boolean DEFAULT false,
+                        complete_rings_only boolean DEFAULT false, any_atom boolean DEFAULT false,
+                        any_bond boolean DEFAULT false, exact_bond_order boolean DEFAULT false,
+                        maximize_atoms boolean DEFAULT false) RETURNS text
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100000;
+
 -- ---------------------------------------------------------------------------
 -- Standardization, as RDKit's MolStandardize does it.
 
