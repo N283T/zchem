@@ -322,6 +322,11 @@ const usage_text =
     \\  --conformers N    Generate N conformers and write the one with the
     \\                    lowest UFF energy (default 1)
     \\  --max-iters N     Iterations of the UFF optimization (default 1000)
+    \\  --force-field NAME
+    \\                    uff (default), mmff94 or mmff94s: the force field
+    \\                    of the optimization and of the energies (fields
+    \\                    MMFF_ENERGY and MMFF_CONVERGED with --all); a
+    \\                    molecule MMFF has no types for is not optimized
     \\  --max-attempts N  Attempts per fragment (default: ten per atom,
     \\                    between 30 and 200)
     \\  --all             With --conformers N: write every conformer, lowest
@@ -2460,10 +2465,11 @@ const Embed = struct {
             try set.select(i);
             const number = try std.fmt.allocPrint(allocator, "{d}", .{i + 1});
             const energy = if (c.energy) |e| try std.fmt.allocPrint(allocator, "{d:.6}", .{e}) else "";
+            const mmff = self.options.force_field != .uff;
             const fields = [_]zchem.SdfField{
                 .{ .name = "CONFORMER", .value = number },
-                .{ .name = "UFF_ENERGY", .value = energy },
-                .{ .name = "UFF_CONVERGED", .value = if (c.energy == null) "" else if (c.converged) "1" else "0" },
+                .{ .name = if (mmff) "MMFF_ENERGY" else "UFF_ENERGY", .value = energy },
+                .{ .name = if (mmff) "MMFF_CONVERGED" else "UFF_CONVERGED", .value = if (c.energy == null) "" else if (c.converged) "1" else "0" },
             };
             writer.write(&set.mol, std.mem.trim(u8, line.rest, " \t"), &fields) catch |err| switch (err) {
                 error.UnsupportedBondOrder => {
@@ -2487,6 +2493,10 @@ fn embedCommand(cli: *Cli) !u8 {
             handler.options.seed = try cli.intValue(u64, "seed", option);
         } else if (std.mem.eql(u8, option, "--no-optimize")) {
             handler.options.optimize = false;
+        } else if (std.mem.eql(u8, option, "--force-field")) {
+            const text = try cli.value("uff, mmff94 or mmff94s", option);
+            handler.options.force_field = std.meta.stringToEnum(zchem.embed.ForceFieldKind, text) orelse
+                return cli.fail("unknown force field '{s}' (uff, mmff94 or mmff94s)", .{text});
         } else if (std.mem.eql(u8, option, "--verbose")) {
             handler.verbose = true;
         } else if (std.mem.eql(u8, option, "--conformers")) {
