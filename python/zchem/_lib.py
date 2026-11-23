@@ -98,6 +98,8 @@ def _load() -> ctypes.CDLL:
         "zchem_reaction_num_products": (c_uint32, [c_void_p]),
         "zchem_reaction_run": (c_long, [c_void_p, POINTER(c_void_p), c_size_t, POINTER(POINTER(c_void_p))]),
         "zchem_mol_charge_parent": (c_void_p, [c_void_p]),
+        "zchem_mol_standardize": (c_void_p, [c_void_p, c_int]),
+        "zchem_mol_tautomers": (c_long, [c_void_p, POINTER(POINTER(c_void_p)), POINTER(c_int)]),
         "zchem_mol_remove_stereo": (c_int, [c_void_p]),
         "zchem_mol_remove_isotopes": (c_int, [c_void_p]),
         "zchem_mol_descriptor": (c_int, [c_void_p, c_int, POINTER(c_double)]),

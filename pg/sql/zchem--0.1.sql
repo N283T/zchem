@@ -308,6 +308,28 @@ CREATE FUNCTION mol_uncharge(mol, force boolean DEFAULT false) RETURNS mol
 -- charge states of one compound should count as the same.
 CREATE FUNCTION mol_charge_parent(mol) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+-- RDKit's Cleanup: metals disconnected, functional groups normalized, acids
+-- reionized.
+CREATE FUNCTION mol_cleanup(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 10000;
+-- The steps on their own: bonds between metals and non-metals cut, protons
+-- moved to the weaker acids, salt and solvent fragments removed by pattern.
+CREATE FUNCTION mol_disconnect_metals(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+CREATE FUNCTION mol_reionize(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 5000;
+CREATE FUNCTION mol_remove_fragments(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 5000;
+-- RDKit's parents: kind is fragment, charge, isotope, stereo, tautomer or
+-- super. The clean-up runs first unless skip_standardize is set.
+CREATE FUNCTION mol_parent(mol, kind text, skip_standardize boolean DEFAULT false) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100000;
+-- The canonical tautomer, and every tautomer (at most 1000) in the order of
+-- their canonical SMILES, with RDKit's transforms and scores.
+CREATE FUNCTION mol_canonical_tautomer(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100000;
+CREATE FUNCTION mol_tautomers(mol) RETURNS SETOF mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100000 ROWS 5;
 -- Ring systems and the linkers between them; generic: all atoms carbon,
 -- all bonds single.
 CREATE FUNCTION mol_murckoscaffold(mol, generic boolean DEFAULT false) RETURNS mol

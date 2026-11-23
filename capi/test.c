@@ -247,6 +247,46 @@ static void test_standardize(void) {
     zchem_mol_free(empty);
 }
 
+static void check_standardized(const char *input, int which, const char *expected) {
+    zchem_mol *in = mol(input);
+    zchem_mol *out = zchem_mol_standardize(in, which);
+    char *smi = out ? zchem_mol_to_smiles(out, 0) : NULL;
+    CHECK(smi && strcmp(smi, expected) == 0);
+    zchem_free(smi);
+    zchem_mol_free(out);
+    zchem_mol_free(in);
+}
+
+static void test_standardize_pipeline(void) {
+    check_standardized("CC(=O)O[Na].O", ZCHEM_STD_CLEANUP, "CC([O-])=O.O.[Na+]");
+    check_standardized("CC(=O)O[Na]", ZCHEM_STD_DISCONNECT_METALS, "CC([O-])=O.[Na+]");
+    check_standardized("CC(=O)[O-].[Na+].O", ZCHEM_STD_REMOVE_FRAGMENTS, "CC([O-])=O");
+    check_standardized("C1=C(C=CC(=C1)[S]([O-])=O)[S](O)(=O)=O", ZCHEM_STD_REIONIZE, "[O-]S(=O)(=O)c1ccc(cc1)S(=O)O");
+    check_standardized("Oc1ccccn1", ZCHEM_STD_CANONICAL_TAUTOMER, "O=c1cccc[nH]1");
+    check_standardized("CC(=O)O[Na].O", ZCHEM_STD_FRAGMENT_PARENT, "CC([O-])=O");
+    check_standardized("CC(=O)O[Na].O", ZCHEM_STD_FRAGMENT_PARENT | ZCHEM_STD_SKIP_CLEANUP, "CC(=O)[O][Na]");
+    check_standardized("CC(=O)O[Na].O", ZCHEM_STD_CHARGE_PARENT, "CC(=O)O");
+    check_standardized("[13CH3][C@H](N)C(=O)[O-].[Na+]", ZCHEM_STD_ISOTOPE_PARENT, "C[C@H](N)C([O-])=O.[Na+]");
+    check_standardized("[13CH3][C@H](N)C(=O)[O-].[Na+]", ZCHEM_STD_SUPER_PARENT, "CC(N)C(=O)O");
+
+    zchem_mol *pyridinol = mol("Oc1ccccn1");
+    CHECK(zchem_mol_standardize(pyridinol, 99) == NULL && strstr(zchem_last_error(), "unknown"));
+    zchem_mol **tautomers = NULL;
+    int truncated = -1;
+    long n = zchem_mol_tautomers(pyridinol, &tautomers, &truncated);
+    CHECK(n >= 2 && tautomers && truncated == 0);
+    int found = 0;
+    for (long i = 0; i < n; i++) {
+        char *smi = zchem_mol_to_smiles(tautomers[i], 0);
+        if (smi && strcmp(smi, "O=c1cccc[nH]1") == 0) found = 1;
+        zchem_free(smi);
+        zchem_mol_free(tautomers[i]);
+    }
+    CHECK(found);
+    zchem_free(tautomers);
+    zchem_mol_free(pyridinol);
+}
+
 static void test_reactions_and_cx(void) {
     const char *smarts = "[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]";
     zchem_reaction *coupling = zchem_reaction_from_smarts(smarts, strlen(smarts));
@@ -294,6 +334,7 @@ int main(void) {
     test_search();
     test_fingerprints();
     test_standardize();
+    test_standardize_pipeline();
     test_reactions_and_cx();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;

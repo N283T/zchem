@@ -726,10 +726,41 @@ const Standardization = enum(c_int) {
     murcko_scaffold = 5,
     generic_scaffold = 6,
     normalize = 7,
+    cleanup = 8,
+    disconnect_metals = 9,
+    reionize = 10,
+    remove_fragments = 11,
+    canonical_tautomer = 12,
+    fragment_parent = 13,
+    charge_parent_full = 14,
+    isotope_parent = 15,
+    stereo_parent = 16,
+    tautomer_parent = 17,
+    super_parent = 18,
 };
+
+/// The compiled patterns of the clean-up, the parents and the tautomer
+/// enumerator, and RDKit's salt and solvent patterns.
+const Pipeline = struct {
+    standardizer: zchem.standardize.Standardizer,
+    remover: zchem.standardize.FragmentRemover,
+
+    fn init() Allocator.Error!Pipeline {
+        var standardizer = try zchem.standardize.Standardizer.init(gpa, .{});
+        errdefer standardizer.deinit();
+        return .{ .standardizer = standardizer, .remover = try zchem.standardize.FragmentRemover.init(gpa, .{}) };
+    }
+};
+var pipeline: ?Pipeline = null;
+
+fn getPipeline() Allocator.Error!*const Pipeline {
+    if (pipeline == null) pipeline = try Pipeline.init();
+    return &pipeline.?;
+}
 
 /// `flags`: for `largest_fragment` 1 prefer organic, 2 heavy atoms only;
 /// for `uncharge` 1 force, 2 protonation only.
+/// For the parents 1 skips the clean-up (RDKit's `skipStandardize`).
 export fn zpg_standardize(ptr: [*]const u8, len: usize, which: c_int, flags: c_int, out: *Bytes) c_int {
     const a = scratch();
     const op = std.enums.fromInt(Standardization, which) orelse {
@@ -772,6 +803,22 @@ fn standardize(a: Allocator, mol: *Mol, op: Standardization, flags: c_int) zchem
             if (normalizer == null) normalizer = try s.Normalizer.init(gpa);
             return normalizer.?.normalize(a, mol);
         },
+        .cleanup => return (try getPipeline()).standardizer.cleanup(a, mol),
+        .disconnect_metals => return (try getPipeline()).standardizer.metal_disconnector.disconnect(a, mol),
+        .reionize => return (try getPipeline()).standardizer.reionizer.reionize(a, mol, .{}),
+        .remove_fragments => return (try getPipeline()).remover.remove(a, mol),
+        .canonical_tautomer => return (try getPipeline()).standardizer.tautomer_enumerator.canonicalize(a, mol),
+        .fragment_parent, .charge_parent_full, .isotope_parent, .stereo_parent, .tautomer_parent, .super_parent => {
+            const kind: s.ParentKind = switch (op) {
+                .fragment_parent => .fragment,
+                .charge_parent_full => .charge,
+                .isotope_parent => .isotope,
+                .stereo_parent => .stereo,
+                .tautomer_parent => .tautomer,
+                else => .super,
+            };
+            return (try getPipeline()).standardizer.parent(a, mol, kind, flags & 1 != 0);
+        },
         .murcko_scaffold => return zchem.scaffold.murckoScaffold(a, mol),
         .generic_scaffold => {
             const scaffold = try zchem.scaffold.murckoScaffold(a, mol);
@@ -794,6 +841,29 @@ export fn zpg_mol_fragments(ptr: [*]const u8, len: usize, count: *u32, out: *Byt
         std.mem.writeInt(u32, result.items[at..][0..4], @intCast(result.items.len - at - 4), .little);
     }
     count.* = @intCast(frags.len);
+    return emit(out);
+}
+
+/// The tautomers, packed as `zpg_mol_fragments` packs fragments.
+export fn zpg_mol_tautomers(ptr: [*]const u8, len: usize, count: *u32, out: *Bytes) c_int {
+    const a = scratch();
+    const mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const models = getPipeline() catch return oom();
+    const found = models.standardizer.tautomer_enumerator.enumerate(a, &mol) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        else => {
+            setError("tautomers cannot be enumerated: {s}", .{@errorName(err)});
+            return status(.unsupported);
+        },
+    };
+    result.clearRetainingCapacity();
+    for (found.tautomers) |*tautomer| {
+        const at = result.items.len;
+        result.appendNTimes(gpa, 0, 4) catch return oom();
+        zchem.serialize.writeTo(gpa, &result, tautomer) catch return oom();
+        std.mem.writeInt(u32, result.items[at..][0..4], @intCast(result.items.len - at - 4), .little);
+    }
+    count.* = @intCast(found.tautomers.len);
     return emit(out);
 }
 

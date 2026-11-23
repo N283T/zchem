@@ -87,13 +87,17 @@ instead of copying it.
   over, rings are closed and opened. Tetrahedral centres are retained,
   inverted, created or destroyed as the templates say, and double bonds
   keep their configuration where the reaction leaves it defined
-- Standardization for compound registration (`zchem.standardize`):
-  splitting into fragments, the largest fragment, neutralizing charges,
-  normalizing functional groups with RDKit's transforms (nitro groups,
-  sulfoxides, separated charges, conjugated cations), fragment and charge
-  parents, and removal of stereo, isotope labels and atom maps, following
-  RDKit's `rdMolStandardize`. Metal disconnection, reionization and
-  tautomer canonicalization are not there yet
+- Standardization for compound registration (`zchem.standardize`),
+  following RDKit's `rdMolStandardize`: splitting into fragments, the
+  largest fragment, removal of salts and solvents by pattern, metal
+  disconnection, neutralizing charges, reionization (protons moved to the
+  weaker acids), normalizing functional groups with RDKit's transforms
+  (nitro groups, sulfoxides, separated charges, conjugated cations),
+  RDKit's `Cleanup` and its fragment, charge, isotope, stereo, tautomer and
+  super parents, and removal of stereo, isotope labels and atom maps.
+  Enhanced stereo groups are carried through
+- Tautomers (`zchem.tautomer`): enumeration with RDKit's transforms and
+  limits, and the canonical tautomer by RDKit's scoring
 - Structure drawings as SVG (`zchem.svg`, `zchem depict`): skeletal formula
   with wedges, charges, isotopes and an optional substructure highlight
 
@@ -195,6 +199,14 @@ zig-out/bin/zchem standardize --uncharge molecules.smi           # neutralize, k
 zig-out/bin/zchem standardize --parent charge --no-stereo --no-isotopes molecules.smi
 echo 'CS(=O)CC[N+](=O)[O-]' | zig-out/bin/zchem standardize --normalize
 # C[S+]([O-])CC[N+]([O-])=O
+echo 'CC(=O)O[Zn]OC(C)=O' | zig-out/bin/zchem standardize --disconnect-metals
+# CC([O-])=O.CC([O-])=O.[Zn+2]
+zig-out/bin/zchem standardize --cleanup molecules.smi           # RDKit's Cleanup
+zig-out/bin/zchem standardize --parent super molecules.smi      # charge, isotope, stereo, tautomer parent
+echo 'Oc1ccccn1' | zig-out/bin/zchem standardize --tautomer
+# O=c1cccc[nH]1
+echo 'CC(=O)C' | zig-out/bin/zchem tautomers
+# C=C(C)O CC(C)=O	completed
 ```
 
 `react` applies a reaction SMARTS to the molecules of each line and writes
@@ -219,11 +231,10 @@ standard error and left out, and `--no-sanitize` writes the products as the
 reaction leaves them.
 
 `--largest-fragment`, `--uncharge` and `--normalize` are RDKit's
-`LargestFragmentChooser`, `Uncharger` and `Normalizer`; `--parent fragment`
-and `--parent charge` are its `FragmentParent` and `ChargeParent` without
-the clean-up RDKit runs around them (no metal disconnection, no
-reionization, and functional groups are only normalized with
-`--normalize`). `--prefer-organic`, `--force` and `--protonation-only` are
+`LargestFragmentChooser`, `Uncharger` and `Normalizer`; `--cleanup` is its
+`Cleanup` (metals disconnected, functional groups normalized, acids
+reionized) and `--parent KIND` its parents, which run the clean-up first
+unless `--skip-standardize` is given. `--prefer-organic`, `--force` and `--protonation-only` are
 the options of the same names in RDKit. The largest fragment is the one with
 the most atoms *counting hydrogens*, as in RDKit, so ethylamine beats
 trifluoroacetic acid.
@@ -301,6 +312,16 @@ defer uncharger.deinit();
 var parent = try zchem.standardize.chargeParent(&uncharger, allocator, &mol, .{});
 defer parent.deinit();
 
+// RDKit's Cleanup and parents (FragmentParent, ChargeParent, ..., SuperParent),
+// and the canonical tautomer.
+var standardizer = try zchem.standardize.Standardizer.init(allocator, .{});
+defer standardizer.deinit();
+var super = try standardizer.parent(allocator, &mol, .super, false);
+defer super.deinit();
+var te = try zchem.tautomer.TautomerEnumerator.init(allocator, .{});
+defer te.deinit();
+var canonical_tautomer = try te.canonicalize(allocator, &mol);
+defer canonical_tautomer.deinit();
 // A 3D conformer: a new molecule with explicit hydrogens and coordinates.
 var info: zchem.embed.Diagnostic = .{};
 var conformer = zchem.embed.embed(allocator, &mol, .{ .seed = 42, .diagnostic = &info }) catch |err| switch (err) {
@@ -574,6 +595,18 @@ and 331 of the salts, where the choice is made by canonical atom rank. One
 CCD molecule and 264 salts (hexafluorophosphates) are molecules RDKit's
 uncharger turns into something with an impossible valence and zchem leaves
 charged. No zchem result depends on the atom order.
+
+The rest of `rdMolStandardize` is compared the same way, on the CCD, the
+salts, the CCD metal complexes, a set of tautomer-prone CCD molecules given
+in several tautomeric forms (`scripts/gen_standardize_sets.py`) and a set
+with enhanced stereo groups. Metal disconnection, reionization, fragment
+removal, `Cleanup` and all parents agree with RDKit except where RDKit's
+choice depends on the atom order, where RDKit's result is not a valid
+molecule, and for metallocenes, whose rings RDKit reionizes in their Kekule
+form. The canonical tautomer is RDKit's for 19,182 of 19,429 molecules of the
+tautomer set; the rest are ties broken by canonical SMILES (232), Kekule
+structure choices (7), enumerations cut off at a limit (5) and centres
+RDKit inverts (3). See `docs/rdkit-differences.md`.
 
 `scripts/compare_reactions.py` runs reaction SMARTS in zchem and in RDKit on
 molecules that match them and compares the product sets, and does the same

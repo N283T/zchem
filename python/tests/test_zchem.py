@@ -152,6 +152,28 @@ def test_standardize() -> None:
     assert labelled.to_smiles() == "CO"
 
 
+def test_standardize_pipeline() -> None:
+    salt = Mol.from_smiles("CC(=O)O[Na].O")
+    assert salt.cleanup().to_smiles() == "CC([O-])=O.O.[Na+]"
+    assert salt.disconnect_metals().to_smiles() == "CC([O-])=O.O.[Na+]"
+    assert salt.cleanup().remove_fragments().to_smiles() == "CC([O-])=O"
+    assert salt.parent("fragment").to_smiles() == "CC([O-])=O"
+    assert salt.parent("charge").to_smiles() == "CC(=O)O"
+    assert salt.parent("fragment", skip_standardize=True).to_smiles() == "CC(=O)[O][Na]"
+    labelled = Mol.from_smiles("[13CH3][C@H](N)C(=O)[O-].[Na+]")
+    assert labelled.parent("super").to_smiles() == "CC(N)C(=O)O"
+    with pytest.raises(ValueError, match="unknown parent"):
+        salt.parent("grand")
+    acid = Mol.from_smiles("C1=C(C=CC(=C1)[S]([O-])=O)[S](O)(=O)=O")
+    assert acid.reionize().to_smiles() == "[O-]S(=O)(=O)c1ccc(cc1)S(=O)O"
+
+    pyridinol = Mol.from_smiles("Oc1ccccn1")
+    assert pyridinol.canonical_tautomer().to_smiles() == "O=c1cccc[nH]1"
+    tautomers = [t.to_smiles() for t in pyridinol.tautomers()]
+    assert tautomers == sorted(tautomers)
+    assert {"O=c1cccc[nH]1", "Oc1ccccn1"} <= set(tautomers)
+
+
 def test_svg() -> None:
     mol = Mol.from_smiles(ASPIRIN)
     svg = mol.to_svg()

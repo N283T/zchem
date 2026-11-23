@@ -66,6 +66,7 @@ extern size_t zpg_signature_bytes(void);
 extern int	zpg_mol_from_smiles(const char *text, size_t len, ZBytes *out);
 extern int	zpg_mol_from_rdkit_smiles(const char *text, size_t len, ZBytes *out);
 extern int	zpg_mol_fragments(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
+extern int	zpg_mol_tautomers(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_cip(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_mol_from_ctab(const char *text, size_t len, ZBytes *out);
 extern int	zpg_mol_to_smiles(const uint8 *mol, size_t len, int canonical, int isomeric, int cx, ZBytes *out);
@@ -835,6 +836,75 @@ mol_fragments(PG_FUNCTION_ARGS)
 
 	InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
 	ZPG_CHECK(zpg_mol_fragments(V_DATA(mol), V_LEN(mol), &count, &packed));
+	put_packed_mols(rsinfo, count, packed);
+	return (Datum) 0;
+}
+
+PG_FUNCTION_INFO_V1(mol_cleanup);
+Datum
+mol_cleanup(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 8, 0);
+}
+
+PG_FUNCTION_INFO_V1(mol_disconnect_metals);
+Datum
+mol_disconnect_metals(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 9, 0);
+}
+
+PG_FUNCTION_INFO_V1(mol_reionize);
+Datum
+mol_reionize(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 10, 0);
+}
+
+PG_FUNCTION_INFO_V1(mol_remove_fragments);
+Datum
+mol_remove_fragments(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 11, 0);
+}
+
+PG_FUNCTION_INFO_V1(mol_canonical_tautomer);
+Datum
+mol_canonical_tautomer(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 12, 0);
+}
+
+/* RDKit's parents; the numbers after 13 follow `Standardization`. */
+PG_FUNCTION_INFO_V1(mol_parent);
+Datum
+mol_parent(PG_FUNCTION_ARGS)
+{
+	static const char *const kinds[] = {"fragment", "charge", "isotope", "stereo", "tautomer", "super"};
+	char	   *kind = text_to_cstring(PG_GETARG_TEXT_PP(1));
+
+	for (int i = 0; i < (int) lengthof(kinds); i++)
+		if (strcmp(kind, kinds[i]) == 0)
+			return standardize(fcinfo, 13 + i, PG_GETARG_BOOL(2) ? 1 : 0);
+	ereport(ERROR,
+			(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+			 errmsg("unknown parent \"%s\"", kind),
+			 errhint("One of fragment, charge, isotope, stereo, tautomer, super.")));
+	PG_RETURN_NULL();
+}
+
+/* One row per tautomer. */
+PG_FUNCTION_INFO_V1(mol_tautomers);
+Datum
+mol_tautomers(PG_FUNCTION_ARGS)
+{
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	struct varlena *mol = ARG_VARLENA(0);
+	uint32		count;
+	ZBytes		packed;
+
+	InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+	ZPG_CHECK(zpg_mol_tautomers(V_DATA(mol), V_LEN(mol), &count, &packed));
 	put_packed_mols(rsinfo, count, packed);
 	return (Datum) 0;
 }

@@ -79,6 +79,16 @@ fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool) All
         out.coords = kept;
         out.coords_3d = mol.coords_3d;
     }
+    // Enhanced stereo groups keep the members that are left, as RDKit's
+    // `removeAtom` leaves them; `stereo.cleanup` later drops the members
+    // that are no longer centres.
+    if (mol.stereo_groups.items.len > 0) {
+        for (map, remove) |*m, r| {
+            if (r) m.* = mol_mod.removed_atom;
+        }
+        for (mol.stereo_groups.items) |g| try out.addStereoGroup(g.kind, g.id, g.atoms);
+        try out.remapStereoGroups(map);
+    }
     return out;
 }
 
@@ -229,9 +239,32 @@ pub fn genericScaffold(allocator: Allocator, mol: *const Mol) Error!Mol {
         b.dir = .none;
     }
     out.invalidateRings();
+    // Without chirality no enhanced stereo group has a member left.
+    try out.pruneStereoGroups();
     try hydrogens.removeHs(&out);
     try valence.update(&out, true, null);
     return out;
+}
+
+test "scaffolds keep the enhanced stereo groups of their centres" {
+    // RDKit 2025.9.1: `c1ccc([C@H]2CCC[C@H]2c2ccccc2)cc1 |o1:4,&1:8|`, and
+    // no groups in the generic scaffold.
+    var m = try root.parseSmiles(testing.allocator, "O[C@H]1C[C@@H](c2ccccc2)[C@H](c2ccccc2)C1 |o1:1,3,&2:10|", .{});
+    defer m.deinit();
+    var s = try murckoScaffold(testing.allocator, &m);
+    defer s.deinit();
+    try testing.expectEqual(@as(usize, 2), s.stereo_groups.items.len);
+    const smiles_writer = @import("smiles_writer.zig");
+    const cx = try smiles_writer.write(testing.allocator, &s, .{ .cx = true });
+    defer testing.allocator.free(cx);
+    var back = try root.parseSmiles(testing.allocator, "c1ccc([C@H]2CCC[C@H]2c2ccccc2)cc1 |o1:4,&1:8|", .{});
+    defer back.deinit();
+    const want = try smiles_writer.write(testing.allocator, &back, .{ .cx = true });
+    defer testing.allocator.free(want);
+    try testing.expectEqualStrings(want, cx);
+    var g = try genericScaffold(testing.allocator, &s);
+    defer g.deinit();
+    try testing.expectEqual(@as(usize, 0), g.stereo_groups.items.len);
 }
 
 // ---------------------------------------------------------------------------
