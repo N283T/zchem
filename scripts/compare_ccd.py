@@ -146,9 +146,7 @@ def main() -> int:
     args = parser.parse_args()
     _no_stereo = args.no_stereo
 
-    run = subprocess.run(
-        [args.zchem, "ccd", args.ccd], capture_output=True, text=True, check=False
-    )
+    run = subprocess.run([args.zchem, "ccd", args.ccd], capture_output=True, text=True, check=False)
     if run.returncode not in (0, 2):
         sys.stderr.write(run.stderr)
         return 1
@@ -165,17 +163,13 @@ def main() -> int:
     counts: Counter[str] = Counter()
     files: dict[str, TextIO] = {}
     with multiprocessing.get_context("fork").Pool(args.jobs) as pool:
-        for name, category, z_smiles, rd_smiles, stored, inchis in pool.imap(
-            classify, range(count), chunksize=256
-        ):
+        for name, category, z_smiles, rd_smiles, stored, inchis in pool.imap(classify, range(count), chunksize=256):
             counts[category] += 1
             if category == "agree":
                 continue
             if category not in files:
                 files[category] = (args.out / f"{category}.tsv").open("w")
-            files[category].write(
-                f"{name}\t{z_smiles}\t{rd_smiles}\t{stored}\t{inchis}\n"
-            )
+            files[category].write(f"{name}\t{z_smiles}\t{rd_smiles}\t{stored}\t{inchis}\n")
     for handle in files.values():
         handle.close()
 

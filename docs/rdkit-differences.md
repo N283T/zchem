@@ -36,6 +36,29 @@ zchem reads both the same way. SMILES written by RDKit for such atoms are
 therefore read by zchem with the other configuration. Sulfoxides are not
 affected (the S=O bond exempts them in RDKit).
 
+RDKit does not make this exception when the fourth position is a hydrogen
+(`C[P@H+]1CCC(C)C1` and `C[P@H+](C1)CCC1C` are the same molecule for it), so
+it reads a lone pair and a hydrogen in the same place differently. The
+Chemical Component Dictionary settles which reading describes the molecule:
+for sulfonium and selenonium centres in rings, the configuration zchem reads
+from the 3D coordinates is the one it reads from the OpenEye SMILES of the
+component (all 10 components where the digit is on the centre and the two
+can be compared), and the opposite of what it reads from most CACTVS SMILES
+(11 of 15). Without a digit on the centre all three agree. So OpenEye writes the reading zchem uses, and RDKit
+and usually CACTVS the other.
+
+Because readers disagree, zchem does not write the construct: the SMILES
+writer arranges the ring closures so that such a centre carries no digit
+(`C[S@+](C1)CCC1C`, not `C[S@+]1CCC(C)C1`). Its output is then read the same
+way by both camps: with it, RDKit derives the InChI stored in the CCD for all
+11 sulfonium and selenonium components where it did not before. Only two
+such centres next to each other in a three- or four-membered ring can still
+end up with a digit.
+
+`scripts/compare_rdkit.py` counts inputs that RDKit reads differently for
+this reason as `lonepair`: 28 of the OpenEye SMILES of the CCD and 33 of the
+CACTVS ones.
+
 ### Bond directions on ring-closure digits
 
 A `/` or `\` may be written before a ring-closure digit at the opening atom,
@@ -106,11 +129,11 @@ and with the InChI stored for the component (49,613 components, CCD of
 
 | | components |
 | --- | ---: |
-| both match the stored InChI | 46,959 |
-| both give the same InChI, which is not the stored one | 1,860 |
-| only ccd2rdmol matches | 132 |
-| only zchem matches | 13 |
-| all three differ | 21 |
+| both match the stored InChI | 46,970 |
+| both give the same InChI, which is not the stored one | 1,861 |
+| only ccd2rdmol matches | 121 |
+| only zchem matches | 17 |
+| all three differ | 16 |
 | zchem builds it, ccd2rdmol does not sanitize it | 57 |
 | neither builds it | 209 |
 | no standard InChI stored | 362 |
@@ -120,16 +143,12 @@ agree with each other but not with the stored InChI, the coordinates and the
 descriptor of the component say different things (stereo present in one and
 not the other, another protonation state, a metal complex).
 
-The 132 where only ccd2rdmol matches:
+The 121 where only ccd2rdmol matches:
 
 - 116 are cage atoms. InChI and RDKit keep every mark the geometry gives a
   bridgehead of an adamantane or a bicyclo[1.1.1]pentane; zchem drops those
   whose inversion gives the same molecule (see "Ring stereo is canonicalized
   exactly"). Reading RDKit's SMILES for these gives zchem's.
-- 11 are sulfonium and selenonium centres written with a ring-closure
-  digit, where RDKit reads zchem's SMILES with the other
-  configuration (see "Lone-pair stereocentres with a ring-closure digit").
-  The molecule is the same; the InChI differs because RDKit computes it.
 - 5 are fragments such as `CH2` and `NH2`. A component lists all of its
   hydrogens, so zchem reads a carbon with two hydrogens as `[CH2]`. ccd2rdmol
   lets RDKit add hydrogens to any atom that already has one, which turns
@@ -217,6 +236,89 @@ perception) in these cases:
 
 Unmarked ring stereo is not counted by either toolkit.
 
+### CIP descriptors
+
+`cip.assign` is a port of RDKit's new labeler (`rdCIPLabeler.AssignCIPLabels`,
+the hierarchical-digraph algorithm of Hanson et al. 2018 with sequence rules
+1a to 6), not of the legacy code that sets `_CIPCode` when RDKit parses a
+SMILES. On the same stereo marks the two give the same descriptor: over the
+Chemical Component Dictionary (`scripts/compare_cip.py`) there is no stereo
+unit where one toolkit finds a descriptor and the other finds a different one
+or none for a reason that lies in the sequence rules.
+
+| SMILES of the CCD | molecules | same | different | both unknown | zchem only | RDKit only |
+|---|---|---|---|---|---|---|
+| OpenEye | 49,268 | 86,033 | 31 | 79 | 12 | 0 |
+| CACTVS | 49,154 | 86,448 | 323 | 2 | 16 | 6 |
+
+The CACTVS set is the stronger test: it marks pseudo-asymmetric centres
+(921 `r`/`s` descriptors), which OpenEye leaves unmarked. Every entry under
+"different" comes from reading the SMILES, not from ranking ligands:
+
+- 31 atoms of the OpenEye set and 35 of the CACTVS set are three-coordinate
+  N, S+, Se+ or As centres with a ring-closure digit, which RDKit reads with
+  the opposite configuration (see "Lone-pair stereocentres with a
+  ring-closure digit").
+- The 288 double bonds of the CACTVS set all carry a direction mark on a
+  ring-closure digit, which RDKit reads the other way round (see "Bond
+  directions on ring-closure digits").
+
+"Both unknown" are marks that mean something to stereo perception but not to
+CIP: phosphorus centres such as `[P@](=O)([O-])`. The multiple bonds of the
+centre itself are not expanded into duplicate atoms (in RDKit and in Centres
+alike), which leaves `=O` and `O-` the same ligand. "zchem only" and "RDKit
+only" are marks one toolkit keeps and the other drops (nitrogen bound to a
+metal, cage atoms; see "Stereocentre counts").
+
+Deliberate differences from RDKit:
+
+- An implicit hydrogen is ranked like any other ligand. Both toolkits follow
+  the 2018 proposal for rule 2, in which hydrogen of natural abundance
+  (1.008) outranks protium (1.0078). RDKit applies that to double bonds but
+  not to centres, where it always counts the implicit hydrogen as lowest:
+  `[1H][C@H](F)Cl` is `R` for RDKit and `S` for zchem, whose ranking is
+  Cl > F > H > 1H in both places.
+- A limit costs one descriptor, not the molecule. When the digraph of a mark
+  outgrows 100,000 nodes (RDKit's limit too) RDKit raises an exception and
+  labels nothing further; zchem reports that mark as unknown and goes on.
+  RDKit has no limit on the number of comparisons unless the caller passes
+  one (its documentation calls some cages "pseudo-infinite"). zchem gives
+  every mark 2,000 comparisons of its own and the marks of a molecule
+  10 million more to share (about a second), after which the remaining ones
+  are unknown. `Labels.gave_up` counts them. On the CCD the comparison
+  budget is never used up (the costliest organic molecule needs 2.9 million)
+  and the node limit is hit for four marks of the CACTVS set and two of the
+  OpenEye set, all in polyoxometalate clusters for which RDKit has no
+  descriptor either. RDKit with a limit of 5 million comparisons gives up on
+  one molecule, an iron-sulfur cluster.
+- Axial descriptors (M/P for allenes and atropisomers) are not assigned;
+  RDKit labels atropisomer bonds.
+
+The descriptors stored in the CCD itself are a weaker oracle than they look.
+Its atom and bond tables (`pdbx_stereo_config`) disagree with zchem on 356
+of the 73,688 units both label, counting only components whose OpenEye and
+CACTVS SMILES describe the same molecule (and with RDKit on 365). The tables
+are the odd one out: for the 282 molecules concerned, the systematic names
+in the same dictionary entries agree with zchem in 154 of 155 cases (OpenEye
+names) and 116 of 119 (ACDLabs names), counting names with one descriptor
+per stereo mark. The differences are carbons in rings (101 at ring fusions,
+61 in three-membered rings, 87 in other rings), 54 phosphorus centres, most
+of them `P(=O)`, 46 acyclic carbons, one nitrogen and 6 double bonds. Some
+look like another treatment of duplicate atoms, others contradict the
+structure outright (S-acyl-L-cysteine `MCS` is listed as `S`). Over all
+17,350 OpenEye names with one descriptor per mark, the counts of R, S, E and
+Z agree with zchem's in 17,339. Of the 11 others, six name no descriptor for an
+amidine C=N bond, one (`1KV`) belongs to an entry whose SMILES and
+coordinates are different stereoisomers, and four related glycosides (`BV1`
+to `BV4`) have not been examined.
+
+RDKit's legacy descriptors are another matter. They differ from its own new
+labeler on 484 of 49,268 CCD molecules: 427 centres with R and S exchanged
+(sulfoxides and other three-coordinate centres among them:
+`C[S@](=O)c1ccccc1` is `R` by the legacy code and `S` by the new one), 79
+centres labelled by only one of the two, and 9 double bonds. zchem does not
+implement the legacy ranking.
+
 ### Fingerprints of metal complexes
 
 Morgan fingerprints (bits and counts, any radius and size) are identical to
@@ -224,8 +326,50 @@ RDKit's for every molecule of the NCI sample and for all but 9 of the 49,268
 Chemical Component Dictionary molecules both toolkits read. Those 9 are metal
 complexes in which the toolkits place dative bonds differently (see above).
 
-`includeChirality` is not implemented: RDKit hashes CIP labels, which zchem
-does not assign.
+`includeChirality` is not implemented. With RDKit's default settings (legacy
+stereo perception) the fingerprint hashes the legacy `_CIPCode` of each
+centre and the E/Z of each double bond as the legacy ranking sees it. zchem
+assigns descriptors by the new rules only (see "CIP descriptors"), which
+would give different bits for about one molecule in a hundred, so the option
+is left out rather than offered with silently different results. RDKit
+switches to the new labeler when legacy stereo perception is turned off
+(`Chem.SetUseLegacyStereoPerception(False)`); matching that mode would be
+possible but has not been done.
+
+The other fingerprints differ on the same molecules and for the same reason:
+
+- The pattern fingerprint (`fingerprint.pattern`, RDKit `PatternFingerprint`)
+  differs for those 9 and no others.
+- The hashed-subgraph fingerprint (`fingerprint.rdkit`, RDKit
+  `RDKFingerprint`, folded bits and unfolded counts) differs for those 9 and
+  for one polyoxovanadate, in which the toolkits choose a different vanadium
+  as the acceptor for two of sixteen three-coordinate oxygens. Its Morgan
+  fingerprint happens to agree because no environment of radius 2 tells the
+  two placements apart; subgraphs of up to seven bonds do.
+- MACCS keys (`fingerprint.maccs`) differ for 3 of the 9: the dative bonds
+  decide which rings exist, and with them the ring keys.
+
+MACCS key 125 (more than one aromatic ring) counts rings over zchem's relevant
+cycles, like `descriptors.aromaticRingCount`, where RDKit counts over its
+symmetrized ring set. No test molecule tells them apart.
+
+### Crippen logP and MR of very large molecules
+
+`crippen.Model.calc` assigns every atom the first Wildman-Crippen type whose
+pattern matches it. RDKit does the same through `SubstructMatch` with its
+default limit of 1000 matches per pattern, counting every mapping (the
+central carbon of neopentane uses up 24). Whatever comes after the first
+1000 mappings of a pattern falls through to a later, more generic type, or
+to none at all: for the alkane with 1200 carbon atoms RDKit types 502 atoms
+as C1, 499 as generic carbon and leaves 199 without a contribution, and the
+same happens to its hydrogens. Already 1001 hydrogens on carbon are enough,
+so `MolLogP` of the alkane C502 is 195.34 in RDKit and 196.08 in zchem. zchem
+has no such limit. Nothing in the Chemical Component Dictionary is large
+enough to show the difference: logP and MR agree for all 49,268 molecules.
+
+Below that size the values are RDKit's to the last bit of the double: the
+contributions are added in the same order. `zchem desc` prints four
+decimals; see the note on rounding under known gaps.
 
 ### Stricter SMILES syntax
 
@@ -359,6 +503,9 @@ alike.
 ## Known gaps (not intended)
 
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
+- CIP descriptors exist for tetrahedral centres and double bonds only: no
+  M/P for allenes and atropisomers, no descriptors for other geometries.
+  The `zchem cip` command reads SMILES only.
 - CXSMILES extensions, reaction SMILES and reaction SMARTS are not parsed.
 - SMARTS: component-level grouping (`(C).(C)`) is not supported (RDKit does
   not support it outside reactions either). Non-tetrahedral chirality
@@ -378,27 +525,31 @@ alike.
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
-- Descriptors that need substructure patterns beyond the hand-ported ones
-  (Crippen logP and molar refractivity, feature-based Morgan invariants) are
-  not available.
+- Feature-based Morgan invariants (FCFP) are not available.
+- Of RDKit's other fingerprint options these are missing: the tautomer
+  variant of the pattern fingerprint and its treatment of query molecules;
+  for the hashed-subgraph fingerprint linear paths only
+  (`branchedPaths=False`), paths from given atoms, custom atom invariants,
+  count simulation and density-driven folding. Atom-pair, topological
+  torsion, layered and Avalon fingerprints do not exist. `zchem sim` compares
+  Morgan fingerprints only.
+- `zchem desc` prints floating-point columns by rounding the shortest decimal
+  that identifies the double, not the double itself. A logP of
+  2.51544999999999996 (shortest form 2.51545) is printed as 2.5155 where
+  Python's `'%.4f'` gives 2.5154. One Crippen value in the Chemical Component
+  Dictionary is affected; the numbers themselves are equal.
 
 - Contradictory bond directions (`C\C(=C/F)/C`, both substituents on the same
   side) are resolved by taking the first mark on each atom, without a
   warning. RDKit resolves them differently.
-- Canonical ranking is quadratic for long symmetric chains and for many
-  identical fragments: a 20,000-atom alkane takes about six seconds, 20,000
-  methane molecules in one SMILES about a minute.
-- Other inputs that cost far more than their length suggests: ring
-  perception keeps every candidate ring of a fused system in memory (a
-  1,000-ring polyacene needs over a gigabyte), and aromaticity perception
-  tries every combination of up to six fused rings (a ladder of 120
-  non-aromatic four-electron rings takes most of a minute; RDKit is slower
-  still). Limit input size when reading untrusted data.
+- Very large or very symmetric input is bounded by the limits listed under
+  "Limits on large input" below; past them the result is still a valid
+  molecule but can be incomplete or depend on atom order.
 - Refinement cannot separate every pair of non-equivalent atoms. Where it
   fails (the 24 atoms of a D6d C24 cage form two orbits but one class),
   canonical SMILES can depend on atom order.
-- With more than eight doubtful ring-stereo marks that each look removable
-  on their own, all are kept without the joint test.
+- With more than eight doubtful ring-stereo marks in one fragment that each
+  look removable on their own, all are kept without the joint test.
 - A double bond left unspecified between specified ones cannot always be
   written so that every reader agrees. zchem moves marks to other bonds, and
   as a last resort onto a hydrogen written as an atom (`C(/[H])`). RDKit
@@ -437,3 +588,46 @@ alike.
   and is dropped, but zchem's own 3D block shows both and reading it again
   finds a pair of marks that do mean something. Seen once in 1,861 embedded
   CCD molecules.
+
+## Limits on large input
+
+Time and memory grow close to linearly with the size of the input for
+chains, trees, peptides, polyenes, any number of fragments, and fused ring
+systems made of small rings (polyacenes, graphene flakes, nanotubes, diamond
+lattices); `scripts/stress.py` measures this. What is left is bounded by
+fixed limits. No molecule of the CCD comes near any of them: the largest
+has 200 heavy atoms, and no ranking search there examines even 64 rankings.
+
+- **Ring perception** of one ring system stops after about 10^9 steps (a few
+  seconds) or 2^25 stored numbers (a few hundred MB). The rings smaller than the
+  size being worked on are reported, that size and all larger ones are not,
+  and `RingInfo.truncated` is set. Which bonds are ring bonds is found
+  separately and stays right. What reaches the limit is a system with rings
+  of many thousand atoms that are not sums of smaller ones: a prism or belt
+  of some 5,000 four-rings, a cycloparaphenylene of some 1,700 benzene
+  rings. Finding such a ring means a search of the whole system from every
+  atom, which is quadratic. Since the count of steps depends on how the
+  atoms are numbered, a system close to the limit can be cut off at
+  different sizes for different atom orders. RDKit has no such limit.
+- **Aromaticity** in a fused system of more than 300 rings is only tested
+  for single rings and pairs of rings, not for combinations of up to six.
+  This is RDKit's limit and gives RDKit's result. Below it zchem only
+  generates connected combinations, where RDKit goes through all of them: a
+  graphene flake of 145 rings with one cyclopentadienone ring fused to it
+  takes RDKit 16 s and zchem 4 ms.
+- **Canonical ranking** with stereo that the symmetry classes do not settle
+  (cis/trans ring substitution and the like) tries every way of breaking the
+  ties, per fragment, up to 4,096 complete rankings, or fewer for a fragment
+  of more than 2,048 atoms (2^23 divided by the number of atoms, at least
+  16). Past that the first choice is taken at every tie and the canonical
+  SMILES can depend on atom order. It takes thousands of symmetry-related
+  centres in one fragment to get there, a ring of 2,000 `CH(OH)` groups;
+  1,000 molecules of 1,4-dimethylcyclohexane in one SMILES are 1,000 small
+  searches.
+- **Stereo clean-up** tests each doubtful ring-stereo mark by inverting it
+  and ranking the fragment again. When marks times rankings times atoms of a
+  fragment exceeds 2^22 the test is skipped and the marks are kept, also
+  those that mean nothing; two descriptions of such a molecule that differ
+  in a meaningless mark then get different canonical SMILES. A ring of
+  about 130 `CH(OH)` centres is where this starts.
+

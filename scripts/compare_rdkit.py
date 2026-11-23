@@ -14,6 +14,10 @@ For every SMILES in the input file this checks:
 3. self invariance   - zchem writes the molecule in shuffled atom orders
                        (`--shuffle`) and must canonicalize each back to the
                        same string;
+   A mismatch that goes away when RDKit's reading of the input is inverted at
+   lone-pair stereocentres is counted as `lonepair` instead: RDKit reads such
+   a centre the other way round when it carries one ring-closure digit, and
+   zchem never writes that digit (see docs/rdkit-differences.md);
 4. RDKit invariance  - the same with RDKit's randomized SMILES. Informational:
                        RDKit drops stereo marks it does not recognise and its
                        randomized output can invert ring stereo.
@@ -37,6 +41,28 @@ from rdkit import Chem, RDLogger
 RDLogger.DisableLog("rdApp.*")
 
 
+def lone_pair_variants(mol: Chem.Mol, limit: int = 6) -> list[Chem.Mol]:
+    """The molecule with its lone-pair stereocentres inverted, every subset."""
+    centres = [
+        a.GetIdx()
+        for a in mol.GetAtoms()
+        if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+        and a.GetDegree() == 3
+        and a.GetTotalNumHs() == 0
+        and all(b.GetBondTypeAsDouble() <= 1 for b in a.GetBonds())
+    ]
+    if not centres or len(centres) > limit:
+        return []
+    out = []
+    for mask in range(1, 1 << len(centres)):
+        variant = Chem.Mol(mol)
+        for k, idx in enumerate(centres):
+            if mask >> k & 1:
+                variant.GetAtomWithIdx(idx).InvertChirality()
+        out.append(variant)
+    return out
+
+
 def read_smiles(path: Path, limit: int | None) -> list[str]:
     out: list[str] = []
     with path.open() as fh:
@@ -57,9 +83,7 @@ def run_zchem(zchem: str, smiles: list[str], extra: list[str]) -> list[str]:
         fh.write("".join(f"{s}\tx\n" for s in smiles))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, "canon", *extra, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, "canon", *extra, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
@@ -94,7 +118,15 @@ def main() -> None:
     z_out = run_zchem(args.zchem, smiles, extra)
 
     stats: Counter[str] = Counter()
-    kinds = ("zchem_rejects", "zchem_accepts", "roundtrip", "inchi", "self_invariance", "rdkit_invariance")
+    kinds = (
+        "zchem_rejects",
+        "zchem_accepts",
+        "roundtrip",
+        "inchi",
+        "lonepair",
+        "self_invariance",
+        "rdkit_invariance",
+    )
     failures: dict[str, list[str]] = {k: [] for k in kinds}
     random_inputs: list[str] = []
     random_owner: list[int] = []
@@ -127,15 +159,23 @@ def main() -> None:
         ref = Chem.MolToSmiles(mol, isomericSmiles=iso)
         back = Chem.MolFromSmiles(zc)
         got = Chem.MolToSmiles(back, isomericSmiles=iso) if back is not None else None
-        if got != ref:
+        ref_inchi = inchi(mol) if iso else None
+        got_inchi = inchi(back) if iso else None
+        rt_bad = got != ref
+        inchi_bad = ref_inchi is not None and ref_inchi != got_inchi
+        if iso and (rt_bad or inchi_bad):
+            for variant in lone_pair_variants(mol):
+                if Chem.MolToSmiles(variant) == got and (ref_inchi is None or inchi(variant) == got_inchi):
+                    stats["lonepair"] += 1
+                    failures["lonepair"].append(f"{smi}\t{zc}\t{ref}\t{got}")
+                    rt_bad = inchi_bad = False
+                    break
+        if rt_bad:
             stats["roundtrip_fail"] += 1
             failures["roundtrip"].append(f"{smi}\t{zc}\t{ref}\t{got}")
-        if iso:
-            ref_inchi = inchi(mol)
-            got_inchi = inchi(back)
-            if ref_inchi is not None and ref_inchi != got_inchi:
-                stats["inchi_fail"] += 1
-                failures["inchi"].append(f"{smi}\t{zc}\t{ref_inchi}\t{got_inchi}")
+        if inchi_bad:
+            stats["inchi_fail"] += 1
+            failures["inchi"].append(f"{smi}\t{zc}\t{ref_inchi}\t{got_inchi}")
         for _ in range(args.random):
             random_inputs.append(Chem.MolToSmiles(mol, doRandom=True, isomericSmiles=iso))
             random_owner.append(i)
@@ -169,7 +209,7 @@ def main() -> None:
         print(
             f"{args.file.name}: n={stats['total']} both={stats['both_parse']} "
             f"zrej={stats['zchem_rejects']} zacc={stats['zchem_accepts']} "
-            f"rt={stats['roundtrip_fail']} inchi={stats['inchi_fail']} "
+            f"rt={stats['roundtrip_fail']} inchi={stats['inchi_fail']} lonepair={stats['lonepair']} "
             f"self={stats['self_fail']} rdinv={stats['rdkit_inv_fail']}"
         )
         return
@@ -182,6 +222,7 @@ def main() -> None:
     print(f"both parse            {stats['both_parse']}")
     print(f"round trip fail       {stats['roundtrip_fail']}  ({100 * stats['roundtrip_fail'] / n:.3f}%)")
     print(f"InChI round trip fail {stats['inchi_fail']}  ({100 * stats['inchi_fail'] / n:.3f}%)")
+    print(f"lone-pair readings    {stats['lonepair']}  (RDKit reads the input differently)")
     print(f"self invariance fail  {stats['self_fail']}  ({100 * stats['self_fail'] / n:.3f}%)")
     print(f"RDKit invariance fail {stats['rdkit_inv_fail']}  ({100 * stats['rdkit_inv_fail'] / n:.3f}%)")
     print(f"details               {args.out}/{args.file.stem}.*.tsv")

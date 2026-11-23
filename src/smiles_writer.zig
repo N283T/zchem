@@ -76,9 +76,15 @@ const Writer = struct {
     /// Written direction of each bond, followed by one entry per atom for a
     /// hydrogen written out to carry a mark.
     dir: []Dir,
+    /// Which direction variables are in use, indexed like `dir`, and their
+    /// position among those in use.
+    is_var: []bool,
+    var_index: []u32,
     info: ?*const @import("rings.zig").RingInfo = null,
     digit_of: []u32,
     digit_used: std.ArrayList(bool) = .empty,
+    /// No ring closure number below this one is free.
+    first_free_digit: usize = 0,
 
     fn init(arena: Allocator, mol: *const Mol, rank: []const u32, options: Options) Allocator.Error!Writer {
         const n = mol.numAtoms();
@@ -99,8 +105,11 @@ const Writer = struct {
             .sorted_start = try arena.alloc(u32, n + 1),
             .sorted = try arena.alloc(BondIdx, nb * 2),
             .dir = try arena.alloc(Dir, nb + n),
+            .is_var = try arena.alloc(bool, nb + n),
+            .var_index = try arena.alloc(u32, nb + n),
             .digit_of = try arena.alloc(u32, nb),
         };
+        @memset(self.is_var, false);
         @memset(self.visited, false);
         @memset(self.preorder, none);
         @memset(self.parent_bond, none);
@@ -131,21 +140,81 @@ const Writer = struct {
         return self;
     }
 
+    /// Whether `idx` is a stereocentre with a lone pair that readers
+    /// disagree about once it carries a ring-closure digit: zchem and
+    /// OpenEye take the lone pair as the last neighbour whatever is written
+    /// on the atom, RDKit and mostly CACTVS read the other configuration
+    /// when there is exactly one digit. `walk` keeps digits away from these
+    /// atoms where it can.
+    fn isDigitSensitive(self: *const Writer, idx: AtomIdx) bool {
+        const a = self.mol.atoms.items[idx];
+        if (!self.options.isomeric or a.chiral_tag == .none) return false;
+        const bonds = self.mol.bondsOf(idx);
+        if (bonds.len != 3 or a.totalHs() != 0) return false;
+        for (bonds) |bi| {
+            switch (self.mol.bonds.items[bi].order) {
+                .double, .triple, .quadruple, .aromatic => return false,
+                else => {},
+            }
+        }
+        return true;
+    }
+
+    /// Makes `u` a child of `v` without visiting it yet.
+    fn claim(self: *Writer, v: AtomIdx, bi: BondIdx) Allocator.Error!void {
+        const u = self.mol.neighbor(v, bi);
+        self.visited[u] = true;
+        self.parent_bond[u] = bi;
+        self.bond_from[bi] = v;
+        try self.children[v].append(self.arena, bi);
+    }
+
     /// Depth-first walk from `root`, recording tree bonds and ring closures.
     /// Returns the atoms of the fragment in visiting order.
+    ///
+    /// A plain depth-first walk closes every ring at the first of its atoms
+    /// it reached. To keep ring-closure digits off the atoms described at
+    /// `isDigitSensitive`, such an atom is made a child of the first of its
+    /// neighbours that is visited and is visited before that neighbour's
+    /// other children, and it takes all of its own unvisited neighbours as
+    /// children. Its rings then close between two other atoms, as in
+    /// `C[S@+](C1)CCC1C` rather than `C[S@+]1CCC(C)C1`. Two such atoms in
+    /// one small ring can still leave a digit on one of them.
     fn walk(self: *Writer, root: AtomIdx, counter: *u32) Allocator.Error![]AtomIdx {
-        const Frame = struct { atom: AtomIdx, next: u32 };
+        // `claimed` counts the children that were set aside when the atom
+        // was entered; `child` runs over them, `next` over all neighbours.
+        const Frame = struct { atom: AtomIdx, claimed: u32, child: u32 = 0, next: u32 = 0 };
         var stack: std.ArrayList(Frame) = .empty;
         var atoms: std.ArrayList(AtomIdx) = .empty;
 
         self.visited[root] = true;
-        self.preorder[root] = counter.*;
-        counter.* += 1;
-        try atoms.append(self.arena, root);
-        try stack.append(self.arena, .{ .atom = root, .next = 0 });
-        while (stack.items.len > 0) {
+        var entering: ?AtomIdx = root;
+        while (true) {
+            if (entering) |v| {
+                entering = null;
+                self.preorder[v] = counter.*;
+                counter.* += 1;
+                try atoms.append(self.arena, v);
+                const nbrs = self.sorted[self.sorted_start[v]..self.sorted_start[v + 1]];
+                for (nbrs) |bi| {
+                    const u = self.mol.neighbor(v, bi);
+                    if (!self.visited[u] and self.isDigitSensitive(u)) try self.claim(v, bi);
+                }
+                if (self.isDigitSensitive(v)) {
+                    for (nbrs) |bi| {
+                        if (!self.visited[self.mol.neighbor(v, bi)]) try self.claim(v, bi);
+                    }
+                }
+                try stack.append(self.arena, .{ .atom = v, .claimed = @intCast(self.children[v].items.len) });
+            }
+            if (stack.items.len == 0) break;
             const top = &stack.items[stack.items.len - 1];
             const v = top.atom;
+            if (top.child < top.claimed) {
+                entering = self.mol.neighbor(v, self.children[v].items[top.child]);
+                top.child += 1;
+                continue;
+            }
             const nbrs = self.sorted[self.sorted_start[v]..self.sorted_start[v + 1]];
             if (top.next >= nbrs.len) {
                 _ = stack.pop();
@@ -153,23 +222,25 @@ const Writer = struct {
             }
             const bi = nbrs[top.next];
             top.next += 1;
-            if (bi == self.parent_bond[v] or self.bond_from[bi] != none) continue;
+            if (self.bond_from[bi] != none) continue;
             const u = self.mol.neighbor(v, bi);
-            if (self.visited[u]) {
-                // Back edge: the ring opens at the ancestor `u`, closes here.
+            if (!self.visited[u]) {
+                try self.claim(v, bi);
+                entering = u;
+            } else if (self.preorder[u] != none) {
+                // The ring opens at `u`, which is already written, and
+                // closes here.
                 self.is_closure[bi] = true;
                 self.bond_from[bi] = u;
                 try self.openings[u].append(self.arena, bi);
                 try self.closings[v].append(self.arena, bi);
             } else {
-                self.visited[u] = true;
-                self.preorder[u] = counter.*;
-                counter.* += 1;
-                self.parent_bond[u] = bi;
+                // `u` is set aside as a child of another atom and is written
+                // later: the ring opens here.
+                self.is_closure[bi] = true;
                 self.bond_from[bi] = v;
-                try self.children[v].append(self.arena, bi);
-                try atoms.append(self.arena, u);
-                try stack.append(self.arena, .{ .atom = u, .next = 0 });
+                try self.openings[v].append(self.arena, bi);
+                try self.closings[u].append(self.arena, bi);
             }
         }
         return atoms.toOwnedSlice(self.arena);
@@ -364,13 +435,22 @@ const Writer = struct {
         var constraints: std.ArrayList(Constraint) = .empty;
         var vars: std.ArrayList(u32) = .empty;
         var queue: std.ArrayList(u32) = .empty;
+        // Constraints of each variable: `by_var[first[v]..first[v + 1]]`,
+        // with `v` counted along `vars`.
+        var first: std.ArrayList(u32) = .empty;
+        var by_var: std.ArrayList(u32) = .empty;
+        const var_index = self.var_index;
         var attempts: usize = 0;
         while (true) : (attempts += 1) {
             constraints.clearRetainingCapacity();
+            for (vars.items) |v| {
+                self.is_var[v] = false;
+                self.dir[v] = .unset;
+            }
             vars.clearRetainingCapacity();
-            @memset(self.dir, .unset);
             for (ends) |end| {
-                if (end.carrier != none and std.mem.indexOfScalar(u32, vars.items, end.carrier) == null) {
+                if (end.carrier != none and !self.is_var[end.carrier]) {
+                    self.is_var[end.carrier] = true;
                     try vars.append(self.arena, end.carrier);
                 }
             }
@@ -395,22 +475,50 @@ const Writer = struct {
             }
             // Two marks on the same atom point to opposite sides.
             for (ends) |end| {
-                var first: u32 = none;
-                for (vars.items) |v| {
-                    const at_end = if (self.isHydrogenVar(v))
-                        self.varFrom(v) == end.atom
-                    else
-                        v != end.bond and (bonds[v].begin == end.atom or bonds[v].end == end.atom);
-                    if (!at_end) continue;
-                    if (first == none) {
-                        first = v;
-                        continue;
-                    }
-                    const ff = self.varFrom(first) != end.atom;
+                // The marks at this atom in the order they are written.
+                var at_end: [8]u32 = undefined;
+                var n_at_end: usize = 0;
+                for (self.mol.bondsOf(end.atom)) |bi| {
+                    if (bi == end.bond or !self.is_var[bi] or n_at_end == at_end.len) continue;
+                    at_end[n_at_end] = bi;
+                    n_at_end += 1;
+                }
+                const h = self.hydrogenVar(end.atom);
+                if (self.is_var[h] and n_at_end < at_end.len) {
+                    at_end[n_at_end] = h;
+                    n_at_end += 1;
+                }
+                if (n_at_end < 2) continue;
+                std.sort.insertion(u32, at_end[0..n_at_end], KeyCtx{ .w = self }, KeyCtx.lessThan);
+                const lead = at_end[0];
+                const ff = self.varFrom(lead) != end.atom;
+                for (at_end[1..n_at_end]) |v| {
                     const fb = self.varFrom(v) != end.atom;
-                    try constraints.append(self.arena, .{ .a = first, .b = v, .differ = !(ff != fb) });
+                    try constraints.append(self.arena, .{ .a = lead, .b = v, .differ = !(ff != fb) });
                 }
             }
+
+            // Index the constraints by variable, keeping their order.
+            for (vars.items, 0..) |v, k| var_index[v] = @intCast(k);
+            first.clearRetainingCapacity();
+            try first.appendNTimes(self.arena, 0, vars.items.len + 1);
+            for (constraints.items) |c| {
+                first.items[var_index[c.a] + 1] += 1;
+                if (c.b != c.a) first.items[var_index[c.b] + 1] += 1;
+            }
+            for (1..first.items.len) |k| first.items[k] += first.items[k - 1];
+            try by_var.resize(self.arena, first.items[vars.items.len]);
+            for (constraints.items, 0..) |c, ci| {
+                by_var.items[first.items[var_index[c.a]]] = @intCast(ci);
+                first.items[var_index[c.a]] += 1;
+                if (c.b == c.a) continue;
+                by_var.items[first.items[var_index[c.b]]] = @intCast(ci);
+                first.items[var_index[c.b]] += 1;
+            }
+            // Filling moved every start to the next one; shift them back.
+            var k = vars.items.len;
+            while (k > 0) : (k -= 1) first.items[k] = first.items[k - 1];
+            first.items[0] = 0;
 
             // Propagate, starting each component from its first written mark.
             var conflict: ?Constraint = null;
@@ -422,8 +530,10 @@ const Writer = struct {
                 var head: usize = 0;
                 while (head < queue.items.len) : (head += 1) {
                     const cur = queue.items[head];
-                    for (constraints.items) |c| {
-                        const other = if (c.a == cur) c.b else if (c.b == cur) c.a else continue;
+                    const cur_index = var_index[cur];
+                    for (by_var.items[first.items[cur_index]..first.items[cur_index + 1]]) |ci| {
+                        const c = constraints.items[ci];
+                        const other = if (c.a == cur) c.b else c.a;
                         const want: Dir = if (c.differ == (self.dir[cur] == .up)) .down else .up;
                         if (self.dir[other] == .unset) {
                             self.dir[other] = want;
@@ -602,15 +712,23 @@ const Writer = struct {
         }
     }
 
+    /// The lowest ring closure number not in use.
     fn allocDigit(self: *Writer) Allocator.Error!u32 {
-        for (self.digit_used.items, 0..) |used, i| {
-            if (!used) {
-                self.digit_used.items[i] = true;
-                return @intCast(i + 1);
-            }
+        const used = self.digit_used.items;
+        var i = self.first_free_digit;
+        while (i < used.len and used[i]) i += 1;
+        self.first_free_digit = i + 1;
+        if (i == used.len) {
+            try self.digit_used.append(self.arena, true);
+        } else {
+            used[i] = true;
         }
-        try self.digit_used.append(self.arena, true);
-        return @intCast(self.digit_used.items.len);
+        return @intCast(i + 1);
+    }
+
+    fn freeDigit(self: *Writer, digit: u32) void {
+        self.digit_used.items[digit - 1] = false;
+        self.first_free_digit = @min(self.first_free_digit, digit - 1);
     }
 
     /// Writes an atom followed by its ring closure digits.
@@ -625,7 +743,7 @@ const Writer = struct {
         }
         // Digits closed here become free only after this atom, so the same
         // digit is never closed and reopened on one atom.
-        for (self.closings[idx].items) |bi| self.digit_used.items[self.digit_of[bi] - 1] = false;
+        for (self.closings[idx].items) |bi| self.freeDigit(self.digit_of[bi]);
         switch (self.dir[self.hydrogenVar(idx)]) {
             .unset => {},
             .up => try self.out.appendSlice(self.arena, "(/[H])"),
@@ -712,4 +830,31 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         }.f);
     }
     return std.mem.join(allocator, ".", fragments.items);
+}
+
+test "lone-pair stereocentres carry no ring-closure digit" {
+    const testing = std.testing;
+    const parse = @import("root.zig").parseSmiles;
+    const cases = [_][2][]const u8{
+        // Ring opened at the centre, ring closed at the centre, bridgehead.
+        .{ "C[S@+]1CCC(C)C1", "CC1CC[S@+](C)C1" },
+        .{ "CC1CC[S@+](C)C1", "CC1CC[S@+](C)C1" },
+        .{ "C1CC[S@@+]2C[C@H]([C@H]([C@@H]2C1)O)O", "O[C@@H]1C[S@@+](CCCC2)[C@@H]2[C@@H]1O" },
+        // With a hydrogen or a double bond every reader agrees; the digit stays.
+        .{ "C[P@H+]1CCC(C)C1", "CC1CC[P@H+](C)C1" },
+        .{ "C[P@]1(=O)CCC(C)C1", "CC1CC[P@](C)(=O)C1" },
+    };
+    for (cases) |case| {
+        var m = try parse(testing.allocator, case[0], .{});
+        defer m.deinit();
+        const out = try write(testing.allocator, &m, .{});
+        defer testing.allocator.free(out);
+        try testing.expectEqualStrings(case[1], out);
+        // The output is read back as the same molecule.
+        var again = try parse(testing.allocator, out, .{});
+        defer again.deinit();
+        const out2 = try write(testing.allocator, &again, .{});
+        defer testing.allocator.free(out2);
+        try testing.expectEqualStrings(out, out2);
+    }
 }

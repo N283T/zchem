@@ -13,6 +13,8 @@
 //! const found = try zchem.hasSubstructMatch(allocator, &mol, &phenol, .{});
 //! const weight = zchem.descriptors.molWeight(&mol);
 //! const fp = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{});
+//! var labels = try zchem.cip.assign(allocator, &mol, .{}); // R/S and E/Z
+//! defer labels.deinit();
 //! ```
 //!
 //! Molfiles work the same way through `parseMolfile` and `writeMolfile`; SD
@@ -42,7 +44,9 @@ pub const query = @import("query.zig");
 pub const smarts = @import("smarts.zig");
 pub const substructure = @import("substructure.zig");
 pub const descriptors = @import("descriptors.zig");
+pub const crippen = @import("crippen.zig");
 pub const fingerprint = @import("fingerprint.zig");
+pub const cip = @import("cip.zig");
 pub const builder = @import("builder.zig");
 pub const ccd = @import("ccd.zig");
 

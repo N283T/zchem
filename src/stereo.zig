@@ -337,10 +337,13 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
         if (ring_size != 0 and ring_size < min_ring_size_for_bond_stereo) b.stereo = .none;
     }
 
-    var uncertain_atoms: std.ArrayList(AtomIdx) = .empty;
-    defer uncertain_atoms.deinit(allocator);
-    var uncertain_bonds: std.ArrayList(BondIdx) = .empty;
-    defer uncertain_bonds.deinit(allocator);
+    var uncertain: std.ArrayList(Mark) = .empty;
+    defer uncertain.deinit(allocator);
+    var certifier: ?canon.Certifier = null;
+    defer if (certifier) |*c| c.deinit();
+    // Fragments whose remaining marks have been examined and all kept.
+    var settled: []bool = &.{};
+    defer allocator.free(settled);
 
     // Removing one mark can make other atoms equivalent, so repeat until
     // nothing changes.
@@ -348,8 +351,7 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
         const class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false });
         defer allocator.free(class);
         var changed = false;
-        uncertain_atoms.clearRetainingCapacity();
-        uncertain_bonds.clearRetainingCapacity();
+        uncertain.clearRetainingCapacity();
 
         for (mol.atoms.items, 0..) |*a, i| {
             if (a.chiral_tag == .none) continue;
@@ -359,7 +361,7 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
                     a.chiral_tag = .none;
                     changed = true;
                 },
-                .ring => try uncertain_atoms.append(allocator, @intCast(i)),
+                .ring => try uncertain.append(allocator, .{ .atom = @intCast(i) }),
             }
         }
         for (mol.bonds.items, 0..) |*b, i| {
@@ -371,83 +373,124 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
                 b.stereo = .none;
                 changed = true;
             } else if (ta == .ring or tb == .ring) {
-                try uncertain_bonds.append(allocator, bi);
+                try uncertain.append(allocator, .{ .bond = bi });
             }
         }
         if (changed) continue;
-        if (uncertain_atoms.items.len == 0 and uncertain_bonds.items.len == 0) break;
+        if (uncertain.items.len == 0) break;
 
-        // A mark is a candidate for removal if inverting it alone gives the
-        // same molecule.
-        const reference = try canon.stereoCertificate(allocator, mol, info);
-        defer allocator.free(reference);
-        var candidates: std.ArrayList(Mark) = .empty;
-        defer candidates.deinit(allocator);
-        for (uncertain_atoms.items) |ai| try candidates.append(allocator, .{ .atom = ai });
-        for (uncertain_bonds.items) |bi| try candidates.append(allocator, .{ .bond = bi });
-        var n_kept: usize = 0;
-        for (candidates.items) |mark| {
-            mark.flip(mol);
-            const flipped = try canon.stereoCertificate(allocator, mol, info);
-            defer allocator.free(flipped);
-            mark.flip(mol);
-            if (std.mem.eql(u8, reference, flipped)) {
-                candidates.items[n_kept] = mark;
-                n_kept += 1;
-            }
+        // Marks in different fragments have nothing to do with each other,
+        // so each fragment is examined on its own, and only once unless
+        // one of its marks goes.
+        if (certifier == null) {
+            certifier = try canon.Certifier.init(allocator, mol, info);
+            settled = try allocator.alloc(bool, certifier.?.numFragments());
+            @memset(settled, false);
         }
-        candidates.shrinkRetainingCapacity(n_kept);
-        if (candidates.items.len == 0) break;
-        // With this many interdependent candidates the joint test below is
-        // too expensive; keeping the marks is the safe side.
-        if (candidates.items.len > max_joint_candidates) break;
-
-        // That is not enough to remove it. In r-1,c-3,t-5-cyclohexanetriol
-        // inverting either of the two cis centres gives the same molecule,
-        // yet removing both marks would leave the all-cis isomer
-        // indistinguishable. A mark goes only if inverting it never matters,
-        // whatever the other candidates are set to.
-        const k = candidates.items.len;
-        const n_masks = @as(usize, 1) << @intCast(k);
-        const certs = try allocator.alloc([]u8, n_masks);
-        var n_certs: usize = 0;
-        defer {
-            for (certs[0..n_certs]) |c| allocator.free(c);
-            allocator.free(certs);
-        }
-        for (0..n_masks) |mask| {
-            for (candidates.items, 0..) |mark, bit| {
-                if ((mask >> @intCast(bit)) & 1 == 1) mark.flip(mol);
+        const cert = &certifier.?;
+        const FragmentOrder = struct {
+            mol: *const Mol,
+            cert: *const canon.Certifier,
+            fn lessThan(c: @This(), x: Mark, y: Mark) bool {
+                return c.cert.fragmentOf(x.anchor(c.mol)) < c.cert.fragmentOf(y.anchor(c.mol));
             }
-            const cert = canon.stereoCertificate(allocator, mol, info);
-            for (candidates.items, 0..) |mark, bit| {
-                if ((mask >> @intCast(bit)) & 1 == 1) mark.flip(mol);
-            }
-            certs[mask] = try cert;
-            n_certs += 1;
-        }
+        };
+        std.mem.sort(Mark, uncertain.items, FragmentOrder{ .mol = mol, .cert = cert }, FragmentOrder.lessThan);
         var dropped = false;
-        for (candidates.items, 0..) |mark, bit| {
-            const flag = @as(usize, 1) << @intCast(bit);
-            var matters = false;
-            for (0..n_masks) |mask| {
-                if (mask & flag != 0) continue;
-                if (!std.mem.eql(u8, certs[mask], certs[mask | flag])) {
-                    matters = true;
-                    break;
+        var lo: usize = 0;
+        while (lo < uncertain.items.len) {
+            const f = cert.fragmentOf(uncertain.items[lo].anchor(mol));
+            var hi = lo + 1;
+            while (hi < uncertain.items.len and cert.fragmentOf(uncertain.items[hi].anchor(mol)) == f) hi += 1;
+            if (!settled[f]) {
+                if (try dropMeaninglessMarks(allocator, mol, cert, f, uncertain.items[lo..hi])) {
+                    dropped = true;
+                } else {
+                    settled[f] = true;
                 }
             }
-            if (matters) continue;
-            mark.clear(mol);
-            dropped = true;
+            lo = hi;
         }
         if (!dropped) break;
     }
 }
 
-/// Beyond this many candidate marks they are all kept without the joint test
-/// (which needs two to this power canonicalizations).
+/// Examines the marks of fragment `f` that sit on atoms with equivalent
+/// ring neighbours, and removes those that turn out to say nothing. Returns
+/// whether any was removed.
+fn dropMeaninglessMarks(allocator: Allocator, mol: *Mol, certifier: *canon.Certifier, f: usize, marks: []Mark) Allocator.Error!bool {
+    const size = certifier.certificateSize(f);
+    const reference = try allocator.alloc(u8, size);
+    defer allocator.free(reference);
+    const flipped = try allocator.alloc(u8, size);
+    defer allocator.free(flipped);
+    const rankings = try certifier.certificate(f, reference);
+    // Each mark costs about as much again. Past the limit the marks are
+    // kept: the safe side.
+    if (marks.len * rankings * certifier.fragmentSize(f) > max_flip_work) return false;
+
+    // A mark is a candidate for removal if inverting it alone gives the
+    // same molecule.
+    var n_candidates: usize = 0;
+    for (marks) |mark| {
+        mark.flip(mol);
+        const result = certifier.certificate(f, flipped);
+        mark.flip(mol);
+        _ = try result;
+        if (std.mem.eql(u8, reference, flipped)) {
+            marks[n_candidates] = mark;
+            n_candidates += 1;
+        }
+    }
+    const candidates = marks[0..n_candidates];
+    if (candidates.len == 0) return false;
+    // With this many interdependent candidates the joint test below is
+    // too expensive; keeping the marks is the safe side.
+    if (candidates.len > max_joint_candidates) return false;
+
+    // That is not enough to remove it. In r-1,c-3,t-5-cyclohexanetriol
+    // inverting either of the two cis centres gives the same molecule,
+    // yet removing both marks would leave the all-cis isomer
+    // indistinguishable. A mark goes only if inverting it never matters,
+    // whatever the other candidates are set to.
+    const n_masks = @as(usize, 1) << @intCast(candidates.len);
+    const certs = try allocator.alloc(u8, n_masks * size);
+    defer allocator.free(certs);
+    for (0..n_masks) |mask| {
+        for (candidates, 0..) |mark, bit| {
+            if ((mask >> @intCast(bit)) & 1 == 1) mark.flip(mol);
+        }
+        const result = certifier.certificate(f, certs[mask * size ..][0..size]);
+        for (candidates, 0..) |mark, bit| {
+            if ((mask >> @intCast(bit)) & 1 == 1) mark.flip(mol);
+        }
+        _ = try result;
+    }
+    var dropped = false;
+    for (candidates, 0..) |mark, bit| {
+        const flag = @as(usize, 1) << @intCast(bit);
+        var matters = false;
+        for (0..n_masks) |mask| {
+            if (mask & flag != 0) continue;
+            if (!std.mem.eql(u8, certs[mask * size ..][0..size], certs[(mask | flag) * size ..][0..size])) {
+                matters = true;
+                break;
+            }
+        }
+        if (matters) continue;
+        mark.clear(mol);
+        dropped = true;
+    }
+    return dropped;
+}
+
+/// Beyond this many candidate marks in one fragment they are all kept
+/// without the joint test (which needs two to this power canonicalizations).
 const max_joint_candidates = 8;
+
+/// Upper bound on marks times rankings times atoms of a fragment for the
+/// test of its marks one by one.
+const max_flip_work = 1 << 22;
 
 /// A stereo mark on an atom or a double bond.
 const Mark = union(enum) {
@@ -465,6 +508,14 @@ const Mark = union(enum) {
                 bond.stereo = if (bond.stereo == .cis) .trans else .cis;
             },
         }
+    }
+
+    /// An atom of the fragment the mark is in.
+    fn anchor(self: Mark, mol: *const Mol) AtomIdx {
+        return switch (self) {
+            .atom => |a| a,
+            .bond => |b| mol.bonds.items[b].begin,
+        };
     }
 
     fn clear(self: Mark, mol: *Mol) void {

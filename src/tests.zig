@@ -307,3 +307,105 @@ test "errors" {
     try testing.expectError(error.InvalidSmiles, zchem.parseSmiles(testing.allocator, "CC(", .{ .diagnostic = &diag }));
     try testing.expect(diag.pos != null);
 }
+
+/// `unit` repeated `count` times between `head` and `tail`.
+fn repeated(head: []const u8, unit: []const u8, count: usize, tail: []const u8) ![]u8 {
+    const out = try testing.allocator.alloc(u8, head.len + unit.len * count + tail.len);
+    @memcpy(out[0..head.len], head);
+    for (0..count) |i| @memcpy(out[head.len + i * unit.len ..][0..unit.len], unit);
+    @memcpy(out[out.len - tail.len ..], tail);
+    return out;
+}
+
+test "large inputs take time in proportion to their size" {
+    const allocator = testing.allocator;
+    {
+        // Kekulization: each search for a double bond partner must only
+        // cost what it looks at, not the size of the whole input.
+        const benzenes = try repeated("c1ccccc1", ".c1ccccc1", 499, "");
+        defer allocator.free(benzenes);
+        const got = try canon(benzenes);
+        defer allocator.free(got);
+        try testing.expectEqualStrings(benzenes, got);
+    }
+    {
+        // Ranking: a chain is refined two atoms per round. Writer: every
+        // double bond shares its direction marks with the next one.
+        const polyene = try repeated("C", "/C=C", 1000, "/C");
+        defer allocator.free(polyene);
+        const got = try canon(polyene);
+        defer allocator.free(got);
+        try testing.expectEqualStrings(polyene, got);
+    }
+    {
+        const peptide = try repeated("", "N[C@@H](C)C(=O)", 400, "O");
+        defer allocator.free(peptide);
+        const got = try canon(peptide);
+        defer allocator.free(got);
+        const again = try canon(got);
+        defer allocator.free(again);
+        try testing.expectEqualStrings(got, again);
+        try testing.expectEqual(@as(usize, 400), std.mem.count(u8, got, "[C@"));
+    }
+}
+
+test "many fragments with ring stereo" {
+    // Each copy is settled on its own, so the result is that of one copy.
+    const allocator = testing.allocator;
+    const one = try canon("C[C@H]1CC[C@@H](C)CC1");
+    defer allocator.free(one);
+    const input = try repeated("C[C@H]1CC[C@@H](C)CC1", ".C[C@@H]1CC[C@H](C)CC1", 99, "");
+    defer allocator.free(input);
+    const got = try canon(input);
+    defer allocator.free(got);
+    var parts = std.mem.splitScalar(u8, got, '.');
+    var n: usize = 0;
+    while (parts.next()) |part| : (n += 1) try testing.expectEqualStrings(one, part);
+    try testing.expectEqual(@as(usize, 100), n);
+}
+
+test "ring polyols: every stereoisomer keeps its own canonical form" {
+    // All assignments of marks to the ring carbons of a cyclic polyol. The
+    // number of stereoisomers is known (inositols: 9), and a mark may only
+    // be dropped where both ways of putting it back give the molecule again.
+    const allocator = testing.allocator;
+    const expected = [_]struct { usize, usize }{ .{ 5, 4 }, .{ 6, 9 }, .{ 7, 10 }, .{ 8, 22 } };
+    for (expected) |e| {
+        const n = e[0];
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer {
+            var it = seen.keyIterator();
+            while (it.next()) |k| allocator.free(k.*);
+            seen.deinit(allocator);
+        }
+        for (0..@as(usize, 1) << @intCast(n)) |mask| {
+            var smiles: std.ArrayList(u8) = .empty;
+            defer smiles.deinit(allocator);
+            for (0..n) |i| {
+                const mark = if ((mask >> @intCast(i)) & 1 == 1) "[C@@H]" else "[C@H]";
+                if (i == 0) {
+                    try smiles.print(allocator, "O{s}1", .{mark});
+                } else if (i == n - 1) {
+                    try smiles.print(allocator, "{s}1O", .{mark});
+                } else {
+                    try smiles.print(allocator, "{s}(O)", .{mark});
+                }
+            }
+            var m = try zchem.parseSmiles(allocator, smiles.items, .{});
+            defer m.deinit();
+            const canonical = try zchem.writeSmiles(allocator, &m, .{});
+            var keep = false;
+            defer if (!keep) allocator.free(canonical);
+
+            var again = try zchem.parseSmiles(allocator, canonical, .{});
+            defer again.deinit();
+            const second = try zchem.writeSmiles(allocator, &again, .{});
+            defer allocator.free(second);
+            try testing.expectEqualStrings(canonical, second);
+
+            const entry = try seen.getOrPut(allocator, canonical);
+            keep = !entry.found_existing;
+        }
+        try testing.expectEqual(e[1], seen.count());
+    }
+}

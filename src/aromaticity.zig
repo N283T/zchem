@@ -6,6 +6,11 @@
 //! single rings and to connected combinations of up to six fused rings. The
 //! outer bonds of every combination that passes become aromatic.
 //!
+//! Only connected combinations are generated, so the work grows with the
+//! number of rings and not with the number of ways to pick six of them. As
+//! in RDKit, a fused system of more than 300 rings is only tested one ring
+//! at a time and in pairs.
+//!
 //! Input must be kekulized with valences computed. Written with reference to
 //! RDKit's `Aromaticity.cpp`.
 
@@ -25,7 +30,8 @@ const max_fused_ring_size = 24;
 /// Largest number of fused rings tested together.
 const max_fused_rings = 6;
 /// Systems with more rings than this are only tested one ring at a time and
-/// in pairs; larger combinations are too many to enumerate.
+/// in pairs. RDKit stops there because it goes through every combination of
+/// rings; the limit is kept so that the results agree.
 const max_rings_for_full_search = 300;
 
 const Donor = enum {
@@ -158,42 +164,6 @@ fn isCandidate(mol: *const Mol, atom: AtomIdx, donor: Donor) bool {
     return true;
 }
 
-fn huckel(donors: []const Donor, in_system: []const u8) bool {
-    var lower: u32 = 0;
-    var upper: u32 = 0;
-    var n_any: u32 = 0;
-    for (in_system, 0..) |count, i| {
-        // Atoms shared by three or more rings of the system are interior and
-        // do not count (the central atom of acepentalene).
-        if (count != 1 and count != 2) continue;
-        switch (donors[i]) {
-            .any => {
-                n_any += 1;
-                if (n_any > 1) return false;
-                lower += 1;
-                upper += 2;
-            },
-            .one => {
-                lower += 1;
-                upper += 1;
-            },
-            .two => {
-                lower += 2;
-                upper += 2;
-            },
-            .vacant, .none => {},
-        }
-    }
-    if (upper >= 6) {
-        var e = lower;
-        while (e <= upper) : (e += 1) {
-            if (e >= 2 and (e - 2) % 4 == 0) return true;
-        }
-        return false;
-    }
-    return upper == 2;
-}
-
 const Search = struct {
     allocator: Allocator,
     mol: *Mol,
@@ -204,53 +174,80 @@ const Search = struct {
     nbr_start: []const u32,
     nbrs: []const u32,
     donors: []const Donor,
+    /// Atom -> number of rings of the combination under test it is in; the
+    /// top bit marks an atom already counted. All zero between tests.
     in_system: []u8,
     bond_count: []u8,
     bond_done: []bool,
     n_done: usize = 0,
+    /// Number of bonds of the current group that would have to be done for
+    /// the search to have nothing left to find.
+    goal: usize = 0,
+    /// Ring -> in the combination being grown or next to one of its rings.
+    reached: []bool,
+    /// Rings by which combinations at each depth can still grow.
+    frontier: std.ArrayList(u32) = .empty,
 
-    /// True when `comb` (sorted indices into `group`) is connected through
-    /// fused-ring adjacency.
-    fn connected(self: *Search, group: []const u32, comb: []const u32) bool {
-        if (comb.len == 1) return true;
-        var reached: [max_fused_rings]bool = @splat(false);
-        var stack: [max_fused_rings]usize = undefined;
-        var top: usize = 0;
-        reached[0] = true;
-        stack[top] = 0;
-        top += 1;
-        var n_reached: usize = 1;
-        while (top > 0) {
-            top -= 1;
-            const ring = group[comb[stack[top]]];
-            for (self.nbrs[self.nbr_start[ring]..self.nbr_start[ring + 1]]) |nbr| {
-                for (comb, 0..) |ci, k| {
-                    if (!reached[k] and group[ci] == nbr) {
-                        reached[k] = true;
-                        stack[top] = k;
-                        top += 1;
-                        n_reached += 1;
-                    }
+    const counted: u8 = 0x80;
+
+    /// Hueckel's rule for the rings in `comb` taken as one system.
+    fn huckel(self: *Search, comb: []const u32) bool {
+        for (comb) |r| {
+            for (self.atom_rings[r]) |a| self.in_system[a] += 1;
+        }
+        var lower: u32 = 0;
+        var upper: u32 = 0;
+        var n_any: u32 = 0;
+        for (comb) |r| {
+            for (self.atom_rings[r]) |a| {
+                const count = self.in_system[a];
+                // Atoms shared by three or more rings of the system are
+                // interior and do not count (the central atom of
+                // acepentalene).
+                if (count != 1 and count != 2) continue;
+                self.in_system[a] |= counted;
+                switch (self.donors[a]) {
+                    .any => {
+                        n_any += 1;
+                        lower += 1;
+                        upper += 2;
+                    },
+                    .one => {
+                        lower += 1;
+                        upper += 1;
+                    },
+                    .two => {
+                        lower += 2;
+                        upper += 2;
+                    },
+                    .vacant, .none => {},
                 }
             }
         }
-        return n_reached == comb.len;
+        for (comb) |r| {
+            for (self.atom_rings[r]) |a| self.in_system[a] = 0;
+        }
+        if (n_any > 1) return false;
+        if (upper >= 6) {
+            var e = lower;
+            while (e <= upper) : (e += 1) {
+                if (e >= 2 and (e - 2) % 4 == 0) return true;
+            }
+            return false;
+        }
+        return upper == 2;
     }
 
-    fn tryCombination(self: *Search, group: []const u32, comb: []const u32) void {
-        @memset(self.in_system, 0);
-        for (comb) |ci| {
-            for (self.atom_rings[group[ci]]) |a| self.in_system[a] +|= 1;
-        }
-        if (!huckel(self.donors, self.in_system)) return;
+    fn tryCombination(self: *Search, comb: []const u32) void {
+        if (!self.huckel(comb)) return;
 
         // Only the outer bonds of the system become aromatic: those that
         // appear in exactly one of its rings.
-        for (comb) |ci| {
-            for (self.bond_rings[group[ci]]) |b| self.bond_count[b] += 1;
+        for (comb) |r| {
+            for (self.bond_rings[r]) |b| self.bond_count[b] += 1;
         }
-        for (comb) |ci| {
-            for (self.bond_rings[group[ci]]) |bi| {
+        for (comb) |r| {
+            for (self.bond_rings[r]) |bi| {
                 if (self.bond_count[bi] != 1) continue;
                 const b = &self.mol.bonds.items[bi];
                 b.is_aromatic = true;
@@ -265,8 +262,44 @@ const Search = struct {
                 }
             }
         }
-        for (comb) |ci| {
-            for (self.bond_rings[group[ci]]) |b| self.bond_count[b] = 0;
+        for (comb) |r| {
+            for (self.bond_rings[r]) |b| self.bond_count[b] = 0;
+        }
+    }
+
+    fn neighbors(self: *const Search, ring: u32) []const u32 {
+        return self.nbrs[self.nbr_start[ring]..self.nbr_start[ring + 1]];
+    }
+
+    /// Tests every connected set of `size` rings that consists of
+    /// `comb[0..len]` and rings of the frontier `frontier[lo..hi]` or
+    /// beyond it. Each set is met once: it is built from its lowest ring
+    /// (`comb[0]`), and a frontier ring that has been passed over is not
+    /// taken up again further down (Wernicke's ESU enumeration).
+    fn grow(self: *Search, comb: *[max_fused_rings]u32, len: u32, size: u32, lo: usize, hi: usize) Allocator.Error!void {
+        if (len == size) {
+            self.tryCombination(comb[0..len]);
+            return;
+        }
+        for (lo..hi) |i| {
+            if (self.n_done >= self.goal) return;
+            const ring = self.frontier.items[i];
+            // The new frontier: what is left of this one, and the rings
+            // that only `ring` brings within reach.
+            const base = self.frontier.items.len;
+            try self.frontier.ensureUnusedCapacity(self.allocator, hi - i - 1 + self.neighbors(ring).len);
+            self.frontier.appendSliceAssumeCapacity(self.frontier.items[i + 1 .. hi]);
+            const fresh = self.frontier.items.len;
+            for (self.neighbors(ring)) |nbr| {
+                if (nbr < comb[0] or self.reached[nbr]) continue;
+                self.reached[nbr] = true;
+                self.frontier.appendAssumeCapacity(nbr);
+            }
+            comb[len] = ring;
+            const grown = self.grow(comb, len + 1, size, base, self.frontier.items.len);
+            for (self.frontier.items[fresh..]) |nbr| self.reached[nbr] = false;
+            self.frontier.shrinkRetainingCapacity(base);
+            try grown;
         }
     }
 
@@ -282,30 +315,28 @@ const Search = struct {
         for (group) |r| {
             for (self.bond_rings[r]) |b| self.bond_count[b] = 0;
         }
-        const done_before = self.n_done;
+        self.goal = self.n_done + n_bonds;
 
-        const n: u32 = @intCast(group.len);
+        const max_size: u32 = if (group.len > max_rings_for_full_search) 2 else max_fused_rings;
         var comb: [max_fused_rings]u32 = undefined;
         var size: u32 = 1;
-        while (size <= @min(n, max_fused_rings)) : (size += 1) {
-            if (self.n_done - done_before >= n_bonds) break;
-            if (size == 3 and n > max_rings_for_full_search) break;
-            for (0..size) |k| comb[k] = @intCast(k);
-            while (true) {
-                if (self.connected(group, comb[0..size])) self.tryCombination(group, comb[0..size]);
-                // Advance to the next combination in lexicographic order.
-                var k: u32 = size;
-                var advanced = false;
-                while (k > 0) {
-                    k -= 1;
-                    if (comb[k] < n - size + k) {
-                        comb[k] += 1;
-                        for (k + 1..size) |j| comb[j] = comb[j - 1] + 1;
-                        advanced = true;
-                        break;
-                    }
+        while (size <= @min(group.len, max_size)) : (size += 1) {
+            for (group) |first| {
+                if (self.n_done >= self.goal) return;
+                self.frontier.clearRetainingCapacity();
+                try self.frontier.ensureUnusedCapacity(self.allocator, self.neighbors(first).len);
+                self.reached[first] = true;
+                for (self.neighbors(first)) |nbr| {
+                    if (nbr < first) continue;
+                    self.reached[nbr] = true;
+                    self.frontier.appendAssumeCapacity(nbr);
                 }
-                if (!advanced) break;
+                comb[0] = first;
+                const n_frontier = self.frontier.items.len;
+                const grown = self.grow(&comb, 1, size, 0, n_frontier);
+                self.reached[first] = false;
+                for (self.frontier.items[0..n_frontier]) |nbr| self.reached[nbr] = false;
+                try grown;
             }
         }
     }
@@ -447,6 +478,10 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
     const bond_done = try allocator.alloc(bool, mol.numBonds());
     defer allocator.free(bond_done);
     @memset(bond_done, false);
+    @memset(in_system, 0);
+    const reached = try allocator.alloc(bool, n_rings);
+    defer allocator.free(reached);
+    @memset(reached, false);
 
     var search: Search = .{
         .allocator = allocator,
@@ -459,7 +494,9 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
         .in_system = in_system,
         .bond_count = bond_count,
         .bond_done = bond_done,
+        .reached = reached,
     };
+    defer search.frontier.deinit(allocator);
 
     // Process each connected group of fused rings.
     const grouped = try allocator.alloc(bool, n_rings);
@@ -546,4 +583,23 @@ test "heteroaromatic carbonyls and charges" {
 
 test "aromaticity survives a kekulize round trip" {
     try testing.expectEqual(@as(u32, 9), try aromaticAtoms("Cn1cnc2c1c(=O)n(C)c(=O)n2C"));
+}
+
+test "large fused system with a ring that is never aromatic" {
+    // A 12 x 12 graphene flake with a cyclopentadienone fused to one corner
+    // (scripts/stress.py, flake_fluorenone). The five-ring keeps the search
+    // going until combinations of four rings have made everything else
+    // aromatic; going through all combinations of 145 rings takes minutes.
+    const smiles =
+        "c12c(c3cc4cc5cc6cc7cc8cc9cc%10cc%11cc%12cc%13ccc%14c%15c%13c%13c%12c%12c%11c%11c%10c%10c9c" ++
+        "9c8c8c7c7c6c6c5c5c4c4c3c(c1)c1ccc3c%16c1c4c1c5c4c6c5c7c6c8c7c9c8c%10c9c%11c%10c%12c%11c%13" ++
+        "c%12c%15c(cc%14)c%13c%14c%12c%12c%11c%11c%10c%10c9c9c8c8c7c7c6c6c5c5c4c4c1c%16c1c%15c3ccc3" ++
+        "c%15c%15c%16c1c4c1c5c4c6c5c7c6c8c7c9c8c%10c9c%11c%10c%12c%11c%14c(cc%13)c%12c%13c%11c%11c%" ++
+        "10c%10c9c9c8c8c7c7c6c6c5c5c4c4c1c%16c1c%14c%15c%15c3ccc3c%15c%15c%14c%14c%16c1c4c1c5c4c6c5" ++
+        "c7c6c8c7c9c8c%10c9c%11c%10c%13c(cc%12)c%11c%12c%10c%10c9c9c8c8c7c7c6c6c5c5c4c4c1c%16c1c%13" ++
+        "c%14c%14c%15c%15c3ccc3c%15c%15c%14c%14c%13c%13c%16c1c4c1c5c4c6c5c7c6c8c7c9c8c%10c9c%12c(cc" ++
+        "%11)c%10c%11c9c9c8c8c7c7c6c6c5c5c4c4c1c%16c1c%12c%13c%13c%14c%14c%15c%15c3ccc3c%15c%15c%14" ++
+        "c%14c%13c%13c%12c%12c%16c1c4c1c5c4c6c5c7c6c8c7c9c8c%11c(cc%10)c9c%10c8c8c7c7c6c6c5c5c4c4c1" ++
+        "c%16c(cc%12cc%13cc%14cc%15cc3)cc4cc5cc6cc7cc8cc%10ccc9)cC(=O)c2";
+    try testing.expectEqual(@as(u32, 339), try aromaticAtoms(smiles));
 }
