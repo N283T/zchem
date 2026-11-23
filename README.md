@@ -16,7 +16,9 @@ instead of copying it.
 
 ## What works
 
-- SMILES reading (OpenSMILES plus dative bonds and `%(n)` ring closures)
+- SMILES reading (OpenSMILES plus dative bonds, zero-order bonds written `~`
+  and `%(n)` ring closures), with an option to read SMILES written by RDKit
+  the way RDKit means them
 - Valence checking and implicit hydrogens (RDKit's model)
 - Ring perception, kekulization, aromaticity (RDKit's default model)
 - Tetrahedral and cis/trans stereo, including ring and spiro stereo
@@ -67,7 +69,11 @@ echo 'C/C=C/[C@H](N)C(=O)O' | zig-out/bin/zchem cip
 ```
 
 Every command reads one SMILES per line and copies the rest of each line
-through. `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
+through. For SMILES written by RDKit, add `--smiles-dialect rdkit`: RDKit and
+OpenSMILES disagree on a stereocentre with a lone pair and one ring-closure
+digit (`C[S@+]1CCCC1C`), and zchem follows OpenSMILES unless told otherwise
+(`ParseOptions.smiles_dialect` in the library; see
+[docs/rdkit-differences.md](docs/rdkit-differences.md)). `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
 unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`)
 similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
 of every stereocentre (by atom number, from 0) and stereo double bond (by the

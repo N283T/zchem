@@ -2,7 +2,8 @@
 //!
 //! Follows the OpenSMILES grammar with the extensions RDKit accepts that show
 //! up in real data: dative bonds (`->`, `<-`), `%(nnn)` ring closures and the
-//! `@TH1`/`@TH2` spellings of tetrahedral chirality.
+//! `@TH1`/`@TH2` spellings of tetrahedral chirality. `~` is a zero-order
+//! bond, which is what RDKit writes for one.
 //!
 //! `parseRaw` only builds the graph as written. Chemistry perception
 //! (valence, aromaticity, stereo clean-up) is layered on top by
@@ -34,6 +35,35 @@ pub const Diagnostic = struct {
     message: []const u8 = "",
 };
 
+/// Whose reading of a chirality mark to follow where toolkits disagree.
+pub const Dialect = enum {
+    /// OpenSMILES: a lone pair is the implied last neighbour of a
+    /// three-coordinate centre, whatever else is written on the atom.
+    opensmiles,
+    /// SMILES written by RDKit. RDKit reads (and writes) the opposite
+    /// configuration for an atom with a tetrahedral mark that has exactly
+    /// three neighbours, a bracket hydrogen count other than one, exactly
+    /// one ring-closure digit and no double, triple, quadruple or aromatic
+    /// bond (`Canon::chiralAtomNeedsTagInversion`): `C[S@+]1CCC(C)C1`. A
+    /// centre with a hydrogen in the fourth position (`C[P@H+]1CCC(C)C1`)
+    /// is not affected.
+    rdkit,
+};
+
+pub const Options = struct {
+    dialect: Dialect = .opensmiles,
+    /// Filled in when parsing fails.
+    diagnostic: ?*Diagnostic = null,
+};
+
+/// Neighbour sequence of an atom carrying a chiral mark.
+const ChiralSlots = struct {
+    /// In SMILES order: bond indices or the negative slot markers below.
+    list: std.ArrayList(i64) = .empty,
+    /// Ring-closure digits written on the atom, opening or closing.
+    ring_digits: u32 = 0,
+};
+
 /// Marks the implicit hydrogen / lone pair position in a chiral atom's
 /// neighbour sequence.
 const slot_implicit: i64 = -1;
@@ -56,6 +86,7 @@ const Parser = struct {
     pos: usize = 0,
     mol: *Mol,
     diag: ?*Diagnostic,
+    dialect: Dialect = .opensmiles,
 
     prev: ?AtomIdx = null,
     pending_order: ?BondOrder = null,
@@ -68,15 +99,14 @@ const Parser = struct {
     /// Bonds written with an explicit ':' and where, for the ring check.
     explicit_aromatic: std.ArrayList(struct { bond: BondIdx, pos: usize }) = .empty,
     rings: std.AutoHashMapUnmanaged(u32, RingOpen) = .empty,
-    /// Neighbour sequence, in SMILES order, of every atom carrying a chiral
-    /// mark. Entries are bond indices or the negative slot markers above.
-    chiral_slots: std.AutoArrayHashMapUnmanaged(AtomIdx, std.ArrayList(i64)) = .empty,
+    /// Neighbour sequence of every atom carrying a chiral mark.
+    chiral_slots: std.AutoArrayHashMapUnmanaged(AtomIdx, ChiralSlots) = .empty,
 
     fn deinit(self: *Parser) void {
         self.branch_stack.deinit(self.allocator);
         self.explicit_aromatic.deinit(self.allocator);
         self.rings.deinit(self.allocator);
-        for (self.chiral_slots.values()) |*list| list.deinit(self.allocator);
+        for (self.chiral_slots.values()) |*cs| cs.list.deinit(self.allocator);
         self.chiral_slots.deinit(self.allocator);
     }
 
@@ -127,6 +157,7 @@ const Parser = struct {
                 '#' => try self.setBond(.triple, .none, 1),
                 '$' => try self.setBond(.quadruple, .none, 1),
                 ':' => try self.setBond(.aromatic, .none, 1),
+                '~' => try self.setBond(.zero, .none, 1),
                 '/' => try self.setBond(null, .up, 1),
                 // Data exported from string literals often carries escaped
                 // backslashes; like RDKit, read `\\\\` as one.
@@ -214,7 +245,7 @@ const Parser = struct {
             const bi = if (pb.reversed) try self.mol.addBond(idx, p, order) else try self.mol.addBond(p, idx, order);
             self.mol.bonds.items[bi].dir = pb.dir;
             if (pb.order == .aromatic) try self.explicit_aromatic.append(self.allocator, .{ .bond = bi, .pos = self.pending_pos });
-            if (self.chiral_slots.getPtr(p)) |list| try list.append(self.allocator, bi);
+            if (self.chiral_slots.getPtr(p)) |cs| try cs.list.append(self.allocator, bi);
             if (chiral) try slots.append(self.allocator, bi);
         }
         if (chiral) {
@@ -223,7 +254,7 @@ const Parser = struct {
             // taken as the last neighbour instead, as RDKit does, which only
             // differs when the atom starts the SMILES.
             if (atom.explicit_hs > 0) try slots.append(self.allocator, slot_implicit);
-            try self.chiral_slots.put(self.allocator, idx, slots);
+            try self.chiral_slots.put(self.allocator, idx, .{ .list = slots });
         }
         self.prev = idx;
     }
@@ -415,6 +446,7 @@ const Parser = struct {
         }
 
         const pb = self.takeBond();
+        if (self.chiral_slots.getPtr(atom)) |cs| cs.ring_digits += 1;
         if (self.rings.fetchRemove(ring)) |kv| {
             const open = kv.value;
             if (open.atom == atom) return self.fail(start, "ring closure bonds an atom to itself");
@@ -444,15 +476,15 @@ const Parser = struct {
             self.mol.bonds.items[bi].dir = if (open.dir != .none) open.dir else closing_dir;
             if (open.order == .aromatic or pb.order == .aromatic) try self.explicit_aromatic.append(self.allocator, .{ .bond = bi, .pos = start });
 
-            if (self.chiral_slots.getPtr(open.atom)) |list| {
-                for (list.items) |*slot| {
+            if (self.chiral_slots.getPtr(open.atom)) |cs| {
+                for (cs.list.items) |*slot| {
                     if (slot.* == pendingRingSlot(ring)) slot.* = bi;
                 }
             }
-            if (self.chiral_slots.getPtr(atom)) |list| try list.append(self.allocator, bi);
+            if (self.chiral_slots.getPtr(atom)) |cs| try cs.list.append(self.allocator, bi);
         } else {
             try self.rings.put(self.allocator, ring, .{ .atom = atom, .order = pb.order, .dir = pb.dir, .reversed = pb.reversed });
-            if (self.chiral_slots.getPtr(atom)) |list| try list.append(self.allocator, pendingRingSlot(ring));
+            if (self.chiral_slots.getPtr(atom)) |cs| try cs.list.append(self.allocator, pendingRingSlot(ring));
         }
     }
 
@@ -462,7 +494,7 @@ const Parser = struct {
         var it = self.chiral_slots.iterator();
         while (it.next()) |entry| {
             const idx = entry.key_ptr.*;
-            const slots = entry.value_ptr.items;
+            const slots = entry.value_ptr.list.items;
             const atom = &self.mol.atoms.items[idx];
             const bonds = self.mol.bondsOf(idx);
 
@@ -494,15 +526,49 @@ const Parser = struct {
                 }
             }
             if (inversions % 2 == 1) atom.chiral_tag = atom.chiral_tag.flipped();
+            if (self.dialect == .rdkit and self.rdkitInverts(idx, entry.value_ptr.ring_digits)) {
+                atom.chiral_tag = atom.chiral_tag.flipped();
+            }
         }
+    }
+
+    /// RDKit's `Canon::chiralAtomNeedsTagInversion`, second half: the extra
+    /// inversion its reader and writer apply to a three-coordinate centre
+    /// with one ring-closure digit. (The first half, an atom that starts
+    /// the SMILES and has a hydrogen, is the OpenSMILES rule and already
+    /// part of the neighbour sequence.) Like RDKit, this looks at the graph
+    /// as written: a neighbouring `[H]` atom counts as a neighbour, and only
+    /// a bracket hydrogen count of one makes a fourth position.
+    fn rdkitInverts(self: *const Parser, idx: AtomIdx, ring_digits: u32) bool {
+        const bonds = self.mol.bondsOf(idx);
+        if (bonds.len != 3 or ring_digits != 1) return false;
+        if (self.mol.atoms.items[idx].explicit_hs == 1) return false;
+        for (bonds) |bi| {
+            switch (self.mol.bonds.items[bi].order) {
+                .zero, .single, .dative => {},
+                .double, .triple, .quadruple, .aromatic => return false,
+            }
+        }
+        return true;
     }
 };
 
 /// Builds the molecular graph exactly as written, without any perception.
 pub fn parseRaw(allocator: Allocator, smiles: []const u8, diag: ?*Diagnostic) ParseError!Mol {
+    return parseRawOptions(allocator, smiles, .{ .diagnostic = diag });
+}
+
+/// `parseRaw` with a choice of dialect.
+pub fn parseRawOptions(allocator: Allocator, smiles: []const u8, options: Options) ParseError!Mol {
     var mol = Mol.init(allocator);
     errdefer mol.deinit();
-    var parser: Parser = .{ .allocator = allocator, .input = smiles, .mol = &mol, .diag = diag };
+    var parser: Parser = .{
+        .allocator = allocator,
+        .input = smiles,
+        .mol = &mol,
+        .diag = options.diagnostic,
+        .dialect = options.dialect,
+    };
     defer parser.deinit();
     try parser.run();
     return mol;
@@ -692,4 +758,70 @@ test "empty input gives an empty molecule" {
     var m = try parseRaw(testing.allocator, "", null);
     defer m.deinit();
     try testing.expectEqual(@as(u32, 0), m.numAtoms());
+}
+
+fn tagOf(smiles: []const u8, atom: AtomIdx, dialect: Dialect) !mol_mod.ChiralTag {
+    var m = try parseRawOptions(testing.allocator, smiles, .{ .dialect = dialect });
+    defer m.deinit();
+    return m.atoms.items[atom].chiral_tag;
+}
+
+test "the RDKit dialect inverts lone-pair centres with one ring-closure digit" {
+    const Case = struct { smi: []const u8, atom: AtomIdx, inverted: bool };
+    const cases = [_]Case{
+        // Three neighbours, lone pair, one digit: opening, closing, or on
+        // the first atom of the SMILES.
+        .{ .smi = "C[S@+]1CCC(C)C1", .atom = 1, .inverted = true },
+        .{ .smi = "C1C(C)CC[S@+]1C", .atom = 5, .inverted = true },
+        .{ .smi = "[S@+]1(C)CCC(C)C1", .atom = 0, .inverted = true },
+        .{ .smi = "c1ccc(cc1)[P@@]2CCCC(C2)C", .atom = 6, .inverted = true },
+        // A zero-order or dative bond is no multiple bond.
+        .{ .smi = "[Na+]~[P@]1CCC(C)C1", .atom = 1, .inverted = true },
+        .{ .smi = "[Cu+]<-[P@]1CCC(C)C1", .atom = 1, .inverted = true },
+        // No digit on the centre, or two.
+        .{ .smi = "C[S@+](C1)CCC1C", .atom = 1, .inverted = false },
+        .{ .smi = "C[P@]12CCC1CC2", .atom = 1, .inverted = false },
+        // A hydrogen in the fourth position.
+        .{ .smi = "C[P@H+]1CCC(C)C1", .atom = 1, .inverted = false },
+        .{ .smi = "[P@H+]1(C)CCC(C)C1", .atom = 0, .inverted = false },
+        // A multiple bond (sulfoxide) or four neighbours.
+        .{ .smi = "C[S@]1(=O)CCC(C)C1", .atom = 1, .inverted = false },
+        .{ .smi = "C[P@+]1(F)CCC(C)C1", .atom = 1, .inverted = false },
+        .{ .smi = "C[C@]1(F)CCC(C)C1", .atom = 1, .inverted = false },
+        // A hydrogen written as an atom is a neighbour like any other.
+        .{ .smi = "C[P@+]1([H])CCC(C)C1", .atom = 1, .inverted = false },
+    };
+    for (cases) |c| {
+        const open = try tagOf(c.smi, c.atom, .opensmiles);
+        const rdkit = try tagOf(c.smi, c.atom, .rdkit);
+        try testing.expect(open != .none);
+        testing.expectEqual(if (c.inverted) open.flipped() else open, rdkit) catch |err| {
+            std.debug.print("{s}\n", .{c.smi});
+            return err;
+        };
+    }
+}
+
+test "the RDKit dialect reads both spellings RDKit tells apart as written" {
+    // For RDKit these two are different molecules; in OpenSMILES they are
+    // the same. Atom 6 is the phosphorus, with the same bond list order
+    // apart from the ring-closure bond.
+    const digit = "c1ccc(cc1)[P@@]2CCCC(C2)C";
+    const no_digit = "c1ccc(cc1)[P@@](CC1C)CCC1";
+    try testing.expectEqual(try tagOf(no_digit, 6, .opensmiles), try tagOf(no_digit, 6, .rdkit));
+    try testing.expect(try tagOf(digit, 6, .opensmiles) != try tagOf(digit, 6, .rdkit));
+}
+
+test "zero-order bonds" {
+    var m = try parseRaw(testing.allocator, "[Na+]~[Cl-].C~1CC~1.C~2CC2", null);
+    defer m.deinit();
+    try testing.expectEqual(BondOrder.zero, m.bonds.items[0].order);
+    try testing.expectEqual(BondOrder.single, m.bonds.items[1].order);
+    try testing.expectEqual(BondOrder.zero, m.bonds.items[m.bondBetween(2, 4).?].order);
+    try testing.expectEqual(BondOrder.zero, m.bonds.items[m.bondBetween(5, 7).?].order);
+
+    try expectInvalid("C~1CC=1");
+    try expectInvalid("C~=C");
+    try expectInvalid("~C");
+    try expectInvalid("C~");
 }

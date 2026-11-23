@@ -60,6 +60,50 @@ metal cluster 82N).
 this reason as `lonepair`: 28 of the OpenEye SMILES of the CCD and 33 of the
 CACTVS ones.
 
+The other direction needs the caller's help. RDKit's writer does put a digit
+on such centres, and in its own reading, so by default zchem reads those
+strings with the opposite configuration from the one RDKit meant. A caller
+who knows that a SMILES was written by RDKit can say so:
+`ParseOptions.smiles_dialect = .rdkit` in the library, `--smiles-dialect
+rdkit` on the command line. The reader then applies RDKit's extra inversion
+to exactly the atoms RDKit applies it to, judged on the SMILES as written:
+
+- the atom has a tetrahedral mark (`@`, `@@`, `@TH1`, `@TH2`),
+- it has three neighbours, counting a hydrogen written as an atom (`[H]`),
+- its bracket hydrogen count is not 1,
+- it carries exactly one ring-closure digit, opening or closing,
+- none of its bonds is double, triple, quadruple or aromatic.
+
+Nothing else changes; in particular the hydrogen case stays as it is in
+RDKit, read like OpenSMILES. The option is off by default and the writer
+does not have one: zchem's output avoids the digit and reads the same in
+both dialects (with the two exceptions named above).
+`scripts/compare_smiles_dialect.py` checks the option on SMILES RDKit writes
+for the molecules of a file, canonical and in random atom orders: RDKit
+reads zchem's output back and its InChI must be that of the molecule RDKit
+wrote, as must RDKit's canonical SMILES. Of the 147,804 strings RDKit
+writes for the OpenEye set of the CCD (three per molecule), 71 have such a
+centre. Without the option all 71 come back as another molecule by RDKit's
+canonical SMILES and 27 by InChI (the rest are amine nitrogens in ring
+systems, which InChI does not treat as stereocentres), and each of them
+matches once the lone-pair centres are inverted; with the option none
+differs. For the CACTVS set the numbers are 87 and 36, and again none with
+the option. (Ten more strings of that set differ in both dialects: an
+iron-sulfur cluster with marks on the iron atoms, and three adamantanes
+substituted at two opposite CH2 positions, see below.)
+
+An adamantane with different substituents at positions 2 and 6
+(`C[C@]1(F)C2CC3CC1CC(C2)[C@H]3O`) is chiral in the way an allene is, and so
+is a 2,6-disubstituted spiro[3.3]heptane. Marks on the two substituted atoms
+alone do not say which enantiomer is meant: that takes the hand of the cage
+itself, a mark on a bridgehead (or on the spiro atom). RDKit writes only
+the two marks and, of the four ways of setting them, tells apart only the
+two settings of one of the atoms; InChI gives all four the same string. zchem
+drops marks that do not determine anything, so RDKit's SMILES for these
+comes back without stereo. Read from 3D coordinates, where the bridgeheads
+get their marks, zchem writes the two enantiomers as two SMILES and reads
+each back unchanged.
+
 ### Bond directions on ring-closure digits
 
 A `/` or `\` may be written before a ring-closure digit at the opening atom,
@@ -388,6 +432,31 @@ zchem rejects an aromatic bond written with `:` outside a ring (`CC:C`),
 which RDKit keeps as an aromatic bond between non-aromatic atoms. A bond that
 is aromatic only by default, as between the two rings of `c1ccccc1c1ccccc1`,
 is read as single by both.
+
+### Zero-order bonds
+
+A zero-order bond (`BondOrder.zero`) joins two atoms without adding to the
+valence of either and without closing a ring. No file format zchem reads
+has one: they come from `buildMol`, from `Mol.addBond`, and from SMILES.
+(A Molfile cannot express one; RDKit stores them in data Sgroups named
+`ZBO`, which zchem neither reads nor writes, and `writeMolfile` reports
+`UnsupportedBondOrder`.)
+
+Both toolkits write such a bond as `~`, the SMARTS symbol for any bond.
+zchem's SMILES reader takes `~` as a zero-order bond, so that what it
+writes it can read (the SMARTS reader is unchanged). RDKit reads `~` in
+SMILES as a query bond that matches any bond, with unspecified type; that
+bond adds no valence either and is written as `~` again, so hydrogen counts
+and SMILES round-trip there too, but the bond is a zero-order bond again
+only when the string comes with RDKit's CXSMILES extension (`|Z:0|`), which
+zchem does not parse.
+
+One case differs: RDKit ignores a `~` written before a ring-closure digit
+and reads a single bond (`C~1CC1` is cyclopropane), zchem reads the
+zero-order bond (propane with a zero-order bond between its ends). zchem's
+writer can put a zero-order bond on a digit when it closes a cycle, as in a
+chelate written with zero-order bonds to the metal, and RDKit then reads
+that string with a single bond in its place.
 
 ### Halogen oxoacids with implicit hydrogen
 

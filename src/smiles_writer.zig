@@ -603,6 +603,8 @@ const Writer = struct {
             .quadruple => "$",
             .aromatic => if (both_aromatic) "" else ":",
             .dative => if (self.bond_from[bi] == b.begin) "->" else "<-",
+            // What RDKit writes for a zero-order bond. In SMARTS the symbol
+            // means any bond; the SMILES reader takes it as order zero.
             .zero => "~",
         };
     }
