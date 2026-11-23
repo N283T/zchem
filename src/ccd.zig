@@ -239,6 +239,15 @@ const Table = struct {
         }
         return null;
     }
+
+    /// A column that has to line up with another one of `rows` values.
+    /// Columns of one category can come from separate loops, which need not
+    /// have the same number of rows.
+    fn findRows(self: *const Table, name: []const u8, rows: usize) error{InvalidCif}!?[]const Token {
+        const col = self.find(name) orelse return null;
+        if (col.len != rows) return error.InvalidCif;
+        return col;
+    }
 };
 
 fn isMissing(token: Token) bool {
@@ -321,7 +330,7 @@ fn coordOf(table: *const Table, names: [3][]const u8, row: usize) error{InvalidC
     var c: Coord = undefined;
     for (names, 0..) |name, k| {
         const col = table.find(name) orelse return null;
-        if (isMissing(col[row])) return null;
+        if (row >= col.len or isMissing(col[row])) return null;
         c[k] = std.fmt.parseFloat(f64, col[row].text) catch return error.InvalidCoordinate;
         if (!std.math.isFinite(c[k])) return error.InvalidCoordinate;
     }
@@ -362,9 +371,12 @@ pub fn parseBlock(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) Pa
 
     const names = table.find("_chem_comp_atom.atom_id") orelse
         return fail(diag, error.NoAtoms, "", "no chem_comp_atom category");
-    const symbols = table.find("_chem_comp_atom.type_symbol") orelse
+    const uneven = "columns of one category differ in length";
+    const symbols = (table.findRows("_chem_comp_atom.type_symbol", names.len) catch |err|
+        return fail(diag, err, "", uneven)) orelse
         return fail(diag, error.MissingColumn, "", "no chem_comp_atom.type_symbol");
-    const charges = table.find("_chem_comp_atom.charge");
+    const charges = table.findRows("_chem_comp_atom.charge", names.len) catch |err|
+        return fail(diag, err, "", uneven);
 
     const atoms = try allocator.alloc(Atom, names.len);
     errdefer allocator.free(atoms);
@@ -398,9 +410,11 @@ pub fn parseBlock(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) Pa
     var bonds: []builder.BondSpec = &.{};
     errdefer allocator.free(bonds);
     if (table.find("_chem_comp_bond.atom_id_1")) |first| {
-        const second = table.find("_chem_comp_bond.atom_id_2") orelse
+        const second = (table.findRows("_chem_comp_bond.atom_id_2", first.len) catch |err|
+            return fail(diag, err, "", uneven)) orelse
             return fail(diag, error.MissingColumn, "", "no chem_comp_bond.atom_id_2");
-        const orders = table.find("_chem_comp_bond.value_order") orelse
+        const orders = (table.findRows("_chem_comp_bond.value_order", first.len) catch |err|
+            return fail(diag, err, "", uneven)) orelse
             return fail(diag, error.MissingColumn, "", "no chem_comp_bond.value_order");
         bonds = try allocator.alloc(builder.BondSpec, first.len);
         for (bonds, 0..) |*bond, row| {
@@ -595,6 +609,15 @@ test "errors in a block" {
     try testing.expectError(error.InvalidCif, parseBlock(testing.allocator, "data_A\nloop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\nC1\n", &diag));
     try testing.expectError(error.UnknownElement, parseBlock(testing.allocator, "data_A\n_chem_comp_atom.atom_id C1\n_chem_comp_atom.type_symbol QQ\n", &diag));
     try testing.expectEqualStrings("QQ", diag.value);
+    const uneven =
+        \\data_A
+        \\loop_
+        \\_chem_comp_atom.atom_id
+        \\C1 C2
+        \\_chem_comp_atom.type_symbol C
+        \\
+    ;
+    try testing.expectError(error.InvalidCif, parseBlock(testing.allocator, uneven, &diag));
     const dangling =
         \\data_A
         \\_chem_comp_atom.atom_id C1
