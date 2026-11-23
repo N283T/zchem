@@ -24,6 +24,12 @@ salt.charge_parent().to_smiles()  # 'CC(=O)O': largest fragment, neutralized
 salt.fragments(), salt.largest_fragment(), salt.uncharge()
 ```
 
+RDKit's clean-up and parents: `mol.cleanup()`, `mol.disconnect_metals()`,
+`mol.reionize()`, `mol.remove_fragments()` and `mol.parent(kind)` with
+`fragment`, `charge`, `isotope`, `stereo`, `tautomer` or `super`.
+`mol.canonical_tautomer()` and `mol.tautomers()` follow its
+`TautomerEnumerator`.
+
 `zchem.Reaction("[C:1][OH]>>[C:1]Cl").run(mol)` applies a reaction SMARTS and
 returns the product sets; `mol.normalize()` rewrites functional groups as
 RDKit's normalizer does; `mol.to_smiles(cx=True)` writes CXSMILES.

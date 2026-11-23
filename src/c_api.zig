@@ -82,6 +82,20 @@ var qed_model: Shared(zchem.qed.Model) = .{};
 var normalizer: Shared(zchem.standardize.Normalizer) = .{};
 var mordred_calculator: Shared(zchem.mordred.Calculator) = .{};
 
+/// The compiled patterns of the clean-up, the parents and the tautomer
+/// enumerator, and RDKit's salt and solvent patterns.
+const Pipeline = struct {
+    standardizer: zchem.standardize.Standardizer,
+    remover: zchem.standardize.FragmentRemover,
+
+    fn init(allocator: std.mem.Allocator) !Pipeline {
+        var standardizer = try zchem.standardize.Standardizer.init(allocator, .{});
+        errdefer standardizer.deinit();
+        return .{ .standardizer = standardizer, .remover = try zchem.standardize.FragmentRemover.init(allocator, .{}) };
+    }
+};
+var pipeline: Shared(Pipeline) = .{};
+
 /// NUL-terminated copies of the descriptor names.
 const mordred_names_z = blk: {
     @setEvalBranchQuota(100_000);
@@ -457,6 +471,88 @@ export fn zchem_mol_charge_parent(handle: *const MolHandle) ?*MolHandle {
         return null;
     };
     return wrapMol(mol);
+}
+
+const StandardizeOp = enum(c_int) {
+    cleanup = 0,
+    disconnect_metals = 1,
+    reionize = 2,
+    remove_fragments = 3,
+    canonical_tautomer = 4,
+    fragment_parent = 5,
+    charge_parent = 6,
+    isotope_parent = 7,
+    stereo_parent = 8,
+    tautomer_parent = 9,
+    super_parent = 10,
+};
+const standardize_skip_cleanup: c_int = 0x100;
+
+/// One step of RDKit's `rdMolStandardize`, or one of its parents, as a new
+/// molecule.
+export fn zchem_mol_standardize(handle: *const MolHandle, which: c_int) ?*MolHandle {
+    clearError();
+    const op = std.enums.fromInt(StandardizeOp, which & 0xff) orelse {
+        setError("unknown standardization {d}", .{which & 0xff});
+        return null;
+    };
+    const skip = which & standardize_skip_cleanup != 0;
+    const models = pipeline.get() catch {
+        oom();
+        return null;
+    };
+    const st = &models.standardizer;
+    const mol = (switch (op) {
+        .cleanup => st.cleanup(gpa, &handle.mol),
+        .disconnect_metals => st.metal_disconnector.disconnect(gpa, &handle.mol),
+        .reionize => st.reionizer.reionize(gpa, &handle.mol, .{}),
+        .remove_fragments => models.remover.remove(gpa, &handle.mol),
+        .canonical_tautomer => st.tautomer_enumerator.canonicalize(gpa, &handle.mol),
+        .fragment_parent => st.parent(gpa, &handle.mol, .fragment, skip),
+        .charge_parent => st.parent(gpa, &handle.mol, .charge, skip),
+        .isotope_parent => st.parent(gpa, &handle.mol, .isotope, skip),
+        .stereo_parent => st.parent(gpa, &handle.mol, .stereo, skip),
+        .tautomer_parent => st.parent(gpa, &handle.mol, .tautomer, skip),
+        .super_parent => st.parent(gpa, &handle.mol, .super, skip),
+    }) catch |err| {
+        standardizeError(err);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+/// The tautomers RDKit's `TautomerEnumerator` finds, in the order of their
+/// canonical SMILES. `truncated` (may be null) is set when a limit of the
+/// enumeration cut it short.
+export fn zchem_mol_tautomers(handle: *const MolHandle, out: *?[*]?*MolHandle, truncated: ?*c_int) c_long {
+    clearError();
+    out.* = null;
+    const models = pipeline.get() catch {
+        oom();
+        return -1;
+    };
+    var found = models.standardizer.tautomer_enumerator.enumerate(gpa, &handle.mol) catch |err| {
+        standardizeError(err);
+        return -1;
+    };
+    defer found.deinit();
+    if (truncated) |t| t.* = @intFromBool(found.status != .completed);
+    const handles = gpa.alloc(?*MolHandle, found.tautomers.len) catch {
+        oom();
+        return -1;
+    };
+    for (found.tautomers, handles, 0..) |*tautomer, *slot, i| {
+        const copy = tautomer.clone(gpa) catch null;
+        slot.* = if (copy) |c| wrapMol(c) else null;
+        if (slot.* == null) {
+            for (handles[0..i]) |h| zchem_mol_free(h);
+            gpa.free(handles);
+            oom();
+            return -1;
+        }
+    }
+    out.* = handles.ptr;
+    return @intCast(handles.len);
 }
 
 export fn zchem_mol_remove_stereo(handle: *MolHandle) c_int {

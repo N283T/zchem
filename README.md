@@ -206,11 +206,10 @@ standard error and left out, and `--no-sanitize` writes the products as the
 reaction leaves them.
 
 `--largest-fragment`, `--uncharge` and `--normalize` are RDKit's
-`LargestFragmentChooser`, `Uncharger` and `Normalizer`; `--parent fragment`
-and `--parent charge` are its `FragmentParent` and `ChargeParent` without
-the clean-up RDKit runs around them (no metal disconnection, no
-reionization, and functional groups are only normalized with
-`--normalize`). `--prefer-organic`, `--force` and `--protonation-only` are
+`LargestFragmentChooser`, `Uncharger` and `Normalizer`; `--cleanup` is its
+`Cleanup` (metals disconnected, functional groups normalized, acids
+reionized) and `--parent KIND` its parents, which run the clean-up first
+unless `--skip-standardize` is given. `--prefer-organic`, `--force` and `--protonation-only` are
 the options of the same names in RDKit. The largest fragment is the one with
 the most atoms *counting hydrogens*, as in RDKit, so ethylamine beats
 trifluoroacetic acid.
