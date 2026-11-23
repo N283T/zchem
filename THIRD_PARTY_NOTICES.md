@@ -68,6 +68,22 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   der Waals), including RDKit's own additions to the published field (the
   angle terms of sp2 atoms in three- and four-membered rings, the correction
   that keeps periodic angle terms from closing).
+- `src/forcefield/mmff.zig` is a port of RDKit's MMFF94 and MMFF94s
+  implementation by Paolo Tosco (Copyright (C) 2013-2021 Paolo Tosco and
+  other RDKit contributors): the atom typing and charges of
+  `Code/GraphMol/ForceFieldHelpers/MMFF/AtomTyper.cpp`, MMFF's aromaticity
+  model (`setMMFFAromaticity` in `Code/GraphMol/Aromaticity.cpp`), the set-up
+  of the terms in `Builder.cpp`, and the energy expressions and gradients of
+  `Code/ForceField/MMFF`. The force field is Halgren's (J. Comput. Chem.
+  1996, 17, 490-641; MMFF94s: J. Comput. Chem. 1999, 20, 720-729).
+  `src/forcefield/mmff_params.zig` is generated from
+  `Code/ForceField/MMFF/Params.cpp`, whose MMFF94 and MMFF94s parameter
+  tables carry the notice "Copyright (c) Merck and Co., Inc., 1994, 1995,
+  1996" (1994-1999 for the MMFF94s tables), "All Rights Reserved", as RDKit
+  distributes them; the empirical-rule tables (Herschbach-Laurie
+  parameters, covalent radii and Pauling electronegativities) are RDKit's.
+  `src/testdata/mmff_reference.sdf` holds conformers and energies computed
+  with RDKit.
 - `src/forcefield/bfgs.zig` is a port of `Code/Numerics/Optimizer/BFGSOpt.h`,
   RDKit's implementation of the BFGS method and line search described in
   Press et al., Numerical Recipes, sections 9.7 and 10.7.

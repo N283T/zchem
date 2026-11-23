@@ -880,8 +880,84 @@ differs is around it:
   scaling of the gradient), 200 iterations unless told otherwise. From the
   same start it reaches the same minimum: the reference molecules of the
   unit tests end within 0.02 kcal/mol of RDKit's optimized energy.
-- No MMFF94, no electrostatics (RDKit's UFF has none either), no
-  constraints, no fixed atoms.
+- No electrostatics (RDKit's UFF has none either), no constraints, no fixed
+  atoms. MMFF94 is `forcefield.mmff` (next section).
+
+### MMFF94
+
+`forcefield.mmff` is a port of RDKit's MMFF94 and MMFF94s: the MMFF
+aromaticity model (`setMMFFAromaticity`), the typer and the charges of
+`AtomTyper.cpp` (with its empirical rules for missing bond, angle,
+stretch-bend and torsion parameters), the terms `Builder.cpp` sets up and
+the energy expressions of `Code/ForceField/MMFF`. The parameter tables are
+generated from RDKit's `Params.cpp`, with RDKit's lookups reproduced
+(binary searches over the columns in RDKit's order, the equivalence levels
+of the atom types, the retry of a torsion lookup with the secondary
+torsion type). Results:
+
+- **The MMFF94 validation suite** (RDKit's copy: `MMFF94_dative.sdf`,
+  `MMFF94_hypervalent.sdf`, 761 molecules each, and the 265 of each
+  `MMFF94s_*.sdf`): atom types, partial charges (10^-4) and the energy of
+  every kind of term (10^-3 kcal/mol) agree with RDKit's for every
+  molecule. Against the suite's reference log the totals agree within
+  0.01 kcal/mol (the SD files keep four decimals of the coordinates; RDKit
+  is off from the log by the same amounts).
+- **CCD molecules** (`scripts/compare_mmff.py`, a sample of ordinary
+  organic molecules, 2,991 of them embedded by RDKit): for each variant
+  types, charges and every kind of term agree except for 5 molecules, all
+  explained below: 3 indolocarbazoles (staurosporine and relatives) whose
+  types depend on the Kekule structure, and 2 with a four-coordinate
+  hypervalent sulfur, whose torsions depend on how RDKit read the molecule.
+  Minimized from the same start (2,000 iterations at most), the same 5
+  end apart, and 1 more under MMFF94 (a carbohydrate with 43 heavy atoms)
+  reaches another local minimum, 1.4 kcal/mol above RDKit's; every other
+  molecule ends within 0.05 kcal/mol of RDKit's energy.
+
+What differs is around it:
+
+- **Hybridization is that of the molecule as it stands**, as for UFF
+  (above): the aromaticity model and the torsion terms look at RDKit's
+  hybridization, and zchem computes it from the molecule when asked. RDKit
+  takes a four-coordinate hypervalent sulfur (`CS(O)(O)C`, `C[SH](C)C`)
+  read from a 3D block for sp3 and gets torsions about its bonds; from
+  SMILES it is sp3d, with no torsions, which is zchem's answer from either.
+  `compare_mmff.py` counts these as `rdkit_reread` (2 of 2,991).
+- **The Kekule structure** that MMFF's aromaticity starts from is zchem's
+  (`kekulize`), which can be another one than RDKit's where there are
+  several. The aromaticity model counts exocyclic double bonds to rings
+  found aromatic before, so that for most fused systems any Kekule
+  structure gives the same result, but not for all: in an indolocarbazole
+  RDKit itself gives the pyrrole rings aromatic types (NPYL, C5A, C5B) for
+  some of its Kekule structures and benzene-like ones (NC=C, CB) for others.
+  zchem's matching and RDKit's backtracking pick different structures for 3
+  of 2,991 CCD molecules (`compare_mmff.py` marks such molecules `kekule`).
+  Neither answer is more right than the other.
+- **Rings** are zchem's relevant cycles, RDKit's its symmetrized SSSR, in
+  another order. The order matters only for the charge of N5M nitrogens (an
+  aromatic five-membered anion), shared among the N5M atoms of the first
+  ring through the atom. No difference was seen.
+- **Hydrogen counts are not adjusted.** RDKit's `setMMFFAromaticity` ends by
+  turning the implicit hydrogens of aromatic heteroatoms into explicit
+  counts; with hydrogens as atoms there are none, and zchem leaves the
+  counts alone.
+- **A molecule MMFF cannot type** gets no field (`error.MissingAtomTypes`);
+  RDKit returns no properties (`MMFFGetMoleculeProperties` gives `None`).
+  `zchem mmff` writes its types, with 0 for the atoms without one.
+- **Corner cases of RDKit's code**: where RDKit's torsion lookup, retried
+  with the secondary torsion type of a five-membered ring, reads past the
+  four equivalence levels of an atom type, zchem stops (no parameters, so
+  the empirical rule). When two atoms of a non-bonded pair sit on the same
+  point RDKit's gradient returns at once, leaving out every pair after it;
+  zchem pushes the pair apart and goes on.
+- `optimize` and `ForceField.minimize` use the same BFGS as RDKit; from
+  the same start they reach the same minimum (`compare_mmff.py --optimize`
+  compares the final energies at 0.05 kcal/mol, the unit tests at 0.02).
+- No constraints, no fixed atoms, no custom parameter files, no verbose
+  output (RDKit's `MMFFVerbosity`).
+- `embed.embed` can optimize with MMFF instead of UFF
+  (`Options.force_field`, `zchem embed --force-field mmff94`). A molecule
+  MMFF cannot type is then not optimized at all (RDKit's users choose UFF
+  themselves in that case); the default stays UFF.
 
 ### 3D coordinates
 

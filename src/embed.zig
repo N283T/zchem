@@ -49,6 +49,7 @@ const topological = @import("topological.zig");
 const coord_stereo = @import("coord_stereo.zig");
 const rings = @import("rings.zig");
 const uff = @import("forcefield/uff.zig");
+const mmff = @import("forcefield/mmff.zig");
 const bfgs = @import("forcefield/bfgs.zig");
 const alignment = @import("align.zig");
 /// Platform-independent sin, cos, exp and log: see `detmath.zig`.
@@ -69,12 +70,18 @@ pub const Options = struct {
     optimize: bool = true,
     /// Iterations of the UFF optimization.
     max_iterations: u32 = 1000,
+    /// Force field of the optimization (and of the energies that rank
+    /// conformers). A molecule MMFF has no type for keeps its geometry from
+    /// distance geometry, as one without UFF types does.
+    force_field: ForceFieldKind = .uff,
     /// Conformers to generate, each from random numbers of its own; the one
     /// with the lowest UFF energy is returned. Only with `optimize`.
     conformers: u32 = 1,
     /// Receives what happened; filled on failure too.
     diagnostic: ?*Diagnostic = null,
 };
+
+pub const ForceFieldKind = enum { uff, mmff94, mmff94s };
 
 pub const Diagnostic = struct {
     /// Attempts made, summed over the fragments.
@@ -89,14 +96,15 @@ pub const Diagnostic = struct {
     /// in UFF.
     failed_geometry: u32 = 0,
     failed_stereo_check: u32 = 0,
-    /// Whether the coordinates went through the UFF optimization. False
-    /// with `optimize` off, when the molecule has an atom without a UFF
+    /// Whether the coordinates went through the UFF (or MMFF) optimization.
+    /// False with `optimize` off, when the molecule has an atom without a
     /// type or a zero-order bond, and when the optimization changed the
     /// stereo or broke the geometry every time it was tried.
     optimized: bool = false,
     /// Whether that optimization converged within `max_iterations`.
     converged: bool = false,
-    /// UFF energy of the result in kcal/mol, when optimized.
+    /// Energy of the result in kcal/mol (UFF or MMFF, by `force_field`),
+    /// when optimized.
     energy: f64 = 0,
 };
 
@@ -1838,6 +1846,15 @@ const Run = struct {
 
         _ = self.scratch_state.reset(.retain_capacity);
         const scratch = self.scratch_state.allocator();
+        if (self.options.force_field != .uff) {
+            const variant: mmff.Variant = if (self.options.force_field == .mmff94) .mmff94 else .mmff94s;
+            var field = mmff.ForceField.initAt(scratch, &self.out, self.coords, .{ .variant = variant }) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                // No MMFF description of this molecule.
+                error.NoCoordinates, error.MissingAtomTypes, error.CannotKekulize => return .unoptimized,
+            };
+            return self.relax(scratch, &field);
+        }
         var field = uff.ForceField.initAt(scratch, &self.out, self.coords, .{}) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // No force field for this molecule: the geometry from distance
@@ -1847,6 +1864,12 @@ const Run = struct {
         // An atom without a UFF type takes part in no term: its bonds would
         // be free to stretch. Such molecules keep their geometry too.
         if (!field.fullyTyped()) return .unoptimized;
+        return self.relax(scratch, &field);
+    }
+
+    /// Minimizes `coords` with `field` (a UFF or MMFF field) into
+    /// `optimized` and checks the result.
+    fn relax(self: *Run, scratch: Allocator, field: anytype) Allocator.Error!Outcome {
         const flat = try uff.flatten(scratch, self.coords);
         const result = try field.minimize(scratch, flat, .{ .max_iterations = self.options.max_iterations });
         for (self.optimized, 0..) |*c, i| c.* = flat[3 * i ..][0..3].*;
@@ -2291,6 +2314,27 @@ test "several conformers without optimization keep their rounds' order" {
     }
     try set.select(2);
     try testing.expect(set.mol.coords_3d);
+}
+
+test "MMFF as the force field of the optimization" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "C[C@@H]1[C@@H](CC[C@@H](O1)O)OC(=O)C", .{});
+    defer m.deinit();
+    inline for (.{ ForceFieldKind.mmff94, ForceFieldKind.mmff94s }) |kind| {
+        var diag: Diagnostic = .{};
+        var conformer = try embed(allocator, &m, .{ .force_field = kind, .conformers = 2, .diagnostic = &diag });
+        defer conformer.deinit();
+        try testing.expect(diag.optimized and diag.converged);
+        const variant: mmff.Variant = if (kind == .mmff94) .mmff94 else .mmff94s;
+        try testing.expectApproxEqAbs(diag.energy, try mmff.energy(allocator, &conformer, .{ .variant = variant }), 1e-6);
+    }
+    // No MMFF types: the distance geometry result.
+    var b = try root.parseSmiles(allocator, "CB(C)C", .{});
+    defer b.deinit();
+    var diag: Diagnostic = .{};
+    var conformer = try embed(allocator, &b, .{ .force_field = .mmff94, .diagnostic = &diag });
+    defer conformer.deinit();
+    try testing.expect(!diag.optimized);
 }
 
 test "a molecule without UFF types keeps the distance geometry result" {
