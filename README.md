@@ -40,6 +40,9 @@ instead of copying it.
   `GraphDescriptors` (Balaban J, Bertz CT, Chi0 to Chi4 in simple, valence
   and `n` form, Kappa1 to 3, Hall-Kier alpha); QED; Gasteiger charges, Labute
   ASA and the PEOE, SMR and SlogP VSA families (`Ipc` is not implemented)
+- every descriptor of RDKit's `Descriptors.CalcMolDescriptors` (217: `fr_*`
+  groups, E-state, BCUT2D, Ipc, SPS, the VSA families, ...) under RDKit's
+  names and in its order (`zchem.rdkit_descriptors`, `zchem desc --rdkit`)
 - mordred's 1,613 2D descriptors (`zchem.mordred`, `zchem mordred`): every
   family of `Calculator(descriptors, ignore_3D=True)` under mordred's names
   and in its order, with mordred's missing values; see
@@ -154,6 +157,7 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
+zig-out/bin/zchem desc --rdkit mols.smi                # RDKit's 217 descriptors
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file

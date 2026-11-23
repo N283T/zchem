@@ -25,6 +25,17 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   licence below; `src/features.zig` follows `MolChemicalFeatures`
   (`FeatureParser.cpp`, `MolChemicalFeatureFactory.cpp`,
   `MolChemicalFeature.cpp`).
+- `src/fragments_data/FragmentDescriptors.csv` is `Data/FragmentDescriptors.csv`
+  of RDKit Release_2026_09_2, unchanged, under RDKit's BSD 3-clause licence
+  below; `src/fragments.zig` follows `Chem/Fragments.py`. `src/estate.zig`
+  (`Chem/EState/EState.py`, `EState_VSA.py`), `src/bcut.zig`
+  (`Code/GraphMol/Descriptors/BCUT.cpp`, Copyright (C) 2020 Brian P. Kelley),
+  the Ipc and Phi functions of `src/topological.zig`
+  (`Chem/GraphDescriptors.py`, `Graphs.py`, `ConnectivityDescriptors.cpp`) and
+  `src/spacial_score.zig` (`Chem/SpacialScore.py`, RDKit Hackathon 2023;
+  Krzyzanowski, Pahl, Grigalunas and Waldmann, J. Med. Chem. 2023) are ports
+  of those sources; `src/descriptor_list.zig` lists the names of
+  `Descriptors._descList`.
 - `src/sa_scores.bin` is the fragment-score table `fpscores.pkl.gz` of
   RDKit's `Contrib/SA_Score` (Release_2026_09_2), converted by
   `scripts/gen_sa_scores.py`; `src/sascore.zig` is a port of its

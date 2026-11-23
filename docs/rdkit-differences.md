@@ -317,9 +317,8 @@ printed four decimals.
   rather than of scaffolds, and is not specific to them.
 
 `topological.zig` implements `BalabanJ`, `BertzCT`, `Chi0` to `Chi4` (all
-three forms), `HallKierAlpha` and `Kappa1` to `3`. `Ipc` and `AvgIpc` are
-not: RDKit evaluates the characteristic polynomial of the adjacency matrix in
-floating point and the coefficients overflow for large molecules. Balaban J
+three forms), `HallKierAlpha`, `Kappa1` to `3`, `Phi`, `Ipc` and `AvgIpc`
+(see "RDKit's descriptor list"). Balaban J
 and Bertz CT build an all-pairs distance matrix, so they need time and memory
 quadratic to cubic in the number of atoms; a molecule of several thousand
 atoms is slow. The valence indices give NaN where RDKit does, for an atom
@@ -1992,6 +1991,68 @@ result depends on the atom order (two shuffles per molecule).
 
 Not implemented: `tryEmbedding`, `onlyStereoGroups`, the `rand` option,
 atropisomers and non-tetrahedral stereo, `BRICSBuild`.
+
+### RDKit's descriptor list
+
+`rdkit_descriptors` (`src/descriptor_list.zig`, `zchem desc --rdkit`) gives
+the 217 descriptors of `Descriptors.CalcMolDescriptors` of RDKit 2026.09.2
+under their names and in the order of `Descriptors._descList`; 88 of them
+existed before (one by one, in `descriptors`, `crippen`, `topological`, `qed`
+and `surface`) and 129 are new: the 85 `fr_*` counts, `MaxEStateIndex` and
+its three relatives, `EState_VSA1` to `11`, `VSA_EState1` to `10`,
+`BCUT2D_*`, the four partial-charge extremes, `FpDensityMorgan1` to `3`,
+`Ipc`, `AvgIpc`, `Phi` and `SPS`. A descriptor RDKit cannot compute (it
+raises, and `CalcMolDescriptors` returns `None`) is NaN, an empty cell in the
+table.
+
+`scripts/compare_descriptor_list.py` compares all of them on the ordinary
+organic molecules of the CCD (47,892: H, B, C, N, O, F, Si, P, S, Cl, Br, I,
+at most 70 heavy atoms) with a relative tolerance of 1e-6. 207 of 217 agree
+on every molecule. The rest:
+
+- `SPS` (about 750 molecules, 1.6%). RDKit's `FindMolChiralCenters` is called
+  with `useLegacyImplementation=False`, the new stereo perception, which
+  flags ring and bridgehead atoms that are centres only together with
+  another atom of the ring (1,4-disubstituted cyclohexanes, the CH and the
+  substituted atoms of an adamantane). zchem counts the centres of its own
+  perception, as in "Stereocentre counts", and does not flag these. Run on
+  RDKit's legacy perception the same function agrees with zchem on all of
+  them. Potential stereo double bonds (`FindPotentialStereoBonds`) are found
+  from symmetry classes where RDKit compares CIP ranks, and no difference
+  shows.
+- `RingCount`, `NumAliphaticRings`, `NumAliphaticHeterocycles`,
+  `NumHeterocycles`, `NumSaturatedRings`, `NumSaturatedHeterocycles` and
+  `fr_bicyclic`: cages and macrocycles whose relevant cycles differ from
+  RDKit's symmetrized set, see "Ring counts" (432 + 7 + 7 + 7 + 1 + 1 + 6
+  molecules, the same few hundred cages and cyclic peptides).
+- `NumAtomStereoCenters` (7) and `NumUnspecifiedAtomStereoCenters` (3):
+  `[PH2]`, `[P+]` groups and the ring atoms of "Stereocentre counts".
+
+Notes on single descriptors:
+
+- `BCUT2D_*` run on the heavy atoms only: hydrogen atoms that zchem's reader
+  keeps (the geometry of a double bond, an isotope, a lone `[H]` or `[H+]`)
+  are removed before the Burden matrix is built, as `removeAllHs` does.
+
+- `Ipc` and `AvgIpc` expand the characteristic polynomial of the adjacency
+  matrix from its eigenvalues, multiplied out in order of increasing
+  magnitude, which is what RDKit 2026.09.2 does (the older Faddeev-LeVerrier
+  recursion lost every digit beyond about 80 atoms and is gone). The
+  eigenvalues come from `mordred/eigen.zig`, not LAPACK; the coefficients agree
+  to better than 1e-9 relative on all molecules tried, chains of 120 and 200
+  atoms included.
+- `MaxPartialCharge` and friends take Python's `min` and `max` over the
+  Gasteiger charges, which lets a NaN charge through only when it comes last
+  (boron compounds).
+- `BCUT2D` raises in RDKit for bonds that are not single, double, triple or
+  aromatic (dative, zero-order); zchem returns NaN for the eight values.
+- `fr_*` counts are unique matches limited to 1000 per pattern, as
+  `GetSubstructMatches` does by default.
+- `FpDensityMorgan` is the number of distinct environments of the unfolded
+  Morgan count fingerprint over the heavy atoms.
+- `qed`, `MolLogP` and the VSA families are the ones the `desc` command
+  already had; the E-state indices use the same breadth-first distances
+  RDKit takes from `GetDistanceMatrix`, with hydrogens as counts.
 
 ## Known gaps (not intended)
 

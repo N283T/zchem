@@ -7,7 +7,7 @@ const usage_text =
     \\
     \\Usage:
     \\  zchem canon [options] [FILE]
-    \\  zchem desc [FILE]
+    \\  zchem desc [--rdkit] [FILE]
     \\  zchem mordred [--names] [FILE]
     \\  zchem cip [FILE]
     \\  zchem fp [options] [FILE]
@@ -40,7 +40,9 @@ const usage_text =
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
     \\  desc     Write a tab-separated table of molecular descriptors, with a
     \\           header line: the input SMILES followed by one column per
-    \\           descriptor.
+    \\           descriptor. With --rdkit the columns are the 217 descriptors of
+    \\           RDKit's Descriptors.CalcMolDescriptors under RDKit's names
+    \\           (a NaN is an empty cell).
     \\  mordred  Write a tab-separated table of mordred's 2D descriptors: a
     \\           header line (smiles and the mordred names), then the input
     \\           SMILES and one column per descriptor. A descriptor mordred
@@ -870,9 +872,53 @@ const Desc = struct {
     }
 };
 
+const RdkitDesc = struct {
+    calculator: zchem.rdkit_descriptors.Calculator,
+    values: []f64,
+
+    fn begin(_: *const RdkitDesc, out: *Io.Writer) !void {
+        try out.writeAll("smiles");
+        for (zchem.rdkit_descriptors.names) |name| try out.print("\t{s}", .{name});
+        try out.writeByte('\n');
+    }
+
+    fn molecule(self: *const RdkitDesc, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        try self.calculator.calc(allocator, m, self.values);
+        try out.writeAll(line.smiles);
+        for (self.values) |x| {
+            try out.writeByte('\t');
+            // Shortest text that reads back as the same double.
+            if (!std.math.isNan(x)) try out.print("{d}", .{x});
+        }
+        try out.print("{s}\n", .{line.rest});
+    }
+
+    fn failed(_: *const RdkitDesc, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.smiles);
+        try out.splatByteAll('\t', zchem.rdkit_descriptors.names.len);
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn rdkitDesc(cli: *Cli, path: ?[]const u8) !u8 {
+    const gpa = cli.init.gpa;
+    var handler: RdkitDesc = .{ .calculator = try .init(gpa), .values = undefined };
+    defer handler.calculator.deinit();
+    handler.values = try gpa.alloc(f64, zchem.rdkit_descriptors.names.len);
+    defer gpa.free(handler.values);
+    return cli.forEachLine(path, .{}, &handler);
+}
+
 fn desc(cli: *Cli) !u8 {
-    while (try cli.nextOption(1)) |option| return cli.unknownOption(option);
+    var rdkit_names = false;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--rdkit")) {
+            rdkit_names = true;
+        } else return cli.unknownOption(option);
+    }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    if (rdkit_names) return rdkitDesc(cli, path);
     var handler: Desc = .{ .crippen = try .init(cli.init.gpa), .qed = undefined };
     defer handler.crippen.deinit();
     handler.qed = try .init(cli.init.gpa);

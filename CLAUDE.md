@@ -145,6 +145,15 @@ as relevant.
   structural-alert SMARTS (RDKit's `QED.py`)
 - `src/gasteiger.zig`, `src/surface.zig` — Gasteiger charges (12 iterations)
   and Labute ASA with the PEOE/SMR/SlogP VSA families (`MolSurf.cpp`)
+- `src/descriptor_list.zig` — every descriptor of RDKit's
+  `Descriptors.CalcMolDescriptors` (`zchem.rdkit_descriptors`: `names` in
+  `_descList` order, `Calculator`, `calcAll`, NaN where RDKit gives `None`);
+  the CLI is `zchem desc --rdkit`. Wires `descriptors`, `crippen`, `qed`,
+  `surface`, `topological` (also `ipc`, `phi`), and the modules below
+- `src/estate.zig` — RDKit's E-state indices and the `EState_VSA`/`VSA_EState`
+  families; `src/bcut.zig` — `BCUT2D_*`; `src/spacial_score.zig` — `SPS`;
+  `src/fragments.zig` — the 85 `fr_*` counts (SMARTS table embedded from
+  `src/fragments_data/FragmentDescriptors.csv`)
 - `src/mordred.zig` — mordred's 1,613 2D descriptors (`zchem.mordred`):
   `families` in mordred's module order, `names`, `Calculator` (holds the
   compiled patterns), `Value` (a number or missing with a `Reason`); the CLI
@@ -163,6 +172,9 @@ as relevant.
 - `src/mordred/tests.zig` — every descriptor against mordred's values for
   the SMILES of `src/mordred/testdata/reference.smi` (regenerate with
   `scripts/compare_mordred.py FILE --write-reference TSV`)
+- `scripts/compare_descriptor_list.py` — `zchem desc --rdkit` against
+  `CalcMolDescriptors` (`--write-reference` makes
+  `src/testdata/descriptor_list.tsv` from `descriptor_list.smi`)
 - `scripts/compare_mordred.py` — differential test against mordredcommunity
 - `docs/mordred-differences.md` — where zchem disagrees with mordred and why
 - `src/scaffold.zig` — Murcko scaffold (`MurckoDecompose` plus the repairs of
@@ -335,6 +347,19 @@ in `docs/rdkit-differences.md`.
 The columns appended later (ring kinds, topological indices, QED, Labute ASA,
 the VSA families) are compared with a tolerance of the printed four decimals
 and must stay at 0 on organic molecules.
+
+```bash
+uv run scripts/compare_descriptor_list.py work/ccd_openeye.smi
+```
+
+All 217 descriptors of `CalcMolDescriptors` on ordinary organic molecules
+(H, B, C, N, O, F, Si, P, S, Cl, Br, I, at most 70 heavy atoms; 47,892 of the
+CCD), relative tolerance 1e-6. Only these may list molecules: `SPS` (about
+1.6%: RDKit's new stereo perception counts ring and bridgehead centres),
+`RingCount` and the ring-kind counts, `fr_bicyclic` (macrocycles and cages),
+`NumAtomStereoCenters` and `NumUnspecifiedAtomStereoCenters` (the
+three-coordinate phosphorus cases of "Stereocentre counts"). See "RDKit's descriptor list" in
+`docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/compare_scaffold.py work/ccd_openeye.smi
