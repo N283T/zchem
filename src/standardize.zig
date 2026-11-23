@@ -755,20 +755,17 @@ pub const Normalizer = struct {
         return out;
     }
 
-    /// RDKit: `Normalizer::normalizeFragment`. Replaces `frag` when a
-    /// transform applies.
+    /// RDKit: `Normalizer::normalizeFragment`. Replaces `frag`, which must
+    /// be owned by `allocator`, when a transform applies.
     fn normalizeFragment(self: *const Normalizer, allocator: Allocator, frag: *Mol) Error!bool {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         var seen: std.StringHashMapUnmanaged(void) = .empty;
         var changed = false;
         for (0..self.max_restarts) |_| {
-            var next = (try self.firstNewProduct(allocator, frag, arena.allocator(), &seen)) orelse break;
-            errdefer next.deinit();
-            const copy = try next.clone(frag.allocator);
-            next.deinit();
+            const next = (try self.firstNewProduct(allocator, frag, arena.allocator(), &seen)) orelse break;
             frag.deinit();
-            frag.* = copy;
+            frag.* = next;
             changed = true;
         }
         return changed;
@@ -833,6 +830,7 @@ pub const Normalizer = struct {
                     }
                     allocator.free(b.smiles);
                     b.mol.deinit();
+                    best = null;
                 }
                 errdefer allocator.free(smiles);
                 best = .{ .smiles = smiles, .mol = try product.clone(allocator) };

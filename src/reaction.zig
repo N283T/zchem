@@ -1237,9 +1237,16 @@ const ProductBuilder = struct {
 
     const Anchor = struct { atom: AtomIdx, swapped: bool };
 
+    /// The copy of a reactant atom that is a substituent of `p_end`. A
+    /// neighbour that the reaction has double-bonded to it (a cumulene now)
+    /// is on the axis, not on a side.
     fn bondedCopy(self: *const ProductBuilder, mapping: *const Mapping, p_end: AtomIdx, r_atom: AtomIdx) ?AtomIdx {
         for (mapping.react_prod[r_atom].items) |c| {
-            if (self.product.bondBetween(p_end, c) != null) return c;
+            const bi = self.product.bondBetween(p_end, c) orelse continue;
+            switch (self.product.bonds.items[bi].order) {
+                .single, .aromatic => return c,
+                else => {},
+            }
         }
         return null;
     }
@@ -1719,4 +1726,35 @@ test "double bond stereo" {
     // from it is still there. (RDKit drops the configuration because the
     // nitrogen is in the product, only no longer attached.)
     try expectProducts("[C:2]-[N:1]>>([N:1].[C:2])", &.{"[H]/N=C(/c1ccccc1)N"}, &.{"N.[H]/N=C/c1ccccc1"});
+    // A neighbour that becomes part of a cumulene is no reference, and the
+    // hydrogen atom that was one is a count again.
+    try expectProducts("[N:1]=[C:2][C:3]>>[N:1]=[C:2]=[C:3]", &.{"[H]/N=C/CC"}, &.{"CC=C=N"});
+}
+
+fn runOrOutOfMemory(allocator: Allocator, rxn_text: []const u8, m: *Mol) !void {
+    var rxn = Reaction.parse(allocator, rxn_text, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidReaction => unreachable,
+    };
+    defer rxn.deinit();
+    var sets = rxn.runReactants(allocator, &.{m}, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => unreachable,
+    };
+    defer sets.deinit();
+    const ok = try allocator.alloc(bool, sets.mols.len);
+    defer allocator.free(ok);
+    _ = try sanitizeProducts(allocator, &sets, ok);
+}
+
+test "running out of memory leaves nothing behind" {
+    var m = try zchem_root.parseSmiles(testing.allocator, "C[C@H](N)C(=O)OC/C=C/C", .{});
+    defer m.deinit();
+    // Cached in the molecule, by its own allocator.
+    _ = try m.ringInfo();
+    try testing.checkAllAllocationFailures(
+        testing.allocator,
+        runOrOutOfMemory,
+        .{ "[C:1](=[O:2])[O:3][C:4]>[Na+].[OH-]>[C:1](=[O:2])O.[O:3][C:4]", &m },
+    );
 }

@@ -1102,7 +1102,7 @@ def main() -> int:
     parser.add_argument("smiles", type=Path)
     parser.add_argument("--brief", action="store_true", help="only print the counts")
     parser.add_argument("--limit", type=int, default=0, help="read at most N molecules")
-    parser.add_argument("--per-reaction", type=int, default=25, help="reactant tuples per reaction")
+    parser.add_argument("--per-reaction", type=int, default=40, help="reactant tuples per reaction")
     parser.add_argument(
         "--rdkit-src",
         type=Path,
