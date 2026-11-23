@@ -23,9 +23,11 @@ instead of copying it.
 - Canonical SMILES writing
 - Descriptors: formula, average and monoisotopic mass, atom and ring counts,
   rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
-  carbons, stereocentres, TPSA
+  carbons, stereocentres, TPSA, Crippen logP and molar refractivity
 - Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
   to RDKit's, with Tanimoto and Dice similarity
+- RDKit's pattern fingerprint for substructure screening, its hashed-subgraph
+  fingerprint (`RDKFingerprint`) and MACCS keys, bit-for-bit as well
 - SMARTS reading (RDKit's dialect, including recursive SMARTS and ranges)
 - Substructure search: has-match, first match, all or unique matches,
   optional tetrahedral and cis/trans stereo; a molecule can serve as the
@@ -50,13 +52,15 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
+zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs
 zig-out/bin/zchem sim 'OC(=O)c1ccccc1O' mols.smi
 # 0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
 ```
 
 Every command reads one SMILES per line and copies the rest of each line
-through. `desc` writes one column per descriptor, `fp` the Morgan fingerprint
-and `sim` the Tanimoto (or `--dice`) similarity to a query. `match` filters a
+through. `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
+unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`)
+similarity of Morgan fingerprints to a query. `match` filters a
 file by a SMARTS pattern, like `grep`:
 
 ```bash
@@ -104,6 +108,19 @@ const tpsa = try zchem.descriptors.tpsa(&mol, .{});
 
 const a = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .radius = 2 });
 const similarity = a.tanimoto(&a);
+
+// Pattern tables are compiled once and reused for every molecule.
+var crippen = try zchem.crippen.Model.init(allocator);
+defer crippen.deinit();
+const logp = (try crippen.calc(allocator, &mol)).logp;
+
+var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
+defer screen.deinit();
+const pattern_fp = try screen.bitVector(2048, allocator, &mol);
+const rdkit_fp = try zchem.fingerprint.rdkit.bitVector(2048, allocator, &mol, .{});
+var maccs = try zchem.fingerprint.maccs.Generator.init(allocator);
+defer maccs.deinit();
+const keys = try maccs.bits(allocator, &mol);
 
 // From tables: atoms, bonds and optional 3D coordinates for stereo.
 var water = try zchem.buildMol(allocator, &.{.{ .atomic_num = 8, .hydrogens = 2 }}, &.{}, .{});
@@ -166,8 +183,10 @@ On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 (RDKit 2026.09.2): zchem rejects nothing RDKit accepts, InChI reports no
 changed molecule, and no canonical SMILES depends on atom order. Descriptors
 agree with RDKit on all of them except for a handful of metal complexes and
-the stereocentre count; Morgan fingerprints are identical for all but 9 metal
-complexes. The remaining disagreements are listed in
+the stereocentre count; Crippen logP and molar refractivity agree on every
+molecule. Morgan and pattern fingerprints are identical for all but 9 metal
+complexes, the hashed-subgraph fingerprint for all but 10 and MACCS keys for
+all but 3 of them. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 `scripts/compare_substruct.py` does the same for substructure search: every

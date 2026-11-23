@@ -19,7 +19,7 @@ const usage_text =
     \\  desc     Write a tab-separated table of molecular descriptors, with a
     \\           header line: the input SMILES followed by one column per
     \\           descriptor.
-    \\  fp       Write the Morgan fingerprint of each molecule.
+    \\  fp       Write a fingerprint of each molecule (Morgan by default).
     \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
     \\           Morgan fingerprint, followed by a tab and the input line.
     \\  match    Print the lines whose molecule contains the SMARTS pattern.
@@ -39,13 +39,19 @@ const usage_text =
     \\  --shuffle SEED  Write atoms in a pseudo-random order (for testing)
     \\
     \\Options for fp and sim:
-    \\  --radius N      Radius of the atom environments (default 2)
+    \\  --radius N      Radius of the Morgan atom environments (default 2)
     \\  --size N        Number of bits (default 2048)
     \\
     \\Options for fp:
+    \\  --type TYPE     morgan   circular environments, ECFP-like (default)
+    \\                  pattern  substructure screening fingerprint
+    \\                  rdkit    hashed subgraphs of 1 to 7 bonds
+    \\                  maccs    MACCS keys, always 167 bits
+    \\                  Each follows the RDKit fingerprint of the same name.
     \\  --format FMT    hex     bit vector as hexadecimal, bit 0 first (default)
     \\                  bits    comma-separated list of the bits that are set
     \\                  counts  unfolded count fingerprint as CODE:COUNT,...
+    \\                          (morgan and rdkit only)
     \\
     \\Options for sim:
     \\  --dice          Dice instead of Tanimoto similarity
@@ -357,17 +363,20 @@ fn canon(cli: *Cli) !u8 {
 
 const desc_header = "smiles\tformula\tmol_weight\texact_mass\tformal_charge\theavy_atoms\theteroatoms\trings" ++
     "\taromatic_rings\trotatable_bonds\th_bond_donors\th_bond_acceptors\tlipinski_donors\tlipinski_acceptors" ++
-    "\tfraction_csp3\tstereocenters\tunspecified_stereocenters\ttpsa\n";
+    "\tfraction_csp3\tstereocenters\tunspecified_stereocenters\ttpsa\tcrippen_logp\tcrippen_mr\n";
 const desc_columns = std.mem.count(u8, desc_header, "\t") + 1;
 
 const Desc = struct {
+    crippen: zchem.crippen.Model,
+
     fn begin(_: *const Desc, out: *Io.Writer) !void {
         try out.writeAll(desc_header);
     }
 
-    fn molecule(_: *const Desc, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    fn molecule(self: *const Desc, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const d = try zchem.descriptors.calcAll(allocator, m);
-        try out.print("{s}\t{s}\t{d:.3}\t{d:.6}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d}\t{d}\t{d:.2}{s}\n", .{
+        const crippen = try self.crippen.calc(allocator, m);
+        try out.print("{s}\t{s}\t{d:.3}\t{d:.6}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d}\t{d}\t{d:.2}\t{d:.4}\t{d:.4}{s}\n", .{
             line.smiles,                 d.formula,
             d.mol_weight,                d.exact_mass,
             d.formal_charge,             d.heavy_atoms,
@@ -377,6 +386,7 @@ const Desc = struct {
             d.lipinski_donors,           d.lipinski_acceptors,
             d.fraction_csp3,             d.stereocenters,
             d.unspecified_stereocenters, d.tpsa,
+            crippen.logp,                crippen.mr,
             line.rest,
         });
     }
@@ -392,7 +402,9 @@ const Desc = struct {
 fn desc(cli: *Cli) !u8 {
     while (try cli.nextOption(1)) |option| return cli.unknownOption(option);
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    return cli.forEachLine(path, .{}, &Desc{});
+    var handler: Desc = .{ .crippen = try .init(cli.init.gpa) };
+    defer handler.crippen.deinit();
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -421,22 +433,37 @@ const FpOptions = struct {
 const Fp = struct {
     options: FpOptions = .{},
     format: Format = .hex,
+    kind: Kind = .morgan,
+    /// Compiled patterns, set for the kind in use.
+    pattern: zchem.fingerprint.pattern.Generator = undefined,
+    maccs: zchem.fingerprint.maccs.Generator = undefined,
 
     const Format = enum { hex, bits, counts };
+    const Kind = enum { morgan, pattern, rdkit, maccs };
 
     fn molecule(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const fingerprint = zchem.fingerprint;
         if (self.format == .counts) {
-            const counts = try fingerprint.morganCounts(allocator, m, self.options.morgan);
+            const counts = switch (self.kind) {
+                .morgan => try fingerprint.morganCounts(allocator, m, self.options.morgan),
+                .rdkit => try fingerprint.rdkit.counts(allocator, m, .{}),
+                .pattern, .maccs => unreachable,
+            };
             for (counts.items, 0..) |item, i| {
                 if (i > 0) try out.writeByte(',');
                 try out.print("{d}:{d}", .{ item.code, item.count });
             }
         } else {
-            const words = try allocator.alloc(u64, fingerprint.wordCount(self.options.size));
-            try fingerprint.morganBits(allocator, m, self.options.morgan, self.options.size, words);
+            const size = if (self.kind == .maccs) fingerprint.maccs.bit_count else self.options.size;
+            const words = try allocator.alloc(u64, fingerprint.wordCount(size));
+            switch (self.kind) {
+                .morgan => try fingerprint.morganBits(allocator, m, self.options.morgan, size, words),
+                .pattern => try self.pattern.bits(allocator, m, size, words),
+                .rdkit => try fingerprint.rdkit.bits(allocator, m, .{}, size, words),
+                .maccs => @memcpy(words, &(try self.maccs.bits(allocator, m)).words),
+            }
             if (self.format == .hex) {
-                try fingerprint.writeHex(out, words, self.options.size);
+                try fingerprint.writeHex(out, words, size);
             } else {
                 var first = true;
                 for (words, 0..) |word, w| {
@@ -460,14 +487,43 @@ const Fp = struct {
 
 fn fp(cli: *Cli) !u8 {
     var handler: Fp = .{};
+    var radius_given = false;
+    var size_given = false;
     while (try cli.nextOption(1)) |option| {
-        if (try handler.options.parse(cli, option)) continue;
-        if (std.mem.eql(u8, option, "--format")) {
+        if (try handler.options.parse(cli, option)) {
+            radius_given = radius_given or std.mem.eql(u8, option, "--radius");
+            size_given = size_given or std.mem.eql(u8, option, "--size");
+        } else if (std.mem.eql(u8, option, "--format")) {
             const text = try cli.value("a format", option);
             handler.format = std.meta.stringToEnum(Fp.Format, text) orelse
                 return cli.fail("unknown format '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--type")) {
+            const text = try cli.value("a fingerprint type", option);
+            handler.kind = std.meta.stringToEnum(Fp.Kind, text) orelse
+                return cli.fail("unknown fingerprint type '{s}'", .{text});
         } else return cli.unknownOption(option);
     }
+    const kind_name = @tagName(handler.kind);
+    if (radius_given and handler.kind != .morgan) {
+        return cli.fail("--radius does not apply to {s} fingerprints", .{kind_name});
+    }
+    if (size_given and handler.kind == .maccs) {
+        return cli.fail("--size does not apply to {s} fingerprints", .{kind_name});
+    }
+    if (handler.format == .counts and (handler.kind == .pattern or handler.kind == .maccs)) {
+        return cli.fail("{s} fingerprints have no count form", .{kind_name});
+    }
+    const gpa = cli.init.gpa;
+    switch (handler.kind) {
+        .pattern => handler.pattern = try .init(gpa),
+        .maccs => handler.maccs = try .init(gpa),
+        .morgan, .rdkit => {},
+    }
+    defer switch (handler.kind) {
+        .pattern => handler.pattern.deinit(),
+        .maccs => handler.maccs.deinit(),
+        .morgan, .rdkit => {},
+    };
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     return cli.forEachLine(path, .{}, &handler);
 }

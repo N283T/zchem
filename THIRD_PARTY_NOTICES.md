@@ -8,6 +8,13 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
 - Valence, aromaticity, kekulization and ring perception follow the behaviour
   of the corresponding RDKit routines and were written with reference to their
   source.
+- The atom-type table of `src/crippen.zig` is `defaultParamData` of
+  `Code/GraphMol/Descriptors/Crippen.cpp`; the patterns of
+  `src/fingerprint_pattern.zig` and the key definitions of
+  `src/fingerprint_maccs.zig` are those of
+  `Code/GraphMol/Fingerprints/PatternFingerprints.cpp` and `MACCS.cpp`. The
+  fingerprint algorithms, including that of `src/fingerprint_rdkit.zig`,
+  reproduce RDKit's.
 
 RDKit is distributed under the BSD 3-Clause License:
 

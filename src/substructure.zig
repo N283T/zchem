@@ -577,6 +577,43 @@ const Matcher = struct {
     }
 };
 
+/// Tests the atoms of one target against the first atom of a query, one
+/// atom at a time. Meant for queries of a single atom, typically one whose
+/// environment is spelled out recursively (`[$(CO)]`): classification
+/// schemes ask "is this atom the first atom of a match" for many patterns
+/// and stop at the first that says yes.
+///
+/// Results of recursive environments are cached, so asking about every atom
+/// costs no more than one substructure search. All memory comes from
+/// `scratch` and is never freed individually; pass an arena that goes away
+/// with the target.
+pub const AtomTest = struct {
+    matcher: Matcher,
+    expr: ExprIdx,
+
+    pub fn init(scratch: Allocator, target: *Target, query: *const Query) Allocator.Error!AtomTest {
+        std.debug.assert(query.numAtoms() > 0);
+        if (query.uses_hybridization) try target.ensureHybridization();
+        const matcher: Matcher = .{
+            .scratch = scratch,
+            .target = target,
+            .query = query,
+            .use_chirality = false,
+            .recursive_results = try scratch.alloc(?[]Tristate, query.recursive.len),
+            .recursive_state = try scratch.alloc(?SearchState, query.recursive.len),
+        };
+        @memset(matcher.recursive_results, null);
+        @memset(matcher.recursive_state, null);
+        return .{ .matcher = matcher, .expr = query.pattern.atoms[0].expr };
+    }
+
+    /// Whether `atom` satisfies the expression of the query's first atom.
+    /// Bonds of the top-level pattern are not looked at.
+    pub fn matches(self: *AtomTest, atom: AtomIdx) Allocator.Error!bool {
+        return self.matcher.atomMatches(self.expr, atom);
+    }
+};
+
 /// Whether `query` occurs in the sanitized molecule `mol`.
 pub fn hasMatch(allocator: Allocator, mol: *Mol, query: *const Query, options: Options) Allocator.Error!bool {
     var target = try Target.init(allocator, mol);
@@ -806,4 +843,34 @@ test "a molecule as query compares element, charge and bond order only" {
         .{ "[O-]", 0 },  .{ "[13C]", 0 },
     });
     try expectCounts("*c1ccccc1.[2*]C", .smiles, .{}, &.{ .{ "*", 2 }, .{ "[2*]", 2 }, .{ "[3*]", 1 }, .{ "*C", 2 } });
+}
+
+test "AtomTest classifies atoms by recursive environments" {
+    var mol = try root.parseSmiles(testing.allocator, "CC(=O)OCc1ccccc1", .{});
+    defer mol.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var target = try Target.init(arena.allocator(), &mol);
+
+    const cases = [_]struct { pattern: []const u8, atoms: []const AtomIdx }{
+        .{ .pattern = "[$(C=O)]", .atoms = &.{1} },
+        .{ .pattern = "[$([CH2]c)]", .atoms = &.{4} },
+        .{ .pattern = "[$(O(C)C)]", .atoms = &.{3} },
+        // The environment is anchored at its first atom: the carbon next to
+        // an aromatic atom, not that atom's aromatic neighbours.
+        .{ .pattern = "[$(*a);!c]", .atoms = &.{4} },
+        .{ .pattern = "[$(c(:a):a);$(cC)]", .atoms = &.{5} },
+    };
+    for (cases) |c| {
+        errdefer std.debug.print("pattern: {s}\n", .{c.pattern});
+        var q = try root.parseSmarts(testing.allocator, c.pattern, .{});
+        defer q.deinit();
+        var atom_test = try AtomTest.init(arena.allocator(), &target, &q);
+        var found: std.ArrayList(AtomIdx) = .empty;
+        defer found.deinit(testing.allocator);
+        for (0..mol.numAtoms()) |i| {
+            if (try atom_test.matches(@intCast(i))) try found.append(testing.allocator, @intCast(i));
+        }
+        try testing.expectEqualSlices(AtomIdx, c.atoms, found.items);
+    }
 }

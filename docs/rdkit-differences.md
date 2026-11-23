@@ -227,6 +227,41 @@ complexes in which the toolkits place dative bonds differently (see above).
 `includeChirality` is not implemented: RDKit hashes CIP labels, which zchem
 does not assign.
 
+The other fingerprints differ on the same molecules and for the same reason:
+
+- The pattern fingerprint (`fingerprint.pattern`, RDKit `PatternFingerprint`)
+  differs for those 9 and no others.
+- The hashed-subgraph fingerprint (`fingerprint.rdkit`, RDKit
+  `RDKFingerprint`, folded bits and unfolded counts) differs for those 9 and
+  for one polyoxovanadate, in which the toolkits choose a different vanadium
+  as the acceptor for two of sixteen three-coordinate oxygens. Its Morgan
+  fingerprint happens to agree because no environment of radius 2 tells the
+  two placements apart; subgraphs of up to seven bonds do.
+- MACCS keys (`fingerprint.maccs`) differ for 3 of the 9: the dative bonds
+  decide which rings exist, and with them the ring keys.
+
+MACCS key 125 (more than one aromatic ring) counts rings over zchem's relevant
+cycles, like `descriptors.aromaticRingCount`, where RDKit counts over its
+symmetrized ring set. No test molecule tells them apart.
+
+### Crippen logP and MR of very large molecules
+
+`crippen.Model.calc` assigns every atom the first Wildman-Crippen type whose
+pattern matches it. RDKit does the same through `SubstructMatch` with its
+default limit of 1000 matches per pattern, counting every mapping (the
+central carbon of neopentane uses up 24). Whatever comes after the first
+1000 mappings of a pattern falls through to a later, more generic type, or
+to none at all: for the alkane with 1200 carbon atoms RDKit types 502 atoms
+as C1, 499 as generic carbon and leaves 199 without a contribution, and the
+same happens to its hydrogens. Already 1001 hydrogens on carbon are enough,
+so `MolLogP` of the alkane C502 is 195.34 in RDKit and 196.08 in zchem. zchem
+has no such limit. Nothing in the Chemical Component Dictionary is large
+enough to show the difference: logP and MR agree for all 49,268 molecules.
+
+Below that size the values are RDKit's to the last bit of the double: the
+contributions are added in the same order. `zchem desc` prints four
+decimals; see the note on rounding under known gaps.
+
 ### Stricter SMILES syntax
 
 zchem rejects an aromatic bond written with `:` outside a ring (`CC:C`),
@@ -327,9 +362,19 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
-- Descriptors that need substructure patterns beyond the hand-ported ones
-  (Crippen logP and molar refractivity, feature-based Morgan invariants) are
-  not available.
+- Feature-based Morgan invariants (FCFP) are not available.
+- Of RDKit's other fingerprint options these are missing: the tautomer
+  variant of the pattern fingerprint and its treatment of query molecules;
+  for the hashed-subgraph fingerprint linear paths only
+  (`branchedPaths=False`), paths from given atoms, custom atom invariants,
+  count simulation and density-driven folding. Atom-pair, topological
+  torsion, layered and Avalon fingerprints do not exist. `zchem sim` compares
+  Morgan fingerprints only.
+- `zchem desc` prints floating-point columns by rounding the shortest decimal
+  that identifies the double, not the double itself. A logP of
+  2.51544999999999996 (shortest form 2.51545) is printed as 2.5155 where
+  Python's `'%.4f'` gives 2.5154. One Crippen value in the Chemical Component
+  Dictionary is affected; the numbers themselves are equal.
 
 - Contradictory bond directions (`C\C(=C/F)/C`, both substituents on the same
   side) are resolved by taking the first mark on each atom, without a
