@@ -39,21 +39,27 @@ const information = @import("mordred/information.zig");
 const autocorrelation = @import("mordred/autocorrelation.zig");
 const estate = @import("mordred/estate.zig");
 const eta = @import("mordred/eta.zig");
+const matrices = @import("mordred/matrices.zig");
 
 /// The families zchem implements, in mordred's order (module names sorted).
 pub const families = [_]Family{
     graph_indices.abc_index,
     simple.acid_base,
+    matrices.adjacency_matrix,
     simple.aromatic,
     simple.atom_count,
     autocorrelation.autocorrelation,
+    matrices.bcut,
     graph_indices.balaban_j,
+    matrices.barysz_matrix,
     graph_indices.bertz_ct,
     simple.bond_count,
     simple.cpsa,
     simple.carbon_types,
     paths.chi,
     simple.constitutional,
+    matrices.detour_matrix,
+    matrices.distance_matrix,
     estate.estate,
     graph_indices.eccentric_connectivity,
     eta.eta,
@@ -146,5 +152,6 @@ pub fn indexOf(name: []const u8) ?usize {
 
 test {
     _ = properties;
+    _ = @import("mordred/eigen.zig");
     _ = @import("mordred/tests.zig");
 }
