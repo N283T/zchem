@@ -23,7 +23,7 @@ same string each time.
 Usage:
     zig build -Doptimize=ReleaseFast
     uv run scripts/stress.py [--zchem PATH] [--families a,b,...] [--scale K]
-                             [--max-seconds S] [--max-rss-gb G]
+                             [--max-seconds S] [--max-rss-gb G] [--max-atoms N]
                              [--shuffle 1,2,3] [--emit DIR] [--markdown]
 """
 
@@ -461,6 +461,29 @@ FAMILIES: dict[str, Family] = {
     ),
 }
 
+# Atoms as a function of the size parameter where that is not linear, so
+# that an input can be refused before it is generated.
+ESTIMATES: dict[str, Callable[[int], float]] = {
+    "dendrimer": lambda n: 3.0 ** (n + 1) / 2,
+    "diamondoid": lambda n: n**3 / 8,
+    "flake": lambda n: 2 * (n + 1) ** 2,
+    "flake_ketone": lambda n: 2 * (n + 1) ** 2,
+    "flake_fluorenone": lambda n: 2 * (n + 1) ** 2,
+    "flake_saturated": lambda n: 2 * (n + 1) ** 2,
+}
+
+
+def scaled(name: str, base: int, scale: float) -> int:
+    """The size parameter for `--scale`: atoms, not the parameter, are scaled."""
+    if name == "dendrimer":
+        return max(1, base + round(math.log(scale, 3)))
+    if name == "diamondoid":
+        return max(1, round(base * scale ** (1 / 3)))
+    if name.startswith("flake"):
+        return max(1, round(base * scale**0.5))
+    return max(1, round(base * scale))
+
+
 # ---------------------------------------------------------------------------
 # Bounded runs
 
@@ -544,6 +567,12 @@ def main() -> None:
     ap.add_argument("--max-seconds", type=float, default=60.0)
     ap.add_argument("--max-rss-gb", type=float, default=4.0)
     ap.add_argument(
+        "--max-atoms",
+        type=float,
+        default=2e6,
+        help="skip inputs expected to be larger than this",
+    )
+    ap.add_argument(
         "--shuffle",
         default="",
         help="comma-separated seeds for the order-independence check",
@@ -585,7 +614,12 @@ def main() -> None:
             _, sizes, gen = FAMILIES[name]
             prev: tuple[int, float] | None = None
             for base in sizes:
-                n = max(1, round(base * args.scale))
+                n = scaled(name, base, args.scale)
+                estimate = ESTIMATES.get(name)
+                expected = estimate(n) if estimate else n * count_atoms(gen(16)) / 16
+                if expected > args.max_atoms:
+                    print(f"{name:20s} {n:7d}  skipped: more than --max-atoms")
+                    break
                 smiles = gen(n)
                 atoms = count_atoms(smiles)
                 path = tmp / f"{name}_{n}.smi"
