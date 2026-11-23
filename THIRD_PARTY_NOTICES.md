@@ -29,6 +29,17 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/MolStandardize/TransformCatalog/normalizations.in`, and its
   `Normalizer` follows `Code/GraphMol/MolStandardize/Normalize.cpp`
   (Copyright (C) 2018-2021 Susan H. Leung and other RDKit contributors).
+  Likewise the acid-base pairs and charge corrections of its `Reionizer`
+  (`AcidBaseCatalog/acid_base_pairs.in`, `Charge.cpp`), the salt and solvent
+  patterns of its `FragmentRemover` (`FragmentCatalog/fragmentPatterns.in`,
+  `Fragment.cpp`) and the patterns of its `MetalDisconnector` (`Metal.cpp`),
+  whose procedures it follows, as well as the clean-up and parent functions
+  of `MolStandardize.cpp`.
+- `src/tautomer.zig` is a port of `Code/GraphMol/MolStandardize/Tautomer.cpp`
+  with its transform list (`TautomerCatalog/tautomerTransforms.in`, derived
+  from Sitzmann et al., J. Comput. Aided Mol. Des. 2010, 24, 521-551) and
+  its scoring terms (Copyright (C) 2018-2021 Susan H. Leung, Greg Landrum
+  and other RDKit contributors).
 
 RDKit is distributed under the BSD 3-Clause License:
 
