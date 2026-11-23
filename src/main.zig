@@ -15,6 +15,7 @@ const usage_text =
     \\  zchem match [options] -f PATTERNS [FILE]
     \\  zchem convert [options] [FILE]
     \\  zchem standardize [options] [FILE]
+    \\  zchem mcs [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -34,6 +35,9 @@ const usage_text =
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
+    \\  mcs      Find the maximum common substructure of all molecules of the
+    \\           file and write it as one line: SMARTS, number of atoms and
+    \\           number of bonds, separated by tabs.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -123,6 +127,27 @@ const usage_text =
     \\A molecule that cannot be standardized is reported on standard error
     \\and written with an empty SMILES.
     \\
+    \\Options for mcs (they follow RDKit's rdFMCS.FindMCS):
+    \\  --atom-compare C    elements (default), any, or isotopes
+    \\  --bond-compare C    order (default; aromatic matches single),
+    \\                      order-exact, or any
+    \\  --ring-matches-ring-only
+    \\                      Ring atoms and bonds match only ring atoms and
+    \\                      bonds, chain only chain
+    \\  --complete-rings-only
+    \\                      Ring bonds match only ring bonds, and no ring may
+    \\                      be left partly in the substructure
+    \\  --maximize-atoms    Largest means most atoms, then most bonds
+    \\                      (default: most bonds, then most atoms)
+    \\  --threshold F       Fraction of the molecules that must contain the
+    \\                      substructure (default 1)
+    \\  --max-steps N       Stop after N search steps; the result is then
+    \\                      followed by a tab and "canceled"
+    \\  --timing            Report the time spent searching on standard error
+    \\
+    \\Lines that fail to parse are reported and left out. When nothing is
+    \\shared the SMARTS is empty and both counts are 0.
+    \\
     \\Options for ccd:
     \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
     \\                  or best (default: ideal, else model, else none)
@@ -167,7 +192,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, cip, fp, sim, ccd, standardize };
+const Command = enum { canon, desc, cip, fp, sim, ccd, standardize, mcs };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -231,6 +256,7 @@ fn run(init: std.process.Init) !u8 {
         .sim => sim(&cli),
         .ccd => ccd(&cli),
         .standardize => standardize(&cli),
+        .mcs => mcs(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -1363,4 +1389,87 @@ fn standardize(cli: *Cli) !u8 {
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;
+}
+
+// ---------------------------------------------------------------------------
+
+/// Collects the molecules of the whole input.
+const McsInput = struct {
+    gpa: std.mem.Allocator,
+    mols: std.ArrayList(*zchem.Mol) = .empty,
+
+    fn molecule(self: *McsInput, _: std.mem.Allocator, m: *zchem.Mol, _: Line, _: *Io.Writer) !void {
+        const copy = try self.gpa.create(zchem.Mol);
+        errdefer self.gpa.destroy(copy);
+        copy.* = try m.clone(self.gpa);
+        errdefer copy.deinit();
+        try self.mols.append(self.gpa, copy);
+    }
+
+    fn failed(_: *McsInput, _: Line, _: *Io.Writer) !void {}
+
+    fn deinit(self: *McsInput) void {
+        for (self.mols.items) |m| {
+            m.deinit();
+            self.gpa.destroy(m);
+        }
+        self.mols.deinit(self.gpa);
+    }
+};
+
+fn mcs(cli: *Cli) !u8 {
+    var options: zchem.mcs.Options = .{};
+    var timing = false;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--atom-compare")) {
+            const text = try cli.value("elements, any or isotopes", option);
+            options.atom_compare = std.meta.stringToEnum(zchem.mcs.AtomCompare, text) orelse
+                return cli.fail("unknown atom comparison '{s}' (elements, any or isotopes)", .{text});
+        } else if (std.mem.eql(u8, option, "--bond-compare")) {
+            const text = try cli.value("order, order-exact or any", option);
+            options.bond_compare = if (std.mem.eql(u8, text, "order"))
+                .order
+            else if (std.mem.eql(u8, text, "order-exact"))
+                .order_exact
+            else if (std.mem.eql(u8, text, "any"))
+                .any
+            else
+                return cli.fail("unknown bond comparison '{s}' (order, order-exact or any)", .{text});
+        } else if (std.mem.eql(u8, option, "--ring-matches-ring-only")) {
+            options.ring_matches_ring_only = true;
+        } else if (std.mem.eql(u8, option, "--complete-rings-only")) {
+            options.complete_rings_only = true;
+        } else if (std.mem.eql(u8, option, "--maximize-atoms")) {
+            options.maximize_bonds = false;
+        } else if (std.mem.eql(u8, option, "--threshold")) {
+            const text = try cli.value("a fraction", option);
+            options.threshold = std.fmt.parseFloat(f64, text) catch return cli.fail("invalid threshold '{s}'", .{text});
+            if (!(options.threshold <= 1.0)) return cli.fail("threshold must be at most 1", .{});
+        } else if (std.mem.eql(u8, option, "--max-steps")) {
+            options.max_steps = try cli.intValue(u64, "number of steps", option);
+        } else if (std.mem.eql(u8, option, "--timing")) {
+            timing = true;
+        } else return cli.unknownOption(option);
+    }
+    const gpa = cli.init.gpa;
+    var input: McsInput = .{ .gpa = gpa };
+    defer input.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &input);
+    if (input.mols.items.len < 2) {
+        try cli.stderr.print("zchem mcs: need at least two molecules, got {d}\n", .{input.mols.items.len});
+        return 1;
+    }
+    const io = cli.init.io;
+    const start: Io.Timestamp = if (timing) .now(io, .awake) else .zero;
+    var result = try zchem.mcs.findMcs(gpa, input.mols.items, options);
+    defer result.deinit();
+    if (timing) {
+        const seconds = @as(f64, @floatFromInt(start.untilNow(io, .awake).nanoseconds)) / 1e9;
+        try cli.stderr.print("searched {d} molecules in {d:.3} s\n", .{ input.mols.items.len, seconds });
+    }
+    try cli.stdout.print("{s}\t{d}\t{d}", .{ result.smarts, result.num_atoms, result.num_bonds });
+    if (result.canceled) try cli.stdout.writeAll("\tcanceled");
+    try cli.stdout.writeByte('\n');
+    return status;
 }
