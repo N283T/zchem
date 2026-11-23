@@ -60,6 +60,8 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
 - `python/` — Python package `zchem`: `ctypes` bindings over `libzchem`
   (`zchem/_lib.py` declares the C functions, `zchem/__init__.py` is the API).
   A function added to the header gets its signature in `_lib.py`
+- `scripts/build_wheels.py` — Python wheels for every platform, by
+  cross-compiling `libzchem`; CI builds them and tests each on its OS
 - `pg/` — PostgreSQL extension (`mol`, `qmol`, `bfp` types, substructure and
   similarity operators, GiST indexes); see `pg/README.md`. `pg/src/zchem_pg.c`
   is the only code that calls the server, `pg/src/glue.zig` the only code it
