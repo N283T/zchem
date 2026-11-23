@@ -61,20 +61,33 @@ const usage_text =
     \\Options for fp and sim:
     \\  --radius N      Radius of the Morgan atom environments (default 2)
     \\  --size N        Number of bits (default 2048)
+    \\  --features      Feature Morgan (FCFP): start from donor, acceptor,
+    \\                  aromatic, halogen, basic and acidic atom features
+    \\  --chirality     Include R/S and E/Z (RDKit's includeChirality, which
+    \\                  hashes RDKit's legacy CIP labels); also for atompair
+    \\                  and torsion
     \\
     \\Options for fp:
     \\  --type TYPE     morgan   circular environments, ECFP-like (default)
     \\                  pattern  substructure screening fingerprint
     \\                  rdkit    hashed subgraphs of 1 to 7 bonds
     \\                  maccs    MACCS keys, always 167 bits
+    \\                  atompair atom pairs with their topological distance
+    \\                  torsion  topological torsions, paths of four atoms
     \\                  Each follows the RDKit fingerprint of the same name.
+    \\  --no-count-simulation
+    \\                  For atompair and torsion bits: one bit per feature
+    \\                  instead of RDKit's default of four, set at 1, 2, 4
+    \\                  and 8 occurrences
     \\  --format FMT    hex     bit vector as hexadecimal, bit 0 first (default)
     \\                  bits    comma-separated list of the bits that are set
     \\                  counts  unfolded count fingerprint as CODE:COUNT,...
-    \\                          (morgan and rdkit only)
+    \\                          (morgan, rdkit, atompair and torsion)
     \\
     \\Options for sim:
     \\  --dice          Dice instead of Tanimoto similarity
+    \\  --tversky A,B   Tversky similarity with weights A for the query and B
+    \\                  for the molecule (bits only)
     \\  --counts        Compare unfolded count fingerprints instead of bits
     \\
     \\Options for convert:
@@ -581,6 +594,8 @@ const max_fp_size = 1 << 24;
 const FpOptions = struct {
     morgan: zchem.fingerprint.MorganOptions = .{},
     size: usize = 2048,
+    /// Compiled feature patterns, set with --features.
+    features: zchem.fingerprint.feature.Patterns = undefined,
 
     /// Handles the options shared by `fp` and `sim`; false if `option` is
     /// not one of them.
@@ -592,8 +607,23 @@ const FpOptions = struct {
             if (self.size == 0 or self.size > max_fp_size) {
                 return cli.fail("size must be between 1 and {d}", .{max_fp_size});
             }
+        } else if (std.mem.eql(u8, option, "--features")) {
+            self.morgan.features = true;
+        } else if (std.mem.eql(u8, option, "--chirality")) {
+            self.morgan.include_chirality = true;
         } else return false;
         return true;
+    }
+
+    /// Compiles what the options need; `self` must not move afterwards.
+    fn prepare(self: *FpOptions, gpa: std.mem.Allocator) !void {
+        if (!self.morgan.features) return;
+        self.features = try .init(gpa);
+        self.morgan.feature_patterns = &self.features;
+    }
+
+    fn deinit(self: *FpOptions) void {
+        if (self.morgan.features) self.features.deinit();
     }
 };
 
@@ -601,24 +631,42 @@ const Fp = struct {
     options: FpOptions = .{},
     format: Format = .hex,
     kind: Kind = .morgan,
+    count_simulation: bool = true,
     /// Compiled patterns, set for the kind in use.
     pattern: zchem.fingerprint.pattern.Generator = undefined,
     maccs: zchem.fingerprint.maccs.Generator = undefined,
 
     const Format = enum { hex, bits, counts };
-    const Kind = enum { morgan, pattern, rdkit, maccs };
+    const Kind = enum { morgan, pattern, rdkit, maccs, atompair, torsion };
+
+    fn countBounds(self: *const Fp) ?[]const u32 {
+        return if (self.count_simulation) &zchem.fingerprint.default_count_bounds else null;
+    }
+
+    fn atomPairOptions(self: *const Fp) zchem.fingerprint.atom_pair.Options {
+        return .{ .include_chirality = self.options.morgan.include_chirality, .count_bounds = self.countBounds() };
+    }
+
+    fn torsionOptions(self: *const Fp) zchem.fingerprint.torsion.Options {
+        return .{ .include_chirality = self.options.morgan.include_chirality, .count_bounds = self.countBounds() };
+    }
+
+    fn writeCounts(out: *Io.Writer, items: anytype) !void {
+        for (items, 0..) |item, i| {
+            if (i > 0) try out.writeByte(',');
+            try out.print("{d}:{d}", .{ item.code, item.count });
+        }
+    }
 
     fn molecule(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const fingerprint = zchem.fingerprint;
         if (self.format == .counts) {
-            const counts = switch (self.kind) {
-                .morgan => try fingerprint.morganCounts(allocator, m, self.options.morgan),
-                .rdkit => try fingerprint.rdkit.counts(allocator, m, .{}),
+            switch (self.kind) {
+                .morgan => try writeCounts(out, (try fingerprint.morganCounts(allocator, m, self.options.morgan)).items),
+                .rdkit => try writeCounts(out, (try fingerprint.rdkit.counts(allocator, m, .{})).items),
+                .atompair => try writeCounts(out, (try fingerprint.atom_pair.counts(allocator, m, self.atomPairOptions())).items),
+                .torsion => try writeCounts(out, (try fingerprint.torsion.counts(allocator, m, self.torsionOptions())).items),
                 .pattern, .maccs => unreachable,
-            };
-            for (counts.items, 0..) |item, i| {
-                if (i > 0) try out.writeByte(',');
-                try out.print("{d}:{d}", .{ item.code, item.count });
             }
         } else {
             const size = if (self.kind == .maccs) fingerprint.maccs.bit_count else self.options.size;
@@ -628,6 +676,8 @@ const Fp = struct {
                 .pattern => try self.pattern.bits(allocator, m, size, words),
                 .rdkit => try fingerprint.rdkit.bits(allocator, m, .{}, size, words),
                 .maccs => @memcpy(words, &(try self.maccs.bits(allocator, m)).words),
+                .atompair => try fingerprint.atom_pair.bits(allocator, m, self.atomPairOptions(), size, words),
+                .torsion => try fingerprint.torsion.bits(allocator, m, self.torsionOptions(), size, words),
             }
             if (self.format == .hex) {
                 try fingerprint.writeHex(out, words, size);
@@ -668,11 +718,23 @@ fn fp(cli: *Cli) !u8 {
             const text = try cli.value("a fingerprint type", option);
             handler.kind = std.meta.stringToEnum(Fp.Kind, text) orelse
                 return cli.fail("unknown fingerprint type '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--no-count-simulation")) {
+            handler.count_simulation = false;
         } else return cli.unknownOption(option);
     }
     const kind_name = @tagName(handler.kind);
     if (radius_given and handler.kind != .morgan) {
         return cli.fail("--radius does not apply to {s} fingerprints", .{kind_name});
+    }
+    if (handler.options.morgan.features and handler.kind != .morgan) {
+        return cli.fail("--features does not apply to {s} fingerprints", .{kind_name});
+    }
+    const chiral_kind = handler.kind == .morgan or handler.kind == .atompair or handler.kind == .torsion;
+    if (handler.options.morgan.include_chirality and !chiral_kind) {
+        return cli.fail("--chirality does not apply to {s} fingerprints", .{kind_name});
+    }
+    if (!handler.count_simulation and handler.kind != .atompair and handler.kind != .torsion) {
+        return cli.fail("--no-count-simulation does not apply to {s} fingerprints", .{kind_name});
     }
     if (size_given and handler.kind == .maccs) {
         return cli.fail("--size does not apply to {s} fingerprints", .{kind_name});
@@ -684,13 +746,15 @@ fn fp(cli: *Cli) !u8 {
     switch (handler.kind) {
         .pattern => handler.pattern = try .init(gpa),
         .maccs => handler.maccs = try .init(gpa),
-        .morgan, .rdkit => {},
+        .morgan, .rdkit, .atompair, .torsion => {},
     }
     defer switch (handler.kind) {
         .pattern => handler.pattern.deinit(),
         .maccs => handler.maccs.deinit(),
-        .morgan, .rdkit => {},
+        .morgan, .rdkit, .atompair, .torsion => {},
     };
+    try handler.options.prepare(gpa);
+    defer handler.options.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     return cli.forEachLine(path, .{}, &handler);
 }
@@ -700,6 +764,8 @@ fn fp(cli: *Cli) !u8 {
 const Sim = struct {
     options: FpOptions = .{},
     use_dice: bool = false,
+    /// Weights of the query and the molecule for Tversky similarity.
+    tversky: ?[2]f64 = null,
     use_counts: bool = false,
     query_bits: []const u64 = &.{},
     query_counts: zchem.fingerprint.CountFingerprint = undefined,
@@ -713,7 +779,9 @@ const Sim = struct {
         } else {
             const words = try allocator.alloc(u64, self.query_bits.len);
             try fingerprint.morganBits(allocator, m, self.options.morgan, self.options.size, words);
-            similarity = if (self.use_dice)
+            similarity = if (self.tversky) |w|
+                fingerprint.tversky(self.query_bits, words, w[0], w[1])
+            else if (self.use_dice)
                 fingerprint.dice(self.query_bits, words)
             else
                 fingerprint.tanimoto(self.query_bits, words);
@@ -734,12 +802,28 @@ fn sim(cli: *Cli) !u8 {
             handler.use_dice = true;
         } else if (std.mem.eql(u8, option, "--counts")) {
             handler.use_counts = true;
+        } else if (std.mem.eql(u8, option, "--tversky")) {
+            const text = try cli.value("two weights", option);
+            var it = std.mem.splitScalar(u8, text, ',');
+            var w: [2]f64 = undefined;
+            for (&w) |*x| {
+                const part = it.next() orelse return cli.fail("--tversky needs two weights, as A,B", .{});
+                x.* = std.fmt.parseFloat(f64, part) catch return cli.fail("invalid weight '{s}'", .{part});
+                if (!(x.* >= 0 and x.* <= 1)) return cli.fail("weights must be between 0 and 1", .{});
+            }
+            if (it.next() != null) return cli.fail("--tversky needs two weights, as A,B", .{});
+            handler.tversky = w;
         } else return cli.unknownOption(option);
+    }
+    if (handler.tversky != null and (handler.use_counts or handler.use_dice)) {
+        return cli.fail("--tversky cannot be combined with --counts or --dice", .{});
     }
     if (cli.n_positional == 0) return cli.fail("missing query SMILES", .{});
     const query = cli.positional[0];
     const path = if (cli.n_positional > 1) cli.positional[1] else null;
 
+    try handler.options.prepare(cli.init.gpa);
+    defer handler.options.deinit();
     const arena = cli.init.arena.allocator();
     var diag: zchem.Diagnostic = .{};
     var m = zchem.parseSmiles(arena, query, .{ .smiles_dialect = cli.dialect, .diagnostic = &diag }) catch |err| switch (err) {

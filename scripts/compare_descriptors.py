@@ -163,6 +163,10 @@ def on_bits(fp: DataStructs.ExplicitBitVect) -> str:
     return ",".join(str(b) for b in fp.GetOnBits())
 
 
+def sparse_counts(fp) -> str:
+    return ",".join(f"{k}:{v}" for k, v in sorted(fp.GetNonzeroElements().items()))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -236,6 +240,24 @@ def main() -> None:
     # The other fingerprint types, with RDKit's default parameters apart from
     # the size.
     rdkit_generator = rdFingerprintGenerator.GetRDKitFPGenerator(fpSize=args.size)
+    feature_generator = rdFingerprintGenerator.GetMorganGenerator(
+        radius=args.radius,
+        fpSize=args.size,
+        atomInvariantsGenerator=rdFingerprintGenerator.GetMorganFeatureAtomInvGen(),
+    )
+    chiral_generator = rdFingerprintGenerator.GetMorganGenerator(
+        radius=args.radius, fpSize=args.size, includeChirality=True
+    )
+    atompair_generator = rdFingerprintGenerator.GetAtomPairGenerator(fpSize=args.size)
+    chiral_atompair_generator = rdFingerprintGenerator.GetAtomPairGenerator(
+        includeChirality=True
+    )
+    torsion_generator = rdFingerprintGenerator.GetTopologicalTorsionGenerator(
+        fpSize=args.size
+    )
+    chiral_torsion_generator = rdFingerprintGenerator.GetTopologicalTorsionGenerator(
+        includeChirality=True
+    )
     size_args = ["--size", str(args.size)]
     other_fps = {
         "fp_pattern": (
@@ -260,6 +282,50 @@ def main() -> None:
         "fp_maccs": (
             ["--type", "maccs", "--format", "bits"],
             lambda m: on_bits(MACCSkeys.GenMACCSKeys(m)),
+        ),
+        "fp_feature": (
+            ["--features", *fp_args, "--format", "bits"],
+            lambda m: on_bits(feature_generator.GetFingerprint(m)),
+        ),
+        "fp_feature_counts": (
+            ["--features", "--radius", str(args.radius), "--format", "counts"],
+            lambda m: sparse_counts(feature_generator.GetSparseCountFingerprint(m)),
+        ),
+        "fp_chiral": (
+            ["--chirality", *fp_args, "--format", "bits"],
+            lambda m: on_bits(chiral_generator.GetFingerprint(m)),
+        ),
+        "fp_chiral_counts": (
+            ["--chirality", "--radius", str(args.radius), "--format", "counts"],
+            lambda m: sparse_counts(chiral_generator.GetSparseCountFingerprint(m)),
+        ),
+        "fp_atompair": (
+            ["--type", "atompair", *size_args, "--format", "bits"],
+            lambda m: on_bits(atompair_generator.GetFingerprint(m)),
+        ),
+        "fp_atompair_counts": (
+            ["--type", "atompair", "--format", "counts"],
+            lambda m: sparse_counts(atompair_generator.GetSparseCountFingerprint(m)),
+        ),
+        "fp_atompair_chiral": (
+            ["--type", "atompair", "--chirality", "--format", "counts"],
+            lambda m: sparse_counts(
+                chiral_atompair_generator.GetSparseCountFingerprint(m)
+            ),
+        ),
+        "fp_torsion": (
+            ["--type", "torsion", *size_args, "--format", "bits"],
+            lambda m: on_bits(torsion_generator.GetFingerprint(m)),
+        ),
+        "fp_torsion_counts": (
+            ["--type", "torsion", "--format", "counts"],
+            lambda m: sparse_counts(torsion_generator.GetSparseCountFingerprint(m)),
+        ),
+        "fp_torsion_chiral": (
+            ["--type", "torsion", "--chirality", "--format", "counts"],
+            lambda m: sparse_counts(
+                chiral_torsion_generator.GetSparseCountFingerprint(m)
+            ),
         ),
     }
     for name, (zchem_args, from_mol) in other_fps.items():

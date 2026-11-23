@@ -29,7 +29,13 @@ instead of copying it.
   rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
   carbons, stereocentres, TPSA, Crippen logP and molar refractivity
 - Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
-  to RDKit's, with Tanimoto and Dice similarity
+  to RDKit's, also as feature Morgan (FCFP) and with chirality (RDKit's
+  `includeChirality`, which hashes RDKit's legacy CIP labels; zchem has a port
+  of those for the purpose); Tanimoto, Dice, Tversky, cosine, Sokal,
+  Kulczynski and McConnaughey similarity
+- Atom-pair and topological-torsion fingerprints as RDKit's fingerprint
+  generators make them: folded with count simulation, hashed counts and
+  unfolded counts, bit-for-bit
 - Screening bits for a SMARTS (what every match must have in its pattern
   fingerprint), so that a substructure search can skip most candidates
 - RDKit's pattern fingerprint for substructure screening, its hashed-subgraph
@@ -75,7 +81,8 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
-zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs
+zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
+zig-out/bin/zchem fp --features --chirality mols.smi  # FCFP4 with stereo
 zig-out/bin/zchem sim 'OC(=O)c1ccccc1O' mols.smi
 # 0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
 echo 'C/C=C/[C@H](N)C(=O)O' | zig-out/bin/zchem cip
@@ -88,8 +95,8 @@ OpenSMILES disagree on a stereocentre with a lone pair and one ring-closure
 digit (`C[S@+]1CCCC1C`), and zchem follows OpenSMILES unless told otherwise
 (`ParseOptions.smiles_dialect` in the library; see
 [docs/rdkit-differences.md](docs/rdkit-differences.md)). `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
-unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`)
-similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
+unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`,
+`--tversky A,B`) similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
 of every stereocentre (by atom number, from 0) and stereo double bond (by the
 numbers of its two atoms). `match` filters a
 file by a SMARTS pattern, like `grep`:
@@ -162,6 +169,10 @@ const tpsa = try zchem.descriptors.tpsa(&mol, .{});
 
 const a = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .radius = 2 });
 const similarity = a.tanimoto(&a);
+const fcfp = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .features = true });
+const pairs = try zchem.fingerprint.atom_pair.bitVector(2048, allocator, &mol, .{});
+var torsions = try zchem.fingerprint.torsion.counts(allocator, &mol, .{ .include_chirality = true });
+defer torsions.deinit();
 
 // Pattern tables are compiled once and reused for every molecule.
 var crippen = try zchem.crippen.Model.init(allocator);
@@ -275,9 +286,12 @@ On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 changed molecule, and no canonical SMILES depends on atom order. Descriptors
 agree with RDKit on all of them except for a handful of metal complexes and
 the stereocentre count; Crippen logP and molar refractivity agree on every
-molecule. Morgan and pattern fingerprints are identical for all but 9 metal
-complexes, the hashed-subgraph fingerprint for all but 10 and MACCS keys for
-all but 3 of them. The remaining disagreements are listed in
+molecule. Morgan (also feature Morgan) and pattern fingerprints are
+identical for all but 9 metal complexes, the hashed-subgraph fingerprint for
+all but 10 and MACCS keys for all but 3 of them; atom pairs and torsions for
+all. With chirality, the remaining differences come from reading
+three-coordinate centres with a ring-closure digit and from the few
+molecules whose stereo marks differ. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 `scripts/compare_cip.py` compares CIP descriptors with RDKit's new labeler
