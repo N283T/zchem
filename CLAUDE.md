@@ -259,7 +259,8 @@ system that has no aromatic form; see "Reactions" in
 `docs/rdkit-differences.md`. Normalizer: `differ` and `z_fail` must stay at
 0; `choice` lists molecules where a transform fits at several places and
 each toolkit takes the product that sorts first in its own canonical
-SMILES.
+SMILES. The script takes about ten minutes; `--limit 3000` gives a quick
+check in two.
 
 ## Conventions
 

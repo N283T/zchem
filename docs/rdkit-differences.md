@@ -625,11 +625,11 @@ alike.
 ### Standardization
 
 `zchem.standardize` follows `rdMolStandardize` for the fragment chooser, the
-uncharger and the two parents built from them. RDKit's `cleanup`
-(`MetalDisconnector`, `Normalizer`, `Reionizer`), which its parent functions
-run first unless `skipStandardize` is set and `ChargeParent` runs once more
-at the end, is not implemented (see "Known gaps"). The correspondence is
-therefore:
+uncharger, the two parents built from them and the normalizer. Of RDKit's
+`cleanup` (`MetalDisconnector`, `Normalizer`, `Reionizer`), which its parent
+functions run first unless `skipStandardize` is set and `ChargeParent` runs
+once more at the end, only the normalizer is implemented, as a step of its
+own (see "Known gaps"). The correspondence is therefore:
 
 | zchem | RDKit |
 | --- | --- |
@@ -638,6 +638,7 @@ therefore:
 | `Uncharger.uncharge` | `Uncharger(...).uncharge(mol)` |
 | `fragmentParent` | `FragmentParent(mol, skipStandardize=True)` |
 | `chargeParent` | `Uncharger().uncharge(LargestFragmentChooser().choose(mol))` |
+| `Normalizer.normalize` | `Normalizer().normalize(mol)` |
 | `removeStereo` | `Chem.RemoveStereochemistry(mol)` |
 | `removeIsotopes` | `IsotopeParent(mol, skipStandardize=True)` |
 | `clearAtomMaps` | `atom.SetAtomMapNum(0)` on every atom |
@@ -747,23 +748,245 @@ toolkits keep different fragments of the same size. With `force` and with
 `canonicalOrder=False` nothing is left to choose, and the results are the
 same throughout. No zchem result depends on the atom order.
 
+### Reactions
+
+`zchem.reaction` is a port of RDKit's reaction SMARTS parser and of
+`RunReactants`: the same templates give the same product sets, with the
+same multiplicity (every mapping of a reactant template counts, symmetric
+ones included). What a mapped product atom inherits, which bonds are kept,
+which atoms are carried over or deleted, and the validation of a reaction
+follow RDKit rule by rule. The differences are all in stereochemistry, in
+the places where RDKit's result depends on the order in which atoms happen
+to be written, and in what a "sanitized product" is.
+
+**A stereocentre that loses a neighbour keeps its geometry.** When a
+matched centre goes from four neighbours to three, RDKit keeps the chirality
+tag after striking the lost bond from the atom's bond list. The tag is
+relative to that list with the implicit hydrogen last, so the hydrogen ends
+up where the lost neighbour was only if that neighbour stood at an even
+distance from the end of the list. With `[C:1][Br]>>[C:1]`, RDKit turns
+`F[C@](Cl)(Br)I` into `F[C@H](Cl)I` for 60 of the 120 orders its five atoms
+can be written in and into `F[C@@H](Cl)I` for the other 60. zchem puts the
+hydrogen where the neighbour was: `F[C@@H](Cl)I` for every order. The same
+holds when the neighbour is cut off into another product
+(`[C:1][Br:2]>>[C:1].[Br:2]`) or when a ring is opened at a stereocentre.
+
+**A stereocentre that gains a neighbour keeps its geometry.** In the
+opposite case, a centre with three neighbours and a hydrogen that gets a
+fourth, RDKit strikes the new bond from the product atom's list and keeps
+the tag. Where the new bond stands in that list is decided by how the
+product template is written: `[C:1][O:2]>>[C:1](N)[O:2]` turns `F[C@H](Cl)O`
+into `N[C@](O)(F)Cl`, and the same reaction written
+`[C:1][O:2]>>[C:1]([O:2])N` into `N[C@@](O)(F)Cl`. zchem puts the new
+neighbour where the hydrogen was, `N[C@@](O)(F)Cl`, however the template is
+written. A reaction that means inversion has to say so with marks on both
+sides, as for any other centre.
+
+**A centre the template creates is configured only as far as the template
+determines it.** A chirality mark on a product template atom that has none
+on the reactant side creates a centre. The mark is relative to the template
+atom's neighbours; the product atom then gets the reactant's unmatched
+neighbours as well.
+
+- With two or more neighbours the template does not mention, their order
+  in the reactant decides the configuration in RDKit:
+  `[C:1]=[O:2]>>[C@:1]([OH:2])C#N` gives one enantiomer of
+  `N#CC(O)(F)Cl` for half of the atom orders of `FC(=O)Cl` and the other
+  for the other half. zchem gives the product without a configuration.
+  Map the neighbours (`[C:1](=[O:2])([#6:3])[#6:4]>>[C@:1]([OH:2])([#6:3])([#6:4])C#N`)
+  to get one; that form agrees with RDKit.
+- With one such neighbour the two agree: it comes after the template's
+  neighbours, and an implicit hydrogen after it.
+- A hydrogen written in the bracket takes its place in the order as in
+  SMILES (see "SMARTS chirality reads the same wherever it is written").
+  RDKit only accounts for it on atoms with three template neighbours, so
+  on an atom with two it gives `[C@H:1]([OH:2])C#N` and
+  `N#C[C@H:1][OH:2]`, which describe the same arrangement, opposite
+  products: `C[C@H](O)C#N` and `C[C@@H](O)C#N` from acetaldehyde. zchem
+  gives `C[C@@H](O)C#N` for both, which is what the SMARTS says with the
+  methyl group in the one place left.
+
+**A double bond keeps its configuration when any of its substituents
+does.** RDKit stores the configuration of a double bond relative to one
+neighbour on each end. When that neighbour is not in the product it falls
+back on the other substituent of the same end, which is on the opposite
+side; when the neighbour is in the product but no longer attached, it gives
+up. So `[C:2]-[N:1]>>[N:1].[C:2]` (two products) turns `CC(/N)=N/C` into
+`C/C=N/C`, and `[C:2]-[N:1]>>([N:1].[C:2])` (the same pieces as one product)
+into `CC=NC`; and whether cutting off a substituent costs the configuration
+depends on which of the two substituents RDKit had picked as reference.
+zchem falls back on the other substituent in both cases.
+
+**"No directions written" means unspecified for every reactant.** A double
+bond in a product template with a neighbour written on each end and no `/`
+or `\` gets no configuration (`[C:1][C:2]=[C:3][C:4]>>[C:1][C:2]=[C:3][C:4]`
+turns `C/C=C/CO` into `CC=CCO`; write `[C:2]=[C:3]` without neighbours to
+keep it). RDKit clears a flag on the bond the first time it looks at it,
+which is while it adds the first reactant; if the bond's atoms come from a
+later reactant, the reactant's configuration is copied after all.
+`[C:1][OH:2].[C:5][C:3]=[C:4][C:6]>>[C:1][O:2].[C:5][C:3]=[C:4][C:6]` on
+methanol and `C/C=C/C` keeps the configuration in RDKit, and loses it when
+the two reactant templates are swapped. zchem applies the rule whichever
+reactant the bond comes from.
+
+**Sanitized products are what a reader would give.** `runReactants`
+returns products as RDKit does: not sanitized, template atoms first.
+`sanitizeProduct` (and `zchem react` without `--no-sanitize`) then runs the
+tail of the reader pipeline, not just `SanitizeMol`: hydrogen atoms a
+template created are folded into counts (`[C:1]=[O:2]>>[C:1]([H])[O:2][H]`
+gives `CCO` with three atoms), and stereo marks that describe nothing are
+removed (a tag left on a centre that now has two identical neighbours).
+RDKit's `SanitizeMol` keeps both until the molecule is written and read
+again.
+
+**A bond without an order becomes a zero-order bond.** A product template
+bond that names no order (`@`, or `~` between atoms that were not bonded
+in the reactant) has type `UNSPECIFIED` in RDKit, which is written `~` and
+does not survive a round trip. zchem makes it a zero-order bond (see
+"Zero-order bonds"). Such products are not compared.
+
+Not reproduced, because the result is an error or arbitrary in RDKit:
+
+- RDKit raises an exception out of `RunReactants` for some inconsistent
+  templates (a map number that occurs twice in the products with
+  neighbours that occur once, so that there are fewer copies of one end of
+  a bond than of the other). zchem adds the bonds it has both ends for.
+- Where a product atom writes two different charges, hydrogen counts or
+  isotopes (`[N+,N-:1]`), both count one validation warning and take the
+  first; which one is first is decided by walking the expression tree
+  breadth first, and zchem's tree need not have the shape of RDKit's.
+- A product atom whose bracket starts with a bare isotope (`[13&C:1]`) has
+  no element in RDKit and takes the reactant's; zchem reads it like
+  `[13C:1]`.
+
+Kept as RDKit has them, although they may surprise:
+
+- An atom keeps the hydrogen count it was written with when the reaction
+  does not change its number of bonds in the templates. `[C@:1][OH:2]>>[C:1]=[O:2]`
+  fails on `C[C@H](O)CC` (the carbon keeps its one hydrogen and has five
+  bonds), and an unmatched atom written in brackets that loses a matched
+  neighbour becomes a radical. Write the count in the product template
+  (`[CH0:1]`) or leave the hydrogens to the valence model by changing the
+  number of template bonds.
+- The hydrogen count, charge and isotope a product atom writes are
+  collected from anywhere in its expression, negation ignored: `[N;!H0:1]`
+  in a product sets the count to zero.
+- `[#6:1]`, `[C:1]` and `[c:1]` in a product name an element and an
+  aromaticity; `[*:1]`, `[C,N:1]`, `[!C:1]` and `[D2C:1]` (anything whose
+  bracket does not start with an element) take both from the reactant.
+  Nothing is inherited when the element changes.
+- An aromatic bond makes its atoms aromatic, so a ring atom matched as
+  `[#6:1]` is aromatic again in the product through the ring bonds that
+  are carried over.
+- Chirality marks on template atoms with fewer than three neighbours are
+  compared as written (`@` against `@@`), without regard to the order of
+  the neighbours.
+- At most 1,000 matches per reactant and 1,000 product sets
+  (`RunOptions.max_products`).
+
+One more thing is the same in both and looks like a difference when
+results are compared: a reaction can leave aromatic bonds on a ring system
+that has no aromatic form (`([#6:1].[#6:2])>>[#6:1]-[#6:2]` bonds two atoms
+of a benzene ring to each other). Sanitization then has several Kekule
+structures to choose from that are different molecules, and both toolkits
+choose by atom order.
+
+`scripts/compare_reactions.py` runs 524 reaction SMARTS in both
+toolkits: named reactions written for the test (amide coupling, ester
+hydrolysis, Suzuki coupling, reductive amination, SN2 with inversion and
+retention, Diels-Alder, deprotections, ring closures and openings),
+RDKit's normalization transforms, the RECAP, BRICS and heterocycle
+enumeration reactions of its Python package, and every reaction SMARTS in
+its reaction tests. The reactants are CCD molecules that match, and product
+sets are compared as multisets of RDKit canonical SMILES.
+
+Of the 524, both toolkits reject 64 (strings from the tests that are not
+valid reaction SMARTS) and read 460; they count the same validation errors
+and warnings for every one, 6 of them invalid. 326 have matching molecules
+in the CCD. With up to 40 reactant tuples each:
+
+| | reaction/reactant pairs |
+| --- | --- |
+| compared (175,392 product sets) | 11,707 |
+| same multiset of product sets | 11,293 |
+| differ in stereo RDKit sets by one of the order-dependent rules above (`rd_rule`) | 373 |
+| RDKit's result changes when the reactant's atoms are renumbered (`rd_order`) | 3 |
+| a product RDKit cannot sanitize (`rd_unreadable`) | 38 |
+| anything else (`differ`, `stereo`, `z_fail`) | 0 |
+
+For the 373 the script checks the explanation: it inverts or clears, in
+RDKit's product, exactly the centres and bonds the rules above are about
+(a matched centre whose number of neighbours changes, and so on) and
+requires zchem's product among the results. All of them are centres that
+gain or lose a neighbour, mostly through test reactions that join or cut
+arbitrary carbon atoms (`[C:1].[C:2]>>[C:1][C:2]`), and a few double bonds
+that lose their reference. The 3 are polyenes in which the reaction makes
+one double bond unspecified while its neighbours keep their configuration;
+RDKit gives different products for different atom orders of the same
+reactant there (the script tries six), so it is no reference. The 38 are
+one test reaction, `[O:1].[H+]>>[O:1]->[H+]`: a dative bond to a
+proton, which RDKit does not accept and zchem does.
+
+Left out are 86 pairs for which RDKit stops at its limit of 1,000 product
+sets (which sets it has by then depends on the order of the matches) and
+400 with a product bond of unspecified order. No zchem result changes when
+the reactants are written in another atom order, except in the Kekule
+structure of 4 products of the kind described above.
+
+### Standardization: the normalizer
+
+`standardize.Normalizer` is RDKit's `Normalizer` with its 22 default
+transforms, run through `zchem.reaction` by RDKit's procedure
+(`Normalizer::normalize`): fragment by fragment, the first transform that
+changes the fragment into something new is applied and the list started
+over, up to 200 times; applying a transform means running it up to 20 times
+on its own product. Two points differ:
+
+- **The result is sanitized**, as for the uncharger (see "Standardization").
+- **Where a transform fits at several places with different results, each
+  toolkit takes the product whose own canonical SMILES sorts first.** The
+  transform is then applied again to that product, so places that do not
+  compete are all rewritten whichever comes first. Places that compete for
+  the same atoms are not: a guanidine written as a carbocation,
+  `NC(=O)[C@@H](N)CCCN[C+](N)N`, fits "C/S+N to C/S=N+" with any of its
+  three nitrogens taking the double bond, and RDKit ends at
+  `NC(=O)[C@@H](N)CCC[NH+]=C(N)N` where zchem ends at
+  `NC(=[NH2+])NCCC[C@H](N)C(N)=O`: two forms of the same cation, each a
+  fixed point of the other toolkit's normalizer. Neither result depends on
+  the atom order.
+
+`scripts/compare_reactions.py` compares the two normalizers on the CCD
+(49,230 molecules) and on 2,003 inputs made for the purpose: a list of
+charged and odd forms, and CCD molecules in which a group was rewritten
+into a form the normalizer changes back (pentavalent nitro groups,
+sulfoxides and sulfones in either form, N-oxides, azides, zwitterionic
+amides and vinylogous amides, cations moved to the other nitrogen of an
+amidine, carbocations next to nitrogen). RDKit's normalizer changes 1,614
+of the 51,233; zchem gives the same molecule for all but 2, which are the
+guanidine above and a cyclic one of the same kind.
+
 ## Known gaps (not intended)
 
 - Standardization stops short of RDKit's `cleanup`: there is no
-  `Normalizer` (functional groups rewritten by reaction transforms: nitro
-  groups, sulfoxides, charge recombination), no `MetalDisconnector`, no
-  `Reionizer`, no `FragmentRemover` (salt and solvent patterns) and no
-  tautomer canonicalization. The first and the last need a reaction engine,
-  which zchem does not have yet; `superParent` and `tautomerParent` are
-  therefore missing too. See "Standardization" for what the existing
+  `MetalDisconnector`, no `Reionizer`, no `FragmentRemover` (salt and
+  solvent patterns) and no tautomer canonicalization; `superParent` and
+  `tautomerParent` are therefore missing too, and the parents do not run
+  the normalizer themselves. See "Standardization" for what the existing
   functions correspond to.
+- Reactions: products have no coordinates, enhanced stereo groups and
+  non-tetrahedral stereo are not carried, there is no reaction SMILES or
+  RXN file reader, no reaction writer, and no counterpart of RDKit's
+  in-place `RunReactantInPlace`, of protected atoms, of
+  `ReduceProductToSideChains` or of the enumeration tools built on
+  reactions.
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
 - CIP descriptors exist for tetrahedral centres and double bonds only: no
   M/P for allenes and atropisomers, no descriptors for other geometries.
   The `zchem cip` command reads SMILES only.
-- CXSMILES extensions, reaction SMILES and reaction SMARTS are not parsed.
-- SMARTS: component-level grouping (`(C).(C)`) is not supported (RDKit does
-  not support it outside reactions either). Non-tetrahedral chirality
+- CXSMILES extensions and reaction SMILES are not parsed.
+- SMARTS: component-level grouping (`(C).(C)`) is only supported for the
+  templates of a reaction (RDKit does not support it outside reactions
+  either). Non-tetrahedral chirality
   classes in a pattern are accepted and ignored. Explicit `[#1]` atoms in a
   pattern only match hydrogens that are atoms of the target; there is no
   equivalent of RDKit's `mergeQueryHs` yet, which patterns written that way

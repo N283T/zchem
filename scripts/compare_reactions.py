@@ -12,46 +12,71 @@ reactants taken from the SMILES file:
 - named reactions written for this test (amide coupling, ester hydrolysis,
   Suzuki coupling, reductive amination, SN2 with inversion, Diels-Alder,
   deprotections, ring closures and openings, ...);
-- RDKit's normalization transforms, and the reaction collections of its
-  Python package (RECAP, BRICS, Murcko scaffolds, heterocycle enumeration);
-- with `--rdkit-src`, every string in RDKit's reaction tests
-  (`testReaction.cpp`, `catch_tests.cpp`, `testReactionWrapper.py`) that
-  RDKit reads as reaction SMARTS, read from the release matching the
-  installed package when the checkout has it.
+- the reaction collections of RDKit's Python package (RECAP, BRICS,
+  heterocycle enumeration);
+- with `--rdkit-src`, RDKit's normalization transforms and every string in
+  its reaction tests (`testReaction.cpp`, `catch_tests.cpp`,
+  `testReactionWrapper.py`) that RDKit reads as reaction SMARTS, taken from
+  the release matching the installed package when the checkout has it.
 
-For each reaction molecules of the file that match a reactant template
-are used, picked in a fixed pseudo-random order (`--per-reaction` tuples; for several reactants the
-matching molecules are paired up in order). Reactions RDKit reads as invalid
-(`Validate` reports errors) are checked for zchem rejecting them too.
+For each reaction, molecules of the file that match a reactant template are
+used, picked in a fixed pseudo-random order (`--per-reaction` tuples; for
+several reactants the matching molecules are paired up; `--seed` gives
+another choice). Reactant tuples for which RDKit raises an exception, stops
+at its limit of 1000 product sets, or makes a product with a bond of
+unspecified order are left out and counted.
 
 Both results are multisets of product sets. A product set is brought to
 RDKit canonical SMILES: RDKit's products sanitized, written, read back and
-written again; zchem's output read by RDKit. The comparison is per
+written again; zchem's output read by RDKit. One line of counts, per
 reaction and reactant tuple:
 
     same           the multisets agree
-    differ         they do not: must be explained
-    stereo         they agree once stereo is left out
+    differ         they do not: must be 0
+    stereo         they agree once stereo is left out: must be 0
+    rd_rule        the difference is at stereo that RDKit sets by a rule
+                   which depends on the order of atoms, and nowhere else:
+                   a matched stereocentre that gains or loses a neighbour, a
+                   centre created by the template with neighbours the
+                   template does not mention, a double bond whose reference
+                   atom leaves, a double bond the template writes without
+                   directions in a reactant that is not the first (see
+                   "Reactions" in docs/rdkit-differences.md). Checked by
+                   changing exactly those centres and bonds in RDKit's
+                   product and comparing again.
+    rd_order       RDKit's own result changes when the atoms of the
+                   reactants are renumbered (`--variants` tries)
+    rd_template    RDKit's own result changes when the atoms of the
+                   templates are written in another order
     rd_unreadable  RDKit's product cannot be sanitized or its SMILES cannot
                    be read back, and zchem made a valid molecule of that
                    product set, or left it out too (counted as same)
-    z_fail         zchem could not sanitize a product that RDKit could
+    z_fail         zchem could not sanitize a product that RDKit could:
+                   must be 0
     dialect        the SMILES zchem wrote is read differently by RDKit (a
-                   three-coordinate centre with a ring-closure digit, see
-                   docs/rdkit-differences.md); not a difference in the
-                   reaction
-
-`parse` counts reactions only one toolkit accepts, `validate` reactions
-for which the two count different numbers of validation errors or warnings
-(`zchem react --check` against `rxn.Validate()`).
+                   three-coordinate centre with a ring-closure digit); not a
+                   difference in the reaction
+    self           zchem's result changes when the reactants are written in
+                   another atom order: must be 0
+    self_kekule    the same, but only in the Kekule structure given to
+                   aromatic bonds on a ring system that has no aromatic form
+    parse          reactions only one toolkit accepts: must be 0
+    validate       reactions for which the two count different numbers of
+                   validation errors or warnings (`zchem react --check`
+                   against `rxn.Validate()`): must be 0
 
 Normalizer. `rdMolStandardize.Normalizer().normalize` against
-`zchem standardize --normalize` on every molecule of the file and on a list
-of charged and odd inputs. Columns: `same`, `differ`, `stereo`,
-`rd_unreadable`, `z_fail` as above, and `choice`: both toolkits applied the
-same transforms but, where a transform fits at several places with
-different results, RDKit takes the product whose RDKit SMILES sorts first
-and zchem the one whose zchem SMILES sorts first.
+`zchem standardize --normalize` on every molecule of the file, on a list of
+charged and odd inputs, and on molecules of the file in which a group was
+rewritten into a form the normalizer changes back (nitro groups with a
+pentavalent nitrogen, sulfoxides either way, zwitterionic amides, shifted
+cations; `--per-denormalization` of each kind). Columns: `same`, `differ`,
+`stereo`, `rd_unreadable`, `z_fail`, `dialect` as above, and `choice`: a
+transform fits at several places that compete for the same atoms, RDKit
+took the product whose RDKit SMILES sorts first and zchem the one whose
+zchem SMILES sorts first (same formula and charge, and zchem's result is a
+molecule RDKit's normalizer leaves alone). `differ`, `stereo` and `z_fail`
+must be 0.
 
 Molecules whose plain round trip already differs between the toolkits are
 left out (see compare_rdkit.py).
@@ -59,9 +84,10 @@ left out (see compare_rdkit.py).
 Details go to `OUT/STEM.reactions.tsv` and `OUT/STEM.normalize.tsv`.
 
 Usage:
-    uv run scripts/compare_reactions.py FILE.smi [--brief] [--limit N]
-        [--per-reaction K] [--rdkit-src DIR] [--no-normalize] [--no-reactions]
-        [--zchem PATH] [--out DIR]
+    uv run scripts/compare_reactions.py FILE.smi [--rdkit-src DIR] [--brief]
+        [--limit N] [--per-reaction K] [--seed N] [--variants N]
+        [--per-denormalization N] [--no-reactions] [--no-normalize]
+        [--show N] [--zchem PATH] [--out DIR]
 """
 
 from __future__ import annotations
@@ -366,7 +392,6 @@ def strings_of(source: str) -> list[str]:
 def package_reactions() -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     from rdkit.Chem import BRICS, EnumerateHeterocycles, Recap
-    from rdkit.Chem.Scaffolds import MurckoScaffold
 
     for i, sma in enumerate(Recap.reactionDefs):
         out.append((f"Recap {i}", sma))
@@ -387,9 +412,6 @@ def package_reactions() -> list[tuple[str, str]]:
                     f"[$({ea}):1]-[{g1}*].[$({eb}):2]-[{g2}*]>>[*:1]{bond}[*:2]",
                 )
             )
-    for i, sma in enumerate(MurckoScaffold.murckoTransforms):
-        if isinstance(sma, str):
-            out.append((f"Murcko {i}", sma))
     for i, rxn in enumerate(EnumerateHeterocycles.GetHeterocycleReactionSmarts()):
         out.append((f"heterocycle {i}", rxn.SMARTS))
     return out
@@ -732,12 +754,12 @@ def load_molecules(path: Path, limit: int, zchem: str, tmp: Path) -> tuple[list[
     return out, skipped
 
 
-def choose_tuples(rxn, mols: list[Molecule], per_reaction: int) -> list[tuple[int, ...]]:
+def choose_tuples(rxn, mols: list[Molecule], per_reaction: int, seed: int) -> list[tuple[int, ...]]:
     templates = list(rxn.GetReactants())
     pools: list[list[int]] = []
     # A different walk through the file for every template, so that the
     # reactants are not always its first molecules.
-    rng = random.Random(len(templates) * 1000 + sum(t.GetNumAtoms() for t in templates))
+    rng = random.Random(seed * 1000003 + len(templates) * 1000 + sum(t.GetNumAtoms() for t in templates))
     for templ in templates:
         pool = []
         order = list(range(len(mols)))
@@ -867,7 +889,7 @@ def compare_reactions(args, mols: list[Molecule], tmp: Path, out_dir: Path, stem
         if n_errors > 0:
             counts["invalid"] += 1
             continue
-        tuples = choose_tuples(rxn, mols, args.per_reaction)
+        tuples = choose_tuples(rxn, mols, args.per_reaction, args.seed)
         if not tuples:
             counts["no_reactants"] += 1
             continue
@@ -1094,7 +1116,7 @@ def compare_normalizer(args, mols, tmp: Path, out_dir: Path, stem: str) -> bool:
     if not args.brief:
         for row in details[: args.show]:
             print("  " + " | ".join(row))
-    return counts["differ"] == 0 and counts["z_fail"] == 0
+    return all(counts[c] == 0 for c in ("differ", "stereo", "z_fail"))
 
 
 def main() -> int:
@@ -1103,6 +1125,7 @@ def main() -> int:
     parser.add_argument("--brief", action="store_true", help="only print the counts")
     parser.add_argument("--limit", type=int, default=0, help="read at most N molecules")
     parser.add_argument("--per-reaction", type=int, default=40, help="reactant tuples per reaction")
+    parser.add_argument("--seed", type=int, default=0, help="another choice of reactants")
     parser.add_argument(
         "--rdkit-src",
         type=Path,

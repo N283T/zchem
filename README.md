@@ -407,6 +407,34 @@ CCD molecule and 264 salts (hexafluorophosphates) are molecules RDKit's
 uncharger turns into something with an impossible valence and zchem leaves
 charged. No zchem result depends on the atom order.
 
+`scripts/compare_reactions.py` runs reaction SMARTS in zchem and in RDKit on
+molecules that match them and compares the product sets, and does the same
+for the normalizer:
+
+```bash
+uv run scripts/compare_reactions.py molecules.smi --rdkit-src ~/src/rdkit
+```
+
+The reactions are 87 named ones written for the test (amide coupling, ester
+hydrolysis, Suzuki coupling, reductive amination, SN2 with inversion,
+Diels-Alder, deprotections, ring closures and openings), RDKit's 22
+normalization transforms, the RECAP, BRICS and heterocycle reactions of its
+Python package and every reaction SMARTS in its reaction tests: 524 in all,
+of which both toolkits read 460 and reject 64. On the CCD, 11,707 pairs of
+a reaction and its reactants give 175,392 product sets. For 11,293 pairs the
+two toolkits give the same multiset of product sets. The rest are 373 pairs
+where a stereocentre gains or loses a neighbour, or a double bond loses the
+neighbour its configuration was stored against: RDKit's result there
+depends on the order in which the reactant's atoms or the templates are
+written, zchem's does not; 3 pairs where RDKit gives different products
+for different atom orders of the reactant; and 38 where RDKit cannot
+sanitize its own product. No pair differs otherwise, and no zchem result
+depends on the atom order. The normalizer gives the same molecule as
+RDKit's for 51,231 of 51,233 inputs (the CCD and 2,003 charged or
+denormalized forms); in the other two a transform fits at competing places
+and each toolkit takes the product that sorts first in its own canonical
+SMILES. See "Reactions" in [docs/rdkit-differences.md](docs/rdkit-differences.md).
+
 ## Performance
 
 Reading, perceiving and writing canonical SMILES for the 49,540 CCD
