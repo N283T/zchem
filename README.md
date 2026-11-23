@@ -105,6 +105,13 @@ instead of copying it.
   with wedges, charges, isotopes and an optional substructure highlight
 
   ![estradiol, drawn by zchem](docs/estradiol.svg)
+- Filter catalogs (`zchem.filter_catalog`, `zchem filter`): RDKit's built-in
+  PAINS, BRENK, NIH, ZINC and ChEMBL structural-alert sets, compiled once
+  and matched against many molecules, with the matched atoms
+- Diversity picking and clustering (`zchem.diversity`, `zchem pick`,
+  `zchem cluster`): the MaxMin picker (random or given first picks) and
+  Butina clustering, over fingerprints or any distance, with bulk Tanimoto
+  and Dice similarity and condensed distance matrices
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
@@ -125,6 +132,9 @@ zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file
+zig-out/bin/zchem filter --catalog pains,brenk mols.smi   # matched filter entries, | separated
+zig-out/bin/zchem pick --n 100 --seed 1 mols.smi      # MaxMin diverse subset (Morgan, 1 - Tanimoto)
+zig-out/bin/zchem cluster --cutoff 0.4 mols.smi       # Butina clusters, one per line
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
 zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
 zig-out/bin/zchem fp --features --chirality mols.smi  # FCFP4 with stereo
@@ -461,6 +471,14 @@ RDKit-canonical SMILES: 26 of 49,268 differ, 25 of them metal complexes and
 one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
 scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
 `MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
+
+`scripts/compare_filters.py` compares the 13 built-in filter sets with RDKit
+2026.09.2's `FilterCatalog` on the 47,885 organic CCD molecules of up to 70
+heavy atoms (no metals): the entry names matched by every molecule are
+identical for every set (1,585 patterns, all parsed). MaxMin picks from a
+pool of 20,000 (several seeds, with and without given first picks) and
+Butina clusters of 3,000 (three cutoffs, with and without `reordering`) are
+identical to RDKit's `LazyBitVectorPick` and `Butina.ClusterData`.
 
 `scripts/compare_mordred.py` compares `zchem mordred` with mordredcommunity
 2.0.7 (RDKit 2026.09.2). On a random sample of 10,000 CCD molecules all 1,613

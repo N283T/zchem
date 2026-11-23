@@ -23,6 +23,9 @@ const usage_text =
     \\  zchem embed [options] [FILE]
     \\  zchem uff [options] [FILE.sdf]
     \\  zchem mcs [options] [FILE]
+    \\  zchem filter [--catalog NAMES] [FILE]
+    \\  zchem pick --n N [options] [FILE]
+    \\  zchem cluster --cutoff X [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -70,6 +73,24 @@ const usage_text =
     \\  mcs      Find the maximum common substructure of all molecules of the
     \\           file and write it as one line: SMARTS, number of atoms and
     \\           number of bonds, separated by tabs.
+    \\  filter   Write the names of the filter catalog entries (PAINS, BRENK,
+    \\           NIH, ZINC, ChEMBL structural alerts) each molecule matches,
+    \\           separated by vertical bars, then a tab and the input line.
+    \\           --catalog takes pains, pains_a, pains_b, pains_c, brenk, nih,
+    \\           zinc, chembl (all seven sets), one ChEMBL set (chembl_glaxo,
+    \\           chembl_dundee, chembl_bms, chembl_surechembl, chembl_mlsmr,
+    \\           chembl_inpharmatica, chembl_lint) or all, several separated
+    \\           by commas; default all.
+    \\  pick     Pick N diverse molecules (MaxMin on Morgan fingerprints and
+    \\           1 - Tanimoto) and write the line number and the input line
+    \\           of each, in pick order. --seed S seeds the random first
+    \\           pick (default 0), --first L1,L2 gives the first picks as
+    \\           line numbers; --radius and --size as for fp.
+    \\  cluster  Butina clustering of the molecules by 1 - Tanimoto of
+    \\           their Morgan fingerprints: one line per cluster with the
+    \\           line numbers of its members, the centroid first.
+    \\           --cutoff X is the largest distance of neighbours,
+    \\           --reordering updates neighbour counts after each cluster.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -344,7 +365,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -423,6 +444,9 @@ fn run(init: std.process.Init) !u8 {
         .embed => embedCommand(&cli),
         .uff => uffCommand(&cli),
         .mcs => mcs(&cli),
+        .filter => filterCommand(&cli),
+        .pick => pickCommand(&cli),
+        .cluster => clusterCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -2323,5 +2347,178 @@ fn mcs(cli: *Cli) !u8 {
     try cli.stdout.print("{s}\t{d}\t{d}", .{ result.smarts, result.num_atoms, result.num_bonds });
     if (result.canceled) try cli.stdout.writeAll("\tcanceled");
     try cli.stdout.writeByte('\n');
+    return status;
+}
+
+// ---------------------------------------------------------------------------
+
+const Filter = struct {
+    catalog: *const zchem.filter_catalog.Catalog,
+
+    fn molecule(self: *const Filter, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const found = try self.catalog.matches(allocator, m);
+        for (found.items, 0..) |item, i| {
+            if (i > 0) try out.writeByte('|');
+            try out.writeAll(item.entry.name);
+        }
+        try out.writeByte('\t');
+        try out.writeAll(line.text);
+        try out.writeByte('\n');
+    }
+
+    fn failed(_: *const Filter, line: Line, out: *Io.Writer) !void {
+        try out.print("\t{s}\n", .{line.text});
+    }
+};
+
+/// Adds the sets named by one `--catalog` item; false if it names none.
+fn addCatalogSets(sets: *std.ArrayList(zchem.filter_catalog.Id), gpa: std.mem.Allocator, name: []const u8) !bool {
+    const fc = zchem.filter_catalog;
+    if (std.mem.eql(u8, name, "all")) {
+        try sets.appendSlice(gpa, &fc.all);
+    } else if (std.mem.eql(u8, name, "pains")) {
+        try sets.appendSlice(gpa, &fc.pains);
+    } else if (std.mem.eql(u8, name, "chembl")) {
+        try sets.appendSlice(gpa, &fc.chembl);
+    } else if (std.meta.stringToEnum(fc.Id, name)) |id| {
+        try sets.append(gpa, id);
+    } else return false;
+    return true;
+}
+
+fn filterCommand(cli: *Cli) !u8 {
+    const gpa = cli.init.gpa;
+    var sets: std.ArrayList(zchem.filter_catalog.Id) = .empty;
+    defer sets.deinit(gpa);
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--catalog")) {
+            const text = try cli.value("a catalog name", option);
+            var names = std.mem.splitScalar(u8, text, ',');
+            while (names.next()) |name| {
+                if (!try addCatalogSets(&sets, gpa, name)) return cli.fail("unknown catalog '{s}'", .{name});
+            }
+        } else return cli.unknownOption(option);
+    }
+    if (sets.items.len == 0) try sets.appendSlice(gpa, &zchem.filter_catalog.all);
+    var catalog = try zchem.filter_catalog.Catalog.init(gpa, sets.items);
+    defer catalog.deinit();
+    var handler: Filter = .{ .catalog = &catalog };
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
+}
+
+/// Morgan bit vectors of every molecule that parses, with the input lines.
+const FingerprintSet = struct {
+    gpa: std.mem.Allocator,
+    options: FpOptions,
+    words: std.ArrayList(u64) = .empty,
+    line_numbers: std.ArrayList(usize) = .empty,
+    texts: std.ArrayList([]const u8) = .empty,
+
+    fn molecule(self: *FingerprintSet, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, _: *Io.Writer) !void {
+        const n_words = zchem.fingerprint.wordCount(self.options.size);
+        const words = try allocator.alloc(u64, n_words);
+        try zchem.fingerprint.morganBits(allocator, m, self.options.morgan, self.options.size, words);
+        try self.words.appendSlice(self.gpa, words);
+        try self.line_numbers.append(self.gpa, line.number);
+        try self.texts.append(self.gpa, try self.gpa.dupe(u8, line.text));
+    }
+
+    fn failed(_: *FingerprintSet, _: Line, _: *Io.Writer) !void {}
+
+    fn deinit(self: *FingerprintSet) void {
+        for (self.texts.items) |t| self.gpa.free(t);
+        self.texts.deinit(self.gpa);
+        self.line_numbers.deinit(self.gpa);
+        self.words.deinit(self.gpa);
+    }
+
+    fn vectors(self: *const FingerprintSet) zchem.diversity.BitVectors {
+        return .{ .n_words = zchem.fingerprint.wordCount(self.options.size), .words = self.words.items };
+    }
+};
+
+fn pickCommand(cli: *Cli) !u8 {
+    const gpa = cli.init.gpa;
+    var set: FingerprintSet = .{ .gpa = gpa, .options = .{} };
+    defer set.deinit();
+    var count: ?u32 = null;
+    var seed: u32 = 0;
+    var first_lines: std.ArrayList(usize) = .empty;
+    defer first_lines.deinit(gpa);
+    while (try cli.nextOption(1)) |option| {
+        if (try set.options.parse(cli, option)) continue;
+        if (std.mem.eql(u8, option, "--n")) {
+            count = try cli.intValue(u32, "number of molecules", option);
+        } else if (std.mem.eql(u8, option, "--seed")) {
+            seed = try cli.intValue(u32, "seed", option);
+        } else if (std.mem.eql(u8, option, "--first")) {
+            const text = try cli.value("line numbers", option);
+            var parts = std.mem.splitScalar(u8, text, ',');
+            while (parts.next()) |part| {
+                const n = std.fmt.parseInt(usize, part, 10) catch return cli.fail("invalid line number '{s}'", .{part});
+                try first_lines.append(gpa, n);
+            }
+        } else return cli.unknownOption(option);
+    }
+    const n = count orelse return cli.fail("--n is required", .{});
+    try set.options.prepare(gpa);
+    defer set.options.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &set);
+
+    const vectors = set.vectors();
+    const pool: u32 = @intCast(vectors.len());
+    var first: std.ArrayList(u32) = .empty;
+    defer first.deinit(gpa);
+    for (first_lines.items) |ln| {
+        const idx = std.mem.indexOfScalar(usize, set.line_numbers.items, ln) orelse
+            return cli.fail("--first: line {d} has no molecule", .{ln});
+        try first.append(gpa, @intCast(idx));
+    }
+    const distance = zchem.diversity.Distance.tanimoto(&vectors);
+    const picks = zchem.diversity.maxMinPick(gpa, distance, pool, n, .{ .first_picks = first.items, .seed = seed }) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.EmptyPool => return cli.fail("no molecules to pick from", .{}),
+        error.PickSizeTooLarge => return cli.fail("--n {d} is more than the {d} molecules", .{ n, pool }),
+        error.FirstPickOutOfRange => unreachable,
+    };
+    defer gpa.free(picks);
+    for (picks) |p| try cli.stdout.print("{d}\t{s}\n", .{ set.line_numbers.items[p], set.texts.items[p] });
+    return status;
+}
+
+fn clusterCommand(cli: *Cli) !u8 {
+    const gpa = cli.init.gpa;
+    var set: FingerprintSet = .{ .gpa = gpa, .options = .{} };
+    defer set.deinit();
+    var cutoff: ?f64 = null;
+    var options: zchem.diversity.ButinaOptions = .{};
+    while (try cli.nextOption(1)) |option| {
+        if (try set.options.parse(cli, option)) continue;
+        if (std.mem.eql(u8, option, "--cutoff")) {
+            const text = try cli.value("a distance", option);
+            cutoff = std.fmt.parseFloat(f64, text) catch return cli.fail("invalid cutoff '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--reordering")) {
+            options.reordering = true;
+        } else return cli.unknownOption(option);
+    }
+    const limit = cutoff orelse return cli.fail("--cutoff is required", .{});
+    try set.options.prepare(gpa);
+    defer set.options.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &set);
+
+    const vectors = set.vectors();
+    const distance = zchem.diversity.Distance.tanimoto(&vectors);
+    var clusters = try zchem.diversity.butina(gpa, vectors.len(), distance, limit, options);
+    defer clusters.deinit();
+    for (0..clusters.len()) |i| {
+        for (clusters.get(i), 0..) |member, k| {
+            if (k > 0) try cli.stdout.writeByte(' ');
+            try cli.stdout.print("{d}", .{set.line_numbers.items[member]});
+        }
+        try cli.stdout.writeByte('\n');
+    }
     return status;
 }
