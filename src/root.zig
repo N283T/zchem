@@ -20,7 +20,8 @@
 //! Molfiles work the same way through `parseMolfile` and `writeMolfile`; SD
 //! files are read with `SdfReader` and written with `SdfWriter`. `buildMol`
 //! takes atom and bond tables directly, and `ccd` reads chemical components
-//! in the wwPDB dictionary format.
+//! in the wwPDB dictionary format. `xyz`, `mol2` and `pdb` read and write
+//! those formats; `determine_bonds` finds bonds from 3D coordinates.
 
 const std = @import("std");
 
@@ -64,6 +65,19 @@ pub const forcefield = @import("forcefield.zig");
 pub const embed = @import("embed.zig");
 pub const mordred = @import("mordred.zig");
 pub const mcs = @import("mcs.zig");
+pub const diversity = @import("diversity.zig");
+pub const filter_catalog = @import("filter_catalog.zig");
+pub const sascore = @import("sascore.zig");
+pub const rules = @import("rules.zig");
+pub const features = @import("features.zig");
+/// Superposition and RMSD (`align.zig`; `align` is a keyword).
+pub const alignment = @import("align.zig");
+pub const small_eigen = @import("small_eigen.zig");
+pub const descriptors3d = @import("descriptors3d.zig");
+pub const determine_bonds = @import("determine_bonds.zig");
+pub const xyz = @import("xyz.zig");
+pub const mol2 = @import("mol2.zig");
+pub const pdb = @import("pdb.zig");
 pub const fragment = @import("fragment.zig");
 pub const brics = @import("brics.zig");
 pub const recap = @import("recap.zig");

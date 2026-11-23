@@ -78,6 +78,9 @@ instead of copying it.
   geometry, cis/trans from atom positions, SD data fields
 - Molfile and SD file writing (V2000, V3000 where needed), kekulized, with
   wedge bonds derived from the stereo
+- XYZ, Tripos Mol2 and PDB (small molecules) reading and writing; bonds,
+  bond orders and charges from 3D coordinates (`zchem.determine_bonds`,
+  after RDKit's `rdDetermineBonds` and xyz2mol, independent of atom order)
 - 2D coordinate generation: ring systems from regular polygons, chains as a
   zigzag, cis/trans double bonds drawn as marked, a clean-up pass for
   collisions. A molecule without coordinates (read from SMILES) is drawn
@@ -86,6 +89,13 @@ instead of copying it.
   atoms, distance geometry with the stereo of the input enforced and
   checked, then a UFF optimization; what RDKit's `EmbedMolecule` and
   `UFFOptimizeMolecule` do, without the torsion-angle preferences of ETKDG
+- Conformer sets, alignment and shape (`zchem.embed.embedMultiple`,
+  `zchem.alignment`, `zchem.descriptors3d`, `zchem embed --all`,
+  `zchem rms`, `zchem desc3d`, `zchem addhs`): several conformers per
+  molecule pruned by symmetry-aware RMSD, superposition and RMSD as in
+  RDKit's `AlignMol`, `GetBestRMS` and `CalcRMS`, RDKit's 3D descriptors
+  (PMI, NPR, radius of gyration, PBF and the rest), and hydrogens placed on
+  existing coordinates (`hydrogens.addHsWithCoords`)
 - The Universal Force Field (`zchem.forcefield.uff`, `zchem uff`): RDKit's
   atom typing and terms, with energies that agree with RDKit's to 10^-3
   kcal/mol, analytic gradients and a BFGS minimizer
@@ -112,6 +122,21 @@ instead of copying it.
   with wedges, charges, isotopes and an optional substructure highlight
 
   ![estradiol, drawn by zchem](docs/estradiol.svg)
+- Filter catalogs (`zchem.filter_catalog`, `zchem filter`): RDKit's built-in
+  PAINS, BRENK, NIH, ZINC and ChEMBL structural-alert sets, compiled once
+  and matched against many molecules, with the matched atoms
+- Diversity picking and clustering (`zchem.diversity`, `zchem pick`,
+  `zchem cluster`): the MaxMin picker (random or given first picks) and
+  Butina clustering, over fingerprints or any distance, with bulk Tanimoto
+  and Dice similarity and condensed distance matrices
+- Chemical features (`zchem.features`, `zchem features`): RDKit's feature
+  definition files, with `BaseFeatures.fdef` built in (donors, acceptors,
+  ionizable groups, aromatic rings, hydrophobes), their atoms and, with
+  coordinates, their positions
+- Drug-likeness rules (`zchem.rules`, `zchem rules`): Lipinski, Veber,
+  Ghose, Egan, Muegge, lead-like and the rule of three, each with the
+  criteria it fails; and the synthetic accessibility score of Ertl and
+  Schuffenhauer (`zchem.sascore`, `zchem sascore`)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
@@ -132,6 +157,9 @@ zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file
+zig-out/bin/zchem filter --catalog pains,brenk mols.smi   # matched filter entries, | separated
+zig-out/bin/zchem pick --n 100 --seed 1 mols.smi      # MaxMin diverse subset (Morgan, 1 - Tanimoto)
+zig-out/bin/zchem cluster --cutoff 0.4 mols.smi       # Butina clusters, one per line
 zig-out/bin/zchem brics mols.smi                      # BRICS fragments; --all-nodes, --break
 zig-out/bin/zchem recap mols.smi                      # RECAP leaves; --all
 zig-out/bin/zchem stereoisomers mols.smi              # unassigned stereo enumerated
@@ -177,8 +205,23 @@ zig-out/bin/zchem convert ligands.sdf -o clean.sdf    # read, perceive, write ba
 zig-out/bin/zchem convert --in smi --out sdf < molecules.smi > molecules.sdf
 ```
 
+XYZ, Tripos Mol2 and PDB files (small molecules: `HETATM`/`ATOM` and
+`CONECT` records) are read and written too. XYZ files have no bonds: they
+are found from the distances, and bond orders and charges for the net
+charge given with `--charge` (default 0, `auto` for as few charges as
+possible), as RDKit's `rdDetermineBonds` does; stereo comes from the
+geometry. Mol2 aromatic bonds and charged groups and PDB files without bond
+orders go through the same solver. To write every hydrogen, keep them with
+`--keep-hs`:
+
+```bash
+zig-out/bin/zchem convert --charge -1 ligand.xyz          # XYZ to canonical SMILES
+zig-out/bin/zchem convert docked.mol2 -o docked.sdf       # every molecule of a Mol2 file
+zig-out/bin/zchem embed molecules.smi | zig-out/bin/zchem convert --in sdf --keep-hs -o molecules.mol2
+```
+
 `zchem convert` picks the formats from the file extensions (`.smi`, `.sdf`,
-`.mol`) or from `--in` and `--out`. Records that cannot be read are reported
+`.mol`, `.xyz`, `.mol2`, `.pdb`) or from `--in` and `--out`. Records that cannot be read are reported
 on standard error and skipped. Molecules read from SMILES are drawn in 2D for
 SD output, with wedge bonds for their stereocentres; stereo the drawing
 cannot show is reported on standard error, and `--no-coords` writes all atoms
@@ -193,6 +236,10 @@ zig-out/bin/zchem embed --seed 7 --conformers 10 molecules.smi   # the best of t
 zig-out/bin/zchem embed --no-optimize molecules.smi              # distance geometry only
 zig-out/bin/zchem uff alanine.sdf                  # energy, its terms and the atom types, as TSV
 zig-out/bin/zchem uff --optimize ligands.sdf       # the records with their geometry optimized
+zig-out/bin/zchem embed --conformers 20 --all --prune-rms 0.5 molecules.smi  # a pruned conformer set
+zig-out/bin/zchem desc3d conformers.sdf            # PMI1-3, NPR1-2, ..., PBF as TSV
+zig-out/bin/zchem rms --heavy ref.sdf probe.sdf    # best RMSD over the symmetries, record by record
+zig-out/bin/zchem addhs heavy_atoms.sdf            # hydrogens placed on existing coordinates
 ```
 
 The same seed gives the same coordinates. A conformer is only written when
@@ -479,6 +526,14 @@ one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
 scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
 `MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
 
+`scripts/compare_filters.py` compares the 13 built-in filter sets with RDKit
+2026.09.2's `FilterCatalog` on the 47,885 organic CCD molecules of up to 70
+heavy atoms (no metals): the entry names matched by every molecule are
+identical for every set (1,585 patterns, all parsed). MaxMin picks from a
+pool of 20,000 (several seeds, with and without given first picks) and
+Butina clusters of 3,000 (three cutoffs, with and without `reordering`) are
+identical to RDKit's `LazyBitVectorPick` and `Butina.ClusterData`.
+
 `scripts/compare_fragmentation.py` compares BRICS, RECAP and stereoisomer
 enumeration with RDKit on the 47,490 organic CCD molecules: the BRICS and
 RECAP fragments agree for all (three intermediate BRICS nodes are written
@@ -540,6 +595,21 @@ zchem's reading differs from RDKit's for 32 2D and 13 3D blocks, in the
 classes described in the differences document (lone-pair centres in SMILES,
 non-tetrahedral metal centres, cage atoms in 3D).
 
+`scripts/compare_formats.py` embeds organic molecules with RDKit and has
+zchem read them back as XYZ (bonds perceived from the geometry), PDB and
+Mol2 (written by zchem and by Open Babel):
+
+```bash
+uv run scripts/compare_formats.py molecules.smi
+```
+
+On 3,904 molecules of the CCD (904 of them charged), zchem's XYZ reading
+has the InChI of the embedded molecule for all but 34 (16 of them another
+resonance form, 16 stereo at cage atoms and resonance-dependent double
+bonds) and never depends on the atom order but for one sulfuranide;
+RDKit's `DetermineBonds` fails on 154 and differs on 166 more. PDB and
+Mol2 reading differ on 11.
+
 `scripts/compare_cxsmiles.py` gives every molecule random enhanced stereo
 groups (ABS, OR, AND over a subset of its stereocentres), has RDKit write it
 as CXSMILES in a random atom order, without coordinates, with a 2D drawing
@@ -599,6 +669,11 @@ average). zchem took 50 to 60% of the time of RDKit's `EmbedMolecule` plus
 [docs/rdkit-differences.md](docs/rdkit-differences.md) for what differs by
 design: no torsion-angle preferences as in ETKDG, chairs and stretched
 chains instead.
+
+`scripts/compare_3d.py` checks the 3D descriptors, RMSD and hydrogen
+placement on conformers RDKit makes, and zchem's conformer sets for
+determinism, pruning and stereo (see "Alignment, RMSD, conformer sets and
+3D descriptors" in [docs/rdkit-differences.md](docs/rdkit-differences.md)).
 
 `scripts/compare_standardize.py` runs every standardization operation in
 zchem and in RDKit's `rdMolStandardize` and compares the results, on the
