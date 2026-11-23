@@ -10,6 +10,7 @@ const rio = zchem.reaction_io;
 const mdl = zchem.reaction_mdl;
 const utils = zchem.reaction_utils;
 const rfp = zchem.reaction_fingerprint;
+const renum = zchem.reaction_enumerate;
 
 pub const usage_text =
     \\Usage: zchem rxn COMMAND [options] [FILE]
@@ -26,6 +27,11 @@ pub const usage_text =
     \\  fp          Reaction fingerprints, one line per reaction: the
     \\              difference fingerprint as "index:value" pairs, or the
     \\              structural fingerprint as the indices of its set bits
+    \\  enumerate   Library enumeration: --reaction SMARTS and one file of
+    \\              building blocks (SMILES, first column) per reactant
+    \\              template. One line per product set: step, building
+    \\              block indices (from 0, comma-separated) and the
+    \\              products (sanitized, '.'-separated), tab-separated
     \\  side-chains Lines "REACTION<TAB>SMILES<TAB>SMILES...": runs the
     \\              reaction and writes the side chains of every product:
     \\              "{A|B} {C|D}", one brace pair per product set
@@ -35,6 +41,9 @@ pub const usage_text =
     \\  --from smarts|smiles|rxn|rdf
     \\                  rxn: the input is one RXN block (V2000 or V3000);
     \\                  rdf: an RD file with any number of reactions
+    \\
+    \\Molecules are read as OpenSMILES; --smiles-dialect rdkit reads them as
+    \\RDKit writes them (see zchem --help).
     \\
     \\Options for convert:
     \\  --to smarts|smiles|engine|rxn|rxn3000|rdf|rdf3000
@@ -69,6 +78,22 @@ pub const usage_text =
     \\  --weights N,M   Weights of reactants and products, and of agents,
     \\                  in the difference fingerprint
     \\
+    \\Options for enumerate:
+    \\  --reaction SMARTS
+    \\  --strategy all|cartesian|random|random-all-bbs
+    \\                  all (default): RDKit's EnumerateLibraryFromReaction,
+    \\                  every combination, the first list varying slowest;
+    \\                  the others are RDKit's EnumerateLibrary strategies,
+    \\                  after dropping building blocks that do not match
+    \\  --max-products N  all: stop after N product sets (default: no limit)
+    \\  --steps N       Strategies: stop after N steps (default: every
+    \\                  combination for cartesian, 100 for the random ones)
+    \\  --seed S        Seed of the random strategies (default 1, RDKit's)
+    \\  --reagent-max-matches N   Drop building blocks matching their
+    \\                  template more than N times
+    \\  --sane-partial-products   Drop building blocks whose partial
+    \\                  products cannot be sanitized
+    \\
     \\Options for side-chains:
     \\  --no-dummies    Do not mark attachment points with dummy atoms
     \\
@@ -95,6 +120,8 @@ const Context = struct {
     stdout: *Io.Writer,
     stderr: *Io.Writer,
     failures: usize = 0,
+    /// `--smiles-dialect` for the molecules read.
+    dialect: zchem.smiles_parser.Dialect = .opensmiles,
 
     fn readInput(self: *Context, path: ?[]const u8) ![]u8 {
         const io = self.init.io;
@@ -334,7 +361,7 @@ fn readReaction(ctx: *Context, text: []const u8, line_no: usize) !?rio.ChemicalR
 }
 
 fn readMolecule(ctx: *Context, allocator: Allocator, text: []const u8, line_no: usize) !?zchem.Mol {
-    return zchem.parseSmiles(allocator, text, .{}) catch |err| switch (err) {
+    return zchem.parseSmiles(allocator, text, .{ .smiles_dialect = ctx.dialect }) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => {
             ctx.failures += 1;
@@ -504,6 +531,114 @@ const Fingerprint = struct {
     }
 };
 
+const Enumerate = struct {
+    reaction: ?[]const u8 = null,
+    strategy: ?renum.Strategy = null,
+    max_products: usize = 0,
+    steps: ?u64 = null,
+    seed: u32 = 1,
+    reagent_max_matches: ?usize = null,
+    sane_partial_products: bool = false,
+
+    fn run(self: *Enumerate, ctx: *Context, files: []const []const u8) !void {
+        const gpa = ctx.gpa;
+        const text = self.reaction orelse {
+            ctx.failures += 1;
+            return ctx.stderr.writeAll("zchem rxn enumerate: --reaction is required\n");
+        };
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var diag: zchem.reaction.Diagnostic = .{};
+        var rxn = zchem.reaction.Reaction.parse(gpa, text, &diag) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.InvalidReaction => {
+                ctx.failures += 1;
+                return ctx.stderr.print("zchem rxn enumerate: cannot read reaction: {s}\n", .{diag.message});
+            },
+        };
+        defer rxn.deinit();
+        if (files.len != rxn.numReactants()) {
+            ctx.failures += 1;
+            return ctx.stderr.print("zchem rxn enumerate: the reaction has {d} reactant templates, {d} files given\n", .{ rxn.numReactants(), files.len });
+        }
+        const lists = try a.alloc([]*zchem.Mol, files.len);
+        for (files, lists) |path, *list| {
+            const content = ctx.readInput(path) catch |err| {
+                ctx.failures += 1;
+                return ctx.stderr.print("zchem rxn enumerate: cannot read {s}: {s}\n", .{ path, @errorName(err) });
+            };
+            var mols: std.ArrayList(*zchem.Mol) = .empty;
+            var it = std.mem.splitScalar(u8, content, '\n');
+            var line_no: usize = 0;
+            while (it.next()) |raw| {
+                line_no += 1;
+                const line = std.mem.trim(u8, raw, " \t\r");
+                if (line.len == 0) continue;
+                const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+                const m = try a.create(zchem.Mol);
+                m.* = (try readMolecule(ctx, a, line[0..end], line_no)) orelse continue;
+                try mols.append(a, m);
+            }
+            gpa.free(content);
+            list.* = mols.items;
+        }
+        const out = ctx.stdout;
+        const pick = try a.alloc(u32, files.len);
+        const strategy = self.strategy orelse {
+            const const_lists = try a.alloc([]const *zchem.Mol, lists.len);
+            for (lists, const_lists) |l, *c| c.* = l;
+            var lib = try renum.enumerateLibraryFromReaction(gpa, &rxn, const_lists, .{ .max_products = self.max_products });
+            defer lib.deinit();
+            for (0..lib.len()) |i| {
+                try writeSet(a, out, 0, lib.reactantsOf(i), lib.get(i));
+            }
+            return;
+        };
+        const const_lists = try a.alloc([]const *zchem.Mol, lists.len);
+        for (lists, const_lists) |l, *c| c.* = l;
+        var e = try renum.Enumerator.init(gpa, &rxn, const_lists, .{
+            .strategy = strategy,
+            .reagent_max_match_count = self.reagent_max_matches,
+            .sane_partial_products = self.sane_partial_products,
+            .seed = self.seed,
+        });
+        defer e.deinit();
+        const steps: u64 = self.steps orelse if (strategy == .cartesian) @as(u64, std.math.maxInt(u64)) else 100;
+        var step: u64 = 0;
+        while (step < steps and e.hasNext()) : (step += 1) {
+            var sets = try e.next(gpa, pick);
+            defer sets.deinit();
+            if (sets.len() == 0) try writeSet(a, out, step, pick, null);
+            for (0..sets.len()) |i| try writeSet(a, out, step, pick, sets.get(i));
+        }
+    }
+
+    fn writeSet(a: Allocator, out: *Io.Writer, step: u64, pick: []const u32, products: ?[]zchem.Mol) !void {
+        try out.print("{d}\t", .{step});
+        for (pick, 0..) |p, k| {
+            if (k > 0) try out.writeByte(',');
+            try out.print("{d}", .{p});
+        }
+        try out.writeByte('\t');
+        if (products) |ps| {
+            for (ps, 0..) |*p, k| {
+                if (k > 0) try out.writeByte('.');
+                var copy = try p.clone(a);
+                zchem.reaction.sanitizeProduct(a, &copy) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        try out.writeByte('!');
+                        continue;
+                    },
+                };
+                try out.writeAll(try zchem.writeSmiles(a, &copy, .{}));
+            }
+        }
+        try out.writeByte('\n');
+    }
+};
+
 fn parseFormat(text: []const u8) ?Format {
     return std.meta.stringToEnum(Format, text);
 }
@@ -525,6 +660,7 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var has_match: HasMatch = .{};
     var side_chains: SideChains = .{};
     var fp: Fingerprint = .{};
+    var enumerate: Enumerate = .{};
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -555,6 +691,39 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             has_match.agents = true;
         } else if (std.mem.eql(u8, arg, "--no-dummies")) {
             side_chains.dummies = false;
+        } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
+            ctx.dialect = std.meta.stringToEnum(zchem.smiles_parser.Dialect, value orelse "") orelse return usage(stderr, "--smiles-dialect needs opensmiles or rdkit");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--reaction")) {
+            enumerate.reaction = value orelse return usage(stderr, "--reaction needs a reaction SMARTS");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--strategy")) {
+            const v = value orelse "";
+            enumerate.strategy = if (std.mem.eql(u8, v, "all"))
+                null
+            else if (std.mem.eql(u8, v, "cartesian"))
+                .cartesian
+            else if (std.mem.eql(u8, v, "random"))
+                .random
+            else if (std.mem.eql(u8, v, "random-all-bbs"))
+                .random_all_bbs
+            else
+                return usage(stderr, "--strategy needs all, cartesian, random or random-all-bbs");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--max-products")) {
+            enumerate.max_products = std.fmt.parseInt(usize, value orelse "", 10) catch return usage(stderr, "--max-products needs a number");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--steps")) {
+            enumerate.steps = std.fmt.parseInt(u64, value orelse "", 10) catch return usage(stderr, "--steps needs a number");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--seed")) {
+            enumerate.seed = std.fmt.parseInt(u32, value orelse "", 10) catch return usage(stderr, "--seed needs a number");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--reagent-max-matches")) {
+            enumerate.reagent_max_matches = std.fmt.parseInt(usize, value orelse "", 10) catch return usage(stderr, "--reagent-max-matches needs a number");
+            i += 1;
+        } else if (std.mem.eql(u8, arg, "--sane-partial-products")) {
+            enumerate.sane_partial_products = true;
         } else if (std.mem.eql(u8, arg, "--structural")) {
             fp.structural = true;
         } else if (std.mem.eql(u8, arg, "--no-agents")) {
@@ -602,6 +771,8 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         try forEachLine(&ctx, input.path, &roles);
     } else if (std.mem.eql(u8, command, "has-match")) {
         try forEachLine(&ctx, input.path, &has_match);
+    } else if (std.mem.eql(u8, command, "enumerate")) {
+        try enumerate.run(&ctx, positional.items);
     } else if (std.mem.eql(u8, command, "fp")) {
         try ctx.forEachReaction(input, &fp);
     } else if (std.mem.eql(u8, command, "side-chains")) {

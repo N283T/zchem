@@ -1686,6 +1686,14 @@ const Writer = struct {
         const a = self.a;
         const bond = self.t.mol.bonds.items[bi];
         const info = self.t.bonds[bi];
+        // RDKit gives a product bond whose RXN query names no single order
+        // (types 5 to 8) the reactant's order: `~` in the engine.
+        if (self.mode == .engine and self.origin == .mdl and self.role == .product and info.topology == 0 and
+            (info.kind == .single_or_double or info.kind == .single_or_aromatic or info.kind == .double_or_aromatic or info.kind == .any))
+        {
+            try self.out.append(a, '~');
+            return;
+        }
         if (info.query) |text| {
             try self.out.appendSlice(a, if (bond.begin == from) text else try flipDirs(a, text));
             return;
