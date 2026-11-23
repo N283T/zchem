@@ -872,6 +872,10 @@ def main() -> None:
                 for k, (i, a, b) in enumerate(zip(kept, reference, again)):
                     if a != b and i not in bad:
                         bad.add(i)
+                        if name == "tautomers" and not (a or "").endswith("completed"):  # noqa: B023
+                            # A truncated enumeration depends on the order of the matches.
+                            stats["self_truncated"] += 1
+                            continue
                         stats["self"] += 1
                         rows.append(f"self\t{smiles[i]}\t{a}\t{b} from {variant[k]}\t{lines[i][1]}")
 
@@ -880,7 +884,7 @@ def main() -> None:
             print(
                 f"tautomers: {stats['n_set']} compared, {stats['same_set']} same set; RDKit stopped at a limit "
                 f"for {stats['rd_truncated']}, zchem for {stats['z_truncated']}; of those {stats['trunc_same']} "
-                f"same set"
+                f"same set; {stats['self_truncated']} truncated sets change with the atom order"
             )
         if args.brief:
             counts = " ".join(f"{k}={stats[k]}" for k in ("changed", *KINDS))
