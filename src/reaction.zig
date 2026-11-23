@@ -126,8 +126,12 @@ pub const TemplateAtom = struct {
     charge: ?i8,
     hydrogens: ?u8,
     isotope: ?u16,
-    /// As written, relative to the template atom's bonds.
+    /// As written, relative to the template atom's bonds, then the
+    /// hydrogen if `chiral_hydrogen`, then whatever else the atom gets.
     chiral_tag: ChiralTag,
+    chiral_hydrogen: bool,
+    /// Number of bonds in the template.
+    degree: u32,
     stereo: StereoChange,
     /// The atom has a different number of bonds in the reactant template.
     degree_changed: bool,
@@ -405,7 +409,7 @@ pub const Reaction = struct {
             });
         }
         for (tmpl.bonds) |t| {
-            const bi = try product.addBond(t.begin, t.end, t.order);
+            const bi = try addBond(&product, t.begin, t.end, t.order);
             product.bonds.items[bi].dir = t.dir;
         }
 
@@ -424,10 +428,40 @@ pub const Reaction = struct {
 
         // The directions have been turned into cis/trans marks.
         for (product.bonds.items) |*bond| bond.dir = .none;
+
+        // A centre the template creates: its mark covers the template's
+        // neighbours, a written hydrogen and one more position. Reactant
+        // neighbours that were carried over come after the template's.
+        for (tmpl.atoms, 0..) |t, p| {
+            if (t.stereo != .create or t.chiral_tag == .none) continue;
+            const atom = &product.atoms.items[p];
+            const carried = product.degree(@intCast(p)) - t.degree;
+            if (carried >= 2) {
+                // Deliberately not RDKit: with two neighbours the template
+                // does not mention, their order in the reactant would
+                // decide the configuration.
+                atom.chiral_tag = .none;
+            } else if (carried == 1 and t.chiral_hydrogen) {
+                // The mark has the hydrogen before the unlisted neighbour;
+                // on the atom it comes after all bonds.
+                atom.chiral_tag = atom.chiral_tag.flipped();
+            }
+        }
         valence.update(&product, false, null) catch {};
         return product;
     }
 };
+
+/// Adds a bond the way RDKit's `RWMol::addBond` does: an aromatic bond
+/// makes both of its atoms aromatic.
+fn addBond(product: *Mol, begin: AtomIdx, end: AtomIdx, order: BondOrder) Allocator.Error!BondIdx {
+    const bi = try product.addBond(begin, end, order);
+    if (order == .aromatic) {
+        product.atoms.items[begin].is_aromatic = true;
+        product.atoms.items[end].is_aromatic = true;
+    }
+    return bi;
+}
 
 /// Brings a product to the state a reader leaves a molecule in: ordinary
 /// hydrogen atoms folded into counts, sanitized, stereo marks that do not
@@ -652,6 +686,8 @@ fn extractTemplate(a: Allocator, q: *const Query, validation: *Validation) Alloc
             .hydrogens = written.hydrogens,
             .isotope = written.isotope,
             .chiral_tag = qa.chiral_tag,
+            .chiral_hydrogen = qa.chiral_hydrogen,
+            .degree = 0,
             .stereo = .unspecified,
             .degree_changed = false,
         };
@@ -676,6 +712,7 @@ fn extractTemplate(a: Allocator, q: *const Query, validation: *Validation) Alloc
             .unknown_stereo = unknown,
         };
     }
+    for (atoms, 0..) |*t, i| t.degree = pattern.degree(@intCast(i));
     return .{ .atoms = atoms, .bonds = bonds };
 }
 
@@ -952,7 +989,7 @@ const ProductBuilder = struct {
     }
 
     fn addBondLike(self: *ProductBuilder, orig: mol_mod.Bond, begin: AtomIdx, end: AtomIdx) Allocator.Error!void {
-        _ = try self.product.addBond(begin, end, orig.order);
+        _ = try addBond(self.product, begin, end, orig.order);
     }
 
     /// A bond of the reactant between atoms that are both in the product,
@@ -1032,6 +1069,9 @@ const ProductBuilder = struct {
         }
     }
 
+    /// Stands for the position of an implicit hydrogen or lone pair.
+    const vacant: i64 = -2;
+
     /// A matched centre whose configuration the reaction keeps or inverts:
     /// express it relative to the product atom's bonds (RDKit:
     /// `checkAndCorrectChiralityOfMatchingAtomsInProduct`).
@@ -1077,18 +1117,26 @@ const ProductBuilder = struct {
                     }
                     unknown = 0;
                 } else if (pd > rd) {
-                    _ = p_order.orderedRemove(slot);
+                    // The new bond takes the place of the hydrogen (or lone
+                    // pair), which comes after the reactant atom's bonds.
+                    // RDKit drops the new bond from the comparison instead,
+                    // so that its result depends on where the product
+                    // template mentions the new neighbour.
+                    p_order.items[slot] = vacant;
+                    try r_order.append(a, vacant);
                     unknown = 0;
                 }
             }
             if (unknown != 0) continue;
             if (rd > pd) {
-                var i: usize = 0;
-                while (i < r_order.items.len and r_order.items.len > p_order.items.len) {
-                    if (std.mem.indexOfScalar(i64, p_order.items, r_order.items[i]) == null) {
-                        _ = r_order.orderedRemove(i);
-                    } else i += 1;
+                // A bond went and nothing came: a hydrogen takes its place,
+                // after the product atom's bonds. RDKit drops the lost bond
+                // from the comparison, so that its result depends on where
+                // that bond was in the reactant atom's list.
+                for (r_order.items) |*rb| {
+                    if (std.mem.indexOfScalar(i64, p_order.items, rb.*) == null) rb.* = vacant;
                 }
+                try p_order.append(a, vacant);
             }
             const dst = &self.product.atoms.items[p];
             dst.chiral_tag = src.chiral_tag;
@@ -1168,43 +1216,45 @@ const ProductBuilder = struct {
         }
     }
 
-    const Anchor = struct { candidates: []const AtomIdx, swapped: bool };
+    const Anchor = struct { atom: AtomIdx, swapped: bool };
 
-    /// The product atoms that can serve as the reference neighbour on one
-    /// end of a double bond: the reactant's reference if it is still there,
-    /// else the other substituent on that end, which is on the opposite
-    /// side (RDKit: `StereoBondEndCap`).
-    fn anchorFor(reactant: *const Mol, mapping: *const Mapping, end: AtomIdx, other_end: AtomIdx, ref: AtomIdx) Anchor {
-        if (mapping.react_prod[ref].items.len > 0) return .{ .candidates = mapping.react_prod[ref].items, .swapped = false };
-        for (reactant.bondsOf(end)) |bi| {
-            const nbr = reactant.neighbor(end, bi);
-            if (nbr == other_end or nbr == ref) continue;
-            return .{ .candidates = mapping.react_prod[nbr].items, .swapped = true };
+    fn bondedCopy(self: *const ProductBuilder, mapping: *const Mapping, p_end: AtomIdx, r_atom: AtomIdx) ?AtomIdx {
+        for (mapping.react_prod[r_atom].items) |c| {
+            if (self.product.bondBetween(p_end, c) != null) return c;
         }
-        return .{ .candidates = &.{}, .swapped = false };
+        return null;
     }
 
-    /// RDKit: `reactProdMapAnchorIdx`, which trusts that one of several
-    /// copies is bonded; here the caller checks.
-    fn pickAnchor(self: *const ProductBuilder, atom: AtomIdx, candidates: []const AtomIdx) AtomIdx {
-        if (candidates.len == 1) return candidates[0];
-        for (candidates) |c| {
-            if (self.product.bondBetween(atom, c) != null) return c;
+    /// The product atom that serves as the reference neighbour on one end
+    /// of a double bond: the reactant's reference if it is still attached,
+    /// else the other substituent on that end, which is on the opposite
+    /// side (RDKit: `StereoBondEndCap`).
+    ///
+    /// Deliberately not RDKit, which gives up when the reference is in the
+    /// product but no longer attached, even if the other substituent is:
+    /// whether stereo survives then depends on which of the two happened
+    /// to be the reference.
+    fn anchorFor(self: *const ProductBuilder, reactant: *const Mol, mapping: *const Mapping, p_end: AtomIdx, r_end: AtomIdx, r_other_end: AtomIdx, ref: AtomIdx) ?Anchor {
+        if (self.bondedCopy(mapping, p_end, ref)) |c| return .{ .atom = c, .swapped = false };
+        for (reactant.bondsOf(r_end)) |bi| {
+            const nbr = reactant.neighbor(r_end, bi);
+            if (nbr == r_other_end or nbr == ref) continue;
+            if (self.bondedCopy(mapping, p_end, nbr)) |c| return .{ .atom = c, .swapped = true };
         }
-        return candidates[0];
+        return null;
     }
 
     /// RDKit: `forwardReactantBondStereo`.
     fn forwardBondStereo(self: *ProductBuilder, reactant: *const Mol, mapping: *const Mapping, pb: *mol_mod.Bond, r_bond: mol_mod.Bond, rb_begin: AtomIdx) void {
-        var start = anchorFor(reactant, mapping, r_bond.begin, r_bond.end, r_bond.stereo_atoms[0]);
-        var end = anchorFor(reactant, mapping, r_bond.end, r_bond.begin, r_bond.stereo_atoms[1]);
         // The product bond may run the other way.
-        if (rb_begin == r_bond.end) std.mem.swap(Anchor, &start, &end);
-        if (start.candidates.len == 0 or end.candidates.len == 0) return;
-        const p_start = self.pickAnchor(pb.begin, start.candidates);
-        const p_end = self.pickAnchor(pb.end, end.candidates);
-        if (self.product.bondBetween(pb.begin, p_start) == null or self.product.bondBetween(pb.end, p_end) == null) return;
-        pb.stereo_atoms = .{ p_start, p_end };
+        const forward = rb_begin == r_bond.begin;
+        const r_start = if (forward) r_bond.begin else r_bond.end;
+        const r_end = if (forward) r_bond.end else r_bond.begin;
+        const ref_start = r_bond.stereo_atoms[if (forward) 0 else 1];
+        const ref_end = r_bond.stereo_atoms[if (forward) 1 else 0];
+        const start = self.anchorFor(reactant, mapping, pb.begin, r_start, r_end, ref_start) orelse return;
+        const end = self.anchorFor(reactant, mapping, pb.end, r_end, r_start, ref_end) orelse return;
+        pb.stereo_atoms = .{ start.atom, end.atom };
         const flip = start.swapped != end.swapped;
         pb.stereo = if ((r_bond.stereo == .cis) != flip) .cis else .trans;
     }

@@ -429,6 +429,7 @@ const Parser = struct {
             }
             const a = &s.g.atoms.items[idx];
             if (inversions % 2 == 1) a.chiral_tag = a.chiral_tag.flipped();
+            a.chiral_hydrogen = std.mem.indexOfScalar(i64, slots, slot_implicit) != null;
         }
     }
 

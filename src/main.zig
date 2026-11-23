@@ -101,6 +101,10 @@ const usage_text =
     \\  --fragments         Write the fragments as separate molecules, in
     \\                      input order, joined by "."; the options below
     \\                      then apply to each fragment on its own
+    \\  --normalize         Rewrite functional groups into a preferred form
+    \\                      with RDKit's normalization transforms: nitro
+    \\                      groups and sulfoxides charge separated, charges
+    \\                      three or five atoms apart recombined, ...
     \\  --largest-fragment  Keep the largest fragment: most atoms (hydrogens
     \\                      included), then heaviest, then first by SMILES
     \\  --prefer-organic    With --largest-fragment or --parent: a fragment
@@ -120,9 +124,10 @@ const usage_text =
     \\  --no-stereo         Remove stereochemistry
     \\  --no-atom-maps      Remove atom-map numbers
     \\
-    \\These follow RDKit's rdMolStandardize (LargestFragmentChooser,
-    \\Uncharger, FragmentParent and ChargeParent with skipStandardize).
-    \\Functional groups are not normalized and metals are not disconnected.
+    \\These follow RDKit's rdMolStandardize (Normalizer,
+    \\LargestFragmentChooser, Uncharger, FragmentParent and ChargeParent
+    \\with skipStandardize). Metals are not disconnected and molecules
+    \\are not reionized.
     \\A molecule that cannot be standardized is reported on standard error
     \\and written with an empty SMILES.
     \\
@@ -1293,6 +1298,7 @@ fn ccd(cli: *Cli) !u8 {
 
 const Standardize = struct {
     uncharger: zchem.standardize.Uncharger,
+    normalizer: ?zchem.standardize.Normalizer = null,
     stderr: *Io.Writer,
     split: bool = false,
     largest_fragment: bool = false,
@@ -1306,6 +1312,11 @@ const Standardize = struct {
 
     fn apply(self: *const Standardize, allocator: std.mem.Allocator, m: *zchem.Mol) zchem.standardize.Error!void {
         const ops = zchem.standardize;
+        if (self.normalizer) |*normalizer| {
+            const normalized = try normalizer.normalize(allocator, m);
+            m.deinit();
+            m.* = normalized;
+        }
         if (self.largest_fragment) {
             const largest = try ops.largestFragment(allocator, m, self.fragment_options);
             m.deinit();
@@ -1353,9 +1364,12 @@ const Standardize = struct {
 
 fn standardize(cli: *Cli) !u8 {
     var handler: Standardize = .{ .uncharger = undefined, .stderr = cli.stderr };
+    var normalize = false;
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--fragments")) {
             handler.split = true;
+        } else if (std.mem.eql(u8, option, "--normalize")) {
+            normalize = true;
         } else if (std.mem.eql(u8, option, "--largest-fragment")) {
             handler.largest_fragment = true;
         } else if (std.mem.eql(u8, option, "--prefer-organic")) {
@@ -1389,6 +1403,8 @@ fn standardize(cli: *Cli) !u8 {
     }
     handler.uncharger = try .init(cli.init.gpa);
     defer handler.uncharger.deinit();
+    if (normalize) handler.normalizer = try .init(cli.init.gpa);
+    defer if (handler.normalizer) |*n| n.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;

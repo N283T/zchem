@@ -128,6 +128,11 @@ pub const QueryAtom = struct {
     /// neighbour of the target) last. Only used when matching with
     /// `use_chirality`.
     chiral_tag: ChiralTag = .none,
+    /// The bracket writes one hydrogen, and `chiral_tag` counts it as the
+    /// position right after the atom's bonds, before any other unlisted
+    /// one. Not used for matching; reactions need it to place the
+    /// neighbours a product atom gets beyond those of its template.
+    chiral_hydrogen: bool = false,
     /// Atom-map number (`[C:1]`), 0 when absent. Not used for matching.
     atom_map: u32 = 0,
 };
