@@ -1,0 +1,255 @@
+//! BFGS minimizer with a backtracking line search: a port of RDKit's
+//! `BFGSOpt.h` (Numerical Recipes, sections 9.7 and 10.7), including the
+//! way `ForceField::minimize` scales the gradient before handing it over.
+//! Keeping the same algorithm makes minimized energies comparable with
+//! RDKit's from the same starting point.
+//!
+//! The inverse Hessian is dense, `dim * dim` doubles.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+const function_tolerance = 1e-4;
+const move_tolerance = 1e-7;
+const eps = 3e-8;
+const tol_x = 4.0 * eps;
+const max_step_factor = 100.0;
+const max_line_search_iterations = 1000;
+
+pub const Status = enum {
+    /// A minimum within the tolerances.
+    converged,
+    /// `max_iterations` steps were not enough; calling again continues.
+    max_iterations,
+    /// The search direction stopped being a descent direction. The position
+    /// is the best one found.
+    bad_direction,
+};
+
+pub const Options = struct {
+    max_iterations: u32 = 200,
+    /// Convergence threshold on the scaled gradient (RDKit's `forceTol`).
+    gradient_tolerance: f64 = 1e-4,
+};
+
+pub const Result = struct {
+    status: Status,
+    iterations: u32,
+    /// Function value at the final position.
+    value: f64,
+};
+
+/// RDKit's `calcGradient` functor: scales the gradient by 0.1, and further
+/// down until its largest component is at most 10. Returns the scale.
+pub fn scaleGradient(grad: []f64) f64 {
+    var max_grad: f64 = -1e8;
+    var scale: f64 = 0.1;
+    for (grad) |*g| {
+        g.* *= scale;
+        max_grad = @max(max_grad, @abs(g.*));
+    }
+    if (max_grad > 10.0) {
+        while (max_grad * scale > 10.0) scale *= 0.5;
+        for (grad) |*g| g.* *= scale;
+    }
+    return scale;
+}
+
+const LineResult = enum { ok, small_step, bad_direction };
+
+fn lineSearch(
+    context: anytype,
+    old: []const f64,
+    old_value: f64,
+    grad: []const f64,
+    dir: []f64,
+    new: []f64,
+    new_value: *f64,
+    max_step: f64,
+) LineResult {
+    var sum: f64 = 0;
+    for (dir) |d| sum += d * d;
+    sum = @sqrt(sum);
+    if (sum > max_step) {
+        for (dir) |*d| d.* *= max_step / sum;
+    }
+    var slope: f64 = 0;
+    for (dir, grad) |d, g| slope += d * g;
+    if (!(slope < 0.0)) return .bad_direction;
+
+    var test_value: f64 = 0;
+    for (dir, old) |d, x| test_value = @max(test_value, @abs(d) / @max(@abs(x), 1.0));
+    const lambda_min = move_tolerance / test_value;
+    var lambda: f64 = 1.0;
+    var lambda2: f64 = 0;
+    var value2: f64 = 0;
+    var it: u32 = 0;
+    while (it < max_line_search_iterations) : (it += 1) {
+        if (lambda < lambda_min) {
+            // The step got too small; the caller treats the old point as
+            // the result.
+            @memcpy(new, old);
+            return .small_step;
+        }
+        for (new, old, dir) |*n, x, d| n.* = x + lambda * d;
+        new_value.* = context.energy(new);
+        if (new_value.* - old_value <= function_tolerance * lambda * slope) return .ok;
+        var tmp: f64 = undefined;
+        if (it == 0) {
+            tmp = -slope / (2.0 * (new_value.* - old_value - slope));
+        } else {
+            const rhs1 = new_value.* - old_value - lambda * slope;
+            const rhs2 = value2 - old_value - lambda2 * slope;
+            const a = (rhs1 / (lambda * lambda) - rhs2 / (lambda2 * lambda2)) / (lambda - lambda2);
+            const b = (-lambda2 * rhs1 / (lambda * lambda) + lambda * rhs2 / (lambda2 * lambda2)) / (lambda - lambda2);
+            if (a == 0.0) {
+                tmp = -slope / (2.0 * b);
+            } else {
+                const disc = b * b - 3 * a * slope;
+                if (disc < 0.0) {
+                    tmp = 0.5 * lambda;
+                } else if (b <= 0.0) {
+                    tmp = (-b + @sqrt(disc)) / (3.0 * a);
+                } else {
+                    tmp = -slope / (b + @sqrt(disc));
+                }
+            }
+            if (tmp > 0.5 * lambda) tmp = 0.5 * lambda;
+        }
+        lambda2 = lambda;
+        value2 = new_value.*;
+        // A non-finite function value gives a non-finite estimate; halve.
+        if (!std.math.isFinite(tmp)) tmp = 0.5 * lambda;
+        lambda = @max(tmp, 0.1 * lambda);
+    }
+    @memcpy(new, old);
+    return .small_step;
+}
+
+/// Minimizes `context.energy(pos)` starting from `pos`, which is updated in
+/// place. `context.gradient(pos, grad)` fills the gradient and returns the
+/// factor it scaled it by (1 when it does not scale; see `scaleGradient`).
+pub fn minimize(allocator: Allocator, context: anytype, pos: []f64, options: Options) Allocator.Error!Result {
+    const dim = pos.len;
+    if (dim == 0) return .{ .status = .converged, .iterations = 0, .value = 0 };
+    const work = try allocator.alloc(f64, 5 * dim);
+    defer allocator.free(work);
+    const grad = work[0..dim];
+    const d_grad = work[dim .. 2 * dim];
+    const hess_d_grad = work[2 * dim .. 3 * dim];
+    const xi = work[3 * dim .. 4 * dim];
+    const new_pos = work[4 * dim .. 5 * dim];
+    const inv_hessian = try allocator.alloc(f64, dim * dim);
+    defer allocator.free(inv_hessian);
+    @memset(inv_hessian, 0);
+
+    var fp = context.energy(pos);
+    _ = context.gradient(pos, grad);
+    var sum: f64 = 0;
+    var stationary = true;
+    for (0..dim) |i| {
+        inv_hessian[i * dim + i] = 1.0;
+        xi[i] = -grad[i];
+        sum += pos[i] * pos[i];
+        stationary = stationary and grad[i] == 0.0;
+    }
+    if (stationary) return .{ .status = .converged, .iterations = 0, .value = fp };
+    const max_step = max_step_factor * @max(@sqrt(sum), @as(f64, @floatFromInt(dim)));
+
+    var iter: u32 = 1;
+    while (iter <= options.max_iterations) : (iter += 1) {
+        var value: f64 = fp;
+        const line = lineSearch(context, pos, fp, grad, xi, new_pos, &value, max_step);
+        if (line == .bad_direction) return .{ .status = .bad_direction, .iterations = iter, .value = fp };
+        if (line == .small_step) value = fp;
+        fp = value;
+        var test_value: f64 = 0;
+        for (0..dim) |i| {
+            xi[i] = new_pos[i] - pos[i];
+            pos[i] = new_pos[i];
+            test_value = @max(test_value, @abs(xi[i]) / @max(@abs(pos[i]), 1.0));
+            d_grad[i] = grad[i];
+        }
+        if (test_value < tol_x) return .{ .status = .converged, .iterations = iter, .value = fp };
+
+        const grad_scale = context.gradient(pos, grad);
+        test_value = 0;
+        const term = @max(@abs(value) * grad_scale, 1.0);
+        for (0..dim) |i| {
+            test_value = @max(test_value, @abs(grad[i]) * @max(@abs(pos[i]), 1.0));
+            d_grad[i] = grad[i] - d_grad[i];
+        }
+        test_value /= term;
+        if (test_value < options.gradient_tolerance) return .{ .status = .converged, .iterations = iter, .value = fp };
+
+        var fac: f64 = 0;
+        var fae: f64 = 0;
+        var sum_d_grad: f64 = 0;
+        var sum_xi: f64 = 0;
+        for (0..dim) |i| {
+            const row = inv_hessian[i * dim ..][0..dim];
+            var acc: f64 = 0;
+            for (row, d_grad) |h, g| acc += h * g;
+            hess_d_grad[i] = acc;
+            fac += d_grad[i] * xi[i];
+            fae += d_grad[i] * acc;
+            sum_d_grad += d_grad[i] * d_grad[i];
+            sum_xi += xi[i] * xi[i];
+        }
+        if (fac > @sqrt(eps * sum_d_grad * sum_xi)) {
+            fac = 1.0 / fac;
+            const fad = 1.0 / fae;
+            for (0..dim) |i| d_grad[i] = fac * xi[i] - fad * hess_d_grad[i];
+            for (0..dim) |i| {
+                const pxi = fac * xi[i];
+                const hdgi = fad * hess_d_grad[i];
+                const dgi = fae * d_grad[i];
+                for (i..dim) |j| {
+                    const v = inv_hessian[i * dim + j] + pxi * xi[j] - hdgi * hess_d_grad[j] + dgi * d_grad[j];
+                    inv_hessian[i * dim + j] = v;
+                    inv_hessian[j * dim + i] = v;
+                }
+            }
+        }
+        for (0..dim) |i| {
+            const row = inv_hessian[i * dim ..][0..dim];
+            var acc: f64 = 0;
+            for (row, grad) |h, g| acc -= h * g;
+            xi[i] = acc;
+        }
+    }
+    return .{ .status = .max_iterations, .iterations = options.max_iterations, .value = fp };
+}
+
+const testing = std.testing;
+
+const Rosenbrock = struct {
+    pub fn energy(_: Rosenbrock, x: []const f64) f64 {
+        const a = 1.0 - x[0];
+        const b = x[1] - x[0] * x[0];
+        return a * a + 100.0 * b * b;
+    }
+
+    pub fn gradient(_: Rosenbrock, x: []const f64, g: []f64) f64 {
+        const b = x[1] - x[0] * x[0];
+        g[0] = -2.0 * (1.0 - x[0]) - 400.0 * x[0] * b;
+        g[1] = 200.0 * b;
+        return 1.0;
+    }
+};
+
+test "minimizes the Rosenbrock function" {
+    var x = [_]f64{ -1.2, 1.0 };
+    const result = try minimize(testing.allocator, Rosenbrock{}, &x, .{ .max_iterations = 500, .gradient_tolerance = 1e-8 });
+    try testing.expectEqual(Status.converged, result.status);
+    try testing.expectApproxEqAbs(@as(f64, 1.0), x[0], 1e-4);
+    try testing.expectApproxEqAbs(@as(f64, 1.0), x[1], 1e-4);
+    try testing.expect(result.value < 1e-8);
+}
+
+test "a point that is already a minimum converges at once" {
+    var x = [_]f64{ 1.0, 1.0 };
+    const result = try minimize(testing.allocator, Rosenbrock{}, &x, .{});
+    try testing.expect(result.status != .max_iterations);
+    try testing.expectApproxEqAbs(@as(f64, 1.0), x[0], 1e-9);
+}
