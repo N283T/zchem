@@ -45,9 +45,15 @@ from pathlib import Path
 
 
 def graph_smiles(
-    symbols: list[str], edges: list[tuple[int, int]], bond: str = ""
+    symbols: list[str],
+    edges: list[tuple[int, int]],
+    bond: str = "",
+    pendants: dict[int, str] | None = None,
 ) -> str:
-    """Writes a connected graph as SMILES by an iterative depth-first walk."""
+    """Writes a connected graph as SMILES by an iterative depth-first walk.
+
+    `pendants` maps an atom to a branch written right after it, such as "(=O)".
+    """
     n = len(symbols)
     adj: list[list[int]] = [[] for _ in range(n)]
     for a, b in edges:
@@ -111,6 +117,8 @@ def graph_smiles(
             digit[(v, u)] = d
             out.append(fmt(d))
         free.extend(released)
+        if pendants and v in pendants:
+            out.append(pendants[v])
 
     atom(0)
     work: list[tuple[int, int]] = [(0, 0)]
@@ -251,6 +259,25 @@ def flake(n: int) -> str:
     return graph_smiles(["c"] * count, edges)
 
 
+def flake_ketone(n: int) -> str:
+    # Two neighbouring corner atoms become carbonyls: their ring can never be
+    # aromatic, so the search for aromatic ring combinations has to run out.
+    count, edges = brick_wall(2 * n + 2, n + 1, wrap=False)
+    symbols = ["c"] * count
+    symbols[0] = symbols[1] = "C"
+    return graph_smiles(symbols, edges, pendants={0: "(=O)", 1: "(=O)"})
+
+
+def flake_fluorenone(n: int) -> str:
+    # A cyclopentadienone fused to a corner: four electrons, and every
+    # benzene ring added brings four more, so no combination is aromatic and
+    # the search for one has to run its full course.
+    count, edges = brick_wall(2 * n + 2, n + 1, wrap=False)
+    symbols = ["c"] * count + ["c", "C", "c"]
+    edges += [(1, count), (count, count + 1), (count + 1, count + 2), (count + 2, 0)]
+    return graph_smiles(symbols, edges, pendants={count + 1: "(=O)"})
+
+
 def flake_saturated(n: int) -> str:
     count, edges = brick_wall(2 * n + 2, n + 1, wrap=False)
     return graph_smiles(["C"] * count, edges)
@@ -315,6 +342,10 @@ def nested(n: int) -> str:
     return "C(" * n + "C" + ")C" * n
 
 
+def stereo_chain(n: int) -> str:
+    return "C" + "[C@H](F)[C@@H](Cl)" * n + "C"
+
+
 def polyene(n: int) -> str:
     return "C" + "/C=C" * n + "/C"
 
@@ -377,6 +408,16 @@ FAMILIES: dict[str, Family] = {
     "prism": ("n-gonal prism", [50, 200, 800, 3200], prism),
     "polyacene": ("linearly fused benzenes", [50, 200, 800, 3200], polyacene),
     "flake": ("aromatic graphene flake, n x n rings", [6, 12, 24, 48], flake),
+    "flake_ketone": (
+        "aromatic flake with an o-quinone corner, n x n rings",
+        [4, 6, 8, 12, 16, 24, 48],
+        flake_ketone,
+    ),
+    "flake_fluorenone": (
+        "aromatic flake with a fused cyclopentadienone, n x n rings",
+        [3, 4, 5, 6, 8, 12, 16, 24, 48],
+        flake_fluorenone,
+    ),
     "flake_saturated": ("saturated graphene flake", [6, 12, 24, 48], flake_saturated),
     "nanotube": ("aromatic nanotube, n rows of 12", [10, 40, 160, 640], nanotube),
     "nanotube_saturated": (
@@ -403,6 +444,11 @@ FAMILIES: dict[str, Family] = {
     ),
     "polyalanine": ("poly-L-alanine", [100, 400, 1600, 6400], polyalanine),
     "peptide": ("peptide of six residue types", [100, 400, 1600, 6400], peptide),
+    "stereo_chain": (
+        "chain of 2n alternating stereocentres",
+        [250, 1000, 4000, 16000],
+        stereo_chain,
+    ),
     "stereo_fragments": (
         "n cis-1,4-dimethylcyclohexanes",
         [4, 16, 64, 256, 1024],
@@ -483,7 +529,7 @@ def run_bounded(cmd: list[str], max_seconds: float, max_rss_gb: float) -> Result
 
 def count_atoms(smiles: str) -> int:
     """Heavy atoms in generated SMILES (which only use C, N, O and c)."""
-    return sum(smiles.count(ch) for ch in "CNOc")
+    return sum(smiles.count(ch) for ch in "CNOFc") - smiles.count("Cl")
 
 
 def main() -> None:
