@@ -150,6 +150,9 @@ const usage_text =
     \\                  maccs    MACCS keys, always 167 bits
     \\                  atompair atom pairs with their topological distance
     \\                  torsion  topological torsions, paths of four atoms
+    \\                  layered  subgraphs hashed in six layers of detail
+    \\                  erg      extended reduced graph: 315 numbers, written
+    \\                           comma-separated (no --size or --format)
     \\                  Each follows the RDKit fingerprint of the same name.
     \\  --no-count-simulation
     \\                  For atompair and torsion bits: one bit per feature
@@ -953,9 +956,10 @@ const Fp = struct {
     /// Compiled patterns, set for the kind in use.
     pattern: zchem.fingerprint.pattern.Generator = undefined,
     maccs: zchem.fingerprint.maccs.Generator = undefined,
+    erg: zchem.fingerprint.erg.Generator = undefined,
 
     const Format = enum { hex, bits, counts };
-    const Kind = enum { morgan, pattern, rdkit, maccs, atompair, torsion };
+    const Kind = enum { morgan, pattern, rdkit, maccs, atompair, torsion, layered, erg };
 
     fn countBounds(self: *const Fp) ?[]const u32 {
         return if (self.count_simulation) &zchem.fingerprint.default_count_bounds else null;
@@ -978,13 +982,20 @@ const Fp = struct {
 
     fn molecule(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const fingerprint = zchem.fingerprint;
-        if (self.format == .counts) {
+        if (self.kind == .erg) {
+            const values = try allocator.alloc(f64, fingerprint.erg.default_length);
+            try self.erg.compute(allocator, m, .{}, values);
+            for (values, 0..) |x, i| {
+                if (i > 0) try out.writeByte(',');
+                try out.print("{d}", .{x});
+            }
+        } else if (self.format == .counts) {
             switch (self.kind) {
                 .morgan => try writeCounts(out, (try fingerprint.morganCounts(allocator, m, self.options.morgan)).items),
                 .rdkit => try writeCounts(out, (try fingerprint.rdkit.counts(allocator, m, .{})).items),
                 .atompair => try writeCounts(out, (try fingerprint.atom_pair.counts(allocator, m, self.atomPairOptions())).items),
                 .torsion => try writeCounts(out, (try fingerprint.torsion.counts(allocator, m, self.torsionOptions())).items),
-                .pattern, .maccs => unreachable,
+                .pattern, .maccs, .layered, .erg => unreachable,
             }
         } else {
             const size = if (self.kind == .maccs) fingerprint.maccs.bit_count else self.options.size;
@@ -996,6 +1007,8 @@ const Fp = struct {
                 .maccs => @memcpy(words, &(try self.maccs.bits(allocator, m)).words),
                 .atompair => try fingerprint.atom_pair.bits(allocator, m, self.atomPairOptions(), size, words),
                 .torsion => try fingerprint.torsion.bits(allocator, m, self.torsionOptions(), size, words),
+                .layered => try fingerprint.layered.bits(allocator, m, .{}, size, words),
+                .erg => unreachable,
             }
             if (self.format == .hex) {
                 try fingerprint.writeHex(out, words, size);
@@ -1024,6 +1037,7 @@ fn fp(cli: *Cli) !u8 {
     var handler: Fp = .{};
     var radius_given = false;
     var size_given = false;
+    var format_given = false;
     while (try cli.nextOption(1)) |option| {
         if (try handler.options.parse(cli, option)) {
             radius_given = radius_given or std.mem.eql(u8, option, "--radius");
@@ -1032,6 +1046,7 @@ fn fp(cli: *Cli) !u8 {
             const text = try cli.value("a format", option);
             handler.format = std.meta.stringToEnum(Fp.Format, text) orelse
                 return cli.fail("unknown format '{s}'", .{text});
+            format_given = true;
         } else if (std.mem.eql(u8, option, "--type")) {
             const text = try cli.value("a fingerprint type", option);
             handler.kind = std.meta.stringToEnum(Fp.Kind, text) orelse
@@ -1054,22 +1069,27 @@ fn fp(cli: *Cli) !u8 {
     if (!handler.count_simulation and handler.kind != .atompair and handler.kind != .torsion) {
         return cli.fail("--no-count-simulation does not apply to {s} fingerprints", .{kind_name});
     }
-    if (size_given and handler.kind == .maccs) {
+    if (format_given and handler.kind == .erg) {
+        return cli.fail("--format does not apply to {s} fingerprints", .{kind_name});
+    }
+    if (size_given and (handler.kind == .maccs or handler.kind == .erg)) {
         return cli.fail("--size does not apply to {s} fingerprints", .{kind_name});
     }
-    if (handler.format == .counts and (handler.kind == .pattern or handler.kind == .maccs)) {
+    if (handler.format == .counts and (handler.kind == .pattern or handler.kind == .maccs or handler.kind == .layered)) {
         return cli.fail("{s} fingerprints have no count form", .{kind_name});
     }
     const gpa = cli.init.gpa;
     switch (handler.kind) {
         .pattern => handler.pattern = try .init(gpa),
         .maccs => handler.maccs = try .init(gpa),
-        .morgan, .rdkit, .atompair, .torsion => {},
+        .erg => handler.erg = try .init(gpa),
+        .morgan, .rdkit, .atompair, .torsion, .layered => {},
     }
     defer switch (handler.kind) {
         .pattern => handler.pattern.deinit(),
         .maccs => handler.maccs.deinit(),
-        .morgan, .rdkit, .atompair, .torsion => {},
+        .erg => handler.erg.deinit(),
+        .morgan, .rdkit, .atompair, .torsion, .layered => {},
     };
     try handler.options.prepare(gpa);
     defer handler.options.deinit();

@@ -40,6 +40,10 @@ pub const maccs = @import("fingerprint_maccs.zig");
 pub const atom_pair = @import("fingerprint_atompair.zig");
 /// Topological-torsion fingerprint (RDKit `GetTopologicalTorsionGenerator`).
 pub const torsion = @import("fingerprint_torsion.zig");
+/// Layered fingerprint (RDKit `LayeredFingerprint`).
+pub const layered = @import("fingerprint_layered.zig");
+/// Extended reduced graph fingerprint (RDKit `GetErGFingerprint`).
+pub const erg = @import("fingerprint_erg.zig");
 /// Pharmacophoric atom invariants for feature Morgan fingerprints.
 pub const feature = @import("fingerprint_feature.zig");
 /// RDKit's legacy R/S and E/Z labels, which its fingerprints hash.
@@ -62,7 +66,7 @@ fn hashRange(values: []const u32) u32 {
 
 /// Numeric value of RDKit's `Bond::BondType`, which is what its Morgan
 /// generator hashes for a bond.
-fn bondInvariant(order: mol_mod.BondOrder) u32 {
+pub fn bondInvariant(order: mol_mod.BondOrder) u32 {
     return switch (order) {
         .single => 1,
         .double => 2,
@@ -1322,6 +1326,8 @@ test {
     _ = feature;
     _ = atom_pair;
     _ = torsion;
+    _ = layered;
+    _ = erg;
 }
 
 fn expectCounts(smiles: []const u8, radius: u32, expected: []const CountFingerprint.Item) !void {

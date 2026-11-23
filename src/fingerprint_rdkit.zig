@@ -163,7 +163,7 @@ const Walker = struct {
     /// `len` bonds are on the path; `level(len)` and `candidates[len]`
     /// belong to this call.
     fn extend(self: *Walker, len: usize, sink: anytype) Allocator.Error!void {
-        if (len >= self.options.min_path) try sink.feature(self.hash(self.path[0..len]), self.options.bits_per_feature);
+        if (len >= self.options.min_path) try sink.subgraph(self, self.path[0..len]);
         if (len == self.options.max_path) return;
         const forbidden = self.level(len);
         const cands = &self.candidates[len];
@@ -233,7 +233,7 @@ const Walker = struct {
     }
 };
 
-/// Calls `sink.feature(seed, bits_per_feature)` for every subgraph.
+/// Calls `sink.subgraph(walker, bonds)` for every subgraph.
 fn enumerate(allocator: Allocator, mol: *const Mol, options: Options, sink: anytype) Allocator.Error!void {
     std.debug.assert(options.min_path >= 1 and options.min_path <= options.max_path);
     std.debug.assert(options.max_path <= max_path_limit);
@@ -302,6 +302,22 @@ fn enumerate(allocator: Allocator, mol: *const Mol, options: Options, sink: anyt
     try walker.run(sink);
 }
 
+/// Calls `visitor.subgraph(bonds)` once for every connected subgraph of
+/// `options.min_path` to `options.max_path` bonds (RDKit
+/// `findAllSubgraphsOfLengthsMtoN`); without `options.use_hs` bonds to
+/// hydrogen atoms are left out. `bonds` is only valid during the call.
+/// The other options are ignored.
+pub fn forEachSubgraph(allocator: Allocator, mol: *const Mol, options: Options, visitor: anytype) Allocator.Error!void {
+    const Adapter = struct {
+        inner: @TypeOf(visitor),
+        fn subgraph(self: *@This(), _: *Walker, path: []const BondIdx) Allocator.Error!void {
+            try self.inner.subgraph(path);
+        }
+    };
+    var adapter: Adapter = .{ .inner = visitor };
+    try enumerate(allocator, mol, options, &adapter);
+}
+
 const BitSink = struct {
     words: []u64,
     n_bits: usize,
@@ -311,7 +327,9 @@ const BitSink = struct {
         self.words[bit / 64] |= @as(u64, 1) << @intCast(bit % 64);
     }
 
-    fn feature(self: *BitSink, seed: u32, bits_per_feature: u32) Allocator.Error!void {
+    fn subgraph(self: *BitSink, walker: *Walker, path: []const BondIdx) Allocator.Error!void {
+        const seed = walker.hash(path);
+        const bits_per_feature = walker.options.bits_per_feature;
         self.set(seed);
         if (bits_per_feature == 1) return;
         var rng = Twister.init(seed);
@@ -329,7 +347,9 @@ const CountSink = struct {
         gop.value_ptr.* += 1;
     }
 
-    fn feature(self: *CountSink, seed: u32, bits_per_feature: u32) Allocator.Error!void {
+    fn subgraph(self: *CountSink, walker: *Walker, path: []const BondIdx) Allocator.Error!void {
+        const seed = walker.hash(path);
+        const bits_per_feature = walker.options.bits_per_feature;
         try self.add(seed);
         if (bits_per_feature == 1) return;
         var rng = Twister.init(seed);
@@ -458,7 +478,7 @@ test "unfolded counts agree with RDKit" {
 test "subgraphs are enumerated once each" {
     const Counter = struct {
         n: usize = 0,
-        fn feature(self: *@This(), _: u32, _: u32) Allocator.Error!void {
+        fn subgraph(self: *@This(), _: *Walker, _: []const BondIdx) Allocator.Error!void {
             self.n += 1;
         }
     };
