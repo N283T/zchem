@@ -22,16 +22,18 @@
 //!    saturated six-membered rings pulled to the nearer chair and chains
 //!    stretched out (`Tier.chair`).
 //! 5. UFF optimization (optional).
-//! 6. The stereo of the result is read back from the coordinates with the
-//!    functions the Molfile reader uses and compared with the input. A
-//!    conformer with a wrong centre or double bond is thrown away and the
-//!    next attempt starts.
+//! 6. After steps 4 and 5 the geometry is checked for gross faults (a bond
+//!    far from its length, a collapsed or stretched-out angle), and the
+//!    stereo is read back from the coordinates with the functions the
+//!    Molfile reader uses and compared with the input. A conformer that
+//!    fails either is thrown away and the next attempt starts.
 //!
 //! Bounds that contradict each other, or that a quarter of the attempts
 //! could not satisfy, are loosened step by step (`Tier`). Fragments are
 //! embedded one by one and placed side by side along x. Random numbers come
-//! from a generator defined here, seeded by `Options.seed`: the same seed
-//! gives the same coordinates.
+//! from a generator defined here, seeded by `Options.seed`, and the
+//! transcendental functions from `forcefield/detmath.zig`: the same seed
+//! gives the same coordinates, whatever the platform's C library does.
 //!
 //! The minimizer keeps a dense inverse Hessian, 128 bytes times the square
 //! of the number of atoms of the largest fragment: 2,000 atoms need half a
@@ -1592,10 +1594,11 @@ fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coor
         const got = copy.atoms.items[a].chiral_tag;
         if (want != .none and got != want) {
             if (got != .none) return false;
-            // Some centres the reader leaves alone on purpose (nitrogen with
-            // a lone pair, which a geometry alone does not make a
-            // stereocentre). There the handedness is checked directly.
-            if (!handednessMatches(mol, a, coords, want)) return false;
+            // A three-coordinate centre the reader leaves alone on purpose
+            // (nitrogen with a lone pair, which a geometry alone does not
+            // make a stereocentre): the handedness is checked directly. A
+            // four-coordinate one it does not read is flat, and a failure.
+            if (mol.degree(a) != 3 or !handednessMatches(mol, a, coords, want)) return false;
         }
         for (mol.bondsOf(a)) |bi| {
             const wb = mol.bonds.items[bi];
@@ -1611,18 +1614,17 @@ fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coor
     return true;
 }
 
-/// Whether the neighbours of `atom` are arranged as its chirality tag
+/// Whether the three neighbours of `atom` are arranged as its chirality tag
 /// says: counter-clockwise seen from the first is a positive volume, with
-/// the atom itself standing in for a lone pair in fourth place.
+/// the atom itself standing in for the lone pair in fourth place.
 fn handednessMatches(mol: *const Mol, atom: AtomIdx, coords: []const Coord, tag: mol_mod.ChiralTag) bool {
     const nbrs = mol.bondsOf(atom);
-    if (nbrs.len != 3 and nbrs.len != 4) return false;
+    if (nbrs.len != 3) return false;
     var p: [4]Coord = undefined;
     for (nbrs, 0..) |bi, x| p[x] = coords[mol.neighbor(atom, bi)];
-    if (nbrs.len == 3) p[3] = coords[atom];
+    p[3] = coords[atom];
     const vol = dot3(sub3(p[0], p[3]), cross3(sub3(p[1], p[3]), sub3(p[2], p[3])));
-    const least: f64 = if (nbrs.len == 3) 1.0 else 2.5;
-    return if (tag == .ccw) vol > least else vol < -least;
+    return if (tag == .ccw) vol > 1.0 else vol < -1.0;
 }
 
 fn findFragments(arena: Allocator, mol: *const Mol) Allocator.Error![][]AtomIdx {
