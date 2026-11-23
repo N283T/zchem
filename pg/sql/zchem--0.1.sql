@@ -235,7 +235,7 @@ CREATE FUNCTION substruct(mol, mol) RETURNS boolean
     AS 'MODULE_PATHNAME', 'mol_contains' LANGUAGE C STABLE STRICT PARALLEL SAFE COST 1000;
 CREATE FUNCTION substruct(mol, qmol) RETURNS boolean
     AS 'MODULE_PATHNAME', 'mol_contains_qmol' LANGUAGE C STABLE STRICT PARALLEL SAFE COST 1000;
--- Number of distinct sets of atoms the pattern matches.
+-- Number of distinct sets of atoms the pattern matches, counted up to 1000.
 CREATE FUNCTION substruct_count(mol, mol) RETURNS integer
     AS 'MODULE_PATHNAME', 'mol_substruct_count' LANGUAGE C STABLE STRICT PARALLEL SAFE COST 1000;
 CREATE FUNCTION substruct_count(mol, qmol) RETURNS integer
@@ -385,6 +385,12 @@ CREATE OPERATOR CLASS gist_mol_ops DEFAULT FOR TYPE mol USING gist AS
     FUNCTION 7 zbits_same(bytea, bytea, internal),
     STORAGE bytea;
 
+-- The shared tree functions under the names and types this class needs.
+CREATE FUNCTION gbfp_union(internal, internal) RETURNS bfp
+    AS 'MODULE_PATHNAME', 'zbits_union' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION gbfp_same(bfp, bfp, internal) RETURNS internal
+    AS 'MODULE_PATHNAME', 'zbits_same' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
 CREATE FUNCTION gbfp_consistent(internal, bfp, smallint, oid, internal) RETURNS boolean
     AS 'MODULE_PATHNAME' LANGUAGE C STABLE STRICT PARALLEL SAFE;
 CREATE FUNCTION gbfp_distance(internal, bfp, smallint, oid, internal) RETURNS double precision
@@ -398,8 +404,8 @@ CREATE OPERATOR CLASS gist_bfp_ops DEFAULT FOR TYPE bfp USING gist AS
     OPERATOR 3 <%> (bfp, bfp) FOR ORDER BY pg_catalog.float_ops,
     OPERATOR 4 <#> (bfp, bfp) FOR ORDER BY pg_catalog.float_ops,
     FUNCTION 1 gbfp_consistent(internal, bfp, smallint, oid, internal),
-    FUNCTION 2 zbits_union(internal, internal),
+    FUNCTION 2 gbfp_union(internal, internal),
     FUNCTION 5 zbits_penalty(internal, internal, internal),
     FUNCTION 6 zbits_picksplit(internal, internal),
-    FUNCTION 7 zbits_same(bytea, bytea, internal),
+    FUNCTION 7 gbfp_same(bfp, bfp, internal),
     FUNCTION 8 gbfp_distance(internal, bfp, smallint, oid, internal);

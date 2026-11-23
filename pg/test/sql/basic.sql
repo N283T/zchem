@@ -75,3 +75,22 @@ FROM (SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) AS a, morganbv_fp('OC(=O)
 SELECT tanimoto_sml('ff'::bfp, 'ffff'::bfp);
 SET zchem.tanimoto_threshold = 0.3;
 SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) % morganbv_fp('OC(=O)c1ccccc1O'::mol) AS similar_at_03;
+
+-- The operator classes are what the access methods expect.
+SELECT opcname, amvalidate(oid) FROM pg_opclass WHERE opcname ~ '^(gist_)?(mol|bfp)' ORDER BY 1;
+
+-- Input that would exhaust the stack or the memory is refused.
+SELECT is_valid_smarts(repeat('[$(', 5000) || 'C' || repeat(')]', 5000)) AS nested,
+       is_valid_smarts('[' || repeat('!', 50000) || 'C]') AS negated,
+       is_valid_smarts('[' || repeat('C,', 150000) || 'N]') AS alternatives,
+       is_valid_smarts(repeat('C', 150000)) AS long;
+SELECT repeat('C', 5000)::mol @> repeat('C', 4097)::mol;
+SELECT repeat('C', 5000)::mol @> repeat('C', 4000)::mol AS long_chain;
+SELECT substruct_count((repeat('C.', 200) || 'C')::mol, 'C.C.C.C.C.C.C.C'::qmol) AS capped;
+SELECT bfp_popcount(morganbv_fp(repeat('CN', 50000)::mol, 32, 65536));
+SELECT bfp_popcount(morganbv_fp(repeat('CN', 5000)::mol)) AS large_molecule;
+
+-- A search that takes too long can be cancelled.
+SET statement_timeout = '200ms';
+SELECT (repeat('CC.', 12) || repeat('C.', 12) || 'CO')::mol @> (repeat('CC.', 12) || 'CC')::mol;
+RESET statement_timeout;

@@ -15,6 +15,7 @@
 #include "access/stratnum.h"
 #include "fmgr.h"
 #include "libpq/pqformat.h"
+#include "miscadmin.h"
 #include "nodes/miscnodes.h"
 #include "port/pg_bitutils.h"
 #include "utils/builtins.h"
@@ -47,6 +48,7 @@ enum
 	ZPG_OUT_OF_MEMORY = 2,
 	ZPG_CORRUPT = 3,
 	ZPG_UNSUPPORTED = 4,
+	ZPG_INTERRUPTED = 5,
 };
 
 enum
@@ -65,13 +67,23 @@ extern int	zpg_mol_to_ctab(const uint8 *mol, size_t len, int v3000, ZBytes *out)
 extern int	zpg_smarts_check(const char *text, size_t len);
 extern int	zpg_mol_counts(const uint8 *mol, size_t len, uint32 *atoms, uint32 *bonds);
 extern int	zpg_substruct(const uint8 *mol, size_t mol_len, const uint8 *query, size_t query_len,
-						  int kind, int use_chirality, int count_mode, int *out);
-extern int	zpg_mol_signature(const uint8 *mol, size_t len, ZBytes *out);
+						  int kind, int use_chirality, int count_mode, int interruptible, int *out);
+extern int	zpg_mol_signature(const uint8 *mol, size_t len, int interruptible, ZBytes *out);
 extern int	zpg_mol_cmp(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len, int *out);
 extern int	zpg_mol_hash(const uint8 *mol, size_t len, uint32 *out);
 extern int	zpg_descriptor(const uint8 *mol, size_t len, int which, double *out);
 extern int	zpg_mol_formula(const uint8 *mol, size_t len, ZBytes *out);
-extern int	zpg_fingerprint(const uint8 *mol, size_t len, int kind, int param, int n_bits, ZBytes *out);
+extern int	zpg_fingerprint(const uint8 *mol, size_t len, int kind, int param, int n_bits,
+							int interruptible, ZBytes *out);
+
+/* Polled by long searches in the glue. */
+bool		zpg_interrupt_pending(void);
+
+bool
+zpg_interrupt_pending(void)
+{
+	return InterruptPending;
+}
 
 /* --- settings ----------------------------------------------------------- */
 
@@ -154,6 +166,29 @@ zpg_panic(const char *message, size_t len)
 		int zpg_status_ = (call); \
 		if (zpg_status_ != ZPG_OK) \
 			zpg_raise(zpg_status_); \
+	} while (0)
+
+/*
+ * Runs a glue call that gives up when the server has an interrupt pending.
+ * The interrupt is handled here, outside Zig: a cancel or a termination
+ * does not return; anything else (a configuration reload, say) does, and
+ * the call starts over. `call` uses the variable `interruptible`, which is
+ * cleared when interrupts are held off, so that the call can finish.
+ */
+#define ZPG_CHECK_INTERRUPTIBLE(call) \
+	do { \
+		int interruptible = 1; \
+		for (;;) \
+		{ \
+			int zpg_status_ = (call); \
+			if (zpg_status_ == ZPG_OK) \
+				break; \
+			if (zpg_status_ != ZPG_INTERRUPTED) \
+				zpg_raise(zpg_status_); \
+			CHECK_FOR_INTERRUPTS(); \
+			if (InterruptPending) \
+				interruptible = 0; \
+		} \
 	} while (0)
 
 /* Copies a result of the glue into a varlena in the current context. */
@@ -479,8 +514,8 @@ substruct(struct varlena *mol, struct varlena *query, int kind, int count_mode)
 {
 	int			out;
 
-	ZPG_CHECK(zpg_substruct(V_DATA(mol), V_LEN(mol), V_DATA(query), V_LEN(query),
-							kind, zchem_do_chiral_sss, count_mode, &out));
+	ZPG_CHECK_INTERRUPTIBLE(zpg_substruct(V_DATA(mol), V_LEN(mol), V_DATA(query), V_LEN(query),
+										  kind, zchem_do_chiral_sss, count_mode, interruptible, &out));
 	return out;
 }
 
@@ -745,7 +780,7 @@ fingerprint(FunctionCallInfo fcinfo, int kind, int param, int n_bits)
 	struct varlena *mol = ARG_VARLENA(0);
 	ZBytes		out;
 
-	ZPG_CHECK(zpg_fingerprint(V_DATA(mol), V_LEN(mol), kind, param, n_bits, &out));
+	ZPG_CHECK_INTERRUPTIBLE(zpg_fingerprint(V_DATA(mol), V_LEN(mol), kind, param, n_bits, interruptible, &out));
 	return PointerGetDatum(to_varlena(out));
 }
 
@@ -1145,7 +1180,7 @@ gmol_compress(PG_FUNCTION_ARGS)
 		PG_RETURN_POINTER(entry);
 
 	mol = (struct varlena *) PG_DETOAST_DATUM_PACKED(entry->key);
-	ZPG_CHECK(zpg_mol_signature(V_DATA(mol), V_LEN(mol), &signature));
+	ZPG_CHECK_INTERRUPTIBLE(zpg_mol_signature(V_DATA(mol), V_LEN(mol), interruptible, &signature));
 	out = (GISTENTRY *) palloc(sizeof(GISTENTRY));
 	gistentryinit(*out, PointerGetDatum(to_varlena(signature)),
 				  entry->rel, entry->page, entry->offset, false);
@@ -1171,7 +1206,7 @@ query_signature(FunctionCallInfo fcinfo, struct varlena *query)
 		memcmp(cache->mol, V_DATA(query), cache->mol_len) == 0)
 		return cache;
 
-	ZPG_CHECK(zpg_mol_signature(V_DATA(query), V_LEN(query), &signature));
+	ZPG_CHECK_INTERRUPTIBLE(zpg_mol_signature(V_DATA(query), V_LEN(query), interruptible, &signature));
 	if (cache == NULL)
 	{
 		cache = (QuerySignature *) MemoryContextAllocZero(fcinfo->flinfo->fn_mcxt, sizeof(QuerySignature));

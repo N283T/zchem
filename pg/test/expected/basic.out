@@ -231,3 +231,52 @@ SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) % morganbv_fp('OC(=O)c1ccccc1O'
  t
 (1 row)
 
+-- The operator classes are what the access methods expect.
+SELECT opcname, amvalidate(oid) FROM pg_opclass WHERE opcname ~ '^(gist_)?(mol|bfp)' ORDER BY 1;
+   opcname    | amvalidate 
+--------------+------------
+ bfp_hash_ops | t
+ bfp_ops      | t
+ gist_bfp_ops | t
+ gist_mol_ops | t
+ mol_hash_ops | t
+ mol_ops      | t
+(6 rows)
+
+-- Input that would exhaust the stack or the memory is refused.
+SELECT is_valid_smarts(repeat('[$(', 5000) || 'C' || repeat(')]', 5000)) AS nested,
+       is_valid_smarts('[' || repeat('!', 50000) || 'C]') AS negated,
+       is_valid_smarts('[' || repeat('C,', 150000) || 'N]') AS alternatives,
+       is_valid_smarts(repeat('C', 150000)) AS long;
+ nested | negated | alternatives | long 
+--------+---------+--------------+------
+ f      | f       | f            | f
+(1 row)
+
+SELECT repeat('C', 5000)::mol @> repeat('C', 4097)::mol;
+ERROR:  a molecule of more than 4096 atoms cannot be used as a pattern
+SELECT repeat('C', 5000)::mol @> repeat('C', 4000)::mol AS long_chain;
+ long_chain 
+------------
+ t
+(1 row)
+
+SELECT substruct_count((repeat('C.', 200) || 'C')::mol, 'C.C.C.C.C.C.C.C'::qmol) AS capped;
+ capped 
+--------
+   1000
+(1 row)
+
+SELECT bfp_popcount(morganbv_fp(repeat('CN', 50000)::mol, 32, 65536));
+ERROR:  molecule is too large for a Morgan fingerprint of radius 32
+SELECT bfp_popcount(morganbv_fp(repeat('CN', 5000)::mol)) AS large_molecule;
+ large_molecule 
+----------------
+             15
+(1 row)
+
+-- A search that takes too long can be cancelled.
+SET statement_timeout = '200ms';
+SELECT (repeat('CC.', 12) || repeat('C.', 12) || 'CO')::mol @> (repeat('CC.', 12) || 'CC')::mol;
+ERROR:  canceling statement due to statement timeout
+RESET statement_timeout;

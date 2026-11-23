@@ -71,6 +71,20 @@ pub const Generator = struct {
     /// which must hold `fingerprint.wordCount(n_bits)` words and is
     /// overwritten.
     pub fn bits(self: *const Generator, allocator: Allocator, mol: *Mol, n_bits: usize, words: []u64) Allocator.Error!void {
+        return self.bitsInterruptible(allocator, mol, n_bits, words, null);
+    }
+
+    /// `bits` with a way out: an atom with very many neighbours has more
+    /// mappings of the branched patterns than anyone wants to wait for.
+    /// When `interrupt.interrupted` is set afterwards, `words` is garbage.
+    pub fn bitsInterruptible(
+        self: *const Generator,
+        allocator: Allocator,
+        mol: *Mol,
+        n_bits: usize,
+        words: []u64,
+        interrupt: ?*substructure.Interrupt,
+    ) Allocator.Error!void {
         std.debug.assert(n_bits > 0 and words.len == fingerprint.wordCount(n_bits));
         @memset(words, 0);
         var target = try substructure.Target.init(allocator, mol);
@@ -81,7 +95,11 @@ pub const Generator = struct {
             var matches = try target.allMatches(allocator, q, .{
                 .uniquify = false,
                 .max_matches = std.math.maxInt(usize),
+                .interrupt = interrupt,
             });
+            if (interrupt) |i| {
+                if (i.interrupted) return;
+            }
             defer matches.deinit();
 
             const pattern_id: u32 = @intCast(number);

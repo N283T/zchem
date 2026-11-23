@@ -49,7 +49,29 @@ const Status = enum(c_int) {
     corrupt = 3,
     /// Valid input the operation cannot handle; see `zpg_error`.
     unsupported = 4,
+    /// The server has an interrupt pending and the work was abandoned. The
+    /// caller lets the server handle it and, if that returns, calls again.
+    interrupted = 5,
 };
+
+/// Reads the server's "interrupt pending" flag; never raises.
+extern fn zpg_interrupt_pending() bool;
+
+/// Larger patterns are refused: the matcher recurses once per pattern atom.
+const max_pattern_atoms = 4096;
+const max_smarts_len = 1 << 15;
+/// `substruct_count` stops counting here, like RDKit's `maxMatches`.
+const max_counted_matches = 1000;
+/// Working memory a Morgan fingerprint may take. `morganEnvironments` keeps
+/// one bit per bond for every atom, `radius + 2` times over, which is
+/// quadratic in the size of the molecule.
+const max_morgan_bytes = 1 << 30;
+
+fn checkSmartsLen(len: usize) bool {
+    if (len <= max_smarts_len) return true;
+    setError("SMARTS is longer than {d} characters", .{max_smarts_len});
+    return false;
+}
 
 const Bytes = extern struct {
     ptr: [*]const u8,
@@ -180,9 +202,14 @@ export fn zpg_mol_to_ctab(ptr: [*]const u8, len: usize, v3000: c_int, out: *Byte
 
 export fn zpg_smarts_check(text: [*]const u8, len: usize) c_int {
     const a = scratch();
+    if (!checkSmartsLen(len)) return status(.invalid_input);
     var diag: zchem.Diagnostic = .{};
-    _ = zchem.parseSmarts(a, text[0..len], .{ .diagnostic = &diag }) catch |err|
+    const query = zchem.parseSmarts(a, text[0..len], .{ .diagnostic = &diag }) catch |err|
         return inputFailure(err, "SMARTS", diag);
+    if (query.numAtoms() > max_pattern_atoms) {
+        setError("invalid SMARTS: more than {d} atoms", .{max_pattern_atoms});
+        return status(.invalid_input);
+    }
     return status(.ok);
 }
 
@@ -210,7 +237,7 @@ const QueryCache = struct {
     key: []u8 = &.{},
     query: ?Query = null,
 
-    fn get(self: *QueryCache, kind: QueryKind, bytes: []const u8) error{ Failed, OutOfMemory }!*const Query {
+    fn get(self: *QueryCache, kind: QueryKind, bytes: []const u8) error{ Failed, Unsupported, OutOfMemory }!*const Query {
         if (self.query != null and self.kind == kind and std.mem.eql(u8, self.key, bytes)) return &self.query.?;
         if (self.query) |*q| q.deinit();
         self.query = null;
@@ -221,6 +248,12 @@ const QueryCache = struct {
         errdefer gpa.free(key);
         var query = switch (kind) {
             .mol => blk: {
+                if (zchem.serialize.isSerialized(bytes) and
+                    std.mem.readInt(u32, bytes[4..8], .little) > max_pattern_atoms)
+                {
+                    setError("a molecule of more than {d} atoms cannot be used as a pattern", .{max_pattern_atoms});
+                    return error.Unsupported;
+                }
                 var arena = std.heap.ArenaAllocator.init(gpa);
                 defer arena.deinit();
                 const mol = zchem.serialize.read(arena.allocator(), bytes) catch |err| switch (err) {
@@ -232,15 +265,22 @@ const QueryCache = struct {
                 };
                 break :blk try zchem.queryFromMol(gpa, &mol);
             },
-            .smarts => zchem.parseSmarts(gpa, bytes, .{}) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => {
-                    setError("stored pattern is not valid SMARTS", .{});
-                    return error.Failed;
-                },
+            .smarts => blk: {
+                if (!checkSmartsLen(bytes.len)) return error.Unsupported;
+                break :blk zchem.parseSmarts(gpa, bytes, .{}) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => {
+                        setError("stored pattern is not valid SMARTS", .{});
+                        return error.Failed;
+                    },
+                };
             },
         };
         errdefer query.deinit();
+        if (query.numAtoms() > max_pattern_atoms) {
+            setError("a pattern of more than {d} atoms is not supported", .{max_pattern_atoms});
+            return error.Unsupported;
+        }
         self.key = key;
         self.kind = kind;
         self.query = query;
@@ -250,8 +290,14 @@ const QueryCache = struct {
 
 var query_cache: QueryCache = .{};
 
+fn interruptPending() bool {
+    return zpg_interrupt_pending();
+}
+
 /// `count_mode` 0: whether the pattern occurs (`out` is 0 or 1); otherwise
-/// the number of distinct atom sets it matches.
+/// the number of distinct atom sets it matches, at most
+/// `max_counted_matches`. With `interruptible`, gives up with
+/// `Status.interrupted` when the server has an interrupt pending.
 export fn zpg_substruct(
     mol_ptr: [*]const u8,
     mol_len: usize,
@@ -260,6 +306,7 @@ export fn zpg_substruct(
     kind: c_int,
     use_chirality: c_int,
     count_mode: c_int,
+    interruptible: c_int,
     out: *c_int,
 ) c_int {
     const a = scratch();
@@ -267,7 +314,10 @@ export fn zpg_substruct(
         setError("unknown pattern kind", .{});
         return status(.corrupt);
     };
-    const query = query_cache.get(query_kind, query_ptr[0..query_len]) catch |err| return loadFailure(err);
+    const query = query_cache.get(query_kind, query_ptr[0..query_len]) catch |err| switch (err) {
+        error.Unsupported => return status(.unsupported),
+        error.Failed, error.OutOfMemory => |e| return loadFailure(e),
+    };
     out.* = 0;
 
     const bytes = mol_ptr[0..mol_len];
@@ -277,9 +327,11 @@ export fn zpg_substruct(
     if (query.numBonds() > std.mem.readInt(u32, bytes[8..12], .little)) return status(.ok);
 
     var mol = loadMol(a, mol_ptr, mol_len) catch |err| return loadFailure(err);
+    var interrupt: zchem.substructure.Interrupt = .{ .requested = interruptPending };
     const options: zchem.MatchOptions = .{
         .use_chirality = use_chirality != 0,
-        .max_matches = std.math.maxInt(c_int),
+        .max_matches = max_counted_matches,
+        .interrupt = if (interruptible != 0) &interrupt else null,
     };
     if (count_mode == 0) {
         const found = zchem.hasSubstructMatch(a, &mol, query, options) catch return oom();
@@ -288,6 +340,7 @@ export fn zpg_substruct(
         const count = zchem.countSubstructMatches(a, &mol, query, options) catch return oom();
         out.* = @intCast(count);
     }
+    if (interrupt.interrupted) return status(.interrupted);
     return status(.ok);
 }
 
@@ -306,12 +359,14 @@ fn patternGenerator() Allocator.Error!*const zchem.fingerprint.pattern.Generator
 
 /// Screening signature of a molecule: every bit set for a pattern molecule
 /// is also set for each molecule that contains it.
-export fn zpg_mol_signature(ptr: [*]const u8, len: usize, out: *Bytes) c_int {
+export fn zpg_mol_signature(ptr: [*]const u8, len: usize, interruptible: c_int, out: *Bytes) c_int {
     const a = scratch();
     var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
     const generator = patternGenerator() catch return oom();
     var words: [signature_words]u64 = undefined;
-    generator.bits(a, &mol, signature_bits, &words) catch return oom();
+    var interrupt: zchem.substructure.Interrupt = .{ .requested = interruptPending };
+    generator.bitsInterruptible(a, &mol, signature_bits, &words, if (interruptible != 0) &interrupt else null) catch return oom();
+    if (interrupt.interrupted) return status(.interrupted);
     return emitWords(&words, signature_bits, out);
 }
 
@@ -470,7 +525,15 @@ const max_fp_bits = 1 << 16;
 
 /// `param` is the radius for Morgan and the longest path for the RDKit
 /// fingerprint. MACCS keys have a fixed size and ignore `n_bits`.
-export fn zpg_fingerprint(ptr: [*]const u8, len: usize, kind: c_int, param: c_int, n_bits: c_int, out: *Bytes) c_int {
+export fn zpg_fingerprint(
+    ptr: [*]const u8,
+    len: usize,
+    kind: c_int,
+    param: c_int,
+    n_bits: c_int,
+    interruptible: c_int,
+    out: *Bytes,
+) c_int {
     const a = scratch();
     const fp_kind = std.enums.fromInt(FingerprintKind, kind) orelse {
         setError("unknown fingerprint type", .{});
@@ -495,8 +558,16 @@ export fn zpg_fingerprint(ptr: [*]const u8, len: usize, kind: c_int, param: c_in
 
     const bits: usize = @intCast(n_bits);
     const words = a.alloc(u64, fp.wordCount(bits)) catch return oom();
+    var interrupt: zchem.substructure.Interrupt = .{ .requested = interruptPending };
     switch (fp_kind) {
-        .morgan => fp.morganBits(a, &mol, .{ .radius = @intCast(param) }, bits, words) catch return oom(),
+        .morgan => {
+            const need = @as(u64, mol.numAtoms()) * (@as(u64, @intCast(param)) + 2) * (mol.numBonds() / 64 + 1) * 8;
+            if (need > max_morgan_bytes) {
+                setError("molecule is too large for a Morgan fingerprint of radius {d}", .{param});
+                return status(.unsupported);
+            }
+            fp.morganBits(a, &mol, .{ .radius = @intCast(param) }, bits, words) catch return oom();
+        },
         .rdkit => {
             if (param < 1) {
                 setError("path length must be at least 1", .{});
@@ -506,10 +577,11 @@ export fn zpg_fingerprint(ptr: [*]const u8, len: usize, kind: c_int, param: c_in
         },
         .pattern => {
             const generator = patternGenerator() catch return oom();
-            generator.bits(a, &mol, bits, words) catch return oom();
+            generator.bitsInterruptible(a, &mol, bits, words, if (interruptible != 0) &interrupt else null) catch return oom();
         },
         .maccs => unreachable,
     }
+    if (interrupt.interrupted) return status(.interrupted);
     return emitWords(words, bits, out);
 }
 

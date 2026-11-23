@@ -39,6 +39,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const element = @import("element.zig");
 const mol_mod = @import("mol.zig");
 const Mol = mol_mod.Mol;
 const Atom = mol_mod.Atom;
@@ -74,6 +75,9 @@ const BondBits = packed struct(u16) {
 };
 
 const header_len = 12;
+/// More hydrogens (or unpaired electrons) on one atom than a molecule has;
+/// small enough that explicit and implicit hydrogens add up in a `u8`.
+const max_hydrogens = 127;
 const atom_len = 9;
 
 pub const ReadError = error{
@@ -245,6 +249,12 @@ pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
         const raw = try r.take(atom_len);
         const bits: AtomBits = @bitCast(raw[5]);
         if (bits._reserved != 0) return error.Corrupt;
+        // Values no molecule has, and that code indexing tables by element
+        // or adding up hydrogens does not expect.
+        const explicit_valence: i8 = @bitCast(raw[7]);
+        const implicit_hs: i8 = @bitCast(raw[8]);
+        if (raw[0] > element.max_atomic_num or raw[4] > max_hydrogens or raw[6] > max_hydrogens) return error.Corrupt;
+        if (explicit_valence < -1 or implicit_hs < -1 or implicit_hs > max_hydrogens) return error.Corrupt;
         mol.atoms.appendAssumeCapacity(.{
             .atomic_num = raw[0],
             .formal_charge = @bitCast(raw[1]),

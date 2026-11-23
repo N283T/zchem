@@ -139,9 +139,24 @@ fingerprint and Crippen tables.
 - A `mol` is dumped as SMILES. Coordinates read from a Molfile are kept in
   the stored value (and written by `mol_to_ctab`) but do not survive
   `pg_dump`; keep the Molfile in a text column if they matter.
-- A single substructure match cannot be interrupted: `statement_timeout`
-  and query cancel take effect between rows. zchem's own limits on large
-  input apply (see `docs/rdkit-differences.md`).
+- Long searches poll the server's interrupt flag, so `statement_timeout`
+  and query cancel work inside a substructure match and a signature
+  computation. Other functions (the RDKit fingerprint, Crippen) only end
+  between rows. zchem's own limits on large input apply (see
+  `docs/rdkit-differences.md`).
+- Sizes are bounded so that recursion cannot exhaust the stack: a pattern
+  has at most 4,096 atoms, a SMARTS 32,768 characters, 32 levels of `$(`
+  and 1,024 terms per bracket. `substruct_count` counts up to 1,000. A
+  Morgan fingerprint is refused when its working memory, which grows with
+  the square of the molecule, would pass 1 GB (about 20,000 atoms at
+  radius 2).
+- btree entries are limited to about 2.7 kB by PostgreSQL, so a primary key
+  or unique index on a `mol` column fails for molecules beyond roughly 350
+  heavy atoms. Use `CREATE UNIQUE INDEX ON t (md5(m::text))` there.
+- Equality, ordering and hashing of `mol` go through the canonical SMILES.
+  After an upgrade of the extension that changes canonical SMILES, btree
+  and hash indexes on `mol` columns must be rebuilt (`REINDEX`), as after a
+  collation change.
 - Working memory of the chemistry code comes from `malloc`, outside
   PostgreSQL's memory accounting.
 - The stored form carries a version number; a later version of the
