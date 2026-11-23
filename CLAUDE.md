@@ -14,6 +14,12 @@ zig build lib -Doptimize=ReleaseSafe && (cd python && uv run pytest)
 Zig 0.16: `std.ArrayList` is unmanaged (pass the allocator to every call),
 I/O goes through `std.Io` and `main` takes `std.process.Init`.
 
+CI (`.github/workflows/ci.yml`) only runs when started by hand, to save
+Actions minutes while the repository is private. Before merging, run locally
+what the change touches: the unit tests always, plus `zig build test-c`,
+the Python tests, `cd pg && pixi run test` and the comparison scripts below
+as relevant.
+
 ## Layout
 
 - `src/root.zig` — public API (`parseSmiles`, `writeSmiles`, `parseSmarts`,
