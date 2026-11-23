@@ -1,0 +1,380 @@
+"""zchem: cheminformatics toolkit in Zig, from Python.
+
+    >>> import zchem
+    >>> mol = zchem.Mol.from_smiles("OC(=O)c1ccccc1OC(C)=O")
+    >>> mol.to_smiles()
+    'CC(=O)Oc1ccccc1C(=O)O'
+    >>> mol.has_substruct_match(zchem.Query.from_smarts("C(=O)[OH]"))
+    True
+
+A `Mol` or `Query` must not be used from two threads at the same time;
+different objects can be.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from collections.abc import Iterator
+from dataclasses import dataclass
+from enum import IntEnum
+
+from ._lib import Atom as _CAtom
+from ._lib import Bond as _CBond
+from ._lib import ZchemError, last_error, lib, take_string
+
+__all__ = [
+    "Atom",
+    "Bond",
+    "BondOrder",
+    "Descriptor",
+    "Fingerprint",
+    "FingerprintType",
+    "Mol",
+    "Query",
+    "ZchemError",
+    "__version__",
+]
+
+__version__: str = lib.zchem_version().decode()
+
+
+class BondOrder(IntEnum):
+    ZERO = 0
+    SINGLE = 1
+    DOUBLE = 2
+    TRIPLE = 3
+    QUADRUPLE = 4
+    AROMATIC = 5
+    DATIVE = 6
+
+
+class Descriptor(IntEnum):
+    MOL_WEIGHT = 0
+    EXACT_MASS = 1
+    CRIPPEN_LOGP = 2
+    CRIPPEN_MR = 3
+    TPSA = 4
+    HBOND_ACCEPTORS = 5
+    HBOND_DONORS = 6
+    HEAVY_ATOMS = 7
+    HETEROATOMS = 8
+    ROTATABLE_BONDS = 9
+    RINGS = 10
+    AROMATIC_RINGS = 11
+    FRACTION_CSP3 = 12
+    FORMAL_CHARGE = 13
+    STEREOCENTERS = 14
+    UNSPECIFIED_STEREOCENTERS = 15
+
+
+_WHOLE_NUMBERS = frozenset(Descriptor) - {
+    Descriptor.MOL_WEIGHT,
+    Descriptor.EXACT_MASS,
+    Descriptor.CRIPPEN_LOGP,
+    Descriptor.CRIPPEN_MR,
+    Descriptor.TPSA,
+    Descriptor.FRACTION_CSP3,
+}
+
+
+class FingerprintType(IntEnum):
+    MORGAN = 0
+    RDKIT = 1
+    PATTERN = 2
+    MACCS = 3
+
+
+@dataclass(frozen=True)
+class Atom:
+    index: int
+    atomic_num: int
+    formal_charge: int
+    isotope: int
+    hydrogens: int
+    radical_electrons: int
+    is_aromatic: bool
+    degree: int
+    atom_map: int
+
+
+@dataclass(frozen=True)
+class Bond:
+    index: int
+    begin: int
+    end: int
+    order: BondOrder
+    is_aromatic: bool
+
+
+@dataclass(frozen=True)
+class Fingerprint:
+    """A bit vector: bit i is bit i % 8 of byte i // 8."""
+
+    data: bytes
+
+    def __len__(self) -> int:
+        return len(self.data) * 8
+
+    def __getitem__(self, bit: int) -> bool:
+        return bool(self.data[bit // 8] >> (bit % 8) & 1)
+
+    def popcount(self) -> int:
+        return int.from_bytes(self.data, "little").bit_count()
+
+    def on_bits(self) -> list[int]:
+        return [i for i in range(len(self)) if self[i]]
+
+    def hex(self) -> str:
+        """Hexadecimal in FPS byte order."""
+        return self.data.hex()
+
+    def _checked(self, other: Fingerprint) -> bytes:
+        if len(other.data) != len(self.data):
+            raise ValueError(f"fingerprints have different sizes ({len(self)} and {len(other)} bits)")
+        return other.data
+
+    def tanimoto(self, other: Fingerprint) -> float:
+        return lib.zchem_tanimoto(self.data, self._checked(other), len(self.data))
+
+    def dice(self, other: Fingerprint) -> float:
+        return lib.zchem_dice(self.data, self._checked(other), len(self.data))
+
+    def is_subset_of(self, other: Fingerprint) -> bool:
+        """Every bit set here is set in `other`: the substructure screening test."""
+        return bool(lib.zchem_bits_subset(self.data, self._checked(other), len(self.data)))
+
+
+def _check(status: int) -> None:
+    if status < 0:
+        raise ZchemError(last_error())
+
+
+class Mol:
+    """A molecule after perception (valences, aromaticity, stereo)."""
+
+    __slots__ = ("_handle",)
+
+    def __init__(self, handle: int | None) -> None:
+        if not handle:
+            raise ZchemError(last_error())
+        self._handle = handle
+
+    def __del__(self) -> None:
+        handle = getattr(self, "_handle", None)
+        if handle:
+            lib.zchem_mol_free(handle)
+            self._handle = None
+
+    @classmethod
+    def from_smiles(cls, smiles: str, *, rdkit_dialect: bool = False) -> Mol:
+        """Reads SMILES. `rdkit_dialect` reads lone-pair stereocentres with a
+        ring-closure digit the way RDKit writes them."""
+        text = smiles.encode()
+        reader = lib.zchem_mol_from_rdkit_smiles if rdkit_dialect else lib.zchem_mol_from_smiles
+        return cls(reader(text, len(text)))
+
+    @classmethod
+    def from_molblock(cls, block: str) -> Mol:
+        text = block.encode()
+        return cls(lib.zchem_mol_from_molblock(text, len(text)))
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> Mol:
+        """Reads `to_bytes` output. Not for untrusted input."""
+        return cls(lib.zchem_mol_from_bytes(data, len(data)))
+
+    def copy(self) -> Mol:
+        return Mol(lib.zchem_mol_clone(self._handle))
+
+    def to_smiles(self, *, canonical: bool = True, isomeric: bool = True) -> str:
+        flags = (0 if canonical else 1) | (0 if isomeric else 2)
+        return take_string(lib.zchem_mol_to_smiles(self._handle, flags))
+
+    def to_molblock(self, *, v3000: bool = False, generate_coords: bool = True) -> str:
+        flags = (1 if v3000 else 0) | (0 if generate_coords else 2)
+        return take_string(lib.zchem_mol_to_molblock(self._handle, flags))
+
+    def to_bytes(self) -> bytes:
+        size = ctypes.c_size_t()
+        pointer = lib.zchem_mol_to_bytes(self._handle, ctypes.byref(size))
+        if not pointer:
+            raise ZchemError(last_error())
+        try:
+            return ctypes.string_at(pointer, size.value)
+        finally:
+            lib.zchem_free(pointer)
+
+    def __reduce__(self) -> tuple[object, tuple[bytes]]:
+        return (Mol.from_bytes, (self.to_bytes(),))
+
+    def __repr__(self) -> str:
+        return f"zchem.Mol({self.to_smiles()!r})"
+
+    def __eq__(self, other: object) -> bool:
+        """Same canonical SMILES."""
+        if not isinstance(other, Mol):
+            return NotImplemented
+        return self.to_smiles() == other.to_smiles()
+
+    def __hash__(self) -> int:
+        return hash(self.to_smiles())
+
+    @property
+    def num_atoms(self) -> int:
+        return lib.zchem_mol_num_atoms(self._handle)
+
+    @property
+    def num_bonds(self) -> int:
+        return lib.zchem_mol_num_bonds(self._handle)
+
+    def atom(self, index: int) -> Atom:
+        raw = _CAtom()
+        if lib.zchem_mol_atom(self._handle, index, ctypes.byref(raw)) < 0:
+            raise IndexError(last_error())
+        return Atom(
+            index,
+            raw.atomic_num,
+            raw.formal_charge,
+            raw.isotope,
+            raw.hydrogens,
+            raw.radical_electrons,
+            bool(raw.is_aromatic),
+            raw.degree,
+            raw.atom_map,
+        )
+
+    def bond(self, index: int) -> Bond:
+        raw = _CBond()
+        if lib.zchem_mol_bond(self._handle, index, ctypes.byref(raw)) < 0:
+            raise IndexError(last_error())
+        return Bond(index, raw.begin, raw.end, BondOrder(raw.order), bool(raw.is_aromatic))
+
+    def atoms(self) -> Iterator[Atom]:
+        return (self.atom(i) for i in range(self.num_atoms))
+
+    def bonds(self) -> Iterator[Bond]:
+        return (self.bond(i) for i in range(self.num_bonds))
+
+    def coords(self) -> tuple[list[tuple[float, float, float]], bool] | None:
+        """Positions of the atoms and whether they are a 3D geometry; None without coordinates."""
+        buffer = (ctypes.c_double * (3 * self.num_atoms))()
+        dimensions = lib.zchem_mol_coords(self._handle, buffer)
+        if dimensions == 0:
+            return None
+        points = [(buffer[3 * i], buffer[3 * i + 1], buffer[3 * i + 2]) for i in range(self.num_atoms)]
+        return points, dimensions == 3
+
+    def compute_2d_coords(self) -> None:
+        """Draws the molecule, replacing any coordinates."""
+        _check(lib.zchem_mol_compute_2d_coords(self._handle))
+
+    def cip_labels(self) -> tuple[dict[int, str], dict[int, str]]:
+        """CIP descriptors by atom index and by bond index: R, S, r, s, E, Z,
+        e, z, and ? for a stereo mark whose descriptor could not be determined."""
+        atoms = ctypes.create_string_buffer(self.num_atoms + 1)
+        bonds = ctypes.create_string_buffer(self.num_bonds + 1)
+        _check(lib.zchem_mol_cip_labels(self._handle, atoms, bonds))
+        return (
+            {i: chr(c) for i, c in enumerate(atoms.raw[: self.num_atoms]) if c != 0x20},
+            {i: chr(c) for i, c in enumerate(bonds.raw[: self.num_bonds]) if c != 0x20},
+        )
+
+    def descriptor(self, which: Descriptor) -> float | int:
+        value = ctypes.c_double()
+        _check(lib.zchem_mol_descriptor(self._handle, int(which), ctypes.byref(value)))
+        return int(value.value) if which in _WHOLE_NUMBERS else value.value
+
+    def descriptors(self) -> dict[str, float | int | str]:
+        """Every descriptor by lower-case name, plus the formula."""
+        values: dict[str, float | int | str] = {d.name.lower(): self.descriptor(d) for d in Descriptor}
+        values["formula"] = self.formula
+        return values
+
+    @property
+    def formula(self) -> str:
+        return take_string(lib.zchem_mol_formula(self._handle))
+
+    def has_substruct_match(self, query: Query | Mol, *, use_chirality: bool = False) -> bool:
+        compiled = query if isinstance(query, Query) else Query.from_mol(query)
+        found = lib.zchem_has_substruct_match(self._handle, compiled._handle, 1 if use_chirality else 0)
+        _check(found)
+        return bool(found)
+
+    def substruct_matches(
+        self,
+        query: Query | Mol,
+        *,
+        use_chirality: bool = False,
+        uniquify: bool = True,
+        max_matches: int = 1000,
+    ) -> list[tuple[int, ...]]:
+        """Matches as tuples of atom indices of this molecule, one per pattern atom."""
+        compiled = query if isinstance(query, Query) else Query.from_mol(query)
+        flags = (1 if use_chirality else 0) | (0 if uniquify else 2)
+        rows = ctypes.POINTER(ctypes.c_uint32)()
+        count = lib.zchem_substruct_matches(self._handle, compiled._handle, flags, max_matches, ctypes.byref(rows))
+        _check(count)
+        if count == 0:
+            return []
+        try:
+            width = compiled.num_atoms
+            return [tuple(rows[i * width + k] for k in range(width)) for i in range(count)]
+        finally:
+            lib.zchem_free(ctypes.cast(rows, ctypes.c_void_p))
+
+    def fingerprint(
+        self,
+        kind: FingerprintType = FingerprintType.MORGAN,
+        *,
+        radius: int = 2,
+        max_path: int = 7,
+        n_bits: int = 2048,
+    ) -> Fingerprint:
+        """`radius` applies to Morgan, `max_path` to the RDKit fingerprint; MACCS keys are 167 bits."""
+        size = lib.zchem_fingerprint_bytes(int(kind), n_bits)
+        if size == 0:
+            raise ValueError(f"unsupported fingerprint size: {n_bits} bits")
+        param = {FingerprintType.MORGAN: radius, FingerprintType.RDKIT: max_path}.get(kind, 0)
+        buffer = (ctypes.c_uint8 * size)()
+        _check(lib.zchem_mol_fingerprint(self._handle, int(kind), param, n_bits, buffer))
+        return Fingerprint(bytes(buffer))
+
+
+class Query:
+    """A substructure pattern: SMARTS, or a molecule used as one."""
+
+    __slots__ = ("_handle",)
+
+    def __init__(self, handle: int | None) -> None:
+        if not handle:
+            raise ZchemError(last_error())
+        self._handle = handle
+
+    def __del__(self) -> None:
+        handle = getattr(self, "_handle", None)
+        if handle:
+            lib.zchem_query_free(handle)
+            self._handle = None
+
+    @classmethod
+    def from_smarts(cls, smarts: str) -> Query:
+        text = smarts.encode()
+        return cls(lib.zchem_query_from_smarts(text, len(text)))
+
+    @classmethod
+    def from_mol(cls, mol: Mol) -> Query:
+        """The molecule as a pattern, compared the way RDKit compares one."""
+        return cls(lib.zchem_query_from_mol(mol._handle))
+
+    @property
+    def num_atoms(self) -> int:
+        return lib.zchem_query_num_atoms(self._handle)
+
+    def screen(self, n_bits: int = 2048) -> Fingerprint:
+        """Bits every matching molecule has in its pattern fingerprint of `n_bits` bits."""
+        size = lib.zchem_fingerprint_bytes(int(FingerprintType.PATTERN), n_bits)
+        if size == 0:
+            raise ValueError(f"unsupported fingerprint size: {n_bits} bits")
+        buffer = (ctypes.c_uint8 * size)()
+        _check(lib.zchem_query_screen(self._handle, n_bits, buffer))
+        return Fingerprint(bytes(buffer))
