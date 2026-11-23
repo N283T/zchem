@@ -74,6 +74,12 @@ SELECT mol_uncharge('C[N+](C)(C)CC(=O)[O-]'::mol) AS betaine, mol_uncharge('C[N+
 SELECT count(*) AS forms, count(DISTINCT mol_charge_parent(m)) AS compounds
 FROM (VALUES ('CC(=O)O'::mol), ('CC(=O)[O-].[Na+]'), ('CC(=O)[O-].[K+]'), ('CC(=O)O.O'), ('CCO')) t(m);
 
+SELECT f FROM mol_fragments('CC(=O)[O-].[Na+].O'::mol) f ORDER BY f;
+SELECT count(*) FROM mol_fragments(''::mol);
+SELECT id, count(*) FROM (VALUES (1, 'CCO.O'::mol), (2, 'c1ccccc1')) t(id, m), mol_fragments(m) GROUP BY id ORDER BY id;
+SELECT mol_cip('C[C@H](N)C(=O)O'::mol) AS alanine, mol_cip('F/C=C/Cl'::mol) AS alkene, mol_cip('CCO'::mol) AS none;
+SELECT mol_from_smiles('C[S@+]1CCC(C)C1') = mol_from_rdkit_smiles('C[S@+]1CCC(C)C1') AS same_reading;
+
 -- Fingerprints.
 SELECT bfp_size(morganbv_fp(m)), bfp_size(morganbv_fp(m, 3, 512)), bfp_size(rdkit_fp(m)),
        bfp_size(pattern_fp(m)), bfp_size(maccs_fp(m)), bfp_popcount(morganbv_fp(m)) AS morgan_bits,
