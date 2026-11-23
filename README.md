@@ -89,6 +89,10 @@ instead of copying it.
 - The Universal Force Field (`zchem.forcefield.uff`, `zchem uff`): RDKit's
   atom typing and terms, with energies that agree with RDKit's to 10^-3
   kcal/mol, analytic gradients and a BFGS minimizer
+- MMFF94 and MMFF94s (`zchem.forcefield.mmff`, `zchem mmff`): RDKit's MMFF
+  aromaticity, atom types, partial charges and terms, with types, charges
+  and energies that agree with RDKit's on the MMFF94 validation suite;
+  `zchem embed --force-field mmff94` optimizes conformers with it
 - Chemical reactions (`zchem.reaction`): reaction SMARTS
   (`reactants>>products`, with agents) read as RDKit reads them, and
   applied to reactant molecules. Every combination of matches gives a
@@ -208,6 +212,8 @@ zig-out/bin/zchem embed --seed 7 --conformers 10 molecules.smi   # the best of t
 zig-out/bin/zchem embed --no-optimize molecules.smi              # distance geometry only
 zig-out/bin/zchem uff alanine.sdf                  # energy, its terms and the atom types, as TSV
 zig-out/bin/zchem uff --optimize ligands.sdf       # the records with their geometry optimized
+zig-out/bin/zchem mmff --variant mmff94s alanine.sdf  # MMFF energy by term, atom types, partial charges
+zig-out/bin/zchem embed --force-field mmff94 molecules.smi  # conformers optimized with MMFF94
 zig-out/bin/zchem embed --conformers 20 --all --prune-rms 0.5 molecules.smi  # a pruned conformer set
 zig-out/bin/zchem desc3d conformers.sdf            # PMI1-3, NPR1-2, ..., PBF as TSV
 zig-out/bin/zchem rms --heavy ref.sdf probe.sdf    # best RMSD over the symmetries, record by record
@@ -365,6 +371,10 @@ defer conformer.deinit();
 // UFF on any molecule with explicit hydrogens and 3D coordinates.
 const energy = try zchem.forcefield.uff.energy(allocator, &conformer, .{});
 const result = try zchem.forcefield.uff.optimize(allocator, &conformer, .{ .max_iterations = 500 });
+// MMFF94 (or .variant = .mmff94s): energy by kind of term, partial charges.
+const terms = try zchem.forcefield.mmff.energyTerms(allocator, &conformer, .{ .variant = .mmff94 });
+const charges = try zchem.forcefield.mmff.partialCharges(allocator, &conformer);
+defer allocator.free(charges);
 var with_hs = try mol.clone(allocator);
 defer with_hs.deinit();
 try zchem.hydrogens.addHs(&with_hs);

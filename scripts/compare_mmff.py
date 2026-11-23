@@ -43,6 +43,23 @@ For each variant (`--variants`, default both):
                 surfaces), and `not_converged` when either one ran out of
                 iterations (those are not compared)
 
+Two known causes are counted for every list of differences:
+
+  rdkit_reread  (corpus mode) molecules for which RDKit gets another MMFF
+                energy when it reads the molecule from SMILES instead of
+                the block: RDKit takes every four-coordinate atom of a 3D
+                block for sp3 (hybridization is set while the atom carries
+                a chiral tag from the coordinates), so a hypervalent sulfur
+                is sp3 from the block and sp3d from SMILES, which decides
+                whether torsions about its bonds exist. zchem computes the
+                hybridization from the molecule, which is RDKit's answer
+                from SMILES. Listed on their own, and as `rdkit_reread N`
+                after each count
+  kekule N      of the molecules listed, those whose RDKit types change with
+                the Kekule structure MMFF's aromaticity model starts from
+                (RDKit's own result then depends on which Kekule structure
+                its `Kekulize` picks, zchem's on which its `kekulize` picks)
+
 Rows behind each count go to `--out` (one TSV file per check), with the
 blocks in `input.sdf`.
 
@@ -111,6 +128,58 @@ def embed(smiles: str, seed: int) -> str | None:
     if AllChem.EmbedMolecule(mol, params) != 0:
         return None
     return Chem.MolToMolBlock(mol)
+
+
+def reread_energy(
+    smiles: str, block: str, variant: str, interfrag: bool
+) -> float | None:
+    """RDKit's MMFF energy of the molecule as read from SMILES (hydrogens
+    added, so in the atom order of the block) at the block's coordinates."""
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    other = read_block(block)
+    if other is None or other.GetNumAtoms() != mol.GetNumAtoms():
+        return None
+    mol.RemoveAllConformers()
+    mol.AddConformer(Chem.Conformer(other.GetConformer()), assignId=True)
+    props = ffh.MMFFGetMoleculeProperties(mol, mmffVariant=VARIANT_NAMES[variant])
+    if props is None:
+        return None
+    ff = ffh.MMFFGetMoleculeForceField(
+        mol, props, ignoreInterfragInteractions=not interfrag
+    )
+    return ff.CalcEnergy()
+
+
+def kekule_dependent(block: str) -> bool:
+    """Whether RDKit's MMFF types of the molecule change with the Kekule
+    structure its aromaticity model starts from."""
+    mol = read_block(block)
+    if mol is None:
+        return False
+    found = set()
+    seen = set()
+    for res in Chem.ResonanceMolSupplier(mol, Chem.KEKULE_ALL):
+        r = Chem.RWMol(res)
+        for a in r.GetAtoms():
+            a.SetIsAromatic(False)
+        for b in r.GetBonds():
+            b.SetIsAromatic(False)
+        key = tuple(str(b.GetBondType()) for b in r.GetBonds())
+        if key in seen:
+            continue
+        seen.add(key)
+        Chem.GetSymmSSSR(r)
+        r.UpdatePropertyCache(False)
+        for a, b in zip(r.GetAtoms(), mol.GetAtoms()):
+            a.SetHybridization(b.GetHybridization())
+        r.SetProp("_MMFFSanitized", "1")
+        props = ffh.MMFFGetMoleculeProperties(r)
+        if props is None:
+            continue
+        found.add(tuple(props.GetMMFFAtomType(i) for i in range(r.GetNumAtoms())))
+        if len(found) > 1 or len(seen) > 64:
+            break
+    return len(found) > 1
 
 
 def read_block(block: str) -> Chem.Mol | None:
@@ -266,6 +335,7 @@ def main() -> None:
 
     names: list[str] = []
     blocks: list[str] = []
+    smiles_of: dict[str, str] = {}
     if args.sdf:
         for record in args.sdf.read_text().split("$$$$\n"):
             if not record.strip():
@@ -282,6 +352,7 @@ def main() -> None:
             if block is None:
                 continue
             names.append(f"{n}")
+            smiles_of[f"{n}"] = smiles
             blocks.append(f"{n}\n" + block.split("\n", 1)[1])
     else:
         ap.error("a SMILES file or --sdf is needed")
@@ -329,6 +400,19 @@ def main() -> None:
             ]
         }
         n_compared = 0
+        # Molecules RDKit gives another energy when it reads them from SMILES
+        # (hybridization, see the module documentation).
+        reread: set[str] = set()
+        for name, block, ref in zip(names, blocks, refs):
+            if ref is None or name not in smiles_of:
+                continue
+            e = reread_energy(smiles_of[name], block, variant, interfrag)
+            if e is not None and differs(e, ref["total"], 1e-3):
+                reread.add(name)
+        counts["rdkit_reread"] = sorted(
+            reread, key=lambda x: int(x) if x.isdigit() else 0
+        )
+        kekule: dict[str, bool] = {}
         for name, ref, row in zip(names, refs, rows):
             if log is not None and name in log and row is not None:
                 for t, v in log[name].items():
@@ -374,9 +458,19 @@ def main() -> None:
                         f"{name}\t{energy:.6f}\t{ref['optimized']:.6f}"
                     )
 
+        block_of = dict(zip(names, blocks))
         print(f"{variant}: {len(blocks)} molecules, {n_compared} compared")
         for k, v in counts.items():
-            print(f"  {k:<16} {len(v)}")
+            extra = ""
+            if k in ("types", "charges", *TERMS, "total", "optimized"):
+                listed = [x.split("\t", 1)[0] for x in v]
+                for x in listed:
+                    if x not in kekule:
+                        kekule[x] = kekule_dependent(block_of[x])
+                n_reread = sum(1 for x in listed if x in reread)
+                n_kekule = sum(1 for x in listed if kekule[x])
+                extra = f"  (rdkit_reread {n_reread}, kekule {n_kekule})"
+            print(f"  {k:<16} {len(v)}{extra}")
             (args.out / f"{variant}_{k}.tsv").write_text("".join(x + "\n" for x in v))
             if not args.brief:
                 for x in v[:5]:
