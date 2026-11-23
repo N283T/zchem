@@ -86,6 +86,14 @@ pub const estate = @import("estate.zig");
 pub const bcut = @import("bcut.zig");
 pub const fragments = @import("fragments.zig");
 pub const spacial_score = @import("spacial_score.zig");
+/// Centroid, canonical orientation, bond length, angle and dihedral setters
+/// (RDKit's `MolTransforms`).
+pub const mol_transforms = @import("mol_transforms.zig");
+/// USR and USRCAT shape descriptors (RDKit's `GetUSR`, `GetUSRCAT`).
+pub const usr = @import("usr.zig");
+/// Shape encoding on a grid and shape Tanimoto, Tversky and protrusion
+/// distances (RDKit's `ShapeHelpers`).
+pub const shape = @import("shape.zig");
 /// All descriptors of RDKit's `Descriptors.CalcMolDescriptors`.
 pub const rdkit_descriptors = @import("descriptor_list.zig");
 
