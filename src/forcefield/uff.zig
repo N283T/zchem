@@ -609,7 +609,7 @@ pub const ForceField = struct {
         return t;
     }
 
-    /// Adds nothing to and overwrites `grad` with the gradient at `pos`.
+    /// Overwrites `grad` with the gradient of the energy at `pos`.
     pub fn gradient(self: *const ForceField, pos: []const f64, grad: []f64) void {
         std.debug.assert(pos.len == grad.len);
         @memset(grad, 0);

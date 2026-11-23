@@ -2,7 +2,8 @@
 //! clean-up: the job of RDKit's `EmbedMolecule` and `UFFOptimizeMolecule`.
 //!
 //! The steps follow RDKit's embedder (`Code/DistGeom`,
-//! `Code/GraphMol/DistGeomHelpers`), without its torsion-angle preferences:
+//! `Code/GraphMol/DistGeomHelpers`), without the torsion-angle preferences
+//! of ETKDG:
 //!
 //! 1. Hydrogens become atoms (`hydrogens.addHs`).
 //! 2. A matrix of lower and upper bounds on every interatomic distance:
@@ -14,18 +15,27 @@
 //! 3. Per attempt: random distances within the bounds, the metric matrix,
 //!    its four largest eigenvectors as 4D coordinates, minimization of the
 //!    violations of the bounds and of the signed volumes of the
-//!    stereocentres, a second minimization that squeezes out the fourth
-//!    dimension, and a third in 3D that also flattens three-coordinate sp2
-//!    atoms.
-//! 4. UFF optimization (optional).
-//! 5. The stereo of the result is read back from the coordinates with the
+//!    stereocentres, and a second minimization that squeezes out the fourth
+//!    dimension.
+//! 4. A third minimization in 3D, with the bounds as harmonic restraints
+//!    (bonds and angles held firmly), three-coordinate sp2 atoms flattened,
+//!    saturated six-membered rings pulled to the nearer chair and chains
+//!    stretched out (`Tier.chair`).
+//! 5. UFF optimization (optional).
+//! 6. The stereo of the result is read back from the coordinates with the
 //!    functions the Molfile reader uses and compared with the input. A
 //!    conformer with a wrong centre or double bond is thrown away and the
 //!    next attempt starts.
 //!
-//! Fragments are embedded one by one and placed side by side along x.
-//! Random numbers come from a generator defined here, seeded by
-//! `Options.seed`: the same seed gives the same coordinates.
+//! Bounds that contradict each other, or that a quarter of the attempts
+//! could not satisfy, are loosened step by step (`Tier`). Fragments are
+//! embedded one by one and placed side by side along x. Random numbers come
+//! from a generator defined here, seeded by `Options.seed`: the same seed
+//! gives the same coordinates.
+//!
+//! The minimizer keeps a dense inverse Hessian, 128 bytes times the square
+//! of the number of atoms of the largest fragment: 2,000 atoms need half a
+//! gigabyte.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -69,11 +79,15 @@ pub const Diagnostic = struct {
     failed_minimization: u32 = 0,
     failed_tetrahedral: u32 = 0,
     failed_chirality: u32 = 0,
+    /// A minimization ended in a broken geometry (a bond far from its
+    /// length, a collapsed or stretched-out angle), in distance geometry or
+    /// in UFF.
+    failed_geometry: u32 = 0,
     failed_stereo_check: u32 = 0,
     /// Whether the coordinates went through the UFF optimization. False
     /// with `optimize` off, when the molecule has an atom without a UFF
     /// type or a zero-order bond, and when the optimization changed the
-    /// stereo every time it was tried.
+    /// stereo or broke the geometry every time it was tried.
     optimized: bool = false,
     /// Whether that optimization converged within `max_iterations`.
     converged: bool = false,
@@ -253,7 +267,6 @@ const Topology = struct {
     /// four-membered ring, and not bridged (no three atoms shared with
     /// another ring).
     chair_ring: []bool,
-    has_chair: bool,
 
     const none = std.math.maxInt(u32);
 
@@ -342,7 +355,6 @@ fn buildTopology(arena: Allocator, mol: *Mol) Allocator.Error!Topology {
     }
 
     const chair_ring = try arena.alloc(bool, info.atom_rings.len);
-    var has_chair = false;
     for (info.atom_rings, chair_ring, 0..) |ring, *chair, r| {
         chair.* = ring.len == 6;
         if (!chair.*) continue;
@@ -355,7 +367,6 @@ fn buildTopology(arena: Allocator, mol: *Mol) Allocator.Error!Topology {
             for (other) |a| shared += @intFromBool(std.mem.indexOfScalar(AtomIdx, ring, a) != null);
             if (shared >= 3) chair.* = false;
         }
-        has_chair = has_chair or chair.*;
     }
 
     const angle_offset = try arena.alloc(u32, n);
@@ -379,7 +390,6 @@ fn buildTopology(arena: Allocator, mol: *Mol) Allocator.Error!Topology {
         .ring_order = ring_order,
         .bond_ring = bond_ring,
         .chair_ring = chair_ring,
-        .has_chair = has_chair,
     };
 
     // Angles inside rings, smallest ring first.
@@ -629,6 +639,16 @@ const Fragment = struct {
     local: []u32,
 };
 
+/// An atom whose angles the hybridization does not give: five or more
+/// neighbours, or three or four with a hybridization other than sp, sp2 or
+/// sp3 (metal centres, hypervalent main-group atoms). Distances across it
+/// get wide bounds.
+fn isCoordinationCentre(topo: *const Topology, atom: AtomIdx) bool {
+    const deg = topo.mol.degree(atom);
+    const hyb = topo.hyb[atom];
+    return deg >= 5 or (hyb != Hyb.sp and hyb != Hyb.sp2 and hyb != Hyb.sp3 and deg > 2);
+}
+
 fn set14(topo: *const Topology, frag: *const Fragment, bounds: *const Bounds, b1: BondIdx, b2: BondIdx, b3: BondIdx, a1: AtomIdx, a2: AtomIdx, a3: AtomIdx, a4: AtomIdx, torsion: Torsion) void {
     const l1 = frag.local[a1];
     const l4 = frag.local[a4];
@@ -637,6 +657,25 @@ fn set14(topo: *const Topology, frag: *const Fragment, bounds: *const Bounds, b1
     const d3 = topo.bond_length[b3];
     const ang12 = topo.angle(a2, topo.position(a2, b1), topo.position(a2, b2)).*;
     const ang23 = topo.angle(a3, topo.position(a3, b2), topo.position(a3, b3)).*;
+    const loose2 = isCoordinationCentre(topo, a2);
+    const loose3 = isCoordinationCentre(topo, a3);
+    if (loose2 or loose3) {
+        // The angle at a coordination centre is anything from 80 degrees
+        // to straight, and so is the range of this distance.
+        const wide = [2]f64{ 80.0 * pi / 180.0, pi };
+        const angles2: []const f64 = if (loose2) &wide else &.{ang12};
+        const angles3: []const f64 = if (loose3) &wide else &.{ang23};
+        var lo = std.math.inf(f64);
+        var hi: f64 = 0.0;
+        for (angles2) |x| {
+            for (angles3) |y| {
+                lo = @min(lo, compute14(d1, d2, d3, x, y, 0.0));
+                hi = @max(hi, compute14(d1, d2, d3, x, y, pi));
+            }
+        }
+        bounds.widen(l1, l4, @max(lo - gen_dist_tol, 2.0 * dist12_delta), hi + gen_dist_tol);
+        return;
+    }
     const cis = compute14(d1, d2, d3, ang12, ang23, 0.0);
     const trans = compute14(d1, d2, d3, ang12, ang23, pi);
     var lb: f64 = undefined;
@@ -705,7 +744,7 @@ fn buildBounds(arena: Allocator, topo: *const Topology, frag: *const Fragment, b
     for (frag.atoms) |a| {
         const nbrs = mol.bondsOf(a);
         const deg = nbrs.len;
-        const loose = deg >= 5 or (topo.hyb[a] != Hyb.sp and topo.hyb[a] != Hyb.sp2 and topo.hyb[a] != Hyb.sp3 and deg > 2);
+        const loose = isCoordinationCentre(topo, a);
         for (0..deg) |x| {
             for (0..x) |y| {
                 const p = mol.neighbor(a, nbrs[x]);
@@ -932,6 +971,12 @@ const DistanceField = struct {
         return p;
     }
 
+    /// A torsion restraint is quadratic up to this far (radians) outside its
+    /// range and linear beyond, so that its force stays bounded: a torsion
+    /// far from its target must not be able to buy its way out by
+    /// straightening one of its angles, where it is undefined.
+    const torsion_linear_from = 0.5;
+
     /// How far a torsion is outside its allowed range, signed.
     fn torsionExcess(tau: f64, set: TorsionSet) f64 {
         const d = angleDifference(tau, set.target);
@@ -998,8 +1043,8 @@ const DistanceField = struct {
             for (0..n) |i| e += self.fourth_dim_weight * pos[i * 4 + 3] * pos[i * 4 + 3];
         } else {
             for (self.torsions) |set| {
-                const excess = torsionExcess(torsionWithGradient(torsionPoints(pos, set)).tau, set);
-                e += self.torsion_weight * excess * excess;
+                const excess = @abs(torsionExcess(torsionWithGradient(torsionPoints(pos, set)).tau, set));
+                e += self.torsion_weight * (if (excess <= torsion_linear_from) excess * excess else torsion_linear_from * (2.0 * excess - torsion_linear_from));
             }
         }
         return e;
@@ -1065,7 +1110,7 @@ const DistanceField = struct {
                 const t = torsionWithGradient(torsionPoints(pos, set));
                 const excess = torsionExcess(t.tau, set);
                 if (excess == 0.0) continue;
-                const pre = 2.0 * self.torsion_weight * excess;
+                const pre = 2.0 * self.torsion_weight * std.math.clamp(excess, -torsion_linear_from, torsion_linear_from);
                 for (0..4) |a| {
                     for (0..3) |x| grad[set.idx[a] * 3 + x] += pre * t.grad[a][x];
                 }
@@ -1450,6 +1495,38 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
     return .ok;
 }
 
+/// Whether a geometry is free of the gross faults a minimization can end
+/// in: a bond far from its length, or an sp2 or sp3 atom with two
+/// neighbours on top of each other or opposite each other.
+fn geometrySane(topo: *const Topology, atoms: []const AtomIdx, coords: []const Coord) bool {
+    const mol = topo.mol;
+    for (atoms) |a| {
+        const nbrs = mol.bondsOf(a);
+        for (nbrs) |bi| {
+            const d = sub3(coords[a], coords[mol.neighbor(a, bi)]);
+            const ratio = @sqrt(dot3(d, d)) / topo.bond_length[bi];
+            if (!(ratio > 0.75 and ratio < 1.3)) return false;
+        }
+        if ((topo.hyb[a] != Hyb.sp2 and topo.hyb[a] != Hyb.sp3) or nbrs.len > 4) continue;
+        // An sp3 atom outside small rings does not open an angle beyond
+        // 135 degrees; a chain caught on something does. Three- and
+        // four-membered rings (a spiro atom between two of them) and sp2
+        // atoms get 155.
+        const small_ring = topo.info.atom_min_ring[a] != 0 and topo.info.atom_min_ring[a] < 5;
+        const widest: f64 = if (topo.hyb[a] == Hyb.sp3 and !small_ring) -0.707 else -0.906;
+        for (nbrs, 0..) |b1, x| {
+            const v1 = unit3(sub3(coords[mol.neighbor(a, b1)], coords[a]));
+            for (nbrs[x + 1 ..]) |b2| {
+                const v2 = unit3(sub3(coords[mol.neighbor(a, b2)], coords[a]));
+                const cos = dot3(v1, v2);
+                // Below 40 degrees, or wider than the atom allows.
+                if (cos > 0.766 or cos < widest) return false;
+            }
+        }
+    }
+    return true;
+}
+
 /// Whether the coordinates show the stereo the molecule carries: every
 /// chirality tag and every double-bond mark of `atoms` is read back from
 /// the geometry the way a Molfile reader would read it, and no double bond
@@ -1494,7 +1571,14 @@ fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coor
     coord_stereo.assignBondStereoFromCoords(&copy, null);
     for (atoms) |a| {
         const want = mol.atoms.items[a].chiral_tag;
-        if (want != .none and copy.atoms.items[a].chiral_tag != want) return false;
+        const got = copy.atoms.items[a].chiral_tag;
+        if (want != .none and got != want) {
+            if (got != .none) return false;
+            // Some centres the reader leaves alone on purpose (nitrogen with
+            // a lone pair, which a geometry alone does not make a
+            // stereocentre). There the handedness is checked directly.
+            if (!handednessMatches(mol, a, coords, want)) return false;
+        }
         for (mol.bondsOf(a)) |bi| {
             const wb = mol.bonds.items[bi];
             if (wb.stereo == .none) continue;
@@ -1507,6 +1591,20 @@ fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coor
         }
     }
     return true;
+}
+
+/// Whether the neighbours of `atom` are arranged as its chirality tag
+/// says: counter-clockwise seen from the first is a positive volume, with
+/// the atom itself standing in for a lone pair in fourth place.
+fn handednessMatches(mol: *const Mol, atom: AtomIdx, coords: []const Coord, tag: mol_mod.ChiralTag) bool {
+    const nbrs = mol.bondsOf(atom);
+    if (nbrs.len != 3 and nbrs.len != 4) return false;
+    var p: [4]Coord = undefined;
+    for (nbrs, 0..) |bi, x| p[x] = coords[mol.neighbor(atom, bi)];
+    if (nbrs.len == 3) p[3] = coords[atom];
+    const vol = dot3(sub3(p[0], p[3]), cross3(sub3(p[1], p[3]), sub3(p[2], p[3])));
+    const least: f64 = if (nbrs.len == 3) 1.0 else 2.5;
+    return if (tag == .ccw) vol > least else vol < -least;
 }
 
 fn findFragments(arena: Allocator, mol: *const Mol) Allocator.Error![][]AtomIdx {
@@ -1605,6 +1703,10 @@ fn embedFragment(
             },
         }
         for (atoms, 0..) |a, i| coords[a] = pos[3 * i ..][0..3].*;
+        if (!geometrySane(topo, atoms, coords)) {
+            diag.failed_geometry += 1;
+            continue;
+        }
         if (try stereoMatches(scratch, topo.mol, atoms, coords)) return true;
         diag.failed_stereo_check += 1;
     }
@@ -1703,6 +1805,11 @@ pub fn embed(allocator: Allocator, mol: *const Mol, options: Options) Error!Mol 
         const flat = try uff.flatten(scratch, coords);
         const result = try field.minimize(scratch, flat, .{ .max_iterations = options.max_iterations });
         for (optimized, 0..) |*c, i| c.* = flat[3 * i ..][0..3].*;
+        if (!geometrySane(&topo, all_atoms, optimized)) {
+            diag.failed_geometry += 1;
+            spoiled += 1;
+            continue;
+        }
         if (!try stereoMatches(scratch, &out, all_atoms, optimized)) {
             diag.failed_stereo_check += 1;
             spoiled += 1;
@@ -1878,6 +1985,61 @@ test "a molecule without UFF types keeps the distance geometry result" {
     const c = conformer.coords.?;
     const d = @sqrt(dot3(sub3(c[0], c[1]), sub3(c[0], c[1])));
     try testing.expect(d > 1.5 and d < 2.5);
+}
+
+test "a nitrogen centre the 3D reader leaves alone is still enforced" {
+    const allocator = testing.allocator;
+    // The bridgehead nitrogen of an azabicycloheptane keeps its mark in
+    // SMILES; no reader takes it from coordinates.
+    for ([_][]const u8{ "C[C@H]1C[N@]2CC[C@@H]1C2", "C[C@H]1C[N@@]2CC[C@H]1C2" }) |smiles| {
+        var m = try root.parseSmiles(allocator, smiles, .{});
+        defer m.deinit();
+        var nitrogen: ?AtomIdx = null;
+        for (m.atoms.items, 0..) |a, i| {
+            if (a.atomic_num == 7 and a.chiral_tag != .none) nitrogen = @intCast(i);
+        }
+        try testing.expect(nitrogen != null);
+        var conformer = try embed(allocator, &m, .{});
+        defer conformer.deinit();
+        const tag = conformer.atoms.items[nitrogen.?].chiral_tag;
+        try testing.expect(handednessMatches(&conformer, nitrogen.?, conformer.coords.?, tag));
+        try testing.expect(!handednessMatches(&conformer, nitrogen.?, conformer.coords.?, tag.flipped()));
+    }
+}
+
+test "coordination centres are embedded" {
+    try expectRoundTrip("[OH2][Mn]([OH2])([OH2])([OH2])([OH2])[OH2]", .{});
+    try expectRoundTrip("F[P](F)(F)(F)F", .{});
+}
+
+test "broken geometries are recognized" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "CCC", .{});
+    defer m.deinit();
+    var conformer = try embed(allocator, &m, .{});
+    defer conformer.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const topo = try buildTopology(arena_state.allocator(), &conformer);
+    const atoms = try arena_state.allocator().alloc(AtomIdx, conformer.numAtoms());
+    for (atoms, 0..) |*a, i| a.* = @intCast(i);
+    const coords = conformer.coords.?;
+    try testing.expect(geometrySane(&topo, atoms, coords));
+
+    // The chain pulled out straight.
+    const saved = coords[2];
+    const along = sub3(coords[1], coords[0]);
+    coords[2] = .{ coords[1][0] + along[0], coords[1][1] + along[1], coords[1][2] + along[2] };
+    try testing.expect(!geometrySane(&topo, atoms, coords));
+    // A bond stretched by half.
+    coords[2] = .{
+        coords[1][0] + 1.5 * (saved[0] - coords[1][0]),
+        coords[1][1] + 1.5 * (saved[1] - coords[1][1]),
+        coords[1][2] + 1.5 * (saved[2] - coords[1][2]),
+    };
+    try testing.expect(!geometrySane(&topo, atoms, coords));
+    coords[2] = saved;
+    try testing.expect(geometrySane(&topo, atoms, coords));
 }
 
 test "the same seed gives the same coordinates" {

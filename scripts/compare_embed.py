@@ -23,7 +23,9 @@ UFF energy. RDKit embeds each molecule (ETKDGv3) and writes a Mol block;
                 reads its own block back (it then takes every non-planar
                 four-coordinate atom for sp3); informational
 
-Embedding. `zchem embed` gets the SMILES:
+Embedding. `zchem embed` gets the SMILES, read the way RDKit reads them
+(`--smiles-dialect rdkit`; the dialects differ on lone-pair centres with a
+ring-closure digit), so that both toolkits embed the same molecule:
 
   rdkit_embedded, zchem_embedded   molecules with a conformer
   only_rdkit, only_zchem           embedded by one of the two
@@ -37,8 +39,15 @@ leaves open are not compared:
 
   stereo_rdkit  RDKit reads the block (stereo from 3D) to a molecule whose
                 canonical SMILES and InChI both differ from the input's
-  stereo_zchem  the input is fully specified and zchem reads the block to
-                another canonical SMILES than the input
+  stereo_zchem  zchem reads the block to another canonical SMILES than it
+                gets from the input, although the input has as many stereo
+                marks as the block shows (or more)
+  zchem_open    blocks not compared that way: the input has fewer marks,
+                that is, centres or double bonds it leaves open
+  zchem_nitrogen
+                blocks that are the input except for marks on
+                three-coordinate nitrogen, which zchem enforces when it
+                embeds but, like RDKit, does not read from 3D coordinates
   graph         of all those, the ones that differ without stereo too
 
 Geometry. UFF energies are RDKit's, of zchem's conformer and of RDKit's own
@@ -75,6 +84,7 @@ from __future__ import annotations
 
 import argparse
 import random
+import re
 import subprocess
 import sys
 import time
@@ -178,6 +188,12 @@ def masked_smiles(reference: Chem.Mol, block: str) -> tuple[str | None, str | No
     mol = Chem.MolFromMolBlock(block)
     if mol is None:
         return None, None
+    if mol.GetNumAtoms() != reference.GetNumAtoms():
+        # A hydrogen RDKit keeps because the geometry makes its double bond
+        # a stereo bond (an imine the input leaves open).
+        params = Chem.RemoveHsParameters()
+        params.removeDefiningBondStereo = True
+        mol = Chem.RemoveHs(mol, params)
     if mol.GetNumAtoms() == reference.GetNumAtoms():
         for a, b in zip(reference.GetAtoms(), mol.GetAtoms()):
             if a.GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED:
@@ -193,12 +209,9 @@ def masked_smiles(reference: Chem.Mol, block: str) -> tuple[str | None, str | No
     return Chem.MolToSmiles(mol), Chem.MolToInchi(mol)
 
 
-def fully_specified(mol: Chem.Mol) -> bool:
-    """No stereocentre or double bond left open."""
-    for info in Chem.FindPotentialStereo(mol):
-        if info.specified != Chem.StereoSpecified.Specified:
-            return False
-    return True
+def stereo_marks(smiles: str) -> tuple[int, int]:
+    """Stereocentres and bond direction marks written in a SMILES."""
+    return len(re.findall(r"@+", smiles)), smiles.count("/") + smiles.count("\\")
 
 
 def geometry(mol: Chem.Mol) -> tuple[float, float, float, float, float]:
@@ -263,6 +276,11 @@ def main() -> int:
     parser.add_argument("--max-heavy", type=int, default=60)
     parser.add_argument("--seed", type=int, default=20261123, help="seed of the sample")
     parser.add_argument("--embed-seed", type=int, default=42)
+    parser.add_argument(
+        "--smiles-dialect",
+        default="rdkit",
+        help="how zchem reads the input (default rdkit, so that both toolkits embed the same molecule)",
+    )
     parser.add_argument("--uff-tol", type=float, default=1e-3)
     parser.add_argument("--determinism", type=int, default=300)
     parser.add_argument("--zchem", type=Path, default=Path("zig-out/bin/zchem"))
@@ -364,7 +382,8 @@ def main() -> int:
     # Embedding.
     (args.out / "input.smi").write_text(smiles_input)
     start = time.perf_counter()
-    res = run([zchem, "embed", "--seed", str(args.embed_seed), str(args.out / "input.smi")])
+    dialect = ["--smiles-dialect", args.smiles_dialect]
+    res = run([zchem, "embed", *dialect, "--seed", str(args.embed_seed), str(args.out / "input.smi")])
     zchem_seconds = time.perf_counter() - start
     (args.out / "zchem.sdf").write_text(res.stdout)
     (args.out / "zchem.log").write_text(res.stderr)
@@ -391,12 +410,15 @@ def main() -> int:
     counts["zchem_seconds"] = f"{zchem_seconds:.1f}"
 
     # Stereo.
-    canon = run([zchem, "canon"], smiles_input).stdout.splitlines()
+    canon = run([zchem, "canon", *dialect], smiles_input).stdout.splitlines()
     back = run([zchem, "convert", "--in", "sdf", "--out", "smi"], res.stdout).stdout.splitlines()
     zchem_canon = {int(f[1]): f[0] for f in (ln.split("\t") for ln in canon) if len(f) > 1 and f[0]}
     zchem_back = {int(f[1]): f[0] for f in (ln.split("\t") for ln in back) if len(f) > 1 and f[1].isdigit()}
     stereo_rdkit: list[str] = []
     stereo_zchem: list[str] = []
+    zchem_open = 0
+    zchem_nitrogen = 0
+    nitrogen: list[tuple[int, str, str]] = []
     graph = 0
     for i, block in zchem_blocks.items():
         ref = inputs[i]
@@ -408,12 +430,38 @@ def main() -> int:
             )
             graph += flat
             stereo_rdkit.append(f"{i}\t{chosen[i][2]}\t{want}\t{got}")
-        if fully_specified(ref) and i in zchem_canon and zchem_back.get(i) != zchem_canon[i]:
-            stereo_zchem.append(f"{i}\t{chosen[i][2]}\t{zchem_canon[i]}\t{zchem_back.get(i)}")
+        if i not in zchem_canon:
+            continue
+        z_want = zchem_canon[i]
+        z_got = zchem_back.get(i, "")
+        if z_got == z_want:
+            continue
+        want_marks = stereo_marks(z_want)
+        got_marks = stereo_marks(z_got)
+        if z_got and want_marks[0] <= got_marks[0] and want_marks[1] <= got_marks[1] and want_marks != got_marks:
+            zchem_open += 1
+            continue
+        if "[N@" in z_want:
+            nitrogen.append((i, z_want, z_got))
+            continue
+        stereo_zchem.append(f"{i}\t{chosen[i][2]}\t{z_want}\t{z_got}")
+    # Three-coordinate nitrogen centres are not read from 3D coordinates:
+    # compare without them.
+    if nitrogen:
+        stripped = "".join(re.sub(r"\[N@+", "[N", want) + f"\t{i}\n" for i, want, _ in nitrogen)
+        again = run([zchem, "canon"], stripped).stdout.splitlines()
+        recanon = {int(f[1]): f[0] for f in (ln.split("\t") for ln in again) if len(f) > 1}
+        for i, want, got in nitrogen:
+            if recanon.get(i) == got:
+                zchem_nitrogen += 1
+            else:
+                stereo_zchem.append(f"{i}\t{chosen[i][2]}\t{want}\t{got}")
     write_rows(args.out / "stereo_rdkit.tsv", "number\tkind\tinput\tfrom_block", stereo_rdkit)
     write_rows(args.out / "stereo_zchem.tsv", "number\tkind\tinput\tfrom_block", stereo_zchem)
     counts["stereo_rdkit"] = len(stereo_rdkit)
     counts["stereo_zchem"] = len(stereo_zchem)
+    counts["zchem_open"] = zchem_open
+    counts["zchem_nitrogen"] = zchem_nitrogen
     counts["  ..graph"] = graph
 
     # Geometry.
@@ -482,8 +530,8 @@ def main() -> int:
 
     # Determinism.
     head = "".join(f"{s}\t{i}\n" for i, (s, _, _) in enumerate(chosen[: args.determinism]))
-    first = run([zchem, "embed", "--seed", str(args.embed_seed)], head).stdout
-    second = run([zchem, "embed", "--seed", str(args.embed_seed)], head).stdout
+    first = run([zchem, "embed", *dialect, "--seed", str(args.embed_seed)], head).stdout
+    second = run([zchem, "embed", *dialect, "--seed", str(args.embed_seed)], head).stdout
     counts["nondeterministic"] = int(first != second or not first)
 
     for key, value in counts.items():

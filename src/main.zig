@@ -1736,7 +1736,15 @@ const Embed = struct {
         var diag: zchem.embed.Diagnostic = .{};
         var options = self.options;
         options.diagnostic = &diag;
-        var conformer = zchem.embed.embed(allocator, mol, options) catch |err| switch (err) {
+        const result = zchem.embed.embed(allocator, mol, options);
+        if (self.verbose) {
+            try self.stderr.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}), optimized {}, converged {}, energy {d:.4}\n", .{
+                line.number,             diag.attempts,         diag.failed_bounds,   diag.failed_minimization,
+                diag.failed_tetrahedral, diag.failed_chirality, diag.failed_geometry, diag.failed_stereo_check,
+                diag.optimized,          diag.converged,        diag.energy,
+            });
+        }
+        var conformer = result catch |err| switch (err) {
             error.OutOfMemory => return err,
             error.EmbedFailed => {
                 self.failures += 1;
@@ -1744,12 +1752,6 @@ const Embed = struct {
                 return;
             },
         };
-        if (self.verbose) {
-            try self.stderr.print("line {d}: attempts {d} (minimization {d}, tetrahedral {d}, chirality {d}, stereo check {d}), optimized {}, converged {}, energy {d:.4}\n", .{
-                line.number,              diag.attempts,  diag.failed_minimization, diag.failed_tetrahedral, diag.failed_chirality,
-                diag.failed_stereo_check, diag.optimized, diag.converged,           diag.energy,
-            });
-        }
         if (self.options.optimize and !diag.optimized) {
             try self.stderr.print("line {d}: not optimized, geometry from distance geometry: {s}\n", .{ line.number, line.smiles });
         }
