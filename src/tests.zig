@@ -317,10 +317,11 @@ fn repeated(head: []const u8, unit: []const u8, count: usize, tail: []const u8) 
     return out;
 }
 
-test "large inputs that used to take quadratic time" {
+test "large inputs take time in proportion to their size" {
     const allocator = testing.allocator;
     {
-        // Kekulization reset its whole state for every atom it matched.
+        // Kekulization: each search for a double bond partner must only
+        // cost what it looks at, not the size of the whole input.
         const benzenes = try repeated("c1ccccc1", ".c1ccccc1", 499, "");
         defer allocator.free(benzenes);
         const got = try canon(benzenes);
@@ -328,8 +329,8 @@ test "large inputs that used to take quadratic time" {
         try testing.expectEqualStrings(benzenes, got);
     }
     {
-        // The writer looked through all direction marks for every double
-        // bond, and the ranking refined the whole chain for every tie.
+        // Ranking: a chain is refined two atoms per round. Writer: every
+        // double bond shares its direction marks with the next one.
         const polyene = try repeated("C", "/C=C", 1000, "/C");
         defer allocator.free(polyene);
         const got = try canon(polyene);
