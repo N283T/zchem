@@ -1948,6 +1948,34 @@ alike. Differences:
 - **Rings** are zchem's relevant cycles rather than RDKit's symmetrized
   SSSR; they differ only for some cages (see "Ring counts").
 
+### Open3DAlign
+
+`o3a.zig` is a function-by-function port of `O3AAlignMolecules.cpp`
+(`computeMmff` is `GetO3A`, `computeCrippen` is `GetCrippenO3A`,
+`Result.apply` is `O3A.Align`). On 294 pairs of similar organic molecules
+(Morgan Tanimoto 0.4 to 0.95, MMFF-optimized ETKDGv3 conformers with
+hydrogens; `scripts/compare_torsions.py`, part `o3a`) the matched atoms,
+the score (to 1e-5 relative) and the RMSD after `Align` (to 1e-4 A) agree
+with RDKit for MMFF94 and Crippen properties, with `reflect`, with
+accuracy 1 and 3 and with `O3_LOCAL_ONLY`: every pair. The cost matrix is
+integer, so the agreement rests on MMFF charges and Crippen contributions
+being RDKit's to well below the rounding of `lround(... * 1000)`.
+Differences:
+
+- **No state left on the molecules.** After `GetO3A` (which sets up MMFF
+  properties on the molecules it is given), a `GetCrippenO3A` on the same
+  reference object gives another alignment and score than on a fresh copy
+  (9 of 58 pairs in a first test; the same call on a fresh copy agrees
+  with zchem). The comparison uses fresh copies; zchem never changes its
+  inputs.
+- **`maxIters`** is not an option: zchem's superposition solves the 4 x 4
+  eigenproblem with Jacobi rotations to convergence (see "Alignment, RMSD,
+  conformer sets and 3D descriptors").
+- **Not ported:** `getO3AForProbeConfs` (several probe conformers, in
+  threads; `zchem align` takes one record per conformer instead),
+  `randomTransform`, and user-supplied property objects
+  (`compute` takes the per-atom properties directly).
+
 ### Bonds from 3D coordinates; XYZ, Mol2 and PDB files
 
 `determine_bonds` solves the problem of RDKit's `DetermineBonds` (xyz2mol)

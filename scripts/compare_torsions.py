@@ -761,14 +761,22 @@ def part_o3a(chosen, args, out: Path) -> None:
         f"o3a: {len(kept)} pairs of similar molecules (Tanimoto 0.4 to 0.95), MMFF-optimized ETKDGv3 conformers"
     )
     print(
-        f"{'scheme':8s} {'pairs':>6s} {'z_fail':>6s} {'matches':>8s} {'score':>6s} {'rmsd':>6s} {'max_dscore':>11s} {'max_drmsd':>10s} {'worse':>6s}"
+        f"{'scheme':12s} {'pairs':>6s} {'z_fail':>6s} {'matches':>8s} {'score':>6s} {'rmsd':>6s} {'max_dscore':>11s} {'max_drmsd':>10s} {'worse':>6s}"
     )
-    for scheme, flag in (("mmff", "--o3a"), ("crippen", "--crippen")):
+    settings = [
+        ("mmff", ["--o3a"], {}),
+        ("crippen", ["--crippen"], {}),
+        ("mmff_reflect", ["--o3a", "--reflect"], {"reflect": True}),
+        ("mmff_acc3", ["--o3a", "--accuracy", "3"], {"options": 3}),
+        ("crip_acc1", ["--crippen", "--accuracy", "1"], {"options": 1}),
+        ("mmff_local", ["--o3a", "--local"], {"options": 4}),
+    ]
+    for scheme, flags, kw in settings:
         proc = run(
             [
                 args.zchem,
                 "align",
-                flag,
+                *flags,
                 "--table",
                 str(out / "o3a_ref.sdf"),
                 str(out / "o3a_probe.sdf"),
@@ -786,10 +794,10 @@ def part_o3a(chosen, args, out: Path) -> None:
             # molecule that change a later GetCrippenO3A on it.
             p = Chem.Mol(prb)
             r = Chem.Mol(ref)
-            if scheme == "mmff":
-                o = rdMolAlign.GetO3A(p, r)
+            if scheme.startswith("mmff"):
+                o = rdMolAlign.GetO3A(p, r, **kw)
             else:
-                o = rdMolAlign.GetCrippenO3A(p, r)
+                o = rdMolAlign.GetCrippenO3A(p, r, **kw)
             rd_rmsd = o.Align()
             rd_score = o.Score()
             rd_matches = sorted((int(a), int(b)) for a, b in o.Matches())
@@ -831,7 +839,7 @@ def part_o3a(chosen, args, out: Path) -> None:
             rows,
         )
         print(
-            f"{scheme:8s} {counts['pairs']:>6d} {counts['z_fail']:>6d} {counts['matches']:>8d} {counts['score']:>6d} {counts['rmsd']:>6d} {max_ds:>11.6f} {max_dr:>10.6f} {counts['worse']:>6d}"
+            f"{scheme:12s} {counts['pairs']:>6d} {counts['z_fail']:>6d} {counts['matches']:>8d} {counts['score']:>6d} {counts['rmsd']:>6d} {max_ds:>11.6f} {max_dr:>10.6f} {counts['worse']:>6d}"
         )
     _ = rdMolDescriptors
 

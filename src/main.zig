@@ -33,6 +33,7 @@ const usage_text =
     \\  zchem desc3d [--no-masses] [FILE.sdf]
     \\  zchem rms [options] REF.sdf PROBE.sdf
     \\  zchem tfd [options] REF.sdf [PROBE.sdf]
+    \\  zchem align --o3a|--crippen [options] REF.sdf PROBE.sdf
     \\  zchem addhs [FILE.sdf]
     \\  zchem brics [options] [FILE]
     \\  zchem recap [--all] [--min-size N] [FILE]
@@ -437,6 +438,17 @@ const usage_text =
     \\  --details         With two files: add the torsions, the weights
     \\                    and the angles of both records (tfd.writeDetails)
     \\
+    \\Options for align (Open3DAlign, record i of PROBE onto record i of REF;
+    \\hydrogens as atoms; the aligned probes are written as an SD file with
+    \\the fields O3A_SCORE and O3A_RMSD):
+    \\  --o3a             MMFF94 atom types and charges (RDKit's GetO3A)
+    \\  --crippen         Crippen logP contributions (GetCrippenO3A)
+    \\  --reflect         Allow the probe's mirror image
+    \\  --accuracy N      0 (default) to 3, faster and coarser
+    \\  --local           Refine the superposition the records already have
+    \\  --table           Write score, RMSD, the matched atoms (PROBE:REF,
+    \\                    0-based) and the probe's name instead
+    \\
     \\Options for mcs (they follow RDKit's rdFMCS.FindMCS):
     \\  --atom-compare C    elements (default), any, or isotopes
     \\  --bond-compare C    order (default; aromatic matches single),
@@ -502,7 +514,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, tfd, addhs, brics, recap, stereoisomers, mmff };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, tfd, @"align", addhs, brics, recap, stereoisomers, mmff };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -591,6 +603,7 @@ fn run(init: std.process.Init) !u8 {
         .desc3d => desc3dCommand(&cli),
         .rms => rmsCommand(&cli),
         .tfd => tfdCommand(&cli),
+        .@"align" => alignCommand(&cli),
         .addhs => addhsCommand(&cli),
         .brics => bricsCommand(&cli),
         .recap => recapCommand(&cli),
@@ -3155,6 +3168,112 @@ fn tfdCommand(cli: *Cli) !u8 {
             try tfd.writeDetails(cli.stdout, arena_state.allocator(), &ref.?.mol, &probe.?.mol, options);
         }
         try cli.stdout.writeByte('\n');
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+/// `zchem align`: Open3DAlign of the records of PROBE onto those of REF.
+fn alignCommand(cli: *Cli) !u8 {
+    const o3a = zchem.o3a;
+    var options: o3a.Options = .{};
+    var kind: ?enum { mmff, crippen } = null;
+    var table = false;
+    while (try cli.nextOption(2)) |option| {
+        if (std.mem.eql(u8, option, "--o3a")) {
+            kind = .mmff;
+        } else if (std.mem.eql(u8, option, "--crippen")) {
+            kind = .crippen;
+        } else if (std.mem.eql(u8, option, "--reflect")) {
+            options.reflect = true;
+        } else if (std.mem.eql(u8, option, "--accuracy")) {
+            options.accuracy = try cli.intValue(u2, "accuracy (0 to 3)", option);
+        } else if (std.mem.eql(u8, option, "--local")) {
+            options.local_only = true;
+        } else if (std.mem.eql(u8, option, "--table")) {
+            table = true;
+        } else return cli.unknownOption(option);
+    }
+    if (kind == null) return cli.fail("needs --o3a or --crippen", .{});
+    if (cli.n_positional != 2) return cli.fail("needs two SD files", .{});
+    const gpa = cli.init.gpa;
+    var ref_input: SdInput = undefined;
+    try ref_input.open(cli, cli.positional[0]);
+    defer ref_input.deinit(gpa);
+    var probe_input: SdInput = undefined;
+    try probe_input.open(cli, cli.positional[1]);
+    defer probe_input.deinit(gpa);
+    var model: ?zchem.crippen.Model = null;
+    defer if (model) |*m| m.deinit();
+    if (kind == .crippen) model = try .init(gpa);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var failures: usize = 0;
+    while (true) {
+        _ = arena_state.reset(.retain_capacity);
+        const allocator = arena_state.allocator();
+        var ref = ref_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => null,
+            else => return err,
+        };
+        defer if (ref) |*r| r.deinit();
+        var probe = probe_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => null,
+            else => return err,
+        };
+        defer if (probe) |*p| p.deinit();
+        if (ref == null and probe == null) {
+            if (ref_input.reader.at_end and probe_input.reader.at_end) break;
+            failures += 1;
+            continue;
+        }
+        if (ref == null or probe == null) {
+            failures += 1;
+            if (ref_input.reader.at_end != probe_input.reader.at_end) {
+                try cli.stderr.print("record {d}: the files have different numbers of records\n", .{ref_input.number});
+                break;
+            }
+            continue;
+        }
+        const p = &probe.?.mol;
+        const r = &ref.?.mol;
+        var result = (switch (kind.?) {
+            .mmff => o3a.computeMmff(allocator, p, r, options),
+            .crippen => o3a.computeCrippenWith(allocator, &model.?, p, r, options),
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", ref_input.number, err, .{}, probe.?.name);
+                if (table) try cli.stdout.print("\t\t\t{s}\n", .{probe.?.name});
+                continue;
+            },
+        };
+        defer result.deinit();
+        const rmsd = try result.apply(p, r);
+        if (table) {
+            try cli.stdout.print("{d:.6}\t{d:.6}\t", .{ result.score, rmsd });
+            for (result.matches, 0..) |m, i| {
+                if (i > 0) try cli.stdout.writeByte(',');
+                try cli.stdout.print("{d}:{d}", .{ m.probe, m.ref });
+            }
+            try cli.stdout.print("\t{s}\n", .{probe.?.name});
+            continue;
+        }
+        const score_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{result.score});
+        const rmsd_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{rmsd});
+        var fields: std.ArrayList(zchem.SdfField) = .empty;
+        try fields.appendSlice(allocator, probe.?.fields);
+        try fields.append(allocator, .{ .name = "O3A_SCORE", .value = score_text });
+        try fields.append(allocator, .{ .name = "O3A_RMSD", .value = rmsd_text });
+        var writer = zchem.SdfWriter.init(allocator, cli.stdout);
+        writer.generate_coords = false;
+        writer.write(p, probe.?.name, fields.items) catch |err| switch (err) {
+            error.UnsupportedBondOrder => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", ref_input.number, err, .{}, probe.?.name);
+            },
+            else => return err,
+        };
     }
     return if (failures > 0) 2 else 0;
 }

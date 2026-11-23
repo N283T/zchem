@@ -154,6 +154,12 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `CalcRMS`, the symmetrization of conjugated terminal groups); the
   RMSD pruning of `embed.embedMultiple` follows `_isConfFarFromRest` and
   `getMolSelfMatches` in `Code/GraphMol/DistGeomHelpers/Embedder.cpp`.
+- `src/o3a.zig` is a port of `Code/GraphMol/MolAlign/O3AAlignMolecules.cpp`
+  (Copyright (C) 2013-2018 Paolo Tosco, Greg Landrum), the Open3DAlign
+  algorithm of Tosco, Balle and Shiri (J. Comput.-Aided Mol. Des. 2011, 25,
+  777), including its transcription of the linear assignment solver of
+  Jonker and Volgenant (Computing 1987, 38, 325); `src/o3a_data.zig` is its
+  MMFF atom-type similarity matrix (`mmffSimMatrix`).
 - `src/tfd.zig` is a port of `rdkit/Chem/TorsionFingerprints.py`
   (Copyright (C) 2014-2024 Sereina Riniker and other RDKit contributors),
   after Schulz-Gasch, Schaerfe, Guba and Rarey, J. Chem. Inf. Model. 2012,

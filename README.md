@@ -111,6 +111,9 @@ instead of copying it.
   `embed.Options.torsions`): RDKit's experimental torsion terms and
   basic-knowledge terms in the 3D stage of the embedder, as an alternative
   to zchem's chair and staggering terms
+- Open3DAlign (`zchem.o3a`, `zchem align --o3a|--crippen`): RDKit's
+  alignment of molecules without a common substructure, by MMFF94 types
+  and charges or Crippen logP contributions
 - Torsion fingerprints (`zchem.tfd`, `zchem tfd`): RDKit's
   `TorsionFingerprints` (torsion lists, weights and the TFD between
   conformers or between two instances of a molecule)
