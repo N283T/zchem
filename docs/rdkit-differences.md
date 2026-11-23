@@ -327,10 +327,11 @@ Time and memory grow close to linearly with the size of the input for
 chains, trees, peptides, polyenes, any number of fragments, and fused ring
 systems made of small rings (polyacenes, graphene flakes, nanotubes, diamond
 lattices); `scripts/stress.py` measures this. What is left is bounded by
-fixed limits. None of them is reached by a molecule of the CCD.
+fixed limits. No molecule of the CCD comes near any of them: the largest
+has 200 heavy atoms, and no ranking search there examines even 64 rankings.
 
 - **Ring perception** of one ring system stops after about 10^9 steps (a few
-  seconds) or 2^25 stored numbers (about 130 MB). The rings smaller than the
+  seconds) or 2^25 stored numbers (a few hundred MB). The rings smaller than the
   size being worked on are reported, that size and all larger ones are not,
   and `RingInfo.truncated` is set. Which bonds are ring bonds is found
   separately and stays right. What reaches the limit is a system with rings

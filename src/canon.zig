@@ -33,7 +33,7 @@
 //! (it is the 1-dimensional Weisfeiler-Leman test), and breaking a tie
 //! between such atoms makes the result depend on atom order. Ring membership
 //! in the invariants removes the common cases. The exhaustive search is
-//! capped (`Ranker.max_leaves`); a fragment with more undetermined stereo
+//! capped (`Ranker.leafLimit`); a fragment with more undetermined stereo
 //! than that is finished along the first choice at every tie, which again
 //! depends on atom order.
 
