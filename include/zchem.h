@@ -154,8 +154,35 @@ zchem_mol *zchem_mol_murcko_scaffold(const zchem_mol *mol, int generic);
 /* A copy with functional groups in their conventional form (nitro groups,
  * sulfoxides, separated charges ...): RDKit's Normalizer. */
 zchem_mol *zchem_mol_normalize(const zchem_mol *mol);
-/* The largest fragment, neutralized. */
+/* The largest fragment, neutralized (RDKit's ChargeParent with
+ * skipStandardize; see ZCHEM_STD_CHARGE_PARENT for the one with clean-up). */
 zchem_mol *zchem_mol_charge_parent(const zchem_mol *mol);
+
+typedef enum zchem_standardization {
+    ZCHEM_STD_CLEANUP = 0,            /* RDKit's Cleanup: metals disconnected, groups
+                                       * normalized, acids reionized */
+    ZCHEM_STD_DISCONNECT_METALS = 1,  /* MetalDisconnector */
+    ZCHEM_STD_REIONIZE = 2,           /* Reionizer: the strongest acids ionized first */
+    ZCHEM_STD_REMOVE_FRAGMENTS = 3,   /* FragmentRemover: salts and solvents */
+    ZCHEM_STD_CANONICAL_TAUTOMER = 4, /* TautomerEnumerator.Canonicalize */
+    ZCHEM_STD_FRAGMENT_PARENT = 5,    /* the parents, each after the clean-up */
+    ZCHEM_STD_CHARGE_PARENT = 6,
+    ZCHEM_STD_ISOTOPE_PARENT = 7,
+    ZCHEM_STD_STEREO_PARENT = 8,
+    ZCHEM_STD_TAUTOMER_PARENT = 9,
+    ZCHEM_STD_SUPER_PARENT = 10
+} zchem_standardization;
+/* Or'ed to a parent: without the clean-up first (RDKit's skipStandardize). */
+#define ZCHEM_STD_SKIP_CLEANUP 0x100
+/* One step of RDKit's rdMolStandardize, or one of its parents, as a new
+ * molecule. */
+zchem_mol *zchem_mol_standardize(const zchem_mol *mol, int which);
+/* The tautomers RDKit's TautomerEnumerator finds, in the order of their
+ * canonical SMILES. Returns their number, or -1; *out receives a malloc'ed
+ * array of handles as zchem_mol_fragments gives. *truncated (may be NULL)
+ * is set to 1 when the enumeration stopped at one of its limits (1000
+ * tautomers, 1000 transform matches). */
+long zchem_mol_tautomers(const zchem_mol *mol, zchem_mol ***out, int *truncated);
 /* Drop all stereo marks, or all isotope labels, in place. 0 on success. */
 int zchem_mol_remove_stereo(zchem_mol *mol);
 int zchem_mol_remove_isotopes(zchem_mol *mol);
