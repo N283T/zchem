@@ -193,19 +193,22 @@ pub const Graph = struct {
     }
 };
 
+/// What `Chem.GetDistanceMatrix` puts between atoms of different fragments.
+pub const unreachable_distance: f64 = 1e8;
+
 /// One of mordred's four molecules.
 pub const View = struct {
     mol: *Mol,
     graph: Graph,
     /// Topological distance matrix (`Chem.GetDistanceMatrix`), row-major,
-    /// with `inf` between fragments; built on first use.
+    /// with RDKit's 1e8 between fragments; built on first use.
     dist: ?[]f64 = null,
 
     pub fn distances(self: *View, allocator: Allocator) Error![]const f64 {
         if (self.dist) |d| return d;
         const n = self.graph.n;
         const d = try allocator.alloc(f64, @as(usize, n) * n);
-        @memset(d, std.math.inf(f64));
+        @memset(d, unreachable_distance);
         const queue = try allocator.alloc(u32, n);
         defer allocator.free(queue);
         const level = try allocator.alloc(u32, n);

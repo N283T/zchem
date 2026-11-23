@@ -33,30 +33,49 @@ pub const Shared = context.Shared;
 
 const simple = @import("mordred/simple.zig");
 const moe = @import("mordred/moe.zig");
+const graph_indices = @import("mordred/graph_indices.zig");
+const paths = @import("mordred/paths.zig");
+const information = @import("mordred/information.zig");
 
 /// The families zchem implements, in mordred's order (module names sorted).
 pub const families = [_]Family{
+    graph_indices.abc_index,
     simple.acid_base,
     simple.aromatic,
     simple.atom_count,
+    graph_indices.balaban_j,
+    graph_indices.bertz_ct,
     simple.bond_count,
     simple.cpsa,
     simple.carbon_types,
+    paths.chi,
     simple.constitutional,
+    graph_indices.eccentric_connectivity,
     simple.fragment_complexity,
     simple.framework,
     simple.hydrogen_bond,
+    information.information_content,
+    paths.kappa_shape_index,
     simple.lipinski,
     simple.log_s,
     simple.mc_gowan_volume,
     moe.moe_type,
+    graph_indices.molecular_distance_edge,
+    paths.molecular_id,
+    paths.path_count,
     simple.polarizability,
     simple.ring_count,
     simple.rotatable_bond,
     simple.slogp,
     simple.topo_psa,
+    graph_indices.topological_charge,
+    graph_indices.topological_index,
     simple.vdw_volume_abc,
+    graph_indices.vertex_adjacency_information,
+    graph_indices.walk_count,
     simple.weight,
+    graph_indices.wiener_index,
+    graph_indices.zagreb_index,
 };
 
 /// Descriptor names, in the order of the values.
