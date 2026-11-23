@@ -422,6 +422,31 @@ which RDKit keeps as an aromatic bond between non-aromatic atoms. A bond that
 is aromatic only by default, as between the two rings of `c1ccccc1c1ccccc1`,
 is read as single by both.
 
+### Zero-order bonds
+
+A zero-order bond (`BondOrder.zero`) joins two atoms without adding to the
+valence of either and without closing a ring. No file format zchem reads
+has one: they come from `buildMol`, from `Mol.addBond`, and from SMILES.
+(A Molfile cannot express one; RDKit stores them in data Sgroups named
+`ZBO`, which zchem neither reads nor writes, and `writeMolfile` reports
+`UnsupportedBondOrder`.)
+
+Both toolkits write such a bond as `~`, the SMARTS symbol for any bond.
+zchem's SMILES reader takes `~` as a zero-order bond, so that what it
+writes it can read (the SMARTS reader is unchanged). RDKit reads `~` in
+SMILES as a query bond that matches any bond, with unspecified type; that
+bond adds no valence either and is written as `~` again, so hydrogen counts
+and SMILES round-trip there too, but the bond is a zero-order bond again
+only when the string comes with RDKit's CXSMILES extension (`|Z:0|`), which
+zchem does not parse.
+
+One case differs: RDKit ignores a `~` written before a ring-closure digit
+and reads a single bond (`C~1CC1` is cyclopropane), zchem reads the
+zero-order bond (propane with a zero-order bond between its ends). zchem's
+writer can put a zero-order bond on a digit when it closes a cycle, as in a
+chelate written with zero-order bonds to the metal, and RDKit then reads
+that string with a single bond in its place.
+
 ### Halogen oxoacids with implicit hydrogen
 
 RDKit separates charges in halogen oxoacids when the halogen's explicit

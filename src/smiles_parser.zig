@@ -2,7 +2,8 @@
 //!
 //! Follows the OpenSMILES grammar with the extensions RDKit accepts that show
 //! up in real data: dative bonds (`->`, `<-`), `%(nnn)` ring closures and the
-//! `@TH1`/`@TH2` spellings of tetrahedral chirality.
+//! `@TH1`/`@TH2` spellings of tetrahedral chirality. `~` is a zero-order
+//! bond, which is what RDKit writes for one.
 //!
 //! `parseRaw` only builds the graph as written. Chemistry perception
 //! (valence, aromaticity, stereo clean-up) is layered on top by
@@ -156,6 +157,7 @@ const Parser = struct {
                 '#' => try self.setBond(.triple, .none, 1),
                 '$' => try self.setBond(.quadruple, .none, 1),
                 ':' => try self.setBond(.aromatic, .none, 1),
+                '~' => try self.setBond(.zero, .none, 1),
                 '/' => try self.setBond(null, .up, 1),
                 // Data exported from string literals often carries escaped
                 // backslashes; like RDKit, read `\\\\` as one.
@@ -773,7 +775,8 @@ test "the RDKit dialect inverts lone-pair centres with one ring-closure digit" {
         .{ .smi = "C1C(C)CC[S@+]1C", .atom = 5, .inverted = true },
         .{ .smi = "[S@+]1(C)CCC(C)C1", .atom = 0, .inverted = true },
         .{ .smi = "c1ccc(cc1)[P@@]2CCCC(C2)C", .atom = 6, .inverted = true },
-        // A dative bond is no multiple bond.
+        // A zero-order or dative bond is no multiple bond.
+        .{ .smi = "[Na+]~[P@]1CCC(C)C1", .atom = 1, .inverted = true },
         .{ .smi = "[Cu+]<-[P@]1CCC(C)C1", .atom = 1, .inverted = true },
         // No digit on the centre, or two.
         .{ .smi = "C[S@+](C1)CCC1C", .atom = 1, .inverted = false },
@@ -807,4 +810,18 @@ test "the RDKit dialect reads both spellings RDKit tells apart as written" {
     const no_digit = "c1ccc(cc1)[P@@](CC1C)CCC1";
     try testing.expectEqual(try tagOf(no_digit, 6, .opensmiles), try tagOf(no_digit, 6, .rdkit));
     try testing.expect(try tagOf(digit, 6, .opensmiles) != try tagOf(digit, 6, .rdkit));
+}
+
+test "zero-order bonds" {
+    var m = try parseRaw(testing.allocator, "[Na+]~[Cl-].C~1CC~1.C~2CC2", null);
+    defer m.deinit();
+    try testing.expectEqual(BondOrder.zero, m.bonds.items[0].order);
+    try testing.expectEqual(BondOrder.single, m.bonds.items[1].order);
+    try testing.expectEqual(BondOrder.zero, m.bonds.items[m.bondBetween(2, 4).?].order);
+    try testing.expectEqual(BondOrder.zero, m.bonds.items[m.bondBetween(5, 7).?].order);
+
+    try expectInvalid("C~1CC=1");
+    try expectInvalid("C~=C");
+    try expectInvalid("~C");
+    try expectInvalid("C~");
 }

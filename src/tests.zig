@@ -217,6 +217,47 @@ test "SMILES written by RDKit read with its dialect" {
     }
 }
 
+test "zero-order bonds round-trip" {
+    // Built from tables: no reader other than SMILES produces one.
+    const atoms = [_]zchem.AtomSpec{
+        .{ .atomic_num = 11, .formal_charge = 1 }, .{ .atomic_num = 8, .formal_charge = -1 },
+        .{ .atomic_num = 6 },                      .{ .atomic_num = 8 },
+        .{ .atomic_num = 6 },
+    };
+    const bonds = [_]zchem.BondSpec{
+        .{ .begin = 0, .end = 1, .order = .zero },   .{ .begin = 1, .end = 2 },
+        .{ .begin = 2, .end = 3, .order = .double }, .{ .begin = 2, .end = 4 },
+        // Closes a cycle, so one zero-order bond may land on a digit.
+        .{ .begin = 0, .end = 3, .order = .zero },
+    };
+    var built = try zchem.buildMol(testing.allocator, &atoms, &bonds, .{});
+    defer built.deinit();
+    const first = try zchem.writeSmiles(testing.allocator, &built, .{});
+    defer testing.allocator.free(first);
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, first, "~"));
+
+    for (0..8) |seed| {
+        const shuffled = try zchem.writeSmiles(testing.allocator, &built, .{ .shuffle_seed = seed + 1 });
+        defer testing.allocator.free(shuffled);
+        var m = try zchem.parseSmiles(testing.allocator, shuffled, .{});
+        defer m.deinit();
+        var zero: usize = 0;
+        for (m.bonds.items) |b| zero += @intFromBool(b.order == .zero);
+        try testing.expectEqual(@as(usize, 2), zero);
+        // The hydrogen counts are those of the covalent bonds alone.
+        for (m.atoms.items) |a| {
+            if (a.atomic_num == 8 or a.atomic_num == 11) try testing.expectEqual(@as(u8, 0), a.totalHs());
+        }
+        const again = try zchem.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(again);
+        testing.expectEqualStrings(first, again) catch |err| {
+            std.debug.print("shuffled: {s}\n", .{shuffled});
+            return err;
+        };
+    }
+    try expectCanon("[Na+]~[Cl-]", "[Cl-]~[Na+]");
+}
+
 test "reading zchem output again changes nothing" {
     // Each of these once came back different on the second pass.
     const inputs = [_][]const u8{

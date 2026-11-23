@@ -16,8 +16,9 @@ instead of copying it.
 
 ## What works
 
-- SMILES reading (OpenSMILES plus dative bonds and `%(n)` ring closures),
-  with an option to read SMILES written by RDKit the way RDKit means them
+- SMILES reading (OpenSMILES plus dative bonds, zero-order bonds written `~`
+  and `%(n)` ring closures), with an option to read SMILES written by RDKit
+  the way RDKit means them
 - Valence checking and implicit hydrogens (RDKit's model)
 - Ring perception, kekulization, aromaticity (RDKit's default model)
 - Tetrahedral and cis/trans stereo, including ring and spiro stereo
