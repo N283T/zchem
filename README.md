@@ -40,6 +40,10 @@ instead of copying it.
   `GraphDescriptors` (Balaban J, Bertz CT, Chi0 to Chi4 in simple, valence
   and `n` form, Kappa1 to 3, Hall-Kier alpha); QED; Gasteiger charges, Labute
   ASA and the PEOE, SMR and SlogP VSA families (`Ipc` is not implemented)
+- mordred's 1,613 2D descriptors (`zchem.mordred`, `zchem mordred`): every
+  family of `Calculator(descriptors, ignore_3D=True)` under mordred's names
+  and in its order, with mordred's missing values; see
+  [docs/mordred-differences.md](docs/mordred-differences.md)
 - Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
   exocyclic double bonds, and the generic scaffold with every atom carbon
   and every bond single
@@ -108,6 +112,7 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
+zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
 zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
@@ -248,6 +253,12 @@ defer qed_model.deinit();
 const qed = try qed_model.calc(allocator, &mol, &crippen, zchem.qed.weights_mean);
 const balaban = try zchem.topological.balabanJ(allocator, &mol);
 const asa = try zchem.surface.labuteAsa(allocator, &mol);
+
+// mordred's 2D descriptors, `zchem.mordred.names` in mordred's order.
+var mordred = try zchem.mordred.Calculator.init(allocator);
+defer mordred.deinit();
+const values = try mordred.calcAll(allocator, &mol); // []zchem.mordred.Value
+defer allocator.free(values);
 
 var scaffold = try zchem.scaffold.murckoScaffold(allocator, &mol);
 defer scaffold.deinit();
@@ -409,6 +420,16 @@ RDKit-canonical SMILES: 26 of 49,268 differ, 25 of them metal complexes and
 one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
 scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
 `MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
+
+`scripts/compare_mordred.py` compares `zchem mordred` with mordredcommunity
+2.0.7 (RDKit 2026.09.2). On a random sample of 10,000 CCD molecules all 1,613
+descriptors agree to 1e-9 (eigenvalue-based ones and the centred
+autocorrelations to 1e-6) except for three groups: InformationContent on 8%
+of the molecules, which depends on the Kekulé structure RDKit picks (RDKit's
+own `canonical` switch changes it for 7%); ring counts of macrocycles; and
+metal complexes. `zchem mordred` computes the sample in 32 s on one thread,
+mordred in 500 s on ten processes (about 35 times faster per core). Details
+in [docs/mordred-differences.md](docs/mordred-differences.md).
 
 `scripts/compare_cip.py` compares CIP descriptors with RDKit's new labeler
 and, given the dictionary file, with the descriptors and systematic names

@@ -99,6 +99,11 @@ static void test_descriptors(void) {
     CHECK(zchem_mol_descriptor(m, ZCHEM_BERTZ_CT, &v) == 0 && fabs(v - 343.2229) < 1e-3);
     CHECK(zchem_mol_descriptor(m, ZCHEM_LABUTE_ASA, &v) == 0 && fabs(v - 74.7571) < 1e-3);
     CHECK(zchem_mol_descriptor(m, ZCHEM_AMIDE_BONDS, &v) == 0 && v == 0);
+    size_t n_mordred = zchem_mordred_count();
+    CHECK(n_mordred == 1613 && strcmp(zchem_mordred_name(0), "ABC") == 0 && zchem_mordred_name(n_mordred) == NULL);
+    double *mordred = malloc(n_mordred * sizeof(double));
+    CHECK(zchem_mol_mordred(m, mordred) == 0 && fabs(mordred[0] - 9.549067125350073) < 1e-9);
+    free(mordred);
     char *formula = zchem_mol_formula(m);
     CHECK(formula && strcmp(formula, "C9H8O4") == 0);
     zchem_free(formula);

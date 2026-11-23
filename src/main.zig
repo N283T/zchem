@@ -8,6 +8,7 @@ const usage_text =
     \\Usage:
     \\  zchem canon [options] [FILE]
     \\  zchem desc [FILE]
+    \\  zchem mordred [--names] [FILE]
     \\  zchem cip [FILE]
     \\  zchem fp [options] [FILE]
     \\  zchem sim [options] QUERY_SMILES [FILE]
@@ -25,6 +26,11 @@ const usage_text =
     \\  desc     Write a tab-separated table of molecular descriptors, with a
     \\           header line: the input SMILES followed by one column per
     \\           descriptor.
+    \\  mordred  Write a tab-separated table of mordred's 2D descriptors: a
+    \\           header line (smiles and the mordred names), then the input
+    \\           SMILES and one column per descriptor. A descriptor mordred
+    \\           reports as missing (or NaN) is an empty cell. --names
+    \\           prints the names, one per line, and exits.
     \\  cip      Write the CIP stereo descriptors of each molecule, followed by
     \\           a tab and the input line: ATOM:LABEL for centres and
     \\           BEGIN-END:LABEL for double bonds, separated by spaces, atoms
@@ -281,7 +287,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -348,6 +354,7 @@ fn run(init: std.process.Init) !u8 {
     const result = switch (command) {
         .canon => canon(&cli),
         .desc => desc(&cli),
+        .mordred => mordred(&cli),
         .cip => cip(&cli),
         .fp => fp(&cli),
         .sim => sim(&cli),
@@ -706,6 +713,57 @@ fn desc(cli: *Cli) !u8 {
     defer handler.crippen.deinit();
     handler.qed = try .init(cli.init.gpa);
     defer handler.qed.deinit();
+    return cli.forEachLine(path, .{}, &handler);
+}
+
+// ---------------------------------------------------------------------------
+
+const Mordred = struct {
+    calculator: zchem.mordred.Calculator,
+    values: []zchem.mordred.Value,
+
+    fn begin(_: *const Mordred, out: *Io.Writer) !void {
+        try out.writeAll("smiles");
+        for (zchem.mordred.names) |name| try out.print("\t{s}", .{name});
+        try out.writeByte('\n');
+    }
+
+    fn molecule(self: *const Mordred, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        try self.calculator.calc(allocator, m, self.values);
+        try out.writeAll(line.smiles);
+        for (self.values) |v| {
+            try out.writeByte('\t');
+            // Shortest text that reads back as the same double.
+            if (v.get()) |x| try out.print("{d}", .{x});
+        }
+        try out.print("{s}\n", .{line.rest});
+    }
+
+    fn failed(_: *const Mordred, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.smiles);
+        try out.splatByteAll('\t', zchem.mordred.names.len);
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn mordred(cli: *Cli) !u8 {
+    var list_names = false;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--names")) {
+            list_names = true;
+        } else return cli.unknownOption(option);
+    }
+    if (list_names) {
+        for (zchem.mordred.names) |name| try cli.stdout.print("{s}\n", .{name});
+        return 0;
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const gpa = cli.init.gpa;
+    var handler: Mordred = .{ .calculator = try .init(gpa), .values = undefined };
+    defer handler.calculator.deinit();
+    handler.values = try gpa.alloc(zchem.mordred.Value, zchem.mordred.names.len);
+    defer gpa.free(handler.values);
     return cli.forEachLine(path, .{}, &handler);
 }
 

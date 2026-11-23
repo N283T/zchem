@@ -687,6 +687,35 @@ export fn zpg_react(
 }
 
 var normalizer: ?zchem.standardize.Normalizer = null;
+var mordred_calculator: ?zchem.mordred.Calculator = null;
+
+export fn zpg_mordred_count() usize {
+    return zchem.mordred.names.len;
+}
+
+export fn zpg_mordred_name(index: usize, out: *Bytes) void {
+    const name = zchem.mordred.names[index];
+    out.* = .{ .ptr = name.ptr, .len = name.len };
+}
+
+/// All mordred descriptors as native doubles in the result buffer; a
+/// missing value is NaN (the SQL side turns it into NULL).
+export fn zpg_mol_mordred(ptr: [*]const u8, len: usize, out: *Bytes) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    if (mordred_calculator == null) mordred_calculator = zchem.mordred.Calculator.init(gpa) catch return oom();
+    const values = mordred_calculator.?.calcAll(a, &mol) catch return oom();
+    result.clearRetainingCapacity();
+    result.ensureTotalCapacity(gpa, values.len * 8) catch return oom();
+    for (values) |value| {
+        const x: f64 = switch (value) {
+            .value => |v| v,
+            .missing => std.math.nan(f64),
+        };
+        result.appendSliceAssumeCapacity(std.mem.asBytes(&x));
+    }
+    return emit(out);
+}
 
 const Standardization = enum(c_int) {
     largest_fragment = 0,

@@ -1,3 +1,4 @@
+import math
 import pickle
 
 import pytest
@@ -208,3 +209,14 @@ def test_normalize_and_cxsmiles() -> None:
     drawn = Mol.from_molblock(Mol.from_smiles("CO").to_molblock())
     back = Mol.from_smiles(drawn.to_smiles(coords=True))
     assert back.coords() is not None
+
+
+def test_mordred() -> None:
+    names = zchem.mordred_names()
+    assert len(names) == 1613 and names[0] == "ABC"
+    values = Mol.from_smiles(ASPIRIN).mordred()
+    assert list(values) == names
+    assert values["ABC"] == pytest.approx(9.549067125350073)
+    assert values["nAcid"] == 1.0
+    lone = Mol.from_smiles("[Na+]").mordred()
+    assert any(math.isnan(v) for v in lone.values())  # some are missing for a single atom
