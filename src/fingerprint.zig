@@ -44,6 +44,10 @@ pub const torsion = @import("fingerprint_torsion.zig");
 pub const layered = @import("fingerprint_layered.zig");
 /// Extended reduced graph fingerprint (RDKit `GetErGFingerprint`).
 pub const erg = @import("fingerprint_erg.zig");
+/// 2D pharmacophore fingerprints (RDKit `Pharm2D`).
+pub const pharm2d = @import("fingerprint_pharm2d.zig");
+/// MinHash fingerprints MHFP and SECFP (RDKit `MHFPEncoder`).
+pub const mhfp = @import("fingerprint_mhfp.zig");
 /// Pharmacophoric atom invariants for feature Morgan fingerprints.
 pub const feature = @import("fingerprint_feature.zig");
 /// RDKit's legacy R/S and E/Z labels, which its fingerprints hash.
@@ -1085,6 +1089,17 @@ pub fn Counts(comptime Code: type) type {
         pub fn dice(a: Self, b: Self) f64 {
             return diceFrom(a.total(), b.total(), a.common(b));
         }
+
+        /// Tversky similarity of the counts (RDKit `TverskySimilarity` of
+        /// two `SparseIntVect`s): c / (alpha a + beta b + (1 - alpha - beta)
+        /// c), with a and b the sums of the counts and c the sum of the
+        /// smaller count of each code. 0 when the denominator is (nearly)
+        /// zero, unlike the bit version.
+        pub fn tversky(a: Self, b: Self, alpha: f64, beta: f64) f64 {
+            const x: f64 = @floatFromInt(a.common(b));
+            const denominator = alpha * @as(f64, @floatFromInt(a.total())) + beta * @as(f64, @floatFromInt(b.total())) + (1 - alpha - beta) * x;
+            return if (@abs(denominator) < 1e-6) 0 else x / denominator;
+        }
     };
 }
 
@@ -1195,6 +1210,46 @@ pub fn mcConnaughey(a: []const u64, b: []const u64) f64 {
     const x: f64 = @floatFromInt(commonBits(a, b));
     return (x * (y + z) - y * z) / (y * z);
 }
+
+/// Braun-Blanquet similarity: c / max(a, b).
+pub fn braunBlanquet(a: []const u64, b: []const u64) f64 {
+    const most = @max(popCount(a), popCount(b));
+    if (most == 0) return 0;
+    return @as(f64, @floatFromInt(commonBits(a, b))) / @as(f64, @floatFromInt(most));
+}
+
+/// Russel similarity: c / n, with n the length of the vectors in bits.
+pub fn russel(a: []const u64, b: []const u64, n_bits: usize) f64 {
+    std.debug.assert(a.len == wordCount(n_bits));
+    return @as(f64, @floatFromInt(commonBits(a, b))) / @as(f64, @floatFromInt(n_bits));
+}
+
+/// The bit-vector similarity measures by name, for callers that let the
+/// user choose (Tversky needs its weights and is not among them).
+pub const Metric = enum {
+    tanimoto,
+    dice,
+    cosine,
+    sokal,
+    russel,
+    kulczynski,
+    mcconnaughey,
+    @"braun-blanquet",
+
+    /// The similarity of two vectors of `n_bits` bits.
+    pub fn of(self: Metric, a: []const u64, b: []const u64, n_bits: usize) f64 {
+        return switch (self) {
+            .tanimoto => tanimoto(a, b),
+            .dice => dice(a, b),
+            .cosine => cosine(a, b),
+            .sokal => sokal(a, b),
+            .russel => russel(a, b, n_bits),
+            .kulczynski => kulczynski(a, b),
+            .mcconnaughey => mcConnaughey(a, b),
+            .@"braun-blanquet" => braunBlanquet(a, b),
+        };
+    }
+};
 
 /// RDKit's count bounds for count simulation (`countBounds` default).
 pub const default_count_bounds = [_]u32{ 1, 2, 4, 8 };
@@ -1328,6 +1383,9 @@ test {
     _ = torsion;
     _ = layered;
     _ = erg;
+    _ = pharm2d;
+    _ = mhfp;
+    _ = @import("fingerprint_mhfp_smiles.zig");
 }
 
 fn expectCounts(smiles: []const u8, radius: u32, expected: []const CountFingerprint.Item) !void {
@@ -1766,6 +1824,16 @@ test "other similarity measures agree with RDKit" {
     try testing.expectApproxEqAbs(0.28888888888888886, sokal(&a.words, &b.words), 1e-12);
     try testing.expectApproxEqAbs(0.6319444444444444, kulczynski(&a.words, &b.words), 1e-12);
     try testing.expectApproxEqAbs(0.2638888888888889, mcConnaughey(&a.words, &b.words), 1e-12);
+    try testing.expectApproxEqAbs(0.5416666666666666, braunBlanquet(&a.words, &b.words), 1e-12);
+    try testing.expectApproxEqAbs(0.00634765625, russel(&a.words, &b.words, 2048), 1e-12);
+    try testing.expectEqual(Metric.sokal.of(&a.words, &b.words, 2048), sokal(&a.words, &b.words));
+
+    var ca = try morganCounts(testing.allocator, &aspirin, .{});
+    defer ca.deinit();
+    var cb = try morganCounts(testing.allocator, &salicylic, .{});
+    defer cb.deinit();
+    try testing.expectApproxEqAbs(0.6774193548387096, ca.tversky(cb, 0.5, 0.5), 1e-12);
+    try testing.expectApproxEqAbs(ca.tanimoto(cb), ca.tversky(cb, 1, 1), 1e-12);
     // Zero weights: 0 for empty vectors, 1 otherwise.
     const empty: BitVector(2048) = .{};
     try testing.expectEqual(@as(f64, 0), empty.tversky(&empty, 0, 0));
@@ -1790,6 +1858,8 @@ test "similarity of empty fingerprints is zero" {
     const none: CountFingerprint = .{ .allocator = testing.allocator, .items = &.{} };
     try testing.expectEqual(@as(f64, 0), none.tanimoto(none));
     try testing.expectEqual(@as(f64, 0), none.dice(none));
+    try testing.expectEqual(@as(f64, 0), none.tversky(none, 0, 0));
+    try testing.expectEqual(@as(f64, 0), braunBlanquet(&empty.words, &empty.words));
 }
 
 test "bit vector" {

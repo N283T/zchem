@@ -19,7 +19,9 @@ Per fingerprint, the number of molecules whose result differs:
   `Generate.Gen2DFingerprint` with `Gobbi_Pharm2D.factory` (bit ids of the
   sparse vector, and counts with `useCounts`);
 - pharm2d: `zchem fp --type pharm2d` against a `SigFactory` over
-  `BaseFeatures.fdef` with bins (0,2), (2,5), (5,8) (RDKit Book example);
+  `BaseFeatures.fdef` with bins (0,2), (2,5), (5,8) (RDKit Book example)
+  and `trianglePruneBins=False` (with pruning RDKit raises on many
+  molecules, see `src/fingerprint_pharm2d.zig`);
 - mhfp: `zchem fp --type mhfp` against `MHFPEncoder().EncodeMol` (2048
   permutations, radius 3);
 - secfp: `zchem fp --type secfp` against `MHFPEncoder().EncodeSECFPMol`
@@ -33,11 +35,14 @@ Mismatches are written to `OUT/STEM.NAME.tsv`.
 Usage:
     uv run scripts/compare_fingerprints.py FILE.smi [--limit N]
         [--max-heavy N] [--only NAME,...] [--zchem PATH] [--out DIR]
+        [--jobs N]
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
+import multiprocessing
 import os
 import subprocess
 import sys
@@ -159,7 +164,7 @@ def rd_pharm2d(mol):
         feats = ChemicalFeatures.BuildFeatureFactory(
             os.path.join(RDConfig.RDDataDir, "BaseFeatures.fdef")
         )
-        _base = SigFactory(feats, minPointCount=2, maxPointCount=3)
+        _base = SigFactory(feats, minPointCount=2, maxPointCount=3, trianglePruneBins=False)
         _base.SetBins([(0, 2), (2, 5), (5, 8)])
         _base.Init()
     return list(Generate.Gen2DFingerprint(mol, _base).GetOnBits())
@@ -185,6 +190,15 @@ def rd_secfp(mol):
 
 def floats_equal(a: list[float], b: list[float]) -> bool:
     return len(a) == len(b) and all(abs(x - y) <= 1e-6 for x, y in zip(a, b))
+
+
+def rdkit_value(name: str, smi: str):
+    """RDKit's value for one SMILES, in a worker process; None when RDKit
+    raises."""
+    try:
+        return FINGERPRINTS[name][2](Chem.MolFromSmiles(smi))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # name: (zchem arguments, parser of zchem's output, RDKit, comparison)
@@ -276,6 +290,7 @@ def main() -> None:
     ap.add_argument("--only", help="comma-separated: " + ",".join(ALL))
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--out", type=Path, default=Path("work/fingerprints"))
+    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     args = ap.parse_args()
     only = args.only.split(",") if args.only else ALL
     for name in only:
@@ -309,24 +324,36 @@ def main() -> None:
         if name == "sim":
             compare_similarity(args.zchem, smiles, mols, report)
             continue
-        zargs, parse, rdkit, equal = FINGERPRINTS[name]
-        out = run_zchem(args.zchem, zargs, smiles)
+        zargs, parse, _, equal = FINGERPRINTS[name]
         bad = []
         rd_errors = 0
-        for smi, mol, text in zip(smiles, mols, out):
-            try:
-                expected = rdkit(mol)
-            except Exception:  # noqa: BLE001
-                # RDKit refuses some molecules (see the docstring of
-                # src/pharm2d.zig); they are counted, not compared.
-                rd_errors += 1
-                continue
-            got = parse(text) if text or name != "erg" else None
-            ok = got is not None and (
-                equal(got, expected) if equal else got == expected
-            )
-            if not ok:
-                bad.append((smi, text, expected))
+        # In chunks: a MinHash is 2048 numbers per molecule.
+        step = 2000
+        with multiprocessing.Pool(args.jobs) as pool:
+            for begin in range(0, len(smiles), step):
+                chunk = smiles[begin : begin + step]
+                out = run_zchem(args.zchem, zargs, chunk)
+                results = pool.map(
+                    functools.partial(rdkit_value, name), chunk, chunksize=32
+                )
+                for smi, expected, text in zip(chunk, results, out):
+                    if expected is None:
+                        # Counted, not compared.
+                        rd_errors += 1
+                        continue
+                    got = parse(text) if text or name != "erg" else None
+                    ok = got is not None and (
+                        equal(got, expected) if equal else got == expected
+                    )
+                    if not ok:
+                        if name == "mhfp":
+                            # The positions that differ, not 2048 numbers.
+                            text = ",".join(
+                                str(i)
+                                for i, (x, y) in enumerate(zip(got or [], expected))
+                                if x != y
+                            )
+                        bad.append((smi, text, "" if name == "mhfp" else expected))
         report(name, len(smiles) - rd_errors, bad)
         if rd_errors:
             print(f"{'':20s} RDKit failed on {rd_errors}")
