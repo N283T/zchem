@@ -5,7 +5,10 @@ descriptors of mordred: `Calculator(descriptors, ignore_3D=True)`, which is
 every family except CPSA's surface-area descriptors, GeometricalIndex,
 GravitationalIndex, MoRSE, MomentOfInertia and PBF (those need 3D
 coordinates; the two CPSA charge ratios RNCG and RPCG are 2D and included).
-Names and order are mordred's.
+Names and order are mordred's. `Calculator.calc3D` (`zchem mordred --3d`)
+adds the 213 3D descriptors, in the order of
+`Calculator(descriptors, ignore_3D=False)` (1,826 in all); see "3D
+descriptors" below.
 
 The reference is the maintained fork, mordredcommunity 2.0.7, run with RDKit
 2026.09.2, numpy 2.5.5 and networkx 3.7 (`uv run --with mordredcommunity
@@ -42,8 +45,9 @@ Autocorrelation (1e-8, centred sums that cancel).
 mordred returns a `Missing` or `Error` object (and for some descriptors a
 NaN float) where a descriptor is not defined. zchem returns
 `Value.missing` with a `Reason` (`multiple_fragments`, `missing_property`,
-`division_by_zero`, `not_a_number`, `undefined`), and `zchem mordred` writes
-an empty cell. Which descriptors are missing for which molecules follows
+`division_by_zero`, `not_a_number`, `undefined`, `missing_3d_coordinate`),
+and `zchem mordred` writes an empty cell. Which descriptors are missing for
+which molecules follows
 mordred; the comparison counts a value missing on one side only as a
 mismatch. The reason is zchem's own classification: mordred's distinction
 between `Missing` and `Error` is not kept. Infinite values (a zero
@@ -156,6 +160,75 @@ same:
 - `ETA_epsilon_5` takes the first neighbour of every hydrogen, so a bare
   hydrogen ion makes it fail.
 
+## 3D descriptors
+
+`Calculator(descriptors, ignore_3D=False)` adds 213 descriptors to the 2D
+set: CPSA 41 (`PNSA1` to `WPSA5`, `RNCS`, `RPCS`, `TASA`, `TPSA`, `RASA`,
+`RPSA`), GeometricalIndex 4, GravitationalIndex 4, MoRSE 160 (`Mor01` to
+`Mor32`, unweighted and weighted by `m`, `v`, `se`, `p`), MomentOfInertia 3
+and PBF 1 (`src/mordred/geometry.zig`). The 2D descriptors keep their order;
+the 3D families take their places among them by module name.
+
+mordred computes them on the conformer of the molecule it is given, carried
+over to its molecule with explicit hydrogens (`Chem.AddHs` without
+coordinates: hydrogens the input only counts are put at the origin) and to
+the one without (`Chem.RemoveHs`, for `GRAV` and `GRAVp`). `calc3D` takes the
+molecule as read from a file with its hydrogen atoms kept and does the same;
+the 2D descriptors are computed on the molecule without hydrogen atoms, as
+from SMILES. A molecule without 3D coordinates (a 2D Mol block, SMILES) gets
+`missing_3d_coordinate` for every 3D descriptor (mordred's
+`Missing3DCoordinate`).
+
+The surface areas of CPSA are mordred's own algorithm (`surface_area`):
+points of a subdivided icosahedron (5,112 at mesh level 5, repeated edge
+midpoints included) on spheres of mordred's van der Waals radius plus 1.4.
+An atom's area is proportional to the number of its points outside every
+other sphere, so a single point more or less shows at the fourth digit;
+`src/mordred/surface_area.zig` builds the same points bit for bit and tests
+them with the same floating-point operations as numpy. Masses are RDKit's
+`GetMass`, PBF is RDKit's `CalcPBF` (`descriptors3d.zig`), the MoRSE weights
+mordred's property tables divided by carbon's.
+
+`scripts/compare_mordred_3d.py` is the differential test: RDKit embeds a
+random sample of organic CCD molecules (H, B, C, N, O, F, Si, P, S, Cl, Br,
+I; at most 50 heavy atoms) with hydrogens, and both toolkits read the
+resulting SD file. On 1,992 embedded molecules of a 2,000 sample (seed 1)
+every 3D family agrees to 1e-11 relative or better except one molecule
+(39 CPSA values), and `--families all` on 299 molecules (seed 3) shows only
+the InformationContent differences above among the 2D families:
+
+| family | descriptors | differing (molecule, descriptor) pairs |
+| --- | ---: | --- |
+| CPSA | 43 | 39 (1 molecule, RDKit's hybridization below) |
+| GeometricalIndex | 4 | 0 |
+| GravitationalIndex | 4 | 0 |
+| MoRSE | 160 | 0 |
+| MomentOfInertia | 3 | 0 |
+| PBF | 1 | 0 |
+
+- **Gasteiger charges to the last bit.** `RNCS` and `RPCS` take the surface
+  area of the atom with the largest charge of the sign, the first one among
+  equal charges; two equivalent atoms often have charges that differ only in
+  the last place, and which is larger depends on the floating-point
+  arithmetic. RDKit's wheels are built with a compiler that fuses multiplies
+  and adds in `computeGasteigerCharges` (clang's default floating-point
+  contraction), and `gasteiger.zig` uses `@mulAdd` at the same places, which
+  makes zchem's charges equal to RDKit's (arm64 macOS wheel) for all but 47
+  of 89,935 atoms of the sample (all in the molecule below); without it a
+  quarter of them differed in the last place and two molecules of 2,000
+  picked a different atom. An RDKit built without contraction (an x86-64
+  build without FMA) would break such ties differently.
+- **RDKit's hybridization from a Mol block.** RDKit assigns hybridization
+  while the atoms still carry the chirality tags it reads from the
+  coordinates, and keeps it after removing the tags of atoms that are no
+  stereocentres; a four-coordinate atom with a lone pair (the sulfur of
+  `cS(O)(O)N`) is then sp3 instead of sp3d, and its Gasteiger parameters
+  change (see "Hybridization is that of the molecule as it stands" in
+  [rdkit-differences.md](rdkit-differences.md)). zchem's charges are those
+  of the molecule from SMILES. The comparison script counts the molecules
+  with a mismatch for which RDKit's re-sanitized copy has a different
+  hybridization (`rdkit_reread`); here that is the one molecule.
+
 ## Not reproduced
 
 - mordred's per-descriptor `Error` objects carry Python exception text;
@@ -163,4 +236,4 @@ same:
 - RDKit's 1000-match cap in `EState.TypeAtoms` (above).
 - RDKit's bond order around ring closures in InformationContent (above).
 - The 60-second timeout of `DetourMatrix`, replaced by a step budget.
-- The 3D families and the 3D CPSA descriptors are not implemented.
+- RDKit's stale hybridization of atoms read from a 3D Mol block (above).

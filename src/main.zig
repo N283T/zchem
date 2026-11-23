@@ -7,8 +7,8 @@ const usage_text =
     \\
     \\Usage:
     \\  zchem canon [options] [FILE]
-    \\  zchem desc [FILE]
-    \\  zchem mordred [--names] [FILE]
+    \\  zchem desc [--rdkit] [FILE]
+    \\  zchem mordred [--names] [--3d] [FILE]
     \\  zchem cip [FILE]
     \\  zchem fp [options] [FILE]
     \\  zchem sim [options] QUERY_SMILES [FILE]
@@ -33,17 +33,25 @@ const usage_text =
     \\  zchem desc3d [--no-masses] [FILE.sdf]
     \\  zchem rms [options] REF.sdf PROBE.sdf
     \\  zchem addhs [FILE.sdf]
+    \\  zchem brics [options] [FILE]
+    \\  zchem recap [--all] [--min-size N] [FILE]
+    \\  zchem stereoisomers [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
     \\  desc     Write a tab-separated table of molecular descriptors, with a
     \\           header line: the input SMILES followed by one column per
-    \\           descriptor.
+    \\           descriptor. With --rdkit the columns are the 217 descriptors of
+    \\           RDKit's Descriptors.CalcMolDescriptors under RDKit's names
+    \\           (a NaN is an empty cell).
     \\  mordred  Write a tab-separated table of mordred's 2D descriptors: a
     \\           header line (smiles and the mordred names), then the input
     \\           SMILES and one column per descriptor. A descriptor mordred
     \\           reports as missing (or NaN) is an empty cell. --names
-    \\           prints the names, one per line, and exits.
+    \\           prints the names, one per line, and exits. --3d reads an
+    \\           SD file with 3D coordinates and hydrogen atoms and adds
+    \\           mordred's 213 3D descriptors (ignore_3D=False order),
+    \\           with the record name as the last column.
     \\  cip      Write the CIP stereo descriptors of each molecule, followed by
     \\           a tab and the input line: ATOM:LABEL for centres and
     \\           BEGIN-END:LABEL for double bonds, separated by spaces, atoms
@@ -53,7 +61,7 @@ const usage_text =
     \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
     \\           Morgan fingerprint, followed by a tab and the input line.
     \\  match    Print the lines whose molecule contains the SMARTS pattern.
-    \\  convert  Convert between SMILES and SD/Mol files.
+    \\  convert  Convert between SMILES, SD/Mol, XYZ, Mol2 and PDB files.
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
@@ -128,6 +136,24 @@ const usage_text =
     \\  addhs    Read an SD file and write it with every hydrogen as an
     \\           atom, placed from the coordinates of its neighbours
     \\           (RDKit's AddHs with addCoords).
+    \\  brics    Write the BRICS fragments of each molecule (dummy atoms
+    \\           labelled with their environment, [16*]c1ccccc1) as
+    \\           canonical SMILES separated by spaces, sorted. --all-nodes
+    \\           also writes the molecule and every intermediate fragment,
+    \\           --single-pass only cuts one bond at a time, --min-size N
+    \\           skips cuts that leave fragments of fewer than N atoms.
+    \\           --break instead writes the molecule with every BRICS bond
+    \\           cut, as one SMILES.
+    \\  recap    Write the RECAP fragments of each molecule (the leaves of
+    \\           the hierarchy; --all: every fragment) as canonical SMILES
+    \\           separated by spaces, sorted; nothing when no bond is cut.
+    \\  stereoisomers
+    \\           Write the stereoisomers of each molecule (its unassigned
+    \\           centres, double bonds and OR/AND groups enumerated) as
+    \\           canonical SMILES separated by spaces, sorted.
+    \\           --all-centres also enumerates assigned ones, --not-unique
+    \\           keeps duplicates, --max-isomers N (default 1024, 0 for no
+    \\           limit) stops after N.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -170,6 +196,18 @@ const usage_text =
     \\                  maccs    MACCS keys, always 167 bits
     \\                  atompair atom pairs with their topological distance
     \\                  torsion  topological torsions, paths of four atoms
+    \\                  layered  subgraphs hashed in six layers of detail
+    \\                  erg      extended reduced graph: 315 numbers, written
+    \\                           comma-separated (no --size or --format)
+    \\                  gobbi    2D pharmacophores of Gobbi and Poppinger
+    \\                  pharm2d  2D pharmacophores of RDKit's BaseFeatures.fdef,
+    \\                           distance bins 0-1, 2-4, 5-7
+    \\                           The two pharmacophore types are sparse: bit ids
+    \\                           as RDKit numbers them (--format bits, the
+    \\                           default for them, or counts)
+    \\                  mhfp     MinHash of ring and atom-environment SMILES:
+    \\                           2048 numbers, written comma-separated
+    \\                  secfp    the same SMILES hashed into bits
     \\                  Each follows the RDKit fingerprint of the same name.
     \\  --no-count-simulation
     \\                  For atompair and torsion bits: one bit per feature
@@ -183,14 +221,23 @@ const usage_text =
     \\Options for sim:
     \\  --dice          Dice instead of Tanimoto similarity
     \\  --tversky A,B   Tversky similarity with weights A for the query and B
-    \\                  for the molecule (bits only)
+    \\                  for the molecule
+    \\  --metric NAME   tanimoto (default), dice, cosine, sokal, russel,
+    \\                  kulczynski, mcconnaughey or braun-blanquet (RDKit's
+    \\                  DataStructs); counts: tanimoto and dice
+    \\  --digits N      Decimals written (default 4)
     \\  --counts        Compare unfolded count fingerprints instead of bits
     \\
     \\Options for convert:
-    \\  --in FORMAT     Input format: smi or sdf (a Mol file is a one-record
-    \\                  SD file). Default: from the extension of FILE, else smi
-    \\  --out FORMAT    Output format: smi or sdf. Default: from the extension
+    \\  --in FORMAT     Input format: smi, sdf (a Mol file is a one-record SD
+    \\                  file), xyz, mol2 or pdb. Default: from the extension of
+    \\                  FILE, else smi
+    \\  --out FORMAT    Output format, as for --in. Default: from the extension
     \\                  of the output file, else smi
+    \\  --charge N      Net charge of each XYZ molecule, for its bond orders
+    \\                  (default 0; 'auto' for as few charges as possible)
+    \\  --keep-hs       Keep hydrogen atoms as atoms (to write XYZ, Mol2 or
+    \\                  PDB files with every hydrogen)
     \\  -o, --output F  Write to F instead of standard output
     \\  --v3000         Write V3000 Molfiles even where V2000 would do
     \\  --no-coords     Do not draw molecules that have no coordinates
@@ -431,7 +478,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mmff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs, brics, recap, stereoisomers, mmff };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -520,6 +567,9 @@ fn run(init: std.process.Init) !u8 {
         .desc3d => desc3dCommand(&cli),
         .rms => rmsCommand(&cli),
         .addhs => addhsCommand(&cli),
+        .brics => bricsCommand(&cli),
+        .recap => recapCommand(&cli),
+        .stereoisomers => stereoisomersCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -863,9 +913,53 @@ const Desc = struct {
     }
 };
 
+const RdkitDesc = struct {
+    calculator: zchem.rdkit_descriptors.Calculator,
+    values: []f64,
+
+    fn begin(_: *const RdkitDesc, out: *Io.Writer) !void {
+        try out.writeAll("smiles");
+        for (zchem.rdkit_descriptors.names) |name| try out.print("\t{s}", .{name});
+        try out.writeByte('\n');
+    }
+
+    fn molecule(self: *const RdkitDesc, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        try self.calculator.calc(allocator, m, self.values);
+        try out.writeAll(line.smiles);
+        for (self.values) |x| {
+            try out.writeByte('\t');
+            // Shortest text that reads back as the same double.
+            if (!std.math.isNan(x)) try out.print("{d}", .{x});
+        }
+        try out.print("{s}\n", .{line.rest});
+    }
+
+    fn failed(_: *const RdkitDesc, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.smiles);
+        try out.splatByteAll('\t', zchem.rdkit_descriptors.names.len);
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn rdkitDesc(cli: *Cli, path: ?[]const u8) !u8 {
+    const gpa = cli.init.gpa;
+    var handler: RdkitDesc = .{ .calculator = try .init(gpa), .values = undefined };
+    defer handler.calculator.deinit();
+    handler.values = try gpa.alloc(f64, zchem.rdkit_descriptors.names.len);
+    defer gpa.free(handler.values);
+    return cli.forEachLine(path, .{}, &handler);
+}
+
 fn desc(cli: *Cli) !u8 {
-    while (try cli.nextOption(1)) |option| return cli.unknownOption(option);
+    var rdkit_names = false;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--rdkit")) {
+            rdkit_names = true;
+        } else return cli.unknownOption(option);
+    }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    if (rdkit_names) return rdkitDesc(cli, path);
     var handler: Desc = .{ .crippen = try .init(cli.init.gpa), .qed = undefined };
     defer handler.crippen.deinit();
     handler.qed = try .init(cli.init.gpa);
@@ -906,15 +1000,20 @@ const Mordred = struct {
 
 fn mordred(cli: *Cli) !u8 {
     var list_names = false;
+    var with_3d = false;
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--names")) {
             list_names = true;
+        } else if (std.mem.eql(u8, option, "--3d")) {
+            with_3d = true;
         } else return cli.unknownOption(option);
     }
     if (list_names) {
-        for (zchem.mordred.names) |name| try cli.stdout.print("{s}\n", .{name});
+        const list = if (with_3d) zchem.mordred.names_3d else zchem.mordred.names;
+        for (list) |name| try cli.stdout.print("{s}\n", .{name});
         return 0;
     }
+    if (with_3d) return mordred3D(cli);
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const gpa = cli.init.gpa;
     var handler: Mordred = .{ .calculator = try .init(gpa), .values = undefined };
@@ -922,6 +1021,51 @@ fn mordred(cli: *Cli) !u8 {
     handler.values = try gpa.alloc(zchem.mordred.Value, zchem.mordred.names.len);
     defer gpa.free(handler.values);
     return cli.forEachLine(path, .{}, &handler);
+}
+
+/// `zchem mordred --3d`: the 2D and 3D descriptors of the records of an SD
+/// file, read with their hydrogen atoms; the first column is the SMILES of
+/// the record, the last its name.
+fn mordred3D(cli: *Cli) !u8 {
+    const gpa = cli.init.gpa;
+    const names = zchem.mordred.names_3d;
+    var calculator = try zchem.mordred.Calculator.init(gpa);
+    defer calculator.deinit();
+    const values = try gpa.alloc(zchem.mordred.Value, names.len);
+    defer gpa.free(values);
+    var input: SdInput = undefined;
+    try input.open(cli, if (cli.n_positional > 0) cli.positional[0] else null);
+    defer input.deinit(gpa);
+    try cli.stdout.writeAll("smiles");
+    for (names) |name| try cli.stdout.print("\t{s}", .{name});
+    try cli.stdout.writeByte('\n');
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var failures: usize = 0;
+    while (true) {
+        _ = arena_state.reset(.retain_capacity);
+        var record = (input.next(cli) catch |err| switch (err) {
+            error.BadRecord => {
+                failures += 1;
+                try cli.stdout.splatByteAll('\t', names.len);
+                try cli.stdout.writeAll("\t\n");
+                continue;
+            },
+            else => return err,
+        }) orelse break;
+        defer record.deinit();
+        const arena = arena_state.allocator();
+        var heavy = try record.mol.clone(arena);
+        try zchem.hydrogens.removeHs(&heavy);
+        try cli.stdout.writeAll(try zchem.writeSmiles(arena, &heavy, .{}));
+        try calculator.calc3D(gpa, &record.mol, values);
+        for (values) |v| {
+            try cli.stdout.writeByte('\t');
+            if (v.get()) |x| try cli.stdout.print("{d}", .{x});
+        }
+        try cli.stdout.print("\t{s}\n", .{record.name});
+    }
+    return if (failures > 0) 2 else 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,9 +1150,16 @@ const Fp = struct {
     /// Compiled patterns, set for the kind in use.
     pattern: zchem.fingerprint.pattern.Generator = undefined,
     maccs: zchem.fingerprint.maccs.Generator = undefined,
+    erg: zchem.fingerprint.erg.Generator = undefined,
+    sig: zchem.fingerprint.pharm2d.SigFactory = undefined,
+    mhfp: zchem.fingerprint.mhfp.Encoder = undefined,
 
     const Format = enum { hex, bits, counts };
-    const Kind = enum { morgan, pattern, rdkit, maccs, atompair, torsion };
+    const Kind = enum { morgan, pattern, rdkit, maccs, atompair, torsion, layered, erg, gobbi, pharm2d, mhfp, secfp };
+
+    fn isPharmacophore(kind: Kind) bool {
+        return kind == .gobbi or kind == .pharm2d;
+    }
 
     fn countBounds(self: *const Fp) ?[]const u32 {
         return if (self.count_simulation) &zchem.fingerprint.default_count_bounds else null;
@@ -1031,13 +1182,35 @@ const Fp = struct {
 
     fn molecule(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const fingerprint = zchem.fingerprint;
-        if (self.format == .counts) {
+        if (self.kind == .erg) {
+            const values = try allocator.alloc(f64, fingerprint.erg.default_length);
+            try self.erg.compute(allocator, m, .{}, values);
+            for (values, 0..) |x, i| {
+                if (i > 0) try out.writeByte(',');
+                try out.print("{d}", .{x});
+            }
+        } else if (self.kind == .mhfp) {
+            const values = try allocator.alloc(u32, self.mhfp.permutations());
+            try self.mhfp.encode(allocator, m, .{}, values);
+            for (values, 0..) |x, i| {
+                if (i > 0) try out.writeByte(',');
+                try out.print("{d}", .{x});
+            }
+        } else if (isPharmacophore(self.kind)) {
+            const counts = try self.sig.counts(allocator, m);
+            if (self.format == .counts) {
+                try writeCounts(out, counts.items);
+            } else for (counts.items, 0..) |item, i| {
+                if (i > 0) try out.writeByte(',');
+                try out.print("{d}", .{item.code});
+            }
+        } else if (self.format == .counts) {
             switch (self.kind) {
                 .morgan => try writeCounts(out, (try fingerprint.morganCounts(allocator, m, self.options.morgan)).items),
                 .rdkit => try writeCounts(out, (try fingerprint.rdkit.counts(allocator, m, .{})).items),
                 .atompair => try writeCounts(out, (try fingerprint.atom_pair.counts(allocator, m, self.atomPairOptions())).items),
                 .torsion => try writeCounts(out, (try fingerprint.torsion.counts(allocator, m, self.torsionOptions())).items),
-                .pattern, .maccs => unreachable,
+                .pattern, .maccs, .layered, .erg, .gobbi, .pharm2d, .mhfp, .secfp => unreachable,
             }
         } else {
             const size = if (self.kind == .maccs) fingerprint.maccs.bit_count else self.options.size;
@@ -1049,6 +1222,9 @@ const Fp = struct {
                 .maccs => @memcpy(words, &(try self.maccs.bits(allocator, m)).words),
                 .atompair => try fingerprint.atom_pair.bits(allocator, m, self.atomPairOptions(), size, words),
                 .torsion => try fingerprint.torsion.bits(allocator, m, self.torsionOptions(), size, words),
+                .layered => try fingerprint.layered.bits(allocator, m, .{}, size, words),
+                .secfp => try fingerprint.mhfp.secfp(allocator, m, .{}, size, words),
+                .erg, .gobbi, .pharm2d, .mhfp => unreachable,
             }
             if (self.format == .hex) {
                 try fingerprint.writeHex(out, words, size);
@@ -1077,6 +1253,7 @@ fn fp(cli: *Cli) !u8 {
     var handler: Fp = .{};
     var radius_given = false;
     var size_given = false;
+    var format_given = false;
     while (try cli.nextOption(1)) |option| {
         if (try handler.options.parse(cli, option)) {
             radius_given = radius_given or std.mem.eql(u8, option, "--radius");
@@ -1085,6 +1262,7 @@ fn fp(cli: *Cli) !u8 {
             const text = try cli.value("a format", option);
             handler.format = std.meta.stringToEnum(Fp.Format, text) orelse
                 return cli.fail("unknown format '{s}'", .{text});
+            format_given = true;
         } else if (std.mem.eql(u8, option, "--type")) {
             const text = try cli.value("a fingerprint type", option);
             handler.kind = std.meta.stringToEnum(Fp.Kind, text) orelse
@@ -1107,22 +1285,36 @@ fn fp(cli: *Cli) !u8 {
     if (!handler.count_simulation and handler.kind != .atompair and handler.kind != .torsion) {
         return cli.fail("--no-count-simulation does not apply to {s} fingerprints", .{kind_name});
     }
-    if (size_given and handler.kind == .maccs) {
+    if (format_given and (handler.kind == .erg or handler.kind == .mhfp)) {
+        return cli.fail("--format does not apply to {s} fingerprints", .{kind_name});
+    }
+    if (Fp.isPharmacophore(handler.kind)) {
+        if (!format_given) handler.format = .bits;
+        if (handler.format == .hex) return cli.fail("{s} fingerprints are written as bits or counts", .{kind_name});
+    }
+    if (size_given and (handler.kind == .maccs or handler.kind == .erg or handler.kind == .mhfp or Fp.isPharmacophore(handler.kind))) {
         return cli.fail("--size does not apply to {s} fingerprints", .{kind_name});
     }
-    if (handler.format == .counts and (handler.kind == .pattern or handler.kind == .maccs)) {
+    if (handler.format == .counts and (handler.kind == .pattern or handler.kind == .maccs or handler.kind == .layered or handler.kind == .secfp)) {
         return cli.fail("{s} fingerprints have no count form", .{kind_name});
     }
     const gpa = cli.init.gpa;
     switch (handler.kind) {
         .pattern => handler.pattern = try .init(gpa),
         .maccs => handler.maccs = try .init(gpa),
-        .morgan, .rdkit, .atompair, .torsion => {},
+        .erg => handler.erg = try .init(gpa),
+        .gobbi => handler.sig = try zchem.fingerprint.pharm2d.gobbi(gpa),
+        .pharm2d => handler.sig = try zchem.fingerprint.pharm2d.base(gpa),
+        .mhfp => handler.mhfp = try .init(gpa, zchem.fingerprint.mhfp.default_permutations, zchem.fingerprint.mhfp.default_seed),
+        .morgan, .rdkit, .atompair, .torsion, .layered, .secfp => {},
     }
     defer switch (handler.kind) {
         .pattern => handler.pattern.deinit(),
         .maccs => handler.maccs.deinit(),
-        .morgan, .rdkit, .atompair, .torsion => {},
+        .erg => handler.erg.deinit(),
+        .gobbi, .pharm2d => handler.sig.deinit(),
+        .mhfp => handler.mhfp.deinit(),
+        .morgan, .rdkit, .atompair, .torsion, .layered, .secfp => {},
     };
     try handler.options.prepare(gpa);
     defer handler.options.deinit();
@@ -1135,6 +1327,10 @@ fn fp(cli: *Cli) !u8 {
 const Sim = struct {
     options: FpOptions = .{},
     use_dice: bool = false,
+    /// Set with --metric.
+    metric: ?zchem.fingerprint.Metric = null,
+    /// Decimals written.
+    digits: u8 = 4,
     /// Weights of the query and the molecule for Tversky similarity.
     tversky: ?[2]f64 = null,
     use_counts: bool = false,
@@ -1146,18 +1342,25 @@ const Sim = struct {
         var similarity: f64 = undefined;
         if (self.use_counts) {
             const counts = try fingerprint.morganCounts(allocator, m, self.options.morgan);
-            similarity = if (self.use_dice) self.query_counts.dice(counts) else self.query_counts.tanimoto(counts);
+            similarity = if (self.tversky) |w|
+                self.query_counts.tversky(counts, w[0], w[1])
+            else if (self.use_dice)
+                self.query_counts.dice(counts)
+            else
+                self.query_counts.tanimoto(counts);
         } else {
             const words = try allocator.alloc(u64, self.query_bits.len);
             try fingerprint.morganBits(allocator, m, self.options.morgan, self.options.size, words);
             similarity = if (self.tversky) |w|
                 fingerprint.tversky(self.query_bits, words, w[0], w[1])
+            else if (self.metric) |metric|
+                metric.of(self.query_bits, words, self.options.size)
             else if (self.use_dice)
                 fingerprint.dice(self.query_bits, words)
             else
                 fingerprint.tanimoto(self.query_bits, words);
         }
-        try out.print("{d:.4}\t{s}\n", .{ similarity, line.text });
+        try out.print("{d:.[2]}\t{s}\n", .{ similarity, line.text, self.digits });
     }
 
     fn failed(_: *const Sim, line: Line, out: *Io.Writer) !void {
@@ -1173,6 +1376,13 @@ fn sim(cli: *Cli) !u8 {
             handler.use_dice = true;
         } else if (std.mem.eql(u8, option, "--counts")) {
             handler.use_counts = true;
+        } else if (std.mem.eql(u8, option, "--metric")) {
+            const text = try cli.value("a similarity measure", option);
+            handler.metric = std.meta.stringToEnum(zchem.fingerprint.Metric, text) orelse
+                return cli.fail("unknown similarity measure '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--digits")) {
+            handler.digits = try cli.intValue(u8, "digits", option);
+            if (handler.digits > 17) return cli.fail("at most 17 digits", .{});
         } else if (std.mem.eql(u8, option, "--tversky")) {
             const text = try cli.value("two weights", option);
             var it = std.mem.splitScalar(u8, text, ',');
@@ -1186,8 +1396,16 @@ fn sim(cli: *Cli) !u8 {
             handler.tversky = w;
         } else return cli.unknownOption(option);
     }
-    if (handler.tversky != null and (handler.use_counts or handler.use_dice)) {
-        return cli.fail("--tversky cannot be combined with --counts or --dice", .{});
+    if (handler.tversky != null and (handler.use_dice or handler.metric != null)) {
+        return cli.fail("--tversky cannot be combined with --dice or --metric", .{});
+    }
+    if (handler.metric) |metric| {
+        if (handler.use_dice) return cli.fail("--dice cannot be combined with --metric", .{});
+        if (handler.use_counts and metric != .tanimoto and metric != .dice) {
+            return cli.fail("count fingerprints have Tanimoto, Dice and Tversky similarity only", .{});
+        }
+        if (metric == .dice) handler.use_dice = true;
+        if (handler.use_counts) handler.metric = null;
     }
     if (cli.n_positional == 0) return cli.fail("missing query SMILES", .{});
     const query = cli.positional[0];
@@ -1429,12 +1647,18 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
 const FileFormat = enum {
     smiles,
     sdf,
+    xyz,
+    mol2,
+    pdb,
 
     fn fromName(name: []const u8) ?FileFormat {
         const smiles_names = [_][]const u8{ "smi", "smiles", "ism", "can" };
         const sdf_names = [_][]const u8{ "sdf", "sd", "mol" };
         for (smiles_names) |n| if (std.ascii.eqlIgnoreCase(name, n)) return .smiles;
         for (sdf_names) |n| if (std.ascii.eqlIgnoreCase(name, n)) return .sdf;
+        if (std.ascii.eqlIgnoreCase(name, "xyz")) return .xyz;
+        if (std.ascii.eqlIgnoreCase(name, "mol2") or std.ascii.eqlIgnoreCase(name, "ml2")) return .mol2;
+        if (std.ascii.eqlIgnoreCase(name, "pdb") or std.ascii.eqlIgnoreCase(name, "ent")) return .pdb;
         return null;
     }
 
@@ -1454,6 +1678,24 @@ fn reportFailure(stderr: *Io.Writer, what: []const u8, number: usize, err: anyer
     try stderr.writeByte('\n');
 }
 
+/// A record of the XYZ, Mol2 or PDB reader (they have the same fields).
+const OtherRecord = zchem.xyz.Record;
+
+fn readOther(format: FileFormat, xyz_reader: *zchem.xyz.Reader, mol2_reader: *zchem.mol2.Reader, pdb_reader: *zchem.pdb.Reader) !?OtherRecord {
+    switch (format) {
+        .xyz => return try xyz_reader.next(),
+        .mol2 => {
+            const r = try mol2_reader.next() orelse return null;
+            return .{ .mol = r.mol, .name = r.name, .allocator = r.allocator };
+        },
+        .pdb => {
+            const r = try pdb_reader.next() orelse return null;
+            return .{ .mol = r.mol, .name = r.name, .allocator = r.allocator };
+        },
+        else => unreachable,
+    }
+}
+
 fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     var parse_options: zchem.ParseOptions = .{};
     var write_options: zchem.WriteOptions = .{};
@@ -1463,6 +1705,8 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var out_path: ?[]const u8 = null;
     var v3000 = false;
     var generate_coords = true;
+    var xyz_charge: ?i32 = 0;
+    var keep_hs = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -1485,6 +1729,18 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 };
                 if (is_in) in_format = format else out_format = format;
             }
+        } else if (std.mem.eql(u8, arg, "--charge")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.writeAll("zchem convert: --charge needs a value\n");
+                return 1;
+            }
+            xyz_charge = if (std.mem.eql(u8, args[i], "auto")) null else std.fmt.parseInt(i32, args[i], 10) catch {
+                try stderr.print("zchem convert: --charge needs a number or 'auto', not '{s}'\n", .{args[i]});
+                return 1;
+            };
+        } else if (std.mem.eql(u8, arg, "--keep-hs")) {
+            keep_hs = true;
         } else if (std.mem.eql(u8, arg, "--v3000")) {
             v3000 = true;
         } else if (std.mem.eql(u8, arg, "--no-coords")) {
@@ -1554,8 +1810,18 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     defer record_arena.deinit();
     const allocator = record_arena.allocator();
 
-    var sdf_reader = zchem.SdfReader.init(gpa, reader, .{ .sanitize = parse_options.sanitize });
+    parse_options.remove_hs = !keep_hs;
+    var sdf_reader = zchem.SdfReader.init(gpa, reader, .{ .sanitize = parse_options.sanitize, .remove_hs = !keep_hs });
     defer sdf_reader.deinit();
+    var xyz_reader = zchem.xyz.Reader.init(gpa, reader, .{
+        .charge = xyz_charge,
+        .bonds = if (parse_options.sanitize) .orders else .none,
+        .remove_hs = !keep_hs,
+    });
+    var mol2_reader = zchem.mol2.Reader.init(gpa, reader, .{ .sanitize = parse_options.sanitize, .remove_hs = !keep_hs });
+    defer mol2_reader.deinit();
+    var pdb_reader = zchem.pdb.Reader.init(gpa, reader, .{ .sanitize = parse_options.sanitize, .remove_hs = !keep_hs });
+    defer pdb_reader.deinit();
     var sdf_writer = zchem.SdfWriter.init(allocator, out);
     sdf_writer.force_v3000 = v3000;
     sdf_writer.generate_coords = generate_coords;
@@ -1572,6 +1838,8 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         var fields: []const zchem.SdfField = &.{};
         var record: ?zchem.SdfRecord = null;
         defer if (record) |*r| r.deinit();
+        var other: ?OtherRecord = null;
+        defer if (other) |*r| r.deinit();
 
         switch (from) {
             .smiles => {
@@ -1616,6 +1884,27 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 name = record.?.name;
                 fields = record.?.fields;
             },
+            .xyz, .mol2, .pdb => {
+                other = readOther(from, &xyz_reader, &mol2_reader, &pdb_reader) catch |err| switch (err) {
+                    error.OutOfMemory, error.ReadFailed => return err,
+                    error.StreamTooLong => {
+                        try stderr.writeAll("zchem convert: a line of the input is too long\n");
+                        return 1;
+                    },
+                    else => {
+                        failures += 1;
+                        const d: zchem.Diagnostic = switch (from) {
+                            .xyz => .{ .line = xyz_reader.diagnostic.line, .atom = xyz_reader.diagnostic.atom, .message = xyz_reader.diagnostic.message },
+                            .mol2 => .{ .line = mol2_reader.diagnostic.line, .atom = mol2_reader.diagnostic.atom, .message = mol2_reader.diagnostic.message },
+                            else => .{ .line = pdb_reader.diagnostic.line, .atom = pdb_reader.diagnostic.atom, .message = pdb_reader.diagnostic.message },
+                        };
+                        try reportFailure(stderr, "record", number, err, d, "");
+                        continue;
+                    },
+                } orelse break;
+                mol = &other.?.mol;
+                name = other.?.name;
+            },
         }
 
         switch (to) {
@@ -1642,6 +1931,21 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     if (name.len > 0) try stderr.print(": {s}", .{name});
                     try stderr.writeByte('\n');
                 }
+            },
+            .xyz => zchem.xyz.write(out, mol, name) catch |err| switch (err) {
+                error.NoCoordinates => {
+                    failures += 1;
+                    try reportFailure(stderr, "record", number, err, .{ .message = "XYZ needs coordinates (see zchem embed)" }, name);
+                },
+                else => return err,
+            },
+            .mol2 => try zchem.mol2.write(allocator, out, mol, .{ .name = name, .generate_coords = generate_coords }),
+            .pdb => zchem.pdb.write(allocator, out, mol, name) catch |err| switch (err) {
+                error.NoCoordinates => {
+                    failures += 1;
+                    try reportFailure(stderr, "record", number, err, .{ .message = "PDB needs coordinates (see zchem embed)" }, name);
+                },
+                else => return err,
             },
         }
     }
@@ -3123,4 +3427,145 @@ fn clusterCommand(cli: *Cli) !u8 {
         try cli.stdout.writeByte('\n');
     }
     return status;
+}
+
+// Fragmentation and stereoisomers
+
+fn writeSpaced(out: *Io.Writer, list: []const []const u8) !void {
+    for (list, 0..) |text, i| {
+        if (i > 0) try out.writeByte(' ');
+        try out.writeAll(text);
+    }
+}
+
+fn endLine(line: Line, out: *Io.Writer) !void {
+    try out.writeAll(line.rest);
+    try out.writeByte('\n');
+}
+
+const Brics = struct {
+    brics: zchem.brics.Brics,
+    options: zchem.brics.DecomposeOptions = .{},
+    break_bonds: bool = false,
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn molecule(self: *Brics, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        if (self.break_bonds) {
+            var broken = self.brics.breakBonds(allocator, m, null) catch |err| return self.report(err, line, out);
+            try out.writeAll(try zchem.writeSmiles(allocator, &broken, .{}));
+        } else {
+            const frags = self.brics.decompose(allocator, m, self.options) catch |err| return self.report(err, line, out);
+            try writeSpaced(out, frags);
+        }
+        try endLine(line, out);
+    }
+
+    fn report(self: *Brics, err: zchem.brics.Error, line: Line, out: *Io.Writer) !void {
+        if (err == error.OutOfMemory) return err;
+        self.failures += 1;
+        try self.stderr.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+        try endLine(line, out);
+    }
+
+    fn failed(_: *const Brics, line: Line, out: *Io.Writer) !void {
+        try endLine(line, out);
+    }
+};
+
+fn bricsCommand(cli: *Cli) !u8 {
+    var handler: Brics = .{ .brics = undefined, .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--all-nodes")) {
+            handler.options.keep_non_leaf_nodes = true;
+        } else if (std.mem.eql(u8, option, "--single-pass")) {
+            handler.options.single_pass = true;
+        } else if (std.mem.eql(u8, option, "--min-size")) {
+            handler.options.min_fragment_size = try cli.intValue(u32, "number", option);
+        } else if (std.mem.eql(u8, option, "--break")) {
+            handler.break_bonds = true;
+        } else return cli.unknownOption(option);
+    }
+    handler.brics = try .init(cli.init.gpa);
+    defer handler.brics.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
+}
+
+const Recap = struct {
+    recap: zchem.recap.Recap,
+    options: zchem.recap.Options = .{},
+    all: bool = false,
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn molecule(self: *Recap, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const tree = self.recap.decompose(allocator, m, self.options) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            self.failures += 1;
+            try self.stderr.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+            return endLine(line, out);
+        };
+        const frags = if (self.all) try tree.allChildren(allocator) else try tree.leaves(allocator);
+        try writeSpaced(out, frags);
+        try endLine(line, out);
+    }
+
+    fn failed(_: *const Recap, line: Line, out: *Io.Writer) !void {
+        try endLine(line, out);
+    }
+};
+
+fn recapCommand(cli: *Cli) !u8 {
+    var handler: Recap = .{ .recap = undefined, .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--all")) {
+            handler.all = true;
+        } else if (std.mem.eql(u8, option, "--min-size")) {
+            handler.options.min_fragment_size = try cli.intValue(u32, "number", option);
+        } else return cli.unknownOption(option);
+    }
+    handler.recap = try .init(cli.init.gpa);
+    defer handler.recap.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
+}
+
+const Stereoisomers = struct {
+    options: zchem.stereoisomers.Options = .{},
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn molecule(self: *Stereoisomers, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const result = zchem.stereoisomers.enumerate(allocator, m, self.options) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            self.failures += 1;
+            try self.stderr.print("line {d}: cannot enumerate stereoisomers ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+            return endLine(line, out);
+        };
+        try writeSpaced(out, result.smiles);
+        try endLine(line, out);
+    }
+
+    fn failed(_: *const Stereoisomers, line: Line, out: *Io.Writer) !void {
+        try endLine(line, out);
+    }
+};
+
+fn stereoisomersCommand(cli: *Cli) !u8 {
+    var handler: Stereoisomers = .{ .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--all-centres")) {
+            handler.options.only_unassigned = false;
+        } else if (std.mem.eql(u8, option, "--not-unique")) {
+            handler.options.unique = false;
+        } else if (std.mem.eql(u8, option, "--max-isomers")) {
+            handler.options.max_isomers = try cli.intValue(u32, "number", option);
+        } else return cli.unknownOption(option);
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
 }

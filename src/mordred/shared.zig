@@ -1,11 +1,13 @@
-//! Models compiled once and shared by every molecule: SMARTS patterns and
-//! the Crippen atom-type table.
+//! Models compiled once and shared by every molecule: SMARTS patterns, the
+//! Crippen atom-type table and the sphere mesh of the surface areas.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const smarts = @import("../smarts.zig");
 const crippen = @import("../crippen.zig");
 const Query = @import("../query.zig").Query;
+const Coord = @import("../mol.zig").Coord;
+const surface_area = @import("surface_area.zig");
 
 pub const Shared = struct {
     allocator: Allocator,
@@ -17,6 +19,9 @@ pub const Shared = struct {
     logs: []Query,
     /// RDKit's E-state atom types, as tests on the typed atom.
     estate: []Query,
+    /// Points on the unit sphere for the surface areas of CPSA
+    /// (`SphereMesh(5)`).
+    mesh: []const Coord,
 
     pub fn init(allocator: Allocator) Allocator.Error!Shared {
         var self: Shared = .{
@@ -26,8 +31,11 @@ pub const Shared = struct {
             .base = undefined,
             .logs = &.{},
             .estate = &.{},
+            .mesh = &.{},
         };
         errdefer self.crippen.deinit();
+        self.mesh = try surface_area.sphereMesh(allocator, @import("geometry.zig").mesh_level);
+        errdefer allocator.free(self.mesh);
         self.acid = try compileAny(allocator, &@import("simple.zig").acid_smarts);
         errdefer self.acid.deinit();
         self.base = try compileAny(allocator, &@import("simple.zig").base_smarts);
@@ -44,6 +52,7 @@ pub const Shared = struct {
         self.base.deinit();
         freeList(self.allocator, self.logs);
         freeList(self.allocator, self.estate);
+        self.allocator.free(self.mesh);
         self.* = undefined;
     }
 };
