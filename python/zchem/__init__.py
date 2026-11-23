@@ -279,6 +279,41 @@ class Mol:
             {i: chr(c) for i, c in enumerate(bonds.raw[: self.num_bonds]) if c != 0x20},
         )
 
+    def fragments(self) -> list[Mol]:
+        """The connected components, each as a molecule."""
+        handles = ctypes.POINTER(ctypes.c_void_p)()
+        count = lib.zchem_mol_fragments(self._handle, ctypes.byref(handles))
+        _check(count)
+        if count == 0:
+            return []
+        try:
+            return [Mol(handles[i]) for i in range(count)]
+        finally:
+            lib.zchem_free(ctypes.cast(handles, ctypes.c_void_p))
+
+    def largest_fragment(self, *, prefer_organic: bool = False, heavy_atoms_only: bool = False) -> Mol:
+        """The largest connected component, chosen as RDKit's LargestFragmentChooser does."""
+        flags = (1 if prefer_organic else 0) | (2 if heavy_atoms_only else 0)
+        return Mol(lib.zchem_mol_largest_fragment(self._handle, flags))
+
+    def uncharge(self, *, force: bool = False, protonation_only: bool = False) -> Mol:
+        """A copy neutralized by adding and removing hydrogens (RDKit's Uncharger).
+        `force` neutralizes every site that can be, even if a net charge remains."""
+        flags = (1 if force else 0) | (2 if protonation_only else 0)
+        return Mol(lib.zchem_mol_uncharge(self._handle, flags))
+
+    def charge_parent(self) -> Mol:
+        """The largest fragment, neutralized."""
+        return Mol(lib.zchem_mol_charge_parent(self._handle))
+
+    def remove_stereo(self) -> None:
+        """Drops every stereo mark, in place."""
+        _check(lib.zchem_mol_remove_stereo(self._handle))
+
+    def remove_isotopes(self) -> None:
+        """Drops every isotope label, in place."""
+        _check(lib.zchem_mol_remove_isotopes(self._handle))
+
     def descriptor(self, which: Descriptor) -> float | int:
         value = ctypes.c_double()
         _check(lib.zchem_mol_descriptor(self._handle, int(which), ctypes.byref(value)))

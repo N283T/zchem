@@ -73,6 +73,7 @@ extern int	zpg_query_signature(const uint8 *query, size_t len, int kind, int int
 extern int	zpg_mol_cmp(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len, int *out);
 extern int	zpg_mol_hash(const uint8 *mol, size_t len, uint32 *out);
 extern int	zpg_descriptor(const uint8 *mol, size_t len, int which, double *out);
+extern int	zpg_standardize(const uint8 *mol, size_t len, int which, int flags, ZBytes *out);
 extern int	zpg_mol_formula(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_fingerprint(const uint8 *mol, size_t len, int kind, int param, int n_bits,
 							int interruptible, ZBytes *out);
@@ -610,6 +611,54 @@ mol_hash(PG_FUNCTION_ARGS)
 
 	ZPG_CHECK(zpg_mol_hash(V_DATA(mol), V_LEN(mol), &hash));
 	PG_RETURN_UINT32(hash);
+}
+
+/* --- standardization ---------------------------------------------------- */
+
+static Datum
+standardize(FunctionCallInfo fcinfo, int which, int flags)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_standardize(V_DATA(mol), V_LEN(mol), which, flags, &out));
+	return PointerGetDatum(to_varlena(out));
+}
+
+/* The numbers are `Standardization` in glue.zig. */
+PG_FUNCTION_INFO_V1(mol_largest_fragment);
+Datum
+mol_largest_fragment(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 0, (PG_GETARG_BOOL(1) ? 1 : 0) | (PG_GETARG_BOOL(2) ? 2 : 0));
+}
+
+PG_FUNCTION_INFO_V1(mol_uncharge);
+Datum
+mol_uncharge(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 1, PG_GETARG_BOOL(1) ? 1 : 0);
+}
+
+PG_FUNCTION_INFO_V1(mol_charge_parent);
+Datum
+mol_charge_parent(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 2, 0);
+}
+
+PG_FUNCTION_INFO_V1(mol_remove_stereo);
+Datum
+mol_remove_stereo(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 3, 0);
+}
+
+PG_FUNCTION_INFO_V1(mol_remove_isotopes);
+Datum
+mol_remove_isotopes(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 4, 0);
 }
 
 /* --- descriptors -------------------------------------------------------- */

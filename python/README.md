@@ -18,6 +18,12 @@ mol.fingerprint().tanimoto(other.fingerprint())  # Morgan, radius 2, 2048 bits
 mol.cip_labels()  # ({atom: 'R' | 'S' ...}, {bond: 'E' | 'Z' ...})
 ```
 
+```python
+salt = zchem.Mol.from_smiles("CC(=O)[O-].[Na+]")
+salt.charge_parent().to_smiles()                  # 'CC(=O)O': largest fragment, neutralized
+salt.fragments(), salt.largest_fragment(), salt.uncharge()
+```
+
 `Mol` objects compare and hash by canonical SMILES, pickle through zchem's
 binary form, and read and write Molfiles (`from_molblock`, `to_molblock`).
 

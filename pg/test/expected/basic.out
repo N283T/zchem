@@ -188,6 +188,31 @@ FROM (SELECT 'CC(N)C(=O)N[C@@H](C)C(=O)O'::mol AS m);
                     2 |                               1 |                 1
 (1 row)
 
+-- Standardization.
+SELECT mol_largest_fragment(m), mol_charge_parent(m), mol_largest_fragment(m, heavy_atoms_only => true) AS heavy
+FROM (VALUES ('CC(=O)[O-].[Na+].O'::mol), ('CCN.OC(=O)C(F)(F)F'), ('C[C@H]([NH3+])C(=O)[O-].Cl')) t(m);
+  mol_largest_fragment   | mol_charge_parent |          heavy          
+-------------------------+-------------------+-------------------------
+ CC([O-])=O              | CC(=O)O           | CC([O-])=O
+ CCN                     | CCN               | O=C(O)C(F)(F)F
+ C[C@H]([NH3+])C([O-])=O | C[C@H](N)C(=O)O   | C[C@H]([NH3+])C([O-])=O
+(3 rows)
+
+SELECT mol_uncharge('C[N+](C)(C)CC(=O)[O-]'::mol) AS betaine, mol_uncharge('C[N+](C)(C)CC(=O)[O-]'::mol, force => true) AS forced,
+       mol_remove_stereo('C[C@H](N)C(=O)O'::mol), mol_remove_isotopes('[13CH3]O'::mol);
+        betaine        |       forced       | mol_remove_stereo | mol_remove_isotopes 
+-----------------------+--------------------+-------------------+---------------------
+ C[N+](C)(C)CC([O-])=O | C[N+](C)(C)CC(=O)O | CC(N)C(=O)O       | CO
+(1 row)
+
+-- Salt forms of one compound, found through their parent.
+SELECT count(*) AS forms, count(DISTINCT mol_charge_parent(m)) AS compounds
+FROM (VALUES ('CC(=O)O'::mol), ('CC(=O)[O-].[Na+]'), ('CC(=O)[O-].[K+]'), ('CC(=O)O.O'), ('CCO')) t(m);
+ forms | compounds 
+-------+-----------
+     5 |         2
+(1 row)
+
 -- Fingerprints.
 SELECT bfp_size(morganbv_fp(m)), bfp_size(morganbv_fp(m, 3, 512)), bfp_size(rdkit_fp(m)),
        bfp_size(pattern_fp(m)), bfp_size(maccs_fp(m)), bfp_popcount(morganbv_fp(m)) AS morgan_bits,

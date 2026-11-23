@@ -259,6 +259,26 @@ CREATE OPERATOR <@ (
 );
 
 -- ---------------------------------------------------------------------------
+-- Standardization, as RDKit's MolStandardize does it.
+
+-- The largest connected component (salts and solvents stripped).
+CREATE FUNCTION mol_largest_fragment(mol, prefer_organic boolean DEFAULT false,
+                                     heavy_atoms_only boolean DEFAULT false) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500;
+-- Charges removed by adding and removing hydrogens where possible; with
+-- force also where a net charge remains.
+CREATE FUNCTION mol_uncharge(mol, force boolean DEFAULT false) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+-- The largest fragment, neutralized: what to compare when salt forms and
+-- charge states of one compound should count as the same.
+CREATE FUNCTION mol_charge_parent(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 1000;
+CREATE FUNCTION mol_remove_stereo(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+CREATE FUNCTION mol_remove_isotopes(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+
+-- ---------------------------------------------------------------------------
 -- Descriptors.
 
 CREATE FUNCTION mol_amw(mol) RETURNS double precision

@@ -39,6 +39,7 @@ var error_len: usize = 0;
 var pattern_generator: ?zchem.fingerprint.pattern.Generator = null;
 var maccs_generator: ?zchem.fingerprint.maccs.Generator = null;
 var crippen_model: ?zchem.crippen.Model = null;
+var uncharger: ?zchem.standardize.Uncharger = null;
 
 const Status = enum(c_int) {
     ok = 0,
@@ -518,6 +519,60 @@ export fn zpg_mol_hash(ptr: [*]const u8, len: usize, out: *u32) c_int {
     const smiles = canon_cache.get(ptr[0..len]) catch |err| return loadFailure(err);
     out.* = @truncate(std.hash.Wyhash.hash(0, smiles));
     return status(.ok);
+}
+
+// ---------------------------------------------------------------------------
+// Standardization.
+
+const Standardization = enum(c_int) {
+    largest_fragment = 0,
+    uncharge = 1,
+    charge_parent = 2,
+    remove_stereo = 3,
+    remove_isotopes = 4,
+};
+
+/// `flags`: for `largest_fragment` 1 prefer organic, 2 heavy atoms only;
+/// for `uncharge` 1 force, 2 protonation only.
+export fn zpg_standardize(ptr: [*]const u8, len: usize, which: c_int, flags: c_int, out: *Bytes) c_int {
+    const a = scratch();
+    const op = std.enums.fromInt(Standardization, which) orelse {
+        setError("unknown standardization", .{});
+        return status(.unsupported);
+    };
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const standardized = standardize(a, &mol, op, flags) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        else => {
+            setError("molecule cannot be standardized: {s}", .{@errorName(err)});
+            return status(.unsupported);
+        },
+    };
+    return emitMol(&standardized, out);
+}
+
+fn standardize(a: Allocator, mol: *Mol, op: Standardization, flags: c_int) zchem.standardize.Error!Mol {
+    const s = zchem.standardize;
+    if (uncharger == null and (op == .uncharge or op == .charge_parent)) uncharger = try s.Uncharger.init(gpa);
+    switch (op) {
+        .largest_fragment => return s.largestFragment(a, mol, .{
+            .prefer_organic = flags & 1 != 0,
+            .heavy_atoms_only = flags & 2 != 0,
+        }),
+        .uncharge => return uncharger.?.uncharge(a, mol, .{
+            .force = flags & 1 != 0,
+            .protonation_only = flags & 2 != 0,
+        }),
+        .charge_parent => return s.chargeParent(&uncharger.?, a, mol, .{}),
+        .remove_stereo => {
+            try s.removeStereo(mol);
+            return mol.*;
+        },
+        .remove_isotopes => {
+            try s.removeIsotopes(a, mol);
+            return mol.*;
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------

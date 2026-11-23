@@ -77,6 +77,7 @@ fn Shared(comptime T: type) type {
 var pattern_generator: Shared(fp.pattern.Generator) = .{};
 var maccs_generator: Shared(fp.maccs.Generator) = .{};
 var crippen_model: Shared(zchem.crippen.Model) = .{};
+var uncharger: Shared(zchem.standardize.Uncharger) = .{};
 
 fn wrapMol(mol: Mol) ?*MolHandle {
     const handle = gpa.create(MolHandle) catch {
@@ -319,6 +320,98 @@ fn labelChar(label: zchem.cip.Label) u8 {
         .seq_trans => 'e',
         .seq_cis => 'z',
     };
+}
+
+// ---------------------------------------------------------------------------
+// Standardization.
+
+fn standardizeError(err: zchem.standardize.Error) void {
+    switch (err) {
+        error.OutOfMemory => oom(),
+        else => setError("molecule cannot be standardized: {s}", .{@errorName(err)}),
+    }
+}
+
+export fn zchem_mol_largest_fragment(handle: *const MolHandle, flags: c_int) ?*MolHandle {
+    clearError();
+    const mol = zchem.standardize.largestFragment(gpa, &handle.mol, .{
+        .prefer_organic = flags & 1 != 0,
+        .heavy_atoms_only = flags & 2 != 0,
+    }) catch {
+        oom();
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_fragments(handle: *const MolHandle, out: *?[*]?*MolHandle) c_long {
+    clearError();
+    out.* = null;
+    const frags = zchem.standardize.fragments(gpa, &handle.mol) catch {
+        oom();
+        return -1;
+    };
+    defer gpa.free(frags);
+    if (frags.len == 0) return 0;
+    const handles = gpa.alloc(?*MolHandle, frags.len) catch {
+        for (frags) |*f| f.deinit();
+        oom();
+        return -1;
+    };
+    for (frags, handles, 0..) |frag, *slot, i| {
+        slot.* = wrapMol(frag) orelse {
+            for (handles[0..i]) |h| zchem_mol_free(h);
+            for (frags[i + 1 ..]) |*f| f.deinit();
+            gpa.free(handles);
+            return -1;
+        };
+    }
+    out.* = handles.ptr;
+    return @intCast(frags.len);
+}
+
+export fn zchem_mol_uncharge(handle: *const MolHandle, flags: c_int) ?*MolHandle {
+    clearError();
+    const model = uncharger.get() catch {
+        oom();
+        return null;
+    };
+    const mol = model.uncharge(gpa, &handle.mol, .{
+        .force = flags & 1 != 0,
+        .protonation_only = flags & 2 != 0,
+    }) catch |err| {
+        standardizeError(err);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_charge_parent(handle: *const MolHandle) ?*MolHandle {
+    clearError();
+    const model = uncharger.get() catch {
+        oom();
+        return null;
+    };
+    const mol = zchem.standardize.chargeParent(model, gpa, &handle.mol, .{}) catch |err| {
+        standardizeError(err);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_remove_stereo(handle: *MolHandle) c_int {
+    clearError();
+    zchem.standardize.removeStereo(&handle.mol) catch return failOom();
+    return 0;
+}
+
+export fn zchem_mol_remove_isotopes(handle: *MolHandle) c_int {
+    clearError();
+    zchem.standardize.removeIsotopes(gpa, &handle.mol) catch |err| {
+        standardizeError(err);
+        return -1;
+    };
+    return 0;
 }
 
 // ---------------------------------------------------------------------------

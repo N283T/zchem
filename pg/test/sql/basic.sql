@@ -60,6 +60,15 @@ FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
 SELECT mol_numstereocenters(m), mol_numunspecifiedstereocenters(m), mol_formal_charge('C[N+](C)(C)C'::mol)
 FROM (SELECT 'CC(N)C(=O)N[C@@H](C)C(=O)O'::mol AS m);
 
+-- Standardization.
+SELECT mol_largest_fragment(m), mol_charge_parent(m), mol_largest_fragment(m, heavy_atoms_only => true) AS heavy
+FROM (VALUES ('CC(=O)[O-].[Na+].O'::mol), ('CCN.OC(=O)C(F)(F)F'), ('C[C@H]([NH3+])C(=O)[O-].Cl')) t(m);
+SELECT mol_uncharge('C[N+](C)(C)CC(=O)[O-]'::mol) AS betaine, mol_uncharge('C[N+](C)(C)CC(=O)[O-]'::mol, force => true) AS forced,
+       mol_remove_stereo('C[C@H](N)C(=O)O'::mol), mol_remove_isotopes('[13CH3]O'::mol);
+-- Salt forms of one compound, found through their parent.
+SELECT count(*) AS forms, count(DISTINCT mol_charge_parent(m)) AS compounds
+FROM (VALUES ('CC(=O)O'::mol), ('CC(=O)[O-].[Na+]'), ('CC(=O)[O-].[K+]'), ('CC(=O)O.O'), ('CCO')) t(m);
+
 -- Fingerprints.
 SELECT bfp_size(morganbv_fp(m)), bfp_size(morganbv_fp(m, 3, 512)), bfp_size(rdkit_fp(m)),
        bfp_size(pattern_fp(m)), bfp_size(maccs_fp(m)), bfp_popcount(morganbv_fp(m)) AS morgan_bits,

@@ -128,3 +128,24 @@ def test_screening() -> None:
 def test_rdkit_dialect() -> None:
     smiles = "C[S@+]1CCC(C)C1"
     assert Mol.from_smiles(smiles) != Mol.from_smiles(smiles, rdkit_dialect=True)
+
+
+def test_standardize() -> None:
+    salt = Mol.from_smiles("CC(=O)[O-].[Na+].O")
+    assert sorted(f.to_smiles() for f in salt.fragments()) == ["CC([O-])=O", "O", "[Na+]"]
+    assert salt.largest_fragment().to_smiles() == "CC([O-])=O"
+    assert salt.charge_parent().to_smiles() == "CC(=O)O"
+    assert Mol.from_smiles("").fragments() == []
+
+    zwitterion = Mol.from_smiles("[NH3+][C@@H](C)C(=O)[O-]")
+    neutral = zwitterion.uncharge()
+    assert neutral.to_smiles() == "C[C@H](N)C(=O)O"
+    neutral.remove_stereo()
+    assert neutral.to_smiles() == "CC(N)C(=O)O"
+    betaine = Mol.from_smiles("C[N+](C)(C)CC(=O)[O-]")
+    assert betaine.uncharge() == betaine
+    assert betaine.uncharge(force=True).to_smiles() == "C[N+](C)(C)CC(=O)O"
+
+    labelled = Mol.from_smiles("[13CH3]O")
+    labelled.remove_isotopes()
+    assert labelled.to_smiles() == "CO"
