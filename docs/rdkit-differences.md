@@ -2305,3 +2305,82 @@ penem-like triazolium compounds where zchem marks one more centre (a CH whose
 two ring arms end in a neutral and a charged aromatic nitrogen, which
 RDKit's ranking apparently does not tell apart; score 0.09 to 0.11 higher).
 A macrocycle is a ring of the SSSR zchem picked with more than eight atoms.
+
+### Layered, ErG, 2D pharmacophore and MinHash fingerprints
+
+`scripts/compare_fingerprints.py` compares these with RDKit 2026.09.2 on the
+organic molecules of the CCD (47,892; no metals, at most 70 heavy atoms),
+which both toolkits read from the same SMILES in the same atom order.
+
+- **Layered** (`fingerprint.layered`, `Chem.LayeredFingerprint`, 2048 bits):
+  identical for every molecule. Layer 5 hashes the size of the smallest ring
+  through each bond, taken from zchem's relevant cycles where RDKit uses its
+  symmetrized SSSR; the SSSR can miss the smallest ring through a bond only
+  in cages, and none of the test set shows it. Linear paths only
+  (`branchedPaths=False`), `fromAtoms`, `atomCounts`, `setOnlyBits` and query
+  molecules are not supported.
+- **ErG** (`fingerprint.erg`, `rdReducedGraphs.GetErGFingerprint`, 315
+  values): identical for every molecule (within 1e-6). The ring nodes come
+  from the relevant cycles, RDKit's from the symmetrized SSSR: one node per
+  ring of fewer than eight atoms, so a cage where the two sets differ would
+  get a different number of nodes (none in the test set). Custom atom types
+  are not supported.
+- **2D pharmacophores** (`fingerprint.pharm2d`, `Generate.Gen2DFingerprint`):
+  Gobbi-Poppinger (`Gobbi_Pharm2D.factory`, 39,972 bits) identical for every
+  molecule, as bits and as counts; the factory over `BaseFeatures.fdef`
+  (bins (0,2), (2,5), (5,8), no pruning) identical as well. Bit ids are RDKit's numbering (family combinations of
+  the sorted family names, then scaffolds of distance bins). One deliberate
+  difference: with features of several atoms (`Aromatic`,
+  `LumpedHydrophobe`), the shortest distances between three features need
+  not satisfy the triangle inequality, and with `trianglePruneBins` (the
+  default) their scaffold may have no bit. RDKit then raises `IndexError` for
+  the whole molecule (the RDKit Book's example factory, bins (0,2), (2,5),
+  (5,8), fails on dopamine); zchem leaves that one pharmacophore out.
+  `pharm2d.base` therefore builds the `BaseFeatures` factory without pruning,
+  and the comparison uses `trianglePruneBins=False` on both sides.
+  Only shortest-path distances exist (RDKit has no other), without bond
+  orders (`includeBondOrder`).
+- **MHFP and SECFP** (`fingerprint.mhfp`, `rdMHFPFingerprint.MHFPEncoder`):
+  these hash SMILES strings (rings, and atom environments of radius 1 to 3
+  written from their centre atom), so they agree only if every string is
+  RDKit's character for character. zchem's own canonical SMILES are not
+  (see "Canonical SMILES strings differ"); `fingerprint_mhfp_smiles.zig`
+  ports RDKit's canonical ranking (`new_canon`), canonical traversal and atom
+  and bond writers for these fragments, with RDKit's fragment conventions:
+  atoms keep stale properties (a bracket hydrogen stays explicit, other
+  hydrogen counts are recomputed for the fragment), aromatic flags stay on
+  atoms whose ring was cut, and charges compare as unsigned numbers in the
+  ranking. RDKit's fragment SMILES are not independent of atom order: the
+  ranking ignores aromaticity, so a `C` and a `c` that are otherwise alike
+  tie and are told apart by their position in the fragment, which is their
+  position in RDKit's copy of the molecule renumbered by its own canonical
+  ranks (with chirality and legacy E/Z labels). zchem reproduces that order.
+  Remaining differences, by class (MHFP: 406 of 47,892 molecules, SECFP
+  405):
+  - Ring double bonds with E/Z stereo in rings of eight or more atoms. RDKit
+    writes ring shingles isomeric and puts `/` and `\` on such rings
+    (`C1/C=C\CCCCC1`); zchem writes them without directions. Porting
+    `Canon::canonicalizeDoubleBonds` and the legacy stereo clean-up of the
+    fragment would close this. 401 molecules (natural-product macrocycles,
+    macrocyclic peptides and the like); their other shingles agree.
+  - Atoms whose stereo marks RDKit and zchem treat differently, through the
+    hydrogen convention: RDKit's clean-up makes the bracket hydrogen of a
+    removed mark implicit (`C[C@H](C)C` reads as `CC(C)C`). zchem does not
+    keep that distinction, so MHFP treats every unmarked uncharged,
+    non-aromatic atom with exactly one bracket hydrogen and no radical that
+    way, which also catches a `[CH]` written without a mark (RDKit keeps
+    that one in brackets). Elements outside the organic subset keep their
+    bracket hydrogens (`[SiH]`). Where the two toolkits keep different
+    marks the shingles differ: 4 molecules, the charged bicyclic
+    triazolium carbon of "Stereocentre counts".
+  - Rings: the ring shingles come from the relevant cycles, RDKit's from the
+    symmetrized SSSR. One molecule, a cyclodextrin whose macrocycle has
+    many alternative rings of the same size.
+  Isomeric and Kekule shingles and `min_radius` 0 are not supported.
+- **Similarity**: Tversky, cosine, Kulczynski, McConnaughey, Sokal, Russel
+  and Braun-Blanquet on bit vectors and Tversky on counts agree with
+  `DataStructs` within 1e-9 on every pair of the comparison (each molecule
+  against the first, Morgan radius 2, 2048 bits and unfolded counts). RDKit
+  defines no other measure on count vectors. The count Tversky returns 0
+  for a (nearly) zero denominator where the bit version returns 1, as in
+  RDKit.

@@ -72,6 +72,11 @@ instead of copying it.
   fingerprint), so that a substructure search can skip most candidates
 - RDKit's pattern fingerprint for substructure screening, its hashed-subgraph
   fingerprint (`RDKFingerprint`) and MACCS keys, bit-for-bit as well
+- RDKit's layered fingerprint, the ErG vector, 2D pharmacophore fingerprints
+  (Gobbi-Poppinger and `BaseFeatures.fdef`, RDKit's bit numbering) and the
+  MinHash fingerprints MHFP and SECFP (RDKit's shingle SMILES), each
+  identical to RDKit's on ordinary organic molecules; Russel and
+  Braun-Blanquet similarity on bits and Tversky on counts as well
 - SMARTS reading (RDKit's dialect, including recursive SMARTS and ranges)
 - Substructure search: has-match, first match, all or unique matches,
   optional tetrahedral and cis/trans stereo; a molecule can serve as the
@@ -187,7 +192,7 @@ digit (`C[S@+]1CCCC1C`), and zchem follows OpenSMILES unless told otherwise
 (`ParseOptions.smiles_dialect` in the library; see
 [docs/rdkit-differences.md](docs/rdkit-differences.md)). `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
 unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`,
-`--tversky A,B`) similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
+`--tversky A,B`, `--metric NAME`) similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
 of every stereocentre (by atom number, from 0) and stereo double bond (by the
 numbers of its two atoms). `match` filters a
 file by a SMARTS pattern, like `grep`:
