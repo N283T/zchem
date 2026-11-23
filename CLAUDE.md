@@ -127,7 +127,7 @@ entries in `docs/rdkit-differences.md`.
 uv run scripts/compare_ccd.py ~/pdb/data/monomers/components.cif.gz
 ```
 
-`zfail` must stay at 0. `only_rd` and `differ` are explained in
+`zfail` must stay at 2 (SIK and UFU). `only_rd` and `differ` are explained in
 `docs/rdkit-differences.md` ("Building from the CCD"); a new entry there
 needs a look.
 

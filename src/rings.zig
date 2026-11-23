@@ -1034,15 +1034,16 @@ fn findWith(allocator: Allocator, mol: *const Mol, method: Method, limits: Limit
         }
     }
 
-    // Shrink in place first: once a list has been turned into a slice its
-    // rings are no longer covered by `out.deinit`, so nothing may fail
-    // between the conversions.
-    try out.atom_rings.ensureTotalCapacityPrecise(allocator, out.atom_rings.items.len);
-    try out.bond_rings.ensureTotalCapacityPrecise(allocator, out.bond_rings.items.len);
-    try out.in_sssr.ensureTotalCapacityPrecise(allocator, out.in_sssr.items.len);
-    const atom_rings = out.atom_rings.toOwnedSlice(allocator) catch unreachable;
-    const bond_rings = out.bond_rings.toOwnedSlice(allocator) catch unreachable;
-    const in_sssr = out.in_sssr.toOwnedSlice(allocator) catch unreachable;
+    // Copy the three lists before giving any of them up: until the last
+    // copy has succeeded the rings stay covered by `out.deinit`.
+    const atom_rings = try allocator.dupe([]AtomIdx, out.atom_rings.items);
+    errdefer allocator.free(atom_rings);
+    const bond_rings = try allocator.dupe([]BondIdx, out.bond_rings.items);
+    errdefer allocator.free(bond_rings);
+    const in_sssr = try allocator.dupe(bool, out.in_sssr.items);
+    out.atom_rings.clearAndFree(allocator);
+    out.bond_rings.clearAndFree(allocator);
+    out.in_sssr.clearAndFree(allocator);
 
     return .{
         .allocator = allocator,

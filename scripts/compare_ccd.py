@@ -36,6 +36,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import multiprocessing
 import subprocess
 import sys
@@ -146,7 +147,10 @@ def main() -> int:
     args = parser.parse_args()
     _no_stereo = args.no_stereo
 
-    run = subprocess.run([args.zchem, "ccd", args.ccd], capture_output=True, text=True, check=False)
+    opener = gzip.open if args.ccd.suffix == ".gz" else open
+    with opener(args.ccd, "rb") as handle:
+        run = subprocess.run([args.zchem, "ccd"], input=handle.read(), capture_output=True, check=False)
+    run.stdout, run.stderr = run.stdout.decode(), run.stderr.decode()
     if run.returncode not in (0, 2):
         sys.stderr.write(run.stderr)
         return 1

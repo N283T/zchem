@@ -95,8 +95,8 @@ Dictionary format from its atom and bond tables, with stereo read from the
 ideal (or model) coordinates:
 
 ```bash
-zig-out/bin/zchem ccd components.cif.gz > components.smi   # "SMILES<TAB>id" per component
-zig-out/bin/zchem ccd --keep-invalid prdcc-all.cif.gz      # bare graph where valences fail
+gzip -dc components.cif.gz | zig-out/bin/zchem ccd > components.smi   # "SMILES<TAB>id" per component
+zig-out/bin/zchem ccd --keep-invalid prdcc-all.cif                    # bare graph where valences fail
 ```
 
 ## Library

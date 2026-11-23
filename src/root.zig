@@ -107,6 +107,8 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
         return err;
     };
     try stereo.cleanup(allocator, &m);
+    // A hydrogen kept to carry a cis/trans mark that clean-up then removed.
+    if (options.remove_hs) try hydrogens.removeHs(&m);
     return m;
 }
 
