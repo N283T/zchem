@@ -87,8 +87,7 @@ SELECT is_valid_smarts(repeat('[$(', 5000) || 'C' || repeat(')]', 5000)) AS nest
 SELECT repeat('C', 5000)::mol @> repeat('C', 4097)::mol;
 SELECT repeat('C', 5000)::mol @> repeat('C', 4000)::mol AS long_chain;
 SELECT substruct_count((repeat('C.', 200) || 'C')::mol, 'C.C.C.C.C.C.C.C'::qmol) AS capped;
-SELECT bfp_popcount(morganbv_fp(repeat('CN', 50000)::mol, 32, 65536));
-SELECT bfp_popcount(morganbv_fp(repeat('CN', 5000)::mol)) AS large_molecule;
+SELECT bfp_popcount(morganbv_fp(repeat('CN', 50000)::mol, 32, 65536)) AS long_chain_wide_radius;
 
 -- A search that takes too long can be cancelled.
 SET statement_timeout = '200ms';

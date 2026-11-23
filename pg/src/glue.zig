@@ -62,10 +62,61 @@ const max_pattern_atoms = 4096;
 const max_smarts_len = 1 << 15;
 /// `substruct_count` stops counting here, like RDKit's `maxMatches`.
 const max_counted_matches = 1000;
-/// Working memory a Morgan fingerprint may take. `morganEnvironments` keeps
-/// one bit per bond for every atom, `radius + 2` times over, which is
-/// quadratic in the size of the molecule.
+/// Working memory a Morgan fingerprint may take. It follows the size of the
+/// environments, which for almost every molecule is small; a large graph
+/// whose environments soon cover most of it (a lattice, a random cubic
+/// graph) at a large radius is the exception this cap is for.
 const max_morgan_bytes = 1 << 30;
+
+/// Hands out memory from `child` until `limit` bytes are in use.
+const CappedAllocator = struct {
+    child: Allocator,
+    limit: usize,
+    used: usize = 0,
+    hit: bool = false,
+
+    fn allocator(self: *CappedAllocator) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn admit(self: *CappedAllocator, old: usize, new: usize) bool {
+        if (new > old and new - old > self.limit - @min(self.used, self.limit)) {
+            self.hit = true;
+            return false;
+        }
+        return true;
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *CappedAllocator = @ptrCast(@alignCast(ctx));
+        if (!self.admit(0, len)) return null;
+        const ptr = self.child.rawAlloc(len, alignment, ret_addr) orelse return null;
+        self.used += len;
+        return ptr;
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *CappedAllocator = @ptrCast(@alignCast(ctx));
+        if (!self.admit(memory.len, new_len)) return false;
+        if (!self.child.rawResize(memory, alignment, new_len, ret_addr)) return false;
+        self.used = self.used - memory.len + new_len;
+        return true;
+    }
+
+    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *CappedAllocator = @ptrCast(@alignCast(ctx));
+        if (!self.admit(memory.len, new_len)) return null;
+        const ptr = self.child.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
+        self.used = self.used - memory.len + new_len;
+        return ptr;
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *CappedAllocator = @ptrCast(@alignCast(ctx));
+        self.child.rawFree(memory, alignment, ret_addr);
+        self.used -= memory.len;
+    }
+};
 
 fn checkSmartsLen(len: usize) bool {
     if (len <= max_smarts_len) return true;
@@ -591,12 +642,14 @@ export fn zpg_fingerprint(
     var interrupt: zchem.substructure.Interrupt = .{ .requested = interruptPending };
     switch (fp_kind) {
         .morgan => {
-            const need = @as(u64, mol.numAtoms()) * (@as(u64, @intCast(param)) + 2) * (mol.numBonds() / 64 + 1) * 8;
-            if (need > max_morgan_bytes) {
-                setError("molecule is too large for a Morgan fingerprint of radius {d}", .{param});
+            // Straight from the C allocator, so that what the rounds free
+            // is free again and the count is what is in use.
+            var capped: CappedAllocator = .{ .child = gpa, .limit = max_morgan_bytes };
+            fp.morganBits(capped.allocator(), &mol, .{ .radius = @intCast(param) }, bits, words) catch {
+                if (!capped.hit) return oom();
+                setError("a Morgan fingerprint of radius {d} of this molecule needs more than {d} MB", .{ param, max_morgan_bytes >> 20 });
                 return status(.unsupported);
-            }
-            fp.morganBits(a, &mol, .{ .radius = @intCast(param) }, bits, words) catch return oom();
+            };
         },
         .rdkit => {
             if (param < 1) {
