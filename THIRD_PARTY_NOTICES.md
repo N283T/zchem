@@ -20,6 +20,18 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/Fingerprints/PatternFingerprints.cpp` and `MACCS.cpp`. The
   fingerprint algorithms, including that of `src/fingerprint_rdkit.zig`,
   reproduce RDKit's.
+- `src/features_data/BaseFeatures.fdef` is `Data/BaseFeatures.fdef` of RDKit
+  Release_2026_09_2 (Greg Landrum), unchanged, under RDKit's BSD 3-clause
+  licence below; `src/features.zig` follows `MolChemicalFeatures`
+  (`FeatureParser.cpp`, `MolChemicalFeatureFactory.cpp`,
+  `MolChemicalFeature.cpp`).
+- `src/sa_scores.bin` is the fragment-score table `fpscores.pkl.gz` of
+  RDKit's `Contrib/SA_Score` (Release_2026_09_2), converted by
+  `scripts/gen_sa_scores.py`; `src/sascore.zig` is a port of its
+  `sascorer.py` (Peter Ertl and Greg Landrum; Copyright (c) 2013, Novartis
+  Institutes for BioMedical Research Inc., BSD 3-clause licence as stated in
+  that file; the data file carries no notice of its own). The method is
+  Ertl and Schuffenhauer, J. Cheminformatics 1:8 (2009).
 - `src/forcefield/uff_params.zig` is generated from `defaultParamData` of
   `Code/ForceField/UFF/Params.cpp`: the parameters of the Universal Force
   Field as published by Rappé, Casewit, Colwell, Goddard and Skiff (J. Am.

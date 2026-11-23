@@ -1923,3 +1923,58 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   with every round until the environments meet. RDKit keeps a bit per bond
   for every atom, and for every environment, whatever the size.
 
+
+### Chemical features, drug-likeness rules and the SA score
+
+`features.zig` reads RDKit's feature definition format (`FeatureParser.cpp`:
+`AtomType` combination by `,$(...)` and `[!$(...);`, `DefineFeature`
+blocks, `Weights` normalized to sum one, line continuation) and keeps its
+matching rules: definitions in file order, distinct atom sets (at most 1000
+per definition), and a match is dropped when an earlier feature of the same
+family contains its atoms. The embedded file is `Data/BaseFeatures.fdef` of
+RDKit 2026.09.2 (27 definitions; the working tree's copy differs only in how
+two SMARTS are spelled). On the organic test set (47,892 molecules, 764,442
+features) the (family, type, sorted atom ids) multisets agree with RDKit for
+every molecule, and a random atom order gives the same features.
+
+- Not implemented: `FeatureFactory` serialization, `GetFeatureFamilies` and
+  `GetFeatureDefs` listings, and the other conformers (a molecule has one
+  coordinate set in zchem). A feature's position is null instead of an error
+  when the molecule has no coordinates or the number of weights differs from
+  the number of pattern atoms (RDKit raises when asked for the position).
+- The atoms of a feature are in the order of the pattern atoms. For a pattern
+  with several automorphisms (`tButyl`) the mapping kept for an atom set may
+  differ from RDKit's; the set, and positions where the weights agree, do
+  not.
+
+`rules.zig` has no RDKit counterpart: the limits are the published ones, as
+SwissADME applies them where the paper leaves room, and are listed in the
+module header. Choices that matter:
+
+- logP is Wildman-Crippen everywhere; the papers use ClogP, ALogP98 and XLogP.
+- The rule of five passes with one violation; every other rule passes with
+  none. Veber is rotatable bonds and TPSA only (not the alternative of at most
+  12 hydrogen-bond donors and acceptors). Lead-like is 250 <= MW <= 350,
+  logP <= 3.5 and at most 7 rotatable bonds.
+- `scripts/compare_features.py` recomputes every rule from RDKit's
+  descriptors and compares the verdicts and the failed criteria. All agree
+  except Muegge's ring limit on 46 of 47,892 molecules: `ringCount` is the
+  size of an SSSR and RDKit's `CalcNumRings` counts its symmetrized set,
+  which has an extra ring for adamantane and similar cages (see "Ring
+  counts").
+
+`sascore.zig` follows `sascorer.py` (RDKit's `Contrib/SA_Score`, including the
+version 1.1 density term and the one-term macrocycle penalty). The fragment
+table is the unfolded Morgan radius-2 scores of `fpscores.pkl.gz` (705,292
+identifiers, 3,549 distinct scores), stored by `scripts/gen_sa_scores.py` as a
+2.9 MB file; every score has four decimals and is kept exactly. Morgan counts
+are bit-identical to RDKit's, so the fragment term is exact. On the organic
+test set 47,885 of 47,892 scores agree to 1e-4 (largest difference 5e-7); the
+remaining 7 differ only in the stereocentre count (`FindMolChiralCenters`
+with `includeUnassigned`, RDKit's legacy perception, as in `descriptors`):
+three small phosphorus compounds such as `[O-][PH2]=O` that RDKit counts as a
+stereocentre and zchem does not (score 0.42 lower in zchem), and four
+penem-like triazolium compounds where zchem marks one more centre (a CH whose
+two ring arms end in a neutral and a charged aromatic nitrogen, which
+RDKit's ranking apparently does not tell apart; score 0.09 to 0.11 higher).
+A macrocycle is a ring of the SSSR zchem picked with more than eight atoms.

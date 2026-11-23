@@ -112,6 +112,14 @@ instead of copying it.
   `zchem cluster`): the MaxMin picker (random or given first picks) and
   Butina clustering, over fingerprints or any distance, with bulk Tanimoto
   and Dice similarity and condensed distance matrices
+- Chemical features (`zchem.features`, `zchem features`): RDKit's feature
+  definition files, with `BaseFeatures.fdef` built in (donors, acceptors,
+  ionizable groups, aromatic rings, hydrophobes), their atoms and, with
+  coordinates, their positions
+- Drug-likeness rules (`zchem.rules`, `zchem rules`): Lipinski, Veber,
+  Ghose, Egan, Muegge, lead-like and the rule of three, each with the
+  criteria it fails; and the synthetic accessibility score of Ertl and
+  Schuffenhauer (`zchem.sascore`, `zchem sascore`)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
