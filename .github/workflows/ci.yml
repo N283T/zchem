@@ -13,6 +13,21 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
-      - run: zig fmt --check src build.zig
+      - run: zig fmt --check src pg/src build.zig
       - run: zig build test --summary all
       - run: zig build -Doptimize=ReleaseSafe
+
+  pg:
+    name: PostgreSQL extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: prefix-dev/setup-pixi@v0.8.8
+        with:
+          manifest-path: pg/pixi.toml
+          locked: true
+      - run: pixi run test
+        working-directory: pg

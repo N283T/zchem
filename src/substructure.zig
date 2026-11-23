@@ -47,6 +47,21 @@ pub const Options = struct {
     use_chirality: bool = false,
     /// Stop after this many matches.
     max_matches: usize = 1000,
+    /// A way to abandon a search that takes too long; see `Interrupt`.
+    interrupt: ?*Interrupt = null,
+};
+
+/// Lets the caller stop a search from outside: a signal handler's flag, a
+/// deadline, a cancel button. Substructure search is exponential in the
+/// worst case (`C.C.C.C.C.C.C.C` against a few hundred atoms), so anything
+/// that runs patterns it did not write should set one.
+///
+/// `requested` is polled every few thousand steps. Once it returns true the
+/// search ends as if there were no further matches and `interrupted` is
+/// set: whatever was returned is then incomplete and must not be used.
+pub const Interrupt = struct {
+    requested: *const fn () bool,
+    interrupted: bool = false,
 };
 
 /// Per-atom values of the query primitives. Definitions follow RDKit.
@@ -288,6 +303,7 @@ pub const Target = struct {
             .use_chirality = options.use_chirality,
             .recursive_results = try scratch.alloc(?[]Tristate, query.recursive.len),
             .recursive_state = try scratch.alloc(?SearchState, query.recursive.len),
+            .interrupt = options.interrupt,
         };
         @memset(matcher.recursive_results, null);
         @memset(matcher.recursive_state, null);
@@ -378,6 +394,16 @@ const Matcher = struct {
     /// A recursive environment cannot contain itself, so one search state
     /// per environment is enough however deeply they nest.
     recursive_state: []?SearchState,
+    interrupt: ?*Interrupt = null,
+    steps: u32 = 0,
+
+    /// Whether the caller wants the search to end.
+    fn stopped(self: *Matcher) bool {
+        const interrupt = self.interrupt orelse return false;
+        self.steps +%= 1;
+        if (self.steps & 0xfff == 0 and interrupt.requested()) interrupt.interrupted = true;
+        return interrupt.interrupted;
+    }
 
     fn atomMatches(self: *Matcher, expr: ExprIdx, atom: AtomIdx) Allocator.Error!bool {
         const p = &self.target.props[atom];
@@ -488,6 +514,8 @@ const Matcher = struct {
         const step = &pattern.plan[depth];
         const qatom = &pattern.atoms[step.atom];
         const props = &self.target.props[candidate];
+        // True ends the whole search, as a sink that has enough does.
+        if (self.stopped()) return true;
         if (props.degree < pattern.degree(step.atom)) return false;
         if (self.use_chirality and qatom.chiral_tag != .none and !props.has_chiral_tag) return false;
         if (!try self.atomMatches(qatom.expr, candidate)) return false;
@@ -731,6 +759,32 @@ test "recursive environments" {
         .{ "[$(CC(=O)[$(N)])]", 1 }, .{ "[N;$(NC=O);!$(N(C=O)C=O)]", 1 }, .{ "[$(C.O)]", 4 },
         .{ "[!$(*=O)&!$(*-O)]", 6 }, .{ "[$(O=C)][$(C)]", 0 },            .{ "[$(O=C)]=[$(CN)]", 1 },
     });
+}
+
+test "a search can be interrupted" {
+    const Flag = struct {
+        var polls: u32 = 0;
+        fn afterThree() bool {
+            polls += 1;
+            return polls > 3;
+        }
+        fn never() bool {
+            return false;
+        }
+    };
+    var mol = try root.parseSmiles(testing.allocator, "C." ** 60 ++ "C", .{});
+    defer mol.deinit();
+    var query = try root.parseSmarts(testing.allocator, "C.C.C.C.C.C", .{});
+    defer query.deinit();
+
+    // 61 choose 6 atom sets: without the interrupt this would not end soon.
+    var interrupt: Interrupt = .{ .requested = Flag.afterThree };
+    _ = try countMatches(testing.allocator, &mol, &query, .{ .max_matches = std.math.maxInt(usize), .interrupt = &interrupt });
+    try testing.expect(interrupt.interrupted);
+
+    var quiet: Interrupt = .{ .requested = Flag.never };
+    try testing.expectEqual(@as(usize, 1000), try countMatches(testing.allocator, &mol, &query, .{ .interrupt = &quiet }));
+    try testing.expect(!quiet.interrupted);
 }
 
 test "uniquify and max_matches" {

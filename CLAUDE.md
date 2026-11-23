@@ -44,6 +44,12 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
   coordinates); `perceive`, the pipeline every reader with coordinates ends in
 - `src/ccd.zig` — components in the wwPDB Chemical Component Dictionary
   format (minimal CIF reading, `Component.toMol`)
+- `src/serialize.zig` — compact binary form of a perceived molecule
+  (`serialize.write`, `serialize.read`); what the PostgreSQL extension stores
+- `pg/` — PostgreSQL extension (`mol`, `qmol`, `bfp` types, substructure and
+  similarity operators, GiST indexes); see `pg/README.md`. `pg/src/zchem_pg.c`
+  is the only code that calls the server, `pg/src/glue.zig` the only code it
+  calls
 - `src/sanitize.zig` — clean-up and the sanitization pipeline
 - `src/query.zig` — `Query`: query graph with atom/bond expression trees,
   matching order, and `fromMol` (molecule used as a pattern)
@@ -165,6 +171,17 @@ must stay at 0, and `zchem` must equal `flagged` (centres no wedge can
 show, reported on standard error). The geometry counts are a quality
 measure, not a pass mark.
 
+```bash
+cd pg && pixi run test
+pixi run -- ./test/run.sh --keep psql -X -v file=$PWD/../work/ccd_openeye.smi -f test/ccd_check.sql
+```
+
+The PostgreSQL extension, built and run against PostgreSQL 18 from the pixi
+environment in `pg/`. The first command is the regression test (expected
+output in `pg/test/expected`, rewritten with `./test/run.sh --accept`); the
+second loads a whole corpus and compares index scans with sequential scans:
+every `mismatch` row must be all 0.
+
 ## Conventions
 
 - RDKit is the reference and the test oracle, not ground truth. When zchem
@@ -187,4 +204,9 @@ measure, not a pass mark.
   way: a deliberate deviation gets a comment at the spot and an entry in
   `docs/rdkit-differences.md`. RDKit's legacy `_CIPCode` (what `MolFromSmiles`
   sets) is a different, less accurate algorithm and not a reference.
+- In `pg/`, Zig code never calls PostgreSQL and never lets an error cross
+  into C: PostgreSQL's `longjmp` would skip `defer`s. Glue functions return a
+  status and a buffer; the C side copies and raises. A change to
+  `serialize.zig`'s layout needs a new version number, since stored values
+  outlive the code.
 - Code, comments, commits and docs are in English. Conventional commits.

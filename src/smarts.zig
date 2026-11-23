@@ -168,7 +168,17 @@ const AtomExtras = struct {
     hydrogens: ?u32 = null,
     low_precedence_op: bool = false,
     negation_depth: u32 = 0,
+    /// Primitives in the bracket so far; see `max_terms`.
+    terms: u32 = 0,
 };
+
+/// Limits on what one pattern may contain. Expression trees are walked
+/// recursively when a pattern is matched, so their depth has to be bounded:
+/// without these a long enough input overflows the stack. No pattern written
+/// for a purpose comes near them.
+pub const max_terms = 1024;
+pub const max_negations = 32;
+pub const max_nesting = 32;
 
 const Parser = struct {
     b: *query.Builder,
@@ -176,6 +186,8 @@ const Parser = struct {
     pos: usize = 0,
     diag: ?*Diagnostic,
     uses_hybridization: bool = false,
+    /// How many `$(` are open.
+    nesting: u32 = 0,
 
     fn fail(self: *Parser, pos: usize, message: []const u8) ParseError {
         if (self.diag) |d| d.* = .{ .pos = pos, .message = message };
@@ -506,12 +518,15 @@ const Parser = struct {
 
     fn atomUnary(self: *Parser, extras: *AtomExtras) ParseError!ExprIdx {
         if (self.peek() == '!') {
+            if (extras.negation_depth >= max_negations) return self.fail(self.pos, "too many '!' in a row");
             self.pos += 1;
             extras.negation_depth += 1;
             defer extras.negation_depth -= 1;
             const inner = try self.atomUnary(extras);
             return self.b.atomExpr(.{ .not = inner });
         }
+        extras.terms += 1;
+        if (extras.terms > max_terms) return self.fail(self.pos, "atom expression has too many terms");
         return self.atomPrimitive(extras);
     }
 
@@ -637,7 +652,10 @@ const Parser = struct {
             '$' => {
                 if (self.peekAt(1) != '(') return self.fail(start, "expected '(' after '$'");
                 self.pos += 2;
+                if (self.nesting >= max_nesting) return self.fail(start, "recursive SMARTS nested too deeply");
+                self.nesting += 1;
                 const sub = try self.pattern(true);
+                self.nesting -= 1;
                 if (self.peek() != ')') return self.fail(self.pos, "unclosed '$('");
                 self.pos += 1;
                 // RDKit's own writer appends a serial number it also reads.
@@ -696,6 +714,8 @@ const Parser = struct {
         dir: BondDir = .none,
         is_double: bool = false,
         reversed: bool = false,
+        terms: u32 = 0,
+        negations: u32 = 0,
     };
 
     fn isBondStart(c: u8) bool {
@@ -746,10 +766,14 @@ const Parser = struct {
     fn bondUnary(self: *Parser, extras: *BondExtras, negated: bool) ParseError!ExprIdx {
         const c = self.peek() orelse return self.fail(self.pos, "expected a bond symbol");
         if (c == '!') {
+            extras.negations += 1;
+            if (extras.negations > max_negations) return self.fail(self.pos, "too many '!' in a bond expression");
             self.pos += 1;
             const inner = try self.bondUnary(extras, true);
             return self.b.bondExpr(.{ .not = inner });
         }
+        extras.terms += 1;
+        if (extras.terms > max_terms) return self.fail(self.pos, "bond expression has too many terms");
         const first = extras.first and !negated;
         extras.first = false;
         var len: usize = 1;
@@ -838,6 +862,30 @@ fn atomExprOf(q: *const Query, atom: AtomIdx) AtomExpr {
 
 fn bondExprOf(q: *const Query, bond: BondIdx) BondExpr {
     return q.bond_exprs[q.pattern.bonds[bond].expr];
+}
+
+test "patterns that would nest too deeply are rejected" {
+    const a = testing.allocator;
+    const cases = [_]struct { head: []const u8, n: usize, mid: []const u8, tail: []const u8 }{
+        .{ .head = "[$(", .n = 5000, .mid = "C", .tail = ")]" },
+        .{ .head = "!", .n = 50000, .mid = "C]", .tail = "" },
+        .{ .head = "C,", .n = 150000, .mid = "N]", .tail = "" },
+        .{ .head = "C;", .n = 150000, .mid = "N]", .tail = "" },
+    };
+    for (cases, 0..) |case, i| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(a);
+        if (i != 0) try text.append(a, '[');
+        for (0..case.n) |_| try text.appendSlice(a, case.head);
+        try text.appendSlice(a, case.mid);
+        if (case.tail.len != 0) for (0..case.n) |_| try text.appendSlice(a, case.tail);
+        try testing.expectError(error.InvalidSmarts, parse(a, text.items, null));
+    }
+    try testing.expectError(error.InvalidSmarts, parse(a, "C" ++ "!" ** 40 ++ "-C", null));
+
+    // What people write is far below the limits.
+    var q = try parse(a, "[$([$([$(C)])])]" ++ "[!!!C;" ++ "C,N," ** 100 ++ "O]", null);
+    q.deinit();
 }
 
 test "atoms, branches and rings" {
