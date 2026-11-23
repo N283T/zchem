@@ -75,6 +75,15 @@ as relevant.
 - `scripts/compare_embed.py` — UFF energies and conformers against RDKit
 - `src/molfile.zig` — MDL Molfile reader and writer (V2000, V3000)
 - `src/sdf.zig` — SD file record reader and writer
+- `src/determine_bonds.zig` — bonds from 3D coordinates (RDKit's
+  `rdDetermineBonds`): `connect` (distance rule), `assignOrders` (bond
+  orders and charges for a net charge: costed valence states, iterative
+  deepening in canonical order, b-matching per conjugated system; capped
+  by `max_steps`), `determineBonds` on a `Mol`, `clearResonanceStereo`
+- `src/xyz.zig`, `src/mol2.zig`, `src/pdb.zig` — XYZ (frames; bonds from
+  `determine_bonds`), Tripos Mol2 and PDB small-molecule readers and
+  writers; each has a `Reader` for files with several records and is
+  wired into `zchem convert` (`--charge` for XYZ, `--keep-hs`)
 - `src/depict.zig` — 2D coordinate generation (`compute2DCoords`); the
   Molfile writer uses it for molecules without coordinates
 - `src/svg.zig` — structure drawings as SVG (`svg.write`): Kekule bonds,
@@ -215,6 +224,8 @@ as relevant.
 - `scripts/compare_substruct.py` — differential test of substructure search
   against RDKit over the SMARTS collections RDKit ships
 - `scripts/compare_molfile.py` — the same for Molfile reading and writing
+- `scripts/compare_formats.py` — XYZ, PDB and Mol2 reading (and bond
+  perception) against RDKit-embedded molecules and `rdDetermineBonds`
 - `scripts/compare_cxsmiles.py` — CXSMILES with random stereo groups and 2D
   or 3D coordinates, written by RDKit, read and written back by zchem
 - `scripts/compare_ccd.py` — `zchem ccd` against ccd2rdmol + RDKit and the
@@ -307,6 +318,21 @@ RDKit writes each molecule as a 2D Mol block (and a 3D one for a subset);
 zchem reads it and writes it back. `read_fail`, `write_fail` and `write_inchi`
 must stay at 0. The other columns are explained in the script and their known
 entries in `docs/rdkit-differences.md`.
+
+```bash
+uv run scripts/compare_formats.py --brief work/ccd_openeye.smi
+```
+
+RDKit embeds 3,000 neutral and up to 1,000 charged organic molecules with
+hydrogens and writes XYZ and PDB blocks; zchem writes Mol2 from RDKit's Mol
+blocks, Open Babel (`uv run --with openbabel-wheel`) writes a second Mol2;
+zchem reads all back, judged by InChI against the embedded molecule.
+`self` must stay at 1 and `fail` at 0 (XYZ) and 1 (the others); the `diff`
+columns (34 XYZ, 11 PDB and Mol2, 24 and 26 for PDB without CONECT orders
+or without CONECT) and the cross table against RDKit's `DetermineBonds`
+(`z_right` 301, `rd_right` 15) are explained in `docs/rdkit-differences.md`
+("Bonds from 3D coordinates; XYZ, Mol2 and PDB files"). About five
+minutes.
 
 ```bash
 uv run scripts/compare_ccd.py ~/pdb/data/monomers/components.cif.gz
