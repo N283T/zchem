@@ -339,6 +339,25 @@ as relevant.
   `zchem.reaction`
 - `scripts/compare_reactions.py` — differential test of `zchem react` and
   `zchem standardize --normalize` against RDKit
+- `src/reaction_io.zig` — `ChemicalReaction`: reaction templates (agents
+  included) as RDKit keeps them, read from reaction SMARTS or SMILES,
+  written as `ReactionToSmarts` / `ReactionToSmiles`; `compile` gives a
+  `reaction.Reaction` (SMARTS reactions compile from their own text)
+- `src/reaction_mdl.zig` — RXN blocks (V2000, V3000) and RD files, after
+  RDKit's `MDLParser.cpp` and `ReactionWriter.cpp`
+- `src/reaction_utils.zig` — `RemoveUnmapped*Templates`,
+  `RemoveAgentTemplates`, `getReactingAtoms`, template matching
+  (`IsMoleculeReactant/ProductOfReaction`, `HasReactionSubstructMatch`),
+  `reduceProductToSideChains`, `sanitizeRxn`
+- `src/reaction_fingerprint.zig` — difference and structural reaction
+  fingerprints (`ReactionFingerprints.cpp`, RDKit's default parameters)
+- `src/reaction_enumerate.zig` — `enumerateLibraryFromReaction` and
+  `Enumerator` (RDKit's `EnumerateLibrary`: cartesian, random and
+  random-all-building-blocks strategies with RDKit's random generator)
+- `src/cli_rxn.zig` — `zchem rxn` (convert, reacting-atoms, roles,
+  has-match, side-chains, fp, enumerate)
+- `scripts/compare_reaction_extras.py` — differential test of `zchem rxn`
+  against `rdChemReactions`
 - `scripts/gen_salt_set.py` — salts and charged variants of CCD molecules,
   the second test set of `compare_standardize.py`
 - `scripts/compare_standardize.py` — differential test of `zchem
@@ -820,6 +839,24 @@ in `pairs` must be `rd_dedup` (RDKit merges results by a hash) or `stereo`
 (P/S marks). resonance: `only_rd` 0; `only_z` diazo compounds and other
 structures RDKit's walk order drops. See "Core replacement" and the
 following sections of `docs/rdkit-differences.md`.
+
+```bash
+uv run scripts/compare_reaction_extras.py --brief work/ccd_openeye.smi --limit 3000 --rdkit-src ~/ghq/github.com/rdkit/rdkit
+```
+
+Reaction files, utilities, fingerprints and enumeration on organic
+molecules. Every `io` line (`smarts`, `smiles`, `rxn`, `rxn3000`,
+`rxn_sep`, `rxn3000_sep`, `files_*`) must have `differ`, `z_fail` and
+`rd_fail` at 0 (`rd_loss`: RDKit's own V3000 round trip loses a radical).
+The utility lines must have `differ` and `z_fail` at 0; `rd_aromatized` (2)
+and `dummy_stereo` (side chains) are the deliberate differences in
+"Reaction files, utilities, fingerprints and enumeration" in
+`docs/rdkit-differences.md`. `fp_difference`, `fp_structural` and the
+atom-pair and torsion variants must be all `same`; Morgan and RDKit-path
+variants are informational. `enum_*` must be all `same`. The `run_*` lines
+(zchem running reactions read from RXN files and reaction SMILES) are
+informational: RDKit runs RXN reactions without implicit properties.
+The script takes about two minutes.
 
 ```bash
 uv run scripts/compare_mcs.py --brief --rdkit-timeout 20 work/ccd_openeye.smi

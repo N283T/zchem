@@ -58,6 +58,11 @@ pub const standardize = @import("standardize.zig");
 pub const tautomer = @import("tautomer.zig");
 pub const cxsmiles = @import("cxsmiles.zig");
 pub const reaction = @import("reaction.zig");
+pub const reaction_io = @import("reaction_io.zig");
+pub const reaction_mdl = @import("reaction_mdl.zig");
+pub const reaction_utils = @import("reaction_utils.zig");
+pub const reaction_fingerprint = @import("reaction_fingerprint.zig");
+pub const reaction_enumerate = @import("reaction_enumerate.zig");
 pub const scaffold = @import("scaffold.zig");
 /// Scaffold networks (RDKit's `rdScaffoldNetwork`).
 pub const scaffold_network = @import("scaffold_network.zig");

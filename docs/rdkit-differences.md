@@ -1428,6 +1428,66 @@ sets (which sets it has by then depends on the order of the matches) and
 the reactants are written in another atom order, except in the Kekule
 structure of 4 products of the kind described above.
 
+### Reaction files, utilities, fingerprints and enumeration
+
+`zchem.reaction_io`, `reaction_mdl`, `reaction_utils`,
+`reaction_fingerprint` and `reaction_enumerate`, checked by
+`scripts/compare_reaction_extras.py`.
+
+- **Reaction SMARTS text.** `writeSmarts` keeps each atom's and bond's
+  SMARTS as it was read (`[N;!H0:3]`, not RDKit's `[N&!H0:3]`) and walks
+  each template depth-first from atom 0. The text differs from
+  `ReactionToSmarts`; RDKit reads it back into the same templates (460 of
+  460 reactions). Multi-fragment agents are written without parentheses:
+  RDKit writes `>(C.N)>` but cannot read it, and reads agents as one
+  molecule split into fragments anyway.
+- **Reaction SMILES** are canonical per template in zchem's canonical
+  SMILES, so the templates sort in another order than in RDKit's
+  `ReactionToSmiles` (the reactions are the same: 125 of 125). Reactant
+  order matters when the reaction is run; it follows the sort.
+- **RD files.** RDKit has no RD file reader; zchem reads and writes
+  `$RDFILE` with `$RFMT`, `$DTYPE` and `$DATUM` (molecule records are
+  skipped).
+- **What RDKit's own round trip loses.** RDKit writes a radical on a query
+  atom of a V3000 template as a SMARTSQ group `[#6&*]` that reads back
+  without the radical. zchem's copy reads like RDKit's original
+  (`rd_loss`, one test file).
+- **Running reactions read from RXN files.** RDKit turns off "implicit
+  properties" for RXN templates: a product atom takes charge, isotope and
+  hydrogen count from the template, and query atoms (`R#`, `*`, lists)
+  have no implicit hydrogens, so RDKit's products are often radicals
+  (`[C]Br`), cumulenes or cannot be sanitized. zchem's engine sets charge
+  and isotope from the template but keeps the reactant's hydrogens as for
+  SMARTS reactions (its reaction engine has no other mode). Product bonds
+  of RXN query types 5 to 8 take the reactant's order, as in RDKit. The
+  `run` part of the script reports these as informational counts.
+- **SanitizeRxn on SMARTS templates.** RDKit perceives aromaticity on the
+  SMARTS templates as if their query atoms had no hydrogens, so
+  `[C:1]1[C:2]O1` or a diketopiperazine product ring becomes aromatic and
+  the products change (an oxirene). zchem aromatizes only plain atoms and
+  bonds (SMILES and RXN templates) and leaves SMARTS templates alone
+  (`rd_aromatized`, 2 reactions).
+- **ReduceProductToSideChains.** RDKit removes the template atoms and
+  appends the bond to the dummy atom at the end of a centre's bond list
+  without fixing its chiral tag, so the configuration it reports depends on
+  where the template bond was; it also drops a double bond's configuration
+  when its reference atom was a template atom. zchem puts the dummy in the
+  place of the template atom for both (`dummy_stereo`: 68 of 475 product
+  sets; equal once the stereo next to dummies is left out).
+- **Fingerprint types other than the defaults.** The defaults (atom pairs
+  for the difference fingerprint, the pattern fingerprint for the
+  structural one) and the atom-pair and torsion options are bit- and
+  count-identical. Morgan and RDKit path fingerprints of templates are
+  not: zchem has no bond type for RDKit's `UNSPECIFIED` (`~`, `@`), and the
+  path fingerprint does not treat query atoms and bonds as RDKit does.
+- **Enumeration.** `EvenSamplePairsStrategy` is not implemented. The other
+  strategies use RDKit's generator and agree step by step.
+- **Molfile query features** read: atom lists, `A`, `Q`, `X`, `M` (and the
+  `H` forms, approximated), `*`, `R`, `R#` with `M  RGP`, query bond types 5
+  to 8, ring/chain topology, `HCOUNT` and the hydrogen-count column,
+  V3000 SMARTSQ groups and Marvin's `M  MRV SMA`. Substitution, ring-bond
+  and unsaturation counts (`M  SUB`, `M  RBC`, `M  UNS`) are ignored.
+
 ### Standardization: the normalizer
 
 `standardize.Normalizer` is RDKit's `Normalizer` with its 22 default
