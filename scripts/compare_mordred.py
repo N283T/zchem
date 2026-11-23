@@ -13,16 +13,21 @@ descriptors (`Calculator(descriptors, ignore_3D=True)`) and the columns
 - one missing and the other not: `missing` mismatch;
 - both numbers: agree when |z - m| <= ABS_TOL + REL_TOL * |m|.
 
-Tolerances: ABS_TOL = 1e-9 and REL_TOL = 1e-9 for most families; families
-whose values come from an eigen-decomposition or long floating-point sums
-(matrix descriptors, BCUT, EState sums, information content) use
-REL_TOL = 1e-6. Integer-valued descriptors compare exactly in practice.
+Tolerances: ABS_TOL = 1e-9 and REL_TOL = 1e-9, except for the families
+whose values come from an eigen-decomposition (AdjacencyMatrix,
+DistanceMatrix, DetourMatrix, BaryszMatrix, BCUT: zchem's solver against
+LAPACK) and for Autocorrelation (centred sums that cancel), which use
+REL_TOL = 1e-6. The last column, `max_rel`, is the largest relative
+difference among the values that agree (of magnitude 1e-6 or more), so a
+tolerance that is close to hiding something shows.
 
 mordred is slow, so its results are cached under OUT (one TSV per file,
 sample size, seed and family selection). The table lists, per mordred family,
 how many descriptors zchem prints, the molecules compared and the number of
 (molecule, descriptor) pairs that differ. Details go to
 `OUT/STEM.mismatch.tsv` as `name<TAB>SMILES<TAB>descriptor<TAB>zchem<TAB>mordred`.
+`--write-reference TSV` instead writes mordred's values for every SMILES of
+the file (the unit test data of `src/mordred/tests.zig`).
 
 Usage:
     uv run scripts/compare_mordred.py FILE.smi [--sample N] [--seed S]
@@ -32,6 +37,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import math
 import multiprocessing
 import os
@@ -49,18 +55,7 @@ LOOSE_FAMILIES = {
     "DetourMatrix",
     "BaryszMatrix",
     "BCUT",
-    "EState",
-    "InformationContent",
     "Autocorrelation",
-    "ExtendedTopochemicalAtom",
-    "MolecularDistanceEdge",
-    "TopologicalCharge",
-    "WalkCount",
-    "Chi",
-    "MoeType",
-    "LogS",
-    "VdwVolumeABC",
-    "CPSA",
 }
 LOOSE_REL_TOL = 1e-6
 
@@ -136,19 +131,25 @@ def mordred_reference(entries, families, nproc, path: Path) -> tuple[list[str], 
     return names, rows, elapsed
 
 
-def run_zchem(zchem: str, smi: Path) -> tuple[list[str], dict[str, list[str]], float]:
+def run_zchem(zchem: str, smi: Path, wanted: set[str]) -> tuple[list[str], dict[str, list[str]], float]:
+    """Runs `zchem mordred`, keeping only the columns in `wanted`."""
     start = time.perf_counter()
-    proc = subprocess.run([zchem, "mordred", str(smi)], capture_output=True, text=True)
-    elapsed = time.perf_counter() - start
-    lines = proc.stdout.splitlines()
-    header = lines[0].split("\t")[1:]
-    n = len(header)
     rows = {}
-    # SMILES, the values, then the name copied from the input line.
-    for line in lines[1:]:
-        cells = line.split("\t")
-        rows[cells[n + 1]] = cells[1 : n + 1]
-    return header, rows, elapsed
+    with subprocess.Popen(
+        [zchem, "mordred", str(smi)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    ) as proc:
+        header = proc.stdout.readline().rstrip("\n").split("\t")[1:]
+        n = len(header)
+        keep = [i for i, name in enumerate(header) if name in wanted]
+        # SMILES, the values, then the name copied from the input line.
+        for line in proc.stdout:
+            cells = line.rstrip("\n").split("\t")
+            rows[cells[n + 1]] = [cells[1 + i] for i in keep]
+    elapsed = time.perf_counter() - start
+    return [header[i] for i in keep], rows, elapsed
 
 
 def write_reference(smiles: list[str], path: Path) -> None:
@@ -207,13 +208,14 @@ def main() -> int:
         entries = [entries[i] for i in idx]
     smiles_of = {name: s for s, name in entries}
 
-    tag = f"{args.smiles.stem}.n{args.sample}.s{args.seed}" + (".f" + "-".join(families) if families else "")
+    families_tag = hashlib.sha1(",".join(sorted(families)).encode()).hexdigest()[:8] if families else ""
+    tag = f"{args.smiles.stem}.n{args.sample}.s{args.seed}" + (f".f{families_tag}" if families else "")
     sample_path = args.out / f"{tag}.smi"
     sample_path.write_text("".join(f"{s}\t{n}\n" for s, n in entries))
     names, ref, ref_time = mordred_reference(entries, families, args.nproc, args.out / f"{tag}.ref.tsv")
     family_of = dict((n, f) for f, n in descriptor_table(None))
 
-    z_names, z_rows, z_time = run_zchem(args.zchem, sample_path)
+    z_names, z_rows, z_time = run_zchem(args.zchem, sample_path, set(names))
     z_col = {n: i for i, n in enumerate(z_names)}
     if [n for n in names if n in z_col] != z_names:
         print("zchem's descriptor order differs from mordred's", file=sys.stderr)
@@ -226,18 +228,17 @@ def main() -> int:
         )
 
     stats: dict[str, list[int]] = {}
+    # Largest relative difference among the values that agree (of magnitude 1e-6 or more).
+    max_rel: dict[str, float] = {}
     order: list[str] = []
     mismatch_lines = []
     molecules = [n for n in ref if n in z_rows]
     for j, name in enumerate(names):
         fam = family_of[name]
         if fam not in stats:
-            stats[fam] = [
-                0,
-                0,
-                0,
-                0,
-            ]  # descriptors in mordred, implemented, mismatching pairs, molecules
+            # descriptors in mordred, implemented, mismatching pairs, molecules
+            stats[fam] = [0, 0, 0, 0]
+            max_rel[fam] = 0.0
             order.append(fam)
         st = stats[fam]
         st[0] += 1
@@ -253,9 +254,11 @@ def main() -> int:
             if not agree(z, m, rel):
                 st[2] += 1
                 mismatch_lines.append(f"{mol}\t{smiles_of[mol]}\t{name}\t{z}\t{m}\n")
+            elif z != "" and m != "" and abs(float(m)) >= 1e-6 and not math.isinf(float(m)):
+                max_rel[fam] = max(max_rel[fam], abs(float(z) - float(m)) / abs(float(m)))
 
     (args.out / f"{tag}.mismatch.tsv").write_text("".join(mismatch_lines))
-    print(f"{'family':28} {'mordred':>7} {'zchem':>6} {'mols':>6} {'mismatch':>8} {'mols_bad':>8}")
+    print(f"{'family':28} {'mordred':>7} {'zchem':>6} {'mols':>6} {'mismatch':>8} {'mols_bad':>8} {'max_rel':>8}")
     total = [0, 0, 0]
     bad_mols_of: dict[str, set[str]] = {}
     for line in mismatch_lines:
@@ -269,7 +272,8 @@ def main() -> int:
         if impl == 0:
             print(f"{fam:28} {d:7} {impl:6} {'-':>6} {'-':>8} {'-':>8}")
         else:
-            print(f"{fam:28} {d:7} {impl:6} {nm:6} {mm:8} {len(bad_mols_of.get(fam, ())):8}")
+            bad = len(bad_mols_of.get(fam, ()))
+            print(f"{fam:28} {d:7} {impl:6} {nm:6} {mm:8} {bad:8} {max_rel[fam]:8.1e}")
     print(f"{'total':28} {total[0]:7} {total[1]:6} {len(molecules):6} {total[2]:8}")
     print(f"mordred: {ref_time:.1f} s for {len(ref)} molecules (nproc={args.nproc}); zchem: {z_time:.2f} s, 1 thread")
     if not args.brief:

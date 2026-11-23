@@ -24,9 +24,15 @@ test "mordred reference values" {
     var head = std.mem.splitScalar(u8, header, '\t');
     _ = head.next();
     var implemented: usize = 0;
+    var last: ?usize = null;
     while (head.next()) |name| {
         const idx = mordred.indexOf(name);
-        if (idx != null) implemented += 1;
+        if (idx) |i| {
+            implemented += 1;
+            // zchem's order is mordred's.
+            if (last) |l| try std.testing.expect(i > l);
+            last = i;
+        }
         try columns.append(gpa, idx);
     }
     try std.testing.expectEqual(mordred.names.len, implemented);

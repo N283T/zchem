@@ -97,6 +97,26 @@ as relevant.
   structural-alert SMARTS (RDKit's `QED.py`)
 - `src/gasteiger.zig`, `src/surface.zig` — Gasteiger charges (12 iterations)
   and Labute ASA with the PEOE/SMR/SlogP VSA families (`MolSurf.cpp`)
+- `src/mordred.zig` — mordred's 1,613 2D descriptors (`zchem.mordred`):
+  `families` in mordred's module order, `names`, `Calculator` (holds the
+  compiled patterns), `Value` (a number or missing with a `Reason`); the CLI
+  is `zchem mordred [--names]`
+- `src/mordred/context.zig` — per-molecule `Context`: mordred's four views
+  (explicit hydrogens or not, Kekulized or not; `hydrogens.addHs` on a copy)
+  as a compact `Graph` with cached distances; `Family`, `Value`
+- `src/mordred/properties.zig` — mordred's atomic property tables
+  (`src/mordred/data/*.txt`, mordred's files read at compile time)
+- `src/mordred/simple.zig`, `moe.zig`, `graph_indices.zig`, `paths.zig`
+  (Chi, Kappa, PathCount, MolecularId; ESU subgraph enumeration),
+  `information.zig`, `autocorrelation.zig`, `estate.zig` (RDKit's E-state
+  types and indices), `eta.zig`, `matrices.zig` — the families, one or a few
+  mordred modules per file
+- `src/mordred/eigen.zig` — symmetric eigen-solver (Householder + QL)
+- `src/mordred/tests.zig` — every descriptor against mordred's values for
+  the SMILES of `src/mordred/testdata/reference.smi` (regenerate with
+  `scripts/compare_mordred.py FILE --write-reference TSV`)
+- `scripts/compare_mordred.py` — differential test against mordredcommunity
+- `docs/mordred-differences.md` — where zchem disagrees with mordred and why
 - `src/scaffold.zig` — Murcko scaffold (`MurckoDecompose` plus the repairs of
   `GetScaffoldForMol`) and `genericScaffold` (`MakeScaffoldGeneric`); the CLI
   is `zchem scaffold [--generic]`
@@ -293,6 +313,23 @@ SMILES, 2D layout, Molfile and back. `layout_fail` and `rdkit_inchi_other`
 must stay at 0, and `zchem` must equal `flagged` (centres no wedge can
 show, reported on standard error). The geometry counts are a quality
 measure, not a pass mark.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_mordred.py --brief work/ccd_openeye.smi --sample 10000 --seed 2
+```
+
+mordred (mordredcommunity, RDKit 2026.09.2) on a fixed random sample; its
+results are cached under `work/mordred` (about 500 s on ten processes the
+first time, 280 MB). `--families` restricts both sides to some modules, so
+the cheap ones can run on the whole file (`--sample 0`). Every family must
+show 0 mismatches except: InformationContent (Kekulé structure, about 8% of
+molecules), ring counts of macrocycles (`RingCount`, `VdwVolumeABC`,
+`ETA_eta_BR`), metal complexes (`fMF`, bond, spiro and bridgehead counts,
+ETA composite indices), `ETA_epsilon_4` with N=N in an aromatic ring, and
+`VR1_A` to `VR3_A` of long chains (ill-conditioned eigenvectors); see
+`docs/mordred-differences.md`. `max_rel` should stay below 1e-11 except for
+AdjacencyMatrix and Autocorrelation.
 
 ```bash
 cd pg && pixi run test
