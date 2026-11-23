@@ -12,8 +12,9 @@
 //! Without dummies the bond simply goes. Its atoms get the hydrogen RDKit
 //! gives them (an explicit one where the hydrogen count is fixed, such as on
 //! aromatic nitrogen), and a centre keeps its configuration with the new
-//! hydrogen where the partner was. (RDKit leaves the chirality tag as it
-//! was, which makes the result depend on the order of the atom's bonds.)
+//! hydrogen where the partner was. (RDKit 2026.09.2 gives the mirror image:
+//! `CC[C@](F)(Cl)Br` cut between the carbons is `F[C@H](Cl)Br` there and
+//! `F[C@@H](Cl)Br`, the same as `[H][C@](F)(Cl)Br`, here.)
 //!
 //! The result is one molecule with as many connected pieces as the cuts
 //! make; `standardize.fragments` splits it. It is not sanitized: valences

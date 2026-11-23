@@ -25,10 +25,9 @@
 //! the double bond (`[7*]=CC`).
 //!
 //! Where RDKit's result depends on the order of the atoms, zchem's does not
-//! (see "Fragmentation" in `docs/rdkit-differences.md`): a bond whose two
-//! atoms both fit both environments of a bond type gets its labels by
-//! canonical atom rank, and `breakBonds` with a list of bonds keeps the
-//! configuration of centres next to a cut.
+//! (see "Fragmentation and stereoisomers" in `docs/rdkit-differences.md`):
+//! a bond whose two atoms both fit both environments of a bond type gets
+//! its labels by canonical atom rank.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -321,7 +320,7 @@ pub const Brics = struct {
                     if (rank == null) {
                         rank = try canon.rankAtoms(scratch, mol, try mol.ringInfo(), .{});
                     }
-                    if (rank.?[atoms[0]] > rank.?[atoms[1]]) atoms = .{ atoms[1], atoms[0] };
+                    if (rank.?[atoms[0]] > rank.?[atoms[1]]) std.mem.swap(AtomIdx, &atoms[0], &atoms[1]);
                 }
                 try out.append(allocator, .{ .atoms = atoms, .labels = .{ t.a.label(), t.b.label() } });
             }
@@ -572,6 +571,20 @@ test "brics bonds" {
         defer testing.allocator.free(want_text);
         try testing.expectEqualStrings(want_text, text);
     }
+
+    // Both atoms of the bond fit L13 and L15; RDKit's labels depend on the
+    // atom order, zchem's do not.
+    var texts: [3][]u8 = undefined;
+    for ([_][]const u8{ "C1CCN2CCCC2(C1)C34CCCN3CCC(C)C4", "C1CC2(C34CCCN3CCCC4)CC(C)CCN2C1", "CC1CCN2C(C34CCCN3CCCC4)(CCC2)C1" }, &texts) |s, *t| {
+        var x = try root.parseSmiles(testing.allocator, s, .{});
+        defer x.deinit();
+        var cut = try brics.breakBonds(testing.allocator, &x, null);
+        defer cut.deinit();
+        t.* = try root.writeSmiles(testing.allocator, &cut, .{});
+    }
+    defer for (texts) |t| testing.allocator.free(t);
+    try testing.expectEqualStrings(texts[0], texts[1]);
+    try testing.expectEqualStrings(texts[0], texts[2]);
 
     // A chosen subset of the bonds.
     var m = try root.parseSmiles(testing.allocator, "CCCOCC", .{});
