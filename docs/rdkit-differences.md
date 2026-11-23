@@ -97,8 +97,8 @@ An adamantane with different substituents at positions 2 and 6
 is a 2,6-disubstituted spiro[3.3]heptane. Marks on the two substituted atoms
 alone do not say which enantiomer is meant: that takes the hand of the cage
 itself, a mark on a bridgehead (or on the spiro atom). RDKit writes only
-the two marks, reads three of the four ways of setting them as one molecule
-and the fourth as another, and InChI gives all four the same string. zchem
+the two marks and, of the four ways of setting them, tells apart only the
+two settings of one of the atoms; InChI gives all four the same string. zchem
 drops marks that do not determine anything, so RDKit's SMILES for these
 comes back without stereo. Read from 3D coordinates, where the bridgeheads
 get their marks, zchem writes the two enantiomers as two SMILES and reads
