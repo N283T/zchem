@@ -43,7 +43,7 @@ const usage_text =
     \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
     \\           Morgan fingerprint, followed by a tab and the input line.
     \\  match    Print the lines whose molecule contains the SMARTS pattern.
-    \\  convert  Convert between SMILES and SD/Mol files.
+    \\  convert  Convert between SMILES, SD/Mol, XYZ, Mol2 and PDB files.
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
@@ -129,10 +129,15 @@ const usage_text =
     \\  --counts        Compare unfolded count fingerprints instead of bits
     \\
     \\Options for convert:
-    \\  --in FORMAT     Input format: smi or sdf (a Mol file is a one-record
-    \\                  SD file). Default: from the extension of FILE, else smi
-    \\  --out FORMAT    Output format: smi or sdf. Default: from the extension
+    \\  --in FORMAT     Input format: smi, sdf (a Mol file is a one-record SD
+    \\                  file), xyz, mol2 or pdb. Default: from the extension of
+    \\                  FILE, else smi
+    \\  --out FORMAT    Output format, as for --in. Default: from the extension
     \\                  of the output file, else smi
+    \\  --charge N      Net charge of each XYZ molecule, for its bond orders
+    \\                  (default 0; 'auto' for as few charges as possible)
+    \\  --keep-hs       Keep hydrogen atoms as atoms (to write XYZ, Mol2 or
+    \\                  PDB files with every hydrogen)
     \\  -o, --output F  Write to F instead of standard output
     \\  --v3000         Write V3000 Molfiles even where V2000 would do
     \\  --no-coords     Do not draw molecules that have no coordinates
@@ -1332,12 +1337,18 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
 const FileFormat = enum {
     smiles,
     sdf,
+    xyz,
+    mol2,
+    pdb,
 
     fn fromName(name: []const u8) ?FileFormat {
         const smiles_names = [_][]const u8{ "smi", "smiles", "ism", "can" };
         const sdf_names = [_][]const u8{ "sdf", "sd", "mol" };
         for (smiles_names) |n| if (std.ascii.eqlIgnoreCase(name, n)) return .smiles;
         for (sdf_names) |n| if (std.ascii.eqlIgnoreCase(name, n)) return .sdf;
+        if (std.ascii.eqlIgnoreCase(name, "xyz")) return .xyz;
+        if (std.ascii.eqlIgnoreCase(name, "mol2") or std.ascii.eqlIgnoreCase(name, "ml2")) return .mol2;
+        if (std.ascii.eqlIgnoreCase(name, "pdb") or std.ascii.eqlIgnoreCase(name, "ent")) return .pdb;
         return null;
     }
 
@@ -1357,6 +1368,24 @@ fn reportFailure(stderr: *Io.Writer, what: []const u8, number: usize, err: anyer
     try stderr.writeByte('\n');
 }
 
+/// A record of the XYZ, Mol2 or PDB reader (they have the same fields).
+const OtherRecord = zchem.xyz.Record;
+
+fn readOther(format: FileFormat, xyz_reader: *zchem.xyz.Reader, mol2_reader: *zchem.mol2.Reader, pdb_reader: *zchem.pdb.Reader) !?OtherRecord {
+    switch (format) {
+        .xyz => return try xyz_reader.next(),
+        .mol2 => {
+            const r = try mol2_reader.next() orelse return null;
+            return .{ .mol = r.mol, .name = r.name, .allocator = r.allocator };
+        },
+        .pdb => {
+            const r = try pdb_reader.next() orelse return null;
+            return .{ .mol = r.mol, .name = r.name, .allocator = r.allocator };
+        },
+        else => unreachable,
+    }
+}
+
 fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     var parse_options: zchem.ParseOptions = .{};
     var write_options: zchem.WriteOptions = .{};
@@ -1366,6 +1395,8 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var out_path: ?[]const u8 = null;
     var v3000 = false;
     var generate_coords = true;
+    var xyz_charge: ?i32 = 0;
+    var keep_hs = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -1388,6 +1419,18 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 };
                 if (is_in) in_format = format else out_format = format;
             }
+        } else if (std.mem.eql(u8, arg, "--charge")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.writeAll("zchem convert: --charge needs a value\n");
+                return 1;
+            }
+            xyz_charge = if (std.mem.eql(u8, args[i], "auto")) null else std.fmt.parseInt(i32, args[i], 10) catch {
+                try stderr.print("zchem convert: --charge needs a number or 'auto', not '{s}'\n", .{args[i]});
+                return 1;
+            };
+        } else if (std.mem.eql(u8, arg, "--keep-hs")) {
+            keep_hs = true;
         } else if (std.mem.eql(u8, arg, "--v3000")) {
             v3000 = true;
         } else if (std.mem.eql(u8, arg, "--no-coords")) {
@@ -1457,8 +1500,18 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     defer record_arena.deinit();
     const allocator = record_arena.allocator();
 
-    var sdf_reader = zchem.SdfReader.init(gpa, reader, .{ .sanitize = parse_options.sanitize });
+    parse_options.remove_hs = !keep_hs;
+    var sdf_reader = zchem.SdfReader.init(gpa, reader, .{ .sanitize = parse_options.sanitize, .remove_hs = !keep_hs });
     defer sdf_reader.deinit();
+    var xyz_reader = zchem.xyz.Reader.init(gpa, reader, .{
+        .charge = xyz_charge,
+        .bonds = if (parse_options.sanitize) .orders else .none,
+        .remove_hs = !keep_hs,
+    });
+    var mol2_reader = zchem.mol2.Reader.init(gpa, reader, .{ .sanitize = parse_options.sanitize, .remove_hs = !keep_hs });
+    defer mol2_reader.deinit();
+    var pdb_reader = zchem.pdb.Reader.init(gpa, reader, .{ .sanitize = parse_options.sanitize, .remove_hs = !keep_hs });
+    defer pdb_reader.deinit();
     var sdf_writer = zchem.SdfWriter.init(allocator, out);
     sdf_writer.force_v3000 = v3000;
     sdf_writer.generate_coords = generate_coords;
@@ -1475,6 +1528,8 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         var fields: []const zchem.SdfField = &.{};
         var record: ?zchem.SdfRecord = null;
         defer if (record) |*r| r.deinit();
+        var other: ?OtherRecord = null;
+        defer if (other) |*r| r.deinit();
 
         switch (from) {
             .smiles => {
@@ -1519,6 +1574,27 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 name = record.?.name;
                 fields = record.?.fields;
             },
+            .xyz, .mol2, .pdb => {
+                other = readOther(from, &xyz_reader, &mol2_reader, &pdb_reader) catch |err| switch (err) {
+                    error.OutOfMemory, error.ReadFailed => return err,
+                    error.StreamTooLong => {
+                        try stderr.writeAll("zchem convert: a line of the input is too long\n");
+                        return 1;
+                    },
+                    else => {
+                        failures += 1;
+                        const d: zchem.Diagnostic = switch (from) {
+                            .xyz => .{ .line = xyz_reader.diagnostic.line, .atom = xyz_reader.diagnostic.atom, .message = xyz_reader.diagnostic.message },
+                            .mol2 => .{ .line = mol2_reader.diagnostic.line, .atom = mol2_reader.diagnostic.atom, .message = mol2_reader.diagnostic.message },
+                            else => .{ .line = pdb_reader.diagnostic.line, .atom = pdb_reader.diagnostic.atom, .message = pdb_reader.diagnostic.message },
+                        };
+                        try reportFailure(stderr, "record", number, err, d, "");
+                        continue;
+                    },
+                } orelse break;
+                mol = &other.?.mol;
+                name = other.?.name;
+            },
         }
 
         switch (to) {
@@ -1545,6 +1621,21 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     if (name.len > 0) try stderr.print(": {s}", .{name});
                     try stderr.writeByte('\n');
                 }
+            },
+            .xyz => zchem.xyz.write(out, mol, name) catch |err| switch (err) {
+                error.NoCoordinates => {
+                    failures += 1;
+                    try reportFailure(stderr, "record", number, err, .{ .message = "XYZ needs coordinates (see zchem embed)" }, name);
+                },
+                else => return err,
+            },
+            .mol2 => try zchem.mol2.write(allocator, out, mol, .{ .name = name, .generate_coords = generate_coords }),
+            .pdb => zchem.pdb.write(allocator, out, mol, name) catch |err| switch (err) {
+                error.NoCoordinates => {
+                    failures += 1;
+                    try reportFailure(stderr, "record", number, err, .{ .message = "PDB needs coordinates (see zchem embed)" }, name);
+                },
+                else => return err,
             },
         }
     }
