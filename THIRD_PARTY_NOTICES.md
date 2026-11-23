@@ -67,6 +67,16 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Reaction.cpp`, `ReactionUtils.cpp`, `ReactionRunner.cpp`; Copyright (c)
   2007-2023, Novartis Institutes for BioMedical Research Inc. and other
   RDKit contributors, distributed under the same three-clause BSD terms).
+- `src/reaction_mdl.zig`, `src/reaction_utils.zig`,
+  `src/reaction_fingerprint.zig` and `src/reaction_enumerate.zig` port
+  RDKit's `MDLParser.cpp`, `ReactionWriter.cpp`, `ReactionUtils.cpp`,
+  `Reaction.cpp`, `SanitizeRxn.cpp`, `ReactionFingerprints.cpp` and
+  `Enumerate/` (`CartesianProduct.h`, `RandomSample.h`,
+  `RandomSampleAllBBs.h`) in `Code/GraphMol/ChemReactions` (Copyright (c)
+  2007-2024, Novartis Institutes for BioMedical Research Inc. and other
+  RDKit contributors, same three-clause BSD terms). The random strategies
+  reproduce boost's `minstd_rand` and `uniform_int_distribution`
+  (Boost Software License 1.0).
 - The normalization transforms of `src/standardize.zig` are those of
   `Code/GraphMol/MolStandardize/TransformCatalog/normalizations.in`, and its
   `Normalizer` follows `Code/GraphMol/MolStandardize/Normalize.cpp`

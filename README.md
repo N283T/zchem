@@ -110,6 +110,12 @@ instead of copying it.
   over, rings are closed and opened. Tetrahedral centres are retained,
   inverted, created or destroyed as the templates say, and double bonds
   keep their configuration where the reaction leaves it defined
+- Reaction files and tools (`zchem rxn`): MDL RXN (V2000, V3000) and RD
+  files, reaction SMILES and SMARTS writers, RDKit's reaction utilities
+  (unmapped templates to agents, reacting atoms, template matching, side
+  chains, `SanitizeRxn`), difference and structural reaction fingerprints
+  bit-identical to RDKit's defaults, and library enumeration
+  (`EnumerateLibraryFromReaction`, `EnumerateLibrary` strategies)
 - Standardization for compound registration (`zchem.standardize`),
   following RDKit's `rdMolStandardize`: splitting into fragments, the
   largest fragment, removal of salts and solvents by pattern, metal
