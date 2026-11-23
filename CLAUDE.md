@@ -155,6 +155,18 @@ as relevant.
   `Distance`; the CLI is `zchem pick` and `zchem cluster`
 - `scripts/compare_filters.py` — differential test of the filter catalogs,
   MaxMin and Butina against RDKit
+- `src/features.zig` — `Factory` (RDKit's `MolChemicalFeatures`: the fdef
+  parser with `AtomType` combination, `DefineFeature`, `Weights`; embedded
+  `src/features_data/BaseFeatures.fdef`, or any text), `features` returns
+  family, type, atom ids and the weighted position; the CLI is `zchem
+  features [--fdef FILE] [--family NAME]`
+- `src/rules.zig` — Lipinski, Veber, Ghose, Egan, Muegge, lead-like and
+  rule-of-three checks (`Properties`, `evaluate`, `check`), logP from
+  `crippen`; the CLI is `zchem rules`
+- `src/sascore.zig` — SA score (`sascorer.py`), `Model` decodes
+  `src/sa_scores.bin` (written by `scripts/gen_sa_scores.py` from RDKit's
+  `fpscores.pkl.gz`; do not edit by hand); the CLI is `zchem sascore`
+- `scripts/compare_features.py` — features, rules and SA score against RDKit
 - `src/crippen.zig` — Crippen logP and molar refractivity: RDKit's atom-type
   table run through the SMARTS matcher for heavy atoms, the hydrogen types
   ported by hand; `crippen.Model` holds the compiled table
@@ -301,6 +313,18 @@ per molecule, per set and for the PAINS, CHEMBL and ALL groups) must stay at
 0, as must the MaxMin and invariant lines and the Butina `same`/`DIFFERENT`
 lines (`--pick-pool` and `--cluster-pool` size the pools; the whole run takes
 about twenty minutes, `--skip filter` leaves out the slow part).
+
+```bash
+uv run scripts/compare_features.py work/ccd_openeye.smi
+```
+
+Organic molecules only (up to 70 heavy atoms, no metals), about four minutes.
+`features` and every `self_*` line (random atom order, ids mapped back) must
+stay at 0. `sa_score` is 7 (stereocentre counts: three small phosphorus
+compounds and four triazolium penems) and `rules` 46 (all Muegge's ring
+limit: RDKit's `CalcNumRings` is the symmetrized SSSR); see "Chemical
+features, drug-likeness rules and the SA score" in
+`docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/fuzz_dummies.py work/ccd_openeye.smi

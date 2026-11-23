@@ -26,6 +26,9 @@ const usage_text =
     \\  zchem filter [--catalog NAMES] [FILE]
     \\  zchem pick --n N [options] [FILE]
     \\  zchem cluster --cutoff X [options] [FILE]
+    \\  zchem features [--fdef FILE] [--family NAME] [FILE]
+    \\  zchem rules [FILE]
+    \\  zchem sascore [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -91,6 +94,20 @@ const usage_text =
     \\           line numbers of its members, the centroid first.
     \\           --cutoff X is the largest distance of neighbours,
     \\           --reordering updates neighbour counts after each cluster.
+    \\  features Write the chemical features of each molecule (RDKit's
+    \\           BaseFeatures.fdef, or the definitions of --fdef FILE) as
+    \\           FAMILY/TYPE:ATOMS, atoms numbered from 0 and separated by
+    \\           commas, features separated by vertical bars (then
+    \\           @X,Y,Z when the molecule has coordinates), a tab and the
+    \\           input line. --family keeps one family.
+    \\  rules    Write a table with a header line: the input SMILES and
+    \\           the verdict of each drug-likeness rule (lipinski, veber,
+    \\           ghose, egan, muegge, lead_like, rule_of_three), pass or
+    \\           fail followed by a colon and the failed criteria
+    \\           separated by commas, if any.
+    \\  sascore  Write a table with a header line: the input SMILES and
+    \\           the synthetic accessibility score (1 easy to 10 hard;
+    \\           Ertl and Schuffenhauer, as RDKit's sascorer).
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -365,7 +382,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -447,6 +464,9 @@ fn run(init: std.process.Init) !u8 {
         .filter => filterCommand(&cli),
         .pick => pickCommand(&cli),
         .cluster => clusterCommand(&cli),
+        .features => featuresCommand(&cli),
+        .rules => rulesCommand(&cli),
+        .sascore => sascoreCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -2403,6 +2423,131 @@ fn filterCommand(cli: *Cli) !u8 {
     var catalog = try zchem.filter_catalog.Catalog.init(gpa, sets.items);
     defer catalog.deinit();
     var handler: Filter = .{ .catalog = &catalog };
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
+}
+
+const Features = struct {
+    factory: *const zchem.features.Factory,
+    family: ?[]const u8,
+
+    fn molecule(self: *const Features, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var list = try self.factory.features(allocator, m, .{ .family = self.family });
+        defer list.deinit();
+        for (list.items, 0..) |f, i| {
+            if (i > 0) try out.writeByte('|');
+            try out.print("{s}/{s}:", .{ f.family, f.name });
+            for (f.atoms, 0..) |a, k| try out.print("{s}{d}", .{ if (k > 0) "," else "", a });
+            if (f.position) |p| try out.print("@{d:.4},{d:.4},{d:.4}", .{ p[0], p[1], p[2] });
+        }
+        try out.writeByte('\t');
+        try out.writeAll(line.text);
+        try out.writeByte('\n');
+    }
+
+    fn failed(_: *const Features, line: Line, out: *Io.Writer) !void {
+        try out.print("\t{s}\n", .{line.text});
+    }
+};
+
+fn featuresCommand(cli: *Cli) !u8 {
+    const gpa = cli.init.gpa;
+    var fdef_path: ?[]const u8 = null;
+    var family: ?[]const u8 = null;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--fdef")) {
+            fdef_path = try cli.value("a file name", option);
+        } else if (std.mem.eql(u8, option, "--family")) {
+            family = try cli.value("a family name", option);
+        } else return cli.unknownOption(option);
+    }
+    var factory = if (fdef_path) |fdef_file| blk: {
+        const text = Io.Dir.cwd().readFileAlloc(cli.init.io, fdef_file, gpa, .unlimited) catch |err| {
+            return cli.fail("cannot read '{s}': {s}", .{ fdef_file, @errorName(err) });
+        };
+        defer gpa.free(text);
+        var diag: zchem.features.Diagnostic = .{};
+        break :blk zchem.features.Factory.init(gpa, text, &diag) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.InvalidDefinition => return cli.fail("{s}:{d}: {s}: {s}", .{ fdef_file, diag.line, diag.message, diag.text() }),
+        };
+    } else try zchem.features.Factory.initBase(gpa);
+    defer factory.deinit();
+    var handler: Features = .{ .factory = &factory, .family = family };
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
+}
+
+const Rules = struct {
+    crippen: zchem.crippen.Model,
+
+    const rule_names = std.enums.values(zchem.rules.Rule);
+
+    fn begin(_: *const Rules, out: *Io.Writer) !void {
+        try out.writeAll("smiles");
+        for (rule_names) |r| try out.print("\t{s}", .{@tagName(r)});
+        try out.writeByte('\n');
+    }
+
+    fn molecule(self: *const Rules, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const report = try zchem.rules.check(allocator, &self.crippen, m);
+        try out.writeAll(line.smiles);
+        for (rule_names) |r| {
+            const v = report.get(r);
+            try out.writeAll(if (v.passes) "\tpass" else "\tfail");
+            var first = true;
+            for (std.enums.values(zchem.rules.Criterion)) |c| {
+                if (!v.fails(c)) continue;
+                try out.writeByte(if (first) ':' else ',');
+                first = false;
+                try out.writeAll(@tagName(c));
+            }
+        }
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+
+    fn failed(_: *const Rules, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.smiles);
+        try out.splatByteAll('\t', rule_names.len);
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn rulesCommand(cli: *Cli) !u8 {
+    while (try cli.nextOption(1)) |option| return cli.unknownOption(option);
+    var handler: Rules = .{ .crippen = try .init(cli.init.gpa) };
+    defer handler.crippen.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    return cli.forEachLine(path, .{}, &handler);
+}
+
+const SaScore = struct {
+    model: *const zchem.sascore.Model,
+
+    fn begin(_: *const SaScore, out: *Io.Writer) !void {
+        try out.writeAll("smiles\tsa_score\n");
+    }
+
+    fn molecule(self: *const SaScore, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.smiles);
+        if (try self.model.calc(allocator, m)) |score| {
+            try out.print("\t{d:.6}", .{score});
+        } else try out.writeByte('\t');
+        try out.print("{s}\n", .{line.rest});
+    }
+
+    fn failed(_: *const SaScore, line: Line, out: *Io.Writer) !void {
+        try out.print("{s}\t{s}\n", .{ line.smiles, line.rest });
+    }
+};
+
+fn sascoreCommand(cli: *Cli) !u8 {
+    while (try cli.nextOption(1)) |option| return cli.unknownOption(option);
+    var model = try zchem.sascore.Model.init(cli.init.gpa);
+    defer model.deinit();
+    var handler: SaScore = .{ .model = &model };
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     return cli.forEachLine(path, .{}, &handler);
 }
