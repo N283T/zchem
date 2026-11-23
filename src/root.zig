@@ -102,6 +102,9 @@ pub const rgroup = @import("rgroup.zig");
 pub const rgroup_decomp = @import("rgroup_decomp.zig");
 pub const mmpa = @import("mmpa.zig");
 pub const resonance = @import("resonance.zig");
+pub const molhash = @import("molhash.zig");
+pub const reghash = @import("reghash.zig");
+pub const json = @import("json.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

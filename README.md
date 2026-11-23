@@ -69,6 +69,18 @@ instead of copying it.
   `ResonanceMolSupplier`. None depends on the input atom order; see
   [docs/rdkit-differences.md](docs/rdkit-differences.md) for where RDKit's
   results do
+- Molecular hashes (`zchem.molhash`, `zchem molhash`): all 19 functions of
+  RDKit's `rdMolHash` (anonymous and element graphs, Murcko, extended
+  Murcko, Mesomer, RedoxPair, regioisomer, the het-atom tautomer and
+  protomer hashes in both versions, formula, counts and the rest), and the
+  registration hash (`zchem.reghash`, `zchem reghash`: RDKit's
+  `RegistrationHash` layers and SHA1). The text is zchem's canonical SMILES,
+  so a hash differs from RDKit's as a string while telling the same
+  molecules apart; see
+  [docs/rdkit-differences.md](docs/rdkit-differences.md)
+- JSON interchange (`zchem.json`, `zchem convert --in json --out json`):
+  RDKit's commonchem-based `MolInterchange` documents with any number of
+  molecules, stereo, enhanced stereo groups and coordinates
 - Maximum common substructure (`zchem.mcs.findMcs`, `zchem mcs`): what
   RDKit's `rdFMCS.FindMCS` answers, with its atom, bond and ring options and
   the threshold, as a SMARTS that is the same for any atom and molecule order
@@ -190,6 +202,9 @@ zig-out/bin/zchem desc --rdkit mols.smi                # RDKit's 217 descriptors
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
 zig-out/bin/zchem mordred --3d confs.sdf              # and the 213 3D ones
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
+zig-out/bin/zchem molhash --function Mesomer,ExtendedMurcko mols.smi   # rdMolHash columns
+zig-out/bin/zchem reghash mols.smi                    # registration hash (SHA1 columns)
+zig-out/bin/zchem convert --in smi --out json mols.smi   # MolInterchange JSON
 zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file
 zig-out/bin/zchem rgd 'c1ccccc1' mols.smi             # R-group table around a core
 zig-out/bin/zchem replace core 'c1ccccc1' mols.smi    # side chains with [1*], [2*], ...
@@ -399,6 +414,13 @@ const fragments = try brics.decompose(allocator, &mol, .{}); // sorted SMILES
 defer zchem.brics.freeSmiles(allocator, fragments);
 var isomers = try zchem.stereoisomers.enumerate(allocator, &mol, .{});
 defer isomers.deinit();
+// rdMolHash functions; the v2 tautomer hashes and the registration hash
+// share the compiled patterns of a `molhash.Model`
+const taut = try zchem.molhash.hash(allocator, &mol, .het_atom_tautomer, .{});
+defer allocator.free(taut);
+var model = try zchem.molhash.Model.init(allocator);
+defer model.deinit();
+const reg = try zchem.reghash.getMolHash(allocator, &model, &mol, .all_layers, .{}); // [40]u8
 
 var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
 defer screen.deinit();
@@ -586,6 +608,18 @@ that follow its match order. MMPA fragmentations of 3,000 molecules agree
 except where RDKit merges distinct results by a hash (199) and for P/S
 stereo marks (15). Resonance structures of 20,000 molecules agree for all
 but 5, where RDKit's walk order loses structures (diazo compounds).
+
+`scripts/compare_molhash.py` compares the molecular hashes, the registration
+hash and the JSON interchange with RDKit 2026.09.2 on organic CCD molecules:
+the hash strings (zchem's text is its own canonical SMILES) read back by RDKit
+agree on all but a handful of 15,000 molecules per function (stereocentres in
+cages, spiro centres, inositols), the partition of molecules and generated
+variants (tautomers, protomers, stereoisomers, other atom orders, enhanced
+stereo groups) into hash classes is the same as RDKit's for 14 of the 19
+functions and the registration hash (v1), and JSON written by either toolkit
+reads back with the same InChI and coordinates. RDKit's own hashes depend on
+the atom order for some molecules (about 420 of 15,000 for the Murcko hash);
+zchem's do not.
 
 `scripts/compare_filters.py` compares the 13 built-in filter sets with RDKit
 2026.09.2's `FilterCatalog` on the 47,885 organic CCD molecules of up to 70

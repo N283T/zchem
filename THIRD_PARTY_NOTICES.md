@@ -280,6 +280,23 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## Molecular hashes, registration hash and JSON interchange (RDKit)
+
+Under the BSD 3-Clause License of RDKit above:
+
+- `src/molhash.zig` is a port of `Code/GraphMol/MolHash/hashfunctions.cpp`
+  (header: "Copyright (C) 2011-2024 NextMove Software and other RDKit
+  contributors", the MolHash code NextMove Software contributed to RDKit),
+  with the bond-flag SMARTS of its `getBondFlags` and the element order of
+  `mf.h` ("Copyright (C) 2016-2022 NextMove Software and other RDKit
+  contributors"). Where zchem's result deliberately differs, see
+  `docs/rdkit-differences.md`, "Molecular hashes".
+- `src/reghash.zig` follows `rdkit/Chem/RegistrationHash.py` (Copyright (C)
+  2022 Schrodinger, LLC).
+- `src/json.zig` reads and writes the format of
+  `Code/GraphMol/MolInterchange` (Copyright (C) 2018-2022 Greg Landrum), which
+  is based on the commonchem molecule format.
+
 ## Plane of best fit (RDKit `PBF.cpp`)
 
 The PBF descriptor of `src/descriptors3d.zig` follows the RDKit file
