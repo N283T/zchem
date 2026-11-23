@@ -31,6 +31,54 @@ jobs:
       - run: uv run ruff format --check . && uv run ruff check . && uv run ty check && uv run pytest
         working-directory: python
 
+  wheels:
+    name: Build wheels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run scripts/build_wheels.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels
+          path: dist/*.whl
+          retention-days: 7
+
+  wheel-test:
+    name: Wheel on ${{ matrix.os }}
+    needs: wheels
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            wheel: manylinux_2_17_x86_64
+          - os: ubuntu-24.04-arm
+            wheel: manylinux_2_17_aarch64
+          - os: macos-latest
+            wheel: macosx_11_0_arm64
+          - os: windows-latest
+            wheel: win_amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: python/tests
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels
+          path: dist
+      - uses: astral-sh/setup-uv@v5
+      # Outside the source tree, so that the installed package is what is tested.
+      - shell: bash
+        run: |
+          mkdir run && cp python/tests/test_zchem.py run/
+          cd run
+          uv run --isolated --no-project --with "$(ls ../dist/*${{ matrix.wheel }}*.whl)" --with pytest pytest -q .
+
   pg:
     name: PostgreSQL extension
     runs-on: ubuntu-latest

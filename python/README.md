@@ -41,5 +41,13 @@ cd python
 uv run pytest
 ```
 
+Wheels that carry the library, one per platform (Linux x86-64 and arm64,
+macOS x86-64 and arm64, Windows x86-64), are built on any machine by
+cross-compiling:
+
+```bash
+uv run scripts/build_wheels.py        # writes dist/zchem-*.whl
+```
+
 The library is looked for in `ZCHEM_LIBRARY` (path of the shared library),
 next to the package, and in `zig-out/lib` of the source tree, in that order.
