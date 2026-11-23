@@ -18,6 +18,19 @@ jobs:
       - run: zig build test-c
       - run: zig build -Doptimize=ReleaseSafe
 
+  python:
+    name: Python bindings
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: astral-sh/setup-uv@v5
+      - run: zig build lib -Doptimize=ReleaseSafe
+      - run: uv run ruff format --check . && uv run ruff check . && uv run ty check && uv run pytest
+        working-directory: python
+
   pg:
     name: PostgreSQL extension
     runs-on: ubuntu-latest

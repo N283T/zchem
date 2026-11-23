@@ -49,7 +49,7 @@ instead of copying it.
   when it is written to a Molfile, so its stereo survives
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
-  languages
+  languages, and Python bindings over it ([python/README.md](python/README.md))
 - A PostgreSQL extension: `mol`, `qmol` and `bfp` types, substructure search
   (`@>`, `<@`) and similarity search (`%`, nearest neighbours) with GiST
   indexes, descriptors and fingerprints as SQL functions; see

@@ -1,0 +1,122 @@
+"""Loads libzchem and declares the C functions of include/zchem.h."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+from ctypes import POINTER, c_char_p, c_double, c_int, c_long, c_size_t, c_uint8, c_uint32, c_void_p
+from pathlib import Path
+
+
+class ZchemError(Exception):
+    """A call into zchem failed: invalid input, or a resource limit."""
+
+
+class Atom(ctypes.Structure):
+    _fields_ = [
+        ("atomic_num", ctypes.c_uint8),
+        ("formal_charge", ctypes.c_int8),
+        ("isotope", ctypes.c_uint16),
+        ("hydrogens", ctypes.c_uint8),
+        ("radical_electrons", ctypes.c_uint8),
+        ("is_aromatic", ctypes.c_uint8),
+        ("degree", ctypes.c_uint8),
+        ("atom_map", ctypes.c_uint32),
+    ]
+
+
+class Bond(ctypes.Structure):
+    _fields_ = [
+        ("begin", ctypes.c_uint32),
+        ("end", ctypes.c_uint32),
+        ("order", ctypes.c_uint8),
+        ("is_aromatic", ctypes.c_uint8),
+    ]
+
+
+def _library_names() -> list[str]:
+    if sys.platform == "darwin":
+        return ["libzchem.dylib"]
+    if sys.platform == "win32":
+        return ["zchem.dll"]
+    return ["libzchem.so"]
+
+
+def _find_library() -> Path:
+    """The library named by ZCHEM_LIBRARY, shipped in the package, or built in the source tree."""
+    override = os.environ.get("ZCHEM_LIBRARY")
+    if override:
+        return Path(override)
+    here = Path(__file__).resolve().parent
+    candidates = [here, here.parent.parent / "zig-out" / "lib", here.parent.parent / "zig-out" / "bin"]
+    for directory in candidates:
+        for name in _library_names():
+            path = directory / name
+            if path.exists():
+                return path
+    raise ImportError(
+        "libzchem not found: build it with `zig build lib -Doptimize=ReleaseSafe` in the zchem "
+        "source tree, or set ZCHEM_LIBRARY to the shared library"
+    )
+
+
+def _load() -> ctypes.CDLL:
+    lib = ctypes.CDLL(str(_find_library()))
+    signatures: dict[str, tuple[object, list[object]]] = {
+        "zchem_version": (c_char_p, []),
+        "zchem_last_error": (c_char_p, []),
+        "zchem_free": (None, [c_void_p]),
+        "zchem_mol_from_smiles": (c_void_p, [c_char_p, c_size_t]),
+        "zchem_mol_from_rdkit_smiles": (c_void_p, [c_char_p, c_size_t]),
+        "zchem_mol_from_molblock": (c_void_p, [c_char_p, c_size_t]),
+        "zchem_mol_from_bytes": (c_void_p, [c_char_p, c_size_t]),
+        "zchem_mol_clone": (c_void_p, [c_void_p]),
+        "zchem_mol_free": (None, [c_void_p]),
+        "zchem_mol_to_smiles": (c_void_p, [c_void_p, c_int]),
+        "zchem_mol_to_molblock": (c_void_p, [c_void_p, c_int]),
+        "zchem_mol_to_bytes": (c_void_p, [c_void_p, POINTER(c_size_t)]),
+        "zchem_mol_num_atoms": (c_uint32, [c_void_p]),
+        "zchem_mol_num_bonds": (c_uint32, [c_void_p]),
+        "zchem_mol_atom": (c_int, [c_void_p, c_uint32, POINTER(Atom)]),
+        "zchem_mol_bond": (c_int, [c_void_p, c_uint32, POINTER(Bond)]),
+        "zchem_mol_coords": (c_int, [c_void_p, POINTER(c_double)]),
+        "zchem_mol_compute_2d_coords": (c_int, [c_void_p]),
+        "zchem_mol_cip_labels": (c_int, [c_void_p, c_char_p, c_char_p]),
+        "zchem_mol_descriptor": (c_int, [c_void_p, c_int, POINTER(c_double)]),
+        "zchem_mol_formula": (c_void_p, [c_void_p]),
+        "zchem_query_from_smarts": (c_void_p, [c_char_p, c_size_t]),
+        "zchem_query_from_mol": (c_void_p, [c_void_p]),
+        "zchem_query_free": (None, [c_void_p]),
+        "zchem_query_num_atoms": (c_uint32, [c_void_p]),
+        "zchem_has_substruct_match": (c_int, [c_void_p, c_void_p, c_int]),
+        "zchem_substruct_matches": (c_long, [c_void_p, c_void_p, c_int, c_size_t, POINTER(POINTER(c_uint32))]),
+        "zchem_fingerprint_bytes": (c_size_t, [c_int, c_uint32]),
+        "zchem_mol_fingerprint": (c_int, [c_void_p, c_int, c_uint32, c_uint32, POINTER(c_uint8)]),
+        "zchem_query_screen": (c_int, [c_void_p, c_uint32, POINTER(c_uint8)]),
+        "zchem_tanimoto": (c_double, [c_char_p, c_char_p, c_size_t]),
+        "zchem_dice": (c_double, [c_char_p, c_char_p, c_size_t]),
+        "zchem_bits_subset": (c_int, [c_char_p, c_char_p, c_size_t]),
+    }
+    for name, (restype, argtypes) in signatures.items():
+        function = getattr(lib, name)
+        function.restype = restype
+        function.argtypes = argtypes
+    return lib
+
+
+lib = _load()
+
+
+def last_error() -> str:
+    return lib.zchem_last_error().decode("utf-8", "replace")
+
+
+def take_string(pointer: int | None) -> str:
+    """Copies a string the library returned and frees it; raises if the call failed."""
+    if not pointer:
+        raise ZchemError(last_error())
+    try:
+        return ctypes.string_at(pointer).decode("utf-8")
+    finally:
+        lib.zchem_free(pointer)

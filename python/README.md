@@ -1,0 +1,36 @@
+# zchem for Python
+
+Python bindings for [zchem](../README.md), a cheminformatics toolkit written
+in Zig. They load `libzchem` through `ctypes`; there is no compiled Python
+extension and no dependency.
+
+```python
+import zchem
+
+mol = zchem.Mol.from_smiles("OC(=O)c1ccccc1OC(C)=O")
+mol.to_smiles()  # 'CC(=O)Oc1ccccc1C(=O)O'
+mol.formula, mol.descriptor(zchem.Descriptor.CRIPPEN_LOGP)
+mol.has_substruct_match(zchem.Query.from_smarts("C(=O)[OH]"))
+mol.substruct_matches(zchem.Query.from_smarts("c:c"))
+
+other = zchem.Mol.from_smiles("OC(=O)c1ccccc1O")
+mol.fingerprint().tanimoto(other.fingerprint())  # Morgan, radius 2, 2048 bits
+mol.cip_labels()  # ({atom: 'R' | 'S' ...}, {bond: 'E' | 'Z' ...})
+```
+
+`Mol` objects compare and hash by canonical SMILES, pickle through zchem's
+binary form, and read and write Molfiles (`from_molblock`, `to_molblock`).
+
+## Setup
+
+Build the shared library in the zchem source tree, then use the package from
+`python/`:
+
+```bash
+zig build lib -Doptimize=ReleaseSafe
+cd python
+uv run pytest
+```
+
+The library is looked for in `ZCHEM_LIBRARY` (path of the shared library),
+next to the package, and in `zig-out/lib` of the source tree, in that order.
