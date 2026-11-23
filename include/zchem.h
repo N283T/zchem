@@ -25,6 +25,7 @@ extern "C" {
 
 typedef struct zchem_mol zchem_mol;
 typedef struct zchem_query zchem_query;
+typedef struct zchem_reaction zchem_reaction;
 
 /* Library version, e.g. "0.1.0". */
 const char *zchem_version(void);
@@ -52,9 +53,12 @@ void zchem_mol_free(zchem_mol *mol);
 enum {
     ZCHEM_SMILES_DEFAULT = 0,      /* canonical, with stereo and isotopes */
     ZCHEM_SMILES_NOT_CANONICAL = 1, /* atoms in their own order */
-    ZCHEM_SMILES_NOT_ISOMERIC = 2   /* without stereo and isotopes */
+    ZCHEM_SMILES_NOT_ISOMERIC = 2,  /* without stereo and isotopes */
+    ZCHEM_SMILES_CX = 4,            /* append a CXSMILES block with enhanced stereo groups */
+    ZCHEM_SMILES_CX_COORDS = 8      /* ... and with radicals and the molecule's coordinates */
 };
-/* NUL-terminated SMILES. */
+/* NUL-terminated SMILES. zchem_mol_from_smiles reads the CXSMILES block
+ * back (coordinates, enhanced stereo). */
 char *zchem_mol_to_smiles(zchem_mol *mol, int flags);
 
 enum {
@@ -147,6 +151,9 @@ zchem_mol *zchem_mol_uncharge(const zchem_mol *mol, int flags);
 /* The Murcko scaffold: ring systems and the linkers between them. With
  * generic != 0, every atom becomes carbon and every bond single. */
 zchem_mol *zchem_mol_murcko_scaffold(const zchem_mol *mol, int generic);
+/* A copy with functional groups in their conventional form (nitro groups,
+ * sulfoxides, separated charges ...): RDKit's Normalizer. */
+zchem_mol *zchem_mol_normalize(const zchem_mol *mol);
 /* The largest fragment, neutralized. */
 zchem_mol *zchem_mol_charge_parent(const zchem_mol *mol);
 /* Drop all stereo marks, or all isotope labels, in place. 0 on success. */
@@ -213,6 +220,24 @@ int zchem_has_substruct_match(zchem_mol *mol, const zchem_query *query, int flag
  * pattern atom (NULL when there is no match). */
 long zchem_substruct_matches(zchem_mol *mol, const zchem_query *query, int flags,
                              size_t max_matches, uint32_t **atoms);
+
+/* --- reactions ---------------------------------------------------------- */
+
+/* A reaction written as reaction SMARTS: "reactants>>products" with atom
+ * maps, as RDKit reads it. */
+zchem_reaction *zchem_reaction_from_smarts(const char *smarts, size_t len);
+void zchem_reaction_free(zchem_reaction *reaction);
+uint32_t zchem_reaction_num_reactants(const zchem_reaction *reaction);
+uint32_t zchem_reaction_num_products(const zchem_reaction *reaction);
+/* Applies the reaction to zchem_reaction_num_reactants molecules, in the
+ * order of its reactant templates. Returns the number of product sets (one
+ * per way the reaction applies, at most max_sets), or -1. *products
+ * receives a malloc'ed array of that many rows of
+ * zchem_reaction_num_products handles (NULL when there is none): free each
+ * handle and then the array. Products are sanitized; a set with a product
+ * that is not a valid molecule is left out. */
+long zchem_reaction_run(const zchem_reaction *reaction, zchem_mol *const *reactants,
+                        size_t max_sets, zchem_mol ***products);
 
 /* --- fingerprints ------------------------------------------------------ */
 
