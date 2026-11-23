@@ -96,6 +96,19 @@ SELECT 'C[C@H](N)C(=O)O |&1:1|'::mol AS racemate, 'C[C@H](N)C(=O)O |o1:1|'::mol 
        'C[C@H](N)C(=O)O |&1:1|'::mol = 'C[C@H](N)C(=O)O'::mol AS same_as_enantiomer,
        'C[C@H](N)C(=O)O |&1:1|'::mol = 'C[C@@H](N)C(=O)O |&1:1|'::mol AS same_racemate;
 SELECT mol_to_cxsmiles(mol_from_ctab(mol_to_ctab('CO'::mol))) AS with_coordinates, mol_to_smiles('C[C@H](N)C(=O)O |&1:1|'::mol) AS plain;
+-- 3D: thirteen atoms with the hydrogens, the stereo kept, the same every time.
+SELECT split_part(mol_embed(m), E'\n', 4) AS counts, mol_from_ctab(mol_embed(m)) = m AS same_molecule,
+       mol_embed(m, 7) = mol_embed(m, 7) AS repeatable, mol_embed(m, 7) <> mol_embed(m, 8) AS seeded
+FROM (VALUES ('C[C@H](N)C(=O)O'::mol)) v(m);
+SELECT mol_embed(repeat('C', 151)::mol);
+SELECT mol_cleanup(m) AS cleanup, mol_disconnect_metals(m) AS metals, mol_remove_fragments(mol_cleanup(m)) AS desalted,
+       mol_parent(m, 'fragment') AS fragment, mol_parent(m, 'charge') AS charge,
+       mol_parent(m, 'fragment', skip_standardize => true) AS skipped
+FROM (VALUES ('CC(=O)O[Na].O'::mol)) v(m);
+SELECT mol_parent('[13CH3][C@H](N)C(=O)[O-].[Na+]'::mol, k) FROM unnest(ARRAY['isotope', 'stereo', 'tautomer', 'super']) k;
+SELECT mol_parent('CCO'::mol, 'grand');
+SELECT mol_reionize('C1=C(C=CC(=C1)[S]([O-])=O)[S](O)(=O)=O'::mol), mol_canonical_tautomer('Oc1ccccn1'::mol);
+SELECT mol_tautomers('Oc1ccccn1'::mol);
 SELECT mol_normalize('C[N+](C)(C)[O-]'::mol) AS n_oxide, mol_normalize('CS(C)=O'::mol) AS sulfoxide, mol_normalize('CN(=O)=O'::mol) AS nitro;
 
 -- Reactions.

@@ -24,11 +24,21 @@ salt.charge_parent().to_smiles()  # 'CC(=O)O': largest fragment, neutralized
 salt.fragments(), salt.largest_fragment(), salt.uncharge()
 ```
 
+RDKit's clean-up and parents: `mol.cleanup()`, `mol.disconnect_metals()`,
+`mol.reionize()`, `mol.remove_fragments()` and `mol.parent(kind)` with
+`fragment`, `charge`, `isotope`, `stereo`, `tautomer` or `super`.
+`mol.canonical_tautomer()` and `mol.tautomers()` follow its
+`TautomerEnumerator`.
+
 `zchem.Reaction("[C:1][OH]>>[C:1]Cl").run(mol)` applies a reaction SMARTS and
 returns the product sets; `mol.normalize()` rewrites functional groups as
 RDKit's normalizer does; `mol.to_smiles(cx=True)` writes CXSMILES.
 
 `mol.mordred()` returns mordred's 1,613 2D descriptors by name.
+
+`mol.embed(seed=42)` returns a 3D conformer (explicit hydrogens, distance
+geometry and UFF); `uff_energy()` and `uff_optimize()` work on it, and
+`to_molblock()` writes it.
 
 `mol.to_svg(highlight=match)` draws the molecule, and in Jupyter a `Mol` shows
 as its drawing.

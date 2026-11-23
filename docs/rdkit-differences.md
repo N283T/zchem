@@ -834,14 +834,208 @@ wedge: a selenoxide and three metal centres with a double bond to oxygen
 read for phosphorus and sulfur only, by RDKit and by zchem's Molfile reader
 alike.
 
+### UFF
+
+`forcefield.uff` is a port of RDKit's UFF: the atom typer, the terms the
+builder sets up and their energy expressions, including what RDKit adds to
+the published field. On the same molecule and coordinates the energies agree
+(`scripts/compare_embed.py`: 3,348 CCD molecules embedded by RDKit,
+4 of them differ by more than 10^-3 kcal/mol, see below). What
+differs is around it:
+
+- **Hybridization is that of the molecule as it stands.** The atom types
+  depend on RDKit's hybridization, and RDKit takes any atom that carries a
+  tetrahedral chirality tag and has four neighbours for sp3 without looking
+  further. It computes hybridization during sanitization, and when it reads
+  a 3D Mol block every non-planar four-coordinate atom carries a tag at
+  that moment (the tags of atoms that are no stereocentres are removed
+  afterwards, the hybridization stays). So RDKit types some four-coordinate
+  atoms differently depending on where the molecule came from: the
+  phosphorus of `CC[P-](CC)(CC)[Au+]` and the sulfur of
+  `OS([O-])([O-])[O-]` are sp3d from SMILES (five electron pairs) and sp3
+  from a Mol block. zchem derives the hybridization from the molecule when
+  it is asked, with the tags of real stereocentres only, which is RDKit's
+  answer for the molecule from SMILES. `compare_embed.py` counts the
+  molecules for which RDKit's two answers differ as `rdkit_reread`
+  (9 of 3,348) and compares zchem with the SMILES one.
+  The same rule has a second consequence: a stereocentre the SMILES leaves
+  open has no tag in the molecule from SMILES but gets one when zchem reads
+  a 3D block, so for such an atom with other than four electron pairs
+  zchem's type from a block differs from RDKit's type from SMILES. The
+  4 molecules that differ are all of this kind: iron-sulfur
+  clusters whose four-coordinate sulfur atoms are sp3d from SMILES and
+  stereocentres in 3D (and whose iron atoms have no UFF type at all, so the
+  energy means little either way). Embedding from SMILES with zchem types
+  them as RDKit does.
+- **A zero-order bond** is `error.UnsupportedBond`. UFF has no rest length
+  for it; RDKit fails a precondition.
+- **Rings of three and four atoms** (which switch on RDKit's special angle
+  terms for sp2 atoms) are taken from zchem's relevant cycles, RDKit's from
+  its symmetrized SSSR. No difference was seen.
+- **Atoms without a type** take part in no bond, angle, torsion or van der
+  Waals term, as in RDKit, which logs a warning for each. The energy of such
+  a molecule says nothing about the surroundings of that atom, and
+  minimizing it lets the bonds to that atom stretch freely. `zchem uff`
+  marks the types it has no parameters for with `?`.
+- `optimize` runs the same BFGS as RDKit (`ForceField::minimize`, with its
+  scaling of the gradient), 200 iterations unless told otherwise. From the
+  same start it reaches the same minimum: the reference molecules of the
+  unit tests end within 0.02 kcal/mol of RDKit's optimized energy.
+- No MMFF94, no electrostatics (RDKit's UFF has none either), no
+  constraints, no fixed atoms.
+
+### 3D coordinates
+
+`embed.embed` does what `EmbedMolecule` followed by `UFFOptimizeMolecule`
+does, by the same route (distance bounds, triangle smoothing, metric-matrix
+embedding in four dimensions, minimization of the distance and chirality
+violations) and with RDKit's constants, but it is not ETKDG and not a
+translation of RDKit's embedder. The coordinates are not RDKit's for any
+seed. By design:
+
+- **No torsion-angle preferences.** ETKDG biases torsions with terms fitted
+  to crystal structures. zchem has three rules instead, applied in a
+  minimization in 3D that follows the embedding: a saturated six-membered
+  ring that is not bridged and not fused to a three- or four-membered ring
+  is pulled to the chair nearer to its embedded shape (torsions of 55
+  degrees with alternating signs); a single bond between sp3 atoms outside
+  rings is staggered, and anti when the torsion is one between heavy atoms;
+  three-coordinate sp2 atoms are flat. Secondary amides come out trans and
+  esters Z through the distance bounds, as in RDKit. Everything else
+  (biaryl twists, the conformation of tertiary amides, five- and
+  seven-membered rings, macrocycles) is left to distance geometry and UFF.
+  Stretched chains are a choice of conformer, not a claim about the best
+  one: RDKit's conformers of long chains are more varied.
+- **Which chair** a ring ends up in (which substituents are axial) is
+  decided by the random start. `Options.conformers` (`--conformers N`)
+  embeds several times and keeps the conformer with the lowest UFF energy.
+- **The 3D stage** restrains every pair of atoms to its distance bounds in
+  angstroms, bonds and angles ten times as firmly as the rest, and keeps
+  the chirality terms; RDKit's 3D stage has distance constraints for bonds
+  and angles, improper terms for sp2 atoms and its torsion terms.
+- **Every pair of atoms** is in the error function of the embedding stages.
+  RDKit leaves out pairs whose bounds are more than 5 A apart there (its
+  `basinThresh`), which is most pairs of a large molecule.
+- **A distance matrix that gives no metric matrix** is replaced by random
+  positions in a box for that attempt; RDKit counts the attempt as failed
+  (unless `useRandomCoords` is set). This is why zchem embeds long chains
+  (lipids) that RDKit's default settings give up on.
+- **The stereo check** is a reading of the result: chirality tags and
+  cis/trans marks are perceived from the coordinates with the functions of
+  the Molfile reader and compared with the input, after the embedding and
+  again after UFF. RDKit tests signed volumes and the dihedral angle of
+  each stereo bond. A conformer whose stereo UFF changed is thrown away and
+  the molecule embedded again, up to five times; then the unoptimized
+  conformer is returned.
+- **Three-coordinate nitrogen with a mark** (`C[C@H]1C[N@]2CC[C@@H]1C2`,
+  the bridgehead nitrogen of vinblastine) is embedded with the handedness
+  the mark asks for, and that is checked on the signed volume, because
+  neither zchem nor RDKit reads such a centre from 3D coordinates: reading
+  the conformer back gives the molecule without that mark.
+- **A broken geometry is not returned.** A minimization can end with a bond
+  far from its length or an sp3 atom pulled out straight (a chain caught on
+  a ring, a restraint that could only be satisfied by collapsing an angle),
+  and UFF can leave the ligands of a metal centre pushed into each other
+  with an energy of millions. After the 3D stage and after UFF every bond
+  has to be within 0.75 to 1.3 times its rest length and no two neighbours
+  of an atom within 25 degrees of each other; at an sp2 or sp3 atom that is
+  not a metal every angle has to lie between 40 and 155 degrees (135 at an
+  sp3 atom, 170 at an atom in a three- or four-membered ring, where the
+  nitrogen of a bicyclic beta-lactam or a spiro atom opens that far); and
+  the UFF energy has to stay below 1,000 kcal/mol per atom. A conformer
+  that fails is thrown away. RDKit has no such check; its UFF step returns
+  what the minimizer ends in.
+- **Looser bounds on failure.** When the bounds contradict each other, or a
+  quarter of the attempts failed, the chairs and staggered bonds are given
+  up; after half of them, every torsion restriction except marked double
+  bonds. RDKit retries with the same bounds.
+- **Attempts** are limited to ten per atom of a fragment, at most 200
+  (RDKit: ten per atom). A molecule that cannot be embedded costs all of
+  them, which takes minutes for a large one.
+- **Fragments** are embedded separately, as in RDKit, and then placed side
+  by side along x with 4 A between them. RDKit leaves them on top of each
+  other at the origin.
+- **Molecules with an atom UFF cannot type** (most metal centres with more
+  than four or an odd number of electron pairs, dummy atoms) are returned
+  as the 3D stage leaves them, and `Diagnostic.optimized` is false:
+  optimizing would let the bonds to that atom stretch freely. RDKit
+  optimizes what it can type.
+- **Coordination centres** (five or more neighbours, or three or four with
+  a hybridization other than sp, sp2, sp3) get wide bounds on the distances
+  between and across their neighbours, angles from 80 degrees to straight,
+  instead of RDKit's 105 or 135 degrees. Their geometry is whatever
+  satisfies that; there is no support for square-planar,
+  trigonal-bipyramidal or octahedral stereo marks, which zchem does not
+  have.
+- **Random numbers** are xoshiro256** seeded through SplitMix64, defined in
+  `embed.zig`, and nothing depends on the order of a hash map. The same
+  seed gives the same coordinates. To keep that true across platforms the
+  embedder and the force field take sine, cosine, exponential and logarithm
+  from `forcefield/detmath.zig` (series evaluated with additions and
+  multiplications, accurate to a few units in the last place) instead of
+  the C library, whose rounding differs between systems; square roots and
+  the arithmetic are IEEE operations. This has been run on one platform
+  only (macOS on arm64).
+- Not there: several conformers as output, pruning by RMSD, coordinate
+  maps and fixed atoms, the macrocycle and small-ring torsion sets,
+  atropisomer marks.
+
+`scripts/compare_embed.py` on 3,400 CCD molecules (3,000 at random
+with up to 60 heavy atoms, and 400 harder ones: macrocycles, bridged ring
+systems, eight or more stereocentres, three or more stereo double bonds),
+against RDKit 2026.09.2 (ETKDGv3, then UFF with 1,000 iterations):
+
+- **UFF energies.** 3,348 of RDKit's conformers have an energy to compare.
+  zchem's differs by more than 10^-3 kcal/mol for 4, the iron-sulfur
+  clusters described under "UFF"; for 9 (those 4 among them) RDKit gets a
+  different energy from its own Mol block than from the SMILES.
+- **Embedding.** RDKit embeds 3,353 molecules, zchem 3,399: every molecule
+  RDKit embeds and 46 it gives up on (18 metal complexes and clusters, about
+  20 lipids and other long chains, a few large flexible molecules). The one
+  zchem fails as well is a Dewar pyrimidinone
+  (`C1[C@@H]([C@H](O[C@H]1N2[C@@H]3C=CN3C2=O)COP(=O)(O)O)O`): the bounds
+  take the nitrogen shared by its two four-membered rings for flat, which
+  puts two of its bonds on one line, and every conformer fails the
+  geometry check.
+- **Without UFF.** 43 of zchem's conformers are returned as distance
+  geometry leaves them: 41 with an atom UFF cannot type, and 2 iron
+  porphyrins with a tetrahedral mark on the iron (`[Fe@@]`), which UFF
+  flattens every time.
+- **Stereo.** RDKit reads all 3,399 conformers back, stereo from 3D, as the
+  molecule it reads from the SMILES (centres and double bonds the SMILES
+  leaves open not compared). zchem reads its own blocks back to the
+  canonical SMILES of the input wherever the input has as many stereo marks
+  as the geometry shows (3,148); 247 inputs leave something open and 4
+  differ only in a three-coordinate nitrogen.
+- **Energy.** Scored with RDKit's UFF, zchem's conformer and RDKit's own
+  (3,316 molecules that both embed and UFF can type) differ per heavy atom
+  by -0.43, -0.12, -0.01, 0.02, 0.20 and 0.39 kcal/mol at the 5th, 25th,
+  50th, 75th, 95th and 99th percentile: half of zchem's conformers are
+  lower than RDKit's. Five are more than 1 kcal/mol per heavy atom higher
+  and five more than 1 lower. The high ones are other conformers, not
+  broken ones: a pyranose in the chair with two axial substituents instead
+  of one, two macrocycles in another fold, a vinblastine analogue, and a
+  manganese-molybdenum cluster (877 against 405 kcal/mol).
+- **Convergence.** RDKit's optimizer gains nothing on zchem's conformers
+  (median and 99th percentile 0.0000 kcal/mol per heavy atom).
+- **Bonds and angles.** The mean deviation from the UFF rest length is
+  0.0105 A (RDKit 0.0107), from the UFF angle 1.81 degrees (RDKit 1.87). A
+  bond more than 0.1 A off occurs in 9 molecules (RDKit 5), an angle more
+  than 20 degrees off in 12 (RDKit 11), a contact below 1.5 A between
+  atoms three or more bonds apart in none (RDKit 1).
+- **Time.** 350 to 440 s for zchem and 660 to 770 s for RDKit on the 3,400
+  molecules, single thread, in three runs with other work going on on the
+  machine; both figures include the molecules that fail.
+- **Determinism.** Two runs with the same seed write the same bytes.
+
 ### Standardization
 
-`zchem.standardize` follows `rdMolStandardize` for the fragment chooser, the
-uncharger, the two parents built from them and the normalizer. Of RDKit's
-`cleanup` (`MetalDisconnector`, `Normalizer`, `Reionizer`), which its parent
-functions run first unless `skipStandardize` is set and `ChargeParent` runs
-once more at the end, only the normalizer is implemented, as a step of its
-own (see "Known gaps"). The correspondence is therefore:
+`zchem.standardize` follows `rdMolStandardize` throughout. The parts
+described in this section are the fragment chooser, the uncharger and the
+two compositions built from them without RDKit's clean-up; the other parts
+(metal disconnection, reionization, fragment removal, `Cleanup` and the
+parents built on it) and the tautomers have sections of their own below.
+The correspondence is:
 
 | zchem | RDKit |
 | --- | --- |
@@ -851,6 +1045,20 @@ own (see "Known gaps"). The correspondence is therefore:
 | `fragmentParent` | `FragmentParent(mol, skipStandardize=True)` |
 | `chargeParent` | `Uncharger().uncharge(LargestFragmentChooser().choose(mol))` |
 | `Normalizer.normalize` | `Normalizer().normalize(mol)` |
+| `Normalizer.normalizeInPlace` | `Normalizer().normalizeInPlace(mol)` |
+| `MetalDisconnector.disconnect` | `MetalDisconnector(options).Disconnect(mol)` |
+| `Reionizer.reionize` | `Reionizer().reionize(mol)` |
+| `FragmentRemover.remove` | `FragmentRemover(...).remove(mol)` |
+| `Standardizer.cleanup` | `Cleanup(mol)` |
+| `Standardizer.parent(.fragment, skip)` | `FragmentParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.charge, skip)` | `ChargeParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.isotope, skip)` | `IsotopeParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.stereo, skip)` | `StereoParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.tautomer, skip)` | `TautomerParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.super, skip)` | `SuperParent(mol, skipStandardize=skip)` |
+| `Standardizer.standardizeSmiles` | `StandardizeSmiles(smiles)` |
+| `tautomer.TautomerEnumerator.enumerate` | `TautomerEnumerator().Enumerate(mol)` |
+| `tautomer.TautomerEnumerator.canonicalize` | `TautomerEnumerator().Canonicalize(mol)` |
 | `removeStereo` | `Chem.RemoveStereochemistry(mol)` |
 | `removeIsotopes` | `IsotopeParent(mol, skipStandardize=True)` |
 | `clearAtomMaps` | `atom.SetAtomMapNum(0)` on every atom |
@@ -1177,6 +1385,237 @@ amidine, carbocations next to nitrogen). RDKit's normalizer changes 1,614
 of the 51,233; zchem gives the same molecule for all but 2, which are the
 guanidine above and a cyclic one of the same kind.
 
+### Standardization: metals, reionization, salts, clean-up and parents
+
+`standardize.MetalDisconnector`, `Reionizer` and `FragmentRemover` are
+RDKit's (`Metal.cpp`, `Charge.cpp`, `Fragment.cpp`) with their default
+patterns, acid-base pairs, charge corrections and salt list, and
+`Standardizer` composes them as `MolStandardize.cpp` does: `cleanup` is
+hydrogen removal, metal disconnection, normalization, reionization and
+stereo clean-up; every parent runs it first unless `skip_standardize` is
+set; the charge, tautomer and super parents run it once more at the end.
+They differ from RDKit in these points.
+
+- **Results are sanitized**, as for the uncharger. RDKit's metal
+  disconnector, reionizer and fragment remover hand back what they edited.
+- **The clean-up normalizes one place at a time**, as RDKit's
+  `normalizeInPlace` does (the first transform that fits is applied at one
+  match and the list is started over, without the memory of products
+  `Normalizer.normalize` has). Of several places zchem takes the one whose
+  product's canonical SMILES sorts first, RDKit its first match. A transform
+  none of whose products can be kekulized is passed over; RDKit applies it,
+  fails to sanitize the result, logs that and goes on with it. For three
+  CCD molecules (7JI, 7OB, MZP: a 1,3-separated charge recombined into a
+  pyrimidinedione) that leaves RDKit with a ring it can neither write as a
+  SMILES it reads back nor sanitize as it is: sanitized anyway, it comes
+  back saturated, with six hydrogens more (C19H12 to C19H18 for 7JI). The
+  comparison counts these as `rd_unreadable`.
+- **Molecules are sanitized between the steps of the clean-up**, which RDKit
+  does not do. It matters for metallocenes written with a bond from the
+  metal to each ring carbon: once those bonds are cut, RDKit's reionizer
+  sees the rings in the Kekule form of the input, as aliphatic carbons, and
+  moves protons onto and off them by the aliphatic patterns of its table
+  (`sp3-carbon hydrogen`, `alpha-carbon-hydrogen-keto group`); zchem sees
+  cyclopentadienide rings and uses the `cyclopentadiene` pair. The results
+  are different protomers. The comparison checks this by composing RDKit's
+  own steps with `SanitizeMol` between them (`unsanitized` when that gives
+  zchem's result).
+- **Choices RDKit makes in atom order are made by canonical rank.** The
+  reionizer takes, of the places an acid or base pattern fits, the atom in
+  the lowest symmetry class, and among equivalent atoms the one that took
+  part in the latest proton move (RDKit takes its first match). The metal
+  disconnector hands out the charge of a ligand bound to several metals in
+  the order of the metals' canonical ranks and works through the ligands in
+  that order (RDKit uses atom indices): which atoms of an iron-sulfur
+  cluster end up `[Fe+2]` and which `[Fe+3]` depends on how RDKit's input is
+  written, and 27 CCD molecules gave different results in different atom
+  orders before this. `ReionizeOptions.canonical_order` and
+  `MetalDisconnectorOptions.canonical_order` (`--no-canonical-order`) go by
+  atom order instead; the comparison reruns zchem that way for every result
+  that differs, and counts it as `rank` when that gives RDKit's.
+- **A cut bond at a stereocentre keeps the geometry**: the lone pair takes
+  the place of the lost neighbour. RDKit's `removeBond` leaves the tag as it
+  is, relative to the shortened list.
+- **Haptic dummy atoms** (`removeHapticDummies`) are not looked for: zchem's
+  Molfile reader rejects multi-centre bonds, so no molecule has them.
+- **Whether an atom gets implicit hydrogens after losing its bond to a
+  metal depends on how it was written**, in both toolkits: a ring carbon of
+  a ferrocene written `C` gets its hydrogen back, one written `[C]` (as
+  canonical SMILES write a carbon bound to a metal without hydrogens)
+  becomes a radical. The self check therefore compares shuffled spellings
+  of zchem's canonical SMILES with that SMILES, not with the input.
+
+Kept as RDKit has them: the charge corrections apply only to lone,
+uncharged alkali and alkaline earth atoms and chlorine; the reionizer moves
+a proton from the strongest protonated acid to the weakest ionized base only
+while the acid is the stronger, and never swaps the same two atoms twice;
+the fragment remover leaves the last fragments when a pattern would remove
+all of them (`leave_last`) and stops there, and only removes a fragment
+whose atom and bond counts equal the pattern's, so aromatic pyridine is not
+removed by the Kekule pattern of the list.
+
+**Enhanced stereo groups** go with their atoms through every step, as in
+RDKit: fragments split a group, the normalizer's products (through
+`reaction.zig`, RDKit's `copyEnhancedStereoGroups`), the uncharger,
+reionizer, metal disconnector and fragment remover keep them, the stereo
+and super parents drop them. A member whose chirality a step removes leaves
+its group; RDKit leaves it in (the tautomer canonicalization strips the
+chirality of atoms that move hydrogens but not their group membership), and
+the comparison prunes RDKit's groups the same way before it compares.
+
+`scripts/compare_standardize.py` compares every operation; the results are
+in the table below (CCD: 49,230 molecules; salts: 36,726; metals: the 839
+CCD molecules with a metal that `MetalDisconnector` knows; stereo: 3,790
+CCD molecules with stereocentres given AND, OR and absolute groups, compared
+as CXSMILES with `--cx`). Columns not shown are 0.
+
+| operation | CCD | salts | metals | stereo groups |
+| --- | --- | --- | --- | --- |
+| metal disconnection (also with `splitGrignards`, `splitAromaticC`) | rank 17 | rank 4, both fail 24 | rank 17 | 0 |
+| reionization | rank 2 | rank 452 | rank 1 | 0 |
+| reionization in input order | rank 1 | rank 42 | 0 | 0 |
+| fragment removal | 0 | 0 | 0 | 0 |
+| clean-up | unreadable 3, rank 79, self 1 | unreadable 19, rank 479, both fail 24 | rank 77, self 1 | rank 3 |
+| fragment parent | differ 3, unreadable 3, rank 48, unsanitized 10, self 1 | differ 10, unreadable 19, rank 454, unsanitized 10, both fail 24 | differ 3, rank 46, unsanitized 10, self 1 | rank 3 |
+| charge parent, `skipStandardize` | unreadable 3, rank 82, self 1 | unreadable 4, rank 181, self 1 | rank 77, self 1 | rank 3 |
+| charge parent | unreadable 1, rank 14 | unreadable 8, rank 166, both fail 24 | rank 6 | 0 |
+| isotope parent | unreadable 3, rank 79, self 1 | unreadable 19, rank 479, both fail 24 | rank 77, self 1 | rank 3 |
+| stereo parent | unreadable 3, rank 79, self 1 | unreadable 19, rank 472, both fail 24 | rank 77, self 1 | rank 3 |
+
+The operations of the section "Standardization" give the numbers given
+there, unchanged; in the metal set they agree throughout, and in the stereo
+set, compared with their groups, too. The stereo set shows `self` 2 for
+every operation that keeps groups: two glycosides with 18 and 20 OR groups,
+more than canonical CXSMILES settle exactly (see "Limits on large input").
+
+- `rank`: the choices above; zchem in input order gives RDKit's result,
+  or the result is RDKit's with the protons or charges on other atoms. In
+  the clean-up rows this includes metallocene protomers of the next point
+  (same skeleton, protons elsewhere): of the 79 in the CCD, 28 are what
+  RDKit's own steps give with sanitization between them.
+- `unsanitized`: the metallocene point above.
+- `rd_unreadable`: the normalization point above, and hexafluorophosphate
+  and the like from the uncharger (section "Standardization").
+- `both_fail`: salts made by the test set generator that neither toolkit
+  can disconnect (a protonated nitrogen that coordinates a metal).
+- `differ`: in the CCD and metal sets LSI, RMD (ruthenocene and
+  rhodocene amides) and PTT (a molybdopterin), whose largest fragment
+  after the clean-up carries the protons the metallocene point above puts
+  elsewhere, here in a way the composed check does not reproduce; in the
+  salts, 9 salts with phosphate (55N, 7O9, A1CMG, A1H1V, CP1, LGG, LPI, PCD,
+  V1C) where the clean-up moves a proton from one of two carboxylic acids
+  of different fragments to the phosphate (`rank` in the clean-up row), so
+  that the largest fragment keeps a different charge, and one racemate
+  (WUH) whose two enantiomers tie.
+- `self`: UW8, titanium tris(citrate). After disconnection its three
+  citrates are equivalent, and the reionizer moves protons between them
+  until a pair of atoms comes up a second time; which equivalent atoms are
+  taken first decides where that happens. Preferring the atom moved last
+  settles the simpler case of two groups, not this one. RDKit's result does
+  not depend on the order here, but it is the one zchem gives for one of
+  six orders.
+
+### Tautomers
+
+`tautomer.TautomerEnumerator` is RDKit's `TautomerEnumerator` with its 37
+transforms and its scoring (aromatic rings, the 12 substructure terms, minus
+one for each hydrogen on P, S, Se and Te). The enumeration works through a
+table of tautomers ordered by canonical SMILES, as RDKit's `std::map` does,
+with the same limits (`max_tautomers`, `max_transforms`, both 1,000), the
+same stripping of stereo at atoms and bonds that tautomerism touches, and
+the same pass that strips tautomers found before an atom was known to be
+involved. The differences:
+
+- **Every mapping of a transform is applied.** RDKit takes one mapping per
+  set of atoms, the first its search finds; when a pattern maps onto the
+  same atoms from either end, which end gives up the hydrogen depends on
+  the atom order, and so does RDKit's set: it finds 9 tautomers for some
+  spellings of 05B and 11 for others. zchem finds all 11 for every spelling.
+  `Options.all_mappings = false` (`--unique-matches`) does what RDKit does.
+- **Each toolkit matches the transforms against its own canonical Kekule
+  structure** of each tautomer. Where a transform fits only one of the
+  Kekule structures, the sets differ: RDKit reaches
+  `CNC(C(=O)O)C1=CC(O)C(=O)C=C1` from the catechol of
+  `CN[C@@H](c1ccc(O)c(O)c1)C(=O)O` because its Kekule structure has the
+  double bond between the two hydroxylated carbons, zchem's does not. Both
+  choices are arbitrary; neither set is "the" set. `--all-kekule` enumerates
+  over every Kekule structure (flipping alternating rings); the comparison
+  counts a difference as `kekule` when both sets lie in that enumeration.
+- **Ties are broken by zchem's canonical SMILES.** Of tautomers with the
+  best score and the same number of stereo marks RDKit takes the one whose
+  RDKit SMILES sorts first, zchem the one whose zchem SMILES does (the two
+  tautomers of 4-methylimidazole score the same; there both happen to take
+  `Cc1c[nH]cn1`). The number of stereo marks is counted on cleaned-up
+  stereo in zchem and on the marks the transforms left in RDKit, so that a
+  centre that is none in one tautomer still counts in RDKit (DQA). The
+  comparison counts these as `tie`: zchem's tautomer, stereo aside, is in
+  RDKit's set and has RDKit's score.
+- **A truncated enumeration** depends on the order of the table, which is
+  the order of each toolkit's SMILES, and on the order of the matches; RDKit
+  and zchem stop at different tautomers (`truncated`).
+- **Each tautomer's stereo is cleaned up** (`reassignStereo` has no
+  effect): tautomers are told apart by canonical SMILES, which need it.
+- **Products are kekulized and perceived in canonical atom order**, so that
+  whether a hydrogen can sit in an aromatic ring does not depend on the
+  numbering (RDKit kekulizes canonically too).
+- **Rings are zchem's relevant cycles** for the ring score; RDKit scores its
+  symmetrized SSSR. They differ for cages only.
+- Isotopic hydrogens are atoms in zchem, which no transform moves:
+  `remove_isotopic_hs` has nothing to do.
+
+RDKit's canonical tautomer can invert a stereocentre that tautomerism does
+not touch: for 6IL (`O=C(N[C@H]1CC=C(...)CC1)C1CC1`, R) it returns the S
+centre. zchem keeps it; the comparison counts such cases as `rd_stereo`.
+
+The comparison runs on the tautomer set (`scripts/gen_standardize_sets.py
+--set tautomer`: 7,005 CCD molecules of up to 40 heavy atoms with amides,
+ketones and enols, ring NH, guanidines and amidines, oximes and nitroso
+groups, lactams, each also as up to two other tautomers RDKit enumerates for
+it, 19,429 in all), on the first 10,000 CCD molecules and on the metal set.
+Results that differ are checked again (`kekule`, `mappings`, `tie` as
+above); `differ` is what no check explains.
+
+| | tautomer set | CCD (first 10,000) | metals |
+| --- | --- | --- | --- |
+| compared | 19,429 | 9,970 | 839 |
+| canonical tautomer: same as RDKit's | 19,182 | 9,863 | 826 |
+| canonical tautomer: tie | 232 | 88 | 4 |
+| canonical tautomer: truncated | 5 | 15 | 9 |
+| canonical tautomer: kekule | 7 | 2 | 0 |
+| canonical tautomer: RDKit inverts a centre | 3 | 1 | 0 |
+| canonical tautomer: same InChI | 0 | 1 | 0 |
+| set: same as RDKit's | 18,900 | 9,598 | 804 |
+| set: kekule | 433 | 252 | 3 |
+| set: mappings | 6 | 3 | 0 |
+| set: RDKit or zchem stopped at a limit | 90 | 117 | 31 |
+| set: differ | 0 | 0 | 1 |
+
+Enumerations stopped at a limit: RDKit's for 94 molecules of the tautomer
+set, zchem's for 112, the same set came out for 22 of them; in the CCD
+sample 171, 175 and 59. Within zchem, 12 (tautomer set) and 23 (CCD sample)
+of the truncated sets change with the atom order, since the matches of a
+pattern come in atom order; no complete set and no canonical tautomer does.
+The one remaining set difference is BCL, a magnesium bacteriochlorophyll
+with coordinate bonds: RDKit finds tautomers of the chlorin that neither of
+zchem's wider enumerations reaches. It is not explained yet.
+
+The parents built on the canonical tautomer differ in the same classes, plus
+the `rank`, `unsanitized` and `unreadable` ones of the clean-up they run.
+For the tautomer set: tautomer parent 15 rank, 232 tie, 5 truncated, 3
+RDKit inverts a centre (with `skipStandardize`: 229 tie), 3 unreadable;
+super parent 9 rank, 262 tie, 9 truncated (with `skipStandardize`: 17
+rank, 259 tie). For the CCD sample the super parent has 6 rank, 144 tie
+and 32 truncated, for the metal set 7, 21 and 72. Nothing else differs.
+
+On the stereo-group set, compared as CXSMILES, the canonical tautomer of
+the 3,790 molecules is RDKit's, enhanced stereo groups included, except for
+32 ties and 12 truncated enumerations. Two results change with the atom
+order: 6ZL, whose 20 OR groups are more than canonical CXSMILES settle
+exactly, and GG4 (an AND group next to a counter-ion), which is not
+explained yet. The tautomer and super parents were compared on this set
+with an earlier build only; there they differed in 3 molecules beyond the
+classes above, which this section does not cover.
+
 ### Maximum common substructure
 
 `zchem.mcs.findMcs` answers the question `rdFMCS.FindMCS` answers, with the
@@ -1232,15 +1671,14 @@ is a step count (`max_steps`), so a cut-short result is reproducible.
 
 ## Known gaps (not intended)
 
-- Standardization stops short of RDKit's `cleanup`: there is no
-  `MetalDisconnector`, no `Reionizer`, no `FragmentRemover` (salt and
-  solvent patterns) and no tautomer canonicalization; `superParent` and
-  `tautomerParent` are therefore missing too, and the parents do not run
-  the normalizer themselves. See "Standardization" for what the existing
-  functions correspond to.
-- Reactions: products have no coordinates, enhanced stereo groups and
-  non-tetrahedral stereo are not carried, there is no reaction SMILES or
-  RXN file reader, no reaction writer, and no counterpart of RDKit's
+- Standardization: no `Validate` (RDKit's validation checks), no
+  `Pipeline`, no reading of RDKit's catalogue files (transforms, pairs and
+  patterns are given as tables), and no tautomer enumeration callback or
+  protected atoms.
+- Reactions: products have no coordinates, non-tetrahedral stereo is not
+  carried, enhanced stereo groups of reaction templates are not read (those
+  of the reactants are carried as RDKit carries them), there is no reaction
+  SMILES or RXN file reader, no reaction writer, and no counterpart of RDKit's
   in-place `RunReactantInPlace`, of protected atoms, of
   `ReduceProductToSideChains` or of the enumeration tools built on
   reactions.
@@ -1252,11 +1690,6 @@ is a step count (`max_steps`), so a cut-short result is reproducible.
   the CXSMILES extensions, query features, link nodes, S-groups and hydrogen
   bonds are refused, and atom labels and values skipped (see "CXSMILES and
   enhanced stereo").
-- Stereo groups are kept by every reader and writer, by hydrogen removal and
-  by `Mol.clone`, but not yet by the functions that build new molecules
-  (standardization fragments and parents, scaffolds, reaction products):
-  their results have no groups. `Mol.remapStereoGroups` is what they would
-  call.
 - SMARTS: component-level grouping (`(C).(C)`) is only supported for the
   templates of a reaction (RDKit does not support it outside reactions
   either). Non-tetrahedral chirality
@@ -1349,6 +1782,15 @@ is a step count (`max_steps`), so a cut-short result is reproducible.
   and is dropped, but zchem's own 3D block shows both and reading it again
   finds a pair of marks that do mean something. Seen once in 1,861 embedded
   CCD molecules.
+- 3D embedding: a non-aromatic sp2 atom shared by two small rings (the
+  nitrogen of a bicyclic beta-lactam, of a Dewar pyrimidinone) is taken for
+  flat in the distance bounds, as in RDKit. Where a five-membered ring is
+  involved UFF pulls it into its pyramid afterwards; with two four-membered
+  rings no conformer passes the geometry check and embedding fails. A
+  molecule that cannot be embedded costs every attempt, each with dense
+  BFGS minimizations whose cost per step grows with the square of the
+  number of atoms, so a failure on 200 atoms takes minutes. There is no
+  limited-memory minimizer yet.
 
 ## Limits on large input
 

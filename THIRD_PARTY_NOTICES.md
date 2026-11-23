@@ -20,6 +20,25 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/Fingerprints/PatternFingerprints.cpp` and `MACCS.cpp`. The
   fingerprint algorithms, including that of `src/fingerprint_rdkit.zig`,
   reproduce RDKit's.
+- `src/forcefield/uff_params.zig` is generated from `defaultParamData` of
+  `Code/ForceField/UFF/Params.cpp`: the parameters of the Universal Force
+  Field as published by Rappé, Casewit, Colwell, Goddard and Skiff (J. Am.
+  Chem. Soc. 1992, 114, 10024-10035), with the GMP electronegativities RDKit
+  adds. `src/forcefield/uff.zig` is a port of RDKit's UFF: the atom typing of
+  `Code/GraphMol/ForceFieldHelpers/UFF/AtomTyper.cpp`, the set-up of the
+  terms in `Builder.cpp`, and the energy expressions and gradients of
+  `Code/ForceField/UFF` (bond stretch, angle bend, torsion, inversion, van
+  der Waals), including RDKit's own additions to the published field (the
+  angle terms of sp2 atoms in three- and four-membered rings, the correction
+  that keeps periodic angle terms from closing).
+- `src/forcefield/bfgs.zig` is a port of `Code/Numerics/Optimizer/BFGSOpt.h`,
+  RDKit's implementation of the BFGS method and line search described in
+  Press et al., Numerical Recipes, sections 9.7 and 10.7.
+- `src/embed.zig` follows RDKit's distance geometry embedder
+  (`Code/DistGeom`, `Code/GraphMol/DistGeomHelpers`): the rules and constants
+  of the bounds matrix, triangle smoothing, the error function and the checks
+  on tetrahedral and chiral centres. It is written to that recipe, not
+  translated; the differences are listed in `docs/rdkit-differences.md`.
 - `src/reaction.zig` is a port of the reaction SMARTS parser and the
   reaction runner in `Code/GraphMol/ChemReactions` (`DaylightParser.cpp`,
   `Reaction.cpp`, `ReactionUtils.cpp`, `ReactionRunner.cpp`; Copyright (c)
@@ -29,6 +48,17 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/MolStandardize/TransformCatalog/normalizations.in`, and its
   `Normalizer` follows `Code/GraphMol/MolStandardize/Normalize.cpp`
   (Copyright (C) 2018-2021 Susan H. Leung and other RDKit contributors).
+  Likewise the acid-base pairs and charge corrections of its `Reionizer`
+  (`AcidBaseCatalog/acid_base_pairs.in`, `Charge.cpp`), the salt and solvent
+  patterns of its `FragmentRemover` (`FragmentCatalog/fragmentPatterns.in`,
+  `Fragment.cpp`) and the patterns of its `MetalDisconnector` (`Metal.cpp`),
+  whose procedures it follows, as well as the clean-up and parent functions
+  of `MolStandardize.cpp`.
+- `src/tautomer.zig` is a port of `Code/GraphMol/MolStandardize/Tautomer.cpp`
+  with its transform list (`TautomerCatalog/tautomerTransforms.in`, derived
+  from Sitzmann et al., J. Comput. Aided Mol. Des. 2010, 24, 521-551) and
+  its scoring terms (Copyright (C) 2018-2021 Susan H. Leung, Greg Landrum
+  and other RDKit contributors).
 - The E-state atom types and indices of `src/mordred/estate.zig` and
   `src/mordred/moe.zig` are those of `rdkit/Chem/EState` (`AtomTypes.py`,
   `EState.py`, `EState_VSA.py`).

@@ -300,6 +300,51 @@ SELECT mol_to_cxsmiles(mol_from_ctab(mol_to_ctab('CO'::mol))) AS with_coordinate
  CO |(1.5,0,;0,0,)| | C[C@H](N)C(=O)O
 (1 row)
 
+-- 3D: thirteen atoms with the hydrogens, the stereo kept, the same every time.
+SELECT split_part(mol_embed(m), E'\n', 4) AS counts, mol_from_ctab(mol_embed(m)) = m AS same_molecule,
+       mol_embed(m, 7) = mol_embed(m, 7) AS repeatable, mol_embed(m, 7) <> mol_embed(m, 8) AS seeded
+FROM (VALUES ('C[C@H](N)C(=O)O'::mol)) v(m);
+                 counts                  | same_molecule | repeatable | seeded 
+-----------------------------------------+---------------+------------+--------
+  13 12  0  0  1  0  0  0  0  0999 V2000 | t             | t          | t
+(1 row)
+
+SELECT mol_embed(repeat('C', 151)::mol);
+ERROR:  molecule has more than 150 atoms, too many to embed here
+SELECT mol_cleanup(m) AS cleanup, mol_disconnect_metals(m) AS metals, mol_remove_fragments(mol_cleanup(m)) AS desalted,
+       mol_parent(m, 'fragment') AS fragment, mol_parent(m, 'charge') AS charge,
+       mol_parent(m, 'fragment', skip_standardize => true) AS skipped
+FROM (VALUES ('CC(=O)O[Na].O'::mol)) v(m);
+      cleanup       |       metals       |  desalted  |  fragment  | charge  |    skipped    
+--------------------+--------------------+------------+------------+---------+---------------
+ CC([O-])=O.O.[Na+] | CC([O-])=O.O.[Na+] | CC([O-])=O | CC([O-])=O | CC(=O)O | CC(=O)[O][Na]
+(1 row)
+
+SELECT mol_parent('[13CH3][C@H](N)C(=O)[O-].[Na+]'::mol, k) FROM unnest(ARRAY['isotope', 'stereo', 'tautomer', 'super']) k;
+         mol_parent         
+----------------------------
+ C[C@H](N)C([O-])=O.[Na+]
+ [13CH3]C(N)C([O-])=O.[Na+]
+ [13CH3]C(N)C([O-])=O.[Na+]
+ CC(N)C(=O)O
+(4 rows)
+
+SELECT mol_parent('CCO'::mol, 'grand');
+ERROR:  unknown parent "grand"
+SELECT mol_reionize('C1=C(C=CC(=C1)[S]([O-])=O)[S](O)(=O)=O'::mol), mol_canonical_tautomer('Oc1ccccn1'::mol);
+         mol_reionize          | mol_canonical_tautomer 
+-------------------------------+------------------------
+ [O-]S(=O)(=O)c1ccc(cc1)S(=O)O | O=c1cccc[nH]1
+(1 row)
+
+SELECT mol_tautomers('Oc1ccccn1'::mol);
+ mol_tautomers 
+---------------
+ O=C1CC=CC=N1
+ O=c1cccc[nH]1
+ Oc1ccccn1
+(3 rows)
+
 SELECT mol_normalize('C[N+](C)(C)[O-]'::mol) AS n_oxide, mol_normalize('CS(C)=O'::mol) AS sulfoxide, mol_normalize('CN(=O)=O'::mol) AS nitro;
      n_oxide     |  sulfoxide   |     nitro     
 -----------------+--------------+---------------

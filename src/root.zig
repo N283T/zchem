@@ -52,6 +52,7 @@ pub const ccd = @import("ccd.zig");
 pub const serialize = @import("serialize.zig");
 pub const svg = @import("svg.zig");
 pub const standardize = @import("standardize.zig");
+pub const tautomer = @import("tautomer.zig");
 pub const cxsmiles = @import("cxsmiles.zig");
 pub const reaction = @import("reaction.zig");
 pub const scaffold = @import("scaffold.zig");
@@ -59,6 +60,8 @@ pub const topological = @import("topological.zig");
 pub const qed = @import("qed.zig");
 pub const gasteiger = @import("gasteiger.zig");
 pub const surface = @import("surface.zig");
+pub const forcefield = @import("forcefield.zig");
+pub const embed = @import("embed.zig");
 pub const mordred = @import("mordred.zig");
 pub const mcs = @import("mcs.zig");
 

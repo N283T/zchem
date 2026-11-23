@@ -45,6 +45,9 @@ def mordred_names() -> list[str]:
     return [lib.zchem_mordred_name(i).decode() for i in range(lib.zchem_mordred_count())]
 
 
+_PARENTS = ("fragment", "charge", "isotope", "stereo", "tautomer", "super")
+
+
 class BondOrder(IntEnum):
     ZERO = 0
     SINGLE = 1
@@ -355,6 +358,77 @@ class Mol:
     def charge_parent(self) -> Mol:
         """The largest fragment, neutralized."""
         return Mol(lib.zchem_mol_charge_parent(self._handle))
+
+    def embed(self, *, seed: int = 42, conformers: int = 1, optimize: bool = True) -> Mol:
+        """A 3D conformer: a new molecule with the hydrogens as atoms (after
+        the atoms of this one) and 3D coordinates that have its stereo.
+        Distance geometry followed by UFF; the same seed gives the same
+        coordinates, and of several `conformers` the one of lowest UFF
+        energy is returned. Raises ZchemError when none is found."""
+        return Mol(lib.zchem_mol_embed(self._handle, seed, conformers, 0 if optimize else 1, None))
+
+    def add_hs(self) -> None:
+        """Makes every implicit hydrogen an atom, in place; coordinates are dropped."""
+        _check(lib.zchem_mol_add_hs(self._handle))
+
+    def uff_energy(self) -> float:
+        """UFF energy in kcal/mol; needs explicit hydrogens and 3D
+        coordinates, as `embed` returns them."""
+        out = ctypes.c_double()
+        _check(lib.zchem_mol_uff_energy(self._handle, ctypes.byref(out)))
+        return out.value
+
+    def uff_optimize(self, *, max_iterations: int = 200) -> tuple[bool, float]:
+        """Moves the atoms to a nearby minimum of the UFF energy, in place.
+        Returns whether it converged and the final energy."""
+        out = ctypes.c_double()
+        status = lib.zchem_mol_uff_optimize(self._handle, max_iterations, ctypes.byref(out))
+        _check(status)
+        return status == 0, out.value
+
+    def cleanup(self) -> Mol:
+        """RDKit's `Cleanup`: metals disconnected, functional groups
+        normalized, acids reionized."""
+        return Mol(lib.zchem_mol_standardize(self._handle, 0))
+
+    def disconnect_metals(self) -> Mol:
+        """Bonds between metals and non-metals cut, with the charges that go
+        with it (RDKit's MetalDisconnector)."""
+        return Mol(lib.zchem_mol_standardize(self._handle, 1))
+
+    def reionize(self) -> Mol:
+        """Protons moved so that the strongest acids are the ionized ones
+        (RDKit's Reionizer)."""
+        return Mol(lib.zchem_mol_standardize(self._handle, 2))
+
+    def remove_fragments(self) -> Mol:
+        """Salt and solvent fragments removed by RDKit's pattern list; the
+        last fragment always stays."""
+        return Mol(lib.zchem_mol_standardize(self._handle, 3))
+
+    def canonical_tautomer(self) -> Mol:
+        """The tautomer RDKit's `TautomerEnumerator.Canonicalize` scores highest."""
+        return Mol(lib.zchem_mol_standardize(self._handle, 4))
+
+    def parent(self, kind: str, *, skip_standardize: bool = False) -> Mol:
+        """One of RDKit's parents: `fragment`, `charge`, `isotope`, `stereo`,
+        `tautomer` or `super`. The clean-up runs first unless
+        `skip_standardize` is set."""
+        if kind not in _PARENTS:
+            raise ValueError(f"unknown parent {kind!r}; one of {', '.join(_PARENTS)}")
+        which = 5 + _PARENTS.index(kind) + (0x100 if skip_standardize else 0)
+        return Mol(lib.zchem_mol_standardize(self._handle, which))
+
+    def tautomers(self) -> list[Mol]:
+        """The tautomers RDKit's `TautomerEnumerator` finds, in the order of
+        their canonical SMILES. The enumeration stops at 1000 tautomers."""
+        handles = ctypes.POINTER(ctypes.c_void_p)()
+        count = lib.zchem_mol_tautomers(self._handle, ctypes.byref(handles), None)
+        _check(count)
+        try:
+            return [Mol(handles[i]) for i in range(count)]
+        finally:
+            lib.zchem_free(ctypes.cast(handles, ctypes.c_void_p))
 
     def murcko_scaffold(self, *, generic: bool = False) -> Mol:
         """Ring systems and the linkers between them; `generic` makes every

@@ -125,6 +125,28 @@ int zchem_mol_cip_labels(zchem_mol *mol, char *atoms, char *bonds);
  * first; the molecule itself is not changed. */
 char *zchem_mol_to_svg(zchem_mol *mol, const uint32_t *highlight, size_t n_highlight);
 
+/* --- 3D coordinates ------------------------------------------------------ */
+
+#define ZCHEM_EMBED_NO_OPTIMIZE 1 /* leave the conformer as distance geometry gives it */
+/* A 3D conformer as a new molecule: the atoms of the input in their order,
+ * then its hydrogens as atoms, with 3D coordinates that have the stereo of
+ * the input. Distance geometry followed by UFF; the same seed gives the same
+ * coordinates. With conformers > 1 the one of lowest UFF energy is returned.
+ * *energy (may be NULL) receives the UFF energy in kcal/mol, NaN when the
+ * conformer was not optimized (an atom UFF has no type for). NULL when no
+ * conformer was found. */
+zchem_mol *zchem_mol_embed(const zchem_mol *mol, uint64_t seed, uint32_t conformers, int flags, double *energy);
+/* Makes every implicit hydrogen an atom, in place, after the existing atoms;
+ * coordinates are dropped. 0 on success. */
+int zchem_mol_add_hs(zchem_mol *mol);
+/* UFF energy in kcal/mol of a molecule with explicit hydrogens and 3D
+ * coordinates (as zchem_mol_embed returns). 0 on success. */
+int zchem_mol_uff_energy(zchem_mol *mol, double *out);
+/* Moves the atoms to a nearby minimum of the UFF energy. Returns 0 when
+ * converged, 1 when max_iterations were not enough (call again to go on),
+ * -1 on error; *energy (may be NULL) receives the final energy. */
+int zchem_mol_uff_optimize(zchem_mol *mol, uint32_t max_iterations, double *energy);
+
 /* --- standardization ---------------------------------------------------- */
 
 enum {
@@ -154,8 +176,35 @@ zchem_mol *zchem_mol_murcko_scaffold(const zchem_mol *mol, int generic);
 /* A copy with functional groups in their conventional form (nitro groups,
  * sulfoxides, separated charges ...): RDKit's Normalizer. */
 zchem_mol *zchem_mol_normalize(const zchem_mol *mol);
-/* The largest fragment, neutralized. */
+/* The largest fragment, neutralized (RDKit's ChargeParent with
+ * skipStandardize; see ZCHEM_STD_CHARGE_PARENT for the one with clean-up). */
 zchem_mol *zchem_mol_charge_parent(const zchem_mol *mol);
+
+typedef enum zchem_standardization {
+    ZCHEM_STD_CLEANUP = 0,            /* RDKit's Cleanup: metals disconnected, groups
+                                       * normalized, acids reionized */
+    ZCHEM_STD_DISCONNECT_METALS = 1,  /* MetalDisconnector */
+    ZCHEM_STD_REIONIZE = 2,           /* Reionizer: the strongest acids ionized first */
+    ZCHEM_STD_REMOVE_FRAGMENTS = 3,   /* FragmentRemover: salts and solvents */
+    ZCHEM_STD_CANONICAL_TAUTOMER = 4, /* TautomerEnumerator.Canonicalize */
+    ZCHEM_STD_FRAGMENT_PARENT = 5,    /* the parents, each after the clean-up */
+    ZCHEM_STD_CHARGE_PARENT = 6,
+    ZCHEM_STD_ISOTOPE_PARENT = 7,
+    ZCHEM_STD_STEREO_PARENT = 8,
+    ZCHEM_STD_TAUTOMER_PARENT = 9,
+    ZCHEM_STD_SUPER_PARENT = 10
+} zchem_standardization;
+/* Or'ed to a parent: without the clean-up first (RDKit's skipStandardize). */
+#define ZCHEM_STD_SKIP_CLEANUP 0x100
+/* One step of RDKit's rdMolStandardize, or one of its parents, as a new
+ * molecule. */
+zchem_mol *zchem_mol_standardize(const zchem_mol *mol, int which);
+/* The tautomers RDKit's TautomerEnumerator finds, in the order of their
+ * canonical SMILES. Returns their number, or -1; *out receives a malloc'ed
+ * array of handles as zchem_mol_fragments gives. *truncated (may be NULL)
+ * is set to 1 when the enumeration stopped at one of its limits (1000
+ * tautomers, 1000 transform matches). */
+long zchem_mol_tautomers(const zchem_mol *mol, zchem_mol ***out, int *truncated);
 /* Drop all stereo marks, or all isotope labels, in place. 0 on success. */
 int zchem_mol_remove_stereo(zchem_mol *mol);
 int zchem_mol_remove_isotopes(zchem_mol *mol);

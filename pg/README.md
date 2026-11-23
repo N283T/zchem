@@ -74,12 +74,17 @@ used as a pattern. Stereochemistry of the pattern counts only with
 - Conversion: `mol_from_smiles`, `try_mol_from_smiles`,
   `mol_from_rdkit_smiles` (SMILES written by RDKit), `mol_to_smiles(mol,
   canonical, isomeric)`, `mol_from_ctab`, `try_mol_from_ctab`,
-  `mol_to_ctab(mol, v3000)`, `mol_to_svg(mol [, qmol | mol])` (a drawing,
+  `mol_to_ctab(mol, v3000)`, `mol_embed(mol, seed)` (a 3D conformer with
+  explicit hydrogens as a Mol block), `mol_to_svg(mol [, qmol | mol])` (a drawing,
   with the atoms a pattern matches marked), `qmol_from_smarts`, `is_valid_smiles`,
   `is_valid_ctab`, `is_valid_smarts`
 - Standardization: `mol_fragments(mol)` (one row per connected component),
   `mol_largest_fragment(mol, prefer_organic, heavy_atoms_only)`, `mol_uncharge(mol, force)`, `mol_normalize(mol)`, `mol_charge_parent(mol)`,
-  `mol_remove_stereo`, `mol_remove_isotopes`. A unique index on
+  `mol_remove_stereo`, `mol_remove_isotopes`; RDKit's clean-up and its steps
+  (`mol_cleanup`, `mol_disconnect_metals`, `mol_reionize`, `mol_remove_fragments`),
+  its parents (`mol_parent(mol, kind, skip_standardize)` with kind `fragment`,
+  `charge`, `isotope`, `stereo`, `tautomer` or `super`) and tautomers
+  (`mol_canonical_tautomer(mol)`, `mol_tautomers(mol)` with one row each). A unique index on
   `mol_charge_parent(m)` treats salt forms and charge states of one compound
   as the same entry
 - Reactions: `mol_react(mol, reaction)` and `mol_react(mol, mol, reaction)`
