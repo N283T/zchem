@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="603" height="157" viewBox="0.00 0.00 602.82 156.65">
+<svg x="0.00" y="39.51" width="99.86" height="98.99" viewBox="0 0 99.86 98.99">
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="1.62" stroke-linecap="round">
+<line x1="72.46" y1="14.00" x2="54.46" y2="45.18"/>
+<line x1="54.46" y1="41.72" x2="26.82" y2="41.72"/>
+<line x1="54.46" y1="48.63" x2="26.82" y2="48.63"/>
+<line x1="54.46" y1="45.18" x2="68.29" y2="69.12"/>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="14.4">
+<text x="22.93" y="50.36" text-anchor="end" fill="#d6291f">O</text>
+<text x="68.00" y="81.54" text-anchor="start" fill="#d6291f">OH</text>
+</g>
+</svg>
+<svg x="128.66" y="61.69" width="103.75" height="54.64" viewBox="0 0 103.75 54.64">
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="1.62" stroke-linecap="round">
+<line x1="34.63" y1="27.82" x2="58.57" y2="14.00"/>
+<line x1="58.57" y1="14.00" x2="89.75" y2="32.00"/>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="14.4">
+<text x="31.86" y="37.18" text-anchor="end" fill="#d6291f">HO</text>
+</g>
+</svg>
+<svg x="257.28" y="0.00" width="76.25" height="83.61" viewBox="0 0 108.93 119.44">
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="1.62" stroke-linecap="round">
+<line x1="54.46" y1="88.45" x2="54.46" y2="69.15"/>
+<line x1="46.11" y1="57.34" x2="26.82" y2="57.34"/>
+<line x1="46.11" y1="64.26" x2="26.82" y2="64.26"/>
+<line x1="62.82" y1="64.26" x2="82.11" y2="64.26"/>
+<line x1="62.82" y1="57.34" x2="82.11" y2="57.34"/>
+<line x1="54.46" y1="52.45" x2="54.46" y2="33.15"/>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="14.4">
+<text x="50.00" y="101.98" text-anchor="start" fill="#d6291f">OH</text>
+<text x="50.00" y="65.98" text-anchor="start" fill="#a8820a">S</text>
+<text x="22.93" y="65.98" text-anchor="end" fill="#d6291f">O</text>
+<text x="86.00" y="65.98" text-anchor="start" fill="#d6291f">O</text>
+<text x="50.00" y="29.98" text-anchor="start" fill="#d6291f">OH</text>
+</g>
+</svg>
+<svg x="358.40" y="40.67" width="151.45" height="96.67" viewBox="0 0 151.45 96.67">
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="1.62" stroke-linecap="round">
+<line x1="137.45" y1="82.67" x2="109.14" y2="60.44"/>
+<line x1="112.56" y1="60.93" x2="116.48" y2="33.56"/>
+<line x1="105.72" y1="59.95" x2="109.64" y2="32.58"/>
+<line x1="109.14" y1="60.44" x2="83.48" y2="70.73"/>
+<line x1="69.16" y1="68.68" x2="47.41" y2="51.60"/>
+<line x1="47.41" y1="51.60" x2="14.00" y2="65.00"/>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="14.4">
+<text x="109.78" y="29.98" text-anchor="start" fill="#d6291f">O</text>
+<text x="80.19" y="79.02" text-anchor="end" fill="#d6291f">O</text>
+</g>
+</svg>
+<svg x="538.65" y="65.29" width="64.17" height="47.44" viewBox="0 0 64.17 47.44">
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="1.62" stroke-linecap="round">
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="14.4">
+<text x="37.21" y="29.98" text-anchor="end" fill="#d6291f">H<tspan font-size="10.1" dy="3.2">2</tspan><tspan dy="-3.2">​</tspan>O</text>
+</g>
+</svg>
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="2.27" stroke-linecap="round" stroke-linejoin="round">
+<line x1="241.40" y1="89.01" x2="344.00" y2="89.01"/>
+<polygon points="349.40,89.01 338.60,84.47 338.60,93.54"/>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="21.6" text-anchor="middle" fill="#1a1a1a">
+<text x="114.26" y="96.57">+</text>
+<text x="524.25" y="96.57">+</text>
+</g>
+<text x="301.41" y="145.11" font-family="Helvetica, Arial, sans-serif" font-size="15.1" text-anchor="middle" fill="#1a1a1a">Fischer_esterification</text>
+</svg>

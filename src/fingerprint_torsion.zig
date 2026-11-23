@@ -29,6 +29,9 @@ pub const Options = struct {
     /// Count bounds for count simulation in `bits`; null folds each torsion
     /// into one bit.
     count_bounds: ?[]const u32 = &fingerprint.default_count_bounds,
+    /// Pi electrons of each atom, used instead of perceiving them (see
+    /// `fingerprint_atompair.Options.pi_electrons`).
+    pi_electrons: ?[]const u32 = null,
 };
 
 /// The atom codes along a path, made independent of its direction: the
@@ -57,6 +60,7 @@ fn forEachTorsion(allocator: Allocator, mol: *Mol, options: Options, sink: anyty
 
     var context = try atom_pair.CodeContext.init(allocator, mol, options.include_chirality);
     defer context.deinit();
+    context.pi_electrons = options.pi_electrons;
     const atom_codes = try allocator.alloc(u32, n);
     defer allocator.free(atom_codes);
     // `getAtomCode - 2` (the torsion correction), wrapping like the C++.
