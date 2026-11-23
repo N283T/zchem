@@ -104,6 +104,8 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`.
 - `scripts/bench.py` — throughput against RDKit
 - `scripts/stress.py` — time and peak memory on pathological SMILES families
   at growing sizes (worst-case scaling), with an order-independence check
+- `scripts/fuzz_dummies.py` — order independence on SMILES with atoms
+  replaced by `*` (aromatic rings through dummy atoms)
 - `scripts/compare_ccd_inchi.py` — ground-truth check against InChI stored in the CCD
 - `scripts/compare_substruct.py` — differential test of substructure search
   against RDKit over the SMARTS collections RDKit ships
@@ -146,6 +148,17 @@ the expected differences (metal complexes, stereo) are described in
 `docs/rdkit-differences.md`. `crippen_logp` and `crippen_mr` must stay at 0.
 `fp_pattern`, `fp_rdkit` and `fp_maccs` may only list the metal complexes
 that `fp_bits` lists (9 on the CCD), plus one polyoxovanadate for `fp_rdkit`.
+
+```bash
+uv run scripts/fuzz_dummies.py work/ccd_openeye.smi
+uv run scripts/fuzz_dummies.py work/ccd_openeye.smi --any --per 5 --max 5 --seed 7
+```
+
+`order_dependent` must stay at 0. `unreadable` is 0 for the first run and 1
+for the second (a cyclopentadienyl ruthenium complex whose canonical SMILES
+zchem cannot read, with or without the dummies; see known gaps in
+`docs/rdkit-differences.md`). How dummy atoms in aromatic rings are read is
+described there under "Dummy atoms in aromatic rings".
 
 ```bash
 uv run scripts/compare_substruct.py work/ccd_openeye.smi --rdkit-src ~/ghq/github.com/rdkit/rdkit

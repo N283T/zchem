@@ -468,6 +468,54 @@ Below that size the values are RDKit's to the last bit of the double: the
 contributions are added in the same order. `zchem desc` prints four
 decimals; see the note on rounding under known gaps.
 
+### Dummy atoms in aromatic rings
+
+A dummy atom (`*`) has no valence, so nothing says whether it carries a
+double bond, and an aromatic ring through one has Kekule structures that
+differ in more than the usual way. RDKit kekulizes in atom order, counts a
+dummy that received a double bond as one electron and at most one other
+dummy per ring as one or two, and so reads the same molecule differently
+from different SMILES: `*1cnccc1c2*nc*2`, written by RDKit in random atom
+orders and read again, comes back as `*1cn*c1-c1*cncc1`,
+`*1=CN=*C1c1*cncc1` or `*1C=N*C1c1*cncc1`. zchem did the same. Its rules now
+depend on the molecule alone:
+
+- **Reading.** A bond without a symbol between `*` and an aromatic atom is
+  aromatic, like one between two aromatic atoms (RDKit reads a single bond
+  and lets kekulization change it). The carbon of `*c*` in a ring therefore
+  has one hydrogen, not two: `*1c*ccc1` is an aromatic ring in zchem and
+  `*1C=CC=*C1`, with a CH2 group, in RDKit (and `*n*` is `[nH]` there).
+  Outside a ring the bond becomes single, as in `*c1ccccc1`. A bond between
+  two dummies is single unless written `:`.
+- **Kekulization.** Only aromatic bonds can become double. A dummy takes a
+  double bond when the other atoms cannot be paired up among themselves,
+  and never on top of a multiple bond it already has. RDKit instead decides
+  by the rings a dummy is in whether it may take one, and rejects some
+  SMILES zchem reads (`*1*c2c3c(*1)CCN3C(=O)CC2`; 61 of 40,000 mutated CCD
+  SMILES, none the other way round). No SMILES of that set that zchem read
+  before is rejected now.
+- **Aromaticity.** A dummy counts as one electron if it has a ring double
+  bond in every Kekule structure (the atoms with a ring double bond cannot
+  be paired up without it), and as one or two, whichever fits, otherwise,
+  however many such dummies a ring has. Which dummy has the double bond in
+  the structure at hand is not looked at. With one dummy in the molecule
+  this gives RDKit's result (the same number of aromatic atoms in each of
+  19,403 CCD SMILES with one aromatic atom replaced by `*`). With more,
+  zchem finds aromatic rings RDKit leaves alone: `C1=C*C=C*1` is
+  `*1cc*cc1`, and the middle ring of `c1ccc2*c3ccccc3*c2c1` is aromatic. Of
+  20,597 such SMILES with two or three dummies, 6,465 have more aromatic
+  atoms in zchem and 3 fewer (two of them through RDKit's `[nH]` between
+  two dummies, which completes a ring there).
+- **Writing.** A single bond in a ring between a dummy and an aromatic atom
+  is written `-` (`*-1CCc2ccccc12`), since it would be read as aromatic
+  otherwise.
+
+What is still not decided by the molecule is which Kekule structure a
+lower-case SMILES gets where its ring turns out not to be aromatic and has
+several (`Cc1ccc*c*1`, a seven-membered ring); that is no different for a
+ring without dummies, such as a substituted pentalene. Once written by
+zchem the double bonds are explicit.
+
 ### Stricter SMILES syntax
 
 zchem rejects an aromatic bond written with `:` outside a ring (`CC:C`),
@@ -777,6 +825,12 @@ same throughout. No zchem result depends on the atom order.
   macrocycle of a cyclodextrin can be traced 2^n ways) only some are
   reported. Canonicalization does not depend on this, but aromaticity
   perception of such macrocycles could in principle depend on atom order.
+- A five-membered carbon ring with cumulated double bonds, bound to a metal
+  through every atom, is written as an aromatic ring that the reader cannot
+  kekulize: `[Ru]7891([CH]2=[CH]7[CH]8=C9=[CH]12)` gives
+  `[cH]1->2[cH]->3[cH]->4[cH]->5[cH]1->[Ru]2345` (five `[cH]` from four CH
+  and one C). Found by `scripts/fuzz_dummies.py` in a mutant of HB1, which
+  zchem rejects as it stands in the CCD.
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
