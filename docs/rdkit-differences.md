@@ -51,9 +51,10 @@ Because readers disagree, zchem does not write the construct: the SMILES
 writer arranges the ring closures so that such a centre carries no digit
 (`C[S@+](C1)CCC1C`, not `C[S@+]1CCC(C)C1`). Its output is then read the same
 way by both camps: with it, RDKit derives the InChI stored in the CCD for all
-11 sulfonium and selenonium components where it did not before. Only two
-such centres next to each other in a three- or four-membered ring can still
-end up with a digit.
+11 sulfonium and selenonium components where it did not before. Where two
+such centres share a neighbour or a small ring, one of them can still end up
+with a digit; among the CCD components that happens in two (FSO and the
+metal cluster 82N).
 
 `scripts/compare_rdkit.py` counts inputs that RDKit reads differently for
 this reason as `lonepair`: 28 of the OpenEye SMILES of the CCD and 33 of the
@@ -114,10 +115,15 @@ depends on canonical rank, which differs between the toolkits.
 zchem also converts two cases RDKit rejects as valence errors, both common in
 the Chemical Component Dictionary:
 
-- an ion with a closed shell bonded to a metal: `[Br-][Pt]` becomes
+- an anion with a closed shell bonded to a metal: `[Br-][Pt]` becomes
   `[Br-]->[Pt]` (fluoride is left alone, as RDKit never lets fluorine donate);
-- a double or triple bond from an overvalent atom to a metal: a pyridine
-  nitrogen drawn as `N=[V]` becomes `N->[V]`.
+- a double or triple bond from an overvalent atom to a metal, when the atom
+  is over by at least the order of that bond: a pyridine nitrogen drawn as
+  `N=[V]` becomes `N->[V]`. The bond loses any cis/trans mark.
+
+A double bond whose only substituent on one end is held by a dative bond
+(`CC(N)=[O]->[Fe]`) has no cis/trans in zchem: SMILES has no way to put a
+direction on a dative bond.
 
 ### Building from the CCD
 
@@ -130,15 +136,20 @@ and with the InChI stored for the component (49,613 components, CCD of
 | | components |
 | --- | ---: |
 | both match the stored InChI | 46,970 |
-| both give the same InChI, which is not the stored one | 1,861 |
+| both give the same InChI, which is not the stored one | 1,859 |
 | only ccd2rdmol matches | 121 |
 | only zchem matches | 17 |
 | all three differ | 16 |
-| zchem builds it, ccd2rdmol does not sanitize it | 57 |
-| neither builds it | 209 |
+| zchem builds it, ccd2rdmol does not sanitize it | 53 |
+| ccd2rdmol sanitizes it, zchem rejects it | 2 |
+| neither builds it | 213 |
 | no standard InChI stored | 362 |
 
-There is no component that ccd2rdmol sanitizes and zchem rejects. Where both
+The two components only ccd2rdmol accepts (SIK, UFU) have a nitrogen with
+two single bonds and a double bond to the metal. It is over by one bond, and
+making the double bond dative would take two away; ccd2rdmol does that and
+is left with a divalent nitrogen radical, zchem reports the valence error.
+`zchem ccd --keep-invalid` writes such components as drawn. Where both
 agree with each other but not with the stored InChI, the coordinates and the
 descriptor of the component say different things (stereo present in one and
 not the other, another protonation state, a metal complex).

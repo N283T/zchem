@@ -114,23 +114,23 @@ fn cleanUp(mol: *Mol) void {
     }
 }
 
-/// A non-metal with more bonds than any valence allows, such as the oxygen
-/// of water or a halide ion bound to a metal.
-fn isHypervalentNonMetal(mol: *const Mol, idx: AtomIdx) bool {
+/// How many bonds too many a non-metal has for any of its valences, such
+/// as the oxygen of water or a halide ion bound to a metal. 0 when it fits.
+fn excessValence(mol: *const Mol, idx: AtomIdx) i32 {
     const atom = mol.atoms.items[idx];
-    if (element.isMetal(atom.atomic_num)) return false;
+    if (element.isMetal(atom.atomic_num)) return 0;
     const eff = @as(i32, atom.atomic_num) - atom.formal_charge;
-    if (eff <= 0 or eff > element.max_atomic_num) return false;
+    if (eff <= 0 or eff > element.max_atomic_num) return 0;
     const vals = element.valences(@intCast(eff));
     const max_valence: i32 = vals[vals.len - 1];
     const ev = explicitValence(mol, idx);
-    // An ion with a closed shell, such as bromide, has no bond to give at
+    // An anion with a closed shell, such as bromide, has no bond to give at
     // all; any bond it has to a metal is the ion coordinating.
-    if (max_valence == 0 and vals.len == 1) return ev > 0;
-    if (max_valence <= 0) return false;
-    if (ev > max_valence) return true;
+    if (max_valence == 0 and vals.len == 1 and atom.formal_charge < 0) return ev;
+    if (max_valence <= 0) return 0;
+    if (ev > max_valence) return ev - max_valence;
     const total_degree = @as(i32, @intCast(mol.degree(idx))) + atom.explicit_hs;
-    return ev == max_valence and atom.is_aromatic and total_degree == 4;
+    return @intFromBool(ev == max_valence and atom.is_aromatic and total_degree == 4);
 }
 
 fn canDonate(atomic_num: u8) bool {
@@ -146,38 +146,56 @@ fn dativeCount(mol: *const Mol, idx: AtomIdx) usize {
     return n;
 }
 
-/// Whether `b` is a bond from `idx` to a metal that could be a dative bond
-/// instead. Normally that is a single bond; some dictionaries also draw
-/// double bonds from a ligand atom that has no electrons left for one
-/// (`V=N` to a pyridine nitrogen).
-fn isCovalentToMetal(mol: *const Mol, b: mol_mod.Bond, idx: AtomIdx) bool {
-    return switch (b.order) {
-        .single, .double, .triple => element.isMetal(mol.atoms.items[b.other(idx)].atomic_num),
-        else => false,
-    };
-}
-
-fn hasMetalToFix(mol: *const Mol, idx: AtomIdx) bool {
-    if (!canDonate(mol.atoms.items[idx].atomic_num) or !isHypervalentNonMetal(mol, idx)) return false;
+/// The bond from `idx` to a metal that becomes dative next, or null when
+/// `idx` needs none.
+///
+/// Normally that is a single bond. Some dictionaries also draw a double
+/// bond from a ligand atom that has no electrons left for one (`V=N` to a
+/// pyridine nitrogen); such a bond qualifies only when the atom is over by
+/// at least its order, so that no valence is taken away that the atom is
+/// entitled to. Among the bonds that qualify the highest order goes first,
+/// then the metal with the fewest dative bonds so far, then the highest
+/// canonical rank, so the result does not depend on atom order.
+fn bondToFix(mol: *const Mol, rank: ?[]const u32, idx: AtomIdx) ?mol_mod.BondIdx {
+    if (!canDonate(mol.atoms.items[idx].atomic_num)) return null;
+    const excess = excessValence(mol, idx);
+    if (excess <= 0) return null;
+    var best: ?mol_mod.BondIdx = null;
     for (mol.bondsOf(idx)) |bi| {
         const b = mol.bonds.items[bi];
-        if (isCovalentToMetal(mol, b, idx)) return true;
+        const order: i32 = switch (b.order) {
+            .single => 1,
+            .double => 2,
+            .triple => 3,
+            else => continue,
+        };
+        const metal = b.other(idx);
+        if (order > excess or !element.isMetal(mol.atoms.items[metal].atomic_num)) continue;
+        const ranks = rank orelse return bi;
+        if (best) |cur| {
+            const cur_bond = mol.bonds.items[cur];
+            const cur_metal = cur_bond.other(idx);
+            const cur_order = cur_bond.order.valenceTwice();
+            const nd = dativeCount(mol, metal);
+            const cur_nd = dativeCount(mol, cur_metal);
+            if (b.order.valenceTwice() != cur_order) {
+                if (b.order.valenceTwice() > cur_order) best = bi;
+            } else if (nd < cur_nd or (nd == cur_nd and ranks[metal] > ranks[cur_metal])) best = bi;
+        } else best = bi;
     }
-    return false;
+    return best;
 }
 
-/// Turns one bond from each overvalent non-metal to a metal into a dative
-/// bond, following the IUPAC picture of ligand-to-metal coordination:
-/// `[OH2][Ca+2]` becomes `[OH2]->[Ca+2]`. With several metals to choose
-/// from, the one with the fewest dative bonds so far is taken, then the
-/// highest canonical rank, so the result does not depend on atom order.
+/// Turns bonds from overvalent non-metals to metals into dative bonds,
+/// following the IUPAC picture of ligand-to-metal coordination:
+/// `[OH2][Ca+2]` becomes `[OH2]->[Ca+2]`. `bondToFix` says which bond goes.
 ///
 /// Unlike RDKit, which converts one bond per atom and call, this repeats
 /// until the atom is no longer overvalent, so sanitizing is idempotent.
 fn cleanUpOrganometallics(allocator: Allocator, mol: *Mol) Allocator.Error!void {
     var needed = false;
     for (0..mol.numAtoms()) |i| {
-        if (hasMetalToFix(mol, @intCast(i))) {
+        if (bondToFix(mol, null, @intCast(i)) != null) {
             needed = true;
             break;
         }
@@ -196,39 +214,21 @@ fn cleanUpOrganometallics(allocator: Allocator, mol: *Mol) Allocator.Error!void 
         // Keep converting until the atom fits its valence: stopping after one
         // bond (as RDKit does) would convert another each time the molecule
         // is read again.
-        while (hasMetalToFix(mol, idx)) convertOne(mol, rank, idx);
+        while (bondToFix(mol, rank, idx)) |bi| convert(mol, idx, bi);
     }
     // Dative bonds do not count for ring perception, so the rings found
     // above (for the ranking) are no longer right.
     mol.invalidateRings();
 }
 
-fn convertOne(mol: *Mol, rank: []const u32, idx: AtomIdx) void {
-    {
-        var best: ?mol_mod.BondIdx = null;
-        for (mol.bondsOf(idx)) |bi| {
-            const b = mol.bonds.items[bi];
-            const metal = b.other(idx);
-            if (!isCovalentToMetal(mol, b, idx)) continue;
-            if (best) |cur| {
-                const cur_bond = mol.bonds.items[cur];
-                const cur_metal = cur_bond.other(idx);
-                // The bond that costs the atom most valence goes first.
-                const order = b.order.valenceTwice();
-                const cur_order = cur_bond.order.valenceTwice();
-                const nd = dativeCount(mol, metal);
-                const cur_nd = dativeCount(mol, cur_metal);
-                if (order != cur_order) {
-                    if (order > cur_order) best = bi;
-                } else if (nd < cur_nd or (nd == cur_nd and rank[metal] > rank[cur_metal])) best = bi;
-            } else best = bi;
-        }
-        const b = &mol.bonds.items[best.?];
-        const metal = b.other(idx);
-        b.order = .dative;
-        b.begin = idx;
-        b.end = metal;
-    }
+fn convert(mol: *Mol, idx: AtomIdx, bi: mol_mod.BondIdx) void {
+    const b = &mol.bonds.items[bi];
+    const metal = b.other(idx);
+    b.order = .dative;
+    b.begin = idx;
+    b.end = metal;
+    // A double bond that turns out to be a dative bond has no cis/trans.
+    b.stereo = .none;
 }
 
 /// After aromaticity perception an aromatic atom is only filled up to its
@@ -315,6 +315,36 @@ test "closed-shell ions bound to metals become donors" {
     var c = try parseRaw(testing.allocator, "[Cl-]C", null);
     defer c.deinit();
     try testing.expectError(error.InvalidValence, sanitize(testing.allocator, &c, null));
+}
+
+test "dative conversion takes no more valence than the atom is over by" {
+    const write = @import("smiles_writer.zig").write;
+    const cases = [_][2][]const u8{
+        .{ "[V]=[O][V]", "[V]=[O]->[V]" },
+        .{ "[W]#[C](C)[Fe]", "C[C](->[Fe])#[W]" },
+    };
+    for (cases) |case| {
+        var m = try parseRaw(testing.allocator, case[0], null);
+        defer m.deinit();
+        try sanitize(testing.allocator, &m, null);
+        const out = try write(testing.allocator, &m, .{});
+        defer testing.allocator.free(out);
+        try testing.expectEqualStrings(case[1], out);
+    }
+    // A converted double bond loses its cis/trans mark.
+    var st = try parseRaw(testing.allocator, "C/[N](F)(F)=[V]/Cl", null);
+    defer st.deinit();
+    @import("stereo.zig").assignBondStereoFromDirections(&st);
+    try sanitize(testing.allocator, &st, null);
+    for (st.bonds.items) |b| try testing.expectEqual(mol_mod.BondStereo.none, b.stereo);
+
+    // Over by one with only a double bond to give: left alone, and invalid.
+    var m = try parseRaw(testing.allocator, "CN(C)=[V]", null);
+    defer m.deinit();
+    try testing.expectError(error.InvalidValence, sanitize(testing.allocator, &m, null));
+    var ar = try parseRaw(testing.allocator, "[Ar][Pt]", null);
+    defer ar.deinit();
+    try testing.expectError(error.InvalidValence, sanitize(testing.allocator, &ar, null));
 }
 
 test "a double bond from an overvalent atom to a metal becomes dative" {

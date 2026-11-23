@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const valence = @import("valence.zig");
 const coord_stereo = @import("coord_stereo.zig");
+const element = @import("element.zig");
 const hydrogens = @import("hydrogens.zig");
 const sanitize_mod = @import("sanitize.zig");
 const stereo = @import("stereo.zig");
@@ -51,8 +52,7 @@ pub const HydrogenModel = enum {
 };
 
 pub const Diagnostic = struct {
-    /// Offending row of the atom table for chemistry errors, counted without
-    /// the hydrogens that were folded away.
+    /// Offending row of the atom table.
     atom: ?AtomIdx = null,
     /// Offending row of the bond table for errors in the tables.
     bond: ?usize = null,
@@ -73,6 +73,10 @@ pub const Options = struct {
     sanitize: bool = true,
     /// Fold ordinary hydrogen atoms into hydrogen counts.
     remove_hs: bool = true,
+    /// Receives, for each atom of the molecule, its row in the atom table.
+    /// The rows of hydrogens that were folded away are absent. The caller
+    /// owns the slice, allocated with the allocator given to `build`.
+    rows: ?*[]AtomIdx = null,
     diagnostic: ?*Diagnostic = null,
 };
 
@@ -86,6 +90,8 @@ pub const TableError = error{
     /// `Options.coords` or `Options.coords_known` does not have one entry
     /// per atom, or a position is not finite.
     InvalidCoordinates,
+    /// An atomic number beyond the periodic table.
+    UnknownElement,
 };
 
 pub const Error = TableError || sanitize_mod.SanitizeError;
@@ -106,7 +112,11 @@ pub const PerceiveOptions = struct {
     wedges: ?[]const Wedge = null,
     /// Which atoms have a real position; null when all do.
     coords_known: ?[]const bool = null,
-    /// Receives the offending atom and a message.
+    /// One entry per atom, kept in step when hydrogens are removed; see
+    /// `hydrogens.removeHsTracked`.
+    origin: ?[]AtomIdx = null,
+    /// Receives the offending atom, numbered as the molecule is at that
+    /// point, and a message.
     atom: ?*?AtomIdx = null,
     message: ?*[]const u8 = null,
 };
@@ -134,7 +144,7 @@ pub fn perceive(allocator: Allocator, m: *Mol, options: PerceiveOptions) sanitiz
         if (options.coords_known) |known| dropStereoAtUnknownPositions(m, known);
     }
 
-    if (options.remove_hs) try hydrogens.removeHs(m);
+    if (options.remove_hs) _ = try hydrogens.removeHsTracked(m, options.origin);
     var sdiag: sanitize_mod.Diagnostic = .{};
     sanitize_mod.sanitize(allocator, m, &sdiag) catch |err| {
         if (options.atom) |a| a.* = sdiag.atom;
@@ -142,6 +152,8 @@ pub fn perceive(allocator: Allocator, m: *Mol, options: PerceiveOptions) sanitiz
         return err;
     };
     try stereo.cleanup(allocator, m);
+    // A hydrogen kept to carry a cis/trans mark that clean-up then removed.
+    if (options.remove_hs) _ = try hydrogens.removeHsTracked(m, options.origin);
 }
 
 fn knowsNeighbors(m: *const Mol, known: []const bool, atom: AtomIdx) bool {
@@ -172,7 +184,11 @@ pub fn build(allocator: Allocator, atoms: []const AtomSpec, bonds: []const BondS
     var m = Mol.init(allocator);
     errdefer m.deinit();
 
-    for (atoms) |spec| {
+    for (atoms, 0..) |spec, i| {
+        if (spec.atomic_num > element.max_atomic_num) {
+            if (options.diagnostic) |d| d.* = .{ .atom = @intCast(i), .message = "atomic number beyond the periodic table" };
+            return error.UnknownElement;
+        }
         _ = try m.addAtom(.{
             .atomic_num = spec.atomic_num,
             .formal_charge = spec.formal_charge,
@@ -201,9 +217,18 @@ pub fn build(allocator: Allocator, atoms: []const AtomSpec, bonds: []const BondS
             m.atoms.items[spec.end].is_aromatic = true;
         }
     }
+    if (options.coords_known) |known| {
+        if (known.len != atoms.len or options.coords == null) {
+            if (options.diagnostic) |d| d.* = .{ .message = "coords_known needs coords and one entry per atom" };
+            return error.InvalidCoordinates;
+        }
+    }
+    var partial = false;
+    if (options.coords_known) |known| {
+        for (known) |k| partial = partial or !k;
+    }
     if (options.coords) |coords| {
         var valid = coords.len == atoms.len;
-        if (options.coords_known) |known| valid = valid and known.len == atoms.len;
         if (valid) {
             for (coords) |c| {
                 for (c) |x| valid = valid and std.math.isFinite(x);
@@ -213,21 +238,34 @@ pub fn build(allocator: Allocator, atoms: []const AtomSpec, bonds: []const BondS
             if (options.diagnostic) |d| d.* = .{ .message = "coordinates need one finite position per atom" };
             return error.InvalidCoordinates;
         }
-        try m.setCoords(coords, true);
+        // Placeholder positions are of no use without the perception that
+        // knows which they are.
+        if (options.sanitize or !partial) try m.setCoords(coords, true);
     }
-    if (!options.sanitize) return m;
 
-    var atom: ?AtomIdx = null;
-    var message: []const u8 = "";
-    perceive(allocator, &m, .{
-        .remove_hs = options.remove_hs,
-        .coords_known = if (options.coords != null) options.coords_known else null,
-        .atom = &atom,
-        .message = &message,
-    }) catch |err| {
-        if (options.diagnostic) |d| d.* = .{ .atom = atom, .message = message };
-        return err;
-    };
+    const origin = try allocator.alloc(AtomIdx, atoms.len);
+    var origin_owned = true;
+    defer if (origin_owned) allocator.free(origin);
+    for (origin, 0..) |*o, i| o.* = @intCast(i);
+
+    if (options.sanitize) {
+        var atom: ?AtomIdx = null;
+        var message: []const u8 = "";
+        perceive(allocator, &m, .{
+            .remove_hs = options.remove_hs,
+            .coords_known = if (partial) options.coords_known else null,
+            .origin = origin,
+            .atom = &atom,
+            .message = &message,
+        }) catch |err| {
+            if (options.diagnostic) |d| d.* = .{ .atom = if (atom) |a| origin[a] else null, .message = message };
+            return err;
+        };
+    }
+    if (options.rows) |rows| {
+        rows.* = try allocator.realloc(origin, m.numAtoms());
+        origin_owned = false;
+    }
     return m;
 }
 
@@ -345,4 +383,24 @@ test "errors in the tables" {
     const carbon = [_]AtomSpec{.{ .atomic_num = 6, .hydrogens = 5 }};
     try testing.expectError(error.InvalidValence, build(testing.allocator, &carbon, &.{}, .{ .diagnostic = &diag }));
     try testing.expectEqual(@as(?AtomIdx, 0), diag.atom);
+
+    try testing.expectError(error.UnknownElement, build(testing.allocator, &.{.{ .atomic_num = 200 }}, &.{}, .{}));
+    try testing.expectError(error.InvalidCoordinates, build(testing.allocator, &atoms, &.{}, .{ .coords_known = &.{ true, true } }));
+
+    // The offending atom is reported by its row, whatever was removed
+    // before it: here two hydrogens precede the overvalent carbon.
+    const late = [_]AtomSpec{ .{ .atomic_num = 1 }, .{ .atomic_num = 1 }, .{ .atomic_num = 8 }, .{ .atomic_num = 6, .hydrogens = 5 } };
+    const late_bonds = [_]BondSpec{ .{ .begin = 0, .end = 2 }, .{ .begin = 1, .end = 2 } };
+    try testing.expectError(error.InvalidValence, build(testing.allocator, &late, &late_bonds, .{ .diagnostic = &diag }));
+    try testing.expectEqual(@as(?AtomIdx, 3), diag.atom);
+}
+
+test "rows of the atoms that remain" {
+    const atoms = [_]AtomSpec{ .{ .atomic_num = 1 }, .{ .atomic_num = 6 }, .{ .atomic_num = 1 }, .{ .atomic_num = 8 }, .{ .atomic_num = 1, .isotope = 2 } };
+    const bonds = [_]BondSpec{ .{ .begin = 0, .end = 1 }, .{ .begin = 1, .end = 2 }, .{ .begin = 1, .end = 3 }, .{ .begin = 3, .end = 4 } };
+    var rows: []AtomIdx = &.{};
+    var m = try build(testing.allocator, &atoms, &bonds, .{ .rows = &rows });
+    defer m.deinit();
+    defer testing.allocator.free(rows);
+    try testing.expectEqualSlices(AtomIdx, &.{ 1, 3, 4 }, rows);
 }

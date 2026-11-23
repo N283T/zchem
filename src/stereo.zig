@@ -210,6 +210,30 @@ fn isPotentialCenter(mol: *const Mol, info: *const RingInfo, conjugated: []const
     }
 }
 
+/// Makes the stereo of double bond `bi` refer to neighbours its ends are
+/// covalently bonded to. A neighbour held by a dative bond is no reference:
+/// SMILES cannot put a direction on that bond, so a mark that depends on it
+/// could not be written. With another substituent on that end the reference
+/// moves to it; otherwise there is nothing to refer to and the result is
+/// false.
+fn referToCovalentNeighbors(mol: *Mol, bi: BondIdx) bool {
+    const b = &mol.bonds.items[bi];
+    const ends = [2]AtomIdx{ b.begin, b.end };
+    for (ends, 0..) |end, k| {
+        const ref = b.stereo_atoms[k];
+        const ref_bond = mol.bondBetween(end, ref) orelse return false;
+        if (mol.bonds.items[ref_bond].order != .dative) continue;
+        var other: ?AtomIdx = null;
+        for (mol.bondsOf(end)) |obi| {
+            if (obi == bi or obi == ref_bond) continue;
+            if (mol.bonds.items[obi].order != .dative) other = mol.neighbor(end, obi);
+        }
+        b.stereo_atoms[k] = other orelse return false;
+        b.stereo = if (b.stereo == .cis) .trans else .cis;
+    }
+    return true;
+}
+
 /// Removes chirality marks from atoms that cannot be tetrahedral centres.
 /// Does not look at whether the neighbours differ; see `cleanup`.
 pub fn removeImpossibleCenters(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocator.Error!void {
@@ -335,6 +359,7 @@ pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
         }
         const ring_size = info.minBondRingSize(@intCast(i));
         if (ring_size != 0 and ring_size < min_ring_size_for_bond_stereo) b.stereo = .none;
+        if (b.stereo != .none and !referToCovalentNeighbors(mol, @intCast(i))) b.stereo = .none;
     }
 
     var uncertain: std.ArrayList(Mark) = .empty;

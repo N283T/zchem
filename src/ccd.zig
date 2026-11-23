@@ -39,7 +39,8 @@ pub const ParseError = error{
 } || Allocator.Error;
 
 pub const Diagnostic = struct {
-    /// Line within the block, starting at 1, for CIF syntax errors.
+    /// Line within the text given to `parseBlock`, starting at 1, for CIF
+    /// syntax errors.
     line: ?usize = null,
     /// The offending value, a slice of the input.
     value: []const u8 = "",
@@ -113,6 +114,9 @@ pub const Component = struct {
         coords: ?CoordSource = null,
         sanitize: bool = true,
         remove_hs: bool = true,
+        /// Receives, for each atom of the molecule, its index in `atoms`;
+        /// see `builder.Options.rows`.
+        rows: ?*[]AtomIdx = null,
         diagnostic: ?*builder.Diagnostic = null,
     };
 
@@ -133,12 +137,14 @@ pub const Component = struct {
         if (covered > 0) {
             const c = try allocator.alloc(Coord, self.atoms.len);
             coords = c;
-            for (self.atoms, c) |a, *dst| dst.* = pick(a, source) orelse .{ 0, 0, 0 };
+            var origins: usize = 0;
+            for (self.atoms, c) |a, *dst| {
+                dst.* = pick(a, source) orelse .{ 0, 0, 0 };
+                origins += @intFromBool(pick(a, source) != null and atOrigin(dst.*));
+            }
             if (covered < self.atoms.len) {
                 const k = try allocator.alloc(bool, self.atoms.len);
                 known = k;
-                var origins: usize = 0;
-                for (c) |pos| origins += @intFromBool(atOrigin(pos));
                 for (self.atoms, c, k) |a, pos, *dst| {
                     dst.* = pick(a, source) != null and !(origins > 1 and atOrigin(pos));
                 }
@@ -150,6 +156,7 @@ pub const Component = struct {
             .hydrogens = .complete,
             .sanitize = options.sanitize,
             .remove_hs = options.remove_hs,
+            .rows = options.rows,
             .diagnostic = options.diagnostic,
         });
     }
@@ -174,7 +181,7 @@ const Tokenizer = struct {
             const c = text[self.pos];
             if (c == '#') {
                 self.pos = std.mem.indexOfScalarPos(u8, text, self.pos, '\n') orelse text.len;
-            } else if (c == ' ' or c == '\t' or c == '\r' or c == '\n') {
+            } else if (std.ascii.isWhitespace(c)) {
                 self.pos += 1;
             } else break;
         }
@@ -239,6 +246,15 @@ const Table = struct {
         }
         return null;
     }
+
+    /// A column that has to line up with another one of `rows` values.
+    /// Columns of one category can come from separate loops, which need not
+    /// have the same number of rows.
+    fn findRows(self: *const Table, name: []const u8, rows: usize) error{InvalidCif}!?[]const Token {
+        const col = self.find(name) orelse return null;
+        if (col.len != rows) return error.InvalidCif;
+        return col;
+    }
 };
 
 fn isMissing(token: Token) bool {
@@ -268,6 +284,7 @@ fn readTable(arena: Allocator, text: []const u8, block_name: *[]const u8, diag: 
                 const v = tok.next() catch return fail(diag, &tok, "unterminated string or text field");
                 if (v.kind != .value and v.kind != .quoted) return fail(diag, &tok, "data name without a value");
                 if (!isWanted(t.text)) continue;
+                if (table.find(t.text) != null) return fail(diag, &tok, "data name given twice");
                 var col: Column = .{ .name = t.text };
                 try col.values.append(arena, v);
                 try table.columns.append(arena, col);
@@ -282,7 +299,9 @@ fn readTable(arena: Allocator, text: []const u8, block_name: *[]const u8, diag: 
                     if (v.kind != .name) break;
                     if (n_names == 0) keep = isWanted(v.text);
                     n_names += 1;
-                    if (keep) try table.columns.append(arena, .{ .name = v.text });
+                    if (!keep) continue;
+                    if (table.find(v.text) != null) return fail(diag, &tok, "data name given twice");
+                    try table.columns.append(arena, .{ .name = v.text });
                 }
                 if (n_names == 0) return fail(diag, &tok, "loop without data names");
                 var n_values: usize = 0;
@@ -321,7 +340,7 @@ fn coordOf(table: *const Table, names: [3][]const u8, row: usize) error{InvalidC
     var c: Coord = undefined;
     for (names, 0..) |name, k| {
         const col = table.find(name) orelse return null;
-        if (isMissing(col[row])) return null;
+        if (row >= col.len or isMissing(col[row])) return null;
         c[k] = std.fmt.parseFloat(f64, col[row].text) catch return error.InvalidCoordinate;
         if (!std.math.isFinite(c[k])) return error.InvalidCoordinate;
     }
@@ -362,9 +381,13 @@ pub fn parseBlock(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) Pa
 
     const names = table.find("_chem_comp_atom.atom_id") orelse
         return fail(diag, error.NoAtoms, "", "no chem_comp_atom category");
-    const symbols = table.find("_chem_comp_atom.type_symbol") orelse
+    if (names.len == 0) return fail(diag, error.NoAtoms, "", "chem_comp_atom has no rows");
+    const uneven = "columns of one category differ in length";
+    const symbols = (table.findRows("_chem_comp_atom.type_symbol", names.len) catch |err|
+        return fail(diag, err, "", uneven)) orelse
         return fail(diag, error.MissingColumn, "", "no chem_comp_atom.type_symbol");
-    const charges = table.find("_chem_comp_atom.charge");
+    const charges = table.findRows("_chem_comp_atom.charge", names.len) catch |err|
+        return fail(diag, err, "", uneven);
 
     const atoms = try allocator.alloc(Atom, names.len);
     errdefer allocator.free(atoms);
@@ -398,9 +421,11 @@ pub fn parseBlock(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) Pa
     var bonds: []builder.BondSpec = &.{};
     errdefer allocator.free(bonds);
     if (table.find("_chem_comp_bond.atom_id_1")) |first| {
-        const second = table.find("_chem_comp_bond.atom_id_2") orelse
+        const second = (table.findRows("_chem_comp_bond.atom_id_2", first.len) catch |err|
+            return fail(diag, err, "", uneven)) orelse
             return fail(diag, error.MissingColumn, "", "no chem_comp_bond.atom_id_2");
-        const orders = table.find("_chem_comp_bond.value_order") orelse
+        const orders = (table.findRows("_chem_comp_bond.value_order", first.len) catch |err|
+            return fail(diag, err, "", uneven)) orelse
             return fail(diag, error.MissingColumn, "", "no chem_comp_bond.value_order");
         bonds = try allocator.alloc(builder.BondSpec, first.len);
         for (bonds, 0..) |*bond, row| {
@@ -441,9 +466,10 @@ pub const BlockSplitter = struct {
             self.buffer.shrinkRetainingCapacity(rest);
             self.returned = 0;
         }
+        const word = std.mem.trimStart(u8, line, " \t");
         if (line.len > 0 and line[0] == ';') {
             self.in_text_field = !self.in_text_field;
-        } else if (!self.in_text_field and line.len >= 5 and std.ascii.eqlIgnoreCase(line[0..5], "data_")) {
+        } else if (!self.in_text_field and word.len >= 5 and std.ascii.eqlIgnoreCase(word[0..5], "data_")) {
             if (self.has_block) self.returned = self.buffer.items.len;
             self.has_block = true;
         }
@@ -595,6 +621,27 @@ test "errors in a block" {
     try testing.expectError(error.InvalidCif, parseBlock(testing.allocator, "data_A\nloop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\nC1\n", &diag));
     try testing.expectError(error.UnknownElement, parseBlock(testing.allocator, "data_A\n_chem_comp_atom.atom_id C1\n_chem_comp_atom.type_symbol QQ\n", &diag));
     try testing.expectEqualStrings("QQ", diag.value);
+    const uneven =
+        \\data_A
+        \\loop_
+        \\_chem_comp_atom.atom_id
+        \\C1 C2
+        \\_chem_comp_atom.type_symbol C
+        \\
+    ;
+    try testing.expectError(error.InvalidCif, parseBlock(testing.allocator, uneven, &diag));
+    const twice =
+        \\data_A
+        \\_chem_comp_atom.atom_id C1
+        \\_chem_comp_atom.type_symbol C
+        \\_chem_comp_atom.atom_id N1
+        \\
+    ;
+    try testing.expectError(error.InvalidCif, parseBlock(testing.allocator, twice, &diag));
+    try testing.expectError(error.NoAtoms, parseBlock(testing.allocator, "data_A\nloop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n", &diag));
+    // A form feed is white space like any other.
+    var ff = try parseBlock(testing.allocator, "data_A\nloop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\nC1 C\x0c\n", &diag);
+    ff.deinit();
     const dangling =
         \\data_A
         \\_chem_comp_atom.atom_id C1
@@ -611,7 +658,7 @@ test "errors in a block" {
 test "splitting a file into blocks" {
     var splitter: BlockSplitter = .{ .allocator = testing.allocator };
     defer splitter.deinit();
-    const text = "# header\ndata_A\n_a.b 1\n;\ndata_inside\n;\ndata_B\n_a.b 2\n";
+    const text = "# header\ndata_A\n_a.b 1\n;\ndata_inside\n;\n  data_B\n_a.b 2\n";
     var blocks: std.ArrayList([]u8) = .empty;
     defer {
         for (blocks.items) |b| testing.allocator.free(b);
@@ -624,5 +671,5 @@ test "splitting a file into blocks" {
     if (splitter.finish()) |block| try blocks.append(testing.allocator, try testing.allocator.dupe(u8, block));
     try testing.expectEqual(@as(usize, 2), blocks.items.len);
     try testing.expectEqualStrings("# header\ndata_A\n_a.b 1\n;\ndata_inside\n;\n", blocks.items[0]);
-    try testing.expectEqualStrings("data_B\n_a.b 2\n", blocks.items[1]);
+    try testing.expectEqualStrings("  data_B\n_a.b 2\n", blocks.items[1]);
 }

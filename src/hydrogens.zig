@@ -32,6 +32,13 @@ fn isRemovable(mol: *const Mol, h: AtomIdx) bool {
 /// and double-bond stereo references of the neighbours are adjusted, and
 /// coordinates of the remaining atoms are kept.
 pub fn removeHs(mol: *Mol) Allocator.Error!void {
+    _ = try removeHsTracked(mol, null);
+}
+
+/// `removeHs` that also says whether any atom went, and keeps a per-atom
+/// table in step: `origin` has one entry per atom on entry, and afterwards
+/// its first `mol.numAtoms()` entries are those of the atoms that remain.
+pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
     const allocator = mol.allocator;
     const n = mol.numAtoms();
     const remove = try allocator.alloc(bool, n);
@@ -41,7 +48,7 @@ pub fn removeHs(mol: *Mol) Allocator.Error!void {
         remove[i] = isRemovable(mol, @intCast(i));
         any = any or remove[i];
     }
-    if (!any) return;
+    if (!any) return false;
 
     // Hydrogens used as double-bond stereo references: move the reference to
     // the other substituent, or keep the hydrogen if there is none.
@@ -119,8 +126,15 @@ pub fn removeHs(mol: *Mol) Allocator.Error!void {
         out.coords = kept;
         out.coords_3d = mol.coords_3d;
     }
+    const removed = out.numAtoms() != n;
+    if (origin) |o| {
+        for (0..n) |i| {
+            if (!remove[i]) o[map[i]] = o[i];
+        }
+    }
     mol.deinit();
     mol.* = out;
+    return removed;
 }
 
 const testing = std.testing;
