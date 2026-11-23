@@ -101,6 +101,21 @@ as relevant.
   coordinates (RDKit's `setTerminalAtomCoords`); `zchem addhs`
 - `scripts/compare_3d.py` — 3D descriptors, RMSD, hydrogen placement and
   conformer sets against RDKit
+- `src/usr.zig` — USR and USRCAT (`usr`, `usrcat` with a compiled
+  `Model`, `score`, the distance-distribution helpers); `zchem usr`,
+  `zchem usrscore`
+- `src/shape.zig` — `Grid` (RDKit's `UniformGrid3D`), `encodeShape`,
+  `tanimotoDist`, `tverskyIndex`, `protrudeDist` on molecules as placed,
+  `orientedTanimotoDist`; `zchem shape`
+- `src/mol_transforms.zig` — centroid, principal axes,
+  `computeCanonicalTransform` / `canonicalizeConformer` (Eigen's solver
+  repeated for RDKit's axis signs), bond length, angle and dihedral getters
+  and setters; `zchem orient`, `zchem setgeom`
+- `src/scaffold_network.zig` — `Generator` (compiled `Params` with
+  RDKit's defaults, `Params.brics()`), `Network` (nodes, counts,
+  mol_counts, edges); `zchem network`
+- `scripts/compare_shape.py` — USR/USRCAT, shape distances, transforms and
+  scaffold networks against RDKit
 - `src/molfile.zig` — MDL Molfile reader and writer (V2000, V3000)
 - `src/sdf.zig` — SD file record reader and writer
 - `src/determine_bonds.zig` — bonds from 3D coordinates (RDKit's
@@ -601,6 +616,21 @@ RDKit's `RemoveHs` keeps and zchem places again; see "Alignment, RMSD, conformer
 in `docs/rdkit-differences.md`). For the conformer sets (200 molecules,
 `--conformers 10 --prune-rms 0.5`) `nondeterministic`, `prune_violations`,
 `stereo_changed` and `embed_failed` must stay at 0.
+
+```bash
+uv run scripts/compare_shape.py --brief work/ccd_openeye.smi
+```
+
+1,500 organic molecules with at most 40 heavy atoms (about four minutes):
+RDKit embeds two conformers each, both toolkits read the same SD files.
+`usr`, `usr_score`, `usrcat_score`, `tanimoto_*`, `tversky`, `protrude`,
+`shape_options_*`, `canonicalize*`, `set_*` and `network_*` must stay at 0
+(`network_nodes` at 1 for the `no_flatten` set, `usrcat` at 0 with its
+`_hypervalent_s` and `_ill_conditioned` counts informational; see "USR,
+shape comparison, molecule transforms and scaffold networks" in
+`docs/rdkit-differences.md`). The scaffold networks are compared with
+RDKit 2025.9.1, run in a child process, because 2026.09.2's
+`MurckoDecompose` raises.
 
 ```bash
 uv run scripts/compare_cxsmiles.py --brief work/ccd_openeye.smi

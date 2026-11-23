@@ -158,6 +158,23 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/MolTransforms/MolTransforms.cpp`; its PBF follows
   `Code/GraphMol/Descriptors/PBF.cpp` (see the notice of the Institute of
   Cancer Research below).
+- `src/usr.zig` is a port of `Code/GraphMol/Descriptors/USRDescriptor.cpp`
+  (Copyright (c) 2013, Novartis Institutes for BioMedical Research Inc.,
+  BSD three-clause terms as in that file), with its default feature SMARTS
+  (after Schreyer and Blundell, J. Cheminformatics 2012, 4, 27); the method
+  is Ballester and Richards, Proc. R. Soc. A 2007, 463, 1307.
+  `src/shape.zig` follows `Code/GraphMol/ShapeHelpers` (`ShapeEncoder.cpp`,
+  `ShapeUtils.cpp`) and the grid code of `Code/Geometry/UniformGrid3D.cpp`
+  and `GridUtils.cpp`; `src/mol_transforms.zig` follows
+  `Code/GraphMol/MolTransforms/MolTransforms.cpp` and, for the sign of the
+  principal axes, repeats the 3 x 3 self-adjoint eigenvalue algorithm of
+  Eigen (`SelfAdjointEigenSolver`, Tridiagonalization and QR steps; Eigen is
+  licensed under the Mozilla Public License 2.0).
+- `src/scaffold_network.zig` is a port of
+  `Code/GraphMol/ScaffoldNetwork/ScaffoldNetwork.cpp` (Copyright (C)
+  2019 Greg Landrum and other RDKit contributors), including its list of
+  BRICS bond-breaking reactions; the method is Varin et al., J. Chem. Inf.
+  Model. 2011, 51, 1528-1541.
 - `hydrogens.addHsWithCoords` is a port of `setTerminalAtomCoords` in
   `Code/GraphMol/AddHs.cpp`.
 - The distance rule of `src/determine_bonds.zig` (`connect`) is that of

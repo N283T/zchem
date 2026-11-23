@@ -40,6 +40,12 @@ const usage_text =
     \\  zchem rgd [options] CORE [FILE]
     \\  zchem mmpa [options] [FILE]
     \\  zchem resonance [options] [FILE]
+    \\  zchem usr [--cat] [FILE.sdf]
+    \\  zchem usrscore A.tsv B.tsv
+    \\  zchem shape [options] REF.sdf PROBE.sdf
+    \\  zchem orient [--with-hs] [FILE.sdf]
+    \\  zchem setgeom OPTIONS [FILE.sdf]
+    \\  zchem network [options] [FILE]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -179,6 +185,37 @@ const usage_text =
     \\           Write the resonance structures of each molecule (RDKit's
     \\           ResonanceMolSupplier) as canonical SMILES separated by
     \\           spaces, most important first, then the rest of the line.
+    \\  usr      Read an SD file with 3D coordinates and write the USR shape
+    \\           descriptor of each record (12 numbers, tab-separated, then
+    \\           the title); --cat writes USRCAT (60 numbers). Hydrogens count
+    \\           when they are atoms.
+    \\  usrscore Read two tables written by usr and write the USR similarity
+    \\           of each pair of lines.
+    \\  shape    Read two SD files and write the shape distance between
+    \\           their records as placed, pair by pair, on a 3D grid (RDKit's
+    \\           ShapeTanimotoDist): --metric tanimoto (default), tversky
+    \\           (similarity, --alpha, --beta) or protrude; --spacing,
+    \\           --bits, --vdw-scale, --step, --max-layers, --with-hs and
+    \\           --no-reorder as RDKit's arguments; --orient puts each
+    \\           molecule on its principal axes first.
+    \\  orient   Write the records of an SD file in the frame of their
+    \\           principal axes (CanonicalizeConformer), centroid at the
+    \\           origin; --with-hs counts hydrogens.
+    \\  setgeom  Set bond lengths and angles or dihedrals (degrees) of the
+    \\           records of an SD file: --length I J A, --angle I J K DEG,
+    \\           --dihedral I J K L DEG, atoms numbered from 0, repeatable.
+    \\           The far side of the bond moves, as in RDKit.
+    \\  network  Build the scaffold network of all the molecules of the input
+    \\           (RDKit's CreateScaffoldNetwork) and write a line per node
+    \\           (node, index, SMILES, count, number of molecules) and per
+    \\           edge (edge, begin, end, Fragment, Generic, GenericBond,
+    \\           RemoveAttachment or Initialize), tab-separated. --brics cuts
+    \\           at BRICS bonds; --breaker SMARTS gives other bond-breaking
+    \\           reactions; --no-generic, --generic-bonds, --no-prune,
+    \\           --no-with-attachments, --no-without-attachments,
+    \\           --all-fragments, --keep-isotopes, --keep-chirality,
+    \\           --keep-fragments, --no-mol-counts and --names switch the
+    \\           matching ScaffoldNetworkParams.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -538,7 +575,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs, brics, recap, stereoisomers, mmff, replace, rgd, mmpa, resonance };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs, brics, recap, stereoisomers, mmff, replace, rgd, mmpa, resonance, usr, usrscore, shape, orient, setgeom, network };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -634,6 +671,12 @@ fn run(init: std.process.Init) !u8 {
         .rgd => rgdCommand(&cli),
         .mmpa => mmpaCommand(&cli),
         .resonance => resonanceCommand(&cli),
+        .usr => usrCommand(&cli),
+        .usrscore => usrScoreCommand(&cli),
+        .shape => shapeCommand(&cli),
+        .orient => orientCommand(&cli),
+        .setgeom => setgeomCommand(&cli),
+        .network => networkCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -708,6 +751,12 @@ const Cli = struct {
     fn intValue(self: *Cli, comptime T: type, comptime what: []const u8, option: []const u8) Error!T {
         const text = try self.value("a " ++ what, option);
         return std.fmt.parseInt(T, text, 10) catch self.fail("invalid " ++ what ++ " '{s}'", .{text});
+    }
+
+    /// The value following an option, as a number.
+    fn floatValue(self: *Cli, comptime what: []const u8, option: []const u8) Error!f64 {
+        const text = try self.value("a " ++ what, option);
+        return std.fmt.parseFloat(f64, text) catch self.fail("invalid " ++ what ++ " '{s}'", .{text});
     }
 
     /// Reads SMILES lines from `path` (standard input when null or "-"),
@@ -3112,6 +3161,423 @@ fn rmsOf(allocator: std.mem.Allocator, probe: *zchem.Mol, ref: *zchem.Mol, symme
         rr.* = rc[pair.ref];
     }
     return al.rmsInPlace(r, p);
+}
+
+/// `zchem usr`: USR (or USRCAT with `--cat`) descriptors of the records of
+/// an SD file, one per line, then a tab and the title.
+fn usrCommand(cli: *Cli) !u8 {
+    var cat = false;
+    var classes = false;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--cat")) {
+            cat = true;
+        } else if (std.mem.eql(u8, option, "--classes")) {
+            classes = true;
+        } else return cli.unknownOption(option);
+    }
+    const gpa = cli.init.gpa;
+    var input: SdInput = undefined;
+    try input.open(cli, if (cli.n_positional > 0) cli.positional[0] else null);
+    defer input.deinit(gpa);
+    var model = try zchem.usr.Model.init(gpa);
+    defer model.deinit();
+    const width: usize = if (cat) 60 else 12;
+    var failures: usize = 0;
+    while (true) {
+        var record = (input.next(cli) catch |err| switch (err) {
+            error.BadRecord => {
+                failures += 1;
+                for (0..width) |_| try cli.stdout.writeByte('\t');
+                try cli.stdout.writeByte('\n');
+                continue;
+            },
+            else => return err,
+        }) orelse break;
+        defer record.deinit();
+        if (classes) {
+            // The atoms of each USRCAT feature class, for checking the patterns.
+            const ids = try model.atomIds(gpa, &record.mol);
+            defer zchem.usr.freeAtomIds(gpa, ids);
+            for (ids, 0..) |list, k| {
+                if (k > 0) try cli.stdout.writeByte('\t');
+                for (list, 0..) |id, n| try cli.stdout.print("{s}{d}", .{ if (n > 0) "," else "", id });
+            }
+            try cli.stdout.print("\t{s}\n", .{record.name});
+            continue;
+        }
+        const values: ?[]f64 = if (cat)
+            zchem.usr.usrcat(gpa, &model, &record.mol, null) catch null
+        else if (zchem.usr.usr(gpa, &record.mol)) |v| try gpa.dupe(f64, &v) else |_| null;
+        defer if (values) |v| gpa.free(v);
+        if (values) |v| {
+            for (v) |x| try cli.stdout.print("{d:.8}\t", .{x});
+        } else {
+            failures += 1;
+            try cli.stderr.print("record {d}: cannot describe: {s}\n", .{ input.number, record.name });
+            for (0..width) |_| try cli.stdout.writeByte('\t');
+        }
+        try cli.stdout.print("{s}\n", .{record.name});
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+/// `zchem usrscore`: the USR similarity of two tab-separated descriptor
+/// tables from `zchem usr`, line by line.
+fn usrScoreCommand(cli: *Cli) !u8 {
+    while (try cli.nextOption(2)) |option| return cli.unknownOption(option);
+    if (cli.n_positional != 2) return cli.fail("needs two descriptor files", .{});
+    const gpa = cli.init.gpa;
+    var tables: [2][]u8 = undefined;
+    var read: usize = 0;
+    defer for (tables[0..read]) |t| gpa.free(t);
+    for (cli.positional[0..2], 0..) |path, k| {
+        tables[k] = Io.Dir.cwd().readFileAlloc(cli.init.io, path, gpa, .limited(1 << 30)) catch |err|
+            return cli.fail("cannot read '{s}': {s}", .{ path, @errorName(err) });
+        read += 1;
+    }
+    var it0 = std.mem.splitScalar(u8, tables[0], '\n');
+    var it1 = std.mem.splitScalar(u8, tables[1], '\n');
+    var failures: usize = 0;
+    while (it0.next()) |l0| {
+        const l1 = it1.next() orelse break;
+        if (l0.len == 0 and l1.len == 0) continue;
+        var v0: std.ArrayList(f64) = .empty;
+        defer v0.deinit(gpa);
+        var v1: std.ArrayList(f64) = .empty;
+        defer v1.deinit(gpa);
+        if (parseNumbers(gpa, l0, &v0) and parseNumbers(gpa, l1, &v1)) {
+            if (zchem.usr.score(v0.items, v1.items, null)) |s| {
+                try cli.stdout.print("{d:.8}\n", .{s});
+                continue;
+            } else |_| {}
+        }
+        failures += 1;
+        try cli.stdout.writeByte('\n');
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+/// The leading tab-separated numbers of a line, as many as make whole
+/// blocks of 12 (a title that happens to be a number is left out); false
+/// if there are none.
+fn parseNumbers(gpa: std.mem.Allocator, line: []const u8, out: *std.ArrayList(f64)) bool {
+    var it = std.mem.splitScalar(u8, line, '\t');
+    while (it.next()) |field| {
+        const v = std.fmt.parseFloat(f64, field) catch break;
+        out.append(gpa, v) catch return false;
+    }
+    out.shrinkRetainingCapacity(out.items.len - out.items.len % zchem.usr.block_len);
+    return out.items.len > 0;
+}
+
+/// `zchem shape`: shape distance between the records of two SD files, pair
+/// by pair, as placed (no alignment).
+fn shapeCommand(cli: *Cli) !u8 {
+    const Metric = enum { tanimoto, tversky, protrude };
+    var metric: Metric = .tanimoto;
+    var options: zchem.shape.Options = .{};
+    var alpha: f64 = 1.0;
+    var beta: f64 = 1.0;
+    var orient = false;
+    while (try cli.nextOption(2)) |option| {
+        if (std.mem.eql(u8, option, "--metric")) {
+            const text = try cli.value("tanimoto, tversky or protrude", option);
+            metric = std.meta.stringToEnum(Metric, text) orelse return cli.fail("unknown metric '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--alpha")) {
+            alpha = try cli.floatValue("alpha", option);
+        } else if (std.mem.eql(u8, option, "--beta")) {
+            beta = try cli.floatValue("beta", option);
+        } else if (std.mem.eql(u8, option, "--spacing")) {
+            options.grid_spacing = try cli.floatValue("grid spacing", option);
+        } else if (std.mem.eql(u8, option, "--bits")) {
+            const n = try cli.intValue(u8, "number of bits", option);
+            options.bits = switch (n) {
+                1 => .one_bit,
+                2 => .two_bits,
+                4 => .four_bits,
+                8 => .eight_bits,
+                16 => .sixteen_bits,
+                else => return cli.fail("bits must be 1, 2, 4, 8 or 16", .{}),
+            };
+        } else if (std.mem.eql(u8, option, "--vdw-scale")) {
+            options.vdw_scale = try cli.floatValue("scale", option);
+        } else if (std.mem.eql(u8, option, "--step")) {
+            options.step_size = try cli.floatValue("step size", option);
+        } else if (std.mem.eql(u8, option, "--max-layers")) {
+            options.max_layers = try cli.intValue(i32, "number of layers", option);
+        } else if (std.mem.eql(u8, option, "--with-hs")) {
+            options.ignore_hs = false;
+        } else if (std.mem.eql(u8, option, "--no-reorder")) {
+            options.allow_reordering = false;
+        } else if (std.mem.eql(u8, option, "--orient")) {
+            orient = true;
+        } else return cli.unknownOption(option);
+    }
+    if (cli.n_positional != 2) return cli.fail("needs two SD files", .{});
+    if (orient and metric != .tanimoto) return cli.fail("--orient only goes with the tanimoto metric", .{});
+    const gpa = cli.init.gpa;
+    var ref_input: SdInput = undefined;
+    try ref_input.open(cli, cli.positional[0]);
+    defer ref_input.deinit(gpa);
+    var probe_input: SdInput = undefined;
+    try probe_input.open(cli, cli.positional[1]);
+    defer probe_input.deinit(gpa);
+    var failures: usize = 0;
+    while (true) {
+        var bad = false;
+        var ref = ref_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
+            else => return err,
+        };
+        defer if (ref) |*r| r.deinit();
+        var probe = probe_input.next(cli) catch |err| switch (err) {
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
+            else => return err,
+        };
+        defer if (probe) |*p| p.deinit();
+        if (ref == null and probe == null and !bad) break;
+        if (ref == null or probe == null) {
+            failures += 1;
+            if (bad) {
+                try cli.stdout.writeAll("\t\n");
+                continue;
+            }
+            try cli.stderr.print("record {d}: the files have different numbers of records\n", .{ref_input.number});
+            break;
+        }
+        const name = probe.?.name;
+        const result = switch (metric) {
+            .tanimoto => if (orient)
+                zchem.shape.orientedTanimotoDist(gpa, &ref.?.mol, &probe.?.mol, options, true)
+            else
+                zchem.shape.tanimotoDist(gpa, &ref.?.mol, &probe.?.mol, options),
+            .tversky => zchem.shape.tverskyIndex(gpa, &ref.?.mol, &probe.?.mol, alpha, beta, options),
+            .protrude => zchem.shape.protrudeDist(gpa, &ref.?.mol, &probe.?.mol, options),
+        };
+        const value = result catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", ref_input.number, err, .{}, name);
+                try cli.stdout.print("\t{s}\n", .{name});
+                continue;
+            },
+        };
+        try cli.stdout.print("{d:.8}\t{s}\n", .{ value, name });
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+/// `zchem orient`: the records of an SD file in the frame of their
+/// principal axes (RDKit's CanonicalizeConformer).
+fn orientCommand(cli: *Cli) !u8 {
+    var ignore_hs = true;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--with-hs")) {
+            ignore_hs = false;
+        } else return cli.unknownOption(option);
+    }
+    return transformRecords(cli, .{ .orient = ignore_hs }, &.{});
+}
+
+const Reorient = union(enum) { none, orient: bool };
+
+const GeomOp = struct {
+    kind: enum { length, angle, dihedral },
+    atoms: [4]u32,
+    value: f64,
+};
+
+/// `zchem setgeom`: sets bond lengths (Angstrom), angles and dihedrals
+/// (degrees) of the records of an SD file, in the order given. Atoms are
+/// numbered from 0.
+fn setgeomCommand(cli: *Cli) !u8 {
+    var ops: [32]GeomOp = undefined;
+    var n_ops: usize = 0;
+    while (try cli.nextOption(1)) |option| {
+        const n_atoms: usize = if (std.mem.eql(u8, option, "--length")) 2 else if (std.mem.eql(u8, option, "--angle")) 3 else if (std.mem.eql(u8, option, "--dihedral")) 4 else return cli.unknownOption(option);
+        if (n_ops == ops.len) return cli.fail("too many operations", .{});
+        var op: GeomOp = .{ .kind = switch (n_atoms) {
+            2 => .length,
+            3 => .angle,
+            else => .dihedral,
+        }, .atoms = .{ 0, 0, 0, 0 }, .value = 0 };
+        for (0..n_atoms) |k| op.atoms[k] = try cli.intValue(u32, "atom index", option);
+        op.value = try cli.floatValue("value", option);
+        ops[n_ops] = op;
+        n_ops += 1;
+    }
+    if (n_ops == 0) return cli.fail("needs --length, --angle or --dihedral", .{});
+    return transformRecords(cli, .none, ops[0..n_ops]);
+}
+
+fn transformRecords(cli: *Cli, orient: Reorient, ops: []const GeomOp) !u8 {
+    const gpa = cli.init.gpa;
+    var input: SdInput = undefined;
+    try input.open(cli, if (cli.n_positional > 0) cli.positional[0] else null);
+    defer input.deinit(gpa);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var failures: usize = 0;
+    while (true) {
+        _ = arena_state.reset(.retain_capacity);
+        const allocator = arena_state.allocator();
+        var record = (input.next(cli) catch |err| switch (err) {
+            error.BadRecord => {
+                failures += 1;
+                continue;
+            },
+            else => return err,
+        }) orelse break;
+        defer record.deinit();
+        const outcome = applyGeometry(allocator, &record.mol, orient, ops);
+        outcome catch |err| {
+            if (err == error.OutOfMemory) return err;
+            failures += 1;
+            try reportFailure(cli.stderr, "record", input.number, err, .{}, record.name);
+            continue;
+        };
+        var writer = zchem.SdfWriter.init(allocator, cli.stdout);
+        writer.generate_coords = false;
+        writer.write(&record.mol, record.name, record.fields) catch |err| switch (err) {
+            error.UnsupportedBondOrder => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", input.number, err, .{}, record.name);
+            },
+            else => return err,
+        };
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+fn applyGeometry(allocator: std.mem.Allocator, m: *zchem.Mol, orient: Reorient, ops: []const GeomOp) zchem.mol_transforms.Error!void {
+    const mt = zchem.mol_transforms;
+    switch (orient) {
+        .orient => |ignore_hs| try mt.canonicalizeConformer(m, .{ .ignore_hs = ignore_hs }),
+        .none => {},
+    }
+    for (ops) |op| {
+        const a = op.atoms;
+        const n: usize = switch (op.kind) {
+            .length => 2,
+            .angle => 3,
+            .dihedral => 4,
+        };
+        for (a[0..n]) |idx| if (idx >= m.numAtoms()) return error.NotBonded;
+        switch (op.kind) {
+            .length => try mt.setBondLength(allocator, m, a[0], a[1], op.value),
+            .angle => try mt.setAngleDeg(allocator, m, a[0], a[1], a[2], op.value),
+            .dihedral => try mt.setDihedralDeg(allocator, m, a[0], a[1], a[2], a[3], op.value),
+        }
+    }
+}
+
+/// The molecules of the whole input with their names, for `zchem network`.
+const NetworkInput = struct {
+    gpa: std.mem.Allocator,
+    mols: std.ArrayList(*zchem.Mol) = .empty,
+    names: std.ArrayList([]const u8) = .empty,
+
+    fn molecule(self: *NetworkInput, _: std.mem.Allocator, m: *zchem.Mol, line: Line, _: *Io.Writer) !void {
+        const copy = try self.gpa.create(zchem.Mol);
+        errdefer self.gpa.destroy(copy);
+        copy.* = try m.clone(self.gpa);
+        errdefer copy.deinit();
+        const name = try self.gpa.dupe(u8, std.mem.trim(u8, line.rest, " \t"));
+        errdefer self.gpa.free(name);
+        try self.mols.append(self.gpa, copy);
+        errdefer _ = self.mols.pop();
+        try self.names.append(self.gpa, name);
+    }
+
+    fn failed(_: *NetworkInput, _: Line, _: *Io.Writer) !void {}
+
+    fn deinit(self: *NetworkInput) void {
+        for (self.mols.items) |m| {
+            m.deinit();
+            self.gpa.destroy(m);
+        }
+        self.mols.deinit(self.gpa);
+        for (self.names.items) |n| self.gpa.free(n);
+        self.names.deinit(self.gpa);
+    }
+};
+
+/// `zchem network`: the scaffold network of all the molecules of the input
+/// (RDKit's CreateScaffoldNetwork). One `node` line per node (index, SMILES,
+/// count, number of molecules) and one `edge` line per edge (begin and end
+/// index, type), tab-separated.
+fn networkCommand(cli: *Cli) !u8 {
+    var params: zchem.scaffold_network.Params = .{};
+    var breakers: std.ArrayList([]const u8) = .empty;
+    defer breakers.deinit(cli.init.gpa);
+    var brics = false;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--brics")) {
+            brics = true;
+        } else if (std.mem.eql(u8, option, "--breaker")) {
+            try breakers.append(cli.init.gpa, try cli.value("a reaction SMARTS", option));
+        } else if (std.mem.eql(u8, option, "--no-generic")) {
+            params.include_generic_scaffolds = false;
+        } else if (std.mem.eql(u8, option, "--generic-bonds")) {
+            params.include_generic_bond_scaffolds = true;
+        } else if (std.mem.eql(u8, option, "--no-with-attachments")) {
+            params.include_scaffolds_with_attachments = false;
+        } else if (std.mem.eql(u8, option, "--no-without-attachments")) {
+            params.include_scaffolds_without_attachments = false;
+        } else if (std.mem.eql(u8, option, "--all-fragments")) {
+            params.keep_only_first_fragment = false;
+        } else if (std.mem.eql(u8, option, "--no-prune")) {
+            params.prune_before_fragmenting = false;
+        } else if (std.mem.eql(u8, option, "--keep-isotopes")) {
+            params.flatten_isotopes = false;
+        } else if (std.mem.eql(u8, option, "--keep-chirality")) {
+            params.flatten_chirality = false;
+        } else if (std.mem.eql(u8, option, "--keep-fragments")) {
+            params.flatten_keep_largest = false;
+        } else if (std.mem.eql(u8, option, "--no-mol-counts")) {
+            params.collect_mol_counts = false;
+        } else if (std.mem.eql(u8, option, "--names")) {
+            params.include_names = true;
+        } else return cli.unknownOption(option);
+    }
+    if (brics) {
+        // RDKit's BRICS parameters: the BRICS reactions, both fragments kept.
+        params.bond_breakers = &zchem.scaffold_network.brics_definitions;
+        params.keep_only_first_fragment = false;
+    }
+    if (breakers.items.len > 0) params.bond_breakers = breakers.items;
+
+    const gpa = cli.init.gpa;
+    var input: NetworkInput = .{ .gpa = gpa };
+    defer input.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &input);
+
+    var generator = zchem.scaffold_network.Generator.init(gpa, params) catch |err|
+        return cli.fail("invalid bond breaker ({s})", .{@errorName(err)});
+    defer generator.deinit();
+    const items = try gpa.alloc(zchem.scaffold_network.Generator.Input, input.mols.items.len);
+    defer gpa.free(items);
+    for (items, input.mols.items, input.names.items) |*item, m, name| {
+        item.* = .{ .mol = m, .name = if (name.len > 0) name else null };
+    }
+    var net = generator.create(gpa, items) catch |err|
+        return cli.fail("cannot build the network ({s})", .{@errorName(err)});
+    defer net.deinit();
+    for (net.nodes.items, 0..) |smi, i| {
+        try cli.stdout.print("node\t{d}\t{s}\t{d}\t{d}\n", .{ i, smi, if (i < net.counts.items.len) net.counts.items[i] else 0, net.molCount(i) });
+    }
+    for (net.edges.items) |e| {
+        try cli.stdout.print("edge\t{d}\t{d}\t{s}\n", .{ e.begin, e.end, e.type.name() });
+    }
+    return status;
 }
 
 /// Collects the molecules of the whole input.
