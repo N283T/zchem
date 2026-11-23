@@ -128,6 +128,11 @@ pub const QueryAtom = struct {
     /// neighbour of the target) last. Only used when matching with
     /// `use_chirality`.
     chiral_tag: ChiralTag = .none,
+    /// The bracket writes one hydrogen, and `chiral_tag` counts it as the
+    /// position right after the atom's bonds, before any other unlisted
+    /// one. Not used for matching; reactions need it to place the
+    /// neighbours a product atom gets beyond those of its template.
+    chiral_hydrogen: bool = false,
     /// Atom-map number (`[C:1]`), 0 when absent. Not used for matching.
     atom_map: u32 = 0,
 };
@@ -200,6 +205,10 @@ pub const Query = struct {
     bond_exprs: []const BondExpr,
     /// Some atom tests `^n`, which targets only compute on demand.
     uses_hybridization: bool = false,
+    /// Some atom or bond tests ring membership, ring counts or ring sizes
+    /// (`R`, `r`, `x`, `k`, `@`). A query that does not can be matched
+    /// without ring perception; see `substructure.Target.initWithoutRings`.
+    uses_rings: bool = true,
 
     pub fn deinit(self: *Query) void {
         const child = self.arena.child_allocator;
@@ -269,9 +278,30 @@ pub const Builder = struct {
             .recursive = self.recursive.items,
             .atom_exprs = self.atom_exprs.items,
             .bond_exprs = self.bond_exprs.items,
+            .uses_rings = usesRings(self.atom_exprs.items, self.bond_exprs.items),
         };
     }
 };
+
+fn usesRings(atom_exprs: []const AtomExpr, bond_exprs: []const BondExpr) bool {
+    for (atom_exprs) |expr| {
+        switch (expr) {
+            .ring_size => return true,
+            .range => |r| switch (r.prop) {
+                .ring_count, .min_ring_size, .ring_bond_count => return true,
+                else => {},
+            },
+            else => {},
+        }
+    }
+    for (bond_exprs) |expr| {
+        switch (expr) {
+            .in_ring, .ring_count => return true,
+            else => {},
+        }
+    }
+    return false;
+}
 
 /// Atoms, bonds and per-atom bond lists of one pattern under construction.
 pub const GraphBuilder = struct {

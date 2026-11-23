@@ -149,3 +149,32 @@ def test_standardize() -> None:
     labelled = Mol.from_smiles("[13CH3]O")
     labelled.remove_isotopes()
     assert labelled.to_smiles() == "CO"
+
+
+def test_svg() -> None:
+    mol = Mol.from_smiles(ASPIRIN)
+    svg = mol.to_svg()
+    assert svg.startswith("<svg ") and svg.rstrip().endswith("</svg>") and "<circle" not in svg
+    match = mol.substruct_matches(Query.from_smarts("C(=O)[OH]"))[0]
+    assert mol.to_svg(highlight=match).count("<circle") == 3
+    assert mol._repr_svg_() == svg
+    assert mol.coords() is None
+
+
+def test_scaffold_and_more_descriptors() -> None:
+    drug = Mol.from_smiles("CC(C)Cc1ccc(cc1)C(C)C(=O)O")
+    assert drug.murcko_scaffold().to_smiles() == "c1ccccc1"
+    assert drug.murcko_scaffold(generic=True).to_smiles() == "C1CCCCC1"
+    aspirin = Mol.from_smiles(ASPIRIN)
+    assert aspirin.descriptor(Descriptor.QED) == pytest.approx(0.5501, abs=1e-4)
+    assert aspirin.descriptor(Descriptor.BERTZ_CT) == pytest.approx(343.2229, abs=1e-3)
+    assert aspirin.descriptor(Descriptor.AMIDE_BONDS) == 0
+
+
+def test_more_fingerprints() -> None:
+    aspirin = Mol.from_smiles(ASPIRIN)
+    for kind in (FingerprintType.ATOM_PAIR, FingerprintType.TORSION, FingerprintType.FEATURE_MORGAN):
+        assert aspirin.fingerprint(kind).popcount() > 0
+    alanine = Mol.from_smiles("C[C@H](N)C(=O)O")
+    assert alanine.fingerprint() != alanine.fingerprint(chirality=True)
+    assert alanine.fingerprint(chirality=True) != Mol.from_smiles("C[C@@H](N)C(=O)O").fingerprint(chirality=True)

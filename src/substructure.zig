@@ -101,26 +101,28 @@ pub const Target = struct {
     /// RDKit's hybridization numbering shifted to SMARTS `^n` (-1 when
     /// unspecified); computed on first use.
     hybridization: ?[]i8 = null,
+    /// The ring fields above and the ring entries of `props` are filled in.
+    rings_ready: bool = false,
 
     /// Ring counts (`R<n>`, `@{n}`) and ring sizes (`r<n>`, `k<n>`) refer to
     /// zchem's relevant cycles. That is the set RDKit's symmetrized SSSR
     /// approximates, and unlike an SSSR it does not depend on atom order:
     /// every cubane atom is in three rings, not two or three.
     pub fn init(allocator: Allocator, mol: *Mol) Allocator.Error!Target {
-        const info = try mol.ringInfo();
+        var self = try initWithoutRings(allocator, mol);
+        errdefer self.deinit();
+        try self.ensureRings();
+        return self;
+    }
+
+    /// A target whose ring primitives are filled in only when a query that
+    /// uses them is run (`Query.uses_rings`). Ring perception is the larger
+    /// part of preparing a molecule, and a query such as a molecule used as
+    /// a pattern never asks for it.
+    pub fn initWithoutRings(allocator: Allocator, mol: *Mol) Allocator.Error!Target {
         const n = mol.numAtoms();
         const props = try allocator.alloc(AtomProps, n);
         errdefer allocator.free(props);
-        const ring_offsets = try allocator.alloc(u32, n + 1);
-        errdefer allocator.free(ring_offsets);
-        var total: u32 = 0;
-        for (info.atom_ring_count, 0..) |c, i| {
-            ring_offsets[i] = total;
-            total += c;
-        }
-        ring_offsets[n] = total;
-        const ring_sizes = try allocator.alloc(u32, total);
-        errdefer allocator.free(ring_sizes);
 
         for (mol.atoms.items, props, 0..) |a, *p, i| {
             const idx: AtomIdx = @intCast(i);
@@ -139,7 +141,7 @@ pub const Target = struct {
                 .implicit_h = implicit_h,
                 .total_h = implicit_h,
                 .valence = explicit_valence + implicit_valence,
-                .ring_count = info.atom_ring_count[i],
+                .ring_count = 0,
                 .min_ring_size = 0,
                 .ring_bond_count = 0,
                 .hetero_neighbors = 0,
@@ -155,13 +157,52 @@ pub const Target = struct {
                     p.hetero_neighbors += 1;
                     if (!nbr.is_aromatic) p.aliphatic_hetero_neighbors += 1;
                 }
-                if (info.bond_in_ring[bi]) p.ring_bond_count += 1;
             }
         }
 
+        return .{
+            .allocator = allocator,
+            .mol = mol,
+            .props = props,
+            .bond_in_ring = &.{},
+            .bond_ring_count = &.{},
+            .ring_offsets = &.{},
+            .ring_sizes = &.{},
+        };
+    }
+
+    /// Fills in what ring perception gives: ring counts and sizes per atom,
+    /// ring membership per bond.
+    pub fn ensureRings(self: *Target) Allocator.Error!void {
+        if (self.rings_ready) return;
+        const allocator = self.allocator;
+        const mol = self.mol;
+        const props = self.props;
+        // The target was made from a `*Mol`; the ring cache is the one
+        // thing of the molecule it fills in.
+        const info = try @constCast(mol).ringInfo();
+        const n = mol.numAtoms();
+        const ring_offsets = try allocator.alloc(u32, n + 1);
+        errdefer allocator.free(ring_offsets);
+        var total: u32 = 0;
+        for (info.atom_ring_count, 0..) |c, i| {
+            ring_offsets[i] = total;
+            total += c;
+        }
+        ring_offsets[n] = total;
+        const ring_sizes = try allocator.alloc(u32, total);
+        errdefer allocator.free(ring_sizes);
         const fill = try allocator.alloc(u32, n);
         defer allocator.free(fill);
         @memcpy(fill, ring_offsets[0..n]);
+
+        for (props, 0..) |*p, i| {
+            p.ring_count = info.atom_ring_count[i];
+            p.ring_bond_count = 0;
+            for (mol.bondsOf(@intCast(i))) |bi| {
+                if (info.bond_in_ring[bi]) p.ring_bond_count += 1;
+            }
+        }
         for (info.atom_rings) |ring| {
             const size: u32 = @intCast(ring.len);
             for (ring) |atom| {
@@ -172,15 +213,11 @@ pub const Target = struct {
             }
         }
 
-        return .{
-            .allocator = allocator,
-            .mol = mol,
-            .props = props,
-            .bond_in_ring = info.bond_in_ring,
-            .bond_ring_count = info.bond_ring_count,
-            .ring_offsets = ring_offsets,
-            .ring_sizes = ring_sizes,
-        };
+        self.bond_in_ring = info.bond_in_ring;
+        self.bond_ring_count = info.bond_ring_count;
+        self.ring_offsets = ring_offsets;
+        self.ring_sizes = ring_sizes;
+        self.rings_ready = true;
     }
 
     pub fn deinit(self: *Target) void {
@@ -290,6 +327,7 @@ pub const Target = struct {
         const n_query = query.numAtoms();
         if (n_query == 0 or n_query > self.mol.numAtoms() or options.max_matches == 0) return;
         if (query.uses_hybridization) try self.ensureHybridization();
+        if (query.uses_rings) try self.ensureRings();
 
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
@@ -622,6 +660,7 @@ pub const AtomTest = struct {
     pub fn init(scratch: Allocator, target: *Target, query: *const Query) Allocator.Error!AtomTest {
         std.debug.assert(query.numAtoms() > 0);
         if (query.uses_hybridization) try target.ensureHybridization();
+        if (query.uses_rings) try target.ensureRings();
         const matcher: Matcher = .{
             .scratch = scratch,
             .target = target,
@@ -644,7 +683,7 @@ pub const AtomTest = struct {
 
 /// Whether `query` occurs in the sanitized molecule `mol`.
 pub fn hasMatch(allocator: Allocator, mol: *Mol, query: *const Query, options: Options) Allocator.Error!bool {
-    var target = try Target.init(allocator, mol);
+    var target = try Target.initWithoutRings(allocator, mol);
     defer target.deinit();
     return target.hasMatch(query, options);
 }
@@ -652,21 +691,21 @@ pub fn hasMatch(allocator: Allocator, mol: *Mol, query: *const Query, options: O
 /// Target atoms of one match, indexed by query atom, or null when there is
 /// none. The caller owns the slice.
 pub fn firstMatch(allocator: Allocator, mol: *Mol, query: *const Query, options: Options) Allocator.Error!?[]AtomIdx {
-    var target = try Target.init(allocator, mol);
+    var target = try Target.initWithoutRings(allocator, mol);
     defer target.deinit();
     return target.firstMatch(allocator, query, options);
 }
 
 /// All matches of `query`, at most `options.max_matches`.
 pub fn allMatches(allocator: Allocator, mol: *Mol, query: *const Query, options: Options) Allocator.Error!MatchList {
-    var target = try Target.init(allocator, mol);
+    var target = try Target.initWithoutRings(allocator, mol);
     defer target.deinit();
     return target.allMatches(allocator, query, options);
 }
 
 /// Number of matches of `query`, at most `options.max_matches`.
 pub fn countMatches(allocator: Allocator, mol: *Mol, query: *const Query, options: Options) Allocator.Error!usize {
-    var target = try Target.init(allocator, mol);
+    var target = try Target.initWithoutRings(allocator, mol);
     defer target.deinit();
     return target.countMatches(query, options);
 }
@@ -759,6 +798,38 @@ test "recursive environments" {
         .{ "[$(CC(=O)[$(N)])]", 1 }, .{ "[N;$(NC=O);!$(N(C=O)C=O)]", 1 }, .{ "[$(C.O)]", 4 },
         .{ "[!$(*=O)&!$(*-O)]", 6 }, .{ "[$(O=C)][$(C)]", 0 },            .{ "[$(O=C)]=[$(CN)]", 1 },
     });
+}
+
+test "ring perception is skipped unless the query asks about rings" {
+    const a = testing.allocator;
+    var mol = try root.parseSmiles(a, "OC1CCCCC1c1ccccc1", .{});
+    defer mol.deinit();
+
+    var plain = try root.parseSmarts(a, "c[CH]C[OH]", .{});
+    defer plain.deinit();
+    var pattern = try root.parseSmiles(a, "OC1CCCCC1", .{});
+    defer pattern.deinit();
+    var from_mol = try root.queryFromMol(a, &pattern);
+    defer from_mol.deinit();
+    try testing.expect(!plain.uses_rings and !from_mol.uses_rings);
+    // As for a molecule read from its stored form, which has no ring cache.
+    mol.invalidateRings();
+    try testing.expect(try hasMatch(a, &mol, &plain, .{}));
+    try testing.expect(try hasMatch(a, &mol, &from_mol, .{}));
+    try testing.expect(mol.ring_cache == null);
+
+    // Every ring primitive, also inside an environment and under a negation.
+    for ([_][]const u8{ "[R]", "[r6]", "[x2]", "C@C", "[$([!R0])]", "[k6]", "C@{1-}C", "[!$(*@*)]O" }) |text| {
+        var query = try root.parseSmarts(a, text, .{});
+        defer query.deinit();
+        try testing.expect(query.uses_rings);
+        var eager = try Target.init(a, &mol);
+        defer eager.deinit();
+        var lazy = try Target.initWithoutRings(a, &mol);
+        defer lazy.deinit();
+        try testing.expectEqual(try eager.countMatches(&query, .{}), try lazy.countMatches(&query, .{}));
+        try testing.expect(lazy.rings_ready);
+    }
 }
 
 test "a search can be interrupted" {

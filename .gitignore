@@ -8,3 +8,4 @@ __pycache__/
 work/
 .claude/
 .pixi/
+dist/

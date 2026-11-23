@@ -14,7 +14,7 @@ different objects can be.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -65,6 +65,17 @@ class Descriptor(IntEnum):
     FORMAL_CHARGE = 13
     STEREOCENTERS = 14
     UNSPECIFIED_STEREOCENTERS = 15
+    QED = 16
+    LABUTE_ASA = 17
+    BALABAN_J = 18
+    BERTZ_CT = 19
+    HALL_KIER_ALPHA = 20
+    KAPPA1 = 21
+    KAPPA2 = 22
+    KAPPA3 = 23
+    SPIRO_ATOMS = 24
+    BRIDGEHEAD_ATOMS = 25
+    AMIDE_BONDS = 26
 
 
 _WHOLE_NUMBERS = frozenset(Descriptor) - {
@@ -74,6 +85,14 @@ _WHOLE_NUMBERS = frozenset(Descriptor) - {
     Descriptor.CRIPPEN_MR,
     Descriptor.TPSA,
     Descriptor.FRACTION_CSP3,
+    Descriptor.QED,
+    Descriptor.LABUTE_ASA,
+    Descriptor.BALABAN_J,
+    Descriptor.BERTZ_CT,
+    Descriptor.HALL_KIER_ALPHA,
+    Descriptor.KAPPA1,
+    Descriptor.KAPPA2,
+    Descriptor.KAPPA3,
 }
 
 
@@ -82,6 +101,9 @@ class FingerprintType(IntEnum):
     RDKIT = 1
     PATTERN = 2
     MACCS = 3
+    ATOM_PAIR = 4
+    TORSION = 5
+    FEATURE_MORGAN = 6
 
 
 @dataclass(frozen=True)
@@ -193,6 +215,17 @@ class Mol:
     def to_molblock(self, *, v3000: bool = False, generate_coords: bool = True) -> str:
         flags = (1 if v3000 else 0) | (0 if generate_coords else 2)
         return take_string(lib.zchem_mol_to_molblock(self._handle, flags))
+
+    def to_svg(self, *, highlight: Iterable[int] = ()) -> str:
+        """A drawing of the molecule as an SVG element. `highlight` marks atoms
+        (a row of `substruct_matches`, say) and the bonds between them."""
+        atoms = list(highlight)
+        array = (ctypes.c_uint32 * len(atoms))(*atoms)
+        return take_string(lib.zchem_mol_to_svg(self._handle, array, len(atoms)))
+
+    def _repr_svg_(self) -> str:
+        """Lets Jupyter show the molecule as its drawing."""
+        return self.to_svg()
 
     def to_bytes(self) -> bytes:
         size = ctypes.c_size_t()
@@ -306,6 +339,11 @@ class Mol:
         """The largest fragment, neutralized."""
         return Mol(lib.zchem_mol_charge_parent(self._handle))
 
+    def murcko_scaffold(self, *, generic: bool = False) -> Mol:
+        """Ring systems and the linkers between them; `generic` makes every
+        atom carbon and every bond single."""
+        return Mol(lib.zchem_mol_murcko_scaffold(self._handle, 1 if generic else 0))
+
     def remove_stereo(self) -> None:
         """Drops every stereo mark, in place."""
         _check(lib.zchem_mol_remove_stereo(self._handle))
@@ -364,14 +402,22 @@ class Mol:
         radius: int = 2,
         max_path: int = 7,
         n_bits: int = 2048,
+        chirality: bool = False,
     ) -> Fingerprint:
-        """`radius` applies to Morgan, `max_path` to the RDKit fingerprint; MACCS keys are 167 bits."""
+        """`radius` applies to Morgan and feature Morgan, `max_path` to the RDKit
+        fingerprint; MACCS keys are 167 bits. `chirality` hashes stereo into Morgan,
+        feature Morgan, atom-pair and torsion fingerprints as RDKit's includeChirality does."""
         size = lib.zchem_fingerprint_bytes(int(kind), n_bits)
         if size == 0:
             raise ValueError(f"unsupported fingerprint size: {n_bits} bits")
-        param = {FingerprintType.MORGAN: radius, FingerprintType.RDKIT: max_path}.get(kind, 0)
+        param = {
+            FingerprintType.MORGAN: radius,
+            FingerprintType.FEATURE_MORGAN: radius,
+            FingerprintType.RDKIT: max_path,
+        }.get(kind, 0)
         buffer = (ctypes.c_uint8 * size)()
-        _check(lib.zchem_mol_fingerprint(self._handle, int(kind), param, n_bits, buffer))
+        flags = 0x100 if chirality else 0
+        _check(lib.zchem_mol_fingerprint(self._handle, int(kind) | flags, param, n_bits, buffer))
         return Fingerprint(bytes(buffer))
 
 

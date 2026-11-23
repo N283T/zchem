@@ -81,6 +81,15 @@ SELECT try_mol_from_ctab('nonsense') IS NULL;
  t
 (1 row)
 
+-- Drawings.
+SELECT left(mol_to_svg('CCO'::mol), 40) AS svg, mol_to_svg('CCO'::mol) LIKE '%</svg>%' AS complete,
+       (length(mol_to_svg('c1ccccc1O'::mol, 'c[OH]'::qmol)) - length(replace(mol_to_svg('c1ccccc1O'::mol, 'c[OH]'::qmol), '<circle', ''))) / 7 AS marked_atoms,
+       mol_to_svg('CCO'::mol, 'CO'::mol) LIKE '%<circle%' AS marked_by_molecule;
+                   svg                    | complete | marked_atoms | marked_by_molecule 
+------------------------------------------+----------+--------------+--------------------
+ <svg xmlns="http://www.w3.org/2000/svg"  | t        |            2 | t
+(1 row)
+
 -- Comparison is on the canonical form.
 SELECT 'OCC'::mol = 'CCO'::mol AS same, 'OCC'::mol = 'CCN'::mol AS different,
        'C1=CC=CC=C1'::mol = 'c1ccccc1'::mol AS kekule,
@@ -211,6 +220,69 @@ FROM (VALUES ('CC(=O)O'::mol), ('CC(=O)[O-].[Na+]'), ('CC(=O)[O-].[K+]'), ('CC(=
  forms | compounds 
 -------+-----------
      5 |         2
+(1 row)
+
+SELECT f FROM mol_fragments('CC(=O)[O-].[Na+].O'::mol) f ORDER BY f;
+     f      
+------------
+ O
+ [Na+]
+ CC([O-])=O
+(3 rows)
+
+SELECT count(*) FROM mol_fragments(''::mol);
+ count 
+-------
+     0
+(1 row)
+
+SELECT id, count(*) FROM (VALUES (1, 'CCO.O'::mol), (2, 'c1ccccc1')) t(id, m), mol_fragments(m) GROUP BY id ORDER BY id;
+ id | count 
+----+-------
+  1 |     2
+  2 |     1
+(2 rows)
+
+SELECT mol_cip('C[C@H](N)C(=O)O'::mol) AS alanine, mol_cip('F/C=C/Cl'::mol) AS alkene, mol_cip('CCO'::mol) AS none;
+ alanine | alkene | none 
+---------+--------+------
+ 2:S     | 2-3:E  | 
+(1 row)
+
+SELECT mol_from_smiles('C[S@+]1CCC(C)C1') = mol_from_rdkit_smiles('C[S@+]1CCC(C)C1') AS same_reading;
+ same_reading 
+--------------
+ f
+(1 row)
+
+SELECT mol_murckoscaffold(m), mol_murckoscaffold(m, generic => true), mol_murckoscaffold('CCO'::mol) AS no_rings
+FROM (SELECT 'CC(C)Cc1ccc(cc1)C(C)C(=O)NC1CCOCC1'::mol AS m);
+   mol_murckoscaffold    |   mol_murckoscaffold   | no_rings 
+-------------------------+------------------------+----------
+ O=C(Cc1ccccc1)NC1CCOCC1 | CC(CC1CCCCC1)CC1CCCCC1 | 
+(1 row)
+
+SELECT round(mol_qed(m)::numeric, 4) AS qed, round(mol_labuteasa(m)::numeric, 3) AS labute, round(mol_balabanj(m)::numeric, 4) AS balaban,
+       round(mol_bertzct(m)::numeric, 3) AS bertz, round(mol_hallkieralpha(m)::numeric, 3) AS alpha, round(mol_kappa1(m)::numeric, 3) AS k1,
+       round(mol_kappa2(m)::numeric, 3) AS k2, round(mol_kappa3(m)::numeric, 3) AS k3
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+  qed   | labute | balaban |  bertz  | alpha  |  k1   |  k2   |  k3   
+--------+--------+---------+---------+--------+-------+-------+-------
+ 0.5501 | 74.757 |  3.0435 | 343.223 | -1.840 | 9.250 | 3.709 | 2.297
+(1 row)
+
+SELECT mol_numspiroatoms('C1CCC2(CC1)CCCC2'::mol), mol_numbridgeheadatoms('C1CC2CCC1C2'::mol), mol_numamidebonds('CC(=O)NCC(=O)N'::mol);
+ mol_numspiroatoms | mol_numbridgeheadatoms | mol_numamidebonds 
+-------------------+------------------------+-------------------
+                 1 |                      2 |                 2
+(1 row)
+
+SELECT bfp_size(featmorganbv_fp(m)), bfp_popcount(featmorganbv_fp(m)) AS feat, bfp_popcount(atompairbv_fp(m)) AS pairs,
+       bfp_popcount(torsionbv_fp(m)) AS torsions
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+ bfp_size | feat | pairs | torsions 
+----------+------+-------+----------
+     2048 |   22 |    68 |       18
 (1 row)
 
 -- Fingerprints.

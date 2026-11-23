@@ -388,6 +388,31 @@ pub const Model = struct {
         }
     }
 
+    /// Contribution of every atom to logP and molar refractivity, as RDKit's
+    /// `_CalcCrippenContribs` gives them for a molecule whose hydrogens are
+    /// counts: the type of the atom itself, nothing for the counted
+    /// hydrogens. A hydrogen atom of the graph has its own type; an atom no
+    /// pattern accepts contributes zero. Both slices need one entry per atom.
+    pub fn atomContribs(self: *const Model, allocator: Allocator, mol: *Mol, logp: []f64, mr: []f64) Allocator.Error!void {
+        std.debug.assert(logp.len == mol.numAtoms() and mr.len == mol.numAtoms());
+        const types = try allocator.alloc(?u8, mol.numAtoms());
+        defer allocator.free(types);
+        try self.assignTypes(allocator, mol, types);
+        for (mol.atoms.items, types, logp, mr, 0..) |a, t, *l, *m, i| {
+            if (a.atomic_num == 1) {
+                const p = hydrogenAtomType(mol, @intCast(i)).params();
+                l.* = p.logp;
+                m.* = p.mr;
+            } else if (t) |k| {
+                l.* = atom_types[k].logp;
+                m.* = atom_types[k].mr;
+            } else {
+                l.* = 0;
+                m.* = 0;
+            }
+        }
+    }
+
     /// logP and molar refractivity of the sanitized molecule.
     ///
     /// Contributions are added in the order RDKit adds them (the atoms,

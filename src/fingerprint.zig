@@ -1,19 +1,24 @@
 //! Fingerprints and similarity measures.
 //!
 //! This file holds the Morgan (circular, ECFP-like) fingerprint, the bit
-//! vector and count fingerprint types and the similarity measures. Three
-//! more fingerprints live in files of their own and are reachable from
-//! here: `pattern` (substructure screening), `rdkit` (hashed subgraphs) and
-//! `maccs` (MACCS keys).
+//! vector and count fingerprint types and the similarity measures. More
+//! fingerprints live in files of their own and are reachable from here:
+//! `pattern` (substructure screening), `rdkit` (hashed subgraphs), `maccs`
+//! (MACCS keys), `atom_pair` (atom pairs) and `torsion` (topological
+//! torsions).
 //!
 //! The Morgan fingerprints are meant to be identical to those of RDKit's
 //! `rdFingerprintGenerator.GetMorganGenerator(radius, fpSize)` with default
 //! settings: same atom invariants, same hash function, same handling of
 //! duplicate environments. That makes fingerprints interchangeable between
-//! the toolkits wherever both perceive the molecule the same way.
+//! the toolkits wherever both perceive the molecule the same way. Two
+//! options follow the generator's options of the same name:
 //!
-//! Chirality (`includeChirality`) is not supported: RDKit folds CIP labels
-//! into the hash, and zchem does not assign CIP labels.
+//! - `features` swaps the atom invariants for pharmacophoric features
+//!   (FCFP, `GetMorganFeatureAtomInvGen`), see `feature`;
+//! - `include_chirality` adds the configuration of stereocentres and double
+//!   bonds. RDKit hashes the labels of its legacy CIP assignment there, not
+//!   real CIP labels, so this uses `legacy_cip`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -31,6 +36,14 @@ pub const pattern = @import("fingerprint_pattern.zig");
 pub const rdkit = @import("fingerprint_rdkit.zig");
 /// MACCS keys.
 pub const maccs = @import("fingerprint_maccs.zig");
+/// Atom-pair fingerprint (RDKit `GetAtomPairGenerator`).
+pub const atom_pair = @import("fingerprint_atompair.zig");
+/// Topological-torsion fingerprint (RDKit `GetTopologicalTorsionGenerator`).
+pub const torsion = @import("fingerprint_torsion.zig");
+/// Pharmacophoric atom invariants for feature Morgan fingerprints.
+pub const feature = @import("fingerprint_feature.zig");
+/// RDKit's legacy R/S and E/Z labels, which its fingerprints hash.
+pub const legacy_cip = @import("legacy_cip.zig");
 
 // ---------------------------------------------------------------------------
 // Hashing.
@@ -109,6 +122,73 @@ pub fn connectivityInvariants(allocator: Allocator, mol: *Mol) Allocator.Error![
 pub const MorganOptions = struct {
     /// Number of growth rounds: 2 corresponds to ECFP4, 3 to ECFP6.
     radius: u32 = 2,
+    /// Start from pharmacophoric features (donor, acceptor, aromatic,
+    /// halogen, basic, acidic) instead of the connectivity invariants: the
+    /// feature Morgan fingerprint, FCFP.
+    features: bool = false,
+    /// Compiled feature patterns for `features`. When null they are
+    /// compiled for each molecule; pass them when fingerprinting many.
+    feature_patterns: ?*const feature.Patterns = null,
+    /// Hash the configuration of stereocentres and double bonds, as RDKit's
+    /// `includeChirality` does: an atom with a chirality mark whose
+    /// neighbours all differ adds its legacy R/S label (`legacy_cip`) from
+    /// that round on, and a double bond with a legacy E/Z label hashes as a
+    /// bond type of its own.
+    include_chirality: bool = false,
+};
+
+/// The per-molecule data `include_chirality` needs.
+const Chirality = struct {
+    labels: legacy_cip.Labels,
+    /// The bond invariants, with labelled double bonds set apart.
+    bond_codes: []u32,
+    /// Atoms that have been found chiral; they add their label in every
+    /// round from then on.
+    chiral: []bool,
+
+    fn init(allocator: Allocator, mol: *Mol) Allocator.Error!Chirality {
+        var labels = try legacy_cip.assign(allocator, mol);
+        errdefer labels.deinit();
+        const bond_codes = try allocator.alloc(u32, mol.numBonds());
+        errdefer allocator.free(bond_codes);
+        for (mol.bonds.items, bond_codes, labels.bonds) |b, *code, label| {
+            // RDKit: 100 + 10 * bond type + bond stereo, with STEREOZ = 2
+            // and STEREOE = 3.
+            code.* = switch (label) {
+                .none => bondInvariant(b.order),
+                .z => 100 + 10 * bondInvariant(.double) + 2,
+                .e => 100 + 10 * bondInvariant(.double) + 3,
+            };
+        }
+        const chiral = try allocator.alloc(bool, mol.numAtoms());
+        @memset(chiral, false);
+        return .{ .labels = labels, .bond_codes = bond_codes, .chiral = chiral };
+    }
+
+    fn deinit(self: *Chirality, allocator: Allocator) void {
+        self.labels.deinit();
+        allocator.free(self.bond_codes);
+        allocator.free(self.chiral);
+    }
+
+    /// `code` with the label of `atom` added if the atom is chiral; `keys`
+    /// are its neighbours in sorted order.
+    fn apply(self: *Chirality, mol: *const Mol, atom: AtomIdx, keys: []const NeighborKey, code: u32) u32 {
+        if (mol.atoms.items[atom].chiral_tag == .none) return code;
+        if (!self.chiral[atom]) {
+            // Only single bonds, to neighbours that differ so far.
+            for (keys, 0..) |key, k| {
+                if (key.bond != bondInvariant(.single)) return code;
+                if (k > 0 and key.invariant == keys[k - 1].invariant) return code;
+            }
+            self.chiral[atom] = true;
+        }
+        return hashCombine(code, switch (self.labels.atoms[atom]) {
+            .r => 3,
+            .s => 2,
+            .none => 1,
+        });
+    }
 };
 
 /// One feature of a Morgan fingerprint: the hash of the environment of
@@ -154,6 +234,8 @@ const Codes = struct {
     current: []u32,
     next: []u32,
     neighbors: std.ArrayList(NeighborKey) = .empty,
+    /// Set with `include_chirality`.
+    chirality: ?*Chirality = null,
 
     fn deinit(self: *Codes, allocator: Allocator) void {
         allocator.free(self.current);
@@ -169,7 +251,7 @@ const Codes = struct {
         const keys = self.neighbors.allocatedSlice();
         for (bonds, 0..) |bi, n| {
             const key: NeighborKey = .{
-                .bond = bondInvariant(mol.bonds.items[bi].order),
+                .bond = if (self.chirality) |c| c.bond_codes[bi] else bondInvariant(mol.bonds.items[bi].order),
                 .invariant = self.current[mol.neighbor(atom, bi)],
             };
             var at = n;
@@ -179,6 +261,7 @@ const Codes = struct {
 
         var code = hashCombine(@intCast(layer), self.current[atom]);
         for (keys[0..bonds.len]) |key| code = hashCombine(code, key.hash());
+        if (self.chirality) |c| code = c.apply(mol, atom, keys[0..bonds.len], code);
         self.next[atom] = code;
         return code;
     }
@@ -243,8 +326,20 @@ fn findEnvironments(allocator: Allocator, mol: *Mol, options: MorganOptions, tun
     const n_atoms = mol.numAtoms();
     const n_bonds = mol.numBonds();
 
-    var codes: Codes = .{ .current = try connectivityInvariants(allocator, mol), .next = &.{} };
+    const initial = if (!options.features)
+        try connectivityInvariants(allocator, mol)
+    else if (options.feature_patterns) |patterns|
+        try patterns.invariants(allocator, mol)
+    else
+        try feature.invariants(allocator, mol);
+    var codes: Codes = .{ .current = initial, .next = &.{} };
     defer codes.deinit(allocator);
+    var chirality: Chirality = undefined;
+    if (options.include_chirality) {
+        chirality = try .init(allocator, mol);
+        codes.chirality = &chirality;
+    }
+    defer if (options.include_chirality) chirality.deinit(allocator);
     codes.next = try allocator.alloc(u32, n_atoms);
     @memset(codes.next, 0);
 
@@ -917,57 +1012,82 @@ fn sparseRounds(
 // Count fingerprints.
 
 /// Sparse count fingerprint: feature codes in increasing order with the
-/// number of times each occurs.
-pub const CountFingerprint = struct {
-    allocator: Allocator,
-    items: []Item,
+/// number of times each occurs. `Code` is the width of the codes: 32 bits
+/// for Morgan and RDKit fingerprints, 64 for atom pairs and torsions.
+pub fn Counts(comptime Code: type) type {
+    return struct {
+        allocator: Allocator,
+        items: []Item,
 
-    pub const Item = struct {
-        code: u32,
-        count: u32,
-    };
+        const Self = @This();
 
-    pub fn deinit(self: *CountFingerprint) void {
-        self.allocator.free(self.items);
-        self.* = undefined;
-    }
+        pub const Item = struct {
+            code: Code,
+            count: u32,
+        };
 
-    /// Sum of all counts.
-    pub fn total(self: CountFingerprint) u64 {
-        var sum: u64 = 0;
-        for (self.items) |item| sum += item.count;
-        return sum;
-    }
-
-    /// Sum over all codes of the smaller of the two counts.
-    pub fn common(a: CountFingerprint, b: CountFingerprint) u64 {
-        var sum: u64 = 0;
-        var i: usize = 0;
-        var j: usize = 0;
-        while (i < a.items.len and j < b.items.len) {
-            const x = a.items[i];
-            const y = b.items[j];
-            if (x.code < y.code) {
-                i += 1;
-            } else if (x.code > y.code) {
-                j += 1;
-            } else {
-                sum += @min(x.count, y.count);
-                i += 1;
-                j += 1;
-            }
+        pub fn deinit(self: *Self) void {
+            self.allocator.free(self.items);
+            self.* = undefined;
         }
-        return sum;
-    }
 
-    pub fn tanimoto(a: CountFingerprint, b: CountFingerprint) f64 {
-        return tanimotoFrom(a.total(), b.total(), a.common(b));
-    }
+        /// Counts the codes, which are sorted in place.
+        pub fn fromCodes(allocator: Allocator, codes: []Code) Allocator.Error!Self {
+            std.mem.sort(Code, codes, {}, std.sort.asc(Code));
+            var items: std.ArrayList(Item) = .empty;
+            errdefer items.deinit(allocator);
+            for (codes) |code| {
+                if (items.items.len > 0 and items.items[items.items.len - 1].code == code) {
+                    items.items[items.items.len - 1].count += 1;
+                } else {
+                    try items.append(allocator, .{ .code = code, .count = 1 });
+                }
+            }
+            return .{ .allocator = allocator, .items = try items.toOwnedSlice(allocator) };
+        }
 
-    pub fn dice(a: CountFingerprint, b: CountFingerprint) f64 {
-        return diceFrom(a.total(), b.total(), a.common(b));
-    }
-};
+        /// Sum of all counts.
+        pub fn total(self: Self) u64 {
+            var sum: u64 = 0;
+            for (self.items) |item| sum += item.count;
+            return sum;
+        }
+
+        /// Sum over all codes of the smaller of the two counts.
+        pub fn common(a: Self, b: Self) u64 {
+            var sum: u64 = 0;
+            var i: usize = 0;
+            var j: usize = 0;
+            while (i < a.items.len and j < b.items.len) {
+                const x = a.items[i];
+                const y = b.items[j];
+                if (x.code < y.code) {
+                    i += 1;
+                } else if (x.code > y.code) {
+                    j += 1;
+                } else {
+                    sum += @min(x.count, y.count);
+                    i += 1;
+                    j += 1;
+                }
+            }
+            return sum;
+        }
+
+        pub fn tanimoto(a: Self, b: Self) f64 {
+            return tanimotoFrom(a.total(), b.total(), a.common(b));
+        }
+
+        pub fn dice(a: Self, b: Self) f64 {
+            return diceFrom(a.total(), b.total(), a.common(b));
+        }
+    };
+}
+
+/// Count fingerprint with 32-bit codes.
+pub const CountFingerprint = Counts(u32);
+/// Count fingerprint with 64-bit codes.
+pub const CountFingerprint64 = Counts(u64);
 
 /// Morgan count fingerprint without folding (RDKit
 /// `GetSparseCountFingerprint`).
@@ -975,18 +1095,7 @@ pub fn morganCounts(allocator: Allocator, mol: *Mol, options: MorganOptions) All
     var codes: std.ArrayList(u32) = .empty;
     defer codes.deinit(allocator);
     try findEnvironments(allocator, mol, options, .{}, .{ .codes = &codes });
-    std.mem.sort(u32, codes.items, {}, std.sort.asc(u32));
-
-    var items: std.ArrayList(CountFingerprint.Item) = .empty;
-    errdefer items.deinit(allocator);
-    for (codes.items) |code| {
-        if (items.items.len > 0 and items.items[items.items.len - 1].code == code) {
-            items.items[items.items.len - 1].count += 1;
-        } else {
-            try items.append(allocator, .{ .code = code, .count = 1 });
-        }
-    }
-    return .{ .allocator = allocator, .items = try items.toOwnedSlice(allocator) };
+    return CountFingerprint.fromCodes(allocator, codes.items);
 }
 
 // ---------------------------------------------------------------------------
@@ -1032,6 +1141,101 @@ pub fn dice(a: []const u64, b: []const u64) f64 {
     return diceFrom(popCount(a), popCount(b), commonBits(a, b));
 }
 
+// The measures below follow RDKit's `DataStructs` (`BitOps.cpp`), including
+// what they return for empty vectors.
+
+/// Tversky similarity: c / (alpha a + beta b + (1 - alpha - beta) c), with
+/// a and b the bits set in each vector and c those set in both. alpha =
+/// beta = 1 is Tanimoto, alpha = beta = 0.5 is Dice; alpha = 1, beta = 0
+/// measures how much of `a` is found in `b`. 0 when either vector is empty.
+pub fn tversky(a: []const u64, b: []const u64, alpha: f64, beta: f64) f64 {
+    const y: f64 = @floatFromInt(popCount(a));
+    const z: f64 = @floatFromInt(popCount(b));
+    if (y == 0 or z == 0) return 0;
+    const x: f64 = @floatFromInt(commonBits(a, b));
+    const denominator = alpha * y + beta * z + (1 - alpha - beta) * x;
+    return if (denominator == 0) 1 else x / denominator;
+}
+
+/// Cosine similarity: c / sqrt(a b).
+pub fn cosine(a: []const u64, b: []const u64) f64 {
+    const y: f64 = @floatFromInt(popCount(a));
+    const z: f64 = @floatFromInt(popCount(b));
+    if (y * z == 0) return 0;
+    return @as(f64, @floatFromInt(commonBits(a, b))) / @sqrt(y * z);
+}
+
+/// Sokal similarity: c / (2a + 2b - 3c).
+pub fn sokal(a: []const u64, b: []const u64) f64 {
+    const y: f64 = @floatFromInt(popCount(a));
+    const z: f64 = @floatFromInt(popCount(b));
+    if (y == 0 or z == 0) return 0;
+    const x: f64 = @floatFromInt(commonBits(a, b));
+    return x / (2 * y + 2 * z - 3 * x);
+}
+
+/// Kulczynski similarity: c (a + b) / (2ab).
+pub fn kulczynski(a: []const u64, b: []const u64) f64 {
+    const y: f64 = @floatFromInt(popCount(a));
+    const z: f64 = @floatFromInt(popCount(b));
+    if (y * z == 0) return 0;
+    const x: f64 = @floatFromInt(commonBits(a, b));
+    return x * (y + z) / (2 * y * z);
+}
+
+/// McConnaughey similarity: (c (a + b) - ab) / (ab), between -1 and 1.
+pub fn mcConnaughey(a: []const u64, b: []const u64) f64 {
+    const y: f64 = @floatFromInt(popCount(a));
+    const z: f64 = @floatFromInt(popCount(b));
+    if (y * z == 0) return 0;
+    const x: f64 = @floatFromInt(commonBits(a, b));
+    return (x * (y + z) - y * z) / (y * z);
+}
+
+/// RDKit's count bounds for count simulation (`countBounds` default).
+pub const default_count_bounds = [_]u32{ 1, 2, 4, 8 };
+
+/// Folds hashed feature codes into `n_bits` bits, as RDKit's fingerprint
+/// generators do in `GetFingerprint`. Without `count_bounds` each code sets
+/// bit `code % n_bits`. With them (count simulation) the codes are folded
+/// into `n_bits / count_bounds.len` slots, and a slot that holds `n` codes
+/// sets bit `slot * count_bounds.len + i` for every `i` with
+/// `n >= count_bounds[i]`. The codes are reordered; `words` must hold
+/// `wordCount(n_bits)` words and is overwritten.
+pub fn foldCodes(codes: []u32, n_bits: usize, count_bounds: ?[]const u32, words: []u64) void {
+    std.debug.assert(n_bits > 0 and words.len == wordCount(n_bits));
+    @memset(words, 0);
+    const bounds = count_bounds orelse {
+        for (codes) |code| {
+            const bit = code % n_bits;
+            words[bit / 64] |= @as(u64, 1) << @intCast(bit % 64);
+        }
+        return;
+    };
+    std.debug.assert(bounds.len > 0 and bounds.len < n_bits);
+    const slots = n_bits / bounds.len;
+    for (codes) |*code| code.* = @intCast(code.* % slots);
+    std.mem.sort(u32, codes, {}, std.sort.asc(u32));
+    var i: usize = 0;
+    while (i < codes.len) {
+        var j = i + 1;
+        while (j < codes.len and codes[j] == codes[i]) j += 1;
+        for (bounds, 0..) |bound, k| {
+            if (j - i < bound) continue;
+            const bit = codes[i] * bounds.len + k;
+            words[bit / 64] |= @as(u64, 1) << @intCast(bit % 64);
+        }
+        i = j;
+    }
+}
+
+/// Hashed codes counted per bit, as RDKit's `GetCountFingerprint`: the
+/// code of each item is the bit, `code % n_bits`. The codes are reordered.
+pub fn foldCounts(allocator: Allocator, codes: []u32, n_bits: usize) Allocator.Error!CountFingerprint {
+    for (codes) |*code| code.* = @intCast(code.* % n_bits);
+    return CountFingerprint.fromCodes(allocator, codes);
+}
+
 /// Bit vector of a size fixed at compile time. Plain data without pointers:
 /// it can be copied, hashed, compared and stored as is.
 ///
@@ -1065,6 +1269,10 @@ pub fn BitVector(comptime n_bits: usize) type {
 
         pub fn dice(self: *const Self, other: *const Self) f64 {
             return fingerprint.dice(&self.words, &other.words);
+        }
+
+        pub fn tversky(self: *const Self, other: *const Self, alpha: f64, beta: f64) f64 {
+            return fingerprint.tversky(&self.words, &other.words, alpha, beta);
         }
     };
 }
@@ -1110,6 +1318,10 @@ test {
     _ = pattern;
     _ = rdkit;
     _ = maccs;
+    _ = legacy_cip;
+    _ = feature;
+    _ = atom_pair;
+    _ = torsion;
 }
 
 fn expectCounts(smiles: []const u8, radius: u32, expected: []const CountFingerprint.Item) !void {
@@ -1440,6 +1652,129 @@ test "similarity" {
     try testing.expectApproxEqAbs(0.5121951219512195, ca.tanimoto(cb), 1e-12);
     try testing.expectApproxEqAbs(0.6774193548387096, ca.dice(cb), 1e-12);
     try testing.expectEqual(@as(f64, 1.0), cb.dice(cb));
+}
+
+fn expectMorganCounts(smiles: []const u8, options: MorganOptions, expected: []const CountFingerprint.Item) !void {
+    errdefer std.debug.print("smiles: {s}\n", .{smiles});
+    var m = try parseSmiles(testing.allocator, smiles, .{});
+    defer m.deinit();
+    var fp = try morganCounts(testing.allocator, &m, options);
+    defer fp.deinit();
+    try testing.expectEqualSlices(CountFingerprint.Item, expected, fp.items);
+}
+
+// GetMorganGenerator(radius=2,
+//     atomInvariantsGenerator=GetMorganFeatureAtomInvGen()) of RDKit 2026.09.2.
+test "feature Morgan fingerprints agree with RDKit" {
+    try expectMorganCounts("CC(=O)O", .{ .features = true }, &.{
+        .{ .code = 0, .count = 1 },          .{ .code = 1, .count = 1 },
+        .{ .code = 2, .count = 1 },          .{ .code = 32, .count = 1 },
+        .{ .code = 605976925, .count = 1 },  .{ .code = 3205495832, .count = 1 },
+        .{ .code = 3205495901, .count = 1 }, .{ .code = 3205496734, .count = 1 },
+    });
+    var patterns = try feature.Patterns.init(testing.allocator);
+    defer patterns.deinit();
+    try expectMorganCounts("c1ccncc1", .{ .features = true, .feature_patterns = &patterns }, &.{
+        .{ .code = 4, .count = 5 },          .{ .code = 6, .count = 1 },
+        .{ .code = 1124613164, .count = 1 }, .{ .code = 1230563926, .count = 1 },
+        .{ .code = 1230564256, .count = 2 }, .{ .code = 1251070542, .count = 2 },
+        .{ .code = 3764335747, .count = 1 }, .{ .code = 3764344801, .count = 3 },
+        .{ .code = 3764344823, .count = 2 },
+    });
+    var m = try parseSmiles(testing.allocator, "CC(=O)Oc1ccccc1C(=O)O", .{});
+    defer m.deinit();
+    const fp = try morganBitVector(2048, testing.allocator, &m, .{ .features = true, .feature_patterns = &patterns });
+    const expected = [_]u16{ 0, 1, 2, 4, 32, 33, 321, 535, 598, 626, 809, 1001, 1048, 1083, 1085, 1405, 1502, 1950, 1979, 1990, 2017, 2040 };
+    var n: usize = 0;
+    for (0..2048) |bit| {
+        if (!fp.isSet(bit)) continue;
+        try testing.expectEqual(@as(usize, expected[n]), bit);
+        n += 1;
+    }
+    try testing.expectEqual(expected.len, n);
+}
+
+// GetMorganGenerator(radius=2, includeChirality=True) of RDKit 2026.09.2.
+test "Morgan fingerprints with chirality agree with RDKit" {
+    const chiral: MorganOptions = .{ .include_chirality = true };
+    // The two enantiomers of alanine differ in the environments of the
+    // stereocentre only (R hashes 3, S 2).
+    try expectMorganCounts("C[C@H](N)C(=O)O", chiral, &.{
+        .{ .code = 101282979, .count = 1 },  .{ .code = 847957139, .count = 1 },
+        .{ .code = 864662311, .count = 1 },  .{ .code = 864942730, .count = 1 },
+        .{ .code = 1510328189, .count = 1 }, .{ .code = 1533864325, .count = 1 },
+        .{ .code = 2245273601, .count = 1 }, .{ .code = 2246699815, .count = 1 },
+        .{ .code = 2246728737, .count = 1 }, .{ .code = 2599973650, .count = 1 },
+        .{ .code = 3374146648, .count = 1 }, .{ .code = 3537119515, .count = 1 },
+        .{ .code = 3855312692, .count = 1 },
+    });
+    try expectMorganCounts("C[C@@H](N)C(=O)O", chiral, &.{
+        .{ .code = 803825710, .count = 1 },  .{ .code = 847957139, .count = 1 },
+        .{ .code = 864662311, .count = 1 },  .{ .code = 864942730, .count = 1 },
+        .{ .code = 1510328189, .count = 1 }, .{ .code = 1533864325, .count = 1 },
+        .{ .code = 2245273601, .count = 1 }, .{ .code = 2246699815, .count = 1 },
+        .{ .code = 2246728737, .count = 1 }, .{ .code = 2599973650, .count = 1 },
+        .{ .code = 3374146649, .count = 1 }, .{ .code = 3537119515, .count = 1 },
+        .{ .code = 3855312692, .count = 1 },
+    });
+    // Ring stereo: marked centres without a legacy label hash 1.
+    try expectMorganCounts("C[C@H]1CC[C@@H](C)CC1", chiral, &.{
+        .{ .code = 1228815484, .count = 2 }, .{ .code = 1449965338, .count = 4 },
+        .{ .code = 1858577693, .count = 2 }, .{ .code = 2117068077, .count = 4 },
+        .{ .code = 2246728737, .count = 2 }, .{ .code = 2968968094, .count = 4 },
+        .{ .code = 2976033787, .count = 2 }, .{ .code = 3741881293, .count = 2 },
+    });
+    // E and Z double bonds hash as bond types of their own.
+    try expectMorganCounts("F/C=C/CC", chiral, &.{
+        .{ .code = 475375217, .count = 1 },  .{ .code = 530220010, .count = 1 },
+        .{ .code = 882399112, .count = 1 },  .{ .code = 1628885716, .count = 1 },
+        .{ .code = 2065620398, .count = 1 }, .{ .code = 2245384272, .count = 1 },
+        .{ .code = 2246703798, .count = 2 }, .{ .code = 2246728737, .count = 1 },
+        .{ .code = 3193785013, .count = 1 }, .{ .code = 3406381569, .count = 1 },
+        .{ .code = 3542456614, .count = 1 }, .{ .code = 4142742287, .count = 1 },
+    });
+    try expectMorganCounts("F/C=C\\CC", chiral, &.{
+        .{ .code = 475375217, .count = 1 },  .{ .code = 530219946, .count = 1 },
+        .{ .code = 882399112, .count = 1 },  .{ .code = 1628885524, .count = 1 },
+        .{ .code = 2065620398, .count = 1 }, .{ .code = 2245384272, .count = 1 },
+        .{ .code = 2246703798, .count = 2 }, .{ .code = 2246728737, .count = 1 },
+        .{ .code = 3192046045, .count = 1 }, .{ .code = 3406336817, .count = 1 },
+        .{ .code = 3542456614, .count = 1 }, .{ .code = 4139864763, .count = 1 },
+    });
+}
+
+// DataStructs of RDKit 2026.09.2 on the Morgan bits of aspirin and
+// salicylic acid.
+test "other similarity measures agree with RDKit" {
+    var aspirin = try parseSmiles(testing.allocator, "CC(=O)Oc1ccccc1C(=O)O", .{});
+    defer aspirin.deinit();
+    var salicylic = try parseSmiles(testing.allocator, "OC(=O)c1ccccc1O", .{});
+    defer salicylic.deinit();
+    const a = try morganBitVector(2048, testing.allocator, &aspirin, .{});
+    const b = try morganBitVector(2048, testing.allocator, &salicylic, .{});
+    try testing.expectApproxEqAbs(0.5416666666666666, a.tversky(&b, 1, 0), 1e-12);
+    try testing.expectApproxEqAbs(0.6565656565656566, a.tversky(&b, 0.3, 0.7), 1e-12);
+    try testing.expectApproxEqAbs(a.tanimoto(&b), a.tversky(&b, 1, 1), 1e-12);
+    try testing.expectApproxEqAbs(a.dice(&b), a.tversky(&b, 0.5, 0.5), 1e-12);
+    try testing.expectApproxEqAbs(0.6254627916220946, cosine(&a.words, &b.words), 1e-12);
+    try testing.expectApproxEqAbs(0.28888888888888886, sokal(&a.words, &b.words), 1e-12);
+    try testing.expectApproxEqAbs(0.6319444444444444, kulczynski(&a.words, &b.words), 1e-12);
+    try testing.expectApproxEqAbs(0.2638888888888889, mcConnaughey(&a.words, &b.words), 1e-12);
+    // Zero weights: 0 for empty vectors, 1 otherwise.
+    const empty: BitVector(2048) = .{};
+    try testing.expectEqual(@as(f64, 0), empty.tversky(&empty, 0, 0));
+    try testing.expectEqual(@as(f64, 1), a.tversky(&a, 0, 0));
+}
+
+test "count simulation" {
+    var words: [1]u64 = undefined;
+    // Four slots of four bits: slot 1 holds one code, slot 2 three.
+    var codes = [_]u32{ 5, 2, 6, 10 };
+    foldCodes(&codes, 16, &default_count_bounds, &words);
+    try testing.expectEqual(@as(u64, 0b0000_0011_0001_0000), words[0]);
+    var plain = [_]u32{ 5, 2, 6, 10 };
+    foldCodes(&plain, 16, null, &words);
+    try testing.expectEqual(@as(u64, (1 << 5) | (1 << 2) | (1 << 6) | (1 << 10)), words[0]);
 }
 
 test "similarity of empty fingerprints is zero" {

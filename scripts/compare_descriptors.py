@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import math
 import subprocess
 import sys
 import tempfile
@@ -54,7 +55,19 @@ FLOAT_TOLERANCE = {
     "tpsa": 1.1e-2,
     "crippen_logp": 1.1e-4,
     "crippen_mr": 1.1e-4,
+    "heavy_atom_mol_weight": 1.1e-3,
 }
+# The other float columns are printed with four decimals.
+for _name in (
+    "balaban_j bertz_ct chi0 chi1 chi0v chi1v chi2v chi3v chi4v chi0n chi1n chi2n chi3n chi4n "
+    "kappa1 kappa2 kappa3 hall_kier_alpha qed labute_asa"
+).split():
+    FLOAT_TOLERANCE[_name] = 1.1e-4
+for _family, _count in (("peoe_vsa", 14), ("smr_vsa", 10), ("slogp_vsa", 12)):
+    for _i in range(1, _count + 1):
+        FLOAT_TOLERANCE[f"{_family}{_i}"] = 1.1e-4
+# Relative slack on top of the printed precision, for values of many digits.
+RELATIVE_TOLERANCE = 1e-9
 
 
 def sssr_count(mol: Chem.Mol) -> int:
@@ -89,7 +102,48 @@ RDKIT_DESCRIPTORS = {
     "tpsa": rdMolDescriptors.CalcTPSA,
     "crippen_logp": Crippen.MolLogP,
     "crippen_mr": Crippen.MolMR,
+    "amide_bonds": rdMolDescriptors.CalcNumAmideBonds,
+    "spiro_atoms": rdMolDescriptors.CalcNumSpiroAtoms,
+    "bridgehead_atoms": rdMolDescriptors.CalcNumBridgeheadAtoms,
+    "saturated_rings": rdMolDescriptors.CalcNumSaturatedRings,
+    "aliphatic_rings": rdMolDescriptors.CalcNumAliphaticRings,
+    "aromatic_heterocycles": rdMolDescriptors.CalcNumAromaticHeterocycles,
+    "aromatic_carbocycles": rdMolDescriptors.CalcNumAromaticCarbocycles,
+    "saturated_heterocycles": rdMolDescriptors.CalcNumSaturatedHeterocycles,
+    "saturated_carbocycles": rdMolDescriptors.CalcNumSaturatedCarbocycles,
+    "aliphatic_heterocycles": rdMolDescriptors.CalcNumAliphaticHeterocycles,
+    "aliphatic_carbocycles": rdMolDescriptors.CalcNumAliphaticCarbocycles,
+    "heterocycles": rdMolDescriptors.CalcNumHeterocycles,
+    "valence_electrons": Descriptors.NumValenceElectrons,
+    "radical_electrons": Descriptors.NumRadicalElectrons,
+    "heavy_atom_mol_weight": Descriptors.HeavyAtomMolWt,
+    "balaban_j": Descriptors.BalabanJ,
+    "bertz_ct": Descriptors.BertzCT,
+    "chi0": Descriptors.Chi0,
+    "chi1": Descriptors.Chi1,
+    "chi0v": Descriptors.Chi0v,
+    "chi1v": Descriptors.Chi1v,
+    "chi2v": Descriptors.Chi2v,
+    "chi3v": Descriptors.Chi3v,
+    "chi4v": Descriptors.Chi4v,
+    "chi0n": Descriptors.Chi0n,
+    "chi1n": Descriptors.Chi1n,
+    "chi2n": Descriptors.Chi2n,
+    "chi3n": Descriptors.Chi3n,
+    "chi4n": Descriptors.Chi4n,
+    "kappa1": Descriptors.Kappa1,
+    "kappa2": Descriptors.Kappa2,
+    "kappa3": Descriptors.Kappa3,
+    "hall_kier_alpha": Descriptors.HallKierAlpha,
+    "qed": Descriptors.qed,
+    "labute_asa": Descriptors.LabuteASA,
 }
+for _family, _count in (("peoe_vsa", 14), ("smr_vsa", 10), ("slogp_vsa", 12)):
+    _rd_name = {"peoe_vsa": "PEOE_VSA", "smr_vsa": "SMR_VSA", "slogp_vsa": "SlogP_VSA"}[
+        _family
+    ]
+    for _i in range(1, _count + 1):
+        RDKIT_DESCRIPTORS[f"{_family}{_i}"] = getattr(Descriptors, f"{_rd_name}{_i}")
 
 # Derived comparisons that are not columns of `zchem desc`:
 # name -> (value from the zchem row, value from the RDKit molecule).
@@ -153,7 +207,14 @@ def run_zchem(
 
 def same(name: str, zchem_value: str, rdkit_value: object) -> bool:
     if name in FLOAT_TOLERANCE:
-        return abs(float(zchem_value) - float(rdkit_value)) <= FLOAT_TOLERANCE[name]
+        got, want = float(zchem_value), float(rdkit_value)
+        if math.isnan(got) or math.isnan(want):
+            return math.isnan(got) and math.isnan(want)
+        if math.isinf(want):
+            return got == want
+        return abs(got - want) <= max(
+            FLOAT_TOLERANCE[name], RELATIVE_TOLERANCE * abs(want)
+        )
     if isinstance(rdkit_value, str):
         return zchem_value == rdkit_value
     return int(zchem_value) == int(rdkit_value)
@@ -161,6 +222,10 @@ def same(name: str, zchem_value: str, rdkit_value: object) -> bool:
 
 def on_bits(fp: DataStructs.ExplicitBitVect) -> str:
     return ",".join(str(b) for b in fp.GetOnBits())
+
+
+def sparse_counts(fp) -> str:
+    return ",".join(f"{k}:{v}" for k, v in sorted(fp.GetNonzeroElements().items()))
 
 
 def main() -> None:
@@ -194,11 +259,17 @@ def main() -> None:
 
     both = [i for i, m in enumerate(mols) if m is not None and i not in failed]
     mismatches: dict[str, list[str]] = {name: [] for name in [*header[1:], *DERIVED]}
+    rdkit_errors: dict[str, int] = {}
 
     for i in both:
         row = dict(zip(header, desc_lines[i].split("\t")))
         for name in header[1:]:
-            expected = RDKIT_DESCRIPTORS[name](mols[i])
+            try:
+                expected = RDKIT_DESCRIPTORS[name](mols[i])
+            except Exception:
+                # RDKit itself cannot compute the descriptor for this molecule.
+                rdkit_errors[name] = rdkit_errors.get(name, 0) + 1
+                continue
             if not same(name, row[name], expected):
                 mismatches[name].append(f"{smiles[i]}\t{row[name]}\t{expected}")
         for name, (from_row, from_mol) in DERIVED.items():
@@ -236,6 +307,24 @@ def main() -> None:
     # The other fingerprint types, with RDKit's default parameters apart from
     # the size.
     rdkit_generator = rdFingerprintGenerator.GetRDKitFPGenerator(fpSize=args.size)
+    feature_generator = rdFingerprintGenerator.GetMorganGenerator(
+        radius=args.radius,
+        fpSize=args.size,
+        atomInvariantsGenerator=rdFingerprintGenerator.GetMorganFeatureAtomInvGen(),
+    )
+    chiral_generator = rdFingerprintGenerator.GetMorganGenerator(
+        radius=args.radius, fpSize=args.size, includeChirality=True
+    )
+    atompair_generator = rdFingerprintGenerator.GetAtomPairGenerator(fpSize=args.size)
+    chiral_atompair_generator = rdFingerprintGenerator.GetAtomPairGenerator(
+        includeChirality=True
+    )
+    torsion_generator = rdFingerprintGenerator.GetTopologicalTorsionGenerator(
+        fpSize=args.size
+    )
+    chiral_torsion_generator = rdFingerprintGenerator.GetTopologicalTorsionGenerator(
+        includeChirality=True
+    )
     size_args = ["--size", str(args.size)]
     other_fps = {
         "fp_pattern": (
@@ -260,6 +349,50 @@ def main() -> None:
         "fp_maccs": (
             ["--type", "maccs", "--format", "bits"],
             lambda m: on_bits(MACCSkeys.GenMACCSKeys(m)),
+        ),
+        "fp_feature": (
+            ["--features", *fp_args, "--format", "bits"],
+            lambda m: on_bits(feature_generator.GetFingerprint(m)),
+        ),
+        "fp_feature_counts": (
+            ["--features", "--radius", str(args.radius), "--format", "counts"],
+            lambda m: sparse_counts(feature_generator.GetSparseCountFingerprint(m)),
+        ),
+        "fp_chiral": (
+            ["--chirality", *fp_args, "--format", "bits"],
+            lambda m: on_bits(chiral_generator.GetFingerprint(m)),
+        ),
+        "fp_chiral_counts": (
+            ["--chirality", "--radius", str(args.radius), "--format", "counts"],
+            lambda m: sparse_counts(chiral_generator.GetSparseCountFingerprint(m)),
+        ),
+        "fp_atompair": (
+            ["--type", "atompair", *size_args, "--format", "bits"],
+            lambda m: on_bits(atompair_generator.GetFingerprint(m)),
+        ),
+        "fp_atompair_counts": (
+            ["--type", "atompair", "--format", "counts"],
+            lambda m: sparse_counts(atompair_generator.GetSparseCountFingerprint(m)),
+        ),
+        "fp_atompair_chiral": (
+            ["--type", "atompair", "--chirality", "--format", "counts"],
+            lambda m: sparse_counts(
+                chiral_atompair_generator.GetSparseCountFingerprint(m)
+            ),
+        ),
+        "fp_torsion": (
+            ["--type", "torsion", *size_args, "--format", "bits"],
+            lambda m: on_bits(torsion_generator.GetFingerprint(m)),
+        ),
+        "fp_torsion_counts": (
+            ["--type", "torsion", "--format", "counts"],
+            lambda m: sparse_counts(torsion_generator.GetSparseCountFingerprint(m)),
+        ),
+        "fp_torsion_chiral": (
+            ["--type", "torsion", "--chirality", "--format", "counts"],
+            lambda m: sparse_counts(
+                chiral_torsion_generator.GetSparseCountFingerprint(m)
+            ),
         ),
     }
     for name, (zchem_args, from_mol) in other_fps.items():
@@ -315,6 +448,8 @@ def main() -> None:
             "".join(r + "\n" for r in rows)
         )
         print(f"  {name:28s}{len(rows):7d}")
+    for name, count in rdkit_errors.items():
+        print(f"  (RDKit raised for {count} molecules in {name}; not compared)")
     print(f"details    {args.out}/{args.file.stem}.*.tsv")
 
 

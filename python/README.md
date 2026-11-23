@@ -24,6 +24,9 @@ salt.charge_parent().to_smiles()  # 'CC(=O)O': largest fragment, neutralized
 salt.fragments(), salt.largest_fragment(), salt.uncharge()
 ```
 
+`mol.to_svg(highlight=match)` draws the molecule, and in Jupyter a `Mol` shows
+as its drawing.
+
 `Mol` objects compare and hash by canonical SMILES, pickle through zchem's
 binary form, and read and write Molfiles (`from_molblock`, `to_molblock`).
 
@@ -36,6 +39,14 @@ Build the shared library in the zchem source tree, then use the package from
 zig build lib -Doptimize=ReleaseSafe
 cd python
 uv run pytest
+```
+
+Wheels that carry the library, one per platform (Linux x86-64 and arm64,
+macOS x86-64 and arm64, Windows x86-64), are built on any machine by
+cross-compiling:
+
+```bash
+uv run scripts/build_wheels.py        # writes dist/zchem-*.whl
 ```
 
 The library is looked for in `ZCHEM_LIBRARY` (path of the shared library),
