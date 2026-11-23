@@ -8,24 +8,27 @@
 //! - `Uncharger` neutralizes charges by adding and removing hydrogens: a
 //!   port of RDKit's `Uncharger` (`MolStandardize/Charge.cpp`).
 //! - `fragmentParent` and `chargeParent` combine the two.
+//! - `Normalizer` rewrites functional groups into a preferred form with
+//!   reaction transforms (`reaction.zig`): RDKit's `Normalizer` with its
+//!   default transforms.
 //! - `removeStereo`, `removeIsotopes` and `clearAtomMaps` drop one kind of
 //!   information each.
 //!
 //! Everything takes sanitized molecules and gives back sanitized molecules.
 //!
-//! What is not here: RDKit's `cleanup`, which its parent functions run
-//! first unless told to skip it, consists of `MetalDisconnector`,
-//! `Normalizer` (functional groups rewritten by reaction transforms) and
-//! `Reionizer`. None of the three is implemented, so the parents here
-//! correspond to RDKit's with `skipStandardize=True`; see `chargeParent`
-//! for the one step that differs even then.
+//! What is not here: of RDKit's `cleanup`, which its parent functions run
+//! first unless told to skip it, `MetalDisconnector` and `Reionizer` are
+//! not implemented, and the parents here do not run the normalizer on
+//! their own. They correspond to RDKit's with `skipStandardize=True`; see
+//! `chargeParent` for the one step that differs even then.
 //!
-//! Two choices depend on canonical atom ranks, which are zchem's own and
-//! not RDKit's: which sites the uncharger leaves charged when it does not
-//! neutralize all of them, and which of several fragments of equal size and
-//! weight is the largest. Neither depends on the input atom order, but
-//! RDKit can pick differently; see "Standardization" in
-//! `docs/rdkit-differences.md`, which also lists the deliberate
+//! Three choices depend on zchem's canonical ranks or canonical SMILES,
+//! which are not RDKit's: which sites the uncharger leaves charged when it
+//! does not neutralize all of them, which of several fragments of equal
+//! size and weight is the largest, and which product the normalizer takes
+//! when a transform fits at several places. None of them depends on the
+//! input atom order, but RDKit can pick differently; see "Standardization"
+//! in `docs/rdkit-differences.md`, which also lists the deliberate
 //! differences.
 
 const std = @import("std");
@@ -629,7 +632,6 @@ pub fn clearAtomMaps(allocator: Allocator, mol: *Mol) Error!void {
     }
     if (changed) try reperceive(allocator, mol);
 }
-
 
 // ---------------------------------------------------------------------------
 // Normalizer

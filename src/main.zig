@@ -138,6 +138,9 @@ const usage_text =
     \\  --unique          Write each distinct product set of a line once
     \\  --max-products N  Stop after N matches per reactant and N product
     \\                    sets per line (default 1000)
+    \\  --check           Only read the reaction: write the number of its
+    \\                    templates and of the errors and warnings RDKit's
+    \\                    Validate would count; exit status 1 on errors
     \\
     \\REACTION_SMARTS is "reactants>>products" or "reactants>agents>products"
     \\with atom maps, as RDKit reads it. A reaction with N reactant templates
@@ -1415,10 +1418,13 @@ fn standardize(cli: *Cli) !u8 {
 fn react(cli: *Cli) !u8 {
     var sanitize = true;
     var unique = false;
+    var check = false;
     var run_options: zchem.reaction.RunOptions = .{};
     while (try cli.nextOption(2)) |option| {
         if (std.mem.eql(u8, option, "--no-sanitize")) {
             sanitize = false;
+        } else if (std.mem.eql(u8, option, "--check")) {
+            check = true;
         } else if (std.mem.eql(u8, option, "--unique")) {
             unique = true;
         } else if (std.mem.eql(u8, option, "--max-products")) {
@@ -1435,6 +1441,16 @@ fn react(cli: *Cli) !u8 {
         error.InvalidReaction => return cli.fail("cannot parse reaction at position {d}: {s}", .{ rdiag.pos + 1, rdiag.message }),
     };
     defer rxn.deinit();
+    if (check) {
+        try cli.stdout.print("reactants={d} products={d} agents={d} errors={d} warnings={d}\n", .{
+            rxn.numReactants(),
+            rxn.numProducts(),
+            rxn.num_agents,
+            rxn.validation.errors,
+            rxn.validation.warnings,
+        });
+        return if (rxn.validation.errors > 0) 1 else 0;
+    }
     if (rxn.validation.errors > 0) {
         return cli.fail("reaction is not valid: it needs reactants and products, and a map number may occur only once among the reactants", .{});
     }

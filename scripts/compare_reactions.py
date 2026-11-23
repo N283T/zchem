@@ -42,7 +42,8 @@ reaction and reactant tuple:
                    reaction
 
 `parse` counts reactions only one toolkit accepts, `validate` reactions
-whose error status differs.
+for which the two count different numbers of validation errors or warnings
+(`zchem react --check` against `rxn.Validate()`).
 
 Normalizer. `rdMolStandardize.Normalizer().normalize` against
 `zchem standardize --normalize` on every molecule of the file and on a list
@@ -75,7 +76,7 @@ from collections import Counter
 from pathlib import Path
 
 from rdkit import Chem, RDLogger, rdBase
-from rdkit.Chem import AllChem, rdChemReactions
+from rdkit.Chem import AllChem
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
 RDLogger.DisableLog("rdApp.*")
@@ -332,6 +333,7 @@ def read_source(rdkit_src: Path, path: str) -> str:
         ["git", "-C", str(rdkit_src), "show", f"{tag}:{path}"],
         capture_output=True,
         text=True,
+        check=False,
     )
     if res.returncode == 0:
         return res.stdout
@@ -339,9 +341,7 @@ def read_source(rdkit_src: Path, path: str) -> str:
 
 
 def unescape(text: str) -> str:
-    return re.sub(
-        r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), text
-    )
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), text)
 
 
 def strings_of(source: str) -> list[str]:
@@ -390,11 +390,8 @@ def package_reactions() -> list[tuple[str, str]]:
     for i, sma in enumerate(MurckoScaffold.murckoTransforms):
         if isinstance(sma, str):
             out.append((f"Murcko {i}", sma))
-    try:
-        for i, rxn in enumerate(EnumerateHeterocycles.GetHeterocycleReactionSmarts()):
-            out.append((f"heterocycle {i}", rxn.SMARTS))
-    except Exception:
-        pass
+    for i, rxn in enumerate(EnumerateHeterocycles.GetHeterocycleReactionSmarts()):
+        out.append((f"heterocycle {i}", rxn.SMARTS))
     return out
 
 
@@ -405,9 +402,7 @@ def default_normalizations(rdkit_src: Path | None) -> list[tuple[str, str]]:
     # Comments may contain quotes.
     text = re.sub(r"//[^\n]*", "", text)
     strings = strings_of(text)
-    return [
-        (f"normalize: {name}", sma) for name, sma in zip(strings[0::2], strings[1::2])
-    ]
+    return [(f"normalize: {name}", sma) for name, sma in zip(strings[0::2], strings[1::2])]
 
 
 def collect_reactions(rdkit_src: Path | None) -> list[tuple[str, str]]:
@@ -421,12 +416,7 @@ def collect_reactions(rdkit_src: Path | None) -> list[tuple[str, str]]:
                 text = text.strip()
                 # Reaction SMILES with extensions, RXN blocks and messages are
                 # not reaction SMARTS.
-                if (
-                    text.count(">") < 2
-                    or "\n" in text
-                    or "|" in text
-                    or " " in text.strip()
-                ):
+                if text.count(">") < 2 or "\n" in text or "|" in text or " " in text.strip():
                     continue
                 found.append((name, text))
     seen: set[str] = set()
@@ -495,7 +485,7 @@ class ProductSet:
             try:
                 Chem.SanitizeMol(p)
                 smi = canonical(Chem.MolToSmiles(p))
-            except Exception:
+            except (RuntimeError, ValueError):
                 smi = None
             if smi is None:
                 return RD_FAIL
@@ -623,7 +613,7 @@ def rdkit_run(rxn, reactants) -> list[ProductSet] | None:
     reactants = tuple(reactants)
     try:
         sets = rxn.RunReactants(reactants)
-    except Exception:
+    except (RuntimeError, ValueError):
         return None
     return [ProductSet(rxn, reactants, ps) for ps in sets]
 
@@ -646,7 +636,7 @@ def rewritten(rxn, rng: random.Random):
 
     try:
         return AllChem.ReactionFromSmarts(side(rxn.GetReactants()) + ">>" + side(rxn.GetProducts()))
-    except Exception:
+    except (RuntimeError, ValueError):
         return None
 
 
@@ -681,17 +671,13 @@ def rdkit_consistency(rxn, reactants, expected: Counter, variants: int) -> str |
     return None
 
 
-def run_zchem(
-    zchem: str, args: list[str], lines: list[str], tmp: Path
-) -> subprocess.CompletedProcess:
+def run_zchem(zchem: str, args: list[str], lines: list[str], tmp: Path) -> subprocess.CompletedProcess:
     path = tmp / "input.smi"
     path.write_text("".join(line + "\n" for line in lines))
-    return subprocess.run([zchem, *args, str(path)], capture_output=True, text=True)
+    return subprocess.run([zchem, *args, str(path)], capture_output=True, text=True, check=False)
 
 
-def zchem_canon(
-    zchem: str, smiles: list[str], tmp: Path, extra: list[str] | None = None
-) -> list[str]:
+def zchem_canon(zchem: str, smiles: list[str], tmp: Path, extra: list[str] | None = None) -> list[str]:
     res = run_zchem(
         zchem,
         ["canon"] + (extra or []),
@@ -746,9 +732,7 @@ def load_molecules(path: Path, limit: int, zchem: str, tmp: Path) -> tuple[list[
     return out, skipped
 
 
-def choose_tuples(
-    rxn, mols: list[Molecule], per_reaction: int
-) -> list[tuple[int, ...]]:
+def choose_tuples(rxn, mols: list[Molecule], per_reaction: int) -> list[tuple[int, ...]]:
     templates = list(rxn.GetReactants())
     pools: list[list[int]] = []
     # A different walk through the file for every template, so that the
@@ -772,9 +756,7 @@ def choose_tuples(
     seen = set()
     for k in range(n * 3):
         # Walk the pools at different speeds so that the pairs vary.
-        pick = tuple(
-            pool[(k * (j + 1) + j) % len(pool)] for j, pool in enumerate(pools)
-        )
+        pick = tuple(pool[(k * (j + 1) + j) % len(pool)] for j, pool in enumerate(pools))
         if pick in seen:
             continue
         seen.add(pick)
@@ -835,13 +817,9 @@ def classify(sets: list[ProductSet], rd: Counter, z: Counter, differently) -> st
     return "differ"
 
 
-def zchem_react(
-    zchem: str, sma: str, lines: list[str], tmp: Path
-) -> tuple[list[Counter], str | None]:
+def zchem_react(zchem: str, sma: str, lines: list[str], tmp: Path) -> tuple[list[Counter], str | None]:
     """Product sets per input line, as RDKit canonical SMILES."""
-    res = run_zchem(
-        zchem, ["react", sma], [f"{line}\t{i}" for i, line in enumerate(lines)], tmp
-    )
+    res = run_zchem(zchem, ["react", sma], [f"{line}\t{i}" for i, line in enumerate(lines)], tmp)
     got = [Counter() for _ in lines]
     for line in res.stdout.splitlines():
         smi, _, idx = line.rpartition("\t")
@@ -853,9 +831,7 @@ def zchem_react(
     return got, (res.stderr.strip()[:300] if res.returncode != 0 else None)
 
 
-def compare_reactions(
-    args, mols: list[Molecule], tmp: Path, out_dir: Path, stem: str
-) -> bool:
+def compare_reactions(args, mols: list[Molecule], tmp: Path, out_dir: Path, stem: str) -> bool:
     reactions = collect_reactions(args.rdkit_src)
     counts: Counter = Counter()
     details = []
@@ -870,12 +846,10 @@ def compare_reactions(
     for name, sma in reactions:
         try:
             rxn = AllChem.ReactionFromSmarts(sma)
-        except Exception:
+        except (RuntimeError, ValueError):
             rxn = None
-        probe = subprocess.run(
-            [args.zchem, "react", sma, "/dev/null"], capture_output=True, text=True
-        )
-        z_parses = probe.returncode == 0 or "not valid" in probe.stderr
+        probe = subprocess.run([args.zchem, "react", "--check", sma], capture_output=True, text=True, check=False)
+        z_parses = probe.stdout.startswith("reactants=")
         if (rxn is not None) != z_parses:
             counts["parse"] += 1
             verdict = "accepted" if rxn is not None else "rejected"
@@ -885,12 +859,11 @@ def compare_reactions(
             counts["both_reject"] += 1
             continue
         counts["reactions"] += 1
-        _, n_errors = rxn.Validate(silent=True)
-        if (n_errors > 0) != (probe.returncode != 0):
+        n_warnings, n_errors = rxn.Validate(silent=True)
+        theirs = f"errors={n_errors} warnings={n_warnings}"
+        if not probe.stdout.strip().endswith(theirs):
             counts["validate"] += 1
-            details.append(
-                ("validate", name, sma, "", probe.stderr.strip(), f"{n_errors} errors")
-            )
+            details.append(("validate", name, sma, "", probe.stdout.strip(), theirs))
         if n_errors > 0:
             counts["invalid"] += 1
             continue
@@ -916,8 +889,8 @@ def compare_reactions(
             continue
         n_used += 1
 
-        def lines(which: str) -> list[str]:
-            return [" ".join(getattr(mols[i], which) for i in pick) for pick, _, _ in expected]
+        def lines(which: str, picks=tuple(pick for pick, _, _ in expected)) -> list[str]:
+            return [" ".join(getattr(mols[i], which) for i in pick) for pick in picks]
 
         got, error = zchem_react(args.zchem, sma, lines("smiles"), tmp)
         # Order independence, on SMILES that differ in nothing but the order:
@@ -976,6 +949,7 @@ def compare_reactions(
         "z_fail",
         "dialect",
         "self",
+        "self_kekule",
         "parse",
         "validate",
     ]
@@ -988,18 +962,14 @@ def compare_reactions(
         f"{counts['too_many']} at the product limit, {counts['unspecified']} with a bond of unspecified order)"
     )
     print(
-        "  ".join(f"{c}={counts[c]}" for c in columns)
-        + (f"  z_error={counts['z_error']}" if counts["z_error"] else "")
+        "  ".join(f"{c}={counts[c]}" for c in columns) + (f"  z_error={counts['z_error']}" if counts["z_error"] else "")
     )
     if not args.brief:
         explained = ("rd_unreadable", "rd_rule", "rd_order", "rd_template", "dialect", "self_kekule")
         shown = [row for row in details if row[0] not in explained]
         for row in shown[: args.show]:
             print("  " + " | ".join(row))
-    return all(
-        counts[c] == 0
-        for c in ("differ", "stereo", "z_fail", "self", "parse", "validate", "z_error")
-    )
+    return all(counts[c] == 0 for c in ("differ", "stereo", "z_fail", "self", "parse", "validate", "z_error"))
 
 
 def stable(normalizer, smiles: str) -> bool:
@@ -1008,7 +978,7 @@ def stable(normalizer, smiles: str) -> bool:
     try:
         result = normalizer.normalize(mol)
         Chem.SanitizeMol(result)
-    except Exception:
+    except (RuntimeError, ValueError):
         return False
     return canonical(Chem.MolToSmiles(result)) == Chem.MolToSmiles(mol)
 
@@ -1077,7 +1047,7 @@ def compare_normalizer(args, mols, tmp: Path, out_dir: Path, stem: str) -> bool:
             result = normalizer.normalize(mol)
             Chem.SanitizeMol(result)
             rd = canonical(Chem.MolToSmiles(result))
-        except Exception:
+        except (RuntimeError, ValueError):
             rd = None
         if rd is not None and rd != before:
             counts["changed"] += 1
@@ -1119,9 +1089,7 @@ def compare_normalizer(args, mols, tmp: Path, out_dir: Path, stem: str) -> bool:
         "z_fail",
         "dialect",
     ]
-    print(
-        f"normalizer: {len(inputs)} molecules ({len(odd)} odd inputs), {counts['changed']} changed by RDKit"
-    )
+    print(f"normalizer: {len(inputs)} molecules ({len(odd)} odd inputs), {counts['changed']} changed by RDKit")
     print("  ".join(f"{c}={counts[c]}" for c in columns))
     if not args.brief:
         for row in details[: args.show]:
@@ -1130,23 +1098,17 @@ def compare_normalizer(args, mols, tmp: Path, out_dir: Path, stem: str) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("smiles", type=Path)
     parser.add_argument("--brief", action="store_true", help="only print the counts")
     parser.add_argument("--limit", type=int, default=0, help="read at most N molecules")
-    parser.add_argument(
-        "--per-reaction", type=int, default=25, help="reactant tuples per reaction"
-    )
+    parser.add_argument("--per-reaction", type=int, default=25, help="reactant tuples per reaction")
     parser.add_argument(
         "--rdkit-src",
         type=Path,
         help="RDKit source tree, for its tests and normalization transforms",
     )
-    parser.add_argument(
-        "--per-denormalization", type=int, default=150, help="inputs made per denormalizing reaction"
-    )
+    parser.add_argument("--per-denormalization", type=int, default=150, help="inputs made per denormalizing reaction")
     parser.add_argument("--no-normalize", action="store_true")
     parser.add_argument("--no-reactions", action="store_true")
     parser.add_argument("--show", type=int, default=20, help="differences to print")
@@ -1166,9 +1128,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = Path(tmp_name)
         mols, skipped = load_molecules(args.smiles, args.limit, args.zchem, tmp)
-        print(
-            f"{len(mols)} molecules ({skipped} skipped: unreadable or different plain round trip)"
-        )
+        print(f"{len(mols)} molecules ({skipped} skipped: unreadable or different plain round trip)")
         if not args.no_reactions:
             ok = compare_reactions(args, mols, tmp, args.out, stem) and ok
         if not args.no_normalize:

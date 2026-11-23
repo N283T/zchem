@@ -32,21 +32,37 @@
 //!   mention is kept; one that the reactant template mentions and the
 //!   product template leaves out is broken.
 //!
-//! Stereochemistry, also as in RDKit:
+//! Stereochemistry follows RDKit's rules where those give one answer:
 //!
 //! - Tetrahedral centres outside the match keep their configuration. A
 //!   mapped centre keeps it when neither template marks the atom; marks on
 //!   both sides mean retention or inversion (compared after allowing for
 //!   the neighbour order of the two templates), a mark only on the reactant
 //!   side destroys the centre and a mark only on the product side creates
-//!   one. A centre that gains or loses more than one neighbour, or ends up
+//!   one. A centre that changes two or more neighbours at once, or ends up
 //!   with fewer than three, loses its configuration.
 //! - A double bond takes its cis/trans configuration from `/` and `\` in the
 //!   product template when both ends have one. Otherwise it keeps the
 //!   reactant's when both ends come from the same reactant double bond and
-//!   a reference neighbour survives on each end, except that a product
-//!   template double bond with substituents written on both ends and no
-//!   directions is made unspecified.
+//!   a neighbour survives on each end, except that a product template
+//!   double bond with substituents written on both ends and no directions
+//!   is made unspecified.
+//!
+//! Where RDKit's result depends on the order in which the reactant's atoms
+//! or the templates are written, zchem takes the reading that does not (see
+//! "Reactions" in `docs/rdkit-differences.md`):
+//!
+//! - A centre that loses a neighbour gets its hydrogen where the neighbour
+//!   was, and one that gains a neighbour gets it where the hydrogen was.
+//! - A centre the template creates gets a configuration only when the
+//!   template determines it: at most one neighbour beyond those the
+//!   template lists. A hydrogen written in the template (`[C@H:1]`) counts
+//!   as listed, at its place in the SMARTS.
+//! - A double bond keeps its configuration when either of the two
+//!   substituents on an end survives, not only when the one that happened
+//!   to be the reference does.
+//! - The "made unspecified" rule above applies to every reactant, not just
+//!   to the first.
 //!
 //! Not covered: coordinates (products have none), enhanced stereo groups,
 //! non-tetrahedral stereo, atropisomers, reaction SMILES and RXN files,
@@ -170,8 +186,12 @@ pub const Validation = struct {
 
 pub const RunOptions = struct {
     /// Upper limit on the matches of one reactant and on the number of
-    /// product sets (RDKit's `maxProducts`).
+    /// product sets (RDKit's `maxProducts`); 0 for none.
     max_products: usize = 1000,
+
+    fn matchLimit(self: RunOptions) usize {
+        return if (self.max_products == 0) std.math.maxInt(usize) else self.max_products;
+    }
 };
 
 /// Product molecules, `width` per set: one for each product template.
@@ -251,9 +271,11 @@ pub const Reaction = struct {
                 try queries.ensureUnusedCapacity(a, 1);
                 queries.appendAssumeCapacity(try parseTemplate(allocator, part, diag));
             }
-            for (queries.items, products) |*q, *p| p.* = try extractTemplate(a, q, &validation);
-            try assignStereoChanges(a, reactants.items, queries.items, products);
-            try validate(a, reactants.items, queries.items, products, &validation);
+            const drafts = try a.alloc(Draft, product_parts.len);
+            for (queries.items, drafts) |*q, *d| d.* = try extractTemplate(a, q, &validation);
+            try assignStereoChanges(a, reactants.items, queries.items, drafts);
+            try validate(a, reactants.items, queries.items, drafts, &validation);
+            for (drafts, products) |d, *p| p.* = .{ .atoms = d.atoms, .bonds = d.bonds };
         }
 
         return .{
@@ -300,7 +322,7 @@ pub const Reaction = struct {
         const lists = try scratch.alloc(substructure.MatchList, mols.len);
         var total: usize = 1;
         for (mols, self.reactants, lists) |m, *q, *list| {
-            list.* = try substructure.allMatches(scratch, m, q, .{ .uniquify = false, .max_matches = options.max_products });
+            list.* = try substructure.allMatches(scratch, m, q, .{ .uniquify = false, .max_matches = options.matchLimit() });
             if (list.len() == 0) total = 0;
             total = std.math.mul(usize, total, list.len()) catch std.math.maxInt(usize);
         }
@@ -359,7 +381,7 @@ pub const Reaction = struct {
         const chosen = try scratch.alloc([]const AtomIdx, self.reactants.len);
         for (chosen) |*c| c.* = &.{};
 
-        const list = try substructure.allMatches(scratch, m, &self.reactants[reactant_idx], .{ .uniquify = false, .max_matches = options.max_products });
+        const list = try substructure.allMatches(scratch, m, &self.reactants[reactant_idx], .{ .uniquify = false, .max_matches = options.matchLimit() });
         const total = if (self.products.len == 0) 0 else list.len();
 
         var out: std.ArrayList(Mol) = .empty;
@@ -666,7 +688,10 @@ fn hasDirectedBond(pattern: *const query_mod.Pattern, atom: AtomIdx) bool {
     return false;
 }
 
-fn extractTemplate(a: Allocator, q: *const Query, validation: *Validation) Allocator.Error!ProductTemplate {
+/// A product template while it is being worked out.
+const Draft = struct { atoms: []TemplateAtom, bonds: []TemplateBond };
+
+fn extractTemplate(a: Allocator, q: *const Query, validation: *Validation) Allocator.Error!Draft {
     const pattern = &q.pattern;
     const atoms = try a.alloc(TemplateAtom, pattern.atoms.len);
     for (pattern.atoms, atoms) |qa, *t| {
@@ -793,11 +818,10 @@ fn templateSwaps(a: Allocator, rp: *const query_mod.Pattern, ra: AtomIdx, pp: *c
 }
 
 /// RDKit: `updateProductsStereochem`.
-fn assignStereoChanges(a: Allocator, reactants: []const Query, product_queries: []const Query, products: []ProductTemplate) Allocator.Error!void {
+fn assignStereoChanges(a: Allocator, reactants: []const Query, product_queries: []const Query, products: []const Draft) Allocator.Error!void {
     const by_map = try reactantAtomsByMap(a, reactants, false);
-    for (product_queries, products) |*pq, *tmpl| {
-        const atoms = @constCast(tmpl.atoms);
-        for (atoms, 0..) |*t, i| {
+    for (product_queries, products) |*pq, tmpl| {
+        for (tmpl.atoms, 0..) |*t, i| {
             if (t.atom_map == 0) {
                 t.stereo = .create;
                 continue;
@@ -826,7 +850,7 @@ fn assignStereoChanges(a: Allocator, reactants: []const Query, product_queries: 
 
 /// RDKit: `ChemicalReaction::validate`, which also notes which product
 /// atoms change their number of bonds.
-fn validate(a: Allocator, reactants: []const Query, product_queries: []const Query, products: []ProductTemplate, v: *Validation) Allocator.Error!void {
+fn validate(a: Allocator, reactants: []const Query, product_queries: []const Query, products: []const Draft, v: *Validation) Allocator.Error!void {
     if (reactants.len == 0) v.errors += 1;
     if (products.len == 0) v.errors += 1;
 
@@ -844,9 +868,9 @@ fn validate(a: Allocator, reactants: []const Query, product_queries: []const Que
     }
 
     var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
-    for (product_queries, products) |*pq, *tmpl| {
+    for (product_queries, products) |*pq, tmpl| {
         var mapped = false;
-        for (@constCast(tmpl.atoms), 0..) |*t, i| {
+        for (tmpl.atoms, 0..) |*t, i| {
             if (t.atom_map == 0) continue;
             mapped = true;
             const seen_already = (try seen.fetchPut(a, t.atom_map, {})) != null;
