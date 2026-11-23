@@ -194,7 +194,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, cip, fp, sim, ccd, standardize, scaffold, depict };
+const Command = enum { canon, desc, cip, fp, sim, ccd, standardize, scaffold, depict, embed, uff };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -260,6 +260,8 @@ fn run(init: std.process.Init) !u8 {
         .standardize => standardize(&cli),
         .scaffold => scaffold(&cli),
         .depict => depictCommand(&cli),
+        .embed => embedCommand(&cli),
+        .uff => uffCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -1590,4 +1592,108 @@ fn scaffold(cli: *Cli) !u8 {
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;
+}
+
+// ---------------------------------------------------------------------------
+
+/// Opens the input file of a command (standard input when null or "-").
+fn openInput(cli: *Cli, path: ?[]const u8, close: *bool) !Io.File {
+    close.* = false;
+    const p = path orelse return .stdin();
+    if (std.mem.eql(u8, p, "-")) return .stdin();
+    const file = Io.Dir.cwd().openFile(cli.init.io, p, .{}) catch |err| {
+        return cli.fail("cannot open '{s}': {s}", .{ p, @errorName(err) });
+    };
+    close.* = true;
+    return file;
+}
+
+/// `zchem uff`: UFF energies of the records of an SD file, or the records
+/// with their geometry optimized.
+fn uffCommand(cli: *Cli) !u8 {
+    var optimize = false;
+    var max_iterations: u32 = 200;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--optimize")) {
+            optimize = true;
+        } else if (std.mem.eql(u8, option, "--max-iters")) {
+            max_iterations = try cli.intValue(u32, "number of iterations", option);
+        } else return cli.unknownOption(option);
+    }
+    const io = cli.init.io;
+    var close_file = false;
+    const file = try openInput(cli, if (cli.n_positional > 0) cli.positional[0] else null, &close_file);
+    defer if (close_file) file.close(io);
+
+    const gpa = cli.init.gpa;
+    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
+    defer gpa.free(read_buffer);
+    var file_reader = file.readerStreaming(io, read_buffer);
+    var record_arena = std.heap.ArenaAllocator.init(gpa);
+    defer record_arena.deinit();
+    const allocator = record_arena.allocator();
+
+    var sdf_reader = zchem.SdfReader.init(gpa, &file_reader.interface, .{ .remove_hs = false });
+    defer sdf_reader.deinit();
+    var sdf_writer = zchem.SdfWriter.init(allocator, cli.stdout);
+    sdf_writer.generate_coords = false;
+
+    const uff = zchem.forcefield.uff;
+    if (!optimize) try cli.stdout.writeAll("energy\tbond\tangle\ttorsion\tinversion\tvdw\ttypes\tname\n");
+    var failures: usize = 0;
+    var number: usize = 0;
+    while (true) {
+        _ = record_arena.reset(.retain_capacity);
+        number += 1;
+        var record = sdf_reader.next() catch |err| switch (err) {
+            error.OutOfMemory, error.ReadFailed => return err,
+            error.StreamTooLong => return cli.fail("a line of the input is too long", .{}),
+            else => {
+                failures += 1;
+                const d = sdf_reader.diagnostic;
+                try reportFailure(cli.stderr, "record", number, err, .{ .line = d.line, .atom = d.atom, .message = d.message }, "");
+                if (!optimize) try cli.stdout.writeAll("\t\t\t\t\t\t\t\n");
+                continue;
+            },
+        } orelse break;
+        defer record.deinit();
+        const mol = &record.mol;
+        var field = uff.ForceField.init(allocator, mol, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", number, err, .{}, record.name);
+                if (!optimize) try cli.stdout.print("\t\t\t\t\t\t\t{s}\n", .{record.name});
+                continue;
+            },
+        };
+        const pos = try uff.flatten(allocator, mol.coords.?);
+        if (optimize) {
+            const result = try field.minimize(allocator, pos, .{ .max_iterations = max_iterations });
+            for (mol.coords.?, 0..) |*c, i| c.* = pos[3 * i ..][0..3].*;
+            const energy_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{field.energy(pos)});
+            const fields = [_]zchem.SdfField{
+                .{ .name = "UFF_ENERGY", .value = energy_text },
+                .{ .name = "UFF_CONVERGED", .value = if (result.status != .max_iterations) "1" else "0" },
+            };
+            try sdf_writer.write(mol, record.name, &fields);
+            continue;
+        }
+        const t = field.terms(pos);
+        try cli.stdout.print("{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t", .{ t.total(), t.bond, t.angle, t.torsion, t.inversion, t.vdw });
+        const conjugated = try allocator.alloc(bool, mol.numBonds());
+        zchem.stereo.findConjugatedBonds(mol, conjugated);
+        for (0..mol.numAtoms()) |i| {
+            if (i > 0) try cli.stdout.writeByte(',');
+            const label = uff.atomLabel(mol, conjugated, @intCast(i));
+            try cli.stdout.writeAll(label.slice());
+            if (field.params[i] == null) try cli.stdout.writeByte('?');
+        }
+        try cli.stdout.print("\t{s}\n", .{record.name});
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+fn embedCommand(cli: *Cli) !u8 {
+    return cli.fail("not implemented", .{});
 }
