@@ -703,7 +703,10 @@ alike.
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
 - Feature-based Morgan invariants (FCFP) are not available.
 - Of RDKit's other fingerprint options these are missing: the tautomer
-  variant of the pattern fingerprint and its treatment of query molecules;
+  variant of the pattern fingerprint (for screening with a SMARTS, zchem
+  derives the bits every match must have from the query itself,
+  `fingerprint.pattern.QueryScreen`, where RDKit fingerprints the query
+  molecule);
   for the hashed-subgraph fingerprint linear paths only
   (`branchedPaths=False`), paths from given atoms, custom atom invariants,
   count simulation and density-driven folding. Atom-pair, topological
@@ -810,4 +813,19 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   those that mean nothing; two descriptions of such a molecule that differ
   in a meaningless mark then get different canonical SMILES. A ring of
   about 130 `CH(OH)` centres is where this starts.
+- **Morgan fingerprints** have no fixed limit; what they cost follows the
+  size of the atom environments, not the size of the molecule. Up to 512
+  bonds every atom keeps a bit per bond. Above that an atom keeps only the
+  bonds that entered its environment in the last three rounds, and every
+  environment reported leaves a 16-byte reference in a hash table. 100,000
+  atoms in a chain take 20 MB and 10 ms at radius 2, and 150 MB and 0.2 s at
+  radius 32, where there are 3.2 million environments; in a graphene flake
+  290 MB and 1.1 s at radius 32. In a diamond lattice the outermost shell of
+  an environment grows with the square of the radius: 260 MB at radius 8,
+  2.8 GB and 16 s at radius 32. What stays quadratic is a graph whose
+  environments are most of the molecule after a few rounds, which nothing
+  that fits into space is: a random graph of 100,000 atoms with three bonds
+  each takes 300 MB at radius 8 and 1.1 GB at radius 10, and twice as much
+  with every round until the environments meet. RDKit keeps a bit per bond
+  for every atom, and for every environment, whatever the size.
 

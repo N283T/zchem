@@ -267,12 +267,10 @@ SELECT substruct_count((repeat('C.', 200) || 'C')::mol, 'C.C.C.C.C.C.C.C'::qmol)
    1000
 (1 row)
 
-SELECT bfp_popcount(morganbv_fp(repeat('CN', 50000)::mol, 32, 65536));
-ERROR:  molecule is too large for a Morgan fingerprint of radius 32
-SELECT bfp_popcount(morganbv_fp(repeat('CN', 5000)::mol)) AS large_molecule;
- large_molecule 
-----------------
-             15
+SELECT bfp_popcount(morganbv_fp(repeat('CN', 50000)::mol, 32, 65536)) AS long_chain_wide_radius;
+ long_chain_wide_radius 
+------------------------
+                    194
 (1 row)
 
 -- A search that takes too long can be cancelled.

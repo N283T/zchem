@@ -1,0 +1,130 @@
+import pickle
+
+import pytest
+
+import zchem
+from zchem import Descriptor, FingerprintType, Mol, Query, ZchemError
+
+ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O"
+
+
+def test_smiles_round_trip() -> None:
+    mol = Mol.from_smiles("OC(=O)c1ccccc1OC(C)=O")
+    assert mol.to_smiles() == ASPIRIN
+    assert mol.to_smiles(canonical=False).startswith("OC(=O)")
+    assert Mol.from_smiles("F/C=C/F").to_smiles(isomeric=False) == "FC=CF"
+    assert repr(mol) == f"zchem.Mol({ASPIRIN!r})"
+    assert zchem.__version__
+
+
+def test_invalid_input_raises() -> None:
+    with pytest.raises(ZchemError, match="SMILES"):
+        Mol.from_smiles("C1CC")
+    with pytest.raises(ZchemError, match="valence"):
+        Mol.from_smiles("C(C)(C)(C)(C)C")
+    with pytest.raises(ZchemError, match="SMARTS"):
+        Query.from_smarts("[C")
+    with pytest.raises(ZchemError):
+        Mol.from_bytes(b"not a molecule")
+    with pytest.raises(IndexError):
+        Mol.from_smiles("C").atom(5)
+
+
+def test_atoms_and_bonds() -> None:
+    mol = Mol.from_smiles("[13CH3][N+](C)(C)c1ccccc1")
+    assert (mol.num_atoms, mol.num_bonds) == (10, 10)
+    first = mol.atom(0)
+    assert (first.atomic_num, first.isotope, first.hydrogens, first.degree) == (6, 13, 3, 1)
+    assert mol.atom(1).formal_charge == 1
+    assert sum(a.is_aromatic for a in mol.atoms()) == 6
+    assert {b.order for b in mol.bonds()} == {zchem.BondOrder.SINGLE, zchem.BondOrder.AROMATIC}
+
+
+def test_equality_and_hash() -> None:
+    assert Mol.from_smiles("OCC") == Mol.from_smiles("CCO")
+    assert Mol.from_smiles("OCC") != Mol.from_smiles("CCN")
+    assert len({Mol.from_smiles(s) for s in ["OCC", "CCO", "C(O)C", "CCN"]}) == 2
+
+
+def test_binary_and_pickle() -> None:
+    mol = Mol.from_smiles("C[C@H](N)C(=O)O")
+    assert Mol.from_bytes(mol.to_bytes()) == mol
+    assert pickle.loads(pickle.dumps(mol)).to_smiles() == mol.to_smiles()
+    assert mol.copy() == mol
+
+
+def test_molblock_and_coords() -> None:
+    mol = Mol.from_smiles("C[C@H](N)C(=O)O")
+    assert mol.coords() is None
+    block = mol.to_molblock()
+    assert "V2000" in block
+    back = Mol.from_molblock(block)
+    assert back == mol
+    points, is_3d = back.coords() or ([], True)
+    assert len(points) == back.num_atoms and not is_3d
+    assert "V3000" in mol.to_molblock(v3000=True)
+    mol.compute_2d_coords()
+    assert mol.coords() is not None
+
+
+def test_descriptors() -> None:
+    mol = Mol.from_smiles(ASPIRIN)
+    assert mol.formula == "C9H8O4"
+    assert mol.descriptor(Descriptor.MOL_WEIGHT) == pytest.approx(180.159, abs=1e-3)
+    assert mol.descriptor(Descriptor.CRIPPEN_LOGP) == pytest.approx(1.3101, abs=1e-4)
+    assert mol.descriptor(Descriptor.TPSA) == pytest.approx(63.6, abs=1e-2)
+    assert mol.descriptor(Descriptor.HBOND_ACCEPTORS) == 3
+    assert isinstance(mol.descriptor(Descriptor.RINGS), int)
+    everything = mol.descriptors()
+    assert everything["formula"] == "C9H8O4" and everything["rotatable_bonds"] == 2
+
+
+def test_cip_labels() -> None:
+    atoms, bonds = Mol.from_smiles("C[C@H](N)C(=O)O").cip_labels()
+    assert atoms == {1: "S"} and bonds == {}
+    _, bonds = Mol.from_smiles("F/C=C/Cl").cip_labels()
+    assert list(bonds.values()) == ["E"]
+
+
+def test_substructure() -> None:
+    mol = Mol.from_smiles("OCCO")
+    query = Query.from_smarts("[OH]C")
+    assert query.num_atoms == 2
+    assert mol.has_substruct_match(query)
+    assert mol.substruct_matches(query) == [(0, 1), (3, 2)]
+    assert mol.substruct_matches(query, max_matches=1) == [(0, 1)]
+    assert mol.substruct_matches(Query.from_smarts("N")) == []
+    assert mol.has_substruct_match(Mol.from_smiles("CO"))
+    assert len(Mol.from_smiles("c1ccccc1").substruct_matches(Query.from_smarts("c:c"), uniquify=False)) == 12
+
+    l_ala, d_ala = Mol.from_smiles("N[C@@H](C)C(=O)O"), Mol.from_smiles("N[C@H](C)C(=O)O")
+    assert l_ala.has_substruct_match(d_ala)
+    assert not l_ala.has_substruct_match(d_ala, use_chirality=True)
+
+
+def test_fingerprints() -> None:
+    aspirin, salicylic = Mol.from_smiles(ASPIRIN), Mol.from_smiles("OC(=O)c1ccccc1O")
+    a, b = aspirin.fingerprint(), salicylic.fingerprint()
+    assert len(a) == 2048 and a.popcount() == 24 and len(a.on_bits()) == 24
+    assert a.tanimoto(b) == pytest.approx(0.4483, abs=1e-4)
+    assert a.dice(b) == pytest.approx(0.6190, abs=1e-4)
+    assert a.tanimoto(a) == 1.0
+    assert len(aspirin.fingerprint(FingerprintType.MACCS)) == 168
+    assert len(aspirin.fingerprint(radius=3, n_bits=512)) == 512
+    assert bytes.fromhex(a.hex()) == a.data
+    with pytest.raises(ValueError):
+        a.tanimoto(aspirin.fingerprint(n_bits=512))
+    with pytest.raises(ValueError):
+        aspirin.fingerprint(n_bits=0)
+
+
+def test_screening() -> None:
+    acid = Query.from_smarts("c1ccccc1C(=O)[OH]")
+    screen = acid.screen()
+    assert screen.is_subset_of(Mol.from_smiles(ASPIRIN).fingerprint(FingerprintType.PATTERN))
+    assert not screen.is_subset_of(Mol.from_smiles("c1ccccc1").fingerprint(FingerprintType.PATTERN))
+
+
+def test_rdkit_dialect() -> None:
+    smiles = "C[S@+]1CCC(C)C1"
+    assert Mol.from_smiles(smiles) != Mol.from_smiles(smiles, rdkit_dialect=True)
