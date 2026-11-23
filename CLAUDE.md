@@ -195,6 +195,21 @@ as relevant.
   rank first, so the answer does not depend on input order
 - `scripts/compare_mcs.py` — differential test of `zchem mcs` against
   `FindMCS` on pairs and sets of CCD molecules under several options
+- `src/fragment.zig` — `fragmentOnBonds` (RDKit `FragmentOnBonds`: cut
+  bonds, labelled dummies in the partners' places, configuration kept)
+- `src/brics.zig` — BRICS (`Brics`: `findBonds`, `breakBonds`, `decompose`
+  as `BRICS.py`, the bond types run as reactions through `reaction.zig`);
+  CLI `zchem brics [--all-nodes|--single-pass|--min-size N|--break]`
+- `src/recap.zig` — RECAP (`Recap.decompose`, a `Hierarchy` with `leaves`
+  and `allChildren`, as `Recap.py`); CLI `zchem recap [--all]`
+- `src/stereoisomers.zig` — `enumerate` and `count`
+  (`EnumerateStereoisomers`): potential centres and double bonds, OR/AND
+  groups, every setting cleaned up by `stereo.cleanup`; canonical element
+  order, so isomers and truncation do not depend on atom order; CLI
+  `zchem stereoisomers`
+- `scripts/compare_fragmentation.py` — differential test of `brics`,
+  `recap` and `stereoisomers` against RDKit on organic molecules, with an
+  atom-order check
 - `src/cip.zig` — CIP descriptors (R/S, r/s, E/Z): port of RDKit's new
   labeler (`Code/GraphMol/CIPLabeler`), one hierarchical digraph per stereo
   mark, sequence rules 1a to 6
@@ -469,6 +484,19 @@ molecule shares no bond). Details in `work/mcs.COMBO.tsv`. RDKit
 looks at its timeout only between seeds, so the script kills a run at
 twice `--rdkit-timeout` and counts it as `rd_cancel`; with `--rdkit-timeout
 20` the whole run takes about forty minutes, almost all of it RDKit.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_fragmentation.py work/ccd_openeye.smi --shuffles 2
+```
+
+BRICS, RECAP and stereoisomers on the organic CCD molecules (up to 60
+heavy atoms; `--sample 5000` takes two minutes). `z_fail`, `rd_fail` and
+`order_dep` must stay at 0, and so must `differ` for every `brics` and
+`recap` item. `stereo` and `stereo_all` (and their "by InChI" lines) may
+only list the cases of "Fragmentation and stereoisomers" in
+`docs/rdkit-differences.md`: cage bridgeheads RDKit enumerates,
+pseudo-asymmetric centres and ring stereo of bridged systems.
 
 ## Conventions
 

@@ -1672,6 +1672,95 @@ reported can differ as well. Not available: `matchChiralTag`,
 `AnyHeavy`, an initial seed and `StoreAll`. RDKit's wall-clock `timeout`
 is a step count (`max_steps`), so a cut-short result is reproducible.
 
+### Fragmentation and stereoisomers
+
+`zchem.brics` and `zchem.recap` follow `BRICS.py` and `Recap.py` step by
+step: the same environments, bond types and reactions (run through
+`reaction.zig`), the same pools of fragments keyed by canonical SMILES and
+the same order of reaction groups. `scripts/compare_fragmentation.py`
+compares them, and `zchem.stereoisomers` against `EnumerateStereoisomers`,
+on the organic molecules of the CCD (elements H, B, C, N, O, F, Si, P, S,
+Cl, Br, I; at most 60 heavy atoms). The deliberate differences:
+
+- **BRICS labels of a bond whose atoms both fit both environments.** A ring
+  carbon with ring neighbours C, C and N is both `L13` and `L15`; joined to
+  another such carbon, the bond is type 13-15 read either way round. RDKit
+  labels it by whichever mapping its matcher finds first, so
+  `BreakBRICSBonds` of `C1CCN2CCCC2(C1)C34CCCN3CCC(C)C4` puts `[13*]` on
+  one ring or the other depending on the atom order (16 and 24 of 40
+  shuffles). zchem gives `L13` to the atom of lower canonical rank.
+  `BRICSDecompose` is not affected: its reactions apply both mappings.
+- **Fragments RDKit cannot sanitize.** `BRICSDecompose` and
+  `RecapDecompose` skip such a product and then fail on it (the product
+  has no SMILES); zchem leaves the product (BRICS) or the cut (RECAP) out.
+- **RECAP's small-fragment rule** is a test on RDKit's SMILES text (with
+  `*` and then `()` removed, the text is `C`, `CC` or `CCC`), which
+  depends on where RDKit starts writing. zchem tests the structure, with
+  the four placements of dummies on a three-carbon chain that RDKit writes
+  as `*C(C)C...` taken from RDKit 2026.09.2.
+- **`FragmentOnBonds` without dummies.** The atoms of the cut bond get a
+  hydrogen; zchem puts it where the partner was. RDKit gives the mirror
+  image: `CC[C@](F)(Cl)Br` cut between the carbons is `F[C@H](Cl)Br` in
+  RDKit and `F[C@@H](Cl)Br` (the same as `[H][C@](F)(Cl)Br`) in zchem.
+  With dummies (the default, and what BRICS uses) both keep the
+  configuration.
+
+Like RDKit, a fragment keeps the stereo marks of its parent while it is
+cut further, even where they mean nothing for the fragment itself (the
+glycerol carbon of a diester after both esters are cut): the next cut can
+make them mean something again. Only the SMILES written for a fragment
+leaves them out.
+
+Stereoisomers: RDKit finds the stereo elements with `FindPotentialStereo`
+and cleans each isomer with the legacy `AssignStereochemistry`; zchem takes
+every atom that `stereo.isPotentialCenter` allows and every double bond
+outside small rings whose neighbours are distinct, tied through rings, or
+tied through branches that hold stereo, and cleans each isomer with
+`stereo.cleanup`. Elements are ordered and set relative to canonical ranks,
+so the isomers, and the subset `max_isomers` keeps, are the same for any
+atom order; RDKit draws a random subset past `maxIsomers` and yields in an
+order that depends on the input. Differences, which also show as different
+sets of standard InChI:
+
+- **Cages.** RDKit enumerates both configurations of cage atoms that have
+  only one (1- and 2-substituted adamantanes, 1,3-disubstituted
+  bicyclo[1.1.1]pentanes, bicyclo[2.2.2]octanes), so it reports two or
+  four times as many isomers; zchem's clean-up finds that inverting such a
+  mark gives the same molecule. With more than eight such marks in one
+  cage zchem's clean-up keeps them all (its limit on the joint test, see
+  `stereo.zig`), and the isomers are no longer all distinct: a cubane
+  carboxamide gives 12 (RDKit 24, truly one), a 4-amino spiro
+  adamantane-cyclohexane 8 strings for 5 molecules.
+- **Pseudo-asymmetric centres and double bonds.** The middle carbon of
+  2,3,4-trihydroxyglutaric acid is a centre (r or s) when the ends are R
+  and S, and not when they are R and R. RDKit's legacy perception has it
+  the other way round: with the ends given it writes the meso forms
+  without the mark and the chiral pair with one, and with every centre
+  enumerated (`onlyUnassigned=False`) it finds 3 isomers where there are
+  4. The same holds for a double bond whose ends are tied through
+  branches of opposite configuration (the exocyclic double bond of
+  vitamin D's A ring with its 1,3-diol enumerated: RDKit 96 isomers,
+  zchem 128, all with distinct InChI).
+- **Ring stereo of bridged systems** (9-substituted
+  bicyclo[3.3.1]nonanes, noradamantanes, phosphorylated inositols): the
+  same isomers, written with marks on different atoms (see "Ring stereo is
+  canonicalized exactly").
+
+On the 47,490 organic molecules of the CCD (2026-11), with at most 256
+isomers by RDKit's count: BRICS (leaves, `--break`), RECAP (leaves and all
+nodes) agree everywhere; BRICS with every node differs for 3 molecules
+(inositol phosphates, ring stereo written differently, same InChI once the
+dummies are replaced); stereoisomers differ for 124 of 47,482 (122 by
+InChI), all but two of them cages: in 103 RDKit counts more isomers, in
+the others the count agrees and the cage or bridged ring carries marks on
+different atoms; the two left are the cubane and spiro cases above. With
+every centre enumerated 162 of 46,005 differ (155 by InChI), the same
+classes plus 47 pseudo-asymmetric cases where zchem finds more isomers. No
+result depends on the atom order (two shuffles per molecule).
+
+Not implemented: `tryEmbedding`, `onlyStereoGroups`, the `rand` option,
+atropisomers and non-tetrahedral stereo, `BRICSBuild`.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no
