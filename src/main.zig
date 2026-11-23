@@ -361,6 +361,24 @@ const usage_text =
     \\  --background COLOR  Fill behind the drawing (default: transparent)
     \\  --no-color          One colour, taken from the surrounding text
     \\  --methyl            Label terminal carbon atoms
+    \\  --align-to TEMPLATE Draw molecules that contain the template (a SMILES, or
+    \\                      a SMARTS: the first match sets the layout) with it
+    \\                      in one orientation, at the same coordinates
+    \\  --straighten        Rotate drawings so bonds lie on multiples of 30 degrees
+    \\  --molfile           Write the depictions as an SD file, not as drawings
+    \\  --indices           Write atom indices (--bond-indices: bond indices)
+    \\  --stereo            Write CIP labels (R/S, E/Z) and enhanced stereo groups
+    \\  --wavy              Wavy bond on unspecified stereocentres
+    \\  --no-maps           Do not write atom map numbers
+    \\  --legend            Write the name after the SMILES under the drawing
+    \\  --size WxH          Fixed image size in pixels; the drawing is fitted to it
+    \\  --grid COLS         One image with COLS molecules per row (--cell WxH:
+    \\                      size of a cell, default 260x220)
+    \\  --weights NAME      Circles with the size of per-atom crippen (logP
+    \\                      contributions) or gasteiger (charges), red positive
+    \\  --reaction TEXT     Draw a reaction (reactants>agents>products, SMILES
+    \\                      or SMARTS whose atoms are valid SMILES); no input is
+    \\                      read. --maps writes the atom maps
     \\
     \\Options for embed:
     \\  --seed N          Seed of the random numbers (default 42). The same
@@ -477,6 +495,8 @@ pub fn main(init: std.process.Init) void {
     };
     std.process.exit(code);
 }
+
+const depict_cli = @import("depict_cli.zig");
 
 const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff, mcs, filter, pick, cluster, features, rules, sascore, desc3d, rms, addhs, brics, recap, stereoisomers, mmff };
 
@@ -768,47 +788,97 @@ const Canon = struct {
 };
 
 const Depict = struct {
-    options: zchem.svg.Options = .{},
-    highlight: ?zchem.Query = null,
+    cmd: depict_cli.Command,
 
-    fn molecule(self: *const Depict, allocator: std.mem.Allocator, m: *zchem.Mol, _: Line, out: *Io.Writer) !void {
-        var options = self.options;
-        if (self.highlight) |*query| {
-            // Every atom some match covers.
-            const matches = try zchem.getSubstructMatches(allocator, m, query, .{});
-            options.highlight_atoms = matches.atoms;
-        }
-        try out.writeAll(try zchem.svg.write(allocator, m, options));
+    fn molecule(self: *Depict, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        try self.cmd.molecule(allocator, m, std.mem.trim(u8, line.rest, " \t"), out);
     }
 
-    fn failed(_: *const Depict, _: Line, _: *Io.Writer) !void {}
+    fn failed(_: *Depict, _: Line, _: *Io.Writer) !void {}
 };
 
+/// Reads "WxH" (or "W" alone for a square).
+fn sizeValue(cli: *Cli, option: []const u8, width: *f64, height: *f64) !void {
+    const text = try cli.value("a size such as 300x200", option);
+    const x = std.mem.indexOfAny(u8, text, "xX");
+    const w = std.fmt.parseFloat(f64, if (x) |i| text[0..i] else text) catch 0;
+    const h = if (x) |i| std.fmt.parseFloat(f64, text[i + 1 ..]) catch 0 else w;
+    if (!(w >= 16 and w <= 20000 and h >= 16 and h <= 20000)) return cli.fail("invalid size '{s}'", .{text});
+    width.* = w;
+    height.* = h;
+}
+
 fn depictCommand(cli: *Cli) !u8 {
-    var handler: Depict = .{};
-    defer if (handler.highlight) |*q| q.deinit();
+    var handler: Depict = .{ .cmd = .{ .gpa = cli.init.gpa, .warn = cli.stderr } };
+    defer handler.cmd.deinit();
+    const cmd = &handler.cmd;
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--highlight")) {
             const text = try cli.value("a SMARTS pattern", option);
-            if (handler.highlight) |*q| q.deinit();
-            handler.highlight = zchem.parseSmarts(cli.init.gpa, text, .{}) catch
+            if (cmd.highlight) |*q| q.deinit();
+            cmd.highlight = zchem.parseSmarts(cli.init.gpa, text, .{}) catch
                 return cli.fail("invalid SMARTS '{s}'", .{text});
         } else if (std.mem.eql(u8, option, "--bond-length")) {
             const text = try cli.value("a length in pixels", option);
             const length = std.fmt.parseFloat(f64, text) catch 0;
             if (!(length >= 4 and length <= 1000)) return cli.fail("invalid bond length '{s}'", .{text});
-            handler.options.bond_length = length;
+            cmd.options.bond_length = length;
         } else if (std.mem.eql(u8, option, "--background")) {
-            handler.options.background = try cli.value("a colour", option);
+            cmd.options.background = try cli.value("a colour", option);
         } else if (std.mem.eql(u8, option, "--no-color")) {
-            handler.options.element_colors = false;
-            handler.options.color = "currentColor";
+            cmd.options.element_colors = false;
+            cmd.options.color = "currentColor";
         } else if (std.mem.eql(u8, option, "--methyl")) {
-            handler.options.label_terminal_carbons = true;
+            cmd.options.label_terminal_carbons = true;
+        } else if (std.mem.eql(u8, option, "--align-to")) {
+            cmd.align_to = try cli.value("a SMILES or SMARTS", option);
+        } else if (std.mem.eql(u8, option, "--straighten")) {
+            cmd.straighten = true;
+        } else if (std.mem.eql(u8, option, "--molfile")) {
+            cmd.molfile = true;
+        } else if (std.mem.eql(u8, option, "--indices")) {
+            cmd.options.atom_indices = true;
+        } else if (std.mem.eql(u8, option, "--bond-indices")) {
+            cmd.options.bond_indices = true;
+        } else if (std.mem.eql(u8, option, "--no-maps")) {
+            cmd.options.atom_map_numbers = false;
+        } else if (std.mem.eql(u8, option, "--maps")) {
+            cmd.reaction_maps = true;
+        } else if (std.mem.eql(u8, option, "--stereo")) {
+            cmd.options.stereo_labels = true;
+            cmd.options.stereo_group_labels = true;
+        } else if (std.mem.eql(u8, option, "--wavy")) {
+            cmd.options.wavy_unspecified = true;
+        } else if (std.mem.eql(u8, option, "--legend")) {
+            cmd.legend = true;
+        } else if (std.mem.eql(u8, option, "--size")) {
+            var w: f64 = 0;
+            var h: f64 = 0;
+            try sizeValue(cli, option, &w, &h);
+            cmd.options.width = w;
+            cmd.options.height = h;
+        } else if (std.mem.eql(u8, option, "--grid")) {
+            const n = try cli.intValue(usize, "number of columns", option);
+            if (n == 0 or n > 100) return cli.fail("--grid needs between 1 and 100 columns", .{});
+            cmd.grid_columns = n;
+        } else if (std.mem.eql(u8, option, "--cell")) {
+            try sizeValue(cli, option, &cmd.cell_width, &cmd.cell_height);
+        } else if (std.mem.eql(u8, option, "--reaction")) {
+            cmd.reaction = try cli.value("a reaction SMILES or SMARTS", option);
+        } else if (std.mem.eql(u8, option, "--weights")) {
+            const text = try cli.value("crippen or gasteiger", option);
+            cmd.weights = std.meta.stringToEnum(depict_cli.Weights, text) orelse
+                return cli.fail("unknown weights '{s}' (crippen or gasteiger)", .{text});
         } else return cli.unknownOption(option);
     }
+    if (cmd.reaction != null) return cmd.drawReaction(cli.stdout);
+    if (cmd.align_to) |text| {
+        if (!try cmd.setTemplate(text)) return cli.fail("'{s}' is neither a SMILES nor a SMARTS", .{text});
+    }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    return cli.forEachLine(path, .{}, &handler);
+    const status = try cli.forEachLine(path, .{}, &handler);
+    try cmd.finish(cli.stdout);
+    return status;
 }
 
 fn canon(cli: *Cli) !u8 {
