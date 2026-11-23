@@ -381,7 +381,7 @@ pub const TautomerEnumerator = struct {
         {
             var first = try mol.clone(allocator);
             errdefer first.deinit();
-            const smiles = try smiles_writer.write(allocator, &first, .{});
+            const smiles = try keyOf(allocator, &first);
             errdefer allocator.free(smiles);
             try state.entries.append(allocator, .{ .smiles = smiles, .mol = first, .modified_atoms = 0, .modified_bonds = 0 });
         }
@@ -453,7 +453,7 @@ pub const TautomerEnumerator = struct {
                     stored.modified_bonds = max_bonds;
                     allocator.free(stored.smiles);
                     stored.smiles = &.{};
-                    stored.smiles = smiles_writer.write(allocator, &stored.mol, .{}) catch |err| {
+                    stored.smiles = keyOf(allocator, &stored.mol) catch |err| {
                         stored.mol.deinit();
                         return err;
                     };
@@ -544,7 +544,7 @@ pub const TautomerEnumerator = struct {
             else => return,
         };
         _ = try self.setStereo(allocator, mol, &product, state);
-        const smiles = try smiles_writer.write(allocator, &product, .{});
+        const smiles = try keyOf(allocator, &product);
         var owned = true;
         defer if (owned) allocator.free(smiles);
         const pos = state.find(smiles);
@@ -742,6 +742,17 @@ pub const TautomerEnumerator = struct {
         return score;
     }
 };
+
+/// The canonical SMILES tautomers are told apart by, with the enhanced stereo
+/// groups when the molecule has any: tautomers that differ only in which
+/// centres a group holds are different molecules. (RDKit keys by plain
+/// SMILES and keeps whichever of such tautomers it finds first.)
+fn keyOf(allocator: Allocator, mol: *Mol) Allocator.Error![]u8 {
+    return smiles_writer.write(allocator, mol, .{
+        .cx = mol.stereo_groups.items.len > 0,
+        .cx_fields = .{ .coords = false, .radicals = false },
+    });
+}
 
 fn countDoubleOrAromatic(mol: *const Mol, z1: u8, z2: u8) usize {
     var n: usize = 0;
