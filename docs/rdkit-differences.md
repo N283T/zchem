@@ -160,6 +160,89 @@ perception) in these cases:
 
 Unmarked ring stereo is not counted by either toolkit.
 
+### CIP descriptors
+
+`cip.assign` is a port of RDKit's new labeler (`rdCIPLabeler.AssignCIPLabels`,
+the hierarchical-digraph algorithm of Hanson et al. 2018 with sequence rules
+1a to 6), not of the legacy code that sets `_CIPCode` when RDKit parses a
+SMILES. On the same stereo marks the two give the same descriptor: over the
+Chemical Component Dictionary (`scripts/compare_cip.py`) there is no stereo
+unit where one toolkit finds a descriptor and the other finds a different one
+or none for a reason that lies in the sequence rules.
+
+| SMILES of the CCD | molecules | same | different | both unknown | zchem only | RDKit only |
+|---|---|---|---|---|---|---|
+| OpenEye | 49,268 | 86,033 | 31 | 79 | 12 | 0 |
+| CACTVS | 49,154 | 86,448 | 323 | 2 | 16 | 6 |
+
+The CACTVS set is the stronger test: it marks pseudo-asymmetric centres
+(921 `r`/`s` descriptors), which OpenEye leaves unmarked. Every entry under
+"different" comes from reading the SMILES, not from ranking ligands:
+
+- 31 atoms of the OpenEye set and 35 of the CACTVS set are three-coordinate
+  N, S+, Se+ or As centres with a ring-closure digit, which RDKit reads with
+  the opposite configuration (see "Lone-pair stereocentres with a
+  ring-closure digit").
+- The 288 double bonds of the CACTVS set all carry a direction mark on a
+  ring-closure digit, which RDKit reads the other way round (see "Bond
+  directions on ring-closure digits").
+
+"Both unknown" are marks that mean something to stereo perception but not to
+CIP: phosphorus centres such as `[P@](=O)([O-])`. The multiple bonds of the
+centre itself are not expanded into duplicate atoms (in RDKit and in Centres
+alike), which leaves `=O` and `O-` the same ligand. "zchem only" and "RDKit
+only" are marks one toolkit keeps and the other drops (nitrogen bound to a
+metal, cage atoms; see "Stereocentre counts").
+
+Deliberate differences from RDKit:
+
+- An implicit hydrogen is ranked like any other ligand. Both toolkits follow
+  the 2018 proposal for rule 2, in which hydrogen of natural abundance
+  (1.008) outranks protium (1.0078). RDKit applies that to double bonds but
+  not to centres, where it always counts the implicit hydrogen as lowest:
+  `[1H][C@H](F)Cl` is `R` for RDKit and `S` for zchem, whose ranking is
+  Cl > F > H > 1H in both places.
+- A limit costs one descriptor, not the molecule. When the digraph of a mark
+  outgrows 100,000 nodes (RDKit's limit too) RDKit raises an exception and
+  labels nothing further; zchem reports that mark as unknown and goes on.
+  RDKit has no limit on the number of comparisons unless the caller passes
+  one (its documentation calls some cages "pseudo-infinite"). zchem gives
+  every mark 2,000 comparisons of its own and the marks of a molecule
+  10 million more to share (about a second), after which the remaining ones
+  are unknown. `Labels.gave_up` counts them. On the CCD the comparison
+  budget is never used up (the costliest organic molecule needs 2.9 million)
+  and the node limit is hit for four marks of the CACTVS set and two of the
+  OpenEye set, all in polyoxometalate clusters for which RDKit has no
+  descriptor either. RDKit with a limit of 5 million comparisons gives up on
+  one molecule, an iron-sulfur cluster.
+- Axial descriptors (M/P for allenes and atropisomers) are not assigned;
+  RDKit labels atropisomer bonds.
+
+The descriptors stored in the CCD itself are a weaker oracle than they look.
+Its atom and bond tables (`pdbx_stereo_config`) disagree with zchem on 356
+of the 73,688 units both label, counting only components whose OpenEye and
+CACTVS SMILES describe the same molecule (and with RDKit on 365). The tables
+are the odd one out: for the 282 molecules concerned, the systematic names
+in the same dictionary entries agree with zchem in 154 of 155 cases (OpenEye
+names) and 116 of 119 (ACDLabs names), counting names with one descriptor
+per stereo mark. The differences are carbons in rings (101 at ring fusions,
+61 in three-membered rings, 87 in other rings), 54 phosphorus centres, most
+of them `P(=O)`, 46 acyclic carbons, one nitrogen and 6 double bonds. Some
+look like another treatment of duplicate atoms, others contradict the
+structure outright (S-acyl-L-cysteine `MCS` is listed as `S`). Over all
+17,350 OpenEye names with one descriptor per mark, the counts of R, S, E and
+Z agree with zchem's in 17,339. Of the 11 others, six name no descriptor for an
+amidine C=N bond, one (`1KV`) belongs to an entry whose SMILES and
+coordinates are different stereoisomers, and four related glycosides (`BV1`
+to `BV4`) have not been examined.
+
+RDKit's legacy descriptors are another matter. They differ from its own new
+labeler on 484 of 49,268 CCD molecules: 427 centres with R and S exchanged
+(sulfoxides and other three-coordinate centres among them:
+`C[S@](=O)c1ccccc1` is `R` by the legacy code and `S` by the new one), 79
+centres labelled by only one of the two, and 9 double bonds. zchem does not
+implement the legacy ranking.
+
 ### Fingerprints of metal complexes
 
 Morgan fingerprints (bits and counts, any radius and size) are identical to
@@ -167,8 +250,15 @@ RDKit's for every molecule of the NCI sample and for all but 9 of the 49,268
 Chemical Component Dictionary molecules both toolkits read. Those 9 are metal
 complexes in which the toolkits place dative bonds differently (see above).
 
-`includeChirality` is not implemented: RDKit hashes CIP labels, which zchem
-does not assign.
+`includeChirality` is not implemented. With RDKit's default settings (legacy
+stereo perception) the fingerprint hashes the legacy `_CIPCode` of each
+centre and the E/Z of each double bond as the legacy ranking sees it. zchem
+assigns descriptors by the new rules only (see "CIP descriptors"), which
+would give different bits for about one molecule in a hundred, so the option
+is left out rather than offered with silently different results. RDKit
+switches to the new labeler when legacy stereo perception is turned off
+(`Chem.SetUseLegacyStereoPerception(False)`); matching that mode would be
+possible but has not been done.
 
 ### Stricter SMILES syntax
 
@@ -251,6 +341,9 @@ relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
 ## Known gaps (not intended)
 
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
+- CIP descriptors exist for tetrahedral centres and double bonds only: no
+  M/P for allenes and atropisomers, no descriptors for other geometries.
+  The `zchem cip` command reads SMILES only.
 - CXSMILES extensions, reaction SMILES and reaction SMARTS are not parsed.
 - SMARTS: component-level grouping (`(C).(C)`) is not supported (RDKit does
   not support it outside reactions either). Non-tetrahedral chirality

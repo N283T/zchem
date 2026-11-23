@@ -20,6 +20,8 @@ instead of copying it.
 - Valence checking and implicit hydrogens (RDKit's model)
 - Ring perception, kekulization, aromaticity (RDKit's default model)
 - Tetrahedral and cis/trans stereo, including ring and spiro stereo
+- CIP descriptors (R/S, r/s, E/Z) by the hierarchical-digraph algorithm with
+  sequence rules 1a to 6, as in RDKit's new CIP labeler
 - Canonical SMILES writing
 - Descriptors: formula, average and monoisotopic mass, atom and ring counts,
   rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
@@ -52,11 +54,15 @@ zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
 zig-out/bin/zchem sim 'OC(=O)c1ccccc1O' mols.smi
 # 0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
+echo 'C/C=C/[C@H](N)C(=O)O' | zig-out/bin/zchem cip
+# 3:S 1-2:E	C/C=C/[C@H](N)C(=O)O
 ```
 
 Every command reads one SMILES per line and copies the rest of each line
 through. `desc` writes one column per descriptor, `fp` the Morgan fingerprint
-and `sim` the Tanimoto (or `--dice`) similarity to a query. `match` filters a
+and `sim` the Tanimoto (or `--dice`) similarity to a query. `cip` writes the
+CIP descriptor of every stereocentre (by atom number, from 0) and stereo
+double bond (by the numbers of its two atoms). `match` filters a
 file by a SMARTS pattern, like `grep`:
 
 ```bash
@@ -156,6 +162,21 @@ agree with RDKit on all of them except for a handful of metal complexes and
 the stereocentre count; Morgan fingerprints are identical for all but 9 metal
 complexes. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
+
+`scripts/compare_cip.py` compares CIP descriptors with RDKit's new labeler
+and, given the dictionary file, with the descriptors and systematic names
+stored in the Chemical Component Dictionary.
+
+```bash
+uv run scripts/compare_cip.py molecules.smi --ccd components.cif.gz
+```
+
+On the same CCD SMILES both toolkits label 86,033 stereocentres and double
+bonds identically and 31 differently, all of the latter because they read the
+SMILES differently (three-coordinate centres with a ring-closure digit), none
+because they rank ligands differently. The CACTVS SMILES of the same
+dictionary, which also mark pseudo-asymmetric centres, give 86,448 and 323
+(288 of them double bonds with a direction mark on a ring-closure digit).
 
 `scripts/compare_substruct.py` does the same for substructure search: every
 SMARTS collection that ships with RDKit (functional groups, fragment
