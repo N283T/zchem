@@ -16,7 +16,9 @@
 //! ```
 //!
 //! Molfiles work the same way through `parseMolfile` and `writeMolfile`; SD
-//! files are read with `SdfReader` and written with `SdfWriter`.
+//! files are read with `SdfReader` and written with `SdfWriter`. `buildMol`
+//! takes atom and bond tables directly, and `ccd` reads chemical components
+//! in the wwPDB dictionary format.
 
 const std = @import("std");
 
@@ -40,6 +42,8 @@ pub const smarts = @import("smarts.zig");
 pub const substructure = @import("substructure.zig");
 pub const descriptors = @import("descriptors.zig");
 pub const fingerprint = @import("fingerprint.zig");
+pub const builder = @import("builder.zig");
+pub const ccd = @import("ccd.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
@@ -176,6 +180,18 @@ pub const MolfileWriteError = molfile.WriteError;
 /// is not preserved. The caller owns the returned text.
 pub fn writeMolfile(allocator: std.mem.Allocator, m: *Mol, options: MolfileWriteOptions) MolfileWriteError![]u8 {
     return molfile.write(allocator, m, options);
+}
+
+pub const AtomSpec = builder.AtomSpec;
+pub const BondSpec = builder.BondSpec;
+pub const BuildOptions = builder.Options;
+pub const BuildError = builder.Error;
+
+/// Builds a molecule owned by `allocator` from an atom and a bond table,
+/// with stereo read from 3D coordinates when `options.coords` has them; see
+/// `builder` for the options.
+pub fn buildMol(allocator: std.mem.Allocator, atoms: []const AtomSpec, bonds: []const BondSpec, options: BuildOptions) BuildError!Mol {
+    return builder.build(allocator, atoms, bonds, options);
 }
 
 pub const SdfReader = sdf.Reader;

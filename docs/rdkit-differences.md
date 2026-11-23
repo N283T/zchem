@@ -88,6 +88,63 @@ makes the result stable. Some metal clusters RDKit rejects as overvalent are
 accepted by zchem for this reason. When several metals qualify, the choice
 depends on canonical rank, which differs between the toolkits.
 
+zchem also converts two cases RDKit rejects as valence errors, both common in
+the Chemical Component Dictionary:
+
+- an ion with a closed shell bonded to a metal: `[Br-][Pt]` becomes
+  `[Br-]->[Pt]` (fluoride is left alone, as RDKit never lets fluorine donate);
+- a double or triple bond from an overvalent atom to a metal: a pyridine
+  nitrogen drawn as `N=[V]` becomes `N->[V]`.
+
+### Building from the CCD
+
+`zchem ccd` and `ccd.Component.toMol` build a component from its atom and
+bond tables, with stereo from the ideal coordinates. ccd2rdmol does the same
+on top of RDKit. `scripts/compare_ccd.py` compares the two with each other
+and with the InChI stored for the component (49,613 components, CCD of
+2026-02-28; ccd2rdmol 0.2.2, which runs on RDKit 2025.09.6):
+
+| | components |
+| --- | ---: |
+| both match the stored InChI | 46,959 |
+| both give the same InChI, which is not the stored one | 1,860 |
+| only ccd2rdmol matches | 132 |
+| only zchem matches | 13 |
+| all three differ | 21 |
+| zchem builds it, ccd2rdmol does not sanitize it | 57 |
+| neither builds it | 209 |
+| no standard InChI stored | 362 |
+
+There is no component that ccd2rdmol sanitizes and zchem rejects. Where both
+agree with each other but not with the stored InChI, the coordinates and the
+descriptor of the component say different things (stereo present in one and
+not the other, another protonation state, a metal complex).
+
+The 132 where only ccd2rdmol matches:
+
+- 116 are cage atoms. InChI and RDKit keep every mark the geometry gives a
+  bridgehead of an adamantane or a bicyclo[1.1.1]pentane; zchem drops those
+  whose inversion gives the same molecule (see "Ring stereo is canonicalized
+  exactly"). Reading RDKit's SMILES for these gives zchem's.
+- 11 are sulfonium and selenonium centres written with a ring-closure
+  digit, where RDKit reads zchem's SMILES with the other
+  configuration (see "Lone-pair stereocentres with a ring-closure digit").
+  The molecule is the same; the InChI differs because RDKit computes it.
+- 5 are fragments such as `CH2` and `NH2`. A component lists all of its
+  hydrogens, so zchem reads a carbon with two hydrogens as `[CH2]`. ccd2rdmol
+  lets RDKit add hydrogens to any atom that already has one, which turns
+  these into methane and ammonia, as the stored InChI does.
+
+Other points:
+
+- zchem reads stereo only from atoms that have coordinates. When a component
+  has positions for some atoms and not for others, ccd2rdmol puts the others
+  at the origin and reads stereo from the result.
+- Chirality marks on aromatic atoms are dropped. A ring carbon of a
+  cyclopentadienyl ligand has four neighbours, one of them the metal, and
+  the geometry gives it a handedness that only says on which face the metal
+  is. RDKit drops these as well.
+
 ### SMARTS chirality reads the same wherever it is written
 
 A chirality mark in a SMARTS is read as in SMILES: relative to the neighbours
