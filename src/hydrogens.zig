@@ -3,8 +3,12 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
+const element = @import("element.zig");
+const stereo = @import("stereo.zig");
+const topological = @import("topological.zig");
 
 const Mol = mol_mod.Mol;
+const Coord = mol_mod.Coord;
 const AtomIdx = mol_mod.AtomIdx;
 const BondIdx = mol_mod.BondIdx;
 
@@ -162,6 +166,268 @@ pub fn addHs(mol: *Mol) Allocator.Error!void {
     }
 }
 
+/// `addHs` for a molecule with coordinates (RDKit's `AddHs` with
+/// `addCoords`): the same atoms and bonds, and every new hydrogen placed
+/// from the positions of its neighbour and the neighbour's other
+/// substituents, hydrogens placed before it included. A port of RDKit's
+/// `setTerminalAtomCoords` (`Code/GraphMol/AddHs.cpp`): bond length from
+/// the bond radii, tetrahedral, trigonal or linear directions by the
+/// neighbour's hybridization, 2D placement in the plane for 2D
+/// coordinates. A molecule without coordinates gets plain `addHs`.
+///
+/// Differences: a planar three-coordinate centre is put right by its
+/// chirality tag where RDKit asks for a CIP label as well, and a hydrogen
+/// on an atom with five or more neighbours goes 1 bond length along z
+/// from it rather than to the origin.
+pub fn addHsWithCoords(mol: *Mol) Allocator.Error!void {
+    const old = mol.coords orelse return addHs(mol);
+    const allocator = mol.allocator;
+    const is_3d = mol.coords_3d;
+    const n = mol.numAtoms();
+    var coords: std.ArrayList(Coord) = .empty;
+    defer coords.deinit(allocator);
+    try coords.appendSlice(allocator, old);
+    const conjugated = try allocator.alloc(bool, mol.numBonds());
+    defer allocator.free(conjugated);
+    stereo.findConjugatedBonds(mol, conjugated);
+    const hyb = try allocator.alloc(i8, n);
+    defer allocator.free(hyb);
+    for (hyb, 0..) |*h, i| h.* = topological.hybridization(mol, conjugated, @intCast(i));
+
+    for (0..n) |i| {
+        const a = &mol.atoms.items[i];
+        const count = a.totalHs();
+        if (a.explicit_valence >= 0 and a.implicit_hs > 0) a.explicit_valence += a.implicit_hs;
+        a.explicit_hs = 0;
+        a.implicit_hs = 0;
+        a.no_implicit = true;
+        for (0..count) |_| {
+            const h = try mol.addAtom(.{ .atomic_num = 1, .no_implicit = true, .explicit_valence = 1, .implicit_hs = 0 });
+            _ = try mol.addBond(@intCast(i), h, .single);
+            try coords.append(allocator, .{ 0, 0, 0 });
+            coords.items[h] = terminalPosition(mol, coords.items, h, @intCast(i), hyb[i], conjugated, is_3d);
+        }
+    }
+    try mol.setCoords(coords.items, is_3d);
+}
+
+const sq_dist_zero_tol = 1e-4;
+
+fn vsub(a: Coord, b: Coord) Coord {
+    return .{ a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+}
+
+fn vadd(a: Coord, b: Coord) Coord {
+    return .{ a[0] + b[0], a[1] + b[1], a[2] + b[2] };
+}
+
+fn vscale(a: Coord, s: f64) Coord {
+    return .{ a[0] * s, a[1] * s, a[2] * s };
+}
+
+fn vdot(a: Coord, b: Coord) f64 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+fn vcross(a: Coord, b: Coord) Coord {
+    return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+
+fn vnormalize(a: Coord) Coord {
+    const l = @sqrt(vdot(a, a));
+    return .{ a[0] / l, a[1] / l, a[2] / l };
+}
+
+/// `Point3D::getPerpendicular`.
+fn perpendicular(p: Coord) Coord {
+    var r: Coord = .{ 0, 0, 0 };
+    if (p[0] != 0) {
+        if (p[1] != 0) {
+            r[1] = -p[0];
+            r[0] = p[1];
+        } else if (p[2] != 0) {
+            r[2] = -p[0];
+            r[0] = p[2];
+        } else {
+            r[1] = 1;
+        }
+    } else if (p[1] != 0) {
+        if (p[2] != 0) {
+            r[2] = -p[1];
+            r[1] = p[2];
+        } else {
+            r[0] = 1;
+        }
+    } else if (p[2] != 0) {
+        r[0] = 1;
+    }
+    return vnormalize(r);
+}
+
+/// `p` rotated by `angle` about the unit vector `axis`
+/// (`Transform3D::SetRotation` applied to a point).
+fn rotate(p: Coord, angle: f64, axis: Coord) Coord {
+    const c = @cos(angle);
+    const s = @sin(angle);
+    const t = 1 - c;
+    const x = axis[0];
+    const y = axis[1];
+    const z = axis[2];
+    const m = [3][3]f64{
+        .{ t * x * x + c, t * x * y - s * z, t * x * z + s * y },
+        .{ t * x * y + s * z, t * y * y + c, t * y * z - s * x },
+        .{ t * x * z - s * y, t * y * z + s * x, t * z * z + c },
+    };
+    return .{ vdot(m[0], p), vdot(m[1], p), vdot(m[2], p) };
+}
+
+/// The angle between two vectors (`Point3D::angleTo`).
+fn angleTo(a: Coord, b: Coord) f64 {
+    const l1 = @sqrt(vdot(a, a));
+    const l2 = @sqrt(vdot(b, b));
+    var d = vdot(a, b) / (l1 * l2);
+    d = @max(-1.0, @min(1.0, d));
+    return std.math.acos(d);
+}
+
+/// `pickBisector`: the direction halfway between `v2` and `v3`, on the
+/// side of `v1`.
+fn pickBisector(v1: Coord, v2: Coord, v3: Coord) Coord {
+    var dir = vadd(v2, v3);
+    if (vdot(dir, dir) < sq_dist_zero_tol) {
+        dir = .{ -v2[1], v2[0], v2[2] };
+    }
+    if (vdot(dir, v1) < 0) dir = vscale(dir, -1);
+    return dir;
+}
+
+/// A neighbour of `atom` other than `other`, the first in bond order.
+fn neighborNot(mol: *const Mol, atom: AtomIdx, other: AtomIdx) ?AtomIdx {
+    for (mol.bondsOf(atom)) |b| {
+        const nb = mol.bonds.items[b].other(atom);
+        if (nb != other) return nb;
+    }
+    return null;
+}
+
+/// A double with the decimal value of the `f32` table entry.
+fn tableDouble(value: f32) f64 {
+    var buf: [32]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf, "{d}", .{value}) catch return value;
+    return std.fmt.parseFloat(f64, text) catch value;
+}
+
+/// RDKit's `setTerminalAtomCoords`: where hydrogen `h`, bonded to `other`
+/// only, goes. `coords` holds the positions of every atom placed so far.
+fn terminalPosition(mol: *const Mol, coords: []const Coord, h: AtomIdx, other: AtomIdx, hyb: i8, conjugated: []const bool, is_3d: bool) Coord {
+    const bond_length = tableDouble(element.get(1).rb0) + tableDouble(element.get(mol.atoms.items[other].atomic_num).rb0);
+    const len: f64 = if (is_3d) bond_length else 1.0;
+    const other_pos = coords[other];
+    var nbrs: [3]AtomIdx = undefined;
+    var k: usize = 0;
+    for (mol.bondsOf(other)) |b| {
+        const nb = mol.bonds.items[b].other(other);
+        if (nb == h) continue;
+        if (k < 3) nbrs[k] = nb;
+        k += 1;
+    }
+    switch (mol.degree(other)) {
+        1 => {
+            const dir: Coord = if (is_3d) .{ 0, 0, 1 } else .{ 1, 0, 0 };
+            return vadd(other_pos, vscale(dir, len));
+        },
+        2 => {
+            const nbr1 = nbrs[0];
+            const nbr1_pos = coords[nbr1];
+            var v1 = vsub(nbr1_pos, other_pos);
+            if (vdot(v1, v1) < sq_dist_zero_tol) return other_pos;
+            v1 = vscale(vnormalize(v1), -1);
+            const dir: Coord = switch (hyb) {
+                3 => blk: {
+                    const perp: Coord = if (is_3d) perpendicular(v1) else .{ 0, 0, 1 };
+                    break :blk rotate(v1, (180.0 - 109.471) * std.math.pi / 180.0, perp);
+                },
+                2 => blk: {
+                    var perp: Coord = if (is_3d) perpendicular(v1) else .{ 0, 0, 1 };
+                    if (mol.degree(nbr1) > 1) {
+                        const nb = mol.bondBetween(other, nbr1).?;
+                        const bond = mol.bonds.items[nb];
+                        if (bond.is_aromatic or bond.order == .aromatic or bond.order == .double or (nb < conjugated.len and conjugated[nb])) {
+                            const nbr2 = neighborNot(mol, nbr1, other).?;
+                            const v2 = vnormalize(vsub(coords[nbr2], nbr1_pos));
+                            const cross = vcross(v2, v1);
+                            if (vdot(cross, cross) >= sq_dist_zero_tol) perp = cross;
+                        }
+                    }
+                    perp = vnormalize(perp);
+                    break :blk rotate(v1, 60.0 * std.math.pi / 180.0, perp);
+                },
+                else => v1,
+            };
+            return vadd(other_pos, vscale(dir, len));
+        },
+        3 => {
+            var v1 = vsub(other_pos, coords[nbrs[0]]);
+            var v2 = vsub(other_pos, coords[nbrs[1]]);
+            if (vdot(v1, v1) < sq_dist_zero_tol or vdot(v2, v2) < sq_dist_zero_tol) return other_pos;
+            v1 = vnormalize(v1);
+            v2 = vnormalize(v2);
+            var dir = vadd(v1, v2);
+            // The two cancel out: RDKit leaves the hydrogen where it was
+            // created, at the origin.
+            if (vdot(dir, dir) < sq_dist_zero_tol) return .{ 0, 0, 0 };
+            dir = vnormalize(dir);
+            if (is_3d and hyb == 3) {
+                const axis = vnormalize(vcross(vcross(v1, v2), dir));
+                dir = rotate(dir, (109.471 / 2.0) * std.math.pi / 180.0, axis);
+            }
+            return vadd(other_pos, vscale(dir, len));
+        },
+        4 => {
+            var v1 = vsub(other_pos, coords[nbrs[0]]);
+            var v2 = vsub(other_pos, coords[nbrs[1]]);
+            var v3 = vsub(other_pos, coords[nbrs[2]]);
+            if (vdot(v1, v1) < sq_dist_zero_tol or vdot(v2, v2) < sq_dist_zero_tol or vdot(v3, v3) < sq_dist_zero_tol) return other_pos;
+            v1 = vnormalize(v1);
+            v2 = vnormalize(v2);
+            v3 = vnormalize(v3);
+            var dir: Coord = undefined;
+            if (is_3d) {
+                if (@abs(vdot(v3, vcross(v1, v2))) < 0.1) {
+                    // Nearly planar: the normal, on the side the chirality
+                    // tag asks for.
+                    dir = vcross(v1, v2);
+                    if (vdot(dir, dir) < sq_dist_zero_tol) dir = vscale(vcross(v1, v3), -1);
+                    if (vdot(dir, dir) < sq_dist_zero_tol) dir = vcross(v2, v3);
+                    if (vdot(dir, dir) < sq_dist_zero_tol) return .{ 0, 0, 0 };
+                    const tag = mol.atoms.items[other].chiral_tag;
+                    if (tag == .ccw or tag == .cw) {
+                        const vol = vdot(vsub(dir, v3), vcross(vsub(v1, v3), vsub(v2, v3)));
+                        if ((tag == .ccw and vol < 0) or (tag == .cw and vol > 0)) dir = vscale(dir, -1);
+                    }
+                } else {
+                    dir = vadd(vadd(v1, v2), v3);
+                }
+            } else {
+                const a12 = angleTo(v1, v2);
+                const a13 = angleTo(v1, v3);
+                const a23 = angleTo(v2, v3);
+                const acc1 = a12 + a13;
+                const acc2 = a12 + a23;
+                const acc3 = a13 + a23;
+                dir = if (acc1 <= acc2 and acc1 <= acc3)
+                    pickBisector(v1, v2, v3)
+                else if (acc2 <= acc1 and acc2 <= acc3)
+                    pickBisector(v2, v1, v3)
+                else
+                    pickBisector(v3, v1, v2);
+            }
+            return vadd(other_pos, vscale(vnormalize(dir), len));
+        },
+        else => return vadd(other_pos, .{ 0, 0, len }),
+    }
+}
+
 const testing = std.testing;
 const parseRaw = @import("smiles_parser.zig").parseRaw;
 
@@ -177,6 +443,47 @@ test "addHs makes hydrogen counts atoms" {
     try testing.expectEqual(@as(u32, 4), m.degree(0));
     try testing.expectEqual(@as(u32, 4), m.degree(1));
     try testing.expectEqual(@as(AtomIdx, 0), m.neighbor(2, m.bondsOf(2)[0]));
+}
+
+test "addHsWithCoords places hydrogens at bond length in sensible directions" {
+    const allocator = testing.allocator;
+    // Ethanol heavy atoms in 3D.
+    var m = try @import("root.zig").parseSmiles(allocator, "CCO", .{});
+    defer m.deinit();
+    try m.setCoords(&.{ .{ 0, 0, 0 }, .{ 1.52, 0, 0 }, .{ 2.03, 1.35, 0 } }, true);
+    var plain = try m.clone(allocator);
+    defer plain.deinit();
+    try addHs(&plain);
+    try addHsWithCoords(&m);
+    // The same atoms and bonds as addHs.
+    try testing.expectEqual(plain.numAtoms(), m.numAtoms());
+    try testing.expectEqual(plain.numBonds(), m.numBonds());
+    for (plain.bonds.items, m.bonds.items) |a, b| {
+        try testing.expectEqual(a.begin, b.begin);
+        try testing.expectEqual(a.end, b.end);
+    }
+    const c = m.coords.?;
+    try testing.expect(m.coords_3d);
+    for (3..m.numAtoms()) |hi| {
+        const h: AtomIdx = @intCast(hi);
+        const heavy = m.bonds.items[m.bondsOf(h)[0]].other(h);
+        const d = vsub(c[h], c[heavy]);
+        const want = tableDouble(element.get(1).rb0) + tableDouble(element.get(m.atoms.items[heavy].atomic_num).rb0);
+        try testing.expect(want > 0.9 and want < 1.2);
+        try testing.expectApproxEqAbs(want, @sqrt(vdot(d, d)), 1e-9);
+        // No hydrogen sits on another atom.
+        for (0..m.numAtoms()) |o| {
+            if (o == hi) continue;
+            const e = vsub(c[h], c[o]);
+            try testing.expect(vdot(e, e) > 0.5);
+        }
+    }
+    // Without coordinates it is addHs.
+    var bare = try @import("root.zig").parseSmiles(allocator, "CO", .{});
+    defer bare.deinit();
+    try addHsWithCoords(&bare);
+    try testing.expectEqual(@as(u32, 6), bare.numAtoms());
+    try testing.expectEqual(@as(?[]Coord, null), bare.coords);
 }
 
 test "explicit hydrogens become counts" {

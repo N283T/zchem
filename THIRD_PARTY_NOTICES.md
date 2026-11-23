@@ -20,6 +20,43 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/Fingerprints/PatternFingerprints.cpp` and `MACCS.cpp`. The
   fingerprint algorithms, including that of `src/fingerprint_rdkit.zig`,
   reproduce RDKit's.
+- `src/fingerprint_layered.zig`, `src/fingerprint_erg.zig`,
+  `src/fingerprint_pharm2d.zig` and `src/fingerprint_mhfp.zig` reproduce
+  RDKit's `LayeredFingerprintMol` (`Fingerprints.cpp`), `ReducedGraphs.cpp`
+  (Copyright (C) 2013 Greg Landrum; the ErG atom-type SMARTS are RDKit's,
+  after Gobbi and Poppinger, Biotech. Bioeng. 61, 47-54, 1998; the method
+  is Stiefl et al., J. Chem. Inf. Model. 46, 208-220, 2006),
+  `rdkit/Chem/Pharm2D` (`SigFactory.py`, `Generate.py`, `Utils.py`; Copyright
+  (C) 2003-2008 Greg Landrum and Rational Discovery LLC; the feature
+  definitions of `Gobbi_Pharm2D.py` are copied) and `MHFP.cpp` (MHFP and
+  SECFP of Probst and Reymond, J. Cheminform. 10, 66, 2018).
+  `src/fingerprint_mhfp_smiles.zig` is a port of parts of
+  `Code/GraphMol/new_canon.h`, `new_canon.cpp` (Copyright (C) 2014 Greg
+  Landrum, after pseudo-code by Roger Sayle), `Canon.cpp`,
+  `Code/RDGeneral/hanoiSort.h` and `SmilesParse/SmilesWrite.cpp`.
+- `src/features_data/BaseFeatures.fdef` is `Data/BaseFeatures.fdef` of RDKit
+  Release_2026_09_2 (Greg Landrum), unchanged, under RDKit's BSD 3-clause
+  licence below; `src/features.zig` follows `MolChemicalFeatures`
+  (`FeatureParser.cpp`, `MolChemicalFeatureFactory.cpp`,
+  `MolChemicalFeature.cpp`).
+- `src/fragments_data/FragmentDescriptors.csv` is `Data/FragmentDescriptors.csv`
+  of RDKit Release_2026_09_2, unchanged, under RDKit's BSD 3-clause licence
+  below; `src/fragments.zig` follows `Chem/Fragments.py`. `src/estate.zig`
+  (`Chem/EState/EState.py`, `EState_VSA.py`), `src/bcut.zig`
+  (`Code/GraphMol/Descriptors/BCUT.cpp`, Copyright (C) 2020 Brian P. Kelley),
+  the Ipc and Phi functions of `src/topological.zig`
+  (`Chem/GraphDescriptors.py`, `Graphs.py`, `ConnectivityDescriptors.cpp`) and
+  `src/spacial_score.zig` (`Chem/SpacialScore.py`, RDKit Hackathon 2023;
+  Krzyzanowski, Pahl, Grigalunas and Waldmann, J. Med. Chem. 2023) are ports
+  of those sources; `src/descriptor_list.zig` lists the names of
+  `Descriptors._descList`.
+- `src/sa_scores.bin` is the fragment-score table `fpscores.pkl.gz` of
+  RDKit's `Contrib/SA_Score` (Release_2026_09_2), converted by
+  `scripts/gen_sa_scores.py`; `src/sascore.zig` is a port of its
+  `sascorer.py` (Peter Ertl and Greg Landrum; Copyright (c) 2013, Novartis
+  Institutes for BioMedical Research Inc., BSD 3-clause licence as stated in
+  that file; the data file carries no notice of its own). The method is
+  Ertl and Schuffenhauer, J. Cheminformatics 1:8 (2009).
 - `src/forcefield/uff_params.zig` is generated from `defaultParamData` of
   `Code/ForceField/UFF/Params.cpp`: the parameters of the Universal Force
   Field as published by Rappé, Casewit, Colwell, Goddard and Skiff (J. Am.
@@ -31,6 +68,22 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   der Waals), including RDKit's own additions to the published field (the
   angle terms of sp2 atoms in three- and four-membered rings, the correction
   that keeps periodic angle terms from closing).
+- `src/forcefield/mmff.zig` is a port of RDKit's MMFF94 and MMFF94s
+  implementation by Paolo Tosco (Copyright (C) 2013-2021 Paolo Tosco and
+  other RDKit contributors): the atom typing and charges of
+  `Code/GraphMol/ForceFieldHelpers/MMFF/AtomTyper.cpp`, MMFF's aromaticity
+  model (`setMMFFAromaticity` in `Code/GraphMol/Aromaticity.cpp`), the set-up
+  of the terms in `Builder.cpp`, and the energy expressions and gradients of
+  `Code/ForceField/MMFF`. The force field is Halgren's (J. Comput. Chem.
+  1996, 17, 490-641; MMFF94s: J. Comput. Chem. 1999, 20, 720-729).
+  `src/forcefield/mmff_params.zig` is generated from
+  `Code/ForceField/MMFF/Params.cpp`, whose MMFF94 and MMFF94s parameter
+  tables carry the notice "Copyright (c) Merck and Co., Inc., 1994, 1995,
+  1996" (1994-1999 for the MMFF94s tables), "All Rights Reserved", as RDKit
+  distributes them; the empirical-rule tables (Herschbach-Laurie
+  parameters, covalent radii and Pauling electronegativities) are RDKit's.
+  `src/testdata/mmff_reference.sdf` holds conformers and energies computed
+  with RDKit.
 - `src/forcefield/bfgs.zig` is a port of `Code/Numerics/Optimizer/BFGSOpt.h`,
   RDKit's implementation of the BFGS method and line search described in
   Press et al., Numerical Recipes, sections 9.7 and 10.7.
@@ -94,6 +147,42 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
 - The E-state atom types and indices of `src/mordred/estate.zig` and
   `src/mordred/moe.zig` are those of `rdkit/Chem/EState` (`AtomTypes.py`,
   `EState.py`, `EState_VSA.py`).
+- `src/align.zig` follows `Code/Numerics/Alignment/AlignPoints.cpp` (the
+  quaternion superposition and its residual) and
+  `Code/GraphMol/MolAlign/AlignMolecules.cpp` (`AlignMol`, `GetBestRMS`,
+  `CalcRMS`, the symmetrization of conjugated terminal groups); the
+  RMSD pruning of `embed.embedMultiple` follows `_isConfFarFromRest` and
+  `getMolSelfMatches` in `Code/GraphMol/DistGeomHelpers/Embedder.cpp`.
+- `src/descriptors3d.zig` follows `Code/GraphMol/Descriptors/PMI.cpp` and
+  the inertia and gyration tensors of
+  `Code/GraphMol/MolTransforms/MolTransforms.cpp`; its PBF follows
+  `Code/GraphMol/Descriptors/PBF.cpp` (see the notice of the Institute of
+  Cancer Research below).
+- `hydrogens.addHsWithCoords` is a port of `setTerminalAtomCoords` in
+  `Code/GraphMol/AddHs.cpp`.
+- The distance rule of `src/determine_bonds.zig` (`connect`) is that of
+  `ConnectTheDots` in `Code/GraphMol/FileParsers/ProximityBonds.cpp` and of
+  `connectivityVdW` in `Code/GraphMol/DetermineBonds/DetermineBonds.cpp`
+  (Copyright (C) 2022 Sreya Gogineni and other RDKit contributors). The
+  readers in `src/xyz.zig`, `src/mol2.zig` and `src/pdb.zig` follow the
+  record layouts and conventions of `XYZFileParser.cpp`,
+  `Mol2FileParser.cpp` (Copyright (c) 2008-2023, Novartis Institutes for
+  BioMedical Research Inc. and other RDKit contributors) and `PDBParser.cpp`
+  (element and charge columns, alternate locations, bond orders from
+  repeated `CONECT` entries).
+- The BRICS environments and bond types of `src/brics.zig` are those of
+  `rdkit/Chem/BRICS.py` (Copyright (c) 2009, Novartis Institutes for
+  BioMedical Research Inc.; after Degen et al., ChemMedChem 2008, 3,
+  1503-1507) and of `Code/GraphMol/ChemTransforms/MolFragmenter.cpp`
+  (Copyright (C) 2013-2025 Greg Landrum and other RDKit contributors), and
+  its procedures follow those files; `src/fragment.zig` follows
+  `fragmentOnBonds` of the latter. The RECAP reactions of `src/recap.zig`
+  are those of `rdkit/Chem/Recap.py` (Copyright (c) 2007, Novartis
+  Institutes for BioMedical Research Inc.; after Lewell et al., J. Chem.
+  Inf. Comput. Sci. 1998, 38, 511-522), whose decomposition it follows. The
+  Novartis files are distributed under the same three-clause BSD terms.
+  `src/stereoisomers.zig` follows the options and procedure of
+  `rdkit/Chem/EnumerateStereoisomers.py`.
 
 RDKit is distributed under the BSD 3-Clause License:
 
@@ -136,7 +225,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 J. Cheminform. 2018, 10, 4) and of its maintained fork
 [mordredcommunity](https://github.com/JacksonBurns/mordred-community): the
 descriptor definitions, their names and order, and which values are missing
-follow mordred's source. The atomic property tables under
+follow mordred's source, as do the 3D descriptors and the solvent
+accessible surface area of `src/mordred/surface_area.zig` (a port of
+mordred's `surface_area` subpackage). The atomic property tables under
 `src/mordred/data/` are mordred's `mordred/data` files, unchanged.
 
 mordred and mordredcommunity are distributed under the BSD 3-Clause License:
@@ -170,4 +261,78 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Plane of best fit (RDKit `PBF.cpp`)
+
+The PBF descriptor of `src/descriptors3d.zig` follows the RDKit file
+`Code/GraphMol/Descriptors/PBF.cpp`, written by Nicholas Firth (Firth,
+Brown and Blagg, J. Chem. Inf. Model. 2012, 52, 2516-2525), which carries
+this notice:
+
+```
+Copyright (c) 2012, Institue of Cancer Research.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following
+      disclaimer in the documentation and/or other materials provided
+      with the distribution.
+    * Neither the name of Institue of Cancer Research.
+      nor the names of its contributors may be used to endorse or promote
+      products derived from this software without specific prior written
+      permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## xyz2mol
+
+The bond-order problem solved in `src/determine_bonds.zig` and the valence
+and charge rules it starts from are those of xyz2mol by Jan H. Jensen's
+group (<https://github.com/jensengroup/xyz2mol>; Kim and Kim, Bull. Korean
+Chem. Soc. 2015, 36, 1769-1777), which RDKit's `DetermineBondOrders` ports.
+The search in zchem is written anew (states with costs, iterative
+deepening in canonical atom order, a b-matching per conjugated system), but
+the problem statement and its valence tables come from there. xyz2mol is
+distributed under the MIT License:
+
+```
+MIT License
+
+Copyright (c) 2018 Jensen Group
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
