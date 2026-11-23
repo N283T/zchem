@@ -116,6 +116,11 @@ rings, placement of dative bonds).
 uv run scripts/compare_molfile.py --brief work/ccd_openeye.smi
 ```
 
+RDKit writes each molecule as a 2D Mol block (and a 3D one for a subset);
+zchem reads it and writes it back. `read_fail`, `write_fail` and `write_inchi`
+must stay at 0. The other columns are explained in the script and their known
+entries in `docs/rdkit-differences.md`.
+
 ```bash
 uv run scripts/compare_ccd.py ~/pdb/data/monomers/components.cif.gz
 ```
@@ -123,11 +128,6 @@ uv run scripts/compare_ccd.py ~/pdb/data/monomers/components.cif.gz
 `zfail` must stay at 0. `only_rd` and `differ` are explained in
 `docs/rdkit-differences.md` ("Building from the CCD"); a new entry there
 needs a look.
-
-RDKit writes each molecule as a 2D Mol block (and a 3D one for a subset);
-zchem reads it and writes it back. `read_fail`, `write_fail` and `write_inchi`
-must stay at 0. The other columns are explained in the script and their known
-entries in `docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/compare_cip.py work/ccd_openeye.smi --ccd ~/pdb/data/monomers/components.cif.gz
