@@ -15,6 +15,8 @@ pub const Shared = struct {
     base: Query,
     /// Filter-it LogS patterns, in mordred's order.
     logs: []Query,
+    /// RDKit's E-state atom types, as tests on the typed atom.
+    estate: []Query,
 
     pub fn init(allocator: Allocator) Allocator.Error!Shared {
         var self: Shared = .{
@@ -23,6 +25,7 @@ pub const Shared = struct {
             .acid = undefined,
             .base = undefined,
             .logs = &.{},
+            .estate = &.{},
         };
         errdefer self.crippen.deinit();
         self.acid = try compileAny(allocator, &@import("simple.zig").acid_smarts);
@@ -30,6 +33,8 @@ pub const Shared = struct {
         self.base = try compileAny(allocator, &@import("simple.zig").base_smarts);
         errdefer self.base.deinit();
         self.logs = try compileList(allocator, &@import("simple.zig").logs_smarts);
+        errdefer freeList(allocator, self.logs);
+        self.estate = try compileList(allocator, &@import("estate.zig").recursive_smarts);
         return self;
     }
 
@@ -38,6 +43,7 @@ pub const Shared = struct {
         self.acid.deinit();
         self.base.deinit();
         freeList(self.allocator, self.logs);
+        freeList(self.allocator, self.estate);
         self.* = undefined;
     }
 };

@@ -36,6 +36,9 @@ const moe = @import("mordred/moe.zig");
 const graph_indices = @import("mordred/graph_indices.zig");
 const paths = @import("mordred/paths.zig");
 const information = @import("mordred/information.zig");
+const autocorrelation = @import("mordred/autocorrelation.zig");
+const estate = @import("mordred/estate.zig");
+const eta = @import("mordred/eta.zig");
 
 /// The families zchem implements, in mordred's order (module names sorted).
 pub const families = [_]Family{
@@ -43,6 +46,7 @@ pub const families = [_]Family{
     simple.acid_base,
     simple.aromatic,
     simple.atom_count,
+    autocorrelation.autocorrelation,
     graph_indices.balaban_j,
     graph_indices.bertz_ct,
     simple.bond_count,
@@ -50,7 +54,9 @@ pub const families = [_]Family{
     simple.carbon_types,
     paths.chi,
     simple.constitutional,
+    estate.estate,
     graph_indices.eccentric_connectivity,
+    eta.eta,
     simple.fragment_complexity,
     simple.framework,
     simple.hydrogen_bond,
