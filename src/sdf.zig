@@ -187,6 +187,10 @@ pub const Writer = struct {
     allocator: Allocator,
     output: *std.Io.Writer,
     force_v3000: bool = false,
+    /// Draw molecules that have no coordinates; see `molfile.WriteOptions`.
+    generate_coords: bool = true,
+    /// Stereo the most recent record does not show.
+    diagnostic: molfile.WriteDiagnostic = .{},
 
     pub const Error = molfile.WriteError || std.Io.Writer.Error;
 
@@ -197,7 +201,12 @@ pub const Writer = struct {
     /// Writes one record. Empty lines inside a field value are dropped,
     /// because an empty line ends the value.
     pub fn write(self: *Writer, mol: *Mol, name: []const u8, fields: []const Field) Error!void {
-        const text = try molfile.write(self.allocator, mol, .{ .name = name, .force_v3000 = self.force_v3000 });
+        const text = try molfile.write(self.allocator, mol, .{
+            .name = name,
+            .force_v3000 = self.force_v3000,
+            .generate_coords = self.generate_coords,
+            .diagnostic = &self.diagnostic,
+        });
         defer self.allocator.free(text);
         try self.output.writeAll(text);
         for (fields) |f| {

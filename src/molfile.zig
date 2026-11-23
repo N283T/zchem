@@ -20,6 +20,7 @@ const hydrogens = @import("hydrogens.zig");
 const sanitize_mod = @import("sanitize.zig");
 const stereo = @import("stereo.zig");
 const coord_stereo = @import("coord_stereo.zig");
+const depict = @import("depict.zig");
 
 const Mol = mol_mod.Mol;
 const Atom = mol_mod.Atom;
@@ -583,6 +584,24 @@ pub const WriteOptions = struct {
     name: []const u8 = "",
     /// Write V3000 even when the molecule fits into V2000.
     force_v3000: bool = false,
+    /// Draw a molecule that has no coordinates (`depict.compute2DCoords`)
+    /// so that its stereo can be written. The molecule itself is left
+    /// without coordinates. When off, such a molecule is written with all
+    /// atoms at the origin and without stereo.
+    generate_coords: bool = true,
+    /// Receives what the written block does not show.
+    diagnostic: ?*WriteDiagnostic = null,
+};
+
+/// Stereo the written block fails to express.
+pub const WriteDiagnostic = struct {
+    /// Chiral centres left without a wedge: no single bond could carry one
+    /// in the drawing, or the molecule was written without coordinates.
+    undrawn_centres: usize = 0,
+    /// Stereo double bonds whose geometry a generated drawing does not
+    /// show, or all of them when the molecule was written without
+    /// coordinates.
+    undrawn_double_bonds: usize = 0,
 };
 
 pub const WriteError = error{
@@ -698,13 +717,23 @@ fn printProperty(w: *std.Io.Writer, tag: []const u8, entries: []const [2]i32) st
 /// bonds that would be read as stereo are flagged "either". Tetrahedral
 /// centres are written as wedge bonds when the molecule has 2D coordinates;
 /// with 3D coordinates the geometry itself carries them. A molecule without
-/// coordinates is written with all positions at zero, and its stereo cannot
-/// be expressed in this format: only the chiral flag says there was some.
-pub fn write(allocator: Allocator, mol: *Mol, options: WriteOptions) WriteError![]u8 {
+/// coordinates is drawn first (`WriteOptions.generate_coords`); with that
+/// turned off it is written with all positions at zero, and its stereo
+/// cannot be expressed in this format: only the chiral flag says there was
+/// some. `WriteOptions.diagnostic` reports stereo that was not written.
+pub fn write(allocator: Allocator, given: *Mol, options: WriteOptions) WriteError![]u8 {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
+    var lost: WriteDiagnostic = .{};
+    var mol = given;
+    if (given.coords == null and options.generate_coords and given.numAtoms() > 0) {
+        const drawn = try arena.create(Mol);
+        drawn.* = try given.clone(arena);
+        lost.undrawn_double_bonds = (try depict.compute2DCoords(arena, drawn, .{})).undrawn_double_bonds;
+        mol = drawn;
+    }
     const n_atoms = mol.numAtoms();
     const n_bonds = mol.numBonds();
 
@@ -733,9 +762,13 @@ pub fn write(allocator: Allocator, mol: *Mol, options: WriteOptions) WriteError!
     var chiral = false;
     for (mol.atoms.items) |a| chiral = chiral or a.chiral_tag != .none;
     if (mol.coords != null) {
-        if (chiral and !mol.coords_3d) _ = try coord_stereo.wedgesFromChiralTags(mol, wedges, reversed);
+        if (chiral and !mol.coords_3d) lost.undrawn_centres = try coord_stereo.wedgesFromChiralTags(mol, wedges, reversed);
         try markUnspecifiedDoubleBonds(arena, mol, wedges);
+    } else {
+        for (mol.atoms.items) |a| lost.undrawn_centres += @intFromBool(a.chiral_tag != .none);
+        for (mol.bonds.items) |b| lost.undrawn_double_bonds += @intFromBool(b.stereo != .none);
     }
+    if (options.diagnostic) |d| d.* = lost;
 
     var v3000 = options.force_v3000 or n_atoms > 999 or n_bonds > 999;
     for (kekule.bonds.items) |b| {
@@ -1151,8 +1184,8 @@ test "errors carry the line number" {
     try testing.expectEqual(@as(?AtomIdx, 0), diag.atom);
 }
 
-/// Writes `smiles` as a Molfile and reads it back; the graph (not stereo,
-/// there being no coordinates) must survive.
+/// Writes `smiles` without its stereo as a Molfile and reads it back; the
+/// graph must survive.
 fn expectRoundTrip(smiles: []const u8, options: WriteOptions) !void {
     var m = try fromSmiles(smiles);
     defer m.deinit();
@@ -1261,4 +1294,45 @@ test "large molecules switch to V3000" {
     defer back.deinit();
     try testing.expectEqual(@as(u32, 1001), back.numAtoms());
     try testing.expectEqual(@as(u32, 1000), back.numBonds());
+}
+
+test "stereo of a molecule without coordinates is written through a generated drawing" {
+    const cases = [_][]const u8{
+        "C[C@H](N)C(=O)O",
+        "C[C@@H](O)[C@H](N)C(=O)O",
+        "C/C=C/C=C\\C(=O)O",
+        "C[C@]12CC[C@H]3[C@@H](CCc4cc(O)ccc34)[C@@H]1CC[C@@H]2O",
+        "OC[C@H]1O[C@@H](O)[C@H](O)[C@@H](O)[C@@H]1O",
+        "C[S@](=O)c1ccccc1",
+        "C[P@](c1ccccc1)C1CCCCC1",
+        "F[C@](Cl)(Br)I",
+        "C[C@H]1CC[C@@H](C)CC1",
+        "C1C/C=C/CCCC1",
+        "N[C@@H](Cc1ccccc1)C(=O)N[C@@H](C)C(=O)O.[Na+].[Cl-]",
+    };
+    for (cases) |smi| {
+        var m = try fromSmiles(smi);
+        defer m.deinit();
+        const expected = try smiles_writer.write(testing.allocator, &m, .{});
+        defer testing.allocator.free(expected);
+        var lost: WriteDiagnostic = .{};
+        const text = try write(testing.allocator, &m, .{ .diagnostic = &lost });
+        defer testing.allocator.free(text);
+        errdefer std.debug.print("round trip of {s}:\n{s}\n", .{ smi, text });
+        try expectSmiles(expected, text);
+        try testing.expectEqual(WriteDiagnostic{}, lost);
+        // The drawing is made for the file only.
+        try testing.expectEqual(@as(?[]Coord, null), m.coords);
+    }
+}
+
+test "without coordinate generation the stereo is reported as lost" {
+    var m = try fromSmiles("C[C@H](N)C(=O)O/C=C/C");
+    defer m.deinit();
+    var lost: WriteDiagnostic = .{};
+    const text = try write(testing.allocator, &m, .{ .generate_coords = false, .diagnostic = &lost });
+    defer testing.allocator.free(text);
+    try testing.expectEqual(WriteDiagnostic{ .undrawn_centres = 1, .undrawn_double_bonds = 1 }, lost);
+    try testing.expect(std.mem.indexOf(u8, text, "    0.0000    0.0000    0.0000 N ") != null);
+    try expectSmiles("CC=COC(=O)C(C)N", text);
 }

@@ -37,6 +37,7 @@ pub const stereo = @import("stereo.zig");
 pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
 pub const coord_stereo = @import("coord_stereo.zig");
+pub const depict = @import("depict.zig");
 pub const molfile = @import("molfile.zig");
 pub const sdf = @import("sdf.zig");
 pub const query = @import("query.zig");
@@ -186,6 +187,16 @@ pub const MolfileWriteError = molfile.WriteError;
 /// is not preserved. The caller owns the returned text.
 pub fn writeMolfile(allocator: std.mem.Allocator, m: *Mol, options: MolfileWriteOptions) MolfileWriteError![]u8 {
     return molfile.write(allocator, m, options);
+}
+
+pub const DepictOptions = depict.Options;
+pub const DepictReport = depict.Report;
+
+/// Generates a 2D depiction and stores it as the molecule's coordinates,
+/// replacing any it had; see `depict` for the layout. `writeMolfile` does
+/// this on its own for a molecule without coordinates.
+pub fn compute2DCoords(allocator: std.mem.Allocator, m: *Mol, options: DepictOptions) std.mem.Allocator.Error!DepictReport {
+    return depict.compute2DCoords(allocator, m, options);
 }
 
 pub const AtomSpec = builder.AtomSpec;

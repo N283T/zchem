@@ -70,13 +70,17 @@ const usage_text =
     \\                  of the output file, else smi
     \\  -o, --output F  Write to F instead of standard output
     \\  --v3000         Write V3000 Molfiles even where V2000 would do
+    \\  --no-coords     Do not draw molecules that have no coordinates
     \\  --no-isomeric, --no-canonical, --no-sanitize   As for canon
     \\
     \\SMILES lines are "SMILES NAME"; the name becomes the Molfile title and
     \\back. SD data fields are kept from SD to SD and dropped otherwise.
-    \\Molecules read from SMILES have no coordinates, so their SD output has
-    \\all atoms at the origin and no stereo. Records that fail are reported
-    \\on standard error and left out; the exit status is 2 if any failed.
+    \\Molecules read from SMILES have no coordinates; for SD output they are
+    \\drawn in 2D, with wedge bonds for their stereocentres. Stereo that the
+    \\drawing cannot show is reported on standard error. With --no-coords
+    \\all atoms are written at the origin, without stereo. Records that fail
+    \\are reported on standard error and left out; the exit status is 2 if
+    \\any failed.
     \\
     \\Options for ccd:
     \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
@@ -878,6 +882,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var in_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
     var v3000 = false;
+    var generate_coords = true;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -902,6 +907,8 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             }
         } else if (std.mem.eql(u8, arg, "--v3000")) {
             v3000 = true;
+        } else if (std.mem.eql(u8, arg, "--no-coords")) {
+            generate_coords = false;
         } else if (std.mem.eql(u8, arg, "--no-isomeric")) {
             write_options.isomeric = false;
         } else if (std.mem.eql(u8, arg, "--no-canonical")) {
@@ -966,6 +973,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     defer sdf_reader.deinit();
     var sdf_writer = zchem.SdfWriter.init(allocator, out);
     sdf_writer.force_v3000 = v3000;
+    sdf_writer.generate_coords = generate_coords;
 
     var failures: usize = 0;
     var number: usize = 0;
@@ -1032,12 +1040,23 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 if (name.len > 0) try out.print("\t{s}", .{name});
                 try out.writeByte('\n');
             },
-            .sdf => sdf_writer.write(mol, name, if (from == .sdf) fields else &.{}) catch |err| switch (err) {
-                error.UnsupportedBondOrder => {
-                    failures += 1;
-                    try reportFailure(stderr, "record", number, err, .{ .message = "bond order has no Molfile equivalent" }, name);
-                },
-                else => return err,
+            .sdf => {
+                sdf_writer.diagnostic = .{};
+                sdf_writer.write(mol, name, if (from == .sdf) fields else &.{}) catch |err| switch (err) {
+                    error.UnsupportedBondOrder => {
+                        failures += 1;
+                        try reportFailure(stderr, "record", number, err, .{ .message = "bond order has no Molfile equivalent" }, name);
+                    },
+                    else => return err,
+                };
+                const lost = sdf_writer.diagnostic;
+                if (generate_coords and (lost.undrawn_centres > 0 or lost.undrawn_double_bonds > 0)) {
+                    try stderr.print("zchem convert: record {d}: stereo not drawn for {d} centre(s) and {d} double bond(s)", .{
+                        number, lost.undrawn_centres, lost.undrawn_double_bonds,
+                    });
+                    if (name.len > 0) try stderr.print(": {s}", .{name});
+                    try stderr.writeByte('\n');
+                }
             },
         }
     }
