@@ -115,6 +115,12 @@ int zchem_mol_compute_2d_coords(zchem_mol *mol);
  * 0 on success. */
 int zchem_mol_cip_labels(zchem_mol *mol, char *atoms, char *bonds);
 
+/* A drawing of the molecule as an SVG element (NUL-terminated). Atoms
+ * listed in highlight (n_highlight of them, may be NULL) are marked, with
+ * the bonds between them. A molecule without 2D coordinates is laid out
+ * first; the molecule itself is not changed. */
+char *zchem_mol_to_svg(zchem_mol *mol, const uint32_t *highlight, size_t n_highlight);
+
 /* --- standardization ---------------------------------------------------- */
 
 enum {

@@ -220,6 +220,15 @@ export fn zpg_mol_from_smiles(text: [*]const u8, len: usize, out: *Bytes) c_int 
     return emitMol(&mol, out);
 }
 
+/// SMILES as RDKit writes them: see `smiles_parser.Dialect`.
+export fn zpg_mol_from_rdkit_smiles(text: [*]const u8, len: usize, out: *Bytes) c_int {
+    const a = scratch();
+    var diag: zchem.Diagnostic = .{};
+    const mol = zchem.parseSmiles(a, text[0..len], .{ .diagnostic = &diag, .smiles_dialect = .rdkit }) catch |err|
+        return inputFailure(err, "SMILES", diag);
+    return emitMol(&mol, out);
+}
+
 export fn zpg_mol_from_ctab(text: [*]const u8, len: usize, out: *Bytes) c_int {
     const a = scratch();
     var diag: zchem.Diagnostic = .{};
@@ -247,6 +256,37 @@ export fn zpg_mol_to_ctab(ptr: [*]const u8, len: usize, v3000: c_int, out: *Byte
             return status(.unsupported);
         },
     };
+    result.clearRetainingCapacity();
+    result.appendSlice(gpa, text) catch return oom();
+    return emit(out);
+}
+
+/// A drawing of the molecule; with a pattern (`query_len` > 0, SMARTS or a
+/// stored molecule by `kind`), the atoms it matches are marked.
+export fn zpg_mol_to_svg(
+    ptr: [*]const u8,
+    len: usize,
+    query_ptr: [*]const u8,
+    query_len: usize,
+    kind: c_int,
+    out: *Bytes,
+) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    var options: zchem.svg.Options = .{};
+    if (query_len != 0) {
+        const query_kind = std.enums.fromInt(QueryKind, kind) orelse {
+            setError("unknown pattern kind", .{});
+            return status(.corrupt);
+        };
+        const query = query_cache.get(query_kind, query_ptr[0..query_len]) catch |err| switch (err) {
+            error.Unsupported => return status(.unsupported),
+            error.Failed, error.OutOfMemory => |e| return loadFailure(e),
+        };
+        const matches = zchem.getSubstructMatches(a, &mol, query, .{ .max_matches = max_counted_matches }) catch return oom();
+        options.highlight_atoms = matches.atoms;
+    }
+    const text = zchem.svg.write(a, &mol, options) catch return oom();
     result.clearRetainingCapacity();
     result.appendSlice(gpa, text) catch return oom();
     return emit(out);
@@ -573,6 +613,59 @@ fn standardize(a: Allocator, mol: *Mol, op: Standardization, flags: c_int) zchem
             return mol.*;
         },
     }
+}
+
+/// The connected components, each serialized and preceded by its length
+/// as four little-endian bytes. `count` receives their number.
+export fn zpg_mol_fragments(ptr: [*]const u8, len: usize, count: *u32, out: *Bytes) c_int {
+    const a = scratch();
+    const mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const frags = zchem.standardize.fragments(a, &mol) catch return oom();
+    result.clearRetainingCapacity();
+    for (frags) |*frag| {
+        const at = result.items.len;
+        result.appendNTimes(gpa, 0, 4) catch return oom();
+        zchem.serialize.writeTo(gpa, &result, frag) catch return oom();
+        std.mem.writeInt(u32, result.items[at..][0..4], @intCast(result.items.len - at - 4), .little);
+    }
+    count.* = @intCast(frags.len);
+    return emit(out);
+}
+
+/// CIP descriptors as text: `ATOM:LABEL` for centres and `BEGIN-END:LABEL`
+/// for double bonds, separated by spaces, atoms numbered from 1 in the
+/// order of the stored molecule (that of `mol_to_smiles(m, false)`).
+export fn zpg_mol_cip(ptr: [*]const u8, len: usize, out: *Bytes) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const labels = zchem.cip.assign(a, &mol, .{}) catch return oom();
+    result.clearRetainingCapacity();
+    for (labels.atoms, 0..) |label, i| {
+        const text = cipText(label) orelse continue;
+        if (result.items.len != 0) result.append(gpa, ' ') catch return oom();
+        result.print(gpa, "{d}:{s}", .{ i + 1, text }) catch return oom();
+    }
+    for (labels.bonds, mol.bonds.items) |label, bond| {
+        const text = cipText(label) orelse continue;
+        if (result.items.len != 0) result.append(gpa, ' ') catch return oom();
+        result.print(gpa, "{d}-{d}:{s}", .{ bond.begin + 1, bond.end + 1, text }) catch return oom();
+    }
+    return emit(out);
+}
+
+fn cipText(label: zchem.cip.Label) ?[]const u8 {
+    return switch (label) {
+        .none => null,
+        .unknown => "?",
+        .R => "R",
+        .S => "S",
+        .r => "r",
+        .s => "s",
+        .E => "E",
+        .Z => "Z",
+        .seq_trans => "e",
+        .seq_cis => "z",
+    };
 }
 
 // ---------------------------------------------------------------------------

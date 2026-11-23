@@ -468,8 +468,9 @@ RDKit's legacy descriptors are another matter. They differ from its own new
 labeler on 484 of 49,268 CCD molecules: 427 centres with R and S exchanged
 (sulfoxides and other three-coordinate centres among them:
 `C[S@](=O)c1ccccc1` is `R` by the legacy code and `S` by the new one), 79
-centres labelled by only one of the two, and 9 double bonds. zchem does not
-implement the legacy ranking.
+centres labelled by only one of the two, and 9 double bonds. `cip.assign`
+does not reproduce them; `legacy_cip.assign` does, for the fingerprints that
+hash them (see "Fingerprints with chirality").
 
 ### Fingerprints of metal complexes
 
@@ -477,16 +478,6 @@ Morgan fingerprints (bits and counts, any radius and size) are identical to
 RDKit's for every molecule of the NCI sample and for all but 9 of the 49,268
 Chemical Component Dictionary molecules both toolkits read. Those 9 are metal
 complexes in which the toolkits place dative bonds differently (see above).
-
-`includeChirality` is not implemented. With RDKit's default settings (legacy
-stereo perception) the fingerprint hashes the legacy `_CIPCode` of each
-centre and the E/Z of each double bond as the legacy ranking sees it. zchem
-assigns descriptors by the new rules only (see "CIP descriptors"), which
-would give different bits for about one molecule in a hundred, so the option
-is left out rather than offered with silently different results. RDKit
-switches to the new labeler when legacy stereo perception is turned off
-(`Chem.SetUseLegacyStereoPerception(False)`); matching that mode would be
-possible but has not been done.
 
 The other fingerprints differ on the same molecules and for the same reason:
 
@@ -500,6 +491,46 @@ The other fingerprints differ on the same molecules and for the same reason:
   two placements apart; subgraphs of up to seven bonds do.
 - MACCS keys (`fingerprint.maccs`) differ for 3 of the 9: the dative bonds
   decide which rings exist, and with them the ring keys.
+- Feature Morgan fingerprints (`MorganOptions.features`, FCFP; RDKit
+  `GetMorganFeatureAtomInvGen`) differ for the same 9, bits and counts.
+- Atom-pair and topological-torsion fingerprints (`fingerprint.atom_pair`,
+  `fingerprint.torsion`; bits with count simulation, and unfolded counts)
+  agree on all 49,268: their atom codes see element, degree and pi
+  electrons, not where a dative bond points.
+
+RDKit's feature patterns are matched with its default limit of 1000 matches
+per pattern, so in a molecule with more than 1000 aromatic atoms (say) only
+the first 1000 get the feature. zchem does the same.
+
+### Fingerprints with chirality
+
+With `includeChirality` RDKit's Morgan, atom-pair and torsion generators hash
+the stereo labels of the molecule: the Morgan fingerprint adds R, S or
+"unlabelled" to the identifier of a marked atom once its neighbours all
+differ, and gives double bonds labelled E or Z bond types of their own; the
+atom codes of pairs and torsions get two bits for R or S. Under RDKit's
+default (legacy) stereo perception those labels are not CIP descriptors but
+what the legacy code (`Chirality::assignAtomCIPRanks` and friends) sets when
+a SMILES is parsed: `_CIPCode` on atoms, `STEREOE`/`STEREOZ` on bonds. They
+differ from real CIP descriptors on about one molecule in a hundred (see
+"CIP descriptors"). `legacy_cip.zig` is a port of that ranking and labelling,
+and the fingerprints use it (`MorganOptions.include_chirality`,
+`include_chirality` of the atom-pair and torsion options, `zchem fp
+--chirality`). It labels the stereo marks zchem's own clean-up kept, so it
+cannot agree where the marks differ.
+
+On the 49,268 CCD molecules the Morgan fingerprint with chirality (bits and
+counts) differs for 36: the 9 metal complexes above, 23 molecules with a
+three-coordinate N, S+, Se+ or As centre that carries a ring-closure digit,
+which RDKit reads with the opposite configuration (see "Lone-pair
+stereocentres with a ring-closure digit"; with `--smiles-dialect rdkit` all
+23 agree), and 4 molecules where the two toolkits keep different marks (the
+charged bicyclic triazolium carbon of "Stereocentre counts"). The atom pairs
+with chirality differ for 31 (28 ring-closure readings, 3 metal complexes
+with different marks on nitrogen) and the torsions for 32 (29 and the same
+3). Without these causes the legacy labels agree everywhere. RDKit switches
+to real CIP labels when legacy stereo perception is turned off
+(`Chem.SetUseLegacyStereoPerception(False)`); that mode is not reproduced.
 
 MACCS key 125 (more than one aromatic ring) counts rings over zchem's relevant
 cycles, like `descriptors.aromaticRingCount`, where RDKit counts over its
@@ -889,7 +920,6 @@ same throughout. No zchem result depends on the atom order.
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
-- Feature-based Morgan invariants (FCFP) are not available.
 - Of RDKit's other fingerprint options these are missing: the tautomer
   variant of the pattern fingerprint (for screening with a SMARTS, zchem
   derives the bits every match must have from the query itself,
@@ -897,9 +927,11 @@ same throughout. No zchem result depends on the atom order.
   molecule);
   for the hashed-subgraph fingerprint linear paths only
   (`branchedPaths=False`), paths from given atoms, custom atom invariants,
-  count simulation and density-driven folding. Atom-pair, topological
-  torsion, layered and Avalon fingerprints do not exist. `zchem sim` compares
-  Morgan fingerprints only.
+  count simulation and density-driven folding; for Morgan fingerprints count
+  simulation, custom invariants and redundant environments; for atom pairs
+  and torsions 3D distances, `onlyShortestPaths`, paths from or around given
+  atoms and custom invariants. Layered and Avalon fingerprints do not exist.
+  `zchem sim` compares Morgan fingerprints only.
 - `zchem desc` prints floating-point columns by rounding the shortest decimal
   that identifies the double, not the double itself. A logP of
   2.51544999999999996 (shortest form 2.51545) is printed as 2.5155 where
@@ -1001,6 +1033,13 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   those that mean nothing; two descriptions of such a molecule that differ
   in a meaningless mark then get different canonical SMILES. A ring of
   about 130 `CH(OH)` centres is where this starts.
+- **Atom-pair fingerprints** have no fixed limit either. They take every
+  pair of atoms at most 30 bonds apart, found by a search from each atom
+  that stops at that distance: time grows with the atoms times the size of
+  their 30-bond neighbourhoods (quadratic for a compact molecule, as in
+  RDKit, which also stores the whole distance matrix), memory with the
+  number of pairs (4 bytes each for bits, 8 for unfolded counts). Torsions
+  grow with the number of paths of four atoms, linearly for bounded degree.
 - **Morgan fingerprints** have no fixed limit; what they cost follows the
   size of the atom environments, not the size of the molecule. Up to 512
   bonds every atom keeps a bit per bond. Above that an atom keeps only the

@@ -149,3 +149,13 @@ def test_standardize() -> None:
     labelled = Mol.from_smiles("[13CH3]O")
     labelled.remove_isotopes()
     assert labelled.to_smiles() == "CO"
+
+
+def test_svg() -> None:
+    mol = Mol.from_smiles(ASPIRIN)
+    svg = mol.to_svg()
+    assert svg.startswith("<svg ") and svg.rstrip().endswith("</svg>") and "<circle" not in svg
+    match = mol.substruct_matches(Query.from_smarts("C(=O)[OH]"))[0]
+    assert mol.to_svg(highlight=match).count("<circle") == 3
+    assert mol._repr_svg_() == svg
+    assert mol.coords() is None
