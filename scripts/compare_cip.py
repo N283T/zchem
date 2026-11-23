@@ -28,6 +28,8 @@ Order independence, zchem against itself: every atom gets an atom-map number
 molecule in other atom orders, and `zchem cip` must give the atom or bond
 with the same map numbers the same descriptor in each of them.
 `order_dependent` counts the molecules where it does not and must stay at 0.
+`not_read_back` counts shuffled SMILES that zchem cannot read again, which is
+a fault of the SMILES writer or reader and not of the descriptors.
 Map numbers keep marks alive that stereo perception would otherwise drop
 (two ligands that differ in nothing else), so this sees a few more units,
 reported as `?`, than the comparison with RDKit.
@@ -170,14 +172,17 @@ def by_map_number(smiles: str, labels: Units) -> Units | None:
     return out
 
 
-def order_dependence(zchem: Path, mapped: list[str | None], seeds: list[str]) -> tuple[int, int, list[str]]:
-    """Molecules checked, molecules whose descriptors change with the atom
-    order, and a line for each of the latter."""
+def order_dependence(zchem: Path, mapped: list[str | None], seeds: list[str]) -> tuple[int, list[str], list[str]]:
+    """Molecules checked, a line for each molecule whose descriptors change
+    with the atom order, and a line for each molecule that zchem cannot read
+    back from its own shuffled SMILES (a fault of the writer or the reader,
+    not of the descriptors)."""
     smiles = [s for s in mapped if s]
     variants = [smiles] + [run_shuffle(zchem, smiles, seed) for seed in seeds]
     labels = [run_zchem(zchem, [s or "?" for s in variant]) for variant in variants]
     checked = 0
-    lines = []
+    dependent = []
+    unreadable = []
     for i, smi in enumerate(smiles):
         reference = labels[0][i]
         if reference is None:
@@ -191,16 +196,16 @@ def order_dependence(zchem: Path, mapped: list[str | None], seeds: list[str]) ->
             if units == reference:
                 continue
             if units is None:
-                diff = "not read back"
-            else:
-                diff = " ".join(
-                    f"{k}:{reference.get(k, '-')}/{units.get(k, '-')}"
-                    for k in sorted(set(reference) | set(units))
-                    if reference.get(k) != units.get(k)
-                )
-            lines.append(f"{smi}\t{variant[i]}\t{diff}")
+                unreadable.append(f"{smi}\t{variant[i]}")
+                break
+            diff = " ".join(
+                f"{k}:{reference.get(k, '-')}/{units.get(k, '-')}"
+                for k in sorted(set(reference) | set(units))
+                if reference.get(k) != units.get(k)
+            )
+            dependent.append(f"{smi}\t{variant[i]}\t{diff}")
             break
-    return checked, len(lines), lines
+    return checked, dependent, unreadable
 
 
 def rdkit_units(mol: Chem.Mol, budget: int) -> tuple[Units, str]:
@@ -640,12 +645,15 @@ def main() -> None:
 
     # -- atom order --------------------------------------------------------
     if seeds:
-        checked, dependent, lines = order_dependence(args.zchem, with_maps, seeds)
+        checked, dependent, unreadable = order_dependence(args.zchem, with_maps, seeds)
         print(f"order independence over {len(seeds)} shuffled atom orders (molecules):")
         print(f"  checked         {checked}")
-        print(f"  order_dependent {dependent}")
-        for line in lines:
+        print(f"  order_dependent {len(dependent)}")
+        print(f"  not_read_back   {len(unreadable)}")
+        for line in dependent:
             note("order_dependent", line)
+        for line in unreadable:
+            note("not_read_back", line)
 
     # -- CCD ---------------------------------------------------------------
     if args.ccd:

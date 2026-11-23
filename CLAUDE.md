@@ -141,7 +141,9 @@ uv run scripts/compare_cip.py work/ccd_openeye.smi --ccd ~/pdb/data/monomers/com
 `different` must only list three-coordinate centres with a ring-closure digit
 (a SMILES reading difference, see `docs/rdkit-differences.md`); the other two
 must stay at 0, and so must `order_dependent` (the same molecule in shuffled
-atom orders, zchem against itself). The CACTVS SMILES
+atom orders, zchem against itself) and, on the CCD, `not_read_back`
+(shuffled SMILES zchem cannot read again: a writer or reader fault, seen
+with aromatic `*` in fused rings). The CACTVS SMILES
 (`extract_ccd_smiles.py FILE CACTVS`) are the better test of rules 3 to 5:
 OpenEye writes no mark on pseudo-asymmetric centres. The CCD has next to
 nothing that makes descriptors depend on the atom order; for that, run the
