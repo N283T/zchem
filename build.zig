@@ -57,6 +57,7 @@ fn addPgExtension(
         .imports = &.{.{ .name = "zchem", .module = library }},
     });
     module.addIncludePath(.{ .cwd_relative = include_dir });
+    if (target.result.os.tag == .linux) module.addIncludePath(b.path("pg/src/compat"));
     module.addCSourceFile(.{
         .file = b.path("pg/src/zchem_pg.c"),
         .flags = &.{ "-std=gnu11", "-fno-strict-aliasing", "-fwrapv", "-Wall", "-Wmissing-prototypes" },
