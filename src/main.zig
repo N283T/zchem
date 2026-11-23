@@ -16,6 +16,7 @@ const usage_text =
     \\  zchem match [options] -f PATTERNS [FILE]
     \\  zchem convert [options] [FILE]
     \\  zchem standardize [options] [FILE]
+    \\  zchem tautomers [options] [FILE]
     \\  zchem react [options] REACTION_SMARTS [FILE]
     \\  zchem scaffold [--generic] [FILE]
     \\  zchem depict [options] [FILE]
@@ -43,6 +44,11 @@ const usage_text =
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
+    \\  tautomers
+    \\           Write the tautomers of each molecule as canonical SMILES
+    \\           separated by spaces, in the order of those SMILES, then a
+    \\           tab and how the enumeration ended: completed,
+    \\           max_tautomers_reached or max_transforms_reached.
     \\  react    Apply a reaction to the molecules of each line and write the
     \\           products, one line per product set.
     \\  scaffold Write the Murcko scaffold (ring systems and the linkers
@@ -134,10 +140,29 @@ const usage_text =
     \\  --fragments         Write the fragments as separate molecules, in
     \\                      input order, joined by "."; the options below
     \\                      then apply to each fragment on its own
+    \\  --cleanup           RDKit's Cleanup: hydrogens removed, metals
+    \\                      disconnected, normalized (one place at a
+    \\                      time), reionized, stereo cleaned up
+    \\  --disconnect-metals Cut bonds between metals and N, O, F, and
+    \\                      between transition metals and other non-metals;
+    \\                      the atoms get the charges that go with it
+    \\  --split-grignards   With --disconnect-metals: also Li, Na, K, Mg to
+    \\                      carbon and the heavier non-metals
+    \\  --split-aromatic-c  With --disconnect-metals: also metal to aromatic
+    \\                      carbon
+    \\  --no-adjust-charges With --disconnect-metals: cut bonds only
     \\  --normalize         Rewrite functional groups into a preferred form
     \\                      with RDKit's normalization transforms: nitro
     \\                      groups and sulfoxides charge separated, charges
     \\                      three or five atoms apart recombined, ...
+    \\  --reionize          Move protons to the weaker acids: a carboxylic
+    \\                      acid next to a phenolate gives its proton to
+    \\                      the phenolate
+    \\  --remove-fragments  Remove salt and solvent fragments by pattern
+    \\                      (RDKit's list); the last fragments stay
+    \\  --no-leave-last     With --remove-fragments: remove them all
+    \\  --skip-if-all-match With --remove-fragments: if every fragment
+    \\                      matches, keep the molecule as it is
     \\  --largest-fragment  Keep the largest fragment: most atoms (hydrogens
     \\                      included), then heaviest, then first by SMILES
     \\  --prefer-organic    With --largest-fragment or --parent: a fragment
@@ -148,21 +173,47 @@ const usage_text =
     \\                      be, even if a net charge remains
     \\  --protonation-only  With --uncharge: move protons only, no hydrides
     \\  --no-canonical-order
-    \\                      With --uncharge: where some sites keep their
-    \\                      charge, choose them by input order instead of
-    \\                      canonical rank
-    \\  --parent KIND       fragment  same as --largest-fragment
-    \\                      charge    --largest-fragment and --uncharge
+    \\                      Where only some sites are changed (uncharger,
+    \\                      reionizer, charges of disconnected metals),
+    \\                      choose them by input order, as RDKit does,
+    \\                      instead of canonical rank
+    \\  --parent KIND       RDKit's parents, each after a --cleanup:
+    \\                      fragment  the largest fragment
+    \\                      charge    the largest fragment, uncharged,
+    \\                                cleaned up again
+    \\                      isotope   without isotope labels
+    \\                      stereo    without stereo
+    \\                      tautomer  the canonical tautomer, cleaned up
+    \\                      super     all of these
+    \\  --skip-standardize  With --parent: no clean-up first
+    \\  --tautomer          The canonical tautomer (RDKit's
+    \\                      TautomerEnumerator.Canonicalize)
+    \\  --max-tautomers N, --max-transforms N
+    \\                      Limits of the tautomer enumeration (1000)
     \\  --no-isotopes       Remove isotope labels
     \\  --no-stereo         Remove stereochemistry
     \\  --no-atom-maps      Remove atom-map numbers
+    \\  --cx                Write CXSMILES (enhanced stereo groups, ...)
     \\
-    \\These follow RDKit's rdMolStandardize (Normalizer,
-    \\LargestFragmentChooser, Uncharger, FragmentParent and ChargeParent
-    \\with skipStandardize). Metals are not disconnected and molecules
-    \\are not reionized.
+    \\These follow RDKit's rdMolStandardize (Cleanup, MetalDisconnector,
+    \\Normalizer, Reionizer, FragmentRemover, LargestFragmentChooser,
+    \\Uncharger, TautomerEnumerator and the parent functions).
     \\A molecule that cannot be standardized is reported on standard error
     \\and written with an empty SMILES.
+    \\
+    \\Options for tautomers:
+    \\  --max-tautomers N   Stop after N tautomers (default 1000)
+    \\  --max-transforms N  Stop after N matching transforms (default 1000)
+    \\  --keep-sp3-stereo   Keep the chirality of sp3 atoms that take part
+    \\  --keep-bond-stereo  Keep the cis/trans mark of a double bond that
+    \\                      stays double
+    \\  --unique-matches    Apply a transform at one mapping per set of
+    \\                      atoms, as RDKit does (the result can then
+    \\                      depend on the atom order); also for
+    \\                      standardize --tautomer and --parent
+    \\  --all-kekule        Match the transforms against every Kekule
+    \\                      structure (alternating rings flipped), not only
+    \\                      the canonical one: a diagnostic, not RDKit
     \\
     \\Options for react:
     \\  --no-sanitize     Write the products as the reaction leaves them: no
@@ -236,7 +287,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, scaffold, depict };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -309,6 +360,7 @@ fn run(init: std.process.Init) !u8 {
         .sim => sim(&cli),
         .ccd => ccd(&cli),
         .standardize => standardize(&cli),
+        .tautomers => tautomers(&cli),
         .scaffold => scaffold(&cli),
         .depict => depictCommand(&cli),
     };
@@ -1567,30 +1619,51 @@ fn ccd(cli: *Cli) !u8 {
 const Standardize = struct {
     uncharger: zchem.standardize.Uncharger,
     normalizer: ?zchem.standardize.Normalizer = null,
+    standardizer: ?zchem.standardize.Standardizer = null,
+    metal_disconnector: ?zchem.standardize.MetalDisconnector = null,
+    reionizer: ?zchem.standardize.Reionizer = null,
+    fragment_remover: ?zchem.standardize.FragmentRemover = null,
+    tautomer: ?zchem.tautomer.TautomerEnumerator = null,
+    tautomer_options: zchem.tautomer.Options = .{},
     stderr: *Io.Writer,
     split: bool = false,
+    cleanup: bool = false,
+    disconnect_metals: bool = false,
+    metal_options: zchem.standardize.MetalDisconnectorOptions = .{},
+    reionize: bool = false,
+    remove_fragments: bool = false,
+    remover_options: zchem.standardize.FragmentRemoverOptions = .{},
     largest_fragment: bool = false,
     fragment_options: zchem.standardize.LargestFragmentOptions = .{},
     uncharge: bool = false,
     uncharge_options: zchem.standardize.UnchargeOptions = .{},
+    parent: ?zchem.standardize.ParentKind = null,
+    skip_standardize: bool = false,
     no_isotopes: bool = false,
     no_stereo: bool = false,
     no_atom_maps: bool = false,
+    cx: bool = false,
     failures: usize = 0,
 
     fn apply(self: *const Standardize, allocator: std.mem.Allocator, m: *zchem.Mol) zchem.standardize.Error!void {
         const ops = zchem.standardize;
+        if (self.cleanup) try self.standardizer.?.cleanupInPlace(allocator, m);
+        if (self.metal_disconnector) |*md| _ = try md.disconnectInPlace(allocator, m);
         if (self.normalizer) |*normalizer| {
             const normalized = try normalizer.normalize(allocator, m);
             m.deinit();
             m.* = normalized;
         }
+        if (self.reionizer) |*r| _ = try r.reionizeInPlace(allocator, m, .{ .canonical_order = self.uncharge_options.canonical_order });
+        if (self.fragment_remover) |*r| _ = try r.removeInPlace(allocator, m);
         if (self.largest_fragment) {
             const largest = try ops.largestFragment(allocator, m, self.fragment_options);
             m.deinit();
             m.* = largest;
         }
         if (self.uncharge) _ = try self.uncharger.unchargeInPlace(allocator, m, self.uncharge_options);
+        if (self.parent) |kind| try self.standardizer.?.parentInPlace(allocator, m, kind, self.skip_standardize);
+        if (self.tautomer) |*te| try te.canonicalizeInPlace(allocator, m);
         if (self.no_isotopes) try ops.removeIsotopes(allocator, m);
         if (self.no_stereo) try ops.removeStereo(m);
         if (self.no_atom_maps) try ops.clearAtomMaps(allocator, m);
@@ -1604,7 +1677,7 @@ const Standardize = struct {
             const smiles = try allocator.alloc([]const u8, frags.len);
             for (frags, smiles) |*frag, *text| {
                 self.apply(allocator, frag) catch |err| return self.report(err, line, out);
-                text.* = try zchem.writeSmiles(allocator, frag, .{});
+                text.* = try zchem.writeSmiles(allocator, frag, .{ .cx = self.cx });
             }
             for (smiles, 0..) |text, i| {
                 if (i > 0) try out.writeByte('.');
@@ -1612,7 +1685,7 @@ const Standardize = struct {
             }
         } else {
             self.apply(allocator, m) catch |err| return self.report(err, line, out);
-            try out.writeAll(try zchem.writeSmiles(allocator, m, .{}));
+            try out.writeAll(try zchem.writeSmiles(allocator, m, .{ .cx = self.cx }));
         }
         try self.failed(line, out);
     }
@@ -1636,8 +1709,26 @@ fn standardize(cli: *Cli) !u8 {
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--fragments")) {
             handler.split = true;
+        } else if (std.mem.eql(u8, option, "--cleanup")) {
+            handler.cleanup = true;
+        } else if (std.mem.eql(u8, option, "--disconnect-metals")) {
+            handler.disconnect_metals = true;
+        } else if (std.mem.eql(u8, option, "--split-grignards")) {
+            handler.metal_options.split_grignards = true;
+        } else if (std.mem.eql(u8, option, "--split-aromatic-c")) {
+            handler.metal_options.split_aromatic_c = true;
+        } else if (std.mem.eql(u8, option, "--no-adjust-charges")) {
+            handler.metal_options.adjust_charges = false;
         } else if (std.mem.eql(u8, option, "--normalize")) {
             normalize = true;
+        } else if (std.mem.eql(u8, option, "--reionize")) {
+            handler.reionize = true;
+        } else if (std.mem.eql(u8, option, "--remove-fragments")) {
+            handler.remove_fragments = true;
+        } else if (std.mem.eql(u8, option, "--no-leave-last")) {
+            handler.remover_options.leave_last = false;
+        } else if (std.mem.eql(u8, option, "--skip-if-all-match")) {
+            handler.remover_options.skip_if_all_match = true;
         } else if (std.mem.eql(u8, option, "--largest-fragment")) {
             handler.largest_fragment = true;
         } else if (std.mem.eql(u8, option, "--prefer-organic")) {
@@ -1650,29 +1741,107 @@ fn standardize(cli: *Cli) !u8 {
             handler.uncharge_options.protonation_only = true;
         } else if (std.mem.eql(u8, option, "--no-canonical-order")) {
             handler.uncharge_options.canonical_order = false;
+            handler.metal_options.canonical_order = false;
         } else if (std.mem.eql(u8, option, "--parent")) {
-            const kind = try cli.value("fragment or charge", option);
-            if (std.mem.eql(u8, kind, "fragment")) {
-                handler.largest_fragment = true;
-            } else if (std.mem.eql(u8, kind, "charge")) {
-                handler.largest_fragment = true;
-                handler.uncharge = true;
-            } else return cli.fail("unknown parent '{s}' (fragment or charge)", .{kind});
+            const kinds = "fragment, charge, isotope, stereo, tautomer or super";
+            const kind = try cli.value(kinds, option);
+            handler.parent = std.meta.stringToEnum(zchem.standardize.ParentKind, kind) orelse
+                return cli.fail("unknown parent '{s}' ({s})", .{ kind, kinds });
+        } else if (std.mem.eql(u8, option, "--tautomer")) {
+            handler.tautomer = undefined;
+        } else if (std.mem.eql(u8, option, "--max-tautomers")) {
+            handler.tautomer_options.max_tautomers = try cli.intValue(u32, "number", option);
+        } else if (std.mem.eql(u8, option, "--unique-matches")) {
+            handler.tautomer_options.all_mappings = false;
+        } else if (std.mem.eql(u8, option, "--max-transforms")) {
+            handler.tautomer_options.max_transforms = try cli.intValue(u32, "number", option);
+        } else if (std.mem.eql(u8, option, "--skip-standardize")) {
+            handler.skip_standardize = true;
         } else if (std.mem.eql(u8, option, "--no-isotopes")) {
             handler.no_isotopes = true;
         } else if (std.mem.eql(u8, option, "--no-stereo")) {
             handler.no_stereo = true;
+        } else if (std.mem.eql(u8, option, "--cx")) {
+            handler.cx = true;
         } else if (std.mem.eql(u8, option, "--no-atom-maps")) {
             handler.no_atom_maps = true;
         } else return cli.unknownOption(option);
     }
-    if (handler.split and handler.largest_fragment) {
-        return cli.fail("--fragments cannot be combined with --largest-fragment or --parent", .{});
+    if (handler.split and (handler.largest_fragment or handler.parent != null or handler.remove_fragments)) {
+        return cli.fail("--fragments cannot be combined with --largest-fragment, --remove-fragments or --parent", .{});
     }
-    handler.uncharger = try .init(cli.init.gpa);
+    const gpa = cli.init.gpa;
+    handler.uncharger = try .init(gpa);
     defer handler.uncharger.deinit();
-    if (normalize) handler.normalizer = try .init(cli.init.gpa);
+    if (normalize) handler.normalizer = try .init(gpa);
     defer if (handler.normalizer) |*n| n.deinit();
+    if (handler.cleanup or handler.parent != null) handler.standardizer = try .init(gpa, .{
+        .prefer_organic = handler.fragment_options.prefer_organic,
+        .canonical_order = handler.uncharge_options.canonical_order,
+        .tautomer = handler.tautomer_options,
+    });
+    defer if (handler.standardizer) |*s| s.deinit();
+    if (handler.disconnect_metals) handler.metal_disconnector = try .init(gpa, handler.metal_options);
+    defer if (handler.metal_disconnector) |*m| m.deinit();
+    if (handler.reionize) handler.reionizer = try .init(gpa);
+    defer if (handler.reionizer) |*r| r.deinit();
+    if (handler.remove_fragments) handler.fragment_remover = try .init(gpa, handler.remover_options);
+    defer if (handler.fragment_remover) |*r| r.deinit();
+    if (handler.tautomer != null) handler.tautomer = try .init(gpa, handler.tautomer_options);
+    defer if (handler.tautomer) |*t| t.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
+}
+
+// ---------------------------------------------------------------------------
+
+const Tautomers = struct {
+    enumerator: zchem.tautomer.TautomerEnumerator,
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn molecule(self: *Tautomers, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var result = self.enumerator.enumerate(allocator, m) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            self.failures += 1;
+            try self.stderr.print("line {d}: cannot enumerate tautomers ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+            return self.failed(line, out);
+        };
+        defer result.deinit();
+        for (result.smiles, 0..) |s, i| {
+            if (i > 0) try out.writeByte(' ');
+            try out.writeAll(s);
+        }
+        try out.print("\t{s}", .{@tagName(result.status)});
+        try self.failed(line, out);
+    }
+
+    fn failed(_: *const Tautomers, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn tautomers(cli: *Cli) !u8 {
+    var options: zchem.tautomer.Options = .{};
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--max-tautomers")) {
+            options.max_tautomers = try cli.intValue(u32, "number", option);
+        } else if (std.mem.eql(u8, option, "--max-transforms")) {
+            options.max_transforms = try cli.intValue(u32, "number", option);
+        } else if (std.mem.eql(u8, option, "--keep-sp3-stereo")) {
+            options.remove_sp3_stereo = false;
+        } else if (std.mem.eql(u8, option, "--all-kekule")) {
+            options.all_kekule = true;
+        } else if (std.mem.eql(u8, option, "--unique-matches")) {
+            options.all_mappings = false;
+        } else if (std.mem.eql(u8, option, "--keep-bond-stereo")) {
+            options.remove_bond_stereo = false;
+        } else return cli.unknownOption(option);
+    }
+    var handler: Tautomers = .{ .enumerator = try .init(cli.init.gpa, options), .stderr = cli.stderr };
+    defer handler.enumerator.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;

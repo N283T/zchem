@@ -836,12 +836,12 @@ alike.
 
 ### Standardization
 
-`zchem.standardize` follows `rdMolStandardize` for the fragment chooser, the
-uncharger, the two parents built from them and the normalizer. Of RDKit's
-`cleanup` (`MetalDisconnector`, `Normalizer`, `Reionizer`), which its parent
-functions run first unless `skipStandardize` is set and `ChargeParent` runs
-once more at the end, only the normalizer is implemented, as a step of its
-own (see "Known gaps"). The correspondence is therefore:
+`zchem.standardize` follows `rdMolStandardize` throughout. The parts
+described in this section are the fragment chooser, the uncharger and the
+two compositions built from them without RDKit's clean-up; the other parts
+(metal disconnection, reionization, fragment removal, `Cleanup` and the
+parents built on it) and the tautomers have sections of their own below.
+The correspondence is:
 
 | zchem | RDKit |
 | --- | --- |
@@ -851,6 +851,20 @@ own (see "Known gaps"). The correspondence is therefore:
 | `fragmentParent` | `FragmentParent(mol, skipStandardize=True)` |
 | `chargeParent` | `Uncharger().uncharge(LargestFragmentChooser().choose(mol))` |
 | `Normalizer.normalize` | `Normalizer().normalize(mol)` |
+| `Normalizer.normalizeInPlace` | `Normalizer().normalizeInPlace(mol)` |
+| `MetalDisconnector.disconnect` | `MetalDisconnector(options).Disconnect(mol)` |
+| `Reionizer.reionize` | `Reionizer().reionize(mol)` |
+| `FragmentRemover.remove` | `FragmentRemover(...).remove(mol)` |
+| `Standardizer.cleanup` | `Cleanup(mol)` |
+| `Standardizer.parent(.fragment, skip)` | `FragmentParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.charge, skip)` | `ChargeParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.isotope, skip)` | `IsotopeParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.stereo, skip)` | `StereoParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.tautomer, skip)` | `TautomerParent(mol, skipStandardize=skip)` |
+| `Standardizer.parent(.super, skip)` | `SuperParent(mol, skipStandardize=skip)` |
+| `Standardizer.standardizeSmiles` | `StandardizeSmiles(smiles)` |
+| `tautomer.TautomerEnumerator.enumerate` | `TautomerEnumerator().Enumerate(mol)` |
+| `tautomer.TautomerEnumerator.canonicalize` | `TautomerEnumerator().Canonicalize(mol)` |
 | `removeStereo` | `Chem.RemoveStereochemistry(mol)` |
 | `removeIsotopes` | `IsotopeParent(mol, skipStandardize=True)` |
 | `clearAtomMaps` | `atom.SetAtomMapNum(0)` on every atom |
@@ -1177,17 +1191,247 @@ amidine, carbocations next to nitrogen). RDKit's normalizer changes 1,614
 of the 51,233; zchem gives the same molecule for all but 2, which are the
 guanidine above and a cyclic one of the same kind.
 
+### Standardization: metals, reionization, salts, clean-up and parents
+
+`standardize.MetalDisconnector`, `Reionizer` and `FragmentRemover` are
+RDKit's (`Metal.cpp`, `Charge.cpp`, `Fragment.cpp`) with their default
+patterns, acid-base pairs, charge corrections and salt list, and
+`Standardizer` composes them as `MolStandardize.cpp` does: `cleanup` is
+hydrogen removal, metal disconnection, normalization, reionization and
+stereo clean-up; every parent runs it first unless `skip_standardize` is
+set; the charge, tautomer and super parents run it once more at the end.
+They differ from RDKit in these points.
+
+- **Results are sanitized**, as for the uncharger. RDKit's metal
+  disconnector, reionizer and fragment remover hand back what they edited.
+- **The clean-up normalizes one place at a time**, as RDKit's
+  `normalizeInPlace` does (the first transform that fits is applied at one
+  match and the list is started over, without the memory of products
+  `Normalizer.normalize` has). Of several places zchem takes the one whose
+  product's canonical SMILES sorts first, RDKit its first match. A transform
+  none of whose products can be kekulized is passed over; RDKit applies it,
+  fails to sanitize the result, logs that and goes on with it. For three
+  CCD molecules (7JI, 7OB, MZP: a 1,3-separated charge recombined into a
+  pyrimidinedione) that leaves RDKit with a ring it can neither write as a
+  SMILES it reads back nor sanitize as it is: sanitized anyway, it comes
+  back saturated, with six hydrogens more (C19H12 to C19H18 for 7JI). The
+  comparison counts these as `rd_unreadable`.
+- **Molecules are sanitized between the steps of the clean-up**, which RDKit
+  does not do. It matters for metallocenes written with a bond from the
+  metal to each ring carbon: once those bonds are cut, RDKit's reionizer
+  sees the rings in the Kekule form of the input, as aliphatic carbons, and
+  moves protons onto and off them by the aliphatic patterns of its table
+  (`sp3-carbon hydrogen`, `alpha-carbon-hydrogen-keto group`); zchem sees
+  cyclopentadienide rings and uses the `cyclopentadiene` pair. The results
+  are different protomers. The comparison checks this by composing RDKit's
+  own steps with `SanitizeMol` between them (`unsanitized` when that gives
+  zchem's result).
+- **Choices RDKit makes in atom order are made by canonical rank.** The
+  reionizer takes, of the places an acid or base pattern fits, the atom in
+  the lowest symmetry class, and among equivalent atoms the one that took
+  part in the latest proton move (RDKit takes its first match). The metal
+  disconnector hands out the charge of a ligand bound to several metals in
+  the order of the metals' canonical ranks and works through the ligands in
+  that order (RDKit uses atom indices): which atoms of an iron-sulfur
+  cluster end up `[Fe+2]` and which `[Fe+3]` depends on how RDKit's input is
+  written, and 27 CCD molecules gave different results in different atom
+  orders before this. `ReionizeOptions.canonical_order` and
+  `MetalDisconnectorOptions.canonical_order` (`--no-canonical-order`) go by
+  atom order instead; the comparison reruns zchem that way for every result
+  that differs, and counts it as `rank` when that gives RDKit's.
+- **A cut bond at a stereocentre keeps the geometry**: the lone pair takes
+  the place of the lost neighbour. RDKit's `removeBond` leaves the tag as it
+  is, relative to the shortened list.
+- **Haptic dummy atoms** (`removeHapticDummies`) are not looked for: zchem's
+  Molfile reader rejects multi-centre bonds, so no molecule has them.
+- **Whether an atom gets implicit hydrogens after losing its bond to a
+  metal depends on how it was written**, in both toolkits: a ring carbon of
+  a ferrocene written `C` gets its hydrogen back, one written `[C]` (as
+  canonical SMILES write a carbon bound to a metal without hydrogens)
+  becomes a radical. The self check therefore compares shuffled spellings
+  of zchem's canonical SMILES with that SMILES, not with the input.
+
+Kept as RDKit has them: the charge corrections apply only to lone,
+uncharged alkali and alkaline earth atoms and chlorine; the reionizer moves
+a proton from the strongest protonated acid to the weakest ionized base only
+while the acid is the stronger, and never swaps the same two atoms twice;
+the fragment remover leaves the last fragments when a pattern would remove
+all of them (`leave_last`) and stops there, and only removes a fragment
+whose atom and bond counts equal the pattern's, so aromatic pyridine is not
+removed by the Kekule pattern of the list.
+
+**Enhanced stereo groups** go with their atoms through every step, as in
+RDKit: fragments split a group, the normalizer's products (through
+`reaction.zig`, RDKit's `copyEnhancedStereoGroups`), the uncharger,
+reionizer, metal disconnector and fragment remover keep them, the stereo
+and super parents drop them. A member whose chirality a step removes leaves
+its group; RDKit leaves it in (the tautomer canonicalization strips the
+chirality of atoms that move hydrogens but not their group membership), and
+the comparison prunes RDKit's groups the same way before it compares.
+
+`scripts/compare_standardize.py` compares every operation; the results are
+in the table below (CCD: 49,230 molecules; salts: 36,726; metals: the 839
+CCD molecules with a metal that `MetalDisconnector` knows; stereo: 3,790
+CCD molecules with stereocentres given AND, OR and absolute groups, compared
+as CXSMILES with `--cx`). Columns not shown are 0.
+
+| operation | CCD | salts | metals | stereo groups |
+| --- | --- | --- | --- | --- |
+| metal disconnection (also with `splitGrignards`, `splitAromaticC`) | rank 17 | rank 4, both fail 24 | rank 17 | 0 |
+| reionization | rank 2 | rank 452 | rank 1 | 0 |
+| reionization in input order | rank 1 | rank 42 | 0 | 0 |
+| fragment removal | 0 | 0 | 0 | 0 |
+| clean-up | unreadable 3, rank 79, self 1 | unreadable 19, rank 479, both fail 24 | rank 77, self 1 | rank 3 |
+| fragment parent | differ 3, unreadable 3, rank 48, unsanitized 10, self 1 | differ 10, unreadable 19, rank 454, unsanitized 10, both fail 24 | differ 3, rank 46, unsanitized 10, self 1 | rank 3 |
+| charge parent, `skipStandardize` | unreadable 3, rank 82, self 1 | unreadable 4, rank 181, self 1 | rank 77, self 1 | rank 3 |
+| charge parent | unreadable 1, rank 14 | unreadable 8, rank 166, both fail 24 | rank 6 | 0 |
+| isotope parent | unreadable 3, rank 79, self 1 | unreadable 19, rank 479, both fail 24 | rank 77, self 1 | rank 3 |
+| stereo parent | unreadable 3, rank 79, self 1 | unreadable 19, rank 472, both fail 24 | rank 77, self 1 | rank 3 |
+
+The operations of the section "Standardization" give the numbers given
+there, unchanged; in the metal set they agree throughout, and in the stereo
+set, compared with their groups, too. The stereo set shows `self` 2 for
+every operation that keeps groups: two glycosides with 18 and 20 OR groups,
+more than canonical CXSMILES settle exactly (see "Limits on large input").
+
+- `rank`: the choices above; zchem in input order gives RDKit's result,
+  or the result is RDKit's with the protons or charges on other atoms. In
+  the clean-up rows this includes metallocene protomers of the next point
+  (same skeleton, protons elsewhere): of the 79 in the CCD, 28 are what
+  RDKit's own steps give with sanitization between them.
+- `unsanitized`: the metallocene point above.
+- `rd_unreadable`: the normalization point above, and hexafluorophosphate
+  and the like from the uncharger (section "Standardization").
+- `both_fail`: salts made by the test set generator that neither toolkit
+  can disconnect (a protonated nitrogen that coordinates a metal).
+- `differ`: in the CCD and metal sets LSI, RMD (ruthenocene and
+  rhodocene amides) and PTT (a molybdopterin), whose largest fragment
+  after the clean-up carries the protons the metallocene point above puts
+  elsewhere, here in a way the composed check does not reproduce; in the
+  salts, 9 salts with phosphate (55N, 7O9, A1CMG, A1H1V, CP1, LGG, LPI, PCD,
+  V1C) where the clean-up moves a proton from one of two carboxylic acids
+  of different fragments to the phosphate (`rank` in the clean-up row), so
+  that the largest fragment keeps a different charge, and one racemate
+  (WUH) whose two enantiomers tie.
+- `self`: UW8, titanium tris(citrate). After disconnection its three
+  citrates are equivalent, and the reionizer moves protons between them
+  until a pair of atoms comes up a second time; which equivalent atoms are
+  taken first decides where that happens. Preferring the atom moved last
+  settles the simpler case of two groups, not this one. RDKit's result does
+  not depend on the order here, but it is the one zchem gives for one of
+  six orders.
+
+### Tautomers
+
+`tautomer.TautomerEnumerator` is RDKit's `TautomerEnumerator` with its 37
+transforms and its scoring (aromatic rings, the 12 substructure terms, minus
+one for each hydrogen on P, S, Se and Te). The enumeration works through a
+table of tautomers ordered by canonical SMILES, as RDKit's `std::map` does,
+with the same limits (`max_tautomers`, `max_transforms`, both 1,000), the
+same stripping of stereo at atoms and bonds that tautomerism touches, and
+the same pass that strips tautomers found before an atom was known to be
+involved. The differences:
+
+- **Every mapping of a transform is applied.** RDKit takes one mapping per
+  set of atoms, the first its search finds; when a pattern maps onto the
+  same atoms from either end, which end gives up the hydrogen depends on
+  the atom order, and so does RDKit's set: it finds 9 tautomers for some
+  spellings of 05B and 11 for others. zchem finds all 11 for every spelling.
+  `Options.all_mappings = false` (`--unique-matches`) does what RDKit does.
+- **Each toolkit matches the transforms against its own canonical Kekule
+  structure** of each tautomer. Where a transform fits only one of the
+  Kekule structures, the sets differ: RDKit reaches
+  `CNC(C(=O)O)C1=CC(O)C(=O)C=C1` from the catechol of
+  `CN[C@@H](c1ccc(O)c(O)c1)C(=O)O` because its Kekule structure has the
+  double bond between the two hydroxylated carbons, zchem's does not. Both
+  choices are arbitrary; neither set is "the" set. `--all-kekule` enumerates
+  over every Kekule structure (flipping alternating rings); the comparison
+  counts a difference as `kekule` when both sets lie in that enumeration.
+- **Ties are broken by zchem's canonical SMILES.** Of tautomers with the
+  best score and the same number of stereo marks RDKit takes the one whose
+  RDKit SMILES sorts first, zchem the one whose zchem SMILES does (the two
+  tautomers of 4-methylimidazole score the same; there both happen to take
+  `Cc1c[nH]cn1`). The number of stereo marks is counted on cleaned-up
+  stereo in zchem and on the marks the transforms left in RDKit, so that a
+  centre that is none in one tautomer still counts in RDKit (DQA). The
+  comparison counts these as `tie`: zchem's tautomer, stereo aside, is in
+  RDKit's set and has RDKit's score.
+- **A truncated enumeration** depends on the order of the table, which is
+  the order of each toolkit's SMILES, and on the order of the matches; RDKit
+  and zchem stop at different tautomers (`truncated`).
+- **Each tautomer's stereo is cleaned up** (`reassignStereo` has no
+  effect): tautomers are told apart by canonical SMILES, which need it.
+- **Products are kekulized and perceived in canonical atom order**, so that
+  whether a hydrogen can sit in an aromatic ring does not depend on the
+  numbering (RDKit kekulizes canonically too).
+- **Rings are zchem's relevant cycles** for the ring score; RDKit scores its
+  symmetrized SSSR. They differ for cages only.
+- Isotopic hydrogens are atoms in zchem, which no transform moves:
+  `remove_isotopic_hs` has nothing to do.
+
+RDKit's canonical tautomer can invert a stereocentre that tautomerism does
+not touch: for 6IL (`O=C(N[C@H]1CC=C(...)CC1)C1CC1`, R) it returns the S
+centre. zchem keeps it; the comparison counts such cases as `rd_stereo`.
+
+The comparison runs on the tautomer set (`scripts/gen_standardize_sets.py
+--set tautomer`: 7,005 CCD molecules of up to 40 heavy atoms with amides,
+ketones and enols, ring NH, guanidines and amidines, oximes and nitroso
+groups, lactams, each also as up to two other tautomers RDKit enumerates for
+it, 19,429 in all), on the first 10,000 CCD molecules and on the metal set.
+Results that differ are checked again (`kekule`, `mappings`, `tie` as
+above); `differ` is what no check explains.
+
+| | tautomer set | CCD (first 10,000) | metals |
+| --- | --- | --- | --- |
+| compared | 19,429 | 9,970 | 839 |
+| canonical tautomer: same as RDKit's | 19,182 | 9,863 | 826 |
+| canonical tautomer: tie | 232 | 88 | 4 |
+| canonical tautomer: truncated | 5 | 15 | 9 |
+| canonical tautomer: kekule | 7 | 2 | 0 |
+| canonical tautomer: RDKit inverts a centre | 3 | 1 | 0 |
+| canonical tautomer: same InChI | 0 | 1 | 0 |
+| set: same as RDKit's | 18,900 | 9,598 | 804 |
+| set: kekule | 433 | 252 | 3 |
+| set: mappings | 6 | 3 | 0 |
+| set: RDKit or zchem stopped at a limit | 90 | 117 | 31 |
+| set: differ | 0 | 0 | 1 |
+
+Enumerations stopped at a limit: RDKit's for 94 molecules of the tautomer
+set, zchem's for 112, the same set came out for 22 of them; in the CCD
+sample 171, 175 and 59. Within zchem, 12 (tautomer set) and 23 (CCD sample)
+of the truncated sets change with the atom order, since the matches of a
+pattern come in atom order; no complete set and no canonical tautomer does.
+The one remaining set difference is BCL, a magnesium bacteriochlorophyll
+with coordinate bonds: RDKit finds tautomers of the chlorin that neither of
+zchem's wider enumerations reaches. It is not explained yet.
+
+The parents built on the canonical tautomer differ in the same classes, plus
+the `rank`, `unsanitized` and `unreadable` ones of the clean-up they run.
+For the tautomer set: tautomer parent 15 rank, 232 tie, 5 truncated, 3
+RDKit inverts a centre (with `skipStandardize`: 229 tie), 3 unreadable;
+super parent 9 rank, 262 tie, 9 truncated (with `skipStandardize`: 17
+rank, 259 tie). For the CCD sample the super parent has 6 rank, 144 tie
+and 32 truncated, for the metal set 7, 21 and 72. Nothing else differs.
+
+On the stereo-group set, compared as CXSMILES, the canonical tautomer of
+the 3,790 molecules is RDKit's, enhanced stereo groups included, except for
+32 ties and 12 truncated enumerations. Two results change with the atom
+order: 6ZL, whose 20 OR groups are more than canonical CXSMILES settle
+exactly, and GG4 (an AND group next to a counter-ion), which is not
+explained yet. The tautomer and super parents were compared on this set
+with an earlier build only; there they differed in 3 molecules beyond the
+classes above, which this section does not cover.
+
 ## Known gaps (not intended)
 
-- Standardization stops short of RDKit's `cleanup`: there is no
-  `MetalDisconnector`, no `Reionizer`, no `FragmentRemover` (salt and
-  solvent patterns) and no tautomer canonicalization; `superParent` and
-  `tautomerParent` are therefore missing too, and the parents do not run
-  the normalizer themselves. See "Standardization" for what the existing
-  functions correspond to.
-- Reactions: products have no coordinates, enhanced stereo groups and
-  non-tetrahedral stereo are not carried, there is no reaction SMILES or
-  RXN file reader, no reaction writer, and no counterpart of RDKit's
+- Standardization: no `Validate` (RDKit's validation checks), no
+  `Pipeline`, no reading of RDKit's catalogue files (transforms, pairs and
+  patterns are given as tables), and no tautomer enumeration callback or
+  protected atoms.
+- Reactions: products have no coordinates, non-tetrahedral stereo is not
+  carried, enhanced stereo groups of reaction templates are not read (those
+  of the reactants are carried as RDKit carries them), there is no reaction
+  SMILES or RXN file reader, no reaction writer, and no counterpart of RDKit's
   in-place `RunReactantInPlace`, of protected atoms, of
   `ReduceProductToSideChains` or of the enumeration tools built on
   reactions.
@@ -1199,11 +1443,6 @@ guanidine above and a cyclic one of the same kind.
   the CXSMILES extensions, query features, link nodes, S-groups and hydrogen
   bonds are refused, and atom labels and values skipped (see "CXSMILES and
   enhanced stereo").
-- Stereo groups are kept by every reader and writer, by hydrogen removal and
-  by `Mol.clone`, but not yet by the functions that build new molecules
-  (standardization fragments and parents, scaffolds, reaction products):
-  their results have no groups. `Mol.remapStereoGroups` is what they would
-  call.
 - SMARTS: component-level grouping (`(C).(C)`) is only supported for the
   templates of a reaction (RDKit does not support it outside reactions
   either). Non-tetrahedral chirality

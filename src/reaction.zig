@@ -974,6 +974,25 @@ const ProductBuilder = struct {
         }
         self.fixCarriedCenters(reactant, &mapping, chiral_to_check.items);
         self.updateStereoBonds(reactant, &mapping);
+        try self.copyStereoGroups(reactant, &mapping);
+    }
+
+    /// RDKit: `copyEnhancedStereoGroups`. An enhanced stereo group of the
+    /// reactant goes to the product with those of its atoms that are there
+    /// and keep the reactant's configuration: not those that lost their
+    /// mark, nor those whose configuration the template sets.
+    fn copyStereoGroups(self: *ProductBuilder, reactant: *const Mol, mapping: *const Mapping) Allocator.Error!void {
+        var members: std.ArrayList(AtomIdx) = .empty;
+        for (reactant.stereo_groups.items) |g| {
+            members.clearRetainingCapacity();
+            for (g.atoms) |r| {
+                for (mapping.react_prod[r].items) |p| {
+                    if (self.product.atoms.items[p].chiral_tag == .none or self.stereoChange(p) == .create) continue;
+                    try members.append(self.scratch, p);
+                }
+            }
+            if (members.items.len > 0) try self.product.addStereoGroup(g.kind, g.id, members.items);
+        }
     }
 
     /// RDKit: `setReactantAtomPropertiesToProduct` with
