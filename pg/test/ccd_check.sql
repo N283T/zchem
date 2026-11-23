@@ -28,6 +28,14 @@ CREATE TABLE patterns AS
 CREATE TABLE smarts (s) AS VALUES
     ('c[OX2H]'::qmol), ('[NX3;H2,H1;!$(NC=O)]'), ('C(=O)[OH]'), ('[#6]1~[#6]~[#6]~[#6]~[#6]~1'),
     ('[F,Cl,Br,I]'), ('[R2]'), ('[$(C=O)]N'), ('[Fe,Cu,Zn]'), ('c1ccc2ccccc2c1'), ('[CX4][Si]');
+-- More patterns: -v smarts_file=FILE with one SMARTS per line (the first
+-- column of a tab-separated file); lines zchem does not read are skipped.
+\if :{?smarts_file}
+CREATE TABLE smarts_raw (s text);
+COPY smarts_raw FROM :'smarts_file' WITH (FORMAT csv, DELIMITER E'\t', QUOTE E'\b');
+INSERT INTO smarts SELECT s::qmol FROM (SELECT DISTINCT s FROM smarts_raw WHERE is_valid_smarts(s)) valid;
+\endif
+SELECT count(*) AS smarts_patterns FROM smarts;
 
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan = off;
@@ -36,8 +44,8 @@ SET enable_bitmapscan = off;
 CREATE TABLE contains_seq AS SELECT pid, id FROM patterns, mols WHERE m @> q;
 \echo -- sequential: 300 molecule patterns, contained
 CREATE TABLE contained_seq AS SELECT pid, id FROM patterns, mols WHERE m <@ q;
-\echo -- sequential: 10 SMARTS
-CREATE TABLE smarts_seq AS SELECT s::text, id FROM smarts, mols WHERE m @> s;
+\echo -- sequential: SMARTS
+CREATE TABLE smarts_seq AS SELECT s::text AS s, id FROM smarts, mols WHERE m @> s;
 RESET enable_indexscan;
 RESET enable_bitmapscan;
 SET enable_seqscan = off;
@@ -45,8 +53,8 @@ SET enable_seqscan = off;
 CREATE TABLE contains_idx AS SELECT pid, id FROM patterns, mols WHERE m @> q;
 \echo -- index: contained
 CREATE TABLE contained_idx AS SELECT pid, id FROM patterns, mols WHERE m <@ q;
-\echo -- index: SMARTS (no screening yet)
-CREATE TABLE smarts_idx AS SELECT s::text, id FROM smarts, mols WHERE m @> s;
+\echo -- index: SMARTS
+CREATE TABLE smarts_idx AS SELECT s::text AS s, id FROM smarts, mols WHERE m @> s;
 \echo -- equality through the btree
 SELECT count(*) AS equal_pairs FROM patterns, mols WHERE m = q;
 RESET enable_seqscan;

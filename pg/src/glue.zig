@@ -370,6 +370,36 @@ export fn zpg_mol_signature(ptr: [*]const u8, len: usize, interruptible: c_int, 
     return emitWords(&words, signature_bits, out);
 }
 
+/// Screening signature of a pattern: bits every row matching it has in its
+/// own signature. For a molecule that is its signature; for SMARTS, what
+/// `fingerprint.pattern.QueryScreen` can derive, possibly nothing.
+export fn zpg_query_signature(ptr: [*]const u8, len: usize, kind: c_int, interruptible: c_int, out: *Bytes) c_int {
+    const query_kind = std.enums.fromInt(QueryKind, kind) orelse {
+        setError("unknown pattern kind", .{});
+        return status(.corrupt);
+    };
+    if (query_kind == .mol) return zpg_mol_signature(ptr, len, interruptible, out);
+
+    const a = scratch();
+    const query = query_cache.get(.smarts, ptr[0..len]) catch |err| switch (err) {
+        error.Unsupported => return status(.unsupported),
+        error.Failed, error.OutOfMemory => |e| return loadFailure(e),
+    };
+    const generator = patternGenerator() catch return oom();
+    var words: [signature_words]u64 = undefined;
+    var interrupt: zchem.substructure.Interrupt = .{ .requested = interruptPending };
+    zchem.fingerprint.pattern.QueryScreen.bits(
+        generator,
+        a,
+        query,
+        signature_bits,
+        &words,
+        if (interruptible != 0) &interrupt else null,
+    ) catch return oom();
+    if (interrupt.interrupted) return status(.interrupted);
+    return emitWords(&words, signature_bits, out);
+}
+
 // ---------------------------------------------------------------------------
 // Comparison. Molecules are ordered by atom count, bond count and canonical
 // SMILES; equal means the same canonical SMILES.
