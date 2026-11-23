@@ -1727,6 +1727,63 @@ RDKit 2026.09.2 first). Every pattern parses.
   asked for `i != j` apart from the zero self-distance, which Butina does
   not ask for.
 
+### Alignment, RMSD, conformer sets and 3D descriptors
+
+`align.zig`, `descriptors3d.zig`, `embed.embedMultiple` and
+`hydrogens.addHsWithCoords` against RDKit's `rdMolAlign`, `Descriptors3D`,
+`EmbedMultipleConfs` and `AddHs(addCoords=True)`
+(`scripts/compare_3d.py`). On RDKit's own conformers (ETKDGv3, read back
+from SD files by both) the eleven descriptors, `GetBestRMS`, `CalcRMS`,
+`AlignMol` with an atom map and the hydrogen positions agree to the
+rounding of the file. Differences:
+
+- **Hydrogens RDKit keeps.** RDKit's `RemoveHs` keeps a hydrogen on an atom
+  whose non-tetrahedral stereo it perceived from 3D coordinates (a
+  hydrogen on a five-coordinate phosphorus written as `P(O)(O)(O)O`, which
+  RDKit and zchem both read as P(V) with one hydrogen). zchem's
+  `heavy_atoms_only` removes it, so the two compare different atom sets;
+  without the hydrogen more maps exist and zchem's best RMSD is lower. One
+  molecule in 1,995. In the hydrogen-placement check the same hydrogen is
+  in RDKit's heavy-atom file; zchem reads it as a count and places it
+  again (five neighbours: along z, see below), RDKit leaves it where it is.
+- **Symmetrized terminal groups.** RDKit replaces the bonds of conjugated
+  terminal O and N atoms in the probe by "single or double" query bonds and
+  drops their charges. zchem has no such bond on a molecule used as a
+  pattern: it makes those bonds single in both molecules and drops the
+  charges in the probe. For a molecule against itself (pruning, two
+  conformers) the maps are the same; between different molecules a
+  symmetrized probe bond no longer matches a double bond the reference
+  does not symmetrize itself.
+- **Eigenvalue solver.** Both the 4 x 4 matrix of the superposition and the
+  inertia and gyration tensors go through `small_eigen.zig` (Jacobi
+  rotations) instead of RDKit's copy of `quatfit`'s Jacobi routine and
+  Eigen's solver. Values agree to rounding; for exactly degenerate tensors
+  the eigenvector PBF uses can differ, which does not change its value
+  unless the smallest eigenvalue itself is degenerate.
+- **Pruning of conformer sets.** RDKit prunes `EmbedMultipleConfs` output
+  on the distance-geometry coordinates, in the order the conformers were
+  generated, and leaves optimization to the caller. `embedMultiple`
+  optimizes every conformer with UFF first and prunes the optimized ones
+  in order of increasing energy, so the conformer kept for a group is its
+  lowest; the kept set is returned sorted by energy. The criterion is
+  RDKit's: heavy atoms, symmetry-aware (at most 1,000 self-matches,
+  terminal groups symmetrized), dropped when the RMSD after superposition
+  is below the threshold.
+- **Seeds.** Conformer k comes from round k of the embedder (the seed mixed
+  with k), the same random numbers `embed` uses for its k-th attempt at a
+  whole molecule; RDKit draws all conformers from one generator. A
+  conformer whose stereo the UFF step spoils is dropped, and generation
+  goes on for at most five more rounds than conformers asked for.
+- **Diversity.** The embedder stretches chains and pulls saturated rings to
+  chairs (see "3D coordinates"), and UFF brings many starts to the same
+  minimum, so a set pruned at 0.5 A is smaller than ETKDG's for flexible
+  molecules.
+- **Hydrogens on planar centres.** `setTerminalAtomCoords` puts the
+  hydrogen of a nearly planar three-coordinate stereocentre on the side the
+  chirality tag asks for only when the atom has a CIP label; zchem uses the
+  tag alone. A hydrogen on an atom with five or more neighbours goes one
+  bond length along z from it; RDKit leaves it at the origin.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no
