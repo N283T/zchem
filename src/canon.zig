@@ -682,6 +682,13 @@ const Ranker = struct {
     /// Upper bound on complete rankings examined before falling back to the
     /// first choice at every remaining tie.
     const max_leaves = 4096;
+    /// The bound is lowered for large inputs so that rankings times atoms
+    /// stays below this.
+    const max_leaf_atoms = max_leaves << 13;
+
+    fn leafLimit(self: *const Ranker) usize {
+        return std.math.clamp(max_leaf_atoms / @max(self.n, 1), 16, max_leaves);
+    }
     /// Upper bound on the memory taken by the partitions saved along one
     /// path of the search. Nodes below that depth take the first choice.
     const max_saved_bytes = 256 << 20;
@@ -696,9 +703,12 @@ const Ranker = struct {
         saved_classes: usize,
     };
 
-    /// Breaks ties so that the stereo certificate is minimal.
-    fn breakTiesExhaustive(self: *Ranker, cert_out: ?[]u8) Allocator.Error!void {
+    /// Breaks ties so that the stereo certificate is minimal. Returns the
+    /// number of complete rankings examined, which does not depend on the
+    /// order of the atoms.
+    fn breakTiesExhaustive(self: *Ranker, cert_out: ?[]u8) Allocator.Error!usize {
         const allocator = self.allocator;
+        const max = self.leafLimit();
         const best_class = try allocator.alloc(u32, self.n);
         defer allocator.free(best_class);
         const best_cert = try allocator.alloc(u8, self.n);
@@ -741,7 +751,7 @@ const Ranker = struct {
                         m += 1;
                     }
                     var saved: []u32 = &.{};
-                    if (leaves < max_leaves and (stack.items.len + 1) * self.n * @sizeOf(u32) <= max_saved_bytes) {
+                    if (leaves < max and (stack.items.len + 1) * self.n * @sizeOf(u32) <= max_saved_bytes) {
                         saved = try allocator.alloc(u32, self.n);
                         self.denseClasses(saved);
                     }
@@ -763,7 +773,7 @@ const Ranker = struct {
             while (stack.items.len > 0) {
                 const top = &stack.items[stack.items.len - 1];
                 const first = top.next == 0;
-                if (top.next < top.members.len and (first or (top.saved.len != 0 and leaves < max_leaves))) {
+                if (top.next < top.members.len and (first or (top.saved.len != 0 and leaves < max))) {
                     const chosen = top.members[top.next];
                     top.next += 1;
                     if (!first) self.setPartition(top.saved, top.saved_classes);
@@ -778,6 +788,7 @@ const Ranker = struct {
         }
         self.setPartition(best_class, self.n);
         if (cert_out) |out| @memcpy(out, best_cert);
+        return leaves;
     }
 
     /// Breaks the remaining ties one at a time: in the lowest class with
@@ -878,6 +889,8 @@ pub fn bondDescriptor(mol: *const Mol, class: []const u32, bond: BondIdx) ?u8 {
 const Fragments = struct {
     atoms: []AtomIdx,
     local_of: []u32,
+    /// Atom -> fragment. Fragments are numbered by their lowest atom.
+    of: []u32,
     /// Fragment -> offset of its group in `atoms`, with a final sentinel.
     offsets: []u32,
 
@@ -888,7 +901,7 @@ const Fragments = struct {
         const local_of = try allocator.alloc(u32, n);
         errdefer allocator.free(local_of);
         const frag = try allocator.alloc(u32, n);
-        defer allocator.free(frag);
+        errdefer allocator.free(frag);
         @memset(frag, none);
 
         // `atoms` doubles as the queue of the flood fill.
@@ -925,12 +938,13 @@ const Fragments = struct {
             atoms[offsets[f] + filled[f]] = @intCast(a);
             filled[f] += 1;
         }
-        return .{ .atoms = atoms, .local_of = local_of, .offsets = offsets };
+        return .{ .atoms = atoms, .local_of = local_of, .of = frag, .offsets = offsets };
     }
 
     fn deinit(self: *Fragments, allocator: Allocator) void {
         allocator.free(self.atoms);
         allocator.free(self.local_of);
+        allocator.free(self.of);
         allocator.free(self.offsets);
     }
 
@@ -939,39 +953,38 @@ const Fragments = struct {
     }
 };
 
-/// Ranks every fragment on its own with the exhaustive search where it is
-/// needed. Ranks (if asked for) are numbered through fragment by fragment;
-/// the certificates of the fragments are written one after another.
-fn rankFragments(
+/// Ranks fragment `f` on its own, with the exhaustive search if it has
+/// undetermined stereo. Writes its certificate to `cert` and, if asked for,
+/// the ranks of its atoms counted from `first_rank`. Returns the number of
+/// complete rankings examined.
+fn rankFragment(
     allocator: Allocator,
     mol: *const Mol,
     info: *const RingInfo,
     fragments: *const Fragments,
+    f: usize,
     use_isotopes: bool,
     ranks_out: ?[]u32,
-    cert_out: ?[]u8,
-) Allocator.Error!void {
-    const scratch = try allocator.alloc(u8, mol.numAtoms());
-    defer allocator.free(scratch);
-    for (0..fragments.count()) |f| {
-        const lo = fragments.offsets[f];
-        const hi = fragments.offsets[f + 1];
-        const cert = if (cert_out) |out| out[lo..hi] else scratch[lo..hi];
-        var ranker = try Ranker.init(allocator, mol, fragments.atoms[lo..hi], fragments.local_of, true);
-        defer ranker.deinit();
-        try ranker.initialClasses(info, use_isotopes);
-        ranker.refine();
-        ranker.refineStereo();
-        if (ranker.hasUnresolvedStereo()) {
-            try ranker.breakTiesExhaustive(cert);
-        } else {
-            ranker.breakTies();
-            ranker.certificate(cert);
-        }
-        if (ranks_out) |out| {
-            for (fragments.atoms[lo..hi], 0..) |a, i| out[a] = lo + ranker.classOf(i);
-        }
+    cert: []u8,
+) Allocator.Error!usize {
+    const lo = fragments.offsets[f];
+    const atoms = fragments.atoms[lo..fragments.offsets[f + 1]];
+    var ranker = try Ranker.init(allocator, mol, atoms, fragments.local_of, true);
+    defer ranker.deinit();
+    try ranker.initialClasses(info, use_isotopes);
+    ranker.refine();
+    ranker.refineStereo();
+    var leaves: usize = 1;
+    if (ranker.hasUnresolvedStereo()) {
+        leaves = try ranker.breakTiesExhaustive(cert);
+    } else {
+        ranker.breakTies();
+        ranker.certificate(cert);
     }
+    if (ranks_out) |out| {
+        for (atoms, 0..) |a, i| out[a] = lo + ranker.classOf(i);
+    }
+    return leaves;
 }
 
 /// Ranks the atoms of `mol`. Without tie breaking the result labels symmetry
@@ -995,10 +1008,15 @@ pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, o
             var fragments = try Fragments.find(allocator, mol);
             defer fragments.deinit(allocator);
             if (fragments.count() > 1) {
-                try rankFragments(allocator, mol, info, &fragments, options.isotopes, out, null);
+                const cert = try allocator.alloc(u8, n);
+                defer allocator.free(cert);
+                for (0..fragments.count()) |f| {
+                    const range = cert[fragments.offsets[f]..fragments.offsets[f + 1]];
+                    _ = try rankFragment(allocator, mol, info, &fragments, f, options.isotopes, out, range);
+                }
                 return out;
             }
-            try ranker.breakTiesExhaustive(null);
+            _ = try ranker.breakTiesExhaustive(null);
         } else {
             ranker.breakTies();
         }
@@ -1007,33 +1025,64 @@ pub fn rankAtoms(allocator: Allocator, mol: *const Mol, info: *const RingInfo, o
     return out;
 }
 
-/// Canonical description of the molecule's stereo marks: equal for two
-/// molecules with the same constitution iff they are the same stereoisomer.
-/// The caller owns the returned slice.
-pub fn stereoCertificate(allocator: Allocator, mol: *const Mol, info: *const RingInfo) Allocator.Error![]u8 {
-    const n = mol.numAtoms();
-    const cert = try allocator.alloc(u8, n);
-    errdefer allocator.free(cert);
-    const identity = try allocator.alloc(u32, n);
-    defer allocator.free(identity);
-    for (identity, 0..) |*o, i| o.* = @intCast(i);
+/// Stereo certificates of the fragments of one molecule. A certificate is a
+/// canonical description of the stereo marks of a fragment: equal for two
+/// settings of the marks iff they describe the same stereoisomer.
+pub const Certifier = struct {
+    mol: *const Mol,
+    info: *const RingInfo,
+    fragments: Fragments,
+    /// Working memory of one certificate, reused from call to call.
+    scratch: std.heap.ArenaAllocator,
 
-    var ranker = try Ranker.init(allocator, mol, identity, identity, true);
-    defer ranker.deinit();
-    try ranker.initialClasses(info, true);
-    ranker.refine();
-    ranker.refineStereo();
-    if (ranker.hasUnresolvedStereo()) {
-        var fragments = try Fragments.find(allocator, mol);
-        defer fragments.deinit(allocator);
-        if (fragments.count() > 1) {
-            try rankFragments(allocator, mol, info, &fragments, true, null, cert);
-        } else {
-            try ranker.breakTiesExhaustive(cert);
-        }
-    } else {
-        ranker.breakTies();
-        ranker.certificate(cert);
+    pub fn init(allocator: Allocator, mol: *const Mol, info: *const RingInfo) Allocator.Error!Certifier {
+        return .{
+            .mol = mol,
+            .info = info,
+            .fragments = try Fragments.find(allocator, mol),
+            .scratch = .init(allocator),
+        };
+    }
+
+    pub fn deinit(self: *Certifier) void {
+        const allocator = self.scratch.child_allocator;
+        self.scratch.deinit();
+        self.fragments.deinit(allocator);
+    }
+
+    pub fn numFragments(self: *const Certifier) usize {
+        return self.fragments.count();
+    }
+
+    pub fn fragmentOf(self: *const Certifier, atom: AtomIdx) u32 {
+        return self.fragments.of[atom];
+    }
+
+    /// Number of atoms in fragment `f`: the length of its certificate.
+    pub fn fragmentSize(self: *const Certifier, f: usize) usize {
+        return self.fragments.offsets[f + 1] - self.fragments.offsets[f];
+    }
+
+    /// Writes the certificate of fragment `f` under the marks the molecule
+    /// has now. Returns the number of complete rankings that had to be
+    /// examined, a measure of the cost that does not depend on atom order.
+    pub fn certificate(self: *Certifier, f: usize, out: []u8) Allocator.Error!usize {
+        defer _ = self.scratch.reset(.retain_capacity);
+        return rankFragment(self.scratch.allocator(), self.mol, self.info, &self.fragments, f, true, null, out);
+    }
+};
+
+/// Certificates of all fragments of `mol`, one after another: equal for two
+/// molecules with the same constitution and atom order iff they are the
+/// same stereoisomer. The caller owns the returned slice.
+pub fn stereoCertificate(allocator: Allocator, mol: *const Mol, info: *const RingInfo) Allocator.Error![]u8 {
+    const cert = try allocator.alloc(u8, mol.numAtoms());
+    errdefer allocator.free(cert);
+    var certifier = try Certifier.init(allocator, mol, info);
+    defer certifier.deinit();
+    for (0..certifier.numFragments()) |f| {
+        const lo = certifier.fragments.offsets[f];
+        _ = try certifier.certificate(f, cert[lo..certifier.fragments.offsets[f + 1]]);
     }
     return cert;
 }
