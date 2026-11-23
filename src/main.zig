@@ -24,6 +24,9 @@ const usage_text =
     \\           Morgan fingerprint, followed by a tab and the input line.
     \\  match    Print the lines whose molecule contains the SMARTS pattern.
     \\  convert  Convert between SMILES and SD/Mol files.
+    \\  ccd      Write the SMILES of every component of a file in the wwPDB
+    \\           Chemical Component Dictionary format, built from its atom
+    \\           and bond tables, followed by a tab and the component id.
     \\
     \\Every command reads one SMILES per line. Text after the first whitespace
     \\on a line (a name or other columns) is copied through unchanged after
@@ -69,6 +72,18 @@ const usage_text =
     \\all atoms at the origin and no stereo. Records that fail are reported
     \\on standard error and left out; the exit status is 2 if any failed.
     \\
+    \\Options for ccd:
+    \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
+    \\                  or best (default: ideal, else model, else none)
+    \\  --keep-invalid  Write a component that fails the valence checks as
+    \\                  its bare graph (no aromaticity, no stereo) instead
+    \\                  of an empty SMILES
+    \\  --no-isomeric, --no-canonical   As for canon
+    \\
+    \\The input is CIF text, plain or gzip-compressed (components.cif.gz).
+    \\Components that fail are reported on standard error and written with
+    \\an empty SMILES.
+    \\
     \\Options for match:
     \\  -c, --count         Print every line, preceded by its number of matches
     \\                      and a tab, instead of selecting lines
@@ -100,7 +115,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, fp, sim };
+const Command = enum { canon, desc, fp, sim, ccd };
 
 fn run(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
@@ -146,6 +161,7 @@ fn run(init: std.process.Init) !u8 {
         .desc => desc(&cli),
         .fp => fp(&cli),
         .sim => sim(&cli),
+        .ccd => ccd(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -984,5 +1000,131 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         }
     }
     if (out_path != null) try out.flush();
+    return if (failures > 0) 2 else 0;
+}
+
+// ---------------------------------------------------------------------------
+
+fn ccd(cli: *Cli) !u8 {
+    var write_options: zchem.WriteOptions = .{};
+    var coords: ?zchem.ccd.CoordSource = null;
+    var keep_invalid = false;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--keep-invalid")) {
+            keep_invalid = true;
+        } else if (std.mem.eql(u8, option, "--coords")) {
+            const text = try cli.value("a coordinate source", option);
+            coords = if (std.mem.eql(u8, text, "best"))
+                null
+            else
+                std.meta.stringToEnum(zchem.ccd.CoordSource, text) orelse
+                    return cli.fail("unknown coordinate source '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--no-isomeric")) {
+            write_options.isomeric = false;
+        } else if (std.mem.eql(u8, option, "--no-canonical")) {
+            write_options.canonical = false;
+        } else return cli.unknownOption(option);
+    }
+
+    const io = cli.init.io;
+    var file: Io.File = .stdin();
+    var close_file = false;
+    if (cli.n_positional > 0 and !std.mem.eql(u8, cli.positional[0], "-")) {
+        file = Io.Dir.cwd().openFile(io, cli.positional[0], .{}) catch |err| {
+            return cli.fail("cannot open '{s}': {s}", .{ cli.positional[0], @errorName(err) });
+        };
+        close_file = true;
+    }
+    defer if (close_file) file.close(io);
+
+    const gpa = cli.init.gpa;
+    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
+    defer gpa.free(read_buffer);
+    var file_reader = file.readerStreaming(io, read_buffer);
+    var reader = &file_reader.interface;
+
+    // Gzip is recognized by its magic number, so that it works on standard
+    // input too. The decompressor's window doubles as the line buffer.
+    const window = try gpa.alloc(u8, 4 * 1024 * 1024);
+    defer gpa.free(window);
+    var gunzip: std.compress.flate.Decompress = undefined;
+    const magic = reader.peek(2) catch "";
+    if (magic.len == 2 and magic[0] == 0x1f and magic[1] == 0x8b) {
+        gunzip = .init(reader, .gzip, window);
+        reader = &gunzip.reader;
+    }
+
+    var splitter: zchem.ccd.BlockSplitter = .{ .allocator = gpa };
+    defer splitter.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var failures: usize = 0;
+    var at_end = false;
+    while (!at_end) {
+        var block: ?[]const u8 = null;
+        if (reader.takeDelimiter('\n') catch |err| switch (err) {
+            error.StreamTooLong => {
+                try cli.stderr.print("zchem ccd: a line is too long\n", .{});
+                return 1;
+            },
+            else => return err,
+        }) |line| {
+            block = try splitter.push(std.mem.trimEnd(u8, line, "\r"));
+        } else {
+            block = splitter.finish();
+            at_end = true;
+        }
+        const text = block orelse continue;
+
+        _ = arena.reset(.retain_capacity);
+        const allocator = arena.allocator();
+        var cdiag: zchem.ccd.Diagnostic = .{};
+        const comp = zchem.ccd.parseBlock(allocator, text, &cdiag) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                // The block name is the best label a block that cannot be
+                // read has.
+                const start = (std.ascii.indexOfIgnoreCase(text, "data_") orelse 0) + 5;
+                const end = std.mem.indexOfAnyPos(u8, text, @min(start, text.len), " \t\r\n") orelse text.len;
+                const label = text[@min(start, text.len)..end];
+                try cli.stderr.print("{s}: {s}", .{ label, @errorName(err) });
+                if (cdiag.line) |n| try cli.stderr.print(" at line {d}", .{n});
+                if (cdiag.message.len > 0) try cli.stderr.print(": {s}", .{cdiag.message});
+                if (cdiag.value.len > 0) try cli.stderr.print(" '{s}'", .{cdiag.value});
+                try cli.stderr.writeByte('\n');
+                try cli.stdout.print("\t{s}\n", .{label});
+                continue;
+            },
+        };
+        var bdiag: zchem.builder.Diagnostic = .{};
+        if (comp.toMol(allocator, .{ .coords = coords, .diagnostic = &bdiag })) |built| {
+            var m = built;
+            try cli.stdout.writeAll(try zchem.writeSmiles(allocator, &m, write_options));
+        } else |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try cli.stderr.print("{s}: {s}", .{ comp.id, @errorName(err) });
+                if (bdiag.atom) |atom| try cli.stderr.print(" at atom {d}", .{atom + 1});
+                if (bdiag.bond) |bond| try cli.stderr.print(" at bond {d}", .{bond + 1});
+                if (bdiag.message.len > 0) try cli.stderr.print(": {s}", .{bdiag.message});
+                try cli.stderr.writeByte('\n');
+                if (keep_invalid) {
+                    if (comp.toMol(allocator, .{ .coords = .none, .sanitize = false })) |built| {
+                        var m = built;
+                        try zchem.hydrogens.removeHs(&m);
+                        try cli.stdout.writeAll(try zchem.writeSmiles(allocator, &m, write_options));
+                    } else |bare_err| switch (bare_err) {
+                        error.OutOfMemory => return bare_err,
+                        // The tables themselves are broken; nothing to write.
+                        else => {},
+                    }
+                }
+            },
+        }
+        try cli.stdout.print("\t{s}\n", .{comp.id});
+    }
     return if (failures > 0) 2 else 0;
 }
