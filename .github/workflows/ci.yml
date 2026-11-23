@@ -1,9 +1,10 @@
 name: CI
 
+# Run by hand (Actions tab, or `gh workflow run CI --ref BRANCH`): while the
+# repository is private the minutes are limited, and everything here can be
+# run locally (see "Validation" in CLAUDE.md).
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
