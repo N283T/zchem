@@ -412,6 +412,71 @@ fn labelChar(label: zchem.cip.Label) u8 {
 }
 
 // ---------------------------------------------------------------------------
+// Maximum common substructure.
+
+fn mcsOptions(flags: c_int, threshold: f64, max_steps: u64) ?zchem.mcs.Options {
+    const atom_compare: zchem.mcs.AtomCompare = switch (flags & 3) {
+        0 => .elements,
+        1 => .any,
+        2 => .isotopes,
+        else => return null,
+    };
+    const bond_compare: zchem.mcs.BondCompare = switch ((flags >> 2) & 3) {
+        0 => .order,
+        1 => .order_exact,
+        2 => .any,
+        else => return null,
+    };
+    return .{
+        .atom_compare = atom_compare,
+        .bond_compare = bond_compare,
+        .ring_matches_ring_only = flags & 0x10 != 0,
+        .complete_rings_only = flags & 0x20 != 0,
+        .maximize_bonds = flags & 0x40 == 0,
+        .threshold = threshold,
+        .max_steps = if (max_steps == 0) null else max_steps,
+    };
+}
+
+/// The maximum common substructure of `n` molecules as SMARTS (empty when
+/// they share nothing).
+export fn zchem_find_mcs(
+    mols: [*]const *MolHandle,
+    n: usize,
+    flags: c_int,
+    threshold: f64,
+    max_steps: u64,
+    num_atoms: ?*u32,
+    num_bonds: ?*u32,
+    canceled: ?*c_int,
+) ?[*:0]u8 {
+    clearError();
+    const options = mcsOptions(flags, threshold, max_steps) orelse {
+        setError("unknown comparison in the flags", .{});
+        return null;
+    };
+    const list = gpa.alloc(*Mol, n) catch {
+        oom();
+        return null;
+    };
+    defer gpa.free(list);
+    for (mols[0..n], list) |handle, *slot| slot.* = &handle.mol;
+    var found = zchem.mcs.findMcs(gpa, list, options) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.TooFewMolecules => setError("a common substructure needs at least two molecules", .{}),
+            error.InvalidThreshold => setError("the threshold must be at most 1", .{}),
+        }
+        return null;
+    };
+    defer found.deinit();
+    if (num_atoms) |p| p.* = found.num_atoms;
+    if (num_bonds) |p| p.* = found.num_bonds;
+    if (canceled) |p| p.* = @intFromBool(found.canceled);
+    return dupeString(found.smarts);
+}
+
+// ---------------------------------------------------------------------------
 // Standardization.
 
 fn standardizeError(err: zchem.standardize.Error) void {

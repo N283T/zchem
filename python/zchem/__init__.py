@@ -29,15 +29,76 @@ __all__ = [
     "Descriptor",
     "Fingerprint",
     "FingerprintType",
+    "McsResult",
     "Mol",
     "Query",
     "Reaction",
     "ZchemError",
     "__version__",
+    "find_mcs",
     "mordred_names",
 ]
 
 __version__: str = lib.zchem_version().decode()
+
+
+_MCS_ATOMS = {"elements": 0, "any": 1, "isotopes": 2}
+_MCS_BONDS = {"order": 0, "order_exact": 4, "any": 8}
+
+
+@dataclass(frozen=True)
+class McsResult:
+    """A maximum common substructure: `smarts` is empty when nothing is shared."""
+
+    smarts: str
+    num_atoms: int
+    num_bonds: int
+    canceled: bool
+
+    @property
+    def query(self) -> Query | None:
+        """The substructure as a pattern, to find it in the molecules."""
+        return Query.from_smarts(self.smarts) if self.smarts else None
+
+
+def find_mcs(
+    mols: Iterable[Mol],
+    *,
+    atom_compare: str = "elements",
+    bond_compare: str = "order",
+    ring_matches_ring_only: bool = False,
+    complete_rings_only: bool = False,
+    maximize_bonds: bool = True,
+    threshold: float = 1.0,
+    max_steps: int | None = None,
+) -> McsResult:
+    """The maximum common substructure of two or more molecules, what
+    RDKit's `rdFMCS.FindMCS` answers. `atom_compare` is `elements`, `any` or
+    `isotopes`; `bond_compare` is `order` (aromatic counts as single),
+    `order_exact` or `any`. `threshold` is the fraction of the molecules that
+    must contain it. `max_steps` cuts the search short; the result is then
+    marked `canceled` and may not be the largest."""
+    if atom_compare not in _MCS_ATOMS or bond_compare not in _MCS_BONDS:
+        raise ValueError(f"unknown comparison {atom_compare!r} / {bond_compare!r}")
+    flags = _MCS_ATOMS[atom_compare] | _MCS_BONDS[bond_compare]
+    flags |= (0x10 if ring_matches_ring_only else 0) | (0x20 if complete_rings_only else 0)
+    flags |= 0 if maximize_bonds else 0x40
+    kept = list(mols)
+    handles = (ctypes.c_void_p * len(kept))(*(m._handle for m in kept))
+    atoms, bonds, canceled = ctypes.c_uint32(), ctypes.c_uint32(), ctypes.c_int()
+    text = lib.zchem_find_mcs(
+        handles,
+        len(kept),
+        flags,
+        threshold,
+        max_steps or 0,
+        ctypes.byref(atoms),
+        ctypes.byref(bonds),
+        ctypes.byref(canceled),
+    )
+    if not text:
+        raise ZchemError(last_error())
+    return McsResult(take_string(text), atoms.value, bonds.value, bool(canceled.value))
 
 
 def mordred_names() -> list[str]:

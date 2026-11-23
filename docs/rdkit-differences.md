@@ -1616,6 +1616,62 @@ explained yet. The tautomer and super parents were compared on this set
 with an earlier build only; there they differed in 3 molecules beyond the
 classes above, which this section does not cover.
 
+### Maximum common substructure
+
+`zchem.mcs.findMcs` answers the question `rdFMCS.FindMCS` answers, with the
+same comparison options, but by a different search (a branch and bound over
+bond correspondences in the style of McSplit instead of RDKit's seed
+growing) and with a few definitions made symmetric. Where both searches
+finish, the sizes agree except in these points (`scripts/compare_mcs.py`):
+
+- **Maximizing atoms.** With `maximizeBonds=False` RDKit takes the result
+  with most atoms, but prunes its search by the number of bonds a seed can
+  still reach, as it does when maximizing bonds. A substructure with more
+  atoms and fewer bonds than the best found so far (a chain against a ring
+  system) is then never looked at, and RDKit reports one with fewer atoms.
+  zchem bounds by atoms first. `C1CC2CCC1C2CCO` against
+  `C1CC2CCC1C2.CCCCCCCO`: RDKit 7 atoms and 8 bonds (the bicycle), zchem 8
+  atoms and 7 bonds (the chain).
+- **Complete rings only.** RDKit checks that rings are closed in its query
+  molecule only (the one with fewest bonds), and there a bond in two rings
+  of RDKit's ring set may stay in the substructure while neither ring is
+  complete. zchem requires every bond of the substructure that is a ring
+  bond in the molecules to lie on a ring of the substructure itself, which
+  is the same in every molecule. RDKit's answer then has ring bonds that
+  close no ring of the substructure: one bond hanging off a closed ring, or
+  a whole open stretch of a macrocycle (two macrocyclic lactams sharing 29
+  atoms by RDKit's count, an anisole of 8 atoms by zchem's). On 2,471 cases
+  of CCD molecules this happens in 4.
+- **Single atom.** When no bond is shared, RDKit reports one atom found in
+  all molecules. With `completeRingsOnly` it wants a chain atom, but tests
+  only the first atom of each other molecule that matches, so a ring
+  nitrogen listed before a chain nitrogen makes it report nothing. zchem
+  reports the atom if every molecule has a chain atom of that element.
+- **Threshold.** RDKit sorts the molecules by number of bonds and starts
+  from the smallest; if that molecule shares no bond with enough others it
+  stops, without trying the next. `CCCO`, `CCCN`, `OCCC` and `C` with
+  threshold 0.5 give RDKit a single carbon, zchem `OCCC`. zchem tries every
+  pair of molecules that can be the first two of a set large enough.
+- **Dative bonds** must agree in direction (donor to donor), so that the
+  SMARTS, which writes `->`, matches every molecule. RDKit compares bond
+  types only.
+- **Ring membership** (`ringMatchesRingOnly`, `completeRingsOnly`) is the
+  topological one in both. zchem's ring set (relevant cycles, see "Ring
+  primitives count relevant cycles") only enters the pruning of complete
+  rings, where a bond in exactly one ring can only be on a ring of the
+  substructure together with the other bonds of that ring that are in no
+  other ring; this holds for any ring set made of relevant cycles.
+
+The SMARTS follows RDKit's style (`[#6]`, alternatives such as `[#6,#7]`
+and `-,:` from the atoms and bonds actually matched, `R`/`!R` and `@`/`!@`
+with the ring options) but is written from zchem's canonical numbering, so
+the strings differ; zchem's is the same for any atom order and molecule
+order, RDKit's is not. Which of several substructures of equal size is
+reported can differ as well. Not available: `matchChiralTag`,
+`matchValences`, `matchFormalCharge`, ring fusion (`ringCompare`),
+`AnyHeavy`, an initial seed and `StoreAll`. RDKit's wall-clock `timeout`
+is a step count (`max_steps`), so a cut-short result is reproducible.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no

@@ -284,6 +284,38 @@ export fn zpg_mol_to_ctab(ptr: [*]const u8, len: usize, v3000: c_int, out: *Byte
     return emit(out);
 }
 
+/// Steps a common-substructure search gets when it cannot be interrupted.
+const max_uninterruptible_mcs_steps = 1_000_000;
+
+/// The maximum common substructure of two molecules as SMARTS (empty when
+/// they share nothing). `flags`: 1 ring matches ring only, 2 complete rings
+/// only, 4 any atom, 8 any bond, 16 aromatic bonds exact, 32 maximize atoms.
+export fn zpg_mol_mcs(a_ptr: [*]const u8, a_len: usize, b_ptr: [*]const u8, b_len: usize, flags: c_int, interruptible: c_int, out: *Bytes) c_int {
+    const a = scratch();
+    var first = loadMol(a, a_ptr, a_len) catch |err| return loadFailure(err);
+    var second = loadMol(a, b_ptr, b_len) catch |err| return loadFailure(err);
+    var interrupt: zchem.substructure.Interrupt = .{ .requested = interruptPending };
+    const found = zchem.mcs.findMcs(a, &.{ &first, &second }, .{
+        .ring_matches_ring_only = flags & 1 != 0,
+        .complete_rings_only = flags & 2 != 0,
+        .atom_compare = if (flags & 4 != 0) .any else .elements,
+        .bond_compare = if (flags & 8 != 0) .any else if (flags & 16 != 0) .order_exact else .order,
+        .maximize_bonds = flags & 32 == 0,
+        .interrupt = if (interruptible != 0) &interrupt else null,
+        .max_steps = if (interruptible != 0) null else max_uninterruptible_mcs_steps,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        else => {
+            setError("common substructure search failed: {s}", .{@errorName(err)});
+            return status(.unsupported);
+        },
+    };
+    if (interrupt.interrupted) return status(.interrupted);
+    result.clearRetainingCapacity();
+    result.appendSlice(gpa, found.smarts) catch return oom();
+    return emit(out);
+}
+
 /// Embedding cannot be interrupted, so its cost is bounded here: by the
 /// size of the molecule and by the attempts a hopeless one gets.
 const max_embed_atoms = 150;

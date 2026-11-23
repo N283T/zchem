@@ -195,6 +195,24 @@ def test_embed_and_uff() -> None:
     assert alanine.num_atoms == 13
 
 
+def test_mcs() -> None:
+    mols = [Mol.from_smiles(s) for s in ("c1ccccc1CCO", "c1ccccc1CCN", "OC(=O)CCc1ccccc1")]
+    found = zchem.find_mcs(mols)
+    assert (found.num_atoms, found.num_bonds, found.canceled) == (8, 8, False)
+    query = found.query
+    assert query is not None
+    assert all(m.has_substruct_match(query) for m in mols)
+    assert zchem.find_mcs(reversed(mols)).smarts == found.smarts
+    assert zchem.find_mcs(mols[:2], atom_compare="any").num_atoms == 9
+    nothing = zchem.find_mcs([Mol.from_smiles("O"), Mol.from_smiles("N")])
+    assert nothing.smarts == ""
+    assert nothing.query is None
+    with pytest.raises(ZchemError, match="two"):
+        zchem.find_mcs(mols[:1])
+    with pytest.raises(ValueError, match="unknown comparison"):
+        zchem.find_mcs(mols, atom_compare="colour")
+
+
 def test_svg() -> None:
     mol = Mol.from_smiles(ASPIRIN)
     svg = mol.to_svg()

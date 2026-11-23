@@ -96,6 +96,12 @@ SELECT 'C[C@H](N)C(=O)O |&1:1|'::mol AS racemate, 'C[C@H](N)C(=O)O |o1:1|'::mol 
        'C[C@H](N)C(=O)O |&1:1|'::mol = 'C[C@H](N)C(=O)O'::mol AS same_as_enantiomer,
        'C[C@H](N)C(=O)O |&1:1|'::mol = 'C[C@@H](N)C(=O)O |&1:1|'::mol AS same_racemate;
 SELECT mol_to_cxsmiles(mol_from_ctab(mol_to_ctab('CO'::mol))) AS with_coordinates, mol_to_smiles('C[C@H](N)C(=O)O |&1:1|'::mol) AS plain;
+-- Maximum common substructure: the same whichever molecule comes first.
+SELECT mol_mcs(a, b) AS mcs, mol_mcs(a, b) = mol_mcs(b, a) AS symmetric, a @> mol_mcs(a, b)::qmol AS in_a,
+       b @> mol_mcs(a, b)::qmol AS in_b, mol_mcs(a, b, any_atom => true) AS any_atom,
+       mol_mcs(a, b, complete_rings_only => true) AS rings
+FROM (VALUES ('c1ccccc1CCO'::mol, 'C1CCCCC1CCN'::mol)) v(a, b);
+SELECT mol_mcs('O'::mol, 'N'::mol) = '' AS nothing;
 -- 3D: thirteen atoms with the hydrogens, the stereo kept, the same every time.
 SELECT split_part(mol_embed(m), E'\n', 4) AS counts, mol_from_ctab(mol_embed(m)) = m AS same_molecule,
        mol_embed(m, 7) = mol_embed(m, 7) AS repeatable, mol_embed(m, 7) <> mol_embed(m, 8) AS seeded

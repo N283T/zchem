@@ -47,6 +47,9 @@ instead of copying it.
 - Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
   exocyclic double bonds, and the generic scaffold with every atom carbon
   and every bond single
+- Maximum common substructure (`zchem.mcs.findMcs`, `zchem mcs`): what
+  RDKit's `rdFMCS.FindMCS` answers, with its atom, bond and ring options and
+  the threshold, as a SMARTS that is the same for any atom and molecule order
 - Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
   to RDKit's, also as feature Morgan (FCFP) and with chirality (RDKit's
   `includeChirality`, which hashes RDKit's legacy CIP labels; zchem has a port
@@ -121,6 +124,7 @@ printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
 zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
 zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
+zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
 zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
 zig-out/bin/zchem fp --features --chirality mols.smi  # FCFP4 with stereo

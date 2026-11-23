@@ -147,6 +147,29 @@ int zchem_mol_uff_energy(zchem_mol *mol, double *out);
  * -1 on error; *energy (may be NULL) receives the final energy. */
 int zchem_mol_uff_optimize(zchem_mol *mol, uint32_t max_iterations, double *energy);
 
+/* --- maximum common substructure ----------------------------------------- */
+
+enum {
+    ZCHEM_MCS_DEFAULT = 0,              /* same element, same bond order (aromatic as single) */
+    ZCHEM_MCS_ATOMS_ANY = 1,            /* any atom matches any atom */
+    ZCHEM_MCS_ATOMS_ISOTOPES = 2,       /* same isotope label, whatever the element */
+    ZCHEM_MCS_BONDS_ORDER_EXACT = 4,    /* aromatic is an order of its own */
+    ZCHEM_MCS_BONDS_ANY = 8,            /* any bond matches any bond */
+    ZCHEM_MCS_RING_MATCHES_RING_ONLY = 0x10,
+    ZCHEM_MCS_COMPLETE_RINGS_ONLY = 0x20,
+    ZCHEM_MCS_MAXIMIZE_ATOMS = 0x40     /* most atoms, then most bonds; default the reverse */
+};
+/* The maximum common substructure of n >= 2 molecules, what RDKit's
+ * rdFMCS.FindMCS answers, as a NUL-terminated SMARTS (empty when nothing is
+ * shared); the same for any order of the molecules and of their atoms.
+ * threshold is the fraction of the molecules that must contain it (1 for
+ * all). max_steps stops the search after that many steps (0: no limit);
+ * *canceled is then 1 and the substructure common but maybe not the
+ * largest. num_atoms, num_bonds and canceled may be NULL. The molecules'
+ * cached ring information may be filled in. */
+char *zchem_find_mcs(zchem_mol *const *mols, size_t n, int flags, double threshold, uint64_t max_steps,
+                     uint32_t *num_atoms, uint32_t *num_bonds, int *canceled);
+
 /* --- standardization ---------------------------------------------------- */
 
 enum {

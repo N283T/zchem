@@ -279,6 +279,26 @@ static void test_embed(void) {
     zchem_mol_free(alanine);
 }
 
+static void test_mcs(void) {
+    zchem_mol *mols[3] = {mol("c1ccccc1CCO"), mol("c1ccccc1CCN"), mol("OC(=O)CCc1ccccc1")};
+    uint32_t atoms = 0, bonds = 0;
+    int canceled = -1;
+    char *smarts = zchem_find_mcs(mols, 3, ZCHEM_MCS_DEFAULT, 1.0, 0, &atoms, &bonds, &canceled);
+    CHECK(smarts && atoms == 8 && bonds == 8 && canceled == 0);
+    zchem_query *common = smarts ? zchem_query_from_smarts(smarts, strlen(smarts)) : NULL;
+    CHECK(common && zchem_query_num_atoms(common) == 8);
+    for (int i = 0; i < 3; i++) CHECK(zchem_has_substruct_match(mols[i], common, ZCHEM_MATCH_DEFAULT) == 1);
+    zchem_query_free(common);
+    zchem_free(smarts);
+
+    smarts = zchem_find_mcs(mols, 2, ZCHEM_MCS_ATOMS_ANY, 1.0, 0, &atoms, &bonds, NULL);
+    CHECK(smarts && atoms == 9 && bonds == 9);
+    zchem_free(smarts);
+    CHECK(zchem_find_mcs(mols, 1, 0, 1.0, 0, NULL, NULL, NULL) == NULL && strstr(zchem_last_error(), "two"));
+    CHECK(zchem_find_mcs(mols, 2, 3, 1.0, 0, NULL, NULL, NULL) == NULL);
+    for (int i = 0; i < 3; i++) zchem_mol_free(mols[i]);
+}
+
 static void check_standardized(const char *input, int which, const char *expected) {
     zchem_mol *in = mol(input);
     zchem_mol *out = zchem_mol_standardize(in, which);
@@ -368,6 +388,7 @@ int main(void) {
     test_standardize();
     test_standardize_pipeline();
     test_embed();
+    test_mcs();
     test_reactions_and_cx();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;

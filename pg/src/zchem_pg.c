@@ -74,6 +74,8 @@ extern int	zpg_reaction_check(const char *text, size_t len, uint32 *n_reactants)
 extern int	zpg_react(const char *text, size_t text_len, const uint8 *a, size_t a_len,
 					  const uint8 *b, size_t b_len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_to_ctab(const uint8 *mol, size_t len, int v3000, ZBytes *out);
+extern int	zpg_mol_mcs(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len, int flags,
+						int interruptible, ZBytes *out);
 extern int	zpg_mol_embed(const uint8 *mol, size_t len, uint64 seed, ZBytes *out);
 extern int	zpg_mol_to_svg(const uint8 *mol, size_t len, const uint8 *query, size_t query_len, int kind, ZBytes *out);
 extern int	zpg_smarts_check(const char *text, size_t len);
@@ -422,6 +424,23 @@ mol_to_ctab(PG_FUNCTION_ARGS)
 	ZBytes		out;
 
 	ZPG_CHECK(zpg_mol_to_ctab(V_DATA(mol), V_LEN(mol), v3000, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+/* mol_mcs(mol, mol, ...): the flags are those of zpg_mol_mcs. */
+PG_FUNCTION_INFO_V1(mol_mcs);
+Datum
+mol_mcs(PG_FUNCTION_ARGS)
+{
+	struct varlena *a = ARG_VARLENA(0);
+	struct varlena *b = ARG_VARLENA(1);
+	int			flags = 0;
+	ZBytes		out;
+
+	for (int i = 0; i < 6; i++)
+		if (PG_GETARG_BOOL(2 + i))
+			flags |= 1 << i;
+	ZPG_CHECK_INTERRUPTIBLE(zpg_mol_mcs(V_DATA(a), V_LEN(a), V_DATA(b), V_LEN(b), flags, interruptible, &out));
 	PG_RETURN_TEXT_P(to_varlena(out));
 }
 
