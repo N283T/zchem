@@ -15,6 +15,7 @@ const usage_text =
     \\  zchem match [options] -f PATTERNS [FILE]
     \\  zchem convert [options] [FILE]
     \\  zchem standardize [options] [FILE]
+    \\  zchem scaffold [--generic] [FILE]
     \\  zchem depict [options] [FILE]
     \\
     \\Commands:
@@ -35,6 +36,10 @@ const usage_text =
     \\  standardize
     \\           Write the canonical SMILES of a standardized form of each
     \\           molecule: its largest fragment, its neutral form, or both.
+    \\  scaffold Write the Murcko scaffold (ring systems and the linkers
+    \\           between them, exocyclic double bonds kept) of each molecule;
+    \\           --generic makes every atom carbon and every bond single. A
+    \\           molecule without rings has an empty scaffold.
     \\  depict   Draw each molecule as SVG, one <svg> element after another.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
@@ -189,7 +194,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, cip, fp, sim, ccd, standardize, depict };
+const Command = enum { canon, desc, cip, fp, sim, ccd, standardize, scaffold, depict };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -253,6 +258,7 @@ fn run(init: std.process.Init) !u8 {
         .sim => sim(&cli),
         .ccd => ccd(&cli),
         .standardize => standardize(&cli),
+        .scaffold => scaffold(&cli),
         .depict => depictCommand(&cli),
     };
     return result catch |err| switch (err) {
@@ -509,11 +515,22 @@ fn canon(cli: *Cli) !u8 {
 
 const desc_header = "smiles\tformula\tmol_weight\texact_mass\tformal_charge\theavy_atoms\theteroatoms\trings" ++
     "\taromatic_rings\trotatable_bonds\th_bond_donors\th_bond_acceptors\tlipinski_donors\tlipinski_acceptors" ++
-    "\tfraction_csp3\tstereocenters\tunspecified_stereocenters\ttpsa\tcrippen_logp\tcrippen_mr\n";
+    "\tfraction_csp3\tstereocenters\tunspecified_stereocenters\ttpsa\tcrippen_logp\tcrippen_mr" ++
+    "\tamide_bonds\tspiro_atoms\tbridgehead_atoms\tsaturated_rings\taliphatic_rings\taromatic_heterocycles" ++
+    "\taromatic_carbocycles\tsaturated_heterocycles\tsaturated_carbocycles\taliphatic_heterocycles" ++
+    "\taliphatic_carbocycles\theterocycles\tvalence_electrons\tradical_electrons\theavy_atom_mol_weight" ++
+    "\tbalaban_j\tbertz_ct\tchi0\tchi1\tchi0v\tchi1v\tchi2v\tchi3v\tchi4v\tchi0n\tchi1n\tchi2n\tchi3n\tchi4n" ++
+    "\tkappa1\tkappa2\tkappa3\thall_kier_alpha\tqed\tlabute_asa" ++
+    "\tpeoe_vsa1\tpeoe_vsa2\tpeoe_vsa3\tpeoe_vsa4\tpeoe_vsa5\tpeoe_vsa6\tpeoe_vsa7\tpeoe_vsa8\tpeoe_vsa9" ++
+    "\tpeoe_vsa10\tpeoe_vsa11\tpeoe_vsa12\tpeoe_vsa13\tpeoe_vsa14" ++
+    "\tsmr_vsa1\tsmr_vsa2\tsmr_vsa3\tsmr_vsa4\tsmr_vsa5\tsmr_vsa6\tsmr_vsa7\tsmr_vsa8\tsmr_vsa9\tsmr_vsa10" ++
+    "\tslogp_vsa1\tslogp_vsa2\tslogp_vsa3\tslogp_vsa4\tslogp_vsa5\tslogp_vsa6\tslogp_vsa7\tslogp_vsa8" ++
+    "\tslogp_vsa9\tslogp_vsa10\tslogp_vsa11\tslogp_vsa12\n";
 const desc_columns = std.mem.count(u8, desc_header, "\t") + 1;
 
 const Desc = struct {
     crippen: zchem.crippen.Model,
+    qed: zchem.qed.Model,
 
     fn begin(_: *const Desc, out: *Io.Writer) !void {
         try out.writeAll(desc_header);
@@ -522,7 +539,7 @@ const Desc = struct {
     fn molecule(self: *const Desc, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const d = try zchem.descriptors.calcAll(allocator, m);
         const crippen = try self.crippen.calc(allocator, m);
-        try out.print("{s}\t{s}\t{d:.3}\t{d:.6}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d}\t{d}\t{d:.2}\t{d:.4}\t{d:.4}{s}\n", .{
+        try out.print("{s}\t{s}\t{d:.3}\t{d:.6}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d}\t{d}\t{d:.2}\t{d:.4}\t{d:.4}", .{
             line.smiles,                 d.formula,
             d.mol_weight,                d.exact_mass,
             d.formal_charge,             d.heavy_atoms,
@@ -533,8 +550,37 @@ const Desc = struct {
             d.fraction_csp3,             d.stereocenters,
             d.unspecified_stereocenters, d.tpsa,
             crippen.logp,                crippen.mr,
-            line.rest,
         });
+        const k = d.ring_kinds;
+        try out.print("\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.3}", .{
+            d.amide_bonds,            d.spiro_atoms,            d.bridgehead_atoms,
+            k.saturated,              k.aliphatic,              k.aromatic_heterocycles,
+            k.aromatic_carbocycles,   k.saturated_heterocycles, k.saturated_carbocycles,
+            k.aliphatic_heterocycles, k.aliphatic_carbocycles,  k.heterocycles,
+            d.valence_electrons,      d.radical_electrons,      d.heavy_atom_mol_weight,
+        });
+
+        const topo = zchem.topological;
+        try out.print("\t{d:.4}\t{d:.4}\t{d:.4}\t{d:.4}", .{
+            try topo.balabanJ(allocator, m), try topo.bertzCT(allocator, m), topo.chi0(m), topo.chi1(m),
+        });
+        for (0..5) |order| try out.print("\t{d:.4}", .{try topo.chiV(allocator, m, order)});
+        for (0..5) |order| try out.print("\t{d:.4}", .{try topo.chiN_(allocator, m, order)});
+        try out.print("\t{d:.4}\t{d:.4}\t{d:.4}\t{d:.4}", .{
+            try topo.kappa1(allocator, m),
+            try topo.kappa2(allocator, m),
+            try topo.kappa3(allocator, m),
+            try topo.hallKierAlpha(allocator, m),
+        });
+        try out.print("\t{d:.4}\t{d:.4}", .{
+            try self.qed.calc(allocator, m, &self.crippen, zchem.qed.weights_mean),
+            try zchem.surface.labuteAsa(allocator, m),
+        });
+        const vsa = try zchem.surface.vsa(allocator, m, &self.crippen);
+        for (vsa.peoe) |v| try out.print("\t{d:.4}", .{v});
+        for (vsa.smr) |v| try out.print("\t{d:.4}", .{v});
+        for (vsa.slogp) |v| try out.print("\t{d:.4}", .{v});
+        try out.print("{s}\n", .{line.rest});
     }
 
     fn failed(_: *const Desc, line: Line, out: *Io.Writer) !void {
@@ -548,8 +594,10 @@ const Desc = struct {
 fn desc(cli: *Cli) !u8 {
     while (try cli.nextOption(1)) |option| return cli.unknownOption(option);
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    var handler: Desc = .{ .crippen = try .init(cli.init.gpa) };
+    var handler: Desc = .{ .crippen = try .init(cli.init.gpa), .qed = undefined };
     defer handler.crippen.deinit();
+    handler.qed = try .init(cli.init.gpa);
+    defer handler.qed.deinit();
     return cli.forEachLine(path, .{}, &handler);
 }
 
@@ -1498,6 +1546,47 @@ fn standardize(cli: *Cli) !u8 {
     }
     handler.uncharger = try .init(cli.init.gpa);
     defer handler.uncharger.deinit();
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
+}
+
+// ---------------------------------------------------------------------------
+
+const Scaffold = struct {
+    generic: bool = false,
+    stderr: *Io.Writer,
+    failures: usize = 0,
+
+    fn molecule(self: *Scaffold, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var s = zchem.scaffold.murckoScaffold(allocator, m) catch |err| return self.report(err, line, out);
+        if (self.generic) {
+            s = zchem.scaffold.genericScaffold(allocator, &s) catch |err| return self.report(err, line, out);
+        }
+        try out.writeAll(try zchem.writeSmiles(allocator, &s, .{}));
+        try self.failed(line, out);
+    }
+
+    fn report(self: *Scaffold, err: zchem.scaffold.Error, line: Line, out: *Io.Writer) !void {
+        if (err == error.OutOfMemory) return err;
+        self.failures += 1;
+        try self.stderr.print("line {d}: no scaffold ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+        try self.failed(line, out);
+    }
+
+    fn failed(_: *const Scaffold, line: Line, out: *Io.Writer) !void {
+        try out.writeAll(line.rest);
+        try out.writeByte('\n');
+    }
+};
+
+fn scaffold(cli: *Cli) !u8 {
+    var handler: Scaffold = .{ .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--generic")) {
+            handler.generic = true;
+        } else return cli.unknownOption(option);
+    }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const status = try cli.forEachLine(path, .{}, &handler);
     return if (handler.failures > 0) 2 else status;

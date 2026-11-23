@@ -27,7 +27,16 @@ instead of copying it.
 - Canonical SMILES writing
 - Descriptors: formula, average and monoisotopic mass, atom and ring counts,
   rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
-  carbons, stereocentres, TPSA, Crippen logP and molar refractivity
+  carbons, stereocentres, TPSA, Crippen logP and molar refractivity; amide,
+  spiro and bridgehead counts, the ring-kind counts of RDKit's `Lipinski`
+  module (aromatic, saturated and aliphatic carbo- and heterocycles),
+  valence and radical electrons; the topological indices of
+  `GraphDescriptors` (Balaban J, Bertz CT, Chi0 to Chi4 in simple, valence
+  and `n` form, Kappa1 to 3, Hall-Kier alpha); QED; Gasteiger charges, Labute
+  ASA and the PEOE, SMR and SlogP VSA families (`Ipc` is not implemented)
+- Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
+  exocyclic double bonds, and the generic scaffold with every atom carbon
+  and every bond single
 - Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
   to RDKit's, also as feature Morgan (FCFP) and with chirality (RDKit's
   `includeChirality`, which hashes RDKit's legacy CIP labels; zchem has a port
@@ -80,6 +89,7 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
+zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
 zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
 zig-out/bin/zchem fp --features --chirality mols.smi  # FCFP4 with stereo
@@ -178,6 +188,14 @@ defer torsions.deinit();
 var crippen = try zchem.crippen.Model.init(allocator);
 defer crippen.deinit();
 const logp = (try crippen.calc(allocator, &mol)).logp;
+var qed_model = try zchem.qed.Model.init(allocator);
+defer qed_model.deinit();
+const qed = try qed_model.calc(allocator, &mol, &crippen, zchem.qed.weights_mean);
+const balaban = try zchem.topological.balabanJ(allocator, &mol);
+const asa = try zchem.surface.labuteAsa(allocator, &mol);
+
+var scaffold = try zchem.scaffold.murckoScaffold(allocator, &mol);
+defer scaffold.deinit();
 
 var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
 defer screen.deinit();
@@ -293,6 +311,18 @@ all. With chirality, the remaining differences come from reading
 three-coordinate centres with a ring-closure digit and from the few
 molecules whose stereo marks differ. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
+
+The columns of `zchem desc` beyond Crippen (ring kinds, amide, spiro and
+bridgehead counts, electrons, the topological indices, QED, Labute ASA and
+the 36 VSA bins) agree on 49,247 of the 49,268 molecules both toolkits read;
+the other 21 are 12 macrocycles whose ring set differs (relevant cycles
+against RDKit's symmetrized SSSR) and 9 metal complexes.
+
+`scripts/compare_scaffold.py` compares Murcko and generic scaffolds as
+RDKit-canonical SMILES: 26 of 49,268 differ, 25 of them metal complexes and
+one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
+scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
+`MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
 
 `scripts/compare_cip.py` compares CIP descriptors with RDKit's new labeler
 and, given the dictionary file, with the descriptors and systematic names

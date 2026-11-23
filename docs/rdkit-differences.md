@@ -270,6 +270,61 @@ counts its symmetrized ring set instead, which has extra rings for cages
 `descriptors.aromaticRingCount` counts over zchem's relevant cycles, like
 RDKit counts over its symmetrized set. The two agree on all test molecules.
 
+The ring-kind counts of RDKit's `Lipinski` module (`descriptors.ringKinds`),
+`spiroAtomCount` and `bridgeheadAtomCount` read the same relevant cycles and
+agree with RDKit's symmetrized set except where the two ring sets differ.
+On the Chemical Component Dictionary that is 21 of 49,268 molecules over all
+the columns added with the new descriptors: 12 organic macrocycles (the
+cyclodextrins, cyclic peptides and a cycloparaphenylene whose relevant
+cycles outnumber RDKit's symmetrized set, all of them among the
+`rings_vs_symmetrized` differences) and 9 metal clusters and complexes (ring
+sets that depend on which bonds are dative, and radical electrons on atoms
+next to metals). Everything else (the amide, spiro and bridgehead counts, the
+topological indices, QED, Labute ASA and the VSA families) agrees to the
+printed four decimals.
+
+### Scaffolds and the new descriptors
+
+`scaffold.murckoScaffold` follows `MurckoDecompose` and the repairs of
+`GetScaffoldForMol`, and `scaffold.genericScaffold` `MakeScaffoldGeneric`.
+
+- RDKit 2026.09.2 cannot be the oracle for the Murcko scaffold: its
+  `MurckoDecompose` raises "bad any cast" for every molecule that has atoms
+  (it asks the molecule for a path matrix that `getDistanceMat` no longer
+  caches under that name). `scripts/compare_scaffold.py` takes the RDKit
+  scaffolds from release 2025.9.1, whose code is the same, and canonicalizes
+  them with the newer toolkit.
+- Scaffolds of metal complexes can differ (25 of the 49,268 molecules of
+  the Chemical Component Dictionary; 15 of their generic scaffolds). RDKit
+  keeps every atom on a shortest path between two rings, taken from the first
+  atom of each ring and with Floyd-Warshall tie-breaking, over all bonds,
+  dative ones included. A metal that bonds to several atoms of one ring
+  (metal clusters, porphyrin-type complexes, a cyclopentadienyl bound to
+  `[Rh+]`) is in no ring, since dative bonds close none, but is as
+  close to a ring atom as the ring neighbours are, so whether it is on the
+  path depends on which ring atom is first in RDKit's list. zchem takes the
+  lowest atom of each ring system and the first path of a breadth-first
+  search. Neither answer is better: the scaffold of such a complex is not
+  defined by the algorithm. Which bonds are dative at all also differs, see
+  "Dative bonds to metals are assigned until the valence fits". Without its
+  metal the scaffold of one of them (a chlorophyll) is an aromatic ring
+  system RDKit cannot kekulize, so RDKit cannot read the SMILES back.
+- A stereocentre RDKit's legacy perception keeps in a scaffold and zchem's
+  `stereo.cleanup` does not: the ring carbon carrying the substituent of a
+  bicyclo[3.1.1]heptane whose bridgeheads are marked
+  (`N[C@H]1C[C@H]3C[C@H](C3)C1`). The two bridges are equivalent, so zchem
+  takes the mark for meaningless. This is a difference of stereo perception
+  rather than of scaffolds, and is not specific to them.
+
+`topological.zig` implements `BalabanJ`, `BertzCT`, `Chi0` to `Chi4` (all
+three forms), `HallKierAlpha` and `Kappa1` to `3`. `Ipc` and `AvgIpc` are
+not: RDKit evaluates the characteristic polynomial of the adjacency matrix in
+floating point and the coefficients overflow for large molecules. Balaban J
+and Bertz CT build an all-pairs distance matrix, so they need time and memory
+quadratic to cubic in the number of atoms; a molecule of several thousand
+atoms is slow. The valence indices give NaN where RDKit does, for an atom
+with more hydrogens than outer electrons (`[BH4-]`).
+
 ### Stereocentre counts
 
 `descriptors.stereocenterCount` counts what zchem's stereo perception keeps or
