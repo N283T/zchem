@@ -22,6 +22,9 @@ const AtomIdx = mol_mod.AtomIdx;
 const BondIdx = mol_mod.BondIdx;
 const RingInfo = @import("rings.zig").RingInfo;
 
+/// Gasteiger partial charges, one per atom; see `gasteiger.zig`.
+pub const gasteigerCharges = @import("gasteiger.zig").charges;
+
 /// Electron rest mass in unified atomic mass units, as used by RDKit.
 pub const electron_mass: f64 = 0.00054857991;
 

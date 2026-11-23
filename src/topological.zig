@@ -32,7 +32,7 @@ const BondIdx = mol_mod.BondIdx;
 /// RDKit's hybridization (`Atom.GetHybridization`) as SMARTS `^n` numbers: 0
 /// S, 1 SP, 2 SP2, 3 SP3, 4 SP3D, 5 SP3D2, -1 anything else. The same
 /// perception `substructure.Target` uses for `^n`.
-fn hybridization(mol: *const Mol, conjugated: []const bool, idx: AtomIdx) i8 {
+pub fn hybridization(mol: *const Mol, conjugated: []const bool, idx: AtomIdx) i8 {
     const a = mol.atoms.items[idx];
     if (a.atomic_num == 0) return -1;
     const total_degree: i32 = @as(i32, @intCast(mol.degree(idx))) + a.totalHs();

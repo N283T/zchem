@@ -53,6 +53,9 @@ pub const serialize = @import("serialize.zig");
 pub const standardize = @import("standardize.zig");
 pub const scaffold = @import("scaffold.zig");
 pub const topological = @import("topological.zig");
+pub const qed = @import("qed.zig");
+pub const gasteiger = @import("gasteiger.zig");
+pub const surface = @import("surface.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
