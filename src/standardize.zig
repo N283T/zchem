@@ -1497,7 +1497,7 @@ pub const Reionizer = struct {
         // strongest acids.
         if (current_charge != 0) {
             while (charge_diff > 0) : (charge_diff -= 1) {
-                const site = (try self.findSite(scratch, mol, .acid, options)) orelse break;
+                const site = (try self.findSite(scratch, mol, .acid, options, &.{})) orelse break;
                 const p = &atoms[site.atom];
                 p.formal_charge -= 1;
                 if (p.explicit_hs > 0) p.explicit_hs -= 1;
@@ -1508,8 +1508,8 @@ pub const Reionizer = struct {
 
         var moved: std.ArrayList([2]AtomIdx) = .empty;
         while (true) {
-            const acid = (try self.findSite(scratch, mol, .acid, options)) orelse break;
-            const base = (try self.findSite(scratch, mol, .base, options)) orelse break;
+            const acid = (try self.findSite(scratch, mol, .acid, options, moved.items)) orelse break;
+            const base = (try self.findSite(scratch, mol, .base, options, moved.items)) orelse break;
             if (acid.pos >= base.pos) break;
             // The same atom: moving the proton would change nothing.
             if (acid.atom == base.atom) break;
@@ -1544,7 +1544,14 @@ pub const Reionizer = struct {
     /// RDKit: `strongestProtonated` (the first acid in the list that
     /// matches) and `weakestIonized` (the last base that matches), with the
     /// atom that gains or loses the proton.
-    fn findSite(self: *const Reionizer, scratch: Allocator, mol: *Mol, kind: enum { acid, base }, options: ReionizeOptions) Allocator.Error!?Site {
+    ///
+    /// Of several places, the one in the lowest symmetry class is taken.
+    /// Among equivalent atoms the one that took part in the latest move is
+    /// preferred: RDKit remembers moves by atom, and when a proton goes back
+    /// and forth between two groups, whether it stops depends on which of
+    /// two equivalent oxygens it is put on (RDKit's result for a carboxylate
+    /// next to dihydrogen phosphate depends on the atom order).
+    fn findSite(self: *const Reionizer, scratch: Allocator, mol: *Mol, kind: enum { acid, base }, options: ReionizeOptions, moved: []const [2]AtomIdx) Allocator.Error!?Site {
         var target = try substructure.Target.init(scratch, mol);
         const queries = if (kind == .acid) self.acids else self.bases;
         for (0..queries.len) |k| {
@@ -1559,18 +1566,28 @@ pub const Reionizer = struct {
             const matches = try target.allMatches(scratch, q, .{ .uniquify = false, .max_matches = 10_000 });
             if (matches.len() == 0) continue;
             var atom = matches.get(0)[q.numAtoms() - 1];
-            var ranks: ?[]u32 = null;
+            var classes: ?[]u32 = null;
             for (1..matches.len()) |i| {
                 const other = matches.get(i)[q.numAtoms() - 1];
                 if (other == atom) continue;
-                if (ranks == null) ranks = try canon.rankAtoms(scratch, mol, try mol.ringInfo(), .{});
-                if (ranks.?[other] < ranks.?[atom]) atom = other;
+                if (classes == null) classes = try canon.rankAtoms(scratch, mol, try mol.ringInfo(), .{ .break_ties = false });
+                const c = classes.?;
+                if (c[other] < c[atom] or (c[other] == c[atom] and lastMoved(moved, other) > lastMoved(moved, atom))) atom = other;
             }
             return .{ .pos = pos, .atom = atom };
         }
         return null;
     }
 };
+
+/// 1 + the index of the latest move `atom` took part in, 0 if none.
+fn lastMoved(moved: []const [2]AtomIdx, atom: AtomIdx) usize {
+    var k = moved.len;
+    while (k > 0) : (k -= 1) {
+        if (moved[k - 1][0] == atom or moved[k - 1][1] == atom) return k;
+    }
+    return 0;
+}
 
 // ---------------------------------------------------------------------------
 // Fragment remover
