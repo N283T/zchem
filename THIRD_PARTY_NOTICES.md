@@ -29,6 +29,9 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Code/GraphMol/MolStandardize/TransformCatalog/normalizations.in`, and its
   `Normalizer` follows `Code/GraphMol/MolStandardize/Normalize.cpp`
   (Copyright (C) 2018-2021 Susan H. Leung and other RDKit contributors).
+- The E-state atom types and indices of `src/mordred/estate.zig` and
+  `src/mordred/moe.zig` are those of `rdkit/Chem/EState` (`AtomTypes.py`,
+  `EState.py`, `EState_VSA.py`).
 
 RDKit is distributed under the BSD 3-Clause License:
 
@@ -55,6 +58,49 @@ modification, are permitted provided that the following conditions are met:
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
 IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## mordred
+
+`src/mordred.zig` and `src/mordred/` port the 2D descriptors of
+[mordred](https://github.com/mordred-descriptor/mordred) (Moriwaki et al.,
+J. Cheminform. 2018, 10, 4) and of its maintained fork
+[mordredcommunity](https://github.com/JacksonBurns/mordred-community): the
+descriptor definitions, their names and order, and which values are missing
+follow mordred's source. The atomic property tables under
+`src/mordred/data/` are mordred's `mordred/data` files, unchanged.
+
+mordred and mordredcommunity are distributed under the BSD 3-Clause License:
+
+```
+Copyright (c) 2015-2017, Hirotomo Moriwaki
+Copyright (c) 2023, Jackson Burns and the mordredcommunity Team
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+may be used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
 DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
 FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
 DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
