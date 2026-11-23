@@ -60,6 +60,8 @@ pub const topological = @import("topological.zig");
 pub const qed = @import("qed.zig");
 pub const gasteiger = @import("gasteiger.zig");
 pub const surface = @import("surface.zig");
+pub const forcefield = @import("forcefield.zig");
+pub const embed = @import("embed.zig");
 pub const mordred = @import("mordred.zig");
 
 pub const Mol = mol.Mol;

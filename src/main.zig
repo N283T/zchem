@@ -20,6 +20,8 @@ const usage_text =
     \\  zchem react [options] REACTION_SMARTS [FILE]
     \\  zchem scaffold [--generic] [FILE]
     \\  zchem depict [options] [FILE]
+    \\  zchem embed [options] [FILE]
+    \\  zchem uff [options] [FILE.sdf]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -56,6 +58,14 @@ const usage_text =
     \\           --generic makes every atom carbon and every bond single. A
     \\           molecule without rings has an empty scaffold.
     \\  depict   Draw each molecule as SVG, one <svg> element after another.
+    \\  embed    Generate a 3D conformer of each molecule, with explicit
+    \\           hydrogens, and write them as an SD file: distance geometry,
+    \\           then a UFF optimization.
+    \\  uff      Read an SD file with 3D coordinates and explicit hydrogens
+    \\           and write the UFF energy of each record in kcal/mol, in
+    \\           total and by kind of term, with the atom types (a type
+    \\           followed by "?" has no parameters), as a tab-separated
+    \\           table with a header line.
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
@@ -66,7 +76,7 @@ const usage_text =
     \\whitespace, which belongs to the molecule (coordinates, enhanced stereo
     \\groups, radicals, coordinate and zero-order bonds, wedges).
     \\
-    \\Option for every command that reads SMILES (all but ccd):
+    \\Option for every command that reads SMILES (all but ccd and uff):
     \\  --smiles-dialect D  opensmiles (default) or rdkit. Use rdkit for
     \\                      SMILES written by RDKit: it reads a stereocentre
     \\                      with three neighbours, a lone pair and exactly one
@@ -243,6 +253,28 @@ const usage_text =
     \\  --no-color          One colour, taken from the surrounding text
     \\  --methyl            Label terminal carbon atoms
     \\
+    \\Options for embed:
+    \\  --seed N          Seed of the random numbers (default 42). The same
+    \\                    seed gives the same coordinates
+    \\  --no-optimize     Write the result of distance geometry as it is
+    \\  --conformers N    Generate N conformers and write the one with the
+    \\                    lowest UFF energy (default 1)
+    \\  --max-iters N     Iterations of the UFF optimization (default 1000)
+    \\  --max-attempts N  Attempts per fragment (default: ten per atom,
+    \\                    between 30 and 200)
+    \\  --verbose         Report the attempts and the final energy of every
+    \\                    molecule on standard error
+    \\
+    \\The record title is the text after the SMILES. A molecule for which no
+    \\conformer with the stereo of the SMILES is found is reported on standard
+    \\error and left out; the exit status is then 2.
+    \\
+    \\Options for uff:
+    \\  --optimize        Write the records with their geometry optimized as
+    \\                    an SD file, with the fields UFF_ENERGY and
+    \\                    UFF_CONVERGED, instead of the table
+    \\  --max-iters N     Iterations of the optimization (default 200)
+    \\
     \\Options for ccd:
     \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
     \\                  or best (default: ideal, else model, else none)
@@ -287,7 +319,7 @@ pub fn main(init: std.process.Init) void {
     std.process.exit(code);
 }
 
-const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict };
+const Command = enum { canon, desc, mordred, cip, fp, sim, ccd, standardize, tautomers, scaffold, depict, embed, uff };
 
 const SmilesDialect = zchem.smiles_parser.Dialect;
 const dialect_option = "--smiles-dialect";
@@ -363,6 +395,8 @@ fn run(init: std.process.Init) !u8 {
         .tautomers => tautomers(&cli),
         .scaffold => scaffold(&cli),
         .depict => depictCommand(&cli),
+        .embed => embedCommand(&cli),
+        .uff => uffCommand(&cli),
     };
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
@@ -401,7 +435,7 @@ const Cli = struct {
                 return error.Help;
             }
             if (std.mem.eql(u8, arg, dialect_option)) {
-                if (std.mem.eql(u8, self.name, "ccd")) return self.unknownOption(arg);
+                if (std.mem.eql(u8, self.name, "ccd") or std.mem.eql(u8, self.name, "uff")) return self.unknownOption(arg);
                 const text = if (self.next_arg < self.args.len) self.args[self.next_arg] else null;
                 self.dialect = try dialectValue(self.stderr, self.name, text) orelse return error.Usage;
                 self.next_arg += 1;
@@ -2012,6 +2046,172 @@ fn scaffold(cli: *Cli) !u8 {
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--generic")) {
             handler.generic = true;
+        } else return cli.unknownOption(option);
+    }
+    const path = if (cli.n_positional > 0) cli.positional[0] else null;
+    const status = try cli.forEachLine(path, .{}, &handler);
+    return if (handler.failures > 0) 2 else status;
+}
+
+// ---------------------------------------------------------------------------
+
+/// Opens the input file of a command (standard input when null or "-").
+fn openInput(cli: *Cli, path: ?[]const u8, close: *bool) !Io.File {
+    close.* = false;
+    const p = path orelse return .stdin();
+    if (std.mem.eql(u8, p, "-")) return .stdin();
+    const file = Io.Dir.cwd().openFile(cli.init.io, p, .{}) catch |err| {
+        return cli.fail("cannot open '{s}': {s}", .{ p, @errorName(err) });
+    };
+    close.* = true;
+    return file;
+}
+
+/// `zchem uff`: UFF energies of the records of an SD file, or the records
+/// with their geometry optimized.
+fn uffCommand(cli: *Cli) !u8 {
+    var optimize = false;
+    var max_iterations: u32 = 200;
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--optimize")) {
+            optimize = true;
+        } else if (std.mem.eql(u8, option, "--max-iters")) {
+            max_iterations = try cli.intValue(u32, "number of iterations", option);
+        } else return cli.unknownOption(option);
+    }
+    const io = cli.init.io;
+    var close_file = false;
+    const file = try openInput(cli, if (cli.n_positional > 0) cli.positional[0] else null, &close_file);
+    defer if (close_file) file.close(io);
+
+    const gpa = cli.init.gpa;
+    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
+    defer gpa.free(read_buffer);
+    var file_reader = file.readerStreaming(io, read_buffer);
+    var record_arena = std.heap.ArenaAllocator.init(gpa);
+    defer record_arena.deinit();
+    const allocator = record_arena.allocator();
+
+    var sdf_reader = zchem.SdfReader.init(gpa, &file_reader.interface, .{ .remove_hs = false });
+    defer sdf_reader.deinit();
+    var sdf_writer = zchem.SdfWriter.init(allocator, cli.stdout);
+    sdf_writer.generate_coords = false;
+
+    const uff = zchem.forcefield.uff;
+    if (!optimize) try cli.stdout.writeAll("energy\tbond\tangle\ttorsion\tinversion\tvdw\ttypes\tname\n");
+    var failures: usize = 0;
+    var number: usize = 0;
+    while (true) {
+        _ = record_arena.reset(.retain_capacity);
+        number += 1;
+        var record = sdf_reader.next() catch |err| switch (err) {
+            error.OutOfMemory, error.ReadFailed => return err,
+            error.StreamTooLong => return cli.fail("a line of the input is too long", .{}),
+            else => {
+                failures += 1;
+                const d = sdf_reader.diagnostic;
+                try reportFailure(cli.stderr, "record", number, err, .{ .line = d.line, .atom = d.atom, .message = d.message }, "");
+                if (!optimize) try cli.stdout.writeAll("\t\t\t\t\t\t\t\n");
+                continue;
+            },
+        } orelse break;
+        defer record.deinit();
+        const mol = &record.mol;
+        var field = uff.ForceField.init(allocator, mol, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                failures += 1;
+                try reportFailure(cli.stderr, "record", number, err, .{}, record.name);
+                if (!optimize) try cli.stdout.print("\t\t\t\t\t\t\t{s}\n", .{record.name});
+                continue;
+            },
+        };
+        const pos = try uff.flatten(allocator, mol.coords.?);
+        if (optimize) {
+            const result = try field.minimize(allocator, pos, .{ .max_iterations = max_iterations });
+            for (mol.coords.?, 0..) |*c, i| c.* = pos[3 * i ..][0..3].*;
+            const energy_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{field.energy(pos)});
+            const fields = [_]zchem.SdfField{
+                .{ .name = "UFF_ENERGY", .value = energy_text },
+                .{ .name = "UFF_CONVERGED", .value = if (result.status != .max_iterations) "1" else "0" },
+            };
+            try sdf_writer.write(mol, record.name, &fields);
+            continue;
+        }
+        const t = field.terms(pos);
+        try cli.stdout.print("{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t{d:.6}\t", .{ t.total(), t.bond, t.angle, t.torsion, t.inversion, t.vdw });
+        const conjugated = try allocator.alloc(bool, mol.numBonds());
+        zchem.stereo.findConjugatedBonds(mol, conjugated);
+        for (0..mol.numAtoms()) |i| {
+            if (i > 0) try cli.stdout.writeByte(',');
+            const label = uff.atomLabel(mol, conjugated, @intCast(i));
+            try cli.stdout.writeAll(label.slice());
+            if (field.params[i] == null) try cli.stdout.writeByte('?');
+        }
+        try cli.stdout.print("\t{s}\n", .{record.name});
+    }
+    return if (failures > 0) 2 else 0;
+}
+
+const Embed = struct {
+    stderr: *Io.Writer,
+    options: zchem.embed.Options = .{},
+    verbose: bool = false,
+    failures: usize = 0,
+
+    pub fn molecule(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        var diag: zchem.embed.Diagnostic = .{};
+        var options = self.options;
+        options.diagnostic = &diag;
+        const result = zchem.embed.embed(allocator, mol, options);
+        if (self.verbose) {
+            try self.stderr.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}), optimized {}, converged {}, energy {d:.4}\n", .{
+                line.number,             diag.attempts,         diag.failed_bounds,   diag.failed_minimization,
+                diag.failed_tetrahedral, diag.failed_chirality, diag.failed_geometry, diag.failed_stereo_check,
+                diag.optimized,          diag.converged,        diag.energy,
+            });
+        }
+        var conformer = result catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.EmbedFailed => {
+                self.failures += 1;
+                try self.stderr.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
+                return;
+            },
+        };
+        if (self.options.optimize and !diag.optimized) {
+            try self.stderr.print("line {d}: not optimized, geometry from distance geometry: {s}\n", .{ line.number, line.smiles });
+        }
+        var writer = zchem.SdfWriter.init(allocator, out);
+        writer.generate_coords = false;
+        writer.write(&conformer, std.mem.trim(u8, line.rest, " \t"), &.{}) catch |err| switch (err) {
+            error.UnsupportedBondOrder => {
+                self.failures += 1;
+                try self.stderr.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
+            },
+            else => return err,
+        };
+    }
+
+    pub fn failed(_: *Embed, _: Line, _: *Io.Writer) !void {}
+};
+
+/// `zchem embed`: a 3D conformer of each SMILES, as an SD file.
+fn embedCommand(cli: *Cli) !u8 {
+    var handler: Embed = .{ .stderr = cli.stderr };
+    while (try cli.nextOption(1)) |option| {
+        if (std.mem.eql(u8, option, "--seed")) {
+            handler.options.seed = try cli.intValue(u64, "seed", option);
+        } else if (std.mem.eql(u8, option, "--no-optimize")) {
+            handler.options.optimize = false;
+        } else if (std.mem.eql(u8, option, "--verbose")) {
+            handler.verbose = true;
+        } else if (std.mem.eql(u8, option, "--conformers")) {
+            handler.options.conformers = try cli.intValue(u32, "number of conformers", option);
+        } else if (std.mem.eql(u8, option, "--max-attempts")) {
+            handler.options.max_attempts = try cli.intValue(u32, "number of attempts", option);
+        } else if (std.mem.eql(u8, option, "--max-iters")) {
+            handler.options.max_iterations = try cli.intValue(u32, "number of iterations", option);
         } else return cli.unknownOption(option);
     }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
