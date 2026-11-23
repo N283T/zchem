@@ -1220,8 +1220,9 @@ fn expectTypes(smiles: []const u8, expected: []const []const u8) !void {
     const hydrogens = @import("../hydrogens.zig");
     var m = try root.parseSmiles(testing.allocator, smiles, .{});
     defer m.deinit();
-    var h = try hydrogens.addHs(testing.allocator, &m);
+    var h = try m.clone(testing.allocator);
     defer h.deinit();
+    try hydrogens.addHs(&h);
     const conjugated = try testing.allocator.alloc(bool, h.numBonds());
     defer testing.allocator.free(conjugated);
     stereo.findConjugatedBonds(&h, conjugated);

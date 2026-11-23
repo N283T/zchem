@@ -158,15 +158,24 @@ fn splitChargeConjugated(allocator: Allocator, mol: *const Mol, conjugated: []co
 /// charge of the hydrogens counted on an atom is not part of it. The caller
 /// frees the result.
 pub fn charges(allocator: Allocator, mol: *const Mol) Allocator.Error![]f64 {
+    const h_charge = try allocator.alloc(f64, mol.numAtoms());
+    defer allocator.free(h_charge);
+    return chargesAndHydrogens(allocator, mol, h_charge);
+}
+
+/// `charges`, also filling `h_charge` (one entry per atom) with the summed
+/// charge of the hydrogens counted on each atom (RDKit's
+/// `_GasteigerHCharge`).
+pub fn chargesAndHydrogens(allocator: Allocator, mol: *const Mol, h_charge: []f64) Allocator.Error![]f64 {
     const n = mol.numAtoms();
+    std.debug.assert(h_charge.len == n);
     const q = try allocator.alloc(f64, n);
     errdefer allocator.free(q);
     @memset(q, 0);
-    const scratch = try allocator.alloc(f64, 3 * n);
+    const scratch = try allocator.alloc(f64, 2 * n);
     defer allocator.free(scratch);
-    const h_charge = scratch[0..n];
-    const ion_x = scratch[n .. 2 * n];
-    const energy = scratch[2 * n .. 3 * n];
+    const ion_x = scratch[0..n];
+    const energy = scratch[n .. 2 * n];
     @memset(h_charge, 0);
     @memset(ion_x, 0);
     @memset(energy, 0);

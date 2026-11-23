@@ -52,6 +52,8 @@ pub const ccd = @import("ccd.zig");
 pub const serialize = @import("serialize.zig");
 pub const svg = @import("svg.zig");
 pub const standardize = @import("standardize.zig");
+pub const cxsmiles = @import("cxsmiles.zig");
+pub const reaction = @import("reaction.zig");
 pub const scaffold = @import("scaffold.zig");
 pub const topological = @import("topological.zig");
 pub const qed = @import("qed.zig");
@@ -59,10 +61,13 @@ pub const gasteiger = @import("gasteiger.zig");
 pub const surface = @import("surface.zig");
 pub const forcefield = @import("forcefield.zig");
 pub const embed = @import("embed.zig");
+pub const mordred = @import("mordred.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
 pub const Bond = mol.Bond;
+pub const StereoGroup = mol.StereoGroup;
+pub const StereoGroupKind = mol.StereoGroupKind;
 pub const AtomIdx = mol.AtomIdx;
 pub const BondIdx = mol.BondIdx;
 pub const Query = query.Query;
@@ -93,13 +98,40 @@ pub const ParseOptions = struct {
     /// ring-closure digit the way RDKit writes them; see
     /// `smiles_parser.Dialect`.
     smiles_dialect: smiles_parser.Dialect = .opensmiles,
+    /// SMILES only: read a CXSMILES extension block (`C[C@H](O)F |&1:1|`)
+    /// after the SMILES and a space; see `cxsmiles` for what is read. On by
+    /// default, as RDKit's `allowCXSMILES`. Without it, text after the
+    /// SMILES is an error.
+    cx_extensions: bool = true,
+    /// SMILES only: refuse extension blocks with features that cannot be
+    /// read faithfully (RDKit's `strictCXSMILES`, also on by default).
+    /// Without it, such fields are skipped and a malformed block is ignored.
+    strict_cx: bool = true,
     diagnostic: ?*Diagnostic = null,
 };
 
-/// Parses a SMILES string into a molecule owned by `allocator`.
+/// Parses a SMILES string, optionally followed by CXSMILES extensions, into
+/// a molecule owned by `allocator`. Anything after the extension block (a
+/// name) is an error; `cxsmiles.split` takes a line apart.
 pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: ParseOptions) ParseError!Mol {
+    var text = smiles;
+    var block: ?[]const u8 = null;
+    var block_pos: usize = 0;
+    if (options.cx_extensions) {
+        const parts = cxsmiles.split(smiles);
+        if (parts.rest.len != 0) {
+            if (options.diagnostic) |d| d.* = .{
+                .pos = @intFromPtr(parts.rest.ptr) - @intFromPtr(smiles.ptr),
+                .message = "text after the SMILES",
+            };
+            return error.InvalidSmiles;
+        }
+        text = parts.smiles;
+        block = parts.block;
+        block_pos = parts.block_pos;
+    }
     var pdiag: smiles_parser.Diagnostic = .{};
-    var m = smiles_parser.parseRawOptions(allocator, smiles, .{
+    var m = smiles_parser.parseRawOptions(allocator, text, .{
         .dialect = options.smiles_dialect,
         .diagnostic = &pdiag,
     }) catch |err| {
@@ -107,9 +139,32 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
         return err;
     };
     errdefer m.deinit();
+    var applied: cxsmiles.Applied = .{};
+    defer applied.deinit(allocator);
+    if (block) |b| {
+        applied = cxsmiles.apply(&m, b, .{ .strict = options.strict_cx, .diagnostic = &pdiag, .base = block_pos }) catch |err| {
+            if (options.diagnostic) |d| d.* = .{ .pos = pdiag.pos, .message = pdiag.message };
+            return err;
+        };
+    }
     if (!options.sanitize) return m;
 
     stereo.assignBondStereoFromDirections(&m);
+    if (applied.coords) {
+        // As RDKit does: a 3D geometry decides the chirality of every atom,
+        // and in a 2D drawing a wedge decides that of its atom.
+        var vdiag: valence.Diagnostic = .{};
+        valence.update(&m, false, &vdiag) catch |err| {
+            if (options.diagnostic) |d| d.* = .{ .atom = vdiag.atom, .message = builder.sanitizeMessage(err) };
+            return err;
+        };
+        if (m.coords_3d) {
+            coord_stereo.assignChiralTagsFrom3D(&m, applied.wedges);
+        } else if (applied.wedges) |w| {
+            try coord_stereo.assignChiralTagsFromWedges(allocator, &m, w);
+        }
+    }
+    if (applied.wedges) |w| cxsmiles.applyWavyBonds(&m, w);
     if (options.remove_hs) try hydrogens.removeHs(&m);
     var sdiag: sanitize_mod.Diagnostic = .{};
     sanitize_mod.sanitize(allocator, &m, &sdiag) catch |err| {

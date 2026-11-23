@@ -99,6 +99,11 @@ static void test_descriptors(void) {
     CHECK(zchem_mol_descriptor(m, ZCHEM_BERTZ_CT, &v) == 0 && fabs(v - 343.2229) < 1e-3);
     CHECK(zchem_mol_descriptor(m, ZCHEM_LABUTE_ASA, &v) == 0 && fabs(v - 74.7571) < 1e-3);
     CHECK(zchem_mol_descriptor(m, ZCHEM_AMIDE_BONDS, &v) == 0 && v == 0);
+    size_t n_mordred = zchem_mordred_count();
+    CHECK(n_mordred == 1613 && strcmp(zchem_mordred_name(0), "ABC") == 0 && zchem_mordred_name(n_mordred) == NULL);
+    double *mordred = malloc(n_mordred * sizeof(double));
+    CHECK(zchem_mol_mordred(m, mordred) == 0 && fabs(mordred[0] - 9.549067125350073) < 1e-9);
+    free(mordred);
     char *formula = zchem_mol_formula(m);
     CHECK(formula && strcmp(formula, "C9H8O4") == 0);
     zchem_free(formula);
@@ -242,6 +247,46 @@ static void test_standardize(void) {
     zchem_mol_free(empty);
 }
 
+static void test_reactions_and_cx(void) {
+    const char *smarts = "[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]";
+    zchem_reaction *coupling = zchem_reaction_from_smarts(smarts, strlen(smarts));
+    CHECK(coupling && zchem_reaction_num_reactants(coupling) == 2 && zchem_reaction_num_products(coupling) == 1);
+    zchem_mol *acid = mol("CC(=O)O"), *amine = mol("CCN");
+    zchem_mol *reactants[2] = {acid, amine};
+    zchem_mol **products = NULL;
+    long sets = zchem_reaction_run(coupling, reactants, 1000, &products);
+    CHECK(sets == 1 && products);
+    char *smi = zchem_mol_to_smiles(products[0], 0);
+    CHECK(smi && strcmp(smi, "CCNC(C)=O") == 0);
+    zchem_free(smi);
+    zchem_mol_free(products[0]);
+    zchem_free(products);
+    reactants[1] = acid;
+    CHECK(zchem_reaction_run(coupling, reactants, 1000, &products) == 0 && products == NULL);
+    zchem_reaction_free(coupling);
+    zchem_reaction_free(NULL);
+    CHECK(zchem_reaction_from_smarts("CC", 2) == NULL && strstr(zchem_last_error(), "reaction"));
+    zchem_mol_free(acid);
+    zchem_mol_free(amine);
+
+    zchem_mol *oxide = mol("CN(=O)=O");
+    zchem_mol *normal = zchem_mol_normalize(oxide);
+    smi = zchem_mol_to_smiles(normal, 0);
+    CHECK(smi && strcmp(smi, "C[N+]([O-])=O") == 0);
+    zchem_free(smi);
+    zchem_mol_free(normal);
+    zchem_mol_free(oxide);
+
+    zchem_mol *racemate = mol("C[C@H](N)C(=O)O |&1:1|");
+    smi = zchem_mol_to_smiles(racemate, ZCHEM_SMILES_CX);
+    CHECK(smi && strstr(smi, "|&1:1|"));
+    zchem_free(smi);
+    smi = zchem_mol_to_smiles(racemate, ZCHEM_SMILES_DEFAULT);
+    CHECK(smi && !strchr(smi, '|'));
+    zchem_free(smi);
+    zchem_mol_free(racemate);
+}
+
 int main(void) {
     CHECK(strlen(zchem_version()) > 0);
     test_conversion();
@@ -249,6 +294,7 @@ int main(void) {
     test_search();
     test_fingerprints();
     test_standardize();
+    test_reactions_and_cx();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

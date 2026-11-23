@@ -139,6 +139,10 @@ CREATE FUNCTION qmol_from_smarts(text) RETURNS qmol
 
 CREATE FUNCTION mol_to_smiles(mol, canonical boolean DEFAULT true, isomeric boolean DEFAULT true) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+-- Canonical SMILES with a CXSMILES block for what SMILES cannot say:
+-- enhanced stereo groups, radicals, and the coordinates the molecule has.
+CREATE FUNCTION mol_to_cxsmiles(mol) RETURNS text
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION mol_to_ctab(mol, v3000 boolean DEFAULT false) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 
@@ -278,6 +282,21 @@ CREATE OPERATOR <@ (
 CREATE FUNCTION mol_largest_fragment(mol, prefer_organic boolean DEFAULT false,
                                      heavy_atoms_only boolean DEFAULT false) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500;
+-- Functional groups rewritten to their conventional form (nitro groups,
+-- sulfoxides, separated charges ...), with RDKit's transforms.
+CREATE FUNCTION mol_normalize(mol) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 5000;
+
+-- Reactions, written as reaction SMARTS ("reactants>>products" with atom
+-- maps). One row per product of every way the reaction applies, at most
+-- 1000 product sets; products that are not valid molecules are left out.
+CREATE FUNCTION mol_react(mol, reaction text) RETURNS SETOF mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 5000 ROWS 2;
+CREATE FUNCTION mol_react(mol, mol, reaction text) RETURNS SETOF mol
+    AS 'MODULE_PATHNAME', 'mol_react2' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 5000 ROWS 2;
+CREATE FUNCTION is_valid_reaction(text) RETURNS boolean
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+
 -- One row per connected component.
 CREATE FUNCTION mol_fragments(mol) RETURNS SETOF mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 500 ROWS 2;
@@ -364,6 +383,16 @@ CREATE FUNCTION mol_numbridgeheadatoms(mol) RETURNS integer
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION mol_numamidebonds(mol) RETURNS integer
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
+-- The 1,613 2D descriptors of mordred: mol_mordred(m) is parallel to
+-- mordred_names(), with NULL where mordred has no value for the molecule.
+CREATE FUNCTION mordred_names() RETURNS text[]
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mol_mordred(mol) RETURNS double precision[]
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100000;
+-- One descriptor by name.
+CREATE FUNCTION mol_mordred(m mol, name text) RETURNS double precision
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$ SELECT (mol_mordred(m))[array_position(mordred_names(), name)] $$;
 CREATE FUNCTION mol_formula(mol) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 10;
 

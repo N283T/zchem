@@ -1764,8 +1764,10 @@ pub fn embed(allocator: Allocator, mol: *const Mol, options: Options) Error!Mol 
     defer if (options.diagnostic) |d| {
         d.* = diag;
     };
-    var out = try hydrogens.addHs(allocator, mol);
+    var out = try mol.clone(allocator);
     errdefer out.deinit();
+    try hydrogens.addHs(&out);
+    out.clearCoords();
     const n = out.numAtoms();
     if (n == 0) return out;
 

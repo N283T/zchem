@@ -15,6 +15,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const canon = @import("canon.zig");
+const cxsmiles = @import("cxsmiles.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -29,7 +30,17 @@ pub const Options = struct {
     /// instead. Meant for testing that reading does not depend on how a
     /// molecule is written.
     shuffle_seed: ?u64 = null,
+    /// Append CXSMILES extensions (` |...|`) for what plain SMILES cannot
+    /// say; see `cx_fields`. Stereo groups need `isomeric`.
+    cx: bool = false,
+    cx_fields: cxsmiles.WriteFields = .{},
 };
+
+/// Up to this many OR and AND groups, canonical CXSMILES tries every way of
+/// drawing them (each group as given or inverted) and keeps the smallest
+/// text, which makes it canonical. Beyond, groups are settled one at a time
+/// in order of the text, which can depend on atom order.
+const max_exhaustive_groups = 10;
 
 const none = std.math.maxInt(u32);
 
@@ -57,6 +68,8 @@ const Writer = struct {
     options: Options,
     rank: []const u32,
     out: std.ArrayList(u8) = .empty,
+    /// Atoms in the order written, per fragment; kept for CXSMILES only.
+    atom_order: std.ArrayList(cxsmiles.OutAtom) = .empty,
 
     // Spanning forest, filled per fragment by `walk`.
     visited: []bool,
@@ -752,6 +765,7 @@ const Writer = struct {
     /// Writes an atom followed by its ring closure digits.
     fn writeAtomAndRings(self: *Writer, idx: AtomIdx) Allocator.Error!void {
         try self.writeAtom(idx);
+        if (self.options.cx) try self.atom_order.append(self.arena, .{ .atom = idx });
         for (self.closings[idx].items) |bi| try self.writeDigit(self.digit_of[bi]);
         for (self.openings[idx].items) |bi| {
             const digit = try self.allocDigit();
@@ -763,10 +777,11 @@ const Writer = struct {
         // digit is never closed and reopened on one atom.
         for (self.closings[idx].items) |bi| self.freeDigit(self.digit_of[bi]);
         switch (self.dir[self.hydrogenVar(idx)]) {
-            .unset => {},
+            .unset => return,
             .up => try self.out.appendSlice(self.arena, "(/[H])"),
             .down => try self.out.appendSlice(self.arena, "(\\[H])"),
         }
+        if (self.options.cx) try self.atom_order.append(self.arena, .{ .atom = idx, .hydrogen = true });
     }
 
     fn writeFragment(self: *Writer, root: AtomIdx) Allocator.Error!void {
@@ -795,7 +810,65 @@ const Writer = struct {
 };
 
 /// Writes `mol` as SMILES. The caller owns the returned string.
+///
+/// Canonical CXSMILES with OR or AND stereo groups: a group stands for the
+/// configuration drawn and the one with all of its marks inverted, so a
+/// molecule with k such groups can be drawn in 2^k ways that all mean the
+/// same. Each way is written and the smallest text is kept. The ranking
+/// behind each text takes the groups into account (`canon.Options.
+/// stereo_groups`), so the group annotation is canonical too.
 pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error![]u8 {
+    if (!options.cx or !options.canonical or !options.isomeric or options.shuffle_seed != null or
+        !options.cx_fields.stereo_groups) return writeOnce(allocator, mol, options);
+    var groups: std.ArrayList(usize) = .empty;
+    defer groups.deinit(allocator);
+    for (mol.stereo_groups.items, 0..) |g, k| {
+        if (g.kind != .absolute) try groups.append(allocator, k);
+    }
+    if (groups.items.len == 0) return writeOnce(allocator, mol, options);
+
+    var work = try mol.clone(allocator);
+    defer work.deinit();
+    var best = try writeOnce(allocator, &work, options);
+    errdefer allocator.free(best);
+    const m = groups.items.len;
+    if (m <= max_exhaustive_groups) {
+        // Gray code: one group changes from one drawing to the next.
+        var mask: usize = 1;
+        while (mask < (@as(usize, 1) << @intCast(m))) : (mask += 1) {
+            invertGroup(&work, groups.items[@ctz(mask)]);
+            _ = try keepSmaller(allocator, &work, options, &best);
+        }
+    } else {
+        for (groups.items) |k| {
+            invertGroup(&work, k);
+            if (!try keepSmaller(allocator, &work, options, &best)) invertGroup(&work, k);
+        }
+    }
+    return best;
+}
+
+fn invertGroup(m: *Mol, group: usize) void {
+    for (m.stereo_groups.items[group].atoms) |a| {
+        const atom = &m.atoms.items[a];
+        atom.chiral_tag = atom.chiral_tag.flipped();
+    }
+}
+
+/// Writes `m` and replaces `best` if the text is smaller. Returns whether
+/// it did.
+fn keepSmaller(allocator: Allocator, m: *Mol, options: Options, best: *[]u8) Allocator.Error!bool {
+    const text = try writeOnce(allocator, m, options);
+    if (std.mem.order(u8, text, best.*) == .lt) {
+        allocator.free(best.*);
+        best.* = text;
+        return true;
+    }
+    allocator.free(text);
+    return false;
+}
+
+fn writeOnce(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error![]u8 {
     const n = mol.numAtoms();
     if (n == 0) return allocator.dupe(u8, "");
 
@@ -811,7 +884,11 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
         prng.random().shuffle(u32, rank);
     } else if (options.canonical) {
         const info = try mol.ringInfo();
-        rank = try canon.rankAtoms(arena, mol, info, .{ .stereo = options.isomeric, .isotopes = options.isomeric });
+        rank = try canon.rankAtoms(arena, mol, info, .{
+            .stereo = options.isomeric,
+            .isotopes = options.isomeric,
+            .stereo_groups = options.cx and options.cx_fields.stereo_groups,
+        });
     } else {
         rank = try arena.alloc(u32, n);
         for (rank, 0..) |*r, i| r.* = @intCast(i);
@@ -838,24 +915,39 @@ pub fn write(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!
     const by_rank = try arena.alloc(AtomIdx, n);
     for (rank, 0..) |r, i| by_rank[r] = @intCast(i);
 
-    var fragments: std.ArrayList([]const u8) = .empty;
+    const Fragment = struct { text: []const u8, atoms: []const cxsmiles.OutAtom };
+    var fragments: std.ArrayList(Fragment) = .empty;
     var counter: u32 = 0;
     for (by_rank) |root| {
         if (writer.visited[root]) continue;
         const atoms = try writer.walk(root, &counter);
         if (options.isomeric) try writer.assignDirections(atoms);
         writer.out = .empty;
+        writer.atom_order = .empty;
         try writer.writeFragment(root);
-        try fragments.append(arena, writer.out.items);
+        try fragments.append(arena, .{ .text = writer.out.items, .atoms = writer.atom_order.items });
     }
     if (options.canonical and options.shuffle_seed == null) {
-        std.mem.sort([]const u8, fragments.items, {}, struct {
-            fn f(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.order(u8, a, b) == .lt;
+        std.mem.sort(Fragment, fragments.items, {}, struct {
+            fn f(_: void, a: Fragment, b: Fragment) bool {
+                return std.mem.order(u8, a.text, b.text) == .lt;
             }
         }.f);
     }
-    return std.mem.join(allocator, ".", fragments.items);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (fragments.items, 0..) |f, i| {
+        if (i > 0) try out.append(allocator, '.');
+        try out.appendSlice(allocator, f.text);
+    }
+    if (options.cx) {
+        var order: std.ArrayList(cxsmiles.OutAtom) = .empty;
+        for (fragments.items) |f| try order.appendSlice(arena, f.atoms);
+        var fields = options.cx_fields;
+        fields.stereo_groups = fields.stereo_groups and options.isomeric;
+        try cxsmiles.appendBlock(allocator, &out, mol, order.items, fields);
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 test "lone-pair stereocentres carry no ring-closure digit" {
