@@ -25,11 +25,39 @@ instead of copying it.
 - CIP descriptors (R/S, r/s, E/Z) by the hierarchical-digraph algorithm with
   sequence rules 1a to 6, as in RDKit's new CIP labeler
 - Canonical SMILES writing
+- CXSMILES (`C[C@H](O)[C@@H](C)F |&1:1,3|`): coordinates, enhanced stereo
+  groups (absolute, OR, AND), radicals, coordinate and zero-order bonds and
+  wedges are read; coordinates, radicals and stereo groups are written, in
+  a canonical form that tells molecules apart by their groups. Stereo groups
+  are also read from and written to V3000 Molfiles and kept in the binary
+  form
 - Descriptors: formula, average and monoisotopic mass, atom and ring counts,
   rotatable bonds, hydrogen-bond donors and acceptors, fraction of sp3
-  carbons, stereocentres, TPSA, Crippen logP and molar refractivity
+  carbons, stereocentres, TPSA, Crippen logP and molar refractivity; amide,
+  spiro and bridgehead counts, the ring-kind counts of RDKit's `Lipinski`
+  module (aromatic, saturated and aliphatic carbo- and heterocycles),
+  valence and radical electrons; the topological indices of
+  `GraphDescriptors` (Balaban J, Bertz CT, Chi0 to Chi4 in simple, valence
+  and `n` form, Kappa1 to 3, Hall-Kier alpha); QED; Gasteiger charges, Labute
+  ASA and the PEOE, SMR and SlogP VSA families (`Ipc` is not implemented)
+- mordred's 1,613 2D descriptors (`zchem.mordred`, `zchem mordred`): every
+  family of `Calculator(descriptors, ignore_3D=True)` under mordred's names
+  and in its order, with mordred's missing values; see
+  [docs/mordred-differences.md](docs/mordred-differences.md)
+- Murcko scaffolds (`zchem.scaffold`): ring systems with their linkers and
+  exocyclic double bonds, and the generic scaffold with every atom carbon
+  and every bond single
+- Maximum common substructure (`zchem.mcs.findMcs`, `zchem mcs`): what
+  RDKit's `rdFMCS.FindMCS` answers, with its atom, bond and ring options and
+  the threshold, as a SMARTS that is the same for any atom and molecule order
 - Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
-  to RDKit's, with Tanimoto and Dice similarity
+  to RDKit's, also as feature Morgan (FCFP) and with chirality (RDKit's
+  `includeChirality`, which hashes RDKit's legacy CIP labels; zchem has a port
+  of those for the purpose); Tanimoto, Dice, Tversky, cosine, Sokal,
+  Kulczynski and McConnaughey similarity
+- Atom-pair and topological-torsion fingerprints as RDKit's fingerprint
+  generators make them: folded with count simulation, hashed counts and
+  unfolded counts, bit-for-bit
 - Screening bits for a SMARTS (what every match must have in its pattern
   fingerprint), so that a substructure search can skip most candidates
 - RDKit's pattern fingerprint for substructure screening, its hashed-subgraph
@@ -47,12 +75,25 @@ instead of copying it.
   zigzag, cis/trans double bonds drawn as marked, a clean-up pass for
   collisions. A molecule without coordinates (read from SMILES) is drawn
   when it is written to a Molfile, so its stereo survives
+- Chemical reactions (`zchem.reaction`): reaction SMARTS
+  (`reactants>>products`, with agents) read as RDKit reads them, and
+  applied to reactant molecules. Every combination of matches gives a
+  product set; mapped atoms keep or change element, charge, hydrogens and
+  isotope by RDKit's rules, unmatched parts of the reactants are carried
+  over, rings are closed and opened. Tetrahedral centres are retained,
+  inverted, created or destroyed as the templates say, and double bonds
+  keep their configuration where the reaction leaves it defined
 - Standardization for compound registration (`zchem.standardize`):
   splitting into fragments, the largest fragment, neutralizing charges,
-  fragment and charge parents, and removal of stereo, isotope labels and
-  atom maps, following RDKit's `rdMolStandardize`. Functional-group
-  normalization, metal disconnection and tautomer canonicalization are not
-  there yet
+  normalizing functional groups with RDKit's transforms (nitro groups,
+  sulfoxides, separated charges, conjugated cations), fragment and charge
+  parents, and removal of stereo, isotope labels and atom maps, following
+  RDKit's `rdMolStandardize`. Metal disconnection, reionization and
+  tautomer canonicalization are not there yet
+- Structure drawings as SVG (`zchem.svg`, `zchem depict`): skeletal formula
+  with wedges, charges, isotopes and an optional substructure highlight
+
+  ![estradiol, drawn by zchem](docs/estradiol.svg)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
@@ -70,22 +111,30 @@ echo 'OC(=O)[C@H](C)N alanine' | zig-out/bin/zchem canon
 
 printf 'CC(=O)Oc1ccccc1C(=O)O aspirin\n' > mols.smi
 zig-out/bin/zchem desc mols.smi                       # TSV with a header line
+zig-out/bin/zchem mordred mols.smi                    # mordred's 1,613 2D descriptors
+zig-out/bin/zchem scaffold mols.smi                   # Murcko scaffolds; --generic
+zig-out/bin/zchem mcs mols.smi                        # maximum common substructure of the file
 zig-out/bin/zchem fp --radius 2 --size 2048 mols.smi  # hex; --format bits|counts
-zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs
+zig-out/bin/zchem fp --type pattern mols.smi          # or rdkit, maccs, atompair, torsion
+zig-out/bin/zchem fp --features --chirality mols.smi  # FCFP4 with stereo
 zig-out/bin/zchem sim 'OC(=O)c1ccccc1O' mols.smi
 # 0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
 echo 'C/C=C/[C@H](N)C(=O)O' | zig-out/bin/zchem cip
 # 3:S 1-2:E	C/C=C/[C@H](N)C(=O)O
+echo 'C[C@@H](O)[C@@H](F)C |o1:1,o1:3| rac' | zig-out/bin/zchem canon --cx
+# C[C@@H](O)[C@H](C)F |o1:1,3| rac
 ```
 
 Every command reads one SMILES per line and copies the rest of each line
-through. For SMILES written by RDKit, add `--smiles-dialect rdkit`: RDKit and
+through; a CXSMILES block `|...|` right after the SMILES is read as part of
+the molecule, and `canon --cx` (or `convert --cx`) writes one. For SMILES
+written by RDKit, add `--smiles-dialect rdkit`: RDKit and
 OpenSMILES disagree on a stereocentre with a lone pair and one ring-closure
 digit (`C[S@+]1CCCC1C`), and zchem follows OpenSMILES unless told otherwise
 (`ParseOptions.smiles_dialect` in the library; see
 [docs/rdkit-differences.md](docs/rdkit-differences.md)). `desc` writes one column per descriptor, `fp` a fingerprint (Morgan
-unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`)
-similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
+unless `--type` says otherwise) and `sim` the Tanimoto (or `--dice`,
+`--tversky A,B`) similarity of Morgan fingerprints to a query. `cip` writes the CIP descriptor
 of every stereocentre (by atom number, from 0) and stereo double bond (by the
 numbers of its two atoms). `match` filters a
 file by a SMARTS pattern, like `grep`:
@@ -123,13 +172,37 @@ echo 'C[C@H]([NH3+])C(=O)[O-].[Na+].[Cl-] salt' | zig-out/bin/zchem standardize 
 zig-out/bin/zchem standardize --largest-fragment molecules.smi   # strip counter-ions and solvents
 zig-out/bin/zchem standardize --uncharge molecules.smi           # neutralize, keep every fragment
 zig-out/bin/zchem standardize --parent charge --no-stereo --no-isotopes molecules.smi
+echo 'CS(=O)CC[N+](=O)[O-]' | zig-out/bin/zchem standardize --normalize
+# C[S+]([O-])CC[N+]([O-])=O
 ```
 
-`--largest-fragment` and `--uncharge` are RDKit's `LargestFragmentChooser`
-and `Uncharger`; `--parent fragment` and `--parent charge` are its
-`FragmentParent` and `ChargeParent` without the clean-up RDKit runs around
-them (no normalization of functional groups, no metal disconnection, no
-reionization). `--prefer-organic`, `--force` and `--protonation-only` are
+`react` applies a reaction SMARTS to the molecules of each line and writes
+one line per product set, the products joined by `.`. A reaction with
+several reactant templates reads that many SMILES per line, separated by
+blanks or tabs; whatever follows is copied after every product set.
+
+```bash
+echo 'CC(=O)O NCc1ccccc1 amide' | zig-out/bin/zchem react '[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]'
+# CC(=O)NCc1ccccc1 amide
+echo 'C[C@H](Br)CC' | zig-out/bin/zchem react '[C@:1][Br]>>[C@@:1]O'       # SN2 with inversion
+# CC[C@@H](C)O
+echo 'CC(=O)OCC' | zig-out/bin/zchem react '[C:1](=[O:2])[O:3][C:4]>>[C:1](=[O:2])O.[O:3][C:4]'
+# CC(=O)O.CCO
+zig-out/bin/zchem react --unique '[c:1][Cl,Br,I].[c:2]B(O)O>>[c:1]-[c:2]' pairs.smi
+```
+
+Each combination of matches gives a product set, so a symmetric reactant
+gives the same set more than once unless `--unique` is given. Products are
+sanitized; a set with a product that is not a valid molecule is reported on
+standard error and left out, and `--no-sanitize` writes the products as the
+reaction leaves them.
+
+`--largest-fragment`, `--uncharge` and `--normalize` are RDKit's
+`LargestFragmentChooser`, `Uncharger` and `Normalizer`; `--parent fragment`
+and `--parent charge` are its `FragmentParent` and `ChargeParent` without
+the clean-up RDKit runs around them (no metal disconnection, no
+reionization, and functional groups are only normalized with
+`--normalize`). `--prefer-organic`, `--force` and `--protonation-only` are
 the options of the same names in RDKit. The largest fragment is the one with
 the most atoms *counting hydrogens*, as in RDKit, so ethylamine beats
 trifluoroacetic acid.
@@ -158,11 +231,29 @@ const tpsa = try zchem.descriptors.tpsa(&mol, .{});
 
 const a = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .radius = 2 });
 const similarity = a.tanimoto(&a);
+const fcfp = try zchem.fingerprint.morganBitVector(2048, allocator, &mol, .{ .features = true });
+const pairs = try zchem.fingerprint.atom_pair.bitVector(2048, allocator, &mol, .{});
+var torsions = try zchem.fingerprint.torsion.counts(allocator, &mol, .{ .include_chirality = true });
+defer torsions.deinit();
 
 // Pattern tables are compiled once and reused for every molecule.
 var crippen = try zchem.crippen.Model.init(allocator);
 defer crippen.deinit();
 const logp = (try crippen.calc(allocator, &mol)).logp;
+var qed_model = try zchem.qed.Model.init(allocator);
+defer qed_model.deinit();
+const qed = try qed_model.calc(allocator, &mol, &crippen, zchem.qed.weights_mean);
+const balaban = try zchem.topological.balabanJ(allocator, &mol);
+const asa = try zchem.surface.labuteAsa(allocator, &mol);
+
+// mordred's 2D descriptors, `zchem.mordred.names` in mordred's order.
+var mordred = try zchem.mordred.Calculator.init(allocator);
+defer mordred.deinit();
+const values = try mordred.calcAll(allocator, &mol); // []zchem.mordred.Value
+defer allocator.free(values);
+
+var scaffold = try zchem.scaffold.murckoScaffold(allocator, &mol);
+defer scaffold.deinit();
 
 var screen = try zchem.fingerprint.pattern.Generator.init(allocator);
 defer screen.deinit();
@@ -188,6 +279,26 @@ var uncharger = try zchem.standardize.Uncharger.init(allocator);
 defer uncharger.deinit();
 var parent = try zchem.standardize.chargeParent(&uncharger, allocator, &mol, .{});
 defer parent.deinit();
+
+// CXSMILES: coordinates, enhanced stereo groups (mol.stereo_groups), ...
+var racemate = try zchem.parseSmiles(allocator, "C[C@H](N)C(=O)O |&1:1|", .{});
+defer racemate.deinit();
+const cx = try zchem.writeSmiles(allocator, &racemate, .{ .cx = true });
+defer allocator.free(cx);
+
+// Reactions: every product set of an amide coupling.
+var rxn = try zchem.reaction.Reaction.parse(allocator, "[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]", null);
+defer rxn.deinit();
+var sets = try rxn.runReactants(allocator, &.{ &acid, &amine }, .{});
+defer sets.deinit();
+for (0..sets.len()) |i| {
+    for (sets.get(i)) |*product| {
+        // Products are not sanitized, as in RDKit.
+        zchem.reaction.sanitizeProduct(allocator, product) catch continue;
+        const product_smiles = try zchem.writeSmiles(allocator, product, .{});
+        defer allocator.free(product_smiles);
+    }
+}
 
 var from_file = try zchem.parseMolfile(allocator, molfile_text, .{});
 defer from_file.deinit();
@@ -271,10 +382,35 @@ On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 changed molecule, and no canonical SMILES depends on atom order. Descriptors
 agree with RDKit on all of them except for a handful of metal complexes and
 the stereocentre count; Crippen logP and molar refractivity agree on every
-molecule. Morgan and pattern fingerprints are identical for all but 9 metal
-complexes, the hashed-subgraph fingerprint for all but 10 and MACCS keys for
-all but 3 of them. The remaining disagreements are listed in
+molecule. Morgan (also feature Morgan) and pattern fingerprints are
+identical for all but 9 metal complexes, the hashed-subgraph fingerprint for
+all but 10 and MACCS keys for all but 3 of them; atom pairs and torsions for
+all. With chirality, the remaining differences come from reading
+three-coordinate centres with a ring-closure digit and from the few
+molecules whose stereo marks differ. The remaining disagreements are listed in
 [docs/rdkit-differences.md](docs/rdkit-differences.md).
+
+The columns of `zchem desc` beyond Crippen (ring kinds, amide, spiro and
+bridgehead counts, electrons, the topological indices, QED, Labute ASA and
+the 36 VSA bins) agree on 49,247 of the 49,268 molecules both toolkits read;
+the other 21 are 12 macrocycles whose ring set differs (relevant cycles
+against RDKit's symmetrized SSSR) and 9 metal complexes.
+
+`scripts/compare_scaffold.py` compares Murcko and generic scaffolds as
+RDKit-canonical SMILES: 26 of 49,268 differ, 25 of them metal complexes and
+one a bicyclic ring carbon whose stereo mark RDKit keeps; the generic
+scaffolds differ for 15 (all metal complexes). RDKit 2026.09.2's own
+`MurckoDecompose` raises "bad any cast", so the oracle is RDKit 2025.9.1.
+
+`scripts/compare_mordred.py` compares `zchem mordred` with mordredcommunity
+2.0.7 (RDKit 2026.09.2). On a random sample of 10,000 CCD molecules all 1,613
+descriptors agree to 1e-9 (eigenvalue-based ones and the centred
+autocorrelations to 1e-6) except for three groups: InformationContent on 8%
+of the molecules, which depends on the Kekulé structure RDKit picks (RDKit's
+own `canonical` switch changes it for 7%); ring counts of macrocycles; and
+metal complexes. `zchem mordred` computes the sample in 32 s on one thread,
+mordred in 500 s on ten processes (about 35 times faster per core). Details
+in [docs/mordred-differences.md](docs/mordred-differences.md).
 
 `scripts/compare_cip.py` compares CIP descriptors with RDKit's new labeler
 and, given the dictionary file, with the descriptors and systematic names
@@ -320,6 +456,24 @@ zchem's reading differs from RDKit's for 32 2D and 13 3D blocks, in the
 classes described in the differences document (lone-pair centres in SMILES,
 non-tetrahedral metal centres, cage atoms in 3D).
 
+`scripts/compare_cxsmiles.py` gives every molecule random enhanced stereo
+groups (ABS, OR, AND over a subset of its stereocentres), has RDKit write it
+as CXSMILES in a random atom order, without coordinates, with a 2D drawing
+and (for a subset) with a 3D geometry, and lets zchem read it and write
+canonical CXSMILES for RDKit to read back.
+
+```bash
+uv run scripts/compare_cxsmiles.py molecules.smi
+```
+
+On the CCD (49,268 molecules each without coordinates and in 2D, 1,884 in
+3D) RDKit reads zchem's output with the same stereo groups and coordinates
+throughout, and zchem's canonical CXSMILES does not depend on atom order.
+zchem refuses 11 blocks RDKit writes malformed (radical counts above three);
+the other differences, 2 molecules without coordinates, 2 in 2D and 4 in 3D,
+are metal clusters, ring stereo and RDKit's own reading of 3D stereo,
+described in the differences document.
+
 `scripts/compare_depict.py` tests the 2D layout: every SMILES is drawn by
 zchem and written as a Mol block, which zchem and RDKit read back.
 
@@ -359,6 +513,34 @@ and 331 of the salts, where the choice is made by canonical atom rank. One
 CCD molecule and 264 salts (hexafluorophosphates) are molecules RDKit's
 uncharger turns into something with an impossible valence and zchem leaves
 charged. No zchem result depends on the atom order.
+
+`scripts/compare_reactions.py` runs reaction SMARTS in zchem and in RDKit on
+molecules that match them and compares the product sets, and does the same
+for the normalizer:
+
+```bash
+uv run scripts/compare_reactions.py molecules.smi --rdkit-src ~/src/rdkit
+```
+
+The reactions are 87 named ones written for the test (amide coupling, ester
+hydrolysis, Suzuki coupling, reductive amination, SN2 with inversion,
+Diels-Alder, deprotections, ring closures and openings), RDKit's 22
+normalization transforms, the RECAP, BRICS and heterocycle reactions of its
+Python package and every reaction SMARTS in its reaction tests: 524 in all,
+of which both toolkits read 460 and reject 64. On the CCD, 11,707 pairs of
+a reaction and its reactants give 175,392 product sets. For 11,293 pairs the
+two toolkits give the same multiset of product sets. The rest are 373 pairs
+where a stereocentre gains or loses a neighbour, or a double bond loses the
+neighbour its configuration was stored against: RDKit's result there
+depends on the order in which the reactant's atoms or the templates are
+written, zchem's does not; 3 pairs where RDKit gives different products
+for different atom orders of the reactant; and 38 where RDKit cannot
+sanitize its own product. No pair differs otherwise, and no zchem result
+depends on the atom order. The normalizer gives the same molecule as
+RDKit's for 51,231 of 51,233 inputs (the CCD and 2,003 charged or
+denormalized forms); in the other two a transform fits at competing places
+and each toolkit takes the product that sorts first in its own canonical
+SMILES. See "Reactions" in [docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 ## Performance
 

@@ -106,8 +106,7 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
     const map = try allocator.alloc(AtomIdx, n);
     defer allocator.free(map);
     for (mol.atoms.items, 0..) |a, i| {
-        if (remove[i]) continue;
-        map[i] = try out.addAtom(a);
+        map[i] = if (remove[i]) mol_mod.removed_atom else try out.addAtom(a);
     }
     for (mol.bonds.items) |b| {
         if (remove[b.begin] or remove[b.end]) continue;
@@ -126,6 +125,9 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
         out.coords = kept;
         out.coords_3d = mol.coords_3d;
     }
+    // A hydrogen is never a stereocentre, but a group may name one.
+    std.mem.swap(std.ArrayList(mol_mod.StereoGroup), &out.stereo_groups, &mol.stereo_groups);
+    try out.remapStereoGroups(map);
     const removed = out.numAtoms() != n;
     if (origin) |o| {
         for (0..n) |i| {
@@ -137,8 +139,45 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
     return removed;
 }
 
+/// Adds every counted hydrogen as an atom of its own (RDKit `AddHs`): the
+/// hydrogens of atom 0 first, then those of atom 1, and so on, after the
+/// existing atoms. Valences must be up to date. Chirality tags stay valid,
+/// since a single hydrogen takes the implicit position at the end of the
+/// bond list; coordinates are dropped.
+pub fn addHs(mol: *Mol) Allocator.Error!void {
+    const n = mol.numAtoms();
+    for (0..n) |i| {
+        const a = &mol.atoms.items[i];
+        const count = a.totalHs();
+        // The explicit valence already counts `explicit_hs`; the implicit
+        // hydrogens become bonds too.
+        if (a.explicit_valence >= 0 and a.implicit_hs > 0) a.explicit_valence += a.implicit_hs;
+        a.explicit_hs = 0;
+        a.implicit_hs = 0;
+        a.no_implicit = true;
+        for (0..count) |_| {
+            const h = try mol.addAtom(.{ .atomic_num = 1, .no_implicit = true, .explicit_valence = 1, .implicit_hs = 0 });
+            _ = try mol.addBond(@intCast(i), h, .single);
+        }
+    }
+}
+
 const testing = std.testing;
 const parseRaw = @import("smiles_parser.zig").parseRaw;
+
+test "addHs makes hydrogen counts atoms" {
+    var m = try @import("root.zig").parseSmiles(testing.allocator, "C[NH3+]", .{});
+    defer m.deinit();
+    try addHs(&m);
+    try testing.expectEqual(@as(u32, 8), m.numAtoms());
+    try testing.expectEqual(@as(u32, 7), m.numBonds());
+    try testing.expectEqual(@as(u8, 0), m.atoms.items[0].totalHs());
+    try testing.expectEqual(@as(i8, 4), m.atoms.items[0].explicit_valence);
+    try testing.expectEqual(@as(i8, 4), m.atoms.items[1].explicit_valence);
+    try testing.expectEqual(@as(u32, 4), m.degree(0));
+    try testing.expectEqual(@as(u32, 4), m.degree(1));
+    try testing.expectEqual(@as(AtomIdx, 0), m.neighbor(2, m.bondsOf(2)[0]));
+}
 
 test "explicit hydrogens become counts" {
     var m = try parseRaw(testing.allocator, "[H]C([H])([H])O[H]", null);

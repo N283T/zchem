@@ -14,10 +14,13 @@
 #include "access/gist.h"
 #include "access/stratnum.h"
 #include "fmgr.h"
+#include "funcapi.h"
 #include "libpq/pqformat.h"
 #include "miscadmin.h"
 #include "nodes/miscnodes.h"
 #include "port/pg_bitutils.h"
+#include "catalog/pg_type.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/memutils.h"
@@ -61,9 +64,16 @@ extern void zpg_error(ZBytes *out);
 extern void zpg_version(ZBytes *out);
 extern size_t zpg_signature_bytes(void);
 extern int	zpg_mol_from_smiles(const char *text, size_t len, ZBytes *out);
+extern int	zpg_mol_from_rdkit_smiles(const char *text, size_t len, ZBytes *out);
+extern int	zpg_mol_fragments(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
+extern int	zpg_mol_cip(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_mol_from_ctab(const char *text, size_t len, ZBytes *out);
-extern int	zpg_mol_to_smiles(const uint8 *mol, size_t len, int canonical, int isomeric, ZBytes *out);
+extern int	zpg_mol_to_smiles(const uint8 *mol, size_t len, int canonical, int isomeric, int cx, ZBytes *out);
+extern int	zpg_reaction_check(const char *text, size_t len, uint32 *n_reactants);
+extern int	zpg_react(const char *text, size_t text_len, const uint8 *a, size_t a_len,
+					  const uint8 *b, size_t b_len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_to_ctab(const uint8 *mol, size_t len, int v3000, ZBytes *out);
+extern int	zpg_mol_to_svg(const uint8 *mol, size_t len, const uint8 *query, size_t query_len, int kind, ZBytes *out);
 extern int	zpg_smarts_check(const char *text, size_t len);
 extern int	zpg_mol_counts(const uint8 *mol, size_t len, uint32 *atoms, uint32 *bonds);
 extern int	zpg_substruct(const uint8 *mol, size_t mol_len, const uint8 *query, size_t query_len,
@@ -73,6 +83,9 @@ extern int	zpg_query_signature(const uint8 *query, size_t len, int kind, int int
 extern int	zpg_mol_cmp(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len, int *out);
 extern int	zpg_mol_hash(const uint8 *mol, size_t len, uint32 *out);
 extern int	zpg_descriptor(const uint8 *mol, size_t len, int which, double *out);
+extern size_t zpg_mordred_count(void);
+extern void zpg_mordred_name(size_t index, ZBytes *out);
+extern int	zpg_mol_mordred(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_standardize(const uint8 *mol, size_t len, int which, int flags, ZBytes *out);
 extern int	zpg_mol_formula(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_fingerprint(const uint8 *mol, size_t len, int kind, int param, int n_bits,
@@ -278,7 +291,8 @@ mol_out(PG_FUNCTION_ARGS)
 	struct varlena *mol = ARG_VARLENA(0);
 	ZBytes		out;
 
-	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), 1, 1, &out));
+	/* Stereo groups are part of the molecule; coordinates are not shown. */
+	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), 1, 1, 1, &out));
 	PG_RETURN_CSTRING(to_cstring(out));
 }
 
@@ -306,7 +320,8 @@ mol_send(PG_FUNCTION_ARGS)
 	ZBytes		out;
 	StringInfoData buf;
 
-	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), 1, 1, &out));
+	/* The binary protocol is lossless: coordinates travel too. */
+	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), 1, 1, 2, &out));
 	pq_begintypsend(&buf);
 	pq_sendtext(&buf, (const char *) out.ptr, (int) out.len);
 	PG_RETURN_BYTEA_P(pq_endtypsend(&buf));
@@ -332,6 +347,18 @@ try_mol_from_smiles(PG_FUNCTION_ARGS)
 	Datum		result;
 
 	if (!read_mol(fcinfo, zpg_mol_from_smiles, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), true, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(mol_from_rdkit_smiles);
+Datum
+mol_from_rdkit_smiles(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_rdkit_smiles, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), false, &result))
 		PG_RETURN_NULL();
 	PG_RETURN_DATUM(result);
 }
@@ -369,7 +396,18 @@ mol_to_smiles(PG_FUNCTION_ARGS)
 	bool		isomeric = PG_GETARG_BOOL(2);
 	ZBytes		out;
 
-	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), canonical, isomeric, &out));
+	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), canonical, isomeric, 0, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_to_cxsmiles);
+Datum
+mol_to_cxsmiles(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_smiles(V_DATA(mol), V_LEN(mol), 1, 1, 2, &out));
 	PG_RETURN_TEXT_P(to_varlena(out));
 }
 
@@ -383,6 +421,43 @@ mol_to_ctab(PG_FUNCTION_ARGS)
 
 	ZPG_CHECK(zpg_mol_to_ctab(V_DATA(mol), V_LEN(mol), v3000, &out));
 	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_to_svg);
+Datum
+mol_to_svg(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_svg(V_DATA(mol), V_LEN(mol), NULL, 0, 0, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+/* mol_to_svg(mol, qmol) and mol_to_svg(mol, mol): the matched atoms marked. */
+static Datum
+svg_highlighted(FunctionCallInfo fcinfo, int kind)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	struct varlena *query = ARG_VARLENA(1);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_to_svg(V_DATA(mol), V_LEN(mol), V_DATA(query), V_LEN(query), kind, &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_to_svg_qmol);
+Datum
+mol_to_svg_qmol(PG_FUNCTION_ARGS)
+{
+	return svg_highlighted(fcinfo, ZPG_QUERY_SMARTS);
+}
+
+PG_FUNCTION_INFO_V1(mol_to_svg_mol);
+Datum
+mol_to_svg_mol(PG_FUNCTION_ARGS)
+{
+	return svg_highlighted(fcinfo, ZPG_QUERY_MOL);
 }
 
 /* --- qmol: a SMARTS pattern, stored as written -------------------------- */
@@ -654,11 +729,174 @@ mol_remove_stereo(PG_FUNCTION_ARGS)
 	return standardize(fcinfo, 3, 0);
 }
 
+PG_FUNCTION_INFO_V1(mol_murckoscaffold);
+Datum
+mol_murckoscaffold(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, PG_GETARG_BOOL(1) ? 6 : 5, 0);
+}
+
 PG_FUNCTION_INFO_V1(mol_remove_isotopes);
 Datum
 mol_remove_isotopes(PG_FUNCTION_ARGS)
 {
 	return standardize(fcinfo, 4, 0);
+}
+
+/* Rows from molecules packed as zpg_mol_fragments packs them. */
+static void
+put_packed_mols(ReturnSetInfo *rsinfo, uint32 count, ZBytes packed)
+{
+	uint8	   *copy = (uint8 *) palloc(packed.len + 1);
+	size_t		at = 0;
+
+	/* The glue's buffer is reused by its next call. */
+	memcpy(copy, packed.ptr, packed.len);
+	for (uint32 i = 0; i < count; i++)
+	{
+		uint32		len;
+		ZBytes		one;
+		Datum		values[1];
+		bool		nulls[1] = {false};
+
+		memcpy(&len, copy + at, sizeof(len));
+#ifdef WORDS_BIGENDIAN
+		len = pg_bswap32(len);
+#endif
+		one.ptr = copy + at + 4;
+		one.len = len;
+		at += 4 + (size_t) len;
+		values[0] = PointerGetDatum(to_varlena(one));
+		tuplestore_putvalues(rsinfo->setResult, rsinfo->setDesc, values, nulls);
+	}
+}
+
+/* mol_react(mol, text) and mol_react(mol, mol, text): one row per product. */
+static Datum
+react(FunctionCallInfo fcinfo, int n_mols)
+{
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	struct varlena *a = ARG_VARLENA(0);
+	struct varlena *b = n_mols == 2 ? ARG_VARLENA(1) : NULL;
+	text	   *rxn = PG_GETARG_TEXT_PP(n_mols);
+	uint32		count;
+	ZBytes		packed;
+
+	InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+	ZPG_CHECK(zpg_react(VARDATA_ANY(rxn), VARSIZE_ANY_EXHDR(rxn), V_DATA(a), V_LEN(a),
+						b ? V_DATA(b) : NULL, b ? V_LEN(b) : 0, &count, &packed));
+	put_packed_mols(rsinfo, count, packed);
+	return (Datum) 0;
+}
+
+PG_FUNCTION_INFO_V1(mol_react);
+Datum
+mol_react(PG_FUNCTION_ARGS)
+{
+	return react(fcinfo, 1);
+}
+
+PG_FUNCTION_INFO_V1(mol_react2);
+Datum
+mol_react2(PG_FUNCTION_ARGS)
+{
+	return react(fcinfo, 2);
+}
+
+PG_FUNCTION_INFO_V1(is_valid_reaction);
+Datum
+is_valid_reaction(PG_FUNCTION_ARGS)
+{
+	text	   *rxn = PG_GETARG_TEXT_PP(0);
+	uint32		n;
+	int			status = zpg_reaction_check(VARDATA_ANY(rxn), VARSIZE_ANY_EXHDR(rxn), &n);
+
+	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
+		zpg_raise(status);
+	PG_RETURN_BOOL(status == ZPG_OK);
+}
+
+PG_FUNCTION_INFO_V1(mol_normalize);
+Datum
+mol_normalize(PG_FUNCTION_ARGS)
+{
+	return standardize(fcinfo, 7, 0);
+}
+
+/* One row per connected component. */
+PG_FUNCTION_INFO_V1(mol_fragments);
+Datum
+mol_fragments(PG_FUNCTION_ARGS)
+{
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	struct varlena *mol = ARG_VARLENA(0);
+	uint32		count;
+	ZBytes		packed;
+
+	InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+	ZPG_CHECK(zpg_mol_fragments(V_DATA(mol), V_LEN(mol), &count, &packed));
+	put_packed_mols(rsinfo, count, packed);
+	return (Datum) 0;
+}
+
+PG_FUNCTION_INFO_V1(mol_cip);
+Datum
+mol_cip(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_cip(V_DATA(mol), V_LEN(mol), &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+/* mordred_names(): text[] of the descriptor names, in mordred's order. */
+PG_FUNCTION_INFO_V1(mordred_names);
+Datum
+mordred_names(PG_FUNCTION_ARGS)
+{
+	int			n = (int) zpg_mordred_count();
+	Datum	   *values = (Datum *) palloc(sizeof(Datum) * n);
+
+	for (int i = 0; i < n; i++)
+	{
+		ZBytes		name;
+
+		zpg_mordred_name((size_t) i, &name);
+		values[i] = PointerGetDatum(cstring_to_text_with_len((const char *) name.ptr, (int) name.len));
+	}
+	PG_RETURN_ARRAYTYPE_P(construct_array_builtin(values, n, TEXTOID));
+}
+
+/* mol_mordred(mol): float8[] parallel to mordred_names(), NULL where
+ * mordred has no value. */
+PG_FUNCTION_INFO_V1(mol_mordred);
+Datum
+mol_mordred(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	ZBytes		out;
+	int			n;
+	Datum	   *values;
+	bool	   *nulls;
+	int			dims[1];
+	int			lbs[1] = {1};
+
+	ZPG_CHECK(zpg_mol_mordred(V_DATA(mol), V_LEN(mol), &out));
+	n = (int) (out.len / sizeof(double));
+	values = (Datum *) palloc(sizeof(Datum) * n);
+	nulls = (bool *) palloc(sizeof(bool) * n);
+	for (int i = 0; i < n; i++)
+	{
+		double		x;
+
+		memcpy(&x, out.ptr + (size_t) i * sizeof(double), sizeof(double));
+		nulls[i] = isnan(x);
+		values[i] = Float8GetDatum(nulls[i] ? 0.0 : x);
+	}
+	dims[0] = n;
+	PG_RETURN_ARRAYTYPE_P(construct_md_array(values, nulls, 1, dims, lbs, FLOAT8OID,
+											 sizeof(float8), FLOAT8PASSBYVAL, TYPALIGN_DOUBLE));
 }
 
 /* --- descriptors -------------------------------------------------------- */
@@ -707,6 +945,17 @@ MOL_FLOAT_DESCRIPTOR(mol_fractioncsp3, 13)
 MOL_INT_DESCRIPTOR(mol_formal_charge, 14)
 MOL_INT_DESCRIPTOR(mol_numstereocenters, 15)
 MOL_INT_DESCRIPTOR(mol_numunspecifiedstereocenters, 16)
+MOL_FLOAT_DESCRIPTOR(mol_qed, 17)
+MOL_FLOAT_DESCRIPTOR(mol_labuteasa, 18)
+MOL_FLOAT_DESCRIPTOR(mol_balabanj, 19)
+MOL_FLOAT_DESCRIPTOR(mol_bertzct, 20)
+MOL_FLOAT_DESCRIPTOR(mol_hallkieralpha, 21)
+MOL_FLOAT_DESCRIPTOR(mol_kappa1, 22)
+MOL_FLOAT_DESCRIPTOR(mol_kappa2, 23)
+MOL_FLOAT_DESCRIPTOR(mol_kappa3, 24)
+MOL_INT_DESCRIPTOR(mol_numspiroatoms, 25)
+MOL_INT_DESCRIPTOR(mol_numbridgeheadatoms, 26)
+MOL_INT_DESCRIPTOR(mol_numamidebonds, 27)
 
 PG_FUNCTION_INFO_V1(mol_formula);
 Datum
@@ -854,6 +1103,27 @@ Datum
 pattern_fp(PG_FUNCTION_ARGS)
 {
 	return fingerprint(fcinfo, 2, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(atompairbv_fp);
+Datum
+atompairbv_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 4, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(torsionbv_fp);
+Datum
+torsionbv_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 5, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(featmorganbv_fp);
+Datum
+featmorganbv_fp(PG_FUNCTION_ARGS)
+{
+	return fingerprint(fcinfo, 6, PG_GETARG_INT32(1), PG_GETARG_INT32(2));
 }
 
 PG_FUNCTION_INFO_V1(maccs_fp);

@@ -142,7 +142,7 @@ pub fn stericNumber(mol: *const Mol, atom: AtomIdx) i32 {
     return deg + @divTrunc(free, 2);
 }
 
-fn isSp3(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
+pub fn isSp3(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
     const a = mol.atoms.items[atom];
     if (a.atomic_num == 0) return false;
     const td = totalDegree(mol, atom);
@@ -337,8 +337,14 @@ fn classifyTies(allocator: Allocator, mol: *const Mol, info: *const RingInfo, cl
 }
 
 /// Removes stereo marks that do not describe real stereoisomerism. Valences
-/// must be current and bond stereo already derived from directions.
+/// must be current and bond stereo already derived from directions. Atoms
+/// left without a mark leave their stereo group.
 pub fn cleanup(allocator: Allocator, mol: *Mol) Allocator.Error!void {
+    try cleanupMarks(allocator, mol);
+    if (mol.stereo_groups.items.len != 0) try mol.pruneStereoGroups();
+}
+
+fn cleanupMarks(allocator: Allocator, mol: *Mol) Allocator.Error!void {
     var any = false;
     for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
     for (mol.bonds.items) |b| any = any or b.stereo != .none;
