@@ -54,6 +54,26 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Fragment.cpp`) and the patterns of its `MetalDisconnector` (`Metal.cpp`),
   whose procedures it follows, as well as the clean-up and parent functions
   of `MolStandardize.cpp`.
+- The tables in `src/filter_data/` are the built-in filter sets of
+  `Code/GraphMol/FilterCatalog` (`pains_a.in`, `pains_b.in`, `pains_c.in`,
+  `nih.in`, `chembl_*.in` and the BRENK and ZINC tables of `Filters.cpp`;
+  Copyright (c) 2015, Novartis Institutes for BioMedical Research Inc.,
+  distributed under RDKit's BSD terms), converted by
+  `scripts/gen_filter_data.py`. Their origins, as RDKit records them:
+  PAINS A, B and C are the patterns of Baell and Holloway, J. Med. Chem.
+  2010, 53, 2719-2740; BRENK is Brenk et al., ChemMedChem 2008, 3, 435-444;
+  NIH is Doveston et al., Org. Biomol. Chem. 2014, 13, 859-865 and Jadhav
+  et al., J. Med. Chem. 2010, 53, 37-51; ZINC is the filter set of
+  http://blaster.docking.org/filtering/; the seven ChEMBL sets (Glaxo,
+  Dundee, BMS, SureChEMBL, MLSMR, Inpharmatica, LINT) are the ChEMBL 23
+  structural alert rule sets as collected in
+  https://github.com/PatWalters/rd_filters. RDKit's files state no further
+  licence for the individual tables. `src/filter_catalog.zig` follows
+  `FilterCatalog.cpp`, `FilterCatalogEntry.cpp` and `FilterMatchers.cpp`.
+- `src/diversity.zig` is a port of `Code/SimDivPickers/MaxMinPicker.h`
+  (the lazy MaxMin picker of Ashton et al., Quant. Struct.-Act. Relat. 2002,
+  21, 598-604) and of `rdkit/ML/Cluster/Butina.py` (Butina, J. Chem. Inf.
+  Comput. Sci. 1999, 39, 747-750).
 - `src/tautomer.zig` is a port of `Code/GraphMol/MolStandardize/Tautomer.cpp`
   with its transform list (`TautomerCatalog/tautomerTransforms.in`, derived
   from Sitzmann et al., J. Comput. Aided Mol. Des. 2010, 24, 521-551) and

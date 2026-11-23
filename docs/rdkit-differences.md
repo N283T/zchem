@@ -1672,6 +1672,61 @@ reported can differ as well. Not available: `matchChiralTag`,
 `AnyHeavy`, an initial seed and `StoreAll`. RDKit's wall-clock `timeout`
 is a step count (`max_steps`), so a cut-short result is reproducible.
 
+### Filter catalogs, MaxMin picking and Butina clustering
+
+`filter_catalog.zig`: the tables are RDKit's (`src/filter_data`, converted
+from the sources of the working tree checked out in `~/ghq/github.com/rdkit/rdkit`;
+`scripts/compare_filters.py` checks the entry names of every set against
+RDKit 2026.09.2 first). Every pattern parses.
+
+- RDKit reads the patterns with `mergeHs`: `[#1]` atoms written as
+  neighbours (PAINS writes them everywhere) are removed and the neighbour
+  gets an "at least n hydrogens" test. `smarts.parseWith(.{ .merge_hs = true })`
+  does the same, except that a pattern with chirality marks is left as
+  written (none of the tables has one), so the atoms of a match are numbered
+  without the hydrogens, as in RDKit.
+- An entry with a count limit (ZINC: `carbons` 40, `Fluorines` 7, ...) matches
+  when the pattern has at least limit + 1 distinct (atom-set) matches; the
+  count stops at 1000 matches, RDKit's default. For an entry without a
+  limit, `Catalog.matches` reports the first match only (RDKit does the
+  same), otherwise all distinct ones.
+- The molecule is zchem's sanitized one, so anything that differs in
+  aromaticity or ring perception between the toolkits (see the sections
+  above) can flip an entry. None did on the organic test set (see the
+  validation numbers in the README).
+- The description of an entry is its name, as in RDKit's built-in tables;
+  RDKit's entry properties (`Reference`, `Scope`) are not kept. Hierarchical
+  catalogs (`FunctionalGroupHierarchy`), custom catalogs from files and
+  serialized catalogs are not implemented, and neither are `ExclusionList`,
+  `And`, `Or` and `Not` matchers.
+- The command line separates entry names with `|` because one ChEMBL LINT
+  name contains a semicolon.
+
+`diversity.zig`:
+
+- MaxMin follows `MaxMinPicker::lazyPick` step by step, including the
+  linked-list pool and the strict `>` comparisons, so ties go to the lowest
+  index exactly as in RDKit. The random first pick uses a Mersenne Twister
+  (`mt19937`, seeded with the seed) and Boost's `uniform_int` bucket method,
+  RDKit's generator, so the same seed gives the same first pick; this was
+  checked with five seeds and with given first picks. RDKit's negative seed
+  ("seed from the system") does not exist: the seed is a `u32` and defaults
+  to 0, which keeps the library deterministic.
+- `PickOptions.threshold` is RDKit's `LazyPickWithThreshold` without the
+  returned final threshold.
+- Butina follows `ClusterData` (distance data): neighbours are items with
+  distance <= cutoff, each item is its own neighbour, candidates are sorted
+  by neighbour count and then by larger index (Python sorts the tuples in
+  reverse), a centroid whose neighbours were all taken before still forms a
+  cluster of one while the stale count is above one, and `reordering`
+  recounts only the affected unassigned items. Distances come from a
+  function (1 - Tanimoto of the same fingerprints as RDKit, computed the
+  same way) instead of RDKit's dense matrix, so no n by n array is kept;
+  the neighbour lists are what grows with the cutoff.
+- The distance function must be symmetric; `Distance.at(i, j)` is only ever
+  asked for `i != j` apart from the zero self-distance, which Butina does
+  not ask for.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no

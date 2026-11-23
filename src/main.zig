@@ -75,7 +75,7 @@ const usage_text =
     \\           number of bonds, separated by tabs.
     \\  filter   Write the names of the filter catalog entries (PAINS, BRENK,
     \\           NIH, ZINC, ChEMBL structural alerts) each molecule matches,
-    \\           separated by semicolons, then a tab and the input line.
+    \\           separated by vertical bars, then a tab and the input line.
     \\           --catalog takes pains, pains_a, pains_b, pains_c, brenk, nih,
     \\           zinc, chembl (all seven sets), one ChEMBL set (chembl_glaxo,
     \\           chembl_dundee, chembl_bms, chembl_surechembl, chembl_mlsmr,
@@ -2358,7 +2358,7 @@ const Filter = struct {
     fn molecule(self: *const Filter, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const found = try self.catalog.matches(allocator, m);
         for (found.items, 0..) |item, i| {
-            if (i > 0) try out.writeByte(';');
+            if (i > 0) try out.writeByte('|');
             try out.writeAll(item.entry.name);
         }
         try out.writeByte('\t');
