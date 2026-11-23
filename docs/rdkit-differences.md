@@ -649,7 +649,10 @@ alike.
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
 - Feature-based Morgan invariants (FCFP) are not available.
 - Of RDKit's other fingerprint options these are missing: the tautomer
-  variant of the pattern fingerprint and its treatment of query molecules;
+  variant of the pattern fingerprint (for screening with a SMARTS, zchem
+  derives the bits every match must have from the query itself,
+  `fingerprint.pattern.QueryScreen`, where RDKit fingerprints the query
+  molecule);
   for the hashed-subgraph fingerprint linear paths only
   (`branchedPaths=False`), paths from given atoms, custom atom invariants,
   count simulation and density-driven folding. Atom-pair, topological

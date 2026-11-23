@@ -30,6 +30,8 @@ instead of copying it.
   carbons, stereocentres, TPSA, Crippen logP and molar refractivity
 - Morgan fingerprints (bit vectors and counts) that are bit-for-bit identical
   to RDKit's, with Tanimoto and Dice similarity
+- Screening bits for a SMARTS (what every match must have in its pattern
+  fingerprint), so that a substructure search can skip most candidates
 - RDKit's pattern fingerprint for substructure screening, its hashed-subgraph
   fingerprint (`RDKFingerprint`) and MACCS keys, bit-for-bit as well
 - SMARTS reading (RDKit's dialect, including recursive SMARTS and ranges)
