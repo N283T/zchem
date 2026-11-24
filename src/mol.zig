@@ -123,6 +123,20 @@ pub const Atom = struct {
     }
 };
 
+/// A zero-order bond that stands for a query bond (Molfile types 5 to 8;
+/// RDKit's `QueryBond` of type `UNSPECIFIED`). Unlike other zero-order
+/// bonds, such a bond closes rings and can lie in an aromatic ring; it adds
+/// nothing to the valence of its atoms. A bond-order query takes the
+/// implicit hydrogens of its atoms away and counts towards their degree
+/// when electrons are counted for aromaticity.
+pub const QueryBondKind = enum(u2) {
+    none,
+    /// Tests the bond order (types 5 to 7: RDKit's `isBondOrderQuery`).
+    order,
+    /// Any other query (type 8, any bond).
+    other,
+};
+
 pub const Bond = struct {
     begin: AtomIdx,
     end: AtomIdx,
@@ -135,6 +149,9 @@ pub const Bond = struct {
     /// Atropisomer mark of a single bond. Code that removes atoms or bonds
     /// or reorders bond lists keeps it in step (`atrop.zig`) or clears it.
     atrop: AtropStereo = .none,
+    /// Set on a zero-order bond of a query molecule that stands for a
+    /// Molfile query bond (`molfile_query`); none everywhere else.
+    query: QueryBondKind = .none,
 
     pub fn other(self: Bond, atom: AtomIdx) AtomIdx {
         std.debug.assert(atom == self.begin or atom == self.end);

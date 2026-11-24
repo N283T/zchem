@@ -214,7 +214,7 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
             return 0;
         },
         .v2000, .v3000 => {
-            const text = try mq.write(gpa, &qm.query, .{ .v3000 = write == .v3000, .labels = qm.labels, .coords = qm.coords });
+            const text = try mq.write(gpa, &qm.query, .{ .v3000 = write == .v3000, .labels = qm.labels, .coords = qm.coords, .kekule = qm.kekule, .crossed = qm.crossed });
             defer gpa.free(text);
             try stdout.writeAll(text);
             return 0;

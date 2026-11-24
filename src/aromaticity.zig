@@ -94,7 +94,12 @@ pub fn countElectrons(mol: *const Mol, atom: AtomIdx) i32 {
     const dv: i32 = element.defaultValence(a.atomic_num);
     // Univalent elements are never aromatic or conjugated.
     if (dv <= 1) return -1;
-    const degree = contributingDegree(mol, atom) + a.totalHs();
+    var degree = contributingDegree(mol, atom) + a.totalHs();
+    // A bond-order query adds nothing to the valence but counts towards the
+    // degree (RDKit's `isBondOrderQuery` in `countAtomElec`).
+    for (mol.bondsOf(atom)) |bi| {
+        if (mol.bonds.items[bi].query == .order) degree += 1;
+    }
     if (degree > 3) return -1;
 
     var lone: i32 = @as(i32, element.outerElectrons(a.atomic_num)) - dv;
@@ -545,10 +550,15 @@ pub fn perceiveWith(allocator: Allocator, mol: *Mol, info: *const RingInfo, rule
         if (rules.max_ring_size != 0 and ring.len > rules.max_ring_size) continue;
         var all_ok = true;
         var all_dummy = true;
-        // A dative or zero-order bond is not part of a conjugated ring.
+        // A dative or zero-order bond is not part of a conjugated ring; a
+        // query bond can be (`Bond.query`).
         for (bring) |bi| {
-            switch (mol.bonds.items[bi].order) {
-                .dative, .zero => all_ok = false,
+            const b = mol.bonds.items[bi];
+            switch (b.order) {
+                .dative => all_ok = false,
+                .zero => if (b.query == .none) {
+                    all_ok = false;
+                },
                 else => {},
             }
         }

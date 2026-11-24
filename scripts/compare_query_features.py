@@ -21,7 +21,9 @@ Parts:
           kind found in the file (a file counts for each of its kinds).
   gen     generated queries: random molecules with random atoms and bonds
           turned into each query feature in a V2000 block (and RDKit's V3000
-          rewrite of it).
+          rewrite of it). `hydrogens`: the molecule with its hydrogen atoms
+          drawn (which the reader removes as RDKit's `removeHs` does), and
+          an `A` atom or an any bond.
   generic generic groups (`zchem match --generic`; RDKit's
           SetGenericQueriesFromProperties and useGenericMatchers), only
           with `--parts generic`: RDKit's cases of generic_tests.cpp (`*C=O`
@@ -311,6 +313,8 @@ def v2000_lines(m: Chem.Mol) -> list[str]:
 
 def make_query(m: Chem.Mol, feature: str, rng: random.Random) -> str | None:
     m = Chem.Mol(m)
+    if feature == "hydrogens":
+        m = Chem.AddHs(m)
     lines = v2000_lines(m)
     na, nb = m.GetNumAtoms(), m.GetNumBonds()
     end = lines.index("M  END")
@@ -363,6 +367,15 @@ def make_query(m: Chem.Mol, feature: str, rng: random.Random) -> str | None:
         v = rng.choice([1, 2, 3])
         ln = lines[atom_line]
         lines[atom_line] = ln[:42] + f"{v:>3}" + ln[45:]
+    elif feature == "hydrogens":
+        # Hydrogen atoms drawn, which RDKit's reader removes (or keeps:
+        # next to a query atom, on a query bond, fixing a double bond),
+        # plus an `A` atom or an any bond somewhere.
+        extra = rng.choice(["none", "A", "bond_8"])
+        if extra == "A":
+            set_symbol("A")
+        elif extra == "bond_8":
+            set_bond(t=8)
     else:
         raise ValueError(feature)
     lines[end:end] = props
@@ -382,6 +395,7 @@ FEATURES = sorted(GENERIC) + [
     "subst",
     "unsat",
     "hcount",
+    "hydrogens",
 ]
 # --- part generic -----------------------------------------------------------
 
