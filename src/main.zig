@@ -10,6 +10,7 @@ const usage_text =
     \\  zchem desc [--rdkit] [FILE]
     \\  zchem mordred [--names] [--3d] [FILE]
     \\  zchem cip [FILE]
+    \\  zchem featurize --spec SPEC -o OUT [options] [FILE]
     \\  zchem fp [options] [FILE]
     \\  zchem sim [options] QUERY_SMILES [FILE]
     \\  zchem match [options] SMARTS [FILE]
@@ -773,6 +774,7 @@ fn run(init: std.process.Init) !u8 {
         try stdout.writeAll(usage_text);
         return 0;
     }
+    if (std.mem.eql(u8, name, "featurize")) return @import("cli_featurize.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "match")) return match(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "convert")) return convert(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rxn")) return @import("cli_rxn.zig").run(init, args[2..], stdout, stderr);

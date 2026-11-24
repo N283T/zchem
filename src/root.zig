@@ -91,6 +91,8 @@ pub const rascal = @import("rascal.zig");
 pub const fraggle = @import("fraggle.zig");
 pub const substruct_library = @import("substruct_library.zig");
 pub const diversity = @import("diversity.zig");
+/// Featurization of molecule files into dense matrices (spec strings, NumPy output).
+pub const featurize = @import("featurize.zig");
 pub const filter_catalog = @import("filter_catalog.zig");
 pub const sascore = @import("sascore.zig");
 pub const npscore = @import("npscore.zig");
