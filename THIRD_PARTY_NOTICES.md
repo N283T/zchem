@@ -536,3 +536,37 @@ The clean-up of reconstructed structures in `src/inchi_cleanup.zig` is a
 port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
 (BSD 3-clause licence, above), and `src/inchi.zig` follows the same file's
 `MolToInchi` and `InchiToMol`.
+
+## MAP4 (reymond-group/map4)
+
+`src/fingerprint_map4.zig` follows the shingling of `map4/map4.py` of
+[reymond-group/map4](https://github.com/reymond-group/map4) (Capecchi,
+Probst and Reymond, J. Cheminform. 12, 43, 2020), which is distributed
+under the MIT licence:
+
+```
+MIT License
+
+Copyright (c) 2017 GDB / Reymond Research Group
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+E3FP ([keiserlab/e3fp](https://github.com/keiserlab/e3fp), LGPL-3.0) was
+cloned as a reference but nothing of it is used or ported yet.

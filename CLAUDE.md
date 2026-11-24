@@ -385,6 +385,12 @@ as relevant.
   traversal and atom/bond writers for fragments; not a general writer)
 - `scripts/compare_fingerprints.py` — layered, ErG, Pharm2D, MHFP/SECFP and
   the similarity measures against RDKit
+- `src/fingerprint_mqn.zig` (MQN), `src/fingerprint_map4.zig` (MAP4),
+  `src/fingerprint_morgan_generator.zig` (all options of RDKit's Morgan
+  generator, line-by-line port) and `src/fingerprint_output.zig` (RDKit's
+  `AdditionalOutput`, also for `atom_pair` and `torsion`);
+  `scripts/compare_fingerprints_extra.py` checks them against RDKit and the
+  MAP4 reference code (E3FP and MAP4C are not implemented)
 - `src/standardize.zig` — standardization after RDKit's `MolStandardize`:
   `fragments`, `largestFragment`, `Uncharger` (the compiled patterns, like
   `crippen.Model`), `fragmentParent`, `chargeParent`, `removeStereo`,
