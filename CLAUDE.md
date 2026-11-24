@@ -64,6 +64,8 @@ as relevant.
 - `src/aromaticity.zig` — RDKit default aromaticity model
 - `src/canon.zig` — canonical ranking, symmetry classes, stereo certificate
 - `src/stereo.zig` — stereo perception and clean-up
+- `src/allene.zig` — allene (even cumulene) axes: the tag on the middle
+  atom, its reference order, reading it from positions
 - `src/hydrogens.zig` — explicit hydrogen removal, and `addHs`, which turns
   the hydrogen counts of a molecule into atoms
 - `src/forcefield.zig`, `src/forcefield/uff.zig` — UFF as RDKit implements
@@ -775,6 +777,13 @@ script on fused cages with a mark on every atom and on aromatic rings with
 `*`, `b` or `[s+]` next to a centre. The CCD part is informational; its atom tables disagree with the
 dictionary's own names and coordinates often enough that every difference
 has to be checked by hand.
+
+```bash
+uv run scripts/compare_stereo_extended.py
+```
+
+Allenes and even cumulenes (generated): every count except the `*_checked`
+and `allene_inputs` columns must be 0.
 
 ```bash
 zig build -Doptimize=ReleaseFast

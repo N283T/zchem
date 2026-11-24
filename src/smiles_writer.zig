@@ -18,6 +18,7 @@ const canon = @import("canon.zig");
 const cxsmiles = @import("cxsmiles.zig");
 const kekulize = @import("kekulize.zig");
 const valence = @import("valence.zig");
+const allene = @import("allene.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -727,6 +728,20 @@ const Writer = struct {
         if (!self.options.isomeric or a.chiral_tag == .none or !self.isComplete(idx)) return .none;
         const bonds = self.mol.bondsOf(idx);
         const hs = a.totalHs();
+        if (bonds.len == 2 and hs == 0) {
+            // An allene: the substituents of its terminals in output order.
+            const axis = allene.find(self.mol, idx) orelse return .none;
+            for (axis.ends) |e| {
+                if (!self.isComplete(e)) return .none;
+            }
+            const OutputOrder = struct {
+                w: *const Writer,
+                pub fn of(c: @This(), atom: AtomIdx) u64 {
+                    return c.w.preorder[atom];
+                }
+            };
+            return if (allene.orderIsOdd(axis, OutputOrder{ .w = self })) a.chiral_tag.flipped() else a.chiral_tag;
+        }
         if (hs > 1 or bonds.len + hs < 3 or bonds.len + hs > 4) return .none;
 
         // Reference positions in the order neighbours appear in the output:

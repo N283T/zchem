@@ -47,6 +47,7 @@ const hydrogens = @import("hydrogens.zig");
 const stereo = @import("stereo.zig");
 const topological = @import("topological.zig");
 const coord_stereo = @import("coord_stereo.zig");
+const allene = @import("allene.zig");
 const rings = @import("rings.zig");
 const uff = @import("forcefield/uff.zig");
 const mmff = @import("forcefield/mmff.zig");
@@ -1674,6 +1675,28 @@ fn buildConstraints(arena: Allocator, topo: *const Topology, frag: *const Fragme
             });
             continue;
         }
+        if (nbrs.len == 2 and atom.chiral_tag != .none) {
+            // An allene: its four references span a stretched tetrahedron
+            // with the same handedness as a tetrahedral centre.
+            const axis = allene.find(mol, a) orelse continue;
+            var idx: [4]u32 = undefined;
+            for (axis.refs, 0..) |r, x| {
+                if (r == allene.implicit) break;
+                idx[x] = frag.local[r];
+            } else {
+                const ccw = atom.chiral_tag == .ccw;
+                // The centre need not lie inside that tetrahedron (in a
+                // ring the two terminals bend the same way); naming the
+                // last reference as the centre skips that test.
+                try chiral.append(arena, .{
+                    .center = idx[3],
+                    .idx = idx,
+                    .lower = if (ccw) 5.0 else -100.0,
+                    .upper = if (ccw) 100.0 else -5.0,
+                });
+            }
+            continue;
+        }
         const is_chiral = atom.chiral_tag != .none and (nbrs.len == 3 or nbrs.len == 4);
         if (!is_chiral and !((atom.atomic_num == 6 or atom.atomic_num == 7) and nbrs.len == 4)) continue;
         var idx: [4]u32 = undefined;
@@ -2231,7 +2254,11 @@ const Run = struct {
     /// `optimized` and checks the result.
     fn relax(self: *Run, scratch: Allocator, field: anytype) Allocator.Error!Outcome {
         const flat = try uff.flatten(scratch, self.coords);
-        const result = try field.minimize(scratch, flat, .{ .max_iterations = self.options.max_iterations });
+        const twists = try alleneTwists(scratch, &self.out, flat);
+        const result = if (twists.len == 0)
+            try field.minimize(scratch, flat, .{ .max_iterations = self.options.max_iterations })
+        else
+            try minimizeTwisted(scratch, field, twists, flat, self.options.max_iterations);
         for (self.optimized, 0..) |*c, i| c.* = flat[3 * i ..][0..3].*;
         if (!geometrySane(&self.topo, self.all_atoms, self.optimized)) {
             self.diag.failed_geometry += 1;
@@ -2251,6 +2278,55 @@ const Run = struct {
         return .{ .optimized = .{ .energy = energy, .converged = result.status != .max_iterations } };
     }
 };
+
+/// Torsion restraints that keep marked allenes twisted while a force field
+/// minimizes: neither UFF nor MMFF has a term for the perpendicular ends of
+/// a cumulene, and the van der Waals terms alone flatten it. Each holds a
+/// substituent of one terminal at 90 degrees to one of the other, on the
+/// side the distance-geometry coordinates `pos` have it (which already show
+/// the configuration).
+fn alleneTwists(arena: Allocator, mol: *const Mol, pos: []const f64) Allocator.Error![]TorsionSet {
+    var list: std.ArrayList(TorsionSet) = .empty;
+    for (mol.atoms.items, 0..) |a, i| {
+        if (a.chiral_tag == .none or mol.degree(@intCast(i)) != 2) continue;
+        const axis = allene.find(mol, @intCast(i)) orelse continue;
+        var set: TorsionSet = .{ .idx = .{ axis.refs[0], axis.ends[0], axis.ends[1], axis.refs[2] }, .target = 0, .tolerance = 10.0 * pi / 180.0 };
+        const tau = torsionWithGradient(DistanceField.torsionPoints(pos, set)).tau;
+        set.target = if (tau >= 0) pi / 2.0 else -pi / 2.0;
+        try list.append(arena, set);
+    }
+    return list.items;
+}
+
+/// `field.minimize` with the restraints `twists` added to the energy.
+fn minimizeTwisted(arena: Allocator, field: anytype, twists: []const TorsionSet, pos: []f64, max_iterations: u32) Allocator.Error!bfgs.Result {
+    const weight = 100.0;
+    const Context = struct {
+        field: @TypeOf(field),
+        twists: []const TorsionSet,
+        pub fn energy(ctx: @This(), p: []const f64) f64 {
+            var e = ctx.field.energy(p);
+            for (ctx.twists) |set| {
+                const excess = DistanceField.torsionExcess(torsionWithGradient(DistanceField.torsionPoints(p, set)).tau, set);
+                e += weight * excess * excess;
+            }
+            return e;
+        }
+        pub fn gradient(ctx: @This(), p: []const f64, g: []f64) f64 {
+            ctx.field.gradient(p, g);
+            for (ctx.twists) |set| {
+                const t = torsionWithGradient(DistanceField.torsionPoints(p, set));
+                const excess = DistanceField.torsionExcess(t.tau, set);
+                if (excess == 0.0) continue;
+                for (0..4) |a| {
+                    for (0..3) |x| g[set.idx[a] * 3 + x] += 2.0 * weight * excess * t.grad[a][x];
+                }
+            }
+            return bfgs.scaleGradient(g);
+        }
+    };
+    return bfgs.minimize(arena, Context{ .field = field, .twists = twists }, pos, .{ .max_iterations = max_iterations });
+}
 
 /// The input with its hydrogens as atoms and no coordinates: the molecule
 /// every conformer belongs to.

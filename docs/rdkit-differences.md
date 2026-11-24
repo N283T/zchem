@@ -104,6 +104,49 @@ comes back without stereo. Read from 3D coordinates, where the bridgeheads
 get their marks, zchem writes the two enantiomers as two SMILES and reads
 each back unchanged.
 
+### Allenes
+
+RDKit has no allene stereo: `CC=[C@]=CC` reads as `CC=C=CC`, from SMILES,
+Molfiles and 3D coordinates alike, and its CIP labeler has no rule for
+allenes. zchem keeps the mark on the middle atom of an allene, or of a
+longer cumulene with an even number of double bonds (`CC=C=[C@@]=C=CC`),
+reading it as OpenSMILES describes and CDK implements it: the four
+substituents of the two terminals in the order they appear in the string,
+a terminal's implicit hydrogen at the place of the terminal itself, then
+`@` or `@@` as for a tetrahedral centre with those four neighbours
+(`allene.zig`). The mark is kept when each terminal has two different
+substituents (ring substituents are judged by inverting the mark, as for
+ring stereo at a tetrahedral centre: `CC=[C@]=C1C[C@H](C)C1` keeps both
+marks, `CC=[C@]=C1CC(C)C1` neither) and no cumulated bond is in a ring of
+fewer than eight atoms. The writer, the canonical ranking, Molfiles (a wedge
+on a substituent bond of a terminal, narrow end at the terminal, as CDK and
+ChemDraw draw it; or 3D coordinates), CXSMILES coordinates and `zchem embed`
+(a chiral-volume constraint on the four substituents and, during the force
+field minimization, a torsion restraint that keeps the terminals at right
+angles, since neither UFF nor MMFF has a term for that) all handle it.
+
+So for an allene with a mark zchem's canonical SMILES carries `[C@]` or
+`[C@@]` where RDKit's has none; RDKit reads zchem's output back as the same
+graph. A 3D structure of an allene, like that of a tetrahedral centre, always
+shows a configuration, and zchem reads it from there. `zchem cip` gives an
+allene no label, as RDKit's labeler does not. RDKit's legacy CIP code and
+the fingerprints with chirality ignore the mark, as before.
+
+From the 3D coordinates of the CCD (`zchem ccd`, `scripts/compare_ccd.py`)
+ten components get an allene mark (A1EAB, A1EB1, A1EB4, A1L1F, A1L1G,
+A1L6D, A86, NEX, PID, UIX: carotenoid allenes and one small amide). Their
+category in `compare_ccd.py` does not change. Where the InChI library's own
+reading of the ideal coordinates could be had (seven of them, through RDKit),
+it equals zchem's; for five (A1EAB, A1EB1, A1EB4, A1L6D, UIX) that is the
+opposite of the allene configuration in the stored InChI, which the model
+coordinates of A1EAB and A1EB1 agree with instead.
+
+`scripts/compare_stereo_extended.py --parts allene` checks this on generated
+allenes and cumulenes: several hand-derived layouts of each configuration,
+zchem's shuffled output, the chiral volume of the substituents in the
+embedded 3D structure against RDKit's reading of a tetrahedral `@`, InChI
+of that structure, and 2D and 3D Molfile round trips.
+
 ### Bond directions on ring-closure digits
 
 A `/` or `\` may be written before a ring-closure digit at the opening atom,
@@ -2990,7 +3033,13 @@ zchem's does not.
   reactions.
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
 - CIP descriptors exist for tetrahedral centres and double bonds only: no
-  M/P for allenes and atropisomers, no descriptors for other geometries.
+  M/P for atropisomers, no descriptors for other geometries (allenes get
+  none in RDKit either).
+- An allene mark is relative to the bond lists of its terminals. Hydrogen
+  removal and addition and reaction products (`reaction.zig`, which the
+  normalizer uses too) keep it in step; other code that cuts bonds at a
+  terminal or rebuilds its bond list (fragmentation, BRICS and RECAP,
+  scaffolds, R-group and MMP tools) does not, and can leave a wrong mark.
   The `zchem cip` command reads SMILES only.
 - Reaction SMILES are not parsed (reaction SMARTS are, see "Reactions"). Of
   the CXSMILES extensions, query features, link nodes, S-groups and hydrogen
