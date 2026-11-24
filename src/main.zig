@@ -324,10 +324,16 @@ const usage_text =
     \\                      OpenSMILES reading.
     \\
     \\Option for canon, desc, mordred (2D), cip, fp, sim, standardize, scaffold,
-    \\molhash, filter, features, rules and sascore:
+    \\molhash, reghash, filter, features, rules, sascore, tautomers, brics,
+    \\recap, stereoisomers, replace, resonance, mmpa and abbreviate:
     \\  --threads N         Process lines on N threads (0: one per CPU;
     \\                      default 1). The output, standard error and exit
     \\                      status are the same for any N.
+    \\Commands that need all molecules at once (pick, cluster, mcs, rgd,
+    \\network) cannot split the lines over threads and have no --threads;
+    \\index build has its own. The other line commands (match, protonate,
+    \\selfies, deepsmiles, inchi, npscore, esol, complexity, rules --all,
+    \\rings, ifg, scaffold-tree, ...) run on one thread.
     \\
     \\Option for depict, embed, uff, mmff, addhs, orient, setgeom and align
     \\(convert, conformers and the other writers of files have it too):
@@ -934,7 +940,7 @@ const Cli = struct {
     const file_output_commands = [_][]const u8{ "depict", "embed", "uff", "mmff", "addhs", "orient", "setgeom", "align" };
 
     /// Commands whose line handler declares `thread_safe`.
-    const threaded_commands = [_][]const u8{ "canon", "desc", "mordred", "cip", "fp", "sim", "standardize", "scaffold", "molhash", "filter", "features", "rules", "sascore" };
+    const threaded_commands = [_][]const u8{ "canon", "desc", "mordred", "cip", "fp", "sim", "standardize", "scaffold", "molhash", "filter", "features", "rules", "sascore", "tautomers", "reghash", "brics", "recap", "stereoisomers", "replace", "resonance", "mmpa", "abbreviate" };
 
     const Error = error{ Usage, Help } || Io.Writer.Error;
 
@@ -1550,6 +1556,8 @@ fn smartsCommand(cli: *Cli) !u8 {
 }
 
 const Abbreviate = struct {
+    const thread_safe = true;
+
     defs: []const zchem.abbreviations.Definition = &.{},
     max_coverage: f64 = 0.4,
     label_only: bool = false,
@@ -3538,15 +3546,15 @@ fn standardize(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Tautomers = struct {
-    enumerator: zchem.tautomer.TautomerEnumerator,
-    stderr: *Io.Writer,
-    failures: usize = 0,
+    const thread_safe = true;
 
-    fn molecule(self: *Tautomers, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    enumerator: zchem.tautomer.TautomerEnumerator,
+
+    fn molecule(self: *const Tautomers, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         var result = self.enumerator.enumerate(allocator, m) catch |err| {
             if (err == error.OutOfMemory) return err;
-            self.failures += 1;
-            try self.stderr.print("line {d}: cannot enumerate tautomers ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+            line.failures.* += 1;
+            try line.log.print("line {d}: cannot enumerate tautomers ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
             return self.failed(line, out);
         };
         defer result.deinit();
@@ -3582,11 +3590,10 @@ fn tautomers(cli: *Cli) !u8 {
             options.remove_bond_stereo = false;
         } else return cli.unknownOption(option);
     }
-    var handler: Tautomers = .{ .enumerator = try .init(cli.init.gpa, options), .stderr = cli.stderr };
+    var handler: Tautomers = .{ .enumerator = try .init(cli.init.gpa, options) };
     defer handler.enumerator.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    const status = try cli.forEachLine(path, .{}, &handler);
-    return if (handler.failures > 0) 2 else status;
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -3823,11 +3830,13 @@ fn molhashCommand(cli: *Cli) !u8 {
 }
 
 const RegHash = struct {
+    const thread_safe = true;
+
     model: zchem.molhash.Model,
     options: zchem.reghash.Options = .{},
     layers: bool = false,
 
-    fn molecule(self: *RegHash, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    fn molecule(self: *const RegHash, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
         var layers = try zchem.reghash.getMolLayers(allocator, &self.model, m, self.options);
         defer layers.deinit();
@@ -3845,7 +3854,7 @@ const RegHash = struct {
         try line.endLine(out);
     }
 
-    fn failed(self: *RegHash, line: Line, out: *Io.Writer) !void {
+    fn failed(self: *const RegHash, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
         const columns: usize = if (self.layers) 7 else 3;
         for (0..columns) |_| try out.writeByte('\t');
@@ -5530,13 +5539,13 @@ fn writeSpaced(out: *Io.Writer, list: []const []const u8) !void {
 }
 
 const Brics = struct {
+    const thread_safe = true;
+
     brics: zchem.brics.Brics,
     options: zchem.brics.DecomposeOptions = .{},
     break_bonds: bool = false,
-    stderr: *Io.Writer,
-    failures: usize = 0,
 
-    fn molecule(self: *Brics, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    fn molecule(self: *const Brics, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         if (self.break_bonds) {
             var broken = self.brics.breakBonds(allocator, m, null) catch |err| return self.report(err, line, out);
             try out.writeAll(try zchem.writeSmiles(allocator, &broken, .{}));
@@ -5547,10 +5556,10 @@ const Brics = struct {
         try line.endLine(out);
     }
 
-    fn report(self: *Brics, err: zchem.brics.Error, line: Line, out: *Io.Writer) !void {
+    fn report(_: *const Brics, err: zchem.brics.Error, line: Line, out: *Io.Writer) !void {
         if (err == error.OutOfMemory) return err;
-        self.failures += 1;
-        try self.stderr.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+        line.failures.* += 1;
+        try line.log.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
         try line.endLine(out);
     }
 
@@ -5560,7 +5569,7 @@ const Brics = struct {
 };
 
 fn bricsCommand(cli: *Cli) !u8 {
-    var handler: Brics = .{ .brics = undefined, .stderr = cli.stderr };
+    var handler: Brics = .{ .brics = undefined };
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--all-nodes")) {
             handler.options.keep_non_leaf_nodes = true;
@@ -5575,22 +5584,21 @@ fn bricsCommand(cli: *Cli) !u8 {
     handler.brics = try .init(cli.init.gpa);
     defer handler.brics.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    const status = try cli.forEachLine(path, .{}, &handler);
-    return if (handler.failures > 0) 2 else status;
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 const Recap = struct {
+    const thread_safe = true;
+
     recap: zchem.recap.Recap,
     options: zchem.recap.Options = .{},
     all: bool = false,
-    stderr: *Io.Writer,
-    failures: usize = 0,
 
-    fn molecule(self: *Recap, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    fn molecule(self: *const Recap, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const tree = self.recap.decompose(allocator, m, self.options) catch |err| {
             if (err == error.OutOfMemory) return err;
-            self.failures += 1;
-            try self.stderr.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+            line.failures.* += 1;
+            try line.log.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
             return line.endLine(out);
         };
         const frags = if (self.all) try tree.allChildren(allocator) else try tree.leaves(allocator);
@@ -5604,7 +5612,7 @@ const Recap = struct {
 };
 
 fn recapCommand(cli: *Cli) !u8 {
-    var handler: Recap = .{ .recap = undefined, .stderr = cli.stderr };
+    var handler: Recap = .{ .recap = undefined };
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--all")) {
             handler.all = true;
@@ -5615,20 +5623,19 @@ fn recapCommand(cli: *Cli) !u8 {
     handler.recap = try .init(cli.init.gpa);
     defer handler.recap.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    const status = try cli.forEachLine(path, .{}, &handler);
-    return if (handler.failures > 0) 2 else status;
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 const Stereoisomers = struct {
-    options: zchem.stereoisomers.Options = .{},
-    stderr: *Io.Writer,
-    failures: usize = 0,
+    const thread_safe = true;
 
-    fn molecule(self: *Stereoisomers, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    options: zchem.stereoisomers.Options = .{},
+
+    fn molecule(self: *const Stereoisomers, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const result = zchem.stereoisomers.enumerate(allocator, m, self.options) catch |err| {
             if (err == error.OutOfMemory) return err;
-            self.failures += 1;
-            try self.stderr.print("line {d}: cannot enumerate stereoisomers ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+            line.failures.* += 1;
+            try line.log.print("line {d}: cannot enumerate stereoisomers ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
             return line.endLine(out);
         };
         try writeSpaced(out, result.smiles);
@@ -5641,7 +5648,7 @@ const Stereoisomers = struct {
 };
 
 fn stereoisomersCommand(cli: *Cli) !u8 {
-    var handler: Stereoisomers = .{ .stderr = cli.stderr };
+    var handler: Stereoisomers = .{};
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--all-centres")) {
             handler.options.only_unassigned = false;
@@ -5652,8 +5659,7 @@ fn stereoisomersCommand(cli: *Cli) !u8 {
         } else return cli.unknownOption(option);
     }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    const status = try cli.forEachLine(path, .{}, &handler);
-    return if (handler.failures > 0) 2 else status;
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -5662,6 +5668,8 @@ fn stereoisomersCommand(cli: *Cli) !u8 {
 const ReplaceMode = enum { core, sidechains, delete, substructs };
 
 const Replace = struct {
+    const thread_safe = true;
+
     mode: ReplaceMode,
     query: *const zchem.Query,
     replacement: ?*const zchem.Mol = null,
@@ -5877,6 +5885,8 @@ fn rgdCommand(cli: *Cli) !u8 {
 // Matched molecular pairs
 
 const Mmpa = struct {
+    const thread_safe = true;
+
     options: zchem.mmpa.Options,
 
     fn molecule(self: *const Mmpa, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
@@ -5923,6 +5933,8 @@ fn mmpaCommand(cli: *Cli) !u8 {
 // Resonance structures
 
 const Resonance = struct {
+    const thread_safe = true;
+
     options: zchem.resonance.Options,
 
     fn molecule(self: *const Resonance, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {

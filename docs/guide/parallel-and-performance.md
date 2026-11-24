@@ -26,9 +26,13 @@ bounds and overflow checks and is what the Python bindings are tested with
 
 `--threads N` processes lines on N threads, 0 meaning one per CPU; the
 default is 1. The commands that take it are `canon`, `desc`, `mordred` (2D),
-`cip`, `fp`, `sim`, `standardize`, `scaffold`, `molhash`, `filter`,
-`features`, `rules` and `sascore`, and `zchem index` (see below). Other
-commands reject it (`zchem match --threads 2` is an error: "unknown option").
+`cip`, `fp`, `sim`, `standardize`, `scaffold`, `molhash`, `reghash`,
+`filter`, `features`, `rules`, `sascore`, `tautomers`, `brics`, `recap`,
+`stereoisomers`, `replace`, `resonance`, `mmpa` and `abbreviate`, and
+`zchem index` (see below). Commands that need all molecules at once (`pick`,
+`cluster`, `mcs`, `rgd`, `network`) cannot take it; the remaining line
+commands (`match`, `protonate`, `npscore`, ...) do not take it yet and
+reject it as an unknown option. `zchem --help` has the list.
 
 The output, the standard error text and the exit status are the same for any
 N. Lines come out in input order, and a line that fails is reported at the

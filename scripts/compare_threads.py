@@ -56,6 +56,21 @@ COMMANDS = [
     ["features"],
     ["rules"],
     ["sascore"],
+    ["sim", "--type", "maccs", "c1ccccc1O"],
+    ["sim", "--type", "atompair", "--counts", "c1ccccc1O"],
+    ["tautomers"],
+    ["reghash"],
+    ["reghash", "--layers"],
+    ["brics"],
+    ["brics", "--break"],
+    ["recap"],
+    ["stereoisomers"],
+    ["replace", "core", "c1ccccc1"],
+    ["replace", "substructs", "--with", "N", "[OX2H]"],
+    ["resonance"],
+    ["mmpa"],
+    ["abbreviate"],
+    ["abbreviate", "--label"],
 ]
 SLOW = [["mordred"], ["standardize", "--tautomer"]]
 
