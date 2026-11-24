@@ -239,6 +239,8 @@ fn removeBonds(allocator: Allocator, m: *Mol, bonds: []const BondIdx) Allocator.
         if (gone[bi]) continue;
         new_index[bi] = n;
         m.bonds.items[n] = m.bonds.items[bi];
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        m.bonds.items[n].atrop = .none;
         n += 1;
     }
     m.bonds.items.len = n;

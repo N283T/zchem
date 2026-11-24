@@ -31,10 +31,9 @@ counts of RDKit's `Lipinski` module, valence and radical electrons, the
 `GraphDescriptors` indices (Balaban J, Bertz CT, Chi, Kappa, Hall-Kier
 alpha), QED, Labute ASA and the PEOE, SMR and SlogP VSA bins.
 
-`desc` and `mordred` write the SMILES only: a name after the SMILES on the
-input line is not carried into their output (unlike `rules` and `sascore`,
-below). Keep the order of the rows if you need to join the table back to
-the names.
+`desc` and `mordred`, like every table with a header line, end each row
+with a `name` column: the text after the SMILES on the input line, empty
+when there is none.
 
 <!-- zig: examples/zig/descriptors_basic.zig#single -->
 ```zig
@@ -91,14 +90,14 @@ const sa_score = try sa.calc(allocator, &mol); // null when no score exists
 
 `zchem sascore` writes the synthetic accessibility score of Ertl and
 Schuffenhauer (1 easy, 10 hard) as RDKit's `sascorer` does; the name after
-the SMILES is kept, after a tab:
+the SMILES is kept, in the `name` column:
 
 ```console
 $ zchem sascore drugs.smi | head -4
-smiles	sa_score
-CC(=O)Oc1ccccc1C(=O)O	1.580040 aspirin
-Cn1cnc2c1c(=O)n(C)c(=O)n2C	2.297982 caffeine
-CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	2.191755 ibuprofen
+smiles	sa_score	name
+CC(=O)Oc1ccccc1C(=O)O	1.580040	aspirin
+Cn1cnc2c1c(=O)n(C)c(=O)n2C	2.297982	caffeine
+CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	2.191755	ibuprofen
 ```
 
 RDKit equivalent: `Crippen.MolLogP`, `QED.qed`, `sascorer.calculateScore`
@@ -112,10 +111,10 @@ Lipinski allows one violation.
 
 ```console
 $ zchem rules drugs.smi | head -4
-smiles	lipinski	veber	ghose	egan	muegge	lead_like	rule_of_three
-CC(=O)Oc1ccccc1C(=O)O	pass	pass	pass	pass	fail:mol_weight	fail:mol_weight	pass aspirin
-Cn1cnc2c1c(=O)n(C)c(=O)n2C	pass	pass	fail:logp	pass	fail:mol_weight	fail:mol_weight	pass caffeine
-CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	pass	pass	pass	pass	pass	fail:mol_weight	fail:logp,rotatable_bonds ibuprofen
+smiles	lipinski	veber	ghose	egan	muegge	lead_like	rule_of_three	name
+CC(=O)Oc1ccccc1C(=O)O	pass	pass	pass	pass	fail:mol_weight	fail:mol_weight	pass	aspirin
+Cn1cnc2c1c(=O)n(C)c(=O)n2C	pass	pass	fail:logp	pass	fail:mol_weight	fail:mol_weight	pass	caffeine
+CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	pass	pass	pass	pass	pass	fail:mol_weight	fail:logp,rotatable_bonds	ibuprofen
 ```
 
 <!-- zig: examples/zig/descriptors_basic.zig#rules -->
@@ -141,7 +140,7 @@ BCUT2D, Ipc, SPS, the VSA families, ...). NaN is an empty cell.
 $ zchem desc --rdkit drugs.smi | head -1 | cut -f1-8 | tr '\t' ' '
 smiles MaxAbsEStateIndex MaxEStateIndex MinAbsEStateIndex MinEStateIndex qed SPS MolWt
 $ zchem desc --rdkit drugs.smi | head -1 | tr '\t' '\n' | awk 'END{print NR}'
-218
+219
 ```
 
 <!-- zig: examples/zig/descriptors_lists.zig#rdkit -->
@@ -204,7 +203,7 @@ descriptors and the name).
 
 ```console
 $ zchem mordred --3d descriptors_conf.sdf | awk -F'\t' '{print NF}'
-1827
+1828
 1828
 1828
 $ zchem mordred --3d descriptors_conf.sdf | awk -F'\t' 'NR==2{print $1, $NF}'

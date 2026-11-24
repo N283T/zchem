@@ -58,6 +58,10 @@ pub const AtomProp = enum(u8) {
     /// `^n`: hybridization, numbered as in RDKit (1 = sp ... 5 = sp3d2,
     /// 0 = s).
     hybridization,
+    /// 1 when the atom has fewer connections (hydrogens included) than its
+    /// valence, else 0: RDKit's `AtomUnsaturated`, the Molfile `UNS`
+    /// query. No SMARTS primitive; written as `$(*=,#,:*)`.
+    unsaturated,
 };
 
 pub const AtomExpr = union(enum) {

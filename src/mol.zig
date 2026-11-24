@@ -70,6 +70,27 @@ pub const BondDir = enum(u2) { none, up, down };
 /// Double-bond stereo, relative to `Bond.stereo_atoms`.
 pub const BondStereo = enum(u2) { none, cis, trans };
 
+/// Atropisomer stereo of a single bond (hindered rotation, as in RDKit's
+/// `STEREOATROPCW` / `STEREOATROPCCW`), relative to a reference neighbour on
+/// each end: the first neighbour in that end's bond list, the bond itself
+/// left out. Looking along the bond from `begin` to `end`, `cw` means the
+/// reference of `end` is reached from the reference of `begin` by a
+/// clockwise turn of less than 180 degrees (a positive dihedral angle). It
+/// does not depend on which end is `begin`. See `atrop.zig`.
+pub const AtropStereo = enum(u2) {
+    none,
+    cw,
+    ccw,
+
+    pub fn flipped(self: AtropStereo) AtropStereo {
+        return switch (self) {
+            .none => .none,
+            .cw => .ccw,
+            .ccw => .cw,
+        };
+    }
+};
+
 pub const Atom = struct {
     atomic_num: u8 = 0,
     formal_charge: i8 = 0,
@@ -111,6 +132,9 @@ pub const Bond = struct {
     stereo: BondStereo = .none,
     /// Reference neighbours for `stereo`: one attached to `begin`, one to `end`.
     stereo_atoms: [2]AtomIdx = .{ 0, 0 },
+    /// Atropisomer mark of a single bond. Code that removes atoms or bonds
+    /// or reorders bond lists keeps it in step (`atrop.zig`) or clears it.
+    atrop: AtropStereo = .none,
 
     pub fn other(self: Bond, atom: AtomIdx) AtomIdx {
         std.debug.assert(atom == self.begin or atom == self.end);

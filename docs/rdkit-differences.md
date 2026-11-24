@@ -147,6 +147,72 @@ zchem's shuffled output, the chiral volume of the substituents in the
 embedded 3D structure against RDKit's reading of a tetrahedral `@`, InChI
 of that structure, and 2D and 3D Molfile round trips.
 
+### Atropisomers
+
+zchem reads, keeps and writes RDKit's atropisomer marks
+(`STEREOATROPCW` / `STEREOATROPCCW`, `Code/GraphMol/Atropisomers.cpp`) as
+`Bond.atrop` (`atrop.zig`). RDKit refers the mark to the lowest-numbered
+neighbour of each end; zchem to the first neighbour in each end's bond
+list, as for chiral tags, so that it survives renumbering. `cw` is a
+positive dihedral angle between the two references, which is RDKit's CW.
+
+Reading follows RDKit: only a single bond next to a wedge or hash whose
+narrow end is at one of its atoms is a candidate (a Molfile, or CXSMILES
+`wU:`/`wD:`); in 2D the wedged substituents are lifted out of the plane,
+in 3D the geometry decides and the wedge is only a marker, and in CXSMILES
+without coordinates RDKit's convention for wedges without a drawing
+(`getBondDirForAtropisomerNoConf`: the bond's first atom below, the
+lower-numbered substituent on the left) applies. A 3D structure without
+wedges gives no atropisomer, unlike a tetrahedral centre, whose geometry
+zchem always reads: every ortho-substituted biaryl of a 3D file would
+otherwise get a mark. `stereo.cleanup` keeps a mark on a single bond
+between two sp2 atoms (a conjugated nitrogen with a lone pair counts, as
+RDKit's hybridization makes it SP2) with one or two substituents per end,
+outside rings smaller than eight atoms (RDKit's rule), and:
+
+- Deliberately not RDKit: only when on each end the two substituents are
+  in different symmetry classes. RDKit has no such check and keeps a mark
+  on 2,6-dimethylphenyl or on a succinimide nitrogen, where turning the
+  end by 180 degrees gives the same molecule; the mark could then be read
+  either way and canonical output would depend on atom order. Ring ties
+  are not examined further (a mark that is real only relative to another
+  axis through a symmetric ring is dropped too).
+- zchem requires the narrow end of a wedge to be at the end it describes;
+  RDKit's `getBondDir` takes a wedge on a substituent bond whatever its
+  direction, so a wedge RDKit writes on a ring bond for one axis of a
+  terphenyl also changes its reading of the other.
+
+The canonical ranking takes the mark relative to the higher-ranked
+substituent of each end, as for a double bond, so the two atropisomers get
+different canonical CXSMILES and each is independent of atom order. Plain
+SMILES cannot carry the mark. Writers: Molfiles get one wedge per marked
+bond (chosen and read back on the drawing in 2D, a marker in 3D), and
+CXSMILES `wU:`/`wD:` fields, for the drawing or geometry when there are
+coordinates and by RDKit's convention without. CXSMILES bond numbers are
+in parse order (a ring bond at its closing digit), which is what RDKit
+2026.09.2 writes and reads (`_cxsmilesBondIdx`), although its `Mol` numbers
+ring-closure bonds last. A wedge is kept off an end where it would also
+make another single bond between two unsaturated atoms (the C-N bond of an
+anilide) a candidate for RDKit. RDKit's own CXSMILES without coordinates
+refers the marks to the molecule's atom numbers rather than the order it
+writes, so its text means the right atropisomer only for some atom orders;
+zchem reads each text as RDKit reads it. `zchem embed` turns one side of a
+marked bond by 180 degrees when distance geometry gave the other
+atropisomer, and rejects conformers whose geometry does not show the mark.
+Serialized molecules keep the marks behind flag 64. `zchem cip` labels them
+M/P (`AtropisomerBond`), see the known gaps.
+
+`scripts/compare_stereo_extended.py --parts atrop` checks this on RDKit's
+atropisomer test files (`Code/GraphMol/FileParsers/test_data/atropisomers`
+of Release_2026_09_2, extracted to `work/atrop_data/atropisomers`) and on
+generated biaryls, N-aryl amides and imides in both configurations: zchem's
+Mol block and CXSMILES with coordinates, and its canonical CXSMILES of
+RDKit's text without coordinates in four atom orders, read back by RDKit,
+must give the atropisomer of RDKit's reading of the input; zchem's output
+must not depend on the atom order; symmetric cases get no mark; the two
+configurations stay distinct; `zchem embed` gives a conformer RDKit reads
+as the input's atropisomer; `zchem cip` against RDKit's labeler.
+
 ### Bond directions on ring-closure digits
 
 A `/` or `\` may be written before a ring-closure digit at the opening atom,
@@ -3100,6 +3166,47 @@ and always screened with pattern fingerprints (RDKit's `PatternHolder`).
 Hits equal a plain loop of substructure matches for any thread count and
 come back in index order.
 
+**Aromaticity models and graph utilities (`aromaticity_models.zig`,
+`graph.zig`, `zchem aromaticity`, `zchem graph`).**
+`scripts/compare_aromaticity_graph.py` compares them with RDKit 2026.09.2 on
+the 47,624 ordinary organic molecules (no metals, at most 60 heavy atoms) of
+the OpenEye CCD set.
+
+- `aromaticity_models.apply` is `Chem.SetAromaticity` on a sanitized
+  molecule, in place; the readers still use the default model, and `custom`
+  has no counterpart. After `Kekulize(clearAromaticFlags=True)`, the aromatic
+  atoms and bonds of `simple`, `mdl` and `rdkit` equal RDKit's on all of
+  them. `mmff94` equals RDKit's on all but 21 (0.04%): the rule reads the
+  double bonds of the Kekule structure, the two toolkits choose different
+  Kekule structures of large fused systems (indolocarbazoles and the like),
+  and for 20 of them zchem gives RDKit's answer when the same molecule is
+  written in another atom order (the 21st is a system where RDKit's answer
+  itself depends on the atom order). The rings are zchem's relevant cycles
+  and RDKit's the symmetrized SSSR, which differ for 6 of the 47,624
+  molecules; none of those changes an aromatic set of any model.
+- Distance matrices (topological, `1/bond order` weighted, 3D of an
+  RDKit-embedded conformer, 1e8 between fragments), shortest paths (equal
+  length and valid; which of several shortest paths comes out is not
+  RDKit's choice), `FindAllPathsOfLengthN` for N = 2 to 6,
+  `FindAllSubgraphsOfLengthN` for N = 2 to 5, `FindAtomEnvironmentOfRadiusN`
+  for radius 1 to 3, and the number of `FindUniqueSubgraphsOfLengthN` (with
+  zchem's own hash for the discriminator, the classes are the same)
+  agree on every molecule tested (all for distances, 300 conformers, 2,500 for paths, 1,761
+  of at most 30 atoms for the rest). Bond indices are not those of RDKit for
+  molecules with ring closures (RDKit adds the ring-closing bond at a
+  different place), so the script compares bonds by their end atoms; the CLI
+  has `--bond-atoms`. Paths and subgraphs longer than 8 and 16 bonds are not
+  enumerated. Zero-order and dative bonds weigh 1 in the bond-order matrix.
+- Symmetry classes (`CanonicalRankAtoms(breakTies=False)`) give the same
+  partition on all 47,624 molecules. Automorphisms are found by the
+  substructure matcher with the molecule as the query, like
+  `GetSubstructMatches(m, m, uniquify=False)`, so their counts equal RDKit's
+  (two molecules reach the cap of 5,000) and, as there, they ignore stereo
+  and hydrogen counts: the orbit of an atom can join atoms of different
+  symmetry classes (578 molecules, for example tautomeric tetrazoles and
+  triazoles, where the position of the `[nH]` is not part of the match).
+- The ring accessors take a `RingSet`: `relevant` (zchem's rings, every
+  smallest ring where several tie) or `sssr` (the subset chosen as the SSSR).
 **Bounds matrix and constrained embedding (`embed.boundsMatrix`,
 `Options.coord_map`, `distance_constraints`, `torsion_constraints`).** `boundsMatrix` is the matrix the embedder
 uses, not a port of RDKit's `BoundsMatrixBuilder`. Bonds (UFF rest lengths,
@@ -3148,9 +3255,24 @@ between the atoms' centroids during the optimization.
   `ReduceProductToSideChains` or of the enumeration tools built on
   reactions.
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
-- CIP descriptors exist for tetrahedral centres and double bonds only: no
-  M/P for atropisomers, no descriptors for other geometries (allenes get
-  none in RDKit either).
+- CIP descriptors exist for tetrahedral centres, double bonds and
+  atropisomers (M/P) only: no descriptors for other geometries (allenes get
+  none in RDKit either). An atropisomer is not used as an auxiliary
+  descriptor for other units, and on 12 of the 184 inputs of
+  `compare_stereo_extended.py --parts atrop` (RP-6306, ZM374979 and
+  `atropWedgeError.mol` of RDKit's test files: ends whose two substituents
+  are told apart only several bonds out) `zchem cip` gives the opposite
+  M/P to RDKit's labeler; not resolved.
+- Atropisomers: a mark is relative to the bond lists of the bond's two
+  atoms (`atrop.zig`). Copying, hydrogen removal and serialization keep it;
+  code that rebuilds a molecule with atoms or bonds removed clears it
+  (scaffolds, R-groups, standardization, fragmentation, abbreviations,
+  molzip's joining, molecular hashes, reaction file reading and reaction
+  products), so the mark is lost there. Atropisomer bonds in enhanced
+  stereo groups (RDKit's `StereoGroup` bonds, `cleanupAtropisomerStereoGroups`)
+  are not supported: the bond's atoms leave the group and the mark counts
+  as absolute. 2D depictions (`zchem depict`, SVG) draw no atropisomer
+  wedges.
 - An allene mark is relative to the bond lists of its terminals. Hydrogen
   removal and addition and reaction products (`reaction.zig`, which the
   normalizer uses too) keep it in step; other code that cuts bonds at a
@@ -3738,3 +3860,39 @@ from the same SMILES in the same atom order.
   read. A nickname's fragment is joined as `replaceFragments` and `molzip`
   do; the coordinates of the joined fragment are the ones in the file, as
   in RDKit.
+
+## Query Mol blocks
+
+`molfile_query.parseQuery` reads a Mol block with MDL query features as
+RDKit's `MolFromMolBlock` builds the query molecule; the template reader of
+`reaction_mdl.zig` does the reading, so RXN templates and query Mol blocks
+share it. Compared by `scripts/compare_query_features.py` (RDKit's test
+files with query features, generated queries, and zchem's own V2000, V3000
+and SMARTS output read back by RDKit). Differences:
+
+- **Generic groups** (`ARY`, `ALK`, ... as atom symbols or SUP labels) are
+  read as RDKit reads them without `adjustQueryPropertiesWithGenericGroups`:
+  a dummy atom that only matches dummy atoms, the label kept
+  (`QueryMol.labels`). The generic-group matchers are not implemented yet;
+  `zchem match --generic` ignores the labels.
+- **Explicit hydrogens** of the query are not removed (RDKit's `removeHs`
+  on the query molecule); a query with hydrogen atoms then needs hydrogen
+  atoms in the target.
+- **Sanitization** of the query is zchem's (`sanitize` without the valence
+  check); a query RDKit cannot sanitize RDKit does not read, zchem reads
+  with the bond types of the file.
+- **Writing** (`molfile_query.write`): element sets with an MDL form become
+  generic atoms or (NOT) lists of at most ten elements, the counts become
+  `RBC`/`SUB`/`UNS`/hydrogen-count fields, everything else a SMARTSQ data
+  S-group (in V2000 with an `M  SDT` line so that RDKit reads it as a
+  query, which RDKit's own V2000 writer leaves out). Bond tests that are not
+  a type 1 to 9 combined with ring or chain topology (ring counts) cannot be
+  written. Chirality is not written. A V2000 block with aromatic bonds next
+  to query atoms can be one RDKit then fails to kekulize.
+- **Lenient molecules** (`molfile.ParseOptions.query_features = .lenient`):
+  generic atoms and atom lists become dummy atoms without implicit
+  hydrogens and query bonds zero-order bonds. RDKit keeps query atoms on
+  the molecule (a V2000 list keeps its first element as atomic number);
+  its SMILES writer writes them as `*`, as zchem does.
+- Not read: CXSMILES link nodes and variable attachments, the query
+  features of Marvin and CDXML files, `mol_enumerator` from CXSMILES.

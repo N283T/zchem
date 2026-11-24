@@ -408,6 +408,10 @@ fn labelChar(label: zchem.cip.Label) u8 {
         .Z => 'Z',
         .seq_trans => 'e',
         .seq_cis => 'z',
+        .M => 'M',
+        .P => 'P',
+        .m => 'm',
+        .p => 'p',
     };
 }
 

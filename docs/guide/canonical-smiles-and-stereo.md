@@ -100,23 +100,25 @@ RDKit equivalent: `Chem.FindMolChiralCenters(mol, includeUnassigned=True)`,
 
 `zchem cip` writes the CIP descriptor of every stereo mark: `ATOM:LABEL` for
 a centre and `BEGIN-END:LABEL` for a double bond, atoms numbered from 0 in
-input order, then a tab and the input line. The labels are R, S, r, s, E, Z,
+input order, then a tab, the input SMILES and the name. The labels are R, S, r, s, E, Z,
 `e` (seqTrans), `z` (seqCis) and `?` where none could be determined.
 
 ```console
 $ echo 'C/C=C/[C@H](N)C(=O)O' | zchem cip
 3:S 1-2:E	C/C=C/[C@H](N)C(=O)O
 $ printf 'N[C@@H](C)C(=O)O L-alanine\nN[C@H](C)C(=O)O D-alanine\nC[C@H](O)[C@@H](C)O meso-butanediol\n' | zchem cip
-1:S	N[C@@H](C)C(=O)O L-alanine
-1:R	N[C@H](C)C(=O)O D-alanine
-1:S 3:R	C[C@H](O)[C@@H](C)O meso-butanediol
+1:S	N[C@@H](C)C(=O)O	L-alanine
+1:R	N[C@H](C)C(=O)O	D-alanine
+1:S 3:R	C[C@H](O)[C@@H](C)O	meso-butanediol
 ```
 
 This is the hierarchical-digraph algorithm with sequence rules 1a to 6 of
 RDKit's new CIP labeler (`Code/GraphMol/CIPLabeler`), ported function by
 function, including pseudo-asymmetric centres (`r`, `s`). It is not RDKit's
 legacy `_CIPCode`, which `MolFromSmiles` sets and which is a different, less
-accurate algorithm. Axial stereo (allenes, atropisomers) is not implemented.
+accurate algorithm. The labeler has no axial stereo units: allenes and even
+cumulenes keep their configuration through reading, canonical ranking and
+writing, but get no M/P label, and atropisomers are not perceived.
 
 <!-- zig: examples/zig/stereo_canonical.zig#cip -->
 ```zig

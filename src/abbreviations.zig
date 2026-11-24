@@ -385,6 +385,8 @@ fn removeAtoms(mol: *Mol, remove: []const bool) Allocator.Error!void {
             if (r0 == mol_mod.removed_atom or r1 == mol_mod.removed_atom) copy.stereo = .none else copy.stereo_atoms = .{ r0, r1 };
         }
         out.bonds.items[nb] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        out.bonds.items[nb].atrop = .none;
     }
     if (mol.coords) |coords| {
         const kept = try allocator.alloc(mol_mod.Coord, out.numAtoms());

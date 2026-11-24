@@ -22,6 +22,7 @@ const rings_mod = @import("rings.zig");
 const canon = @import("canon.zig");
 const aromaticity = @import("aromaticity.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -301,6 +302,57 @@ fn isPossibleAxis(mol: *const Mol, info: *const RingInfo, axis: allene.Axis) boo
     return true;
 }
 
+/// Whether `atom` is trigonal planar for the purpose of an atropisomer:
+/// three electron domains, or a conjugated atom with a lone pair (the
+/// nitrogen of an amide or an aniline), as RDKit's hybridization makes
+/// both SP2.
+fn isAtropSp2(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
+    const a = mol.atoms.items[atom];
+    if (a.atomic_num <= 1) return false;
+    const td = totalDegree(mol, atom);
+    if (td < 2 or td > 3) return false;
+    const norbs = stericNumber(mol, atom);
+    if (norbs == 3) return true;
+    return norbs == 4 and hasConjugatedBond(mol, conjugated, atom);
+}
+
+/// Drops atropisomer marks on bonds that cannot be atropisomeric: not a
+/// single bond between two sp2 atoms with one or two substituents on each
+/// end, or in a ring smaller than eight atoms (RDKit's
+/// `cleanupAtropisomers` uses the same limit).
+fn removeImpossibleAtropisomers(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocator.Error!void {
+    const conjugated = try allocator.alloc(bool, mol.numBonds());
+    defer allocator.free(conjugated);
+    findConjugatedBonds(mol, conjugated);
+    for (mol.bonds.items, 0..) |*b, i| {
+        if (b.atrop == .none) continue;
+        const bi: BondIdx = @intCast(i);
+        const ok = atrop.isCandidateShape(mol, bi) and
+            isAtropSp2(mol, conjugated, b.begin) and isAtropSp2(mol, conjugated, b.end) and
+            blk: {
+                const size = info.minBondRingSize(bi);
+                break :blk size == 0 or size >= min_ring_size_for_bond_stereo;
+            };
+        if (!ok) b.atrop = .none;
+    }
+}
+
+/// Whether an end of atropisomer bond `bi` has two substituents in the
+/// same class. Deliberately not RDKit: RDKit keeps such a mark (it has no
+/// symmetry check for atropisomers), but rotating the end by 180 degrees
+/// then gives the same molecule, so the mark could be read either way and
+/// canonical output would depend on atom order. Ring ties are not
+/// examined further (a mark could be real relative to another axis
+/// through a symmetric ring); such marks are dropped too.
+fn atropEndsTie(mol: *const Mol, class: []const u32, bi: BondIdx) bool {
+    const e = atrop.ends(mol, bi) orelse return true;
+    for (0..2) |k| {
+        const s = e.second(k) orelse continue;
+        if (class[e.ref(k)] == class[s]) return true;
+    }
+    return false;
+}
+
 /// Ties of an allene: those of the substituents of each terminal.
 fn classifyAxisTies(info: *const RingInfo, mol: *const Mol, class: []const u32, axis: allene.Axis) Ties {
     var result: Ties = .none;
@@ -427,11 +479,12 @@ pub fn cleanupWith(allocator: Allocator, mol: *Mol, options: CleanupOptions) All
 fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Allocator.Error!void {
     var any = false;
     for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
-    for (mol.bonds.items) |b| any = any or b.stereo != .none;
+    for (mol.bonds.items) |b| any = any or b.stereo != .none or b.atrop != .none;
     if (!any) return;
 
     const info = try mol.ringInfo();
     try removeImpossibleCentersOpt(allocator, mol, info, options);
+    if (atrop.hasAny(mol)) try removeImpossibleAtropisomers(allocator, mol, info);
 
     // Double bonds in small rings have only one possible geometry, and each
     // end needs one or two substituents.
@@ -494,6 +547,10 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
             }
         }
         for (mol.bonds.items, 0..) |*b, i| {
+            if (b.atrop != .none and atropEndsTie(mol, class, @intCast(i))) {
+                b.atrop = .none;
+                changed = true;
+            }
             if (b.stereo == .none) continue;
             const bi: BondIdx = @intCast(i);
             const ta = try classifyTies(allocator, mol, info, class, b.begin, bi);

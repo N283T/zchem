@@ -964,6 +964,10 @@ fn cipText(label: zchem.cip.Label) ?[]const u8 {
         .Z => "Z",
         .seq_trans => "e",
         .seq_cis => "z",
+        .M => "M",
+        .P => "P",
+        .m => "m",
+        .p => "p",
     };
 }
 

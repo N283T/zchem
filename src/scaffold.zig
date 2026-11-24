@@ -70,6 +70,8 @@ pub fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool)
             if (copy.stereo != .none) copy.stereo_atoms = .{ map[refs[0]], map[refs[1]] };
         }
         out.bonds.items[nb] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        out.bonds.items[nb].atrop = .none;
     }
     if (mol.coords) |coords| {
         const kept = try allocator.alloc(mol_mod.Coord, out.numAtoms());

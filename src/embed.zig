@@ -48,6 +48,7 @@ const stereo = @import("stereo.zig");
 const topological = @import("topological.zig");
 const coord_stereo = @import("coord_stereo.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 const rings = @import("rings.zig");
 const uff = @import("forcefield/uff.zig");
 const mmff = @import("forcefield/mmff.zig");
@@ -2325,7 +2326,15 @@ fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coor
     var any = false;
     for (atoms) |a| {
         any = any or mol.atoms.items[a].chiral_tag != .none;
-        for (mol.bondsOf(a)) |bi| any = any or mol.bonds.items[bi].order == .double;
+        for (mol.bondsOf(a)) |bi| {
+            const b = mol.bonds.items[bi];
+            any = any or b.order == .double;
+            // Atropisomers: the dihedral of the references, as a reader of
+            // the 3D structure takes it.
+            if (b.atrop != .none and b.begin == a) {
+                if (atrop.fromPositions(mol, bi, coords, .{ 0, 0 }) != b.atrop) return false;
+            }
+        }
     }
     if (!any) return true;
 
@@ -2379,6 +2388,58 @@ fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coor
         }
     }
     return true;
+}
+
+/// Gives every marked atropisomer bond of the fragment its configuration:
+/// distance geometry has no term for it, so where the embedded structure
+/// shows the other one, the side of the bond with fewer atoms is turned by
+/// 180 degrees about the bond. A bond in a ring cannot be turned that way;
+/// `stereoMatches` rejects such a conformer and the next attempt tries again.
+fn turnAtropisomers(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coords: []Coord) Allocator.Error!void {
+    for (atoms) |a| {
+        for (mol.bondsOf(a)) |bi| {
+            const b = mol.bonds.items[bi];
+            if (b.atrop == .none or b.begin != a) continue;
+            const got = atrop.fromPositions(mol, bi, coords, .{ 0, 0 }) orelse continue;
+            if (got == b.atrop) continue;
+            // The atoms reached from `end` without crossing the bond.
+            const side = try arena.alloc(bool, mol.numAtoms());
+            @memset(side, false);
+            var queue: std.ArrayList(AtomIdx) = .empty;
+            try queue.append(arena, b.end);
+            side[b.end] = true;
+            var ring = false;
+            var head: usize = 0;
+            while (head < queue.items.len) : (head += 1) {
+                const cur = queue.items[head];
+                for (mol.bondsOf(cur)) |nb| {
+                    if (nb == bi) continue;
+                    const nbr = mol.neighbor(cur, nb);
+                    if (nbr == b.begin) ring = true;
+                    if (side[nbr]) continue;
+                    side[nbr] = true;
+                    try queue.append(arena, nbr);
+                }
+            }
+            if (ring) continue;
+            const n_side = queue.items.len;
+            const pivot = if (2 * n_side <= atoms.len) b.end else b.begin;
+            const other = b.other(pivot);
+            const origin = coords[pivot];
+            const axis = unit3(sub3(coords[other], origin));
+            for (atoms) |x| {
+                if (side[x] != (pivot == b.end) or x == pivot) continue;
+                // A half turn: v -> 2 (v . u) u - v.
+                const v = sub3(coords[x], origin);
+                const d = dot3(v, axis);
+                coords[x] = .{
+                    origin[0] + 2 * d * axis[0] - v[0],
+                    origin[1] + 2 * d * axis[1] - v[1],
+                    origin[2] + 2 * d * axis[2] - v[2],
+                };
+            }
+        }
+    }
 }
 
 /// Whether the three neighbours of `atom` are arranged as its chirality tag
@@ -2519,6 +2580,7 @@ fn embedFragment(
             },
         }
         for (atoms, 0..) |a, i| coords[a] = pos[3 * i ..][0..3].*;
+        try turnAtropisomers(scratch, topo.mol, atoms, coords);
         if (!geometrySane(topo, atoms, coords)) {
             diag.failed_geometry += 1;
             continue;

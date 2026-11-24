@@ -468,6 +468,9 @@ def zchem_rgd(
     out = run_zchem(zchem, ["rgd", core_smi], lines)
     header = out[0].split("\t")
     labels = header[1:]
+    # The last header cell names the input's name column (the marker).
+    if labels and labels[-1] == "name":
+        labels.pop()
     rows: list[dict | None] = []
     for ln in out[1:]:
         fields = ln.split("\t")

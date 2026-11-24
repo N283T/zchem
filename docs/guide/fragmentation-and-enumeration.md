@@ -109,17 +109,17 @@ leave fragments smaller than N atoms.
 
 ```console
 $ zchem brics drugs.smi
-[1*]C(C)=O [16*]c1ccccc1[16*] [3*]O[3*] [6*]C(=O)O aspirin
-Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine
-[16*]c1ccc([16*])cc1 [8*]CC(C)C [8*][C@H](C)C(=O)O ibuprofen
-[1*]C(C)=O [16*]c1ccc(O)cc1 [5*]N[5*] paracetamol
-C[C@H](N)C(=O)O alanine
-[16*]c1ccccc1O [6*]C(=O)O salicylic_acid
-c1ccccc1 benzene
-CCO ethanol
+[1*]C(C)=O [16*]c1ccccc1[16*] [3*]O[3*] [6*]C(=O)O	aspirin
+Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
+[16*]c1ccc([16*])cc1 [8*]CC(C)C [8*][C@H](C)C(=O)O	ibuprofen
+[1*]C(C)=O [16*]c1ccc(O)cc1 [5*]N[5*]	paracetamol
+C[C@H](N)C(=O)O	alanine
+[16*]c1ccccc1O [6*]C(=O)O	salicylic_acid
+c1ccccc1	benzene
+CCO	ethanol
 $ zchem brics --break drugs.smi | head -2
-[1*]C(C)=O.[16*]c1ccccc1[16*].[3*]O[3*].[6*]C(=O)O aspirin
-Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine
+[1*]C(C)=O.[16*]c1ccccc1[16*].[3*]O[3*].[6*]C(=O)O	aspirin
+Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
 $ echo 'c1ccccc1CC' | zchem brics --single-pass
 CCc1ccccc1 [16*]c1ccccc1 [8*]CC
 ```
@@ -143,13 +143,13 @@ with `*` for the cut bonds:
 
 ```console
 $ zchem recap drugs.smi | head -4
-*C(=O)c1ccccc1* *C(C)=O *O *Oc1ccccc1C(*)=O aspirin
- caffeine
-*C(=O)[C@@H](C)c1ccc(cc1)CC(C)C *O ibuprofen
-*C(C)=O *Nc1ccc(O)cc1 paracetamol
+*C(=O)c1ccccc1* *C(C)=O *O *Oc1ccccc1C(*)=O	aspirin
+	caffeine
+*C(=O)[C@@H](C)c1ccc(cc1)CC(C)C *O	ibuprofen
+*C(C)=O *Nc1ccc(O)cc1	paracetamol
 $ zchem recap --all drugs.smi | head -2
-*C(=O)c1ccccc1* *C(=O)c1ccccc1OC(C)=O *C(C)=O *O *Oc1ccccc1C(*)=O *Oc1ccccc1C(=O)O *c1ccccc1C(=O)O aspirin
- caffeine
+*C(=O)c1ccccc1* *C(=O)c1ccccc1OC(C)=O *C(C)=O *O *Oc1ccccc1C(*)=O *Oc1ccccc1C(=O)O *c1ccccc1C(=O)O	aspirin
+	caffeine
 ```
 
 <!-- zig: examples/zig/fragments_scaffolds.zig#recap -->
@@ -200,20 +200,20 @@ and replaces the side chains by dummies, `delete` removes every match, and
 
 ```console
 $ zchem replace core 'c1ccccc1' fragments_series.smi
-[1*]C(=O)NCC.[2*]C amide_methyl
-[1*]C(=O)NCC.[2*]Cl amide_chloro
-[1*]C(=O)NC.[2*]OC amide_methoxy
-[1*]C(=O)NCCO amide_hydroxyethyl
-[1*]CC unrelated
+[1*]C(=O)NCC.[2*]C	amide_methyl
+[1*]C(=O)NCC.[2*]Cl	amide_chloro
+[1*]C(=O)NC.[2*]OC	amide_methoxy
+[1*]C(=O)NCCO	amide_hydroxyethyl
+[1*]CC	unrelated
 $ zchem replace sidechains 'c1ccccc1' fragments_series.smi | head -2
-[1*]c1ccc([2*])cc1 amide_methyl
-[1*]c1ccc([2*])cc1 amide_chloro
+[1*]c1ccc([2*])cc1	amide_methyl
+[1*]c1ccc([2*])cc1	amide_chloro
 $ zchem replace delete 'C(=O)N' fragments_series.smi | head -2
-CC.Cc1ccccc1 amide_methyl
-CC.Clc1ccccc1 amide_chloro
+CC.Cc1ccccc1	amide_methyl
+CC.Clc1ccccc1	amide_chloro
 $ zchem replace substructs --with 'S(=O)(=O)N' 'C(=O)N' fragments_series.smi | head -2
-CC.Cc1ccc(cc1)S(N)(=O)=O amide_methyl
-CC.NS(=O)(=O)c1ccc(Cl)cc1 amide_chloro
+CC.Cc1ccc(cc1)S(N)(=O)=O	amide_methyl
+CC.NS(=O)(=O)c1ccc(Cl)cc1	amide_chloro
 ```
 
 A molecule the core does not match writes nothing for `core` (`echo CCO |
@@ -240,24 +240,24 @@ RDKit equivalent: `Chem.ReplaceCore`, `ReplaceSidechains`,
 `rgd CORE FILE` decomposes the molecules of the file around one core
 (SMILES, or SMARTS with `--smarts`, where `[*:n]` marks attachment points).
 It writes a header line and, for each molecule, its core and R groups, then
-the rest of the input line; a molecule the core does not match gets empty
+the name; a molecule the core does not match gets empty
 fields.
 
 ```console
 $ zchem rgd 'c1ccccc1C(=O)N' fragments_series.smi
-Core	R1	R2
-[*:1]NC(=O)c1ccc([*:2])cc1	[*:1]CC	[*:2]C amide_methyl
-[*:1]NC(=O)c1ccc([*:2])cc1	[*:1]CC	[*:2]Cl amide_chloro
-[*:1]NC(=O)c1ccc([*:2])cc1	[*:1]C	[*:2]OC amide_methoxy
-[*:1]NC(=O)c1ccc([*:2])cc1	[*:1]CCO	[*:2][H] amide_hydroxyethyl
-		 unrelated
+Core	R1	R2	name
+[*:1]NC(=O)c1ccc([*:2])cc1	[*:1]CC	[*:2]C	amide_methyl
+[*:1]NC(=O)c1ccc([*:2])cc1	[*:1]CC	[*:2]Cl	amide_chloro
+[*:1]NC(=O)c1ccc([*:2])cc1	[*:1]C	[*:2]OC	amide_methoxy
+[*:1]NC(=O)c1ccc([*:2])cc1	[*:1]CCO	[*:2][H]	amide_hydroxyethyl
+			unrelated
 $ zchem rgd --smarts 'c1ccc([*:1])cc1C(=O)N[*:2]' fragments_series.smi
-Core	R2	R3
-[*:2]NC(=O)c1ccc([*:3])cc1	[*:2]CC	[*:3]C amide_methyl
-[*:2]NC(=O)c1ccc([*:3])cc1	[*:2]CC	[*:3]Cl amide_chloro
-[*:2]NC(=O)c1ccc([*:3])cc1	[*:2]C	[*:3]OC amide_methoxy
-[*:2]NC(=O)c1ccc([*:3])cc1	[*:2]CCO	[*:3][H] amide_hydroxyethyl
-		 unrelated
+Core	R2	R3	name
+[*:2]NC(=O)c1ccc([*:3])cc1	[*:2]CC	[*:3]C	amide_methyl
+[*:2]NC(=O)c1ccc([*:3])cc1	[*:2]CC	[*:3]Cl	amide_chloro
+[*:2]NC(=O)c1ccc([*:3])cc1	[*:2]C	[*:3]OC	amide_methoxy
+[*:2]NC(=O)c1ccc([*:3])cc1	[*:2]CCO	[*:3][H]	amide_hydroxyethyl
+			unrelated
 ```
 
 A hydrogen R group is written `[*:2][H]`; a label that is hydrogen in every
@@ -291,17 +291,17 @@ the README ("Validation") gives the measured agreement.
 
 `mmpa` writes one line per way of cutting one to three acyclic single bonds
 (RDKit's `rdMMPA.FragmentMol`): the core (empty for a single cut), then the
-side chains, with `[*:n]` attachment points, then the rest of the input line.
+side chains, with `[*:n]` attachment points, then the name.
 
 ```console
 $ zchem mmpa drugs.smi | head -5
-	[*:1]C.[*:1]C(=O)Oc1ccccc1C(=O)O aspirin
-[*:1]C(=O)O[*:2]	[*:1]C.[*:2]c1ccccc1C(=O)O aspirin
-[*:1]C(=O)Oc1ccccc1[*:2]	[*:1]C.[*:2]C(=O)O aspirin
-	[*:1]OC(C)=O.[*:1]c1ccccc1C(=O)O aspirin
-[*:1]c1ccccc1[*:2]	[*:1]C(=O)O.[*:2]OC(C)=O aspirin
+	[*:1]C.[*:1]C(=O)Oc1ccccc1C(=O)O	aspirin
+[*:1]C(=O)O[*:2]	[*:1]C.[*:2]c1ccccc1C(=O)O	aspirin
+[*:1]C(=O)Oc1ccccc1[*:2]	[*:1]C.[*:2]C(=O)O	aspirin
+	[*:1]OC(C)=O.[*:1]c1ccccc1C(=O)O	aspirin
+[*:1]c1ccccc1[*:2]	[*:1]C(=O)O.[*:2]OC(C)=O	aspirin
 $ echo 'CCc1ccccc1 x' | zchem mmpa --min-cuts 2 --max-cuts 2
-[*:1]C[*:2]	[*:1]C.[*:2]c1ccccc1 x
+[*:1]C[*:2]	[*:1]C.[*:2]c1ccccc1	x
 $ echo 'c1ccccc1OC' | zchem mmpa --pattern '[#6]-!@[#8]'
 	[*:1]C.[*:1]Oc1ccccc1
 [*:1]O[*:2]	[*:1]C.[*:2]c1ccccc1

@@ -122,6 +122,8 @@ pub fn extract(allocator: Allocator, mol: *const Mol, keep: []const bool, drop_b
         copy.begin = map[b.begin];
         copy.end = map[b.end];
         out.bonds.items[nb] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        out.bonds.items[nb].atrop = .none;
         new_bond[bi] = nb;
     }
     const cut_bond = try allocator.alloc(BondIdx, cuts.len);
@@ -139,6 +141,8 @@ pub fn extract(allocator: Allocator, mol: *const Mol, keep: []const bool, drop_b
         copy.dir = b.dir;
         copy.is_aromatic = if (c.order == null) b.is_aromatic else order == .aromatic;
         out.bonds.items[nb] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        out.bonds.items[nb].atrop = .none;
         cb.* = nb;
     }
 
@@ -745,6 +749,8 @@ fn replaceMatches(allocator: Allocator, mol: *Mol, raw: *const substructure.Matc
             copy.end += base;
             if (copy.stereo != .none) copy.stereo_atoms = .{ copy.stereo_atoms[0] + base, copy.stereo_atoms[1] + base };
             work.bonds.items[nb] = copy;
+            // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+            work.bonds.items[nb].atrop = .none;
         }
         const first = m[0];
         for (mol.bondsOf(first)) |bi| {

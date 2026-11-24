@@ -110,6 +110,20 @@ pub const AtomInfo = struct {
     /// Molfile inversion/retention flag (1 inverted, 2 retained).
     inversion: u8 = 0,
     exact_change: bool = false,
+    /// Molfile query properties as written, kept for `molfile_query` (the
+    /// reaction code does not use them): ring bond count (`M  RBC`,
+    /// `RBCNT`), substitution count (`M  SUB`, `SUBST`), unsaturation
+    /// (`M  UNS`, `UNSAT`), a hydrogen count of zero (V2000 `1`, V3000
+    /// `HCOUNT=-1`), and whether the block was V3000 (the counts differ
+    /// in meaning at the top of their range).
+    mdl_rbc: i8 = 0,
+    mdl_subst: i8 = 0,
+    mdl_unsat: bool = false,
+    mdl_h0: bool = false,
+    mdl_v3000: bool = false,
+    /// Generic-group label of a dummy atom (`ARY`, `ALK`, ...): an atom
+    /// symbol of the file or the label of a superatom S-group.
+    label: ?[]const u8 = null,
 };
 
 /// RDKit's description of the root of a bond query.
@@ -454,6 +468,8 @@ pub fn subTemplate(a: Allocator, t: *const Template, keep: []const bool) Allocat
         copy.end = new_index[b.end];
         if (b.stereo != .none) copy.stereo_atoms = .{ new_index[b.stereo_atoms[0]], new_index[b.stereo_atoms[1]] };
         mol.bonds.items[nb] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        mol.bonds.items[nb].atrop = .none;
         try bonds.append(a, t.bonds[bi]);
     }
     // Chirality tags refer to the order of an atom's bonds; keep it when
@@ -1402,6 +1418,8 @@ fn writeAtomExpr(a: Allocator, out: *std.ArrayList(u8), q: *const Query, e: Expr
                 .isotope => "",
                 .radical_electrons => "",
                 .hybridization => "^",
+                // Not produced by reaction templates.
+                .unsaturated => "",
             };
             if (r.prop == .charge and r.min == r.max) {
                 try out.print(a, "{s}{d}", .{ if (r.min >= 0) "+" else "-", @abs(r.min) });

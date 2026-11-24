@@ -33,16 +33,22 @@ pub const valence = @import("valence.zig");
 pub const rings = @import("rings.zig");
 pub const kekulize = @import("kekulize.zig");
 pub const aromaticity = @import("aromaticity.zig");
+pub const aromaticity_models = @import("aromaticity_models.zig");
+pub const graph = @import("graph.zig");
 pub const canon = @import("canon.zig");
 pub const stereo = @import("stereo.zig");
 pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
 pub const coord_stereo = @import("coord_stereo.zig");
+pub const atrop = @import("atrop.zig");
 pub const depict = @import("depict.zig");
 /// Depictions that follow a reference, and straightening (`depict_align.zig`).
 pub const depict_align = @import("depict_align.zig");
 pub const molfile = @import("molfile.zig");
 pub const sdf = @import("sdf.zig");
+/// Query molecules from Mol blocks and back (`molfile_query.zig`).
+pub const molfile_query = @import("molfile_query.zig");
+pub const generic_groups = @import("generic_groups.zig");
 pub const query = @import("query.zig");
 pub const smarts = @import("smarts.zig");
 pub const smarts_writer = @import("smarts_writer.zig");
@@ -91,6 +97,12 @@ pub const rascal = @import("rascal.zig");
 pub const fraggle = @import("fraggle.zig");
 pub const substruct_library = @import("substruct_library.zig");
 pub const diversity = @import("diversity.zig");
+/// Featurization of molecule files into dense matrices (spec strings, NumPy output).
+pub const featurize = @import("featurize.zig");
+/// Train/validation/test and k-fold splits of datasets.
+pub const dataset_split = @import("dataset_split.zig");
+/// Duplicates, filters and summaries of molecule datasets.
+pub const dataset = @import("dataset.zig");
 pub const filter_catalog = @import("filter_catalog.zig");
 pub const sascore = @import("sascore.zig");
 pub const npscore = @import("npscore.zig");
@@ -273,6 +285,9 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
         } else if (applied.wedges) |w| {
             try coord_stereo.assignChiralTagsFromWedges(allocator, &m, w);
         }
+        if (applied.wedges) |w| coord_stereo.assignAtropisomers(&m, w);
+    } else if (applied.plain_wedges) |w| {
+        cxsmiles.applyAtropWedgesNoCoords(&m, w);
     }
     if (applied.wedges) |w| cxsmiles.applyWavyBonds(&m, w);
     if (options.remove_hs) try hydrogens.removeHs(&m);
