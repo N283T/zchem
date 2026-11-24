@@ -3704,3 +3704,39 @@ from the same SMILES in the same atom order.
   read. A nickname's fragment is joined as `replaceFragments` and `molzip`
   do; the coordinates of the joined fragment are the ones in the file, as
   in RDKit.
+
+## Query Mol blocks
+
+`molfile_query.parseQuery` reads a Mol block with MDL query features as
+RDKit's `MolFromMolBlock` builds the query molecule; the template reader of
+`reaction_mdl.zig` does the reading, so RXN templates and query Mol blocks
+share it. Compared by `scripts/compare_query_features.py` (RDKit's test
+files with query features, generated queries, and zchem's own V2000, V3000
+and SMARTS output read back by RDKit). Differences:
+
+- **Generic groups** (`ARY`, `ALK`, ... as atom symbols or SUP labels) are
+  read as RDKit reads them without `adjustQueryPropertiesWithGenericGroups`:
+  a dummy atom that only matches dummy atoms, the label kept
+  (`QueryMol.labels`). The generic-group matchers are not implemented yet;
+  `zchem match --generic` ignores the labels.
+- **Explicit hydrogens** of the query are not removed (RDKit's `removeHs`
+  on the query molecule); a query with hydrogen atoms then needs hydrogen
+  atoms in the target.
+- **Sanitization** of the query is zchem's (`sanitize` without the valence
+  check); a query RDKit cannot sanitize RDKit does not read, zchem reads
+  with the bond types of the file.
+- **Writing** (`molfile_query.write`): element sets with an MDL form become
+  generic atoms or (NOT) lists of at most ten elements, the counts become
+  `RBC`/`SUB`/`UNS`/hydrogen-count fields, everything else a SMARTSQ data
+  S-group (in V2000 with an `M  SDT` line so that RDKit reads it as a
+  query, which RDKit's own V2000 writer leaves out). Bond tests that are not
+  a type 1 to 9 combined with ring or chain topology (ring counts) cannot be
+  written. Chirality is not written. A V2000 block with aromatic bonds next
+  to query atoms can be one RDKit then fails to kekulize.
+- **Lenient molecules** (`molfile.ParseOptions.query_features = .lenient`):
+  generic atoms and atom lists become dummy atoms without implicit
+  hydrogens and query bonds zero-order bonds. RDKit keeps query atoms on
+  the molecule (a V2000 list keeps its first element as atomic number);
+  its SMILES writer writes them as `*`, as zchem does.
+- Not read: CXSMILES link nodes and variable attachments, the query
+  features of Marvin and CDXML files, `mol_enumerator` from CXSMILES.

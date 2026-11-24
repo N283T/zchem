@@ -1400,6 +1400,8 @@ fn smartsCommand(cli: *Cli) !u8 {
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--smarts")) {
             from_smarts = true;
+        } else if (std.mem.eql(u8, option, "--from-mol")) {
+            return @import("cli_query.zig").smartsFromMol(cli.init, try cli.value("file", option), cli.stdout, cli.stderr);
         } else if (std.mem.eql(u8, option, "--adjust")) {
             const text = try cli.value("parameters", option);
             const spec = if (std.mem.eql(u8, text, "default")) "" else text;
@@ -2344,6 +2346,9 @@ fn parsePattern(gpa: std.mem.Allocator, text: []const u8, as_smiles: ?SmilesDial
 }
 
 fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
+    for (args) |arg| {
+        if (std.mem.eql(u8, arg, "--query-mol")) return @import("cli_query.zig").match(init, args, stdout, stderr);
+    }
     const arena = init.arena.allocator();
     var options: zchem.MatchOptions = .{};
     var count = false;
