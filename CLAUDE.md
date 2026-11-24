@@ -437,6 +437,21 @@ as relevant.
 - `scripts/compare_ccd.py` — `zchem ccd` against ccd2rdmol + RDKit and the
   InChI stored in the CCD
 - `docs/rdkit-differences.md` — where zchem disagrees with RDKit and why
+- `src/protonation.zig` — protonation states at a pH range after
+  Dimorphite-DL 2.1.0: `Model` (site table
+  `src/protonation_data/site_substructures.smarts`, Dimorphite's file, and
+  its neutralization rules), `enumerate`, `findSites`; CLI `zchem protonate`
+- `src/selfies.zig` — SELFIES after the selfies package 2.2.0 (default
+  constraints): `encode`/`encodeSmiles` (Kekule SMILES), `decode`/
+  `decodeToSmiles` (the package's SMILES text), `splitTokens`,
+  `lenTokens`, `alphabetFrom`, `semanticRobustAlphabet`; CLI `zchem
+  selfies`, `zchem convert --in/--out selfies`
+- `src/deepsmiles.zig` — DeepSMILES after the deepsmiles package (text
+  level, rings and branches); CLI `zchem deepsmiles`.
+  `src/cli_encodings.zig` holds the three commands
+- `scripts/compare_protonation_selfies.py` — all three against the Python
+  packages; `docs/other-tools-differences.md` — where zchem differs from
+  tools other than RDKit and why
 - `src/smiles_writer.zig` options beyond canonical SMILES: `kekule`,
   `all_bonds_explicit`, `all_hs_explicit`, `rooted_at_atom`, `atoms` /
   `bonds` (`MolFragmentToSmiles`), `shuffle_seed` (`doRandom`);
@@ -981,6 +996,23 @@ at 0, and so must `differ` for `smarts`, every `adjust[...]` line and
 (the input reading difference of `compare_rdkit.py`) and `linkers_rd_error`
 (RDKit's own invariant checks fail); see "Writers, query adjustment and
 abbreviations" in `docs/rdkit-differences.md`.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_protonation_selfies.py work/ccd_openeye.smi --protonation-sample 0
+```
+
+Protonation states against Dimorphite-DL 2.1.0 (three pH windows), SELFIES
+against selfies 2.2.0 and DeepSMILES against deepsmiles 1.0.1, on the
+organic CCD molecules (about eight minutes with every molecule for the
+protonation part; the default `--protonation-sample 10000` takes two).
+Protonation (whole set): `differ` is 906/905/905, of which 900 per window
+are `rdkit_stereo_hydrogen`; the five or six others are the atom-order ties
+listed in the document, and a new one needs a look. `order` must stay at 0. SELFIES: (a) and (c)
+may only fail the one iodine that exceeds its capacity, (b) none, (d) 0
+text differences and 0 unreadable. DeepSMILES: `differ` 0, `refuses` 25
+(rings outside the path, which the package encodes wrongly), decoding 0
+differences. See `docs/other-tools-differences.md`.
 
 ## Conventions
 
