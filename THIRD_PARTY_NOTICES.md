@@ -662,3 +662,9 @@ SOFTWARE.
 
 E3FP ([keiserlab/e3fp](https://github.com/keiserlab/e3fp), LGPL-3.0) was
 cloned as a reference but nothing of it is used or ported yet.
+
+`src/forcefield/constraints.zig` is a port of RDKit's `Code/ForceField`
+`DistanceConstraint.cpp`, `AngleConstraint.cpp`, `TorsionConstraint.cpp` and
+`PositionConstraint.cpp` and of the fixed points of `ForceField.cpp` (BSD
+3-clause licence, above). `src/forcefield/lbfgs.zig` follows Nocedal and
+Wright, "Numerical Optimization" (2nd ed.), algorithms 7.4, 3.5 and 3.6.

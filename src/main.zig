@@ -788,6 +788,9 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "dclv")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, true);
     if (std.mem.eql(u8, name, "scaffold-tree") or std.mem.eql(u8, name, "rings") or std.mem.eql(u8, name, "ifg"))
         return @import("cli_scaffold_tree.zig").run(init, name, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "conformers")) return @import("cli_conformers.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "torsion-scan")) return @import("cli_conformers.zig").torsionScan(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "rotor-search")) return @import("cli_conformers.zig").rotorSearch(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {

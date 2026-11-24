@@ -2875,6 +2875,56 @@ and `FeatMapUtils.py`, with these departures:
   exactly. The reader keeps RDKit's quirks (a backslash continuation keeps
   the backslash, a keyword with several `=` uses the first two parts).
 
+### Conformer tools (constraints, L-BFGS, scans, ensembles)
+
+`scripts/compare_conformers.py` (RDKit 2026.09.2; ordinary organic molecules
+of the OpenEye CCD set with at most 40 heavy atoms, ETKDG geometries).
+
+- Constraints (`forcefield/constraints.zig`) are ports of RDKit's
+  `ForceField` distance, angle, torsion and position constraints and fixed
+  points, with RDKit's energies and gradients. On 60 molecules for each of
+  five constraint types and both force fields the energy at the input
+  coordinates agrees to 5e-7 kcal/mol and at zchem's minimized coordinates
+  (rounded to 4 decimals by the Molfile) to 1e-4 for distances, positions
+  and fixed atoms and 1e-2 for angles and torsions, except where a
+  constraint forces atoms into
+  a clash (UFF van der Waals terms of 10^3 to 10^11 kcal/mol, where 4
+  decimals of the coordinates change the energy). Constrained quantities
+  after minimization agree with RDKit's. Where the constraint asks for what
+  the molecule cannot do (a ring torsion turned by 120 degrees, a
+  bonded atom pair pulled 0.6 A) the two minimizers end in different
+  states.
+- L-BFGS (`forcefield/lbfgs.zig`, `bfgs.Options.method = .lbfgs`) is not in
+  RDKit. It is a two-loop recursion with a strong-Wolfe line search and
+  reaches a minimum of the same field as the dense BFGS port, but
+  not the same minimum from an unminimized start: of 560 molecules, 6 to
+  10% end in a lower and 4 to 8% in a higher minimum (the gradient
+  threshold is the same). It takes about three times the iterations and
+  1.2 to 1.6 times the time of dense BFGS up to 150 atoms, where the force
+  field costs more than the inverse Hessian; it is there for memory (linear
+  in the number of coordinates), and dense BFGS stays the default.
+- Torsion scans (`conformers.torsionScan`, `zchem torsion-scan`) follow
+  the scan one writes with RDKit: turn the dihedral
+  (`SetDihedralDeg`), add `MMFFAddTorsionConstraint(a, a, 100)`, minimize
+  from the previous point. 99 of 105 scans (butane, biphenyl, 1,2-dichloroethane,
+  an ester, benzamide and 100 random rotatable bonds, 37 points) agree with
+  RDKit's profile to 0.1 kcal/mol (median of the largest difference 0.0000,
+  90th percentile 0.0001); the other six land in a different basin at one
+  point (up to 12 kcal/mol) and stay there, as scans started from
+  the previous point do.
+- RMSD matrices equal `GetBestRMS` (heavy atoms, symmetry,
+  `symmetrizeConjugatedTerminalGroups`) to 2e-6 over 1,680 pairs; the
+  symmetries are limited to 100,000 maps (RDKit: 1,000,000). Butina clusters
+  of the matrix equal `rdkit.ML.Cluster.Butina` for 60 of 60 molecules. A
+  cluster's representative is its member of lowest energy (RDKit has no
+  such function). Boltzmann weights use k = 0.0019872041 kcal/(mol K) and
+  agree with numpy to 2e-16.
+- The rotor search (`conformers.rotorSearch`) has no RDKit counterpart.
+  Rotatable bonds are those of `descriptors.rotatableBondCount` (RDKit's
+  strict definition: no terminal, CH3, CF3, tert-butyl, amide-like or ring
+  bonds). Conformers are deduplicated by RMSD without reflection, so two
+  mirror-image gauche conformers of an achiral chain stay as two.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no

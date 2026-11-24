@@ -488,6 +488,14 @@ as relevant.
 - `scripts/compare_fragmentation.py` — differential test of `brics`,
   `recap` and `stereoisomers` against RDKit on organic molecules, with an
   atom-order check
+- `src/forcefield/constraints.zig`, `src/forcefield/lbfgs.zig` — RDKit's
+  distance, angle, torsion and position constraints and fixed atoms as extra
+  terms of a UFF or MMFF `ForceField` (`field.constraints`), and an L-BFGS
+  minimizer selected with `bfgs.Options.method`; `src/conformers.zig` —
+  RMSD/TFD matrices, clusters, Boltzmann weights, SD sets, rotors, torsion
+  scans, rotor search, refinement; CLI in `src/cli_conformers.zig`
+- `scripts/compare_conformers.py` — constraints, L-BFGS, torsion scans and
+  RMSD matrices against RDKit
 - `src/cip.zig` — CIP descriptors (R/S, r/s, E/Z): port of RDKit's new
   labeler (`Code/GraphMol/CIPLabeler`), one hierarchical digraph per stereo
   mark, sequence rules 1a to 6
