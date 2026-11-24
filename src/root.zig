@@ -120,6 +120,9 @@ pub const resonance = @import("resonance.zig");
 pub const molhash = @import("molhash.zig");
 pub const reghash = @import("reghash.zig");
 pub const json = @import("json.zig");
+/// Parallel batch processing with results in input order: a worker pool on
+/// `std.Io`, per-worker arenas and a chunked line-streaming driver.
+pub const parallel = @import("parallel.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
