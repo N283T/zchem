@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>zchem in the browser</title>
+<style>
+  :root {
+    --bg: #f7f7f5;
+    --panel: #ffffff;
+    --text: #1d1f22;
+    --muted: #666b73;
+    --line: #dcdcd6;
+    --accent: #1f6feb;
+    --accent-text: #ffffff;
+    --error: #b42318;
+    --error-bg: #fdecea;
+    --ok: #1a7f37;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171a;
+      --panel: #1e2125;
+      --text: #e6e7e9;
+      --muted: #9aa0a8;
+      --line: #33373d;
+      --accent: #5b9dff;
+      --accent-text: #0b1220;
+      --error: #ff8a80;
+      --error-bg: #3a1d1b;
+      --ok: #56d364;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 1040px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.4rem; margin: 8px 0 2px; }
+  h2 { font-size: 1rem; margin: 0 0 8px; }
+  p.lead { margin: 0 0 16px; color: var(--muted); }
+  .grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
+  @media (min-width: 820px) {
+    .grid { grid-template-columns: 1fr 1fr; }
+    .wide { grid-column: 1 / -1; }
+  }
+  section.card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px;
+    min-width: 0;
+  }
+  label { display: block; font-size: 0.85rem; color: var(--muted); margin: 0 0 4px; }
+  input[type=text], select, textarea {
+    width: 100%;
+    font: inherit;
+    color: inherit;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  input[type=text] { font-family: var(--mono); font-size: 0.95rem; }
+  input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+  .row > * { flex: 1 1 140px; min-width: 0; }
+  .row > .fixed { flex: 0 0 auto; }
+  button {
+    font: inherit;
+    cursor: pointer;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--text);
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .drawing { display: flex; justify-content: center; min-height: 120px; color: var(--text); }
+  .drawing svg { max-width: 100%; height: auto; }
+  .smiles {
+    font-family: var(--mono);
+    font-size: 0.95rem;
+    overflow-wrap: anywhere;
+    word-break: break-all;
+    background: var(--bg);
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin: 0 0 10px;
+    min-height: 2.4em;
+  }
+  .message { padding: 8px 10px; border-radius: 8px; margin: 10px 0 0; font-size: 0.9rem; }
+  .message.error { color: var(--error); background: var(--error-bg); }
+  .message.info { color: var(--muted); }
+  .hidden { display: none; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); }
+  td.num { text-align: right; font-family: var(--mono); }
+  th { font-weight: 500; color: var(--muted); }
+  .cols { columns: 2 220px; column-gap: 24px; }
+  .cols table { break-inside: auto; }
+  pre {
+    margin: 8px 0 0;
+    padding: 10px;
+    max-height: 320px;
+    overflow: auto;
+    font: 0.8rem/1.35 var(--mono);
+    background: var(--bg);
+    border-radius: 8px;
+  }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; color: var(--muted); }
+  footer { color: var(--muted); font-size: 0.85rem; margin: 20px 0 8px; }
+  .match-count { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>zchem in the browser</h1>
+  <p class="lead">A cheminformatics toolkit in Zig, running here as WebAssembly. Nothing leaves this page.</p>
+
+  <div class="grid">
+    <section class="card wide" aria-labelledby="h-input">
+      <h2 id="h-input">Molecule</h2>
+      <div class="row">
+        <div style="flex: 3 1 260px">
+          <label for="smiles">SMILES</label>
+          <input id="smiles" type="text" value="CC(=O)Oc1ccccc1C(=O)O" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div>
+          <label for="examples">Examples</label>
+          <select id="examples"></select>
+        </div>
+      </div>
+      <div id="status" class="message info" role="status" aria-live="polite">Loading zchem.wasm</div>
+    </section>
+
+    <section class="card" aria-labelledby="h-canon">
+      <h2 id="h-canon">Canonical SMILES and drawing</h2>
+      <p class="smiles" id="canonical" aria-label="Canonical SMILES"></p>
+      <div class="buttons" style="margin: 0 0 10px">
+        <button id="copy" type="button" disabled>Copy SMILES</button>
+        <button id="cxsmiles" type="button" aria-pressed="false" disabled>CXSMILES</button>
+      </div>
+      <div class="drawing" id="drawing" role="img" aria-label="Structure drawing"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-desc">
+      <h2 id="h-desc">Descriptors</h2>
+      <div id="formula" class="smiles" aria-label="Formula"></div>
+      <div id="descriptors" class="cols"></div>
+      <details id="rdkit-details">
+        <summary>All 217 RDKit descriptors</summary>
+        <div id="rdkit-descriptors" class="cols"></div>
+      </details>
+    </section>
+
+    <section class="card" aria-labelledby="h-sub">
+      <h2 id="h-sub">Substructure highlight</h2>
+      <label for="smarts">SMARTS</label>
+      <input id="smarts" type="text" value="C(=O)[OX2]" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div id="smarts-info" class="match-count" role="status" aria-live="polite"></div>
+      <div class="drawing" id="highlighted" role="img" aria-label="Structure with the matching atoms highlighted"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-std">
+      <h2 id="h-std">Standardize and 3D</h2>
+      <div class="buttons" style="margin-top: 0">
+        <button type="button" data-op="cleanup" disabled>Clean up</button>
+        <button type="button" data-op="neutralize" disabled>Neutralize</button>
+        <button type="button" data-op="largest" disabled>Largest fragment</button>
+        <button type="button" data-op="tautomer" disabled>Canonical tautomer</button>
+        <button type="button" data-op="scaffold" disabled>Murcko scaffold</button>
+        <button type="button" data-op="embed" class="primary" disabled>3D embed</button>
+      </div>
+      <div id="result" class="hidden">
+        <p class="message info" id="result-title" style="margin: 10px 0 6px; padding: 0"></p>
+        <p class="smiles" id="result-smiles"></p>
+        <div class="drawing" id="result-drawing"></div>
+        <pre id="molblock" class="hidden" aria-label="Mol block"></pre>
+        <div class="buttons"><a id="download" class="hidden" download="zchem.mol">Download the Mol block</a></div>
+      </div>
+    </section>
+  </div>
+
+  <footer>zchem is modelled on RDKit; descriptors, fingerprints and drawings here are computed by the same code as the native command line tool.</footer>
+</main>
+
+<script type="module">
+import { init, Mol, Query, ZchemError, features, FEATURE_FULL } from "./zchem.js";
+
+const $ = (id) => document.getElementById(id);
+const examples = [
+  ["Aspirin", "CC(=O)Oc1ccccc1C(=O)O"],
+  ["Caffeine", "Cn1cnc2c1c(=O)n(C)c(=O)n2C"],
+  ["Ibuprofen", "CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O"],
+  ["Paracetamol", "CC(=O)Nc1ccc(O)cc1"],
+  ["L-Alanine", "C[C@H](N)C(=O)O"],
+  ["Sodium acetate", "CC(=O)[O-].[Na+]"],
+  ["Acetylacetone (tautomers)", "CC(=O)CC(C)=O"],
+  ["Phenol, enol form", "OC1=CC=CC=C1"],
+  ["Cholesterol", "C[C@H](CCCC(C)C)[C@H]1CC[C@@H]2[C@@]1(CC[C@H]3[C@H]2CC=C4[C@@]3(CC[C@@H](C4)O)C)C"],
+  ["Benzene", "c1ccccc1"],
+];
+
+const state = { mol: null, canonicalCx: false, full: false, renderId: 0 };
+let resultMols = [];
+
+for (const [name, smiles] of examples) {
+  const option = document.createElement("option");
+  option.value = smiles;
+  option.textContent = name;
+  $("examples").append(option);
+}
+
+function setStatus(text, kind = "info") {
+  const el = $("status");
+  el.textContent = text;
+  el.className = "message " + kind;
+  el.classList.toggle("hidden", text === "");
+}
+
+function svgOf(mol, options = {}) {
+  return mol.toSvg({ width: 380, height: 280, color: "currentColor", ...options });
+}
+
+function show(el, svg) {
+  el.innerHTML = svg;
+}
+
+const labels = {
+  mol_weight: "Molecular weight", exact_mass: "Exact mass", crippen_logp: "Crippen logP", crippen_mr: "Crippen MR", tpsa: "TPSA",
+  h_bond_donors: "H-bond donors", h_bond_acceptors: "H-bond acceptors", rotatable_bonds: "Rotatable bonds", heavy_atoms: "Heavy atoms",
+  rings: "Rings", aromatic_rings: "Aromatic rings", fraction_csp3: "Fraction sp3 C", formal_charge: "Formal charge",
+  stereocenters: "Stereocentres", unspecified_stereocenters: "Unspecified stereocentres", qed: "QED", labute_asa: "Labute ASA",
+  heteroatoms: "Heteroatoms", amide_bonds: "Amide bonds", valence_electrons: "Valence electrons",
+};
+const basicKeys = Object.keys(labels);
+
+function format(x) {
+  if (x === null || x === undefined) return "n/a";
+  if (typeof x === "string") return x;
+  if (Number.isInteger(x)) return String(x);
+  return Math.abs(x) >= 1000 ? x.toFixed(1) : Number(x.toPrecision(5)).toString();
+}
+
+function table(rows) {
+  const t = document.createElement("table");
+  const body = document.createElement("tbody");
+  for (const [name, value] of rows) {
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = name;
+    const td = document.createElement("td");
+    td.className = "num";
+    td.textContent = format(value);
+    tr.append(th, td);
+    body.append(tr);
+  }
+  t.append(body);
+  return t;
+}
+
+function clearResult() {
+  for (const m of resultMols) m.free();
+  resultMols = [];
+  $("result").classList.add("hidden");
+  $("molblock").classList.add("hidden");
+  $("download").classList.add("hidden");
+}
+
+function fail(err) {
+  const text = err instanceof ZchemError ? err.message : String(err);
+  setStatus(text, "error");
+}
+
+function render() {
+  const text = $("smiles").value.trim();
+  clearResult();
+  if (state.mol) {
+    state.mol.free();
+    state.mol = null;
+  }
+  const buttons = document.querySelectorAll("button[data-op], #copy, #cxsmiles");
+  if (!text) {
+    $("canonical").textContent = "";
+    $("drawing").textContent = "";
+    $("highlighted").textContent = "";
+    $("descriptors").textContent = "";
+    $("formula").textContent = "";
+    $("smarts-info").textContent = "";
+    buttons.forEach((b) => (b.disabled = true));
+    setStatus("Type a SMILES string", "info");
+    return;
+  }
+  let mol;
+  try {
+    mol = Mol.fromSmiles(text);
+  } catch (err) {
+    buttons.forEach((b) => (b.disabled = true));
+    fail(err);
+    return;
+  }
+  state.mol = mol;
+  buttons.forEach((b) => (b.disabled = false));
+  document.querySelectorAll("button[data-op]:not([data-op=embed]):not([data-op=cleanup])").forEach((b) => (b.disabled = !state.full));
+  document.querySelector("button[data-op=cleanup]").disabled = !state.full;
+  document.querySelector("button[data-op=embed]").disabled = !state.full;
+  setStatus("");
+  try {
+    $("canonical").textContent = mol.toSmiles({ cx: state.canonicalCx, coords: false });
+    show($("drawing"), svgOf(mol));
+    renderDescriptors(mol);
+    renderHighlight();
+  } catch (err) {
+    fail(err);
+  }
+}
+
+function renderDescriptors(mol) {
+  const d = mol.descriptors();
+  $("formula").textContent = `${d.formula}`;
+  $("descriptors").replaceChildren(table(basicKeys.map((k) => [labels[k], d[k]])));
+  if (state.full && $("rdkit-details").open) renderRdkit();
+  else $("rdkit-descriptors").textContent = "";
+}
+
+function renderRdkit() {
+  if (!state.mol) return;
+  const d = state.mol.descriptorsRdkit();
+  $("rdkit-descriptors").replaceChildren(table(Object.entries(d)));
+}
+
+function renderHighlight() {
+  const mol = state.mol;
+  if (!mol) return;
+  const smarts = $("smarts").value.trim();
+  const info = $("smarts-info");
+  if (!smarts) {
+    info.textContent = "";
+    show($("highlighted"), svgOf(mol));
+    return;
+  }
+  const problem = Query.validateSmarts(smarts);
+  if (problem) {
+    info.textContent = problem;
+    info.style.color = "var(--error)";
+    show($("highlighted"), svgOf(mol));
+    return;
+  }
+  info.style.color = "";
+  const matches = mol.substructMatches(smarts);
+  info.textContent = matches.length === 0 ? "No match" : `${matches.length} match${matches.length === 1 ? "" : "es"}`;
+  show($("highlighted"), svgOf(mol, { highlight: smarts }));
+}
+
+function showResult(title, mols, extra) {
+  clearResult();
+  resultMols = mols;
+  $("result").classList.remove("hidden");
+  $("result-title").textContent = title;
+  $("result-smiles").textContent = mols.map((m) => m.toSmiles()).join(".") || "(empty)";
+  const first = mols[0];
+  show($("result-drawing"), first ? svgOf(first) : "");
+  if (extra) extra();
+}
+
+async function run(op) {
+  const mol = state.mol;
+  if (!mol) return;
+  const buttons = document.querySelectorAll("button[data-op]");
+  buttons.forEach((b) => (b.disabled = true));
+  setStatus(op === "embed" ? "Embedding in 3D, this can take a few seconds" : "Working");
+  await new Promise((r) => setTimeout(r, 20));
+  try {
+    const t0 = performance.now();
+    if (op === "cleanup") showResult("Clean up", [mol.cleanup()]);
+    else if (op === "neutralize") showResult("Neutralized", [mol.uncharge()]);
+    else if (op === "largest") showResult("Largest fragment", [mol.largestFragment()]);
+    else if (op === "tautomer") {
+      const all = mol.tautomers();
+      const best = mol.canonicalTautomer();
+      showResult(`Canonical tautomer (${all.length} tautomer${all.length === 1 ? "" : "s"} enumerated${all.truncated ? ", truncated" : ""})`, [best]);
+      all.forEach((m) => m.free());
+    } else if (op === "scaffold") showResult("Murcko scaffold", [mol.murckoScaffold()]);
+    else if (op === "embed") {
+      const e = mol.embed();
+      showResult(`3D conformer with hydrogens, UFF energy ${format(e.energy)} kcal/mol`, [e], () => {
+        const block = e.toMolblock();
+        const pre = $("molblock");
+        pre.textContent = block;
+        pre.classList.remove("hidden");
+        const link = $("download");
+        if (link.dataset.url) URL.revokeObjectURL(link.dataset.url);
+        link.dataset.url = URL.createObjectURL(new Blob([block], { type: "chemical/x-mdl-molfile" }));
+        link.href = link.dataset.url;
+        link.classList.remove("hidden");
+      });
+    }
+    setStatus(`Done in ${Math.round(performance.now() - t0)} ms`);
+  } catch (err) {
+    fail(err);
+  }
+  buttons.forEach((b) => (b.disabled = !state.mol || !state.full));
+}
+
+let timer = 0;
+$("smiles").addEventListener("input", () => {
+  clearTimeout(timer);
+  timer = setTimeout(render, 150);
+});
+$("smarts").addEventListener("input", () => {
+  clearTimeout(timer);
+  timer = setTimeout(renderHighlight, 150);
+});
+$("examples").addEventListener("change", (e) => {
+  $("smiles").value = e.target.value;
+  render();
+});
+$("copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("canonical").textContent);
+    setStatus("Copied");
+  } catch {
+    setStatus("Copying is not allowed here; select the text instead", "error");
+  }
+});
+$("cxsmiles").addEventListener("click", (e) => {
+  state.canonicalCx = !state.canonicalCx;
+  e.currentTarget.setAttribute("aria-pressed", String(state.canonicalCx));
+  render();
+});
+$("rdkit-details").addEventListener("toggle", () => {
+  if ($("rdkit-details").open) renderRdkit();
+});
+for (const b of document.querySelectorAll("button[data-op]")) b.addEventListener("click", () => run(b.dataset.op));
+
+try {
+  await init();
+  state.full = (features() & FEATURE_FULL) !== 0;
+  if (!state.full) $("rdkit-details").classList.add("hidden");
+  render();
+} catch (err) {
+  setStatus(`${err.message}. Build it with \`zig build wasm\` and serve the repository root, e.g. \`python3 -m http.server\`, then open /web/.`, "error");
+}
+</script>
+</body>
+</html>
