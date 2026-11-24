@@ -2837,6 +2837,13 @@ conformers that satisfy a pharmacophore (`EmbedPharmacophore`) is not
 implemented: it needs the bounds matrix of `embed.zig`, which is private.
 `coarseScreen` is the screen over a bounds matrix, for a caller that has one.
 
+Features of one definition (two imidazole rings for `BasicGroup`, several
+`ZnBinder` groups) come in the order the SMARTS matcher finds them, which
+is not always RDKit's, so assignments can be listed in another order
+(`pharm_order`, 6 of 23,816 comparisons in the 1,000-molecule run) and a
+feature map built from the features has its points in another order. The
+set of assignments, and every score, is the same.
+
 The atoms of a feature are listed in the order of the SMARTS match, which
 for some patterns (the ring atoms of an imidazole in `BasicGroup`) differs
 from RDKit's; the sets are the same, and the feature map scores, which use

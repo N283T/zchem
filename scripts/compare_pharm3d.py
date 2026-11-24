@@ -24,8 +24,10 @@ applied as well (distance +- 1 bond).
 
   pharm_total      pharmacophore / target pairs compared
   pharm_nonempty   of which RDKit finds at least one assignment
-  pharm_set        different sets of assignments
-  pharm_order      the same set in another order
+  pharm_set        different sets of assignments (atoms compared as sets)
+  pharm_order      the same set in another order (the features of one
+                   definition listed in another order by the SMARTS matcher;
+                   informational)
   pharm_atom_order assignments equal, but the atoms of a feature listed in
                    another order (the order of the SMARTS match, e.g. the
                    ring atoms of an imidazole PosIonizable); counted, and
@@ -306,20 +308,23 @@ def pharmacophore_case(exe, rng, ref_mol, targets, tmp, use2d, margin=0.5):
         z = parse_zchem_matches(row[3] if len(row) > 3 else "")
         if rd:
             stats["pharm_nonempty"] += 1
-        if rd != z and norm(rd) == norm(z):
-            # The same features, the atoms of one listed in another order
-            # (the order of the SMARTS match).
-            stats["pharm_atom_order"] += 1
-            rd, z = norm(rd), norm(z)
-        if set(rd) != set(z) or len(rd) != len(z):
+        rn, zn = norm(rd), norm(z)
+        if sorted(rn) != sorted(zn):
             stats["pharm_set"] += 1
             if stats["pharm_set"] <= 5:
                 print(
                     f"SET {label} {families} {bounds}\n  rdkit {rd}\n  zchem {z}",
                     file=sys.stderr,
                 )
-        elif rd != z:
+        elif rn != zn:
+            # The same assignments, listed in another order: the features
+            # of a definition come in the order the SMARTS matcher finds
+            # them.
             stats["pharm_order"] += 1
+        elif rd != z:
+            # The same features, the atoms of one listed in another order
+            # (the order of the SMARTS match).
+            stats["pharm_atom_order"] += 1
     return stats
 
 
@@ -719,6 +724,11 @@ def write_ref_case(exe, ref_path, tmp, weight=1.25):
         for f in feats_of(m):
             exp.append((f.GetFamily(), tuple(f.GetPos()), weight))
     got = [(p.GetFamily(), tuple(p.GetPos()), p.weight) for p in fm.GetFeatures()]
+    # As a multiset: the features of a definition come in the order of the
+    # SMARTS matcher.
+    key = lambda t: (t[0], round(t[1][0], 6), round(t[1][1], 6), round(t[1][2], 6))
+    exp.sort(key=key)
+    got.sort(key=key)
     ok = len(exp) == len(got) and all(
         a[0] == b[0]
         and a[2] == b[2]
@@ -858,7 +868,6 @@ def main():
         totals.get(c, 0)
         for c in [
             "pharm_set",
-            "pharm_order",
             "pharm_fail",
             "map_score",
             "map_fail",
