@@ -799,6 +799,34 @@ test "scaffold tree of the paper's linked rings" {
     });
 }
 
+test "scheme 4, spiro, bridged and fused systems" {
+    // The epoxide goes first and its fusion bond becomes a double bond.
+    try expectChain("C1CC2OC2CC1c1ccccc1", &.{ "c1ccc(C2CCC3OC3C2)cc1", "C1=CCC(c2ccccc2)CC1", "C1=CCCCC1" });
+    try expectChain("c1ccc2c(c1)CCC21CCCC1", &.{ "c1ccc2c(c1)CCC21CCCC1", "C1=CC2(CC1)CCCC2", "C1=CCCC1" });
+    try expectChain("O=C(c1ccccc1)C1CC2CCC1C2", &.{ "O=C(c1ccccc1)C1CC2CCC1C2", "C1CC2CCC1C2", "C1CCCC1" });
+    try expectChain("C[C@]12CC[C@H]3[C@@H](CCc4cc(O)ccc34)[C@@H]1CC[C@@H]2O", &.{
+        "c1ccc2c(c1)CCC1C2CCC2CCCC21", "c1ccc2c(c1)CCC1CCCCC21", "C1=CC2CCCCC2CC1", "C1=CCCCC1",
+    });
+    try expectChain("c1ccc(cc1)C1=NCC(=O)Nc2ccc(Cl)cc12", &.{ "O=C1CN=C(c2ccccc2)c2ccccc2N1", "O=C1CN=Cc2ccccc2N1", "O=C1CN=CC=CN1" });
+}
+
+test "the rule that chose each step is reported" {
+    var m = try root.parseSmiles(testing.allocator, "C1CC2OC2CC1c1ccccc1", .{});
+    defer m.deinit();
+    const chain = try tree(testing.allocator, &m);
+    defer freeScaffolds(testing.allocator, chain);
+    try testing.expectEqual(@as(usize, 3), chain.len);
+    try testing.expectEqual(Rule.none, chain[0].rule);
+    try testing.expectEqual(Rule.rule01, chain[1].rule);
+    try testing.expectEqual(Rule.rule11, chain[2].rule);
+    // Two equal rings: the tie goes to rule 13.
+    var b = try root.parseSmiles(testing.allocator, "c1ccccc1-c1ccccc1", .{});
+    defer b.deinit();
+    const bc = try tree(testing.allocator, &b);
+    defer freeScaffolds(testing.allocator, bc);
+    try testing.expectEqual(Rule.rule13, bc[1].rule);
+}
+
 test "no ring, no tree" {
     try expectChain("CCO", &.{});
 }

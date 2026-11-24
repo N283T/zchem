@@ -75,6 +75,10 @@ pub const scaffold = @import("scaffold.zig");
 pub const scaffold_network = @import("scaffold_network.zig");
 /// Scaffold trees (Schuffenhauer et al. 2007; ScaffoldGraph's rules).
 pub const scaffold_tree = @import("scaffold_tree.zig");
+/// Ring systems and Cremer-Pople ring puckering.
+pub const ring_analysis = @import("ring_analysis.zig");
+/// Functional groups after Ertl (2017), RDKit's `Contrib/IFG`.
+pub const functional_groups = @import("functional_groups.zig");
 pub const topological = @import("topological.zig");
 pub const qed = @import("qed.zig");
 pub const gasteiger = @import("gasteiger.zig");

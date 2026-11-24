@@ -255,6 +255,11 @@ instead of copying it.
   Tanimoto, Dice or Tversky similarity with popcount bounds, multi-threaded,
   and substructure screening with pattern fingerprints; see
   [docs/fpindex.md](docs/fpindex.md)
+- Scaffold trees (`zchem.scaffold_tree`, `zchem scaffold-tree`: Schuffenhauer
+  et al. 2007, ScaffoldGraph's rules), ring systems and Cremer-Pople ring
+  puckering with conformation labels (`zchem.ring_analysis`, `zchem rings
+  [--pucker]`) and Ertl's functional groups (`zchem.functional_groups`,
+  `zchem ifg`); see [docs/other-tools-differences.md](docs/other-tools-differences.md)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))

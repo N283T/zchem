@@ -203,6 +203,13 @@ as relevant.
   (`molecule` takes `*const`; messages and failures go through
   `Line.log`, `Line.failures`) to `forEachLineParallel`. Shared models
   must be immutable; per-molecule caches stay in the `Mol`
+- `src/scaffold_tree.zig`, `src/ring_analysis.zig`,
+  `src/functional_groups.zig`, `src/cli_scaffold_tree.zig` — scaffold tree
+  (ScaffoldGraph's rules; `tree`, `ScaffoldTree`), ring systems and
+  Cremer-Pople puckering, Ertl's functional groups; CLI `scaffold-tree`,
+  `rings [--pucker]`, `ifg`. `scripts/compare_scaffold_tree.py tree|ifg|pucker`
+  (RDKit pinned to 2025.9.1 for ScaffoldGraph); differences in
+  `docs/other-tools-differences.md`
 - `src/fpindex.zig`, `src/cli_index.zig`, `docs/fpindex.md` — fingerprint
   index files (`zchem index build|info|search|dump`): popcount-sorted,
   memory-mapped (`Io.File.MemoryMap`), threshold and k-nearest Tanimoto,

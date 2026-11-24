@@ -58,6 +58,9 @@ const usage_text =
     \\  zchem deepsmiles [--decode] [--raw] [--no-rings] [--no-branches] [FILE]
     \\  zchem inchi [--key] [--aux] [--warnings] [--options "..."] [FILE]
     \\  zchem index COMMAND [options] FILE.zfp  (see zchem index --help)
+    \\  zchem scaffold-tree [--tree] [--rule7] [FILE.smi]
+    \\  zchem rings [--pucker] [FILE]
+    \\  zchem ifg [--table] [FILE.smi]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -742,6 +745,8 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "selfies")) return @import("cli_encodings.zig").selfies(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "deepsmiles")) return @import("cli_encodings.zig").deepsmiles(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "index")) return @import("cli_index.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "scaffold-tree") or std.mem.eql(u8, name, "rings") or std.mem.eql(u8, name, "ifg"))
+        return @import("cli_scaffold_tree.zig").run(init, name, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {

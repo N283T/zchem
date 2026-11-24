@@ -201,3 +201,86 @@ package's for all 47,465 that zchem encodes; decoding gives the package's
 text for every one, and the molecule back for every one. The decoded SMILES
 equals the input as text for 11,846: the decoder numbers ring closures in
 the order they close, so the digits often differ.
+
+## Scaffold trees (ScaffoldGraph)
+
+`zchem.scaffold_tree` and `zchem scaffold-tree` follow ScaffoldGraph's
+`ScaffoldTree` (`tree_frags_from_mol`, scheme 4 of the paper, the original
+rule set) function by function; the paper's rules are read through it.
+Checked against ScaffoldGraph 1.1.2 on RDKit 2025.9.1 (2026.09.2's
+`MurckoDecompose` raises, which ScaffoldGraph calls), with
+`scripts/compare_scaffold_tree.py tree`.
+
+### Rule 13: alphabetical order of SMILES
+
+The last rule sorts the remaining candidates by canonical SMILES and takes
+the first. zchem sorts its own canonical SMILES, ScaffoldGraph RDKit's, so
+when two different scaffolds are tied up to rule 12 the two tools can take
+different ones (a few per cent of the molecules that reach rule 13; most
+ties at rule 13 are two copies of the same scaffold, which cannot differ).
+zchem's choice does not depend on the atom order of the input.
+
+### Rule 7 is not applied
+
+ScaffoldGraph leaves rule 7 (a fully aromatic ring system must not be
+dissected so that it is no longer aromatic) out, and relies on partial
+sanitization: a candidate that does not kekulize is dropped. zchem does the
+same by default (`Options.rule7 = false`). `Options.rule7` (CLI `--rule7`)
+turns on the paper's rule as a filter between rules 6 and 8: when the ring
+system of the removed ring is fully aromatic, only candidates that lost no
+aromatic bond other than those of the removed ring survive. It has no
+counterpart in ScaffoldGraph and is not compared.
+
+### Side effect of rule 12 in ScaffoldGraph
+
+`OriginalRule12.condition` calls `collect_linker_atoms` on the child
+scaffold's own atoms, whose `correct_atom_props` sets an explicit hydrogen
+on aromatic hetero ring atoms (`n` with three neighbours becomes `[nH]`)
+and clears fixed hydrogen counts. The scaffolds ScaffoldGraph writes
+afterwards contain such atoms: about 0.6 % of the molecules with a ring
+come out with a scaffold RDKit cannot read back (`[nH]` with three
+bonds). zchem works on a copy, so its scaffolds are the ones the paper
+describes. The comparison script undoes the side effect in ScaffoldGraph
+before comparing.
+
+### Rings and ring counts
+
+The ring set is zchem's relevant cycles, ScaffoldGraph's is RDKit's
+symmetrized SSSR. They agree on molecules with only fused, spiro and simple
+bridged systems; for cages where the two differ (cubane-like systems) the
+number of rings, and with it which candidates have "one ring less" and
+rules 4 and 5, can differ. Such molecules are not in the comparison set.
+
+## Functional groups (RDKit `Contrib/IFG`)
+
+`zchem.functional_groups` is a port of `ifg.py`. Atom sets agree with the
+script for every molecule of the comparison (`scripts/compare_scaffold_tree.py ifg`).
+The strings differ on purpose: ifg.py writes `atoms` and `type` as isomeric
+canonical SMILES of RDKit, zchem writes zchem's canonical SMILES without
+stereochemistry (so E and Z alkenes, or the two centres of a group, are one
+type in a frequency table). The script compares the strings after RDKit
+re-canonicalizes both without stereo. The groups are reported in order of
+their lowest atom, `ifg.py`'s order is that of a Python set.
+
+## Ring analysis
+
+`zchem.ring_analysis` has no counterpart in RDKit; the Cremer-Pople
+parameters are checked against an independent numpy implementation of the
+paper's formulas on RDKit-embedded conformers, and against rings built from
+given coordinates (`scripts/compare_scaffold_tree.py pucker`).
+
+- The ring is numbered in the order of the ring list (atom 1 is where the
+  list starts, the direction is that of the list). The phase phi_m depends
+  on both; theta and Q do not depend on the start. The notation of the
+  conformation (`1C4`, `1,4B`, `1S2`, `1H2`, `1E`, `1T2`) uses that number,
+  so it is not the carbohydrate convention that fixes it by the
+  substituents.
+- The 6-ring forms are the nearest of the ideal points on the (theta, phi)
+  sphere: chair theta 0 and 180; boat theta 90, phi 60 k; twist-boat theta
+  90, phi 30 + 60 k; half-chair theta 50.8 and 129.2, phi 30 + 60 k;
+  envelope theta 54.7 and 125.3, phi 60 k. The 5-ring forms are envelope
+  (phi_2 a multiple of 36) and twist (18 + 36 k). A ring with total
+  amplitude Q below 0.1 angstrom is planar. Other ring sizes get their
+  Cremer-Pople modes and no label.
+- Ring systems are classified from all relevant cycles; cages whose faces
+  meet only in edges (cubane) are "fused", not "bridged".
