@@ -242,6 +242,9 @@ instead of copying it.
   (`@>`, `<@`) and similarity search (`%`, nearest neighbours) with GiST
   indexes, descriptors and fingerprints as SQL functions; see
   [pg/README.md](pg/README.md)
+- WebAssembly for browsers and Node (`zig build wasm`), with a JavaScript
+  wrapper, TypeScript declarations and a demo page; see
+  [web/README.md](web/README.md)
 
 ## Command line
 
@@ -605,6 +608,8 @@ zig build test --summary all       # unit tests
 zig build pg -Dpg-config=$(which pg_config)   # PostgreSQL extension, see pg/README.md
 zig build lib                      # libzchem and zchem.h (C interface)
 zig build test-c                   # tests of the C interface
+zig build wasm                     # zig-out/wasm/zchem.wasm, see web/README.md
+zig build test-wasm                # build it and run web/test.mjs with Node
 ```
 
 ## Validation

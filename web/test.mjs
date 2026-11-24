@@ -31,7 +31,7 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
-const wasmPath = path.join(root, "zig-out/wasm/zchem.wasm");
+const wasmPath = process.env.ZCHEM_WASM || path.join(root, "zig-out/wasm/zchem.wasm");
 const cli = path.join(root, "zig-out/bin/zchem");
 
 let passed = 0;
@@ -537,6 +537,36 @@ if (!corpusFile || !existsSync(cli)) {
       });
     });
     assert.ok(compared > 200 * mols.length * 0.9);
+  });
+
+  await test("3D embedding identical to zchem embed", () => {
+    if (!full) return;
+    const few = smilesList.slice(0, 12);
+    const sdf = runCli(["embed"], few.join("\n") + "\n");
+    const records = sdf.split("$$$$\n").filter((r) => r.trim() !== "");
+    assert.equal(records.length, few.length);
+    few.forEach((smiles, i) => {
+      const e = own(own(Mol.fromSmiles(smiles)).embed());
+      const block = e.toMolblock();
+      const expected = records[i].split("\nM  END")[0];
+      assert.equal(block.split("\nM  END")[0], expected, smiles);
+    });
+  });
+
+  await test("mordred descriptors identical to zchem mordred", () => {
+    if (!withMordred) return;
+    const few = mols.slice(0, 25);
+    const rows = runCli(["mordred"], smilesList.slice(0, 25).join("\n") + "\n").split("\n").slice(0, -1).map((l) => l.split("\t"));
+    const header = rows.shift();
+    assert.deepEqual(header.slice(1), mordredNames());
+    few.forEach((m, i) => {
+      const d = m.mordred();
+      header.slice(1).forEach((name, k) => {
+        const text = rows[i][k + 1];
+        if (text === "" || /^-?(inf|nan)$/i.test(text)) return assert.equal(d[name], null, `${smilesList[i]} ${name}`);
+        assert.equal(d[name], Number(text), `${smilesList[i]} ${name}`);
+      });
+    });
   });
 
   await test("fingerprints identical to zchem fp", () => {
