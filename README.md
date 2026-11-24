@@ -244,6 +244,17 @@ instead of copying it.
 - InChI and InChIKey, and molecules from InChI (`zchem.inchi`, `zchem
   inchi [--key] [--options "-FixedH"]`, `zchem convert --in inchi`), through
   the IUPAC InChI library compiled in with `zig build -Dinchi=PATH`
+- Parallel batch processing (`zchem.parallel`): a worker pool on `std.Io`
+  with per-worker arenas, results in input order, and a chunked line
+  driver with bounded memory; `--threads N` on the line commands (`canon`,
+  `desc`, `mordred`, `fp`, `standardize`, `filter`, `rules`, `sascore`,
+  `molhash` and others), with output identical for any thread count
+- Fingerprint index files (`zchem.fpindex`, `zchem index`): Morgan, RDKit,
+  pattern, MACCS, atom-pair, torsion or layered fingerprints sorted by
+  popcount in a memory-mapped file, threshold and k-nearest searches by
+  Tanimoto, Dice or Tversky similarity with popcount bounds, multi-threaded,
+  and substructure screening with pattern fingerprints; see
+  [docs/fpindex.md](docs/fpindex.md)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
@@ -451,6 +462,17 @@ ideal (or model) coordinates:
 ```bash
 gzip -dc components.cif.gz | zig-out/bin/zchem ccd > components.smi   # "SMILES<TAB>id" per component
 zig-out/bin/zchem ccd --keep-invalid prdcc-all.cif                    # bare graph where valences fail
+```
+
+Fingerprint index files (format and algorithms in
+[docs/fpindex.md](docs/fpindex.md)):
+
+```bash
+zig-out/bin/zchem index build molecules.smi -o molecules.zfp --threads 0   # Morgan r=2, 2048 bits
+zig-out/bin/zchem index search molecules.zfp --query 'c1ccccc1C(=O)O' --threshold 0.7
+zig-out/bin/zchem index search molecules.zfp --queries queries.smi --k 10 --threads 0
+zig-out/bin/zchem index build molecules.smi -o pattern.zfp --type pattern
+zig-out/bin/zchem index search pattern.zfp --query 'c1ccccc1[OX2H]' --substructure
 ```
 
 ## Library
@@ -961,6 +983,29 @@ Reading, perceiving and writing canonical SMILES for the 49,540 CCD
 components takes 1.0 s on an Apple M2 Max (single thread, `ReleaseFast`),
 about 50,000 molecules per second. RDKit 2026.09.2 needs 5.8 s for the same
 work from Python (`scripts/bench.py`).
+
+`--threads 0` spreads the line commands over all cores: `zchem desc` on the
+49,540 CCD SMILES takes 15.0 s on one thread, 3.8 s on 4 and 1.75 s on 12
+(8 performance and 4 efficiency cores); `zchem canon` 0.98 s and 0.12 s.
+
+The fingerprint index, on 1,000,000 SMILES (the CCD from OpenEye and CACTVS
+plus RDKit-made variants; `scripts/bench_index.py`), Morgan radius 2, 2048
+bits, a 327 MiB index:
+
+| | 1 thread | 12 threads |
+|---|---:|---:|
+| build (parse, fingerprint, sort, write) | 72,800 lines/s | 473,000 lines/s |
+| threshold 0.7, 1,000 queries | 286 queries/s | 2,440 queries/s |
+| k = 10, 1,000 queries | 211 queries/s | 1,730 queries/s |
+
+RDKit's `BulkTanimotoSimilarity` over the same bit vectors in memory
+manages 6.4 queries per second, and `MolFromSmiles` with a Morgan
+fingerprint 9,600 lines per second. One search scans about 5.5 ns per
+target on a core (the popcount of 2048 bits); on a large index several
+threads saturate memory bandwidth, which `--queries` offsets by scoring
+blocks of 16 queries per pass (on 12 threads 8.5 times the single thread,
+where one query per thread reached 4 times). A single query in its own process takes 10 to 15 ms, most of
+it opening the index and touching its pages.
 
 Large and awkward input is handled in close to linear time: a 50,000-atom
 alkane, 50,000 methane molecules in one SMILES, a 6,400-residue peptide, a

@@ -2810,6 +2810,20 @@ No translation fault of zchem's (atom, bond, charge, hydrogen or parity
 mapping) was found: every InChI that differs from RDKit's of the same
 molecule traces back to the molecule.
 
+### Fingerprint index searches
+
+`zchem index search` (`fpindex.zig`, `docs/fpindex.md`) has no RDKit
+counterpart; `scripts/bench_index.py check` compares it with RDKit's bulk
+functions over the same bit vectors. Tanimoto and Dice hits and scores are
+the same doubles, for threshold and k-nearest searches (k-nearest ties are
+broken by input line). Tversky scores can differ in the last bits: the
+RDKit 2026.09.2 wheel for arm64 computes the denominator
+a·y + b·z + (1 − a − b)·x with fused multiply-adds (every difference on a
+grid of bit counts matches `fma((1 − a − b), x, fma(a, y, b·z))`), zchem
+rounds each operation, as `fingerprint.tversky` always has. Targets whose
+scores differ only there can swap places or fall on either side of a k
+cut-off.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no

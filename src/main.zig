@@ -57,6 +57,7 @@ const usage_text =
     \\  zchem selfies [--decode] [--raw] [FILE]
     \\  zchem deepsmiles [--decode] [--raw] [--no-rings] [--no-branches] [FILE]
     \\  zchem inchi [--key] [--aux] [--warnings] [--options "..."] [FILE]
+    \\  zchem index COMMAND [options] FILE.zfp  (see zchem index --help)
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -283,6 +284,12 @@ const usage_text =
     \\                      ring-closure digit (C[S@+]1CCCC1C) with the
     \\                      configuration RDKit means, the opposite of the
     \\                      OpenSMILES reading.
+    \\
+    \\Option for canon, desc, mordred (2D), cip, fp, sim, standardize, scaffold,
+    \\molhash, filter, features, rules and sascore:
+    \\  --threads N         Process lines on N threads (0: one per CPU;
+    \\                      default 1). The output, standard error and exit
+    \\                      status are the same for any N.
     \\
     \\Options for canon:
     \\  --no-isomeric   Leave out isotopes and stereochemistry
@@ -734,6 +741,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "protonate")) return @import("cli_encodings.zig").protonate(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "selfies")) return @import("cli_encodings.zig").selfies(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "deepsmiles")) return @import("cli_encodings.zig").deepsmiles(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "index")) return @import("cli_index.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {
@@ -823,6 +831,12 @@ const Cli = struct {
     n_positional: usize = 0,
     /// `--smiles-dialect`, which `nextOption` handles for every command.
     dialect: SmilesDialect = .opensmiles,
+    /// `--threads` (0: one per CPU), which `nextOption` handles for the
+    /// commands in `threaded_commands`.
+    threads: usize = 1,
+
+    /// Commands whose line handler declares `thread_safe`.
+    const threaded_commands = [_][]const u8{ "canon", "desc", "mordred", "cip", "fp", "sim", "standardize", "scaffold", "molhash", "filter", "features", "rules", "sascore" };
 
     const Error = error{ Usage, Help } || Io.Writer.Error;
 
@@ -841,6 +855,13 @@ const Cli = struct {
                 const text = if (self.next_arg < self.args.len) self.args[self.next_arg] else null;
                 self.dialect = try dialectValue(self.stderr, self.name, text) orelse return error.Usage;
                 self.next_arg += 1;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--threads")) {
+                for (threaded_commands) |c| {
+                    if (std.mem.eql(u8, self.name, c)) break;
+                } else return self.unknownOption(arg);
+                self.threads = try self.intValue(usize, "number of threads", arg);
                 continue;
             }
             if (arg.len > 1 and arg[0] == '-') return arg;
@@ -890,7 +911,11 @@ const Cli = struct {
     ///
     /// `failed` writes the placeholder for a line that did not parse; the
     /// reason goes to standard error here. `begin` runs once the input is
-    /// open. Returns the exit status.
+    /// open. Messages about a line go to `line.log`. Returns the exit status.
+    ///
+    /// A handler that declares `const thread_safe = true` runs on
+    /// `--threads` workers (`forEachLineParallel`): its `molecule` and
+    /// `failed` take `*const` and write only to `out` and `line.log`.
     fn forEachLine(self: *Cli, path: ?[]const u8, parse_options: zchem.ParseOptions, handler: anytype) !u8 {
         const io = self.init.io;
         var file: Io.File = .stdin();
@@ -911,14 +936,19 @@ const Cli = struct {
         var file_reader = file.readerStreaming(io, read_buffer);
         const reader = &file_reader.interface;
 
-        // Per-line allocations are released together after each line.
-        var line_arena = std.heap.ArenaAllocator.init(gpa);
-        defer line_arena.deinit();
-
         if (@hasDecl(@TypeOf(handler.*), "begin")) try handler.begin(self.stdout);
 
         var options = parse_options;
         options.smiles_dialect = self.dialect;
+        const Handler = @TypeOf(handler.*);
+        if (comptime @hasDecl(Handler, "thread_safe") and Handler.thread_safe) {
+            if (self.threads != 1) return self.forEachLineParallel(reader, options, handler);
+        }
+
+        // Per-line allocations are released together after each line.
+        var line_arena = std.heap.ArenaAllocator.init(gpa);
+        defer line_arena.deinit();
+
         var failures: usize = 0;
         var line_no: usize = 0;
         while (true) {
@@ -930,38 +960,84 @@ const Cli = struct {
                 else => return err,
             } orelse break;
             line_no += 1;
-            const text = std.mem.trimEnd(u8, raw, "\r");
-            const smiles_end = moleculeEnd(text);
-            const line: Line = .{
-                .number = line_no,
-                .text = text,
-                .smiles = text[0..smiles_end],
-                .rest = text[smiles_end..],
-            };
+            const line: Line = .init(line_no, raw, self.stderr, &failures);
 
             _ = line_arena.reset(.retain_capacity);
-            const allocator = line_arena.allocator();
-            var diag: zchem.Diagnostic = .{};
-            options.diagnostic = &diag;
-            if (zchem.parseSmiles(allocator, line.smiles, options)) |parsed| {
-                var m = parsed;
-                try handler.molecule(allocator, &m, line, self.stdout);
-            } else |err| switch (err) {
-                error.OutOfMemory => return err,
-                else => {
-                    failures += 1;
-                    try self.stderr.print("line {d}: {s}", .{ line_no, @errorName(err) });
-                    if (diag.pos) |pos| try self.stderr.print(" at position {d}", .{pos + 1});
-                    if (diag.atom) |atom| try self.stderr.print(" at atom {d}", .{atom + 1});
-                    if (diag.message.len > 0) try self.stderr.print(": {s}", .{diag.message});
-                    try self.stderr.print(": {s}\n", .{line.smiles});
-                    try handler.failed(line, self.stdout);
-                },
-            }
+            try parseLine(line_arena.allocator(), line, options, handler, self.stdout);
         }
         return if (failures > 0) 2 else 0;
     }
+
+    /// The `--threads` loop: `zchem.parallel.streamLines` reads the lines
+    /// in chunks, runs `parseLine` on the workers with each worker's output
+    /// and messages in its own buffers, and writes them in input order. The
+    /// failure count is one counter per worker.
+    fn forEachLineParallel(self: *Cli, reader: *Io.Reader, options: zchem.ParseOptions, handler: anytype) !u8 {
+        const Handler = @TypeOf(handler.*);
+        comptime {
+            // Concurrent calls must not be able to change the handler.
+            const self_type = @typeInfo(@TypeOf(Handler.molecule)).@"fn".params[0].type.?;
+            if (self_type != *const Handler) @compileError(@typeName(Handler) ++ ".molecule must take *const");
+        }
+        const gpa = self.init.gpa;
+        var pool = try zchem.parallel.Pool.init(gpa, self.init.io, self.threads);
+        defer pool.deinit();
+        const failures = try gpa.alloc(usize, pool.threadCount());
+        defer gpa.free(failures);
+        @memset(failures, 0);
+
+        const Context = struct {
+            handler: *const Handler,
+            options: zchem.ParseOptions,
+            failures: []usize,
+
+            fn line(ctx: *const @This(), worker: *zchem.parallel.Worker, item: zchem.parallel.Line, out: *Io.Writer, log: *Io.Writer) !void {
+                const l: Line = .init(item.number, item.text, log, &ctx.failures[worker.id]);
+                try parseLine(worker.scratch(), l, ctx.options, ctx.handler, out);
+            }
+        };
+        const context: Context = .{ .handler = handler, .options = options, .failures = failures };
+        var summary: zchem.parallel.Summary = .{};
+        _ = zchem.parallel.streamLines(&pool, reader, self.stdout, self.stderr, .{
+            .stop_on_error = true,
+            // Enough lines per chunk that waiting for the slowest line of a
+            // chunk costs little.
+            .chunk = .{ .max_lines = @max(4096, 256 * pool.threadCount()) },
+        }, &summary, &context, Context.line) catch |err| switch (err) {
+            error.StreamTooLong => {
+                try self.stderr.print("zchem {s}: line {d} is too long\n", .{ self.name, summary.lines + 1 });
+                return 1;
+            },
+            else => return err,
+        };
+        var total: usize = 0;
+        for (failures) |n| total += n;
+        return if (total > 0) 2 else 0;
+    }
 };
+
+/// Parses one line and hands the molecule, or the failure, to `handler`.
+fn parseLine(allocator: std.mem.Allocator, line: Line, parse_options: zchem.ParseOptions, handler: anytype, out: *Io.Writer) !void {
+    var options = parse_options;
+    var diag: zchem.Diagnostic = .{};
+    options.diagnostic = &diag;
+    if (zchem.parseSmiles(allocator, line.smiles, options)) |parsed| {
+        var m = parsed;
+        try handler.molecule(allocator, &m, line, out);
+    } else |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            line.failures.* += 1;
+            const log = line.log;
+            try log.print("line {d}: {s}", .{ line.number, @errorName(err) });
+            if (diag.pos) |pos| try log.print(" at position {d}", .{pos + 1});
+            if (diag.atom) |atom| try log.print(" at atom {d}", .{atom + 1});
+            if (diag.message.len > 0) try log.print(": {s}", .{diag.message});
+            try log.print(": {s}\n", .{line.smiles});
+            try handler.failed(line, out);
+        },
+    }
+}
 
 const Line = struct {
     /// One-based line number.
@@ -972,6 +1048,25 @@ const Line = struct {
     smiles: []const u8,
     /// Everything after the SMILES, starting with the separating whitespace.
     rest: []const u8,
+    /// Where messages about the line go: standard error, or the line's own
+    /// buffer with --threads.
+    log: *Io.Writer,
+    /// The count of failed lines (exit status 2); a handler that rejects
+    /// the line adds one.
+    failures: *usize,
+
+    fn init(number: usize, raw: []const u8, log: *Io.Writer, failures: *usize) Line {
+        const text = std.mem.trimEnd(u8, raw, "\r");
+        const smiles_end = moleculeEnd(text);
+        return .{
+            .number = number,
+            .text = text,
+            .smiles = text[0..smiles_end],
+            .rest = text[smiles_end..],
+            .log = log,
+            .failures = failures,
+        };
+    }
 };
 
 /// Where the molecule ends on a line: after the SMILES, or after the
@@ -986,6 +1081,8 @@ fn moleculeEnd(text: []const u8) usize {
 // ---------------------------------------------------------------------------
 
 const Canon = struct {
+    const thread_safe = true;
+
     options: zchem.WriteOptions = .{},
     /// `--atoms-field`: the fragment's atoms are the first field after the
     /// SMILES, as comma-separated indices.
@@ -1369,6 +1466,8 @@ const desc_header = "smiles\tformula\tmol_weight\texact_mass\tformal_charge\thea
 const desc_columns = std.mem.count(u8, desc_header, "\t") + 1;
 
 const Desc = struct {
+    const thread_safe = true;
+
     crippen: zchem.crippen.Model,
     qed: zchem.qed.Model,
 
@@ -1432,8 +1531,9 @@ const Desc = struct {
 };
 
 const RdkitDesc = struct {
+    const thread_safe = true;
+
     calculator: zchem.rdkit_descriptors.Calculator,
-    values: []f64,
 
     fn begin(_: *const RdkitDesc, out: *Io.Writer) !void {
         try out.writeAll("smiles");
@@ -1442,9 +1542,10 @@ const RdkitDesc = struct {
     }
 
     fn molecule(self: *const RdkitDesc, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
-        try self.calculator.calc(allocator, m, self.values);
+        const values = try allocator.alloc(f64, zchem.rdkit_descriptors.names.len);
+        try self.calculator.calc(allocator, m, values);
         try out.writeAll(line.smiles);
-        for (self.values) |x| {
+        for (values) |x| {
             try out.writeByte('\t');
             // Shortest text that reads back as the same double.
             if (!std.math.isNan(x)) try out.print("{d}", .{x});
@@ -1462,10 +1563,8 @@ const RdkitDesc = struct {
 
 fn rdkitDesc(cli: *Cli, path: ?[]const u8) !u8 {
     const gpa = cli.init.gpa;
-    var handler: RdkitDesc = .{ .calculator = try .init(gpa), .values = undefined };
+    var handler: RdkitDesc = .{ .calculator = try .init(gpa) };
     defer handler.calculator.deinit();
-    handler.values = try gpa.alloc(f64, zchem.rdkit_descriptors.names.len);
-    defer gpa.free(handler.values);
     return cli.forEachLine(path, .{}, &handler);
 }
 
@@ -1488,8 +1587,9 @@ fn desc(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Mordred = struct {
+    const thread_safe = true;
+
     calculator: zchem.mordred.Calculator,
-    values: []zchem.mordred.Value,
 
     fn begin(_: *const Mordred, out: *Io.Writer) !void {
         try out.writeAll("smiles");
@@ -1498,9 +1598,10 @@ const Mordred = struct {
     }
 
     fn molecule(self: *const Mordred, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
-        try self.calculator.calc(allocator, m, self.values);
+        const values = try allocator.alloc(zchem.mordred.Value, zchem.mordred.names.len);
+        try self.calculator.calc(allocator, m, values);
         try out.writeAll(line.smiles);
-        for (self.values) |v| {
+        for (values) |v| {
             try out.writeByte('\t');
             // Shortest text that reads back as the same double.
             if (v.get()) |x| try out.print("{d}", .{x});
@@ -1534,10 +1635,8 @@ fn mordred(cli: *Cli) !u8 {
     if (with_3d) return mordred3D(cli);
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const gpa = cli.init.gpa;
-    var handler: Mordred = .{ .calculator = try .init(gpa), .values = undefined };
+    var handler: Mordred = .{ .calculator = try .init(gpa) };
     defer handler.calculator.deinit();
-    handler.values = try gpa.alloc(zchem.mordred.Value, zchem.mordred.names.len);
-    defer gpa.free(handler.values);
     return cli.forEachLine(path, .{}, &handler);
 }
 
@@ -1589,6 +1688,8 @@ fn mordred3D(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Cip = struct {
+    const thread_safe = true;
+
     fn molecule(self: *const Cip, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const labels = try zchem.cip.assign(allocator, m, .{});
         var first = true;
@@ -1661,6 +1762,8 @@ const FpOptions = struct {
 };
 
 const Fp = struct {
+    const thread_safe = true;
+
     options: FpOptions = .{},
     format: Format = .hex,
     kind: Kind = .morgan,
@@ -1843,6 +1946,8 @@ fn fp(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Sim = struct {
+    const thread_safe = true;
+
     options: FpOptions = .{},
     use_dice: bool = false,
     /// Set with --metric.
@@ -2729,6 +2834,8 @@ fn ccd(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Standardize = struct {
+    const thread_safe = true;
+
     uncharger: zchem.standardize.Uncharger,
     normalizer: ?zchem.standardize.Normalizer = null,
     standardizer: ?zchem.standardize.Standardizer = null,
@@ -2737,7 +2844,6 @@ const Standardize = struct {
     fragment_remover: ?zchem.standardize.FragmentRemover = null,
     tautomer: ?zchem.tautomer.TautomerEnumerator = null,
     tautomer_options: zchem.tautomer.Options = .{},
-    stderr: *Io.Writer,
     split: bool = false,
     cleanup: bool = false,
     disconnect_metals: bool = false,
@@ -2755,7 +2861,6 @@ const Standardize = struct {
     no_stereo: bool = false,
     no_atom_maps: bool = false,
     cx: bool = false,
-    failures: usize = 0,
 
     fn apply(self: *const Standardize, allocator: std.mem.Allocator, m: *zchem.Mol) zchem.standardize.Error!void {
         const ops = zchem.standardize;
@@ -2781,7 +2886,7 @@ const Standardize = struct {
         if (self.no_atom_maps) try ops.clearAtomMaps(allocator, m);
     }
 
-    fn molecule(self: *Standardize, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    fn molecule(self: *const Standardize, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         if (self.split) {
             const frags = try zchem.standardize.fragments(allocator, m);
             // All or nothing: the line is only written once every fragment
@@ -2802,10 +2907,10 @@ const Standardize = struct {
         try self.failed(line, out);
     }
 
-    fn report(self: *Standardize, err: zchem.standardize.Error, line: Line, out: *Io.Writer) !void {
+    fn report(self: *const Standardize, err: zchem.standardize.Error, line: Line, out: *Io.Writer) !void {
         if (err == error.OutOfMemory) return err;
-        self.failures += 1;
-        try self.stderr.print("line {d}: cannot standardize ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+        line.failures.* += 1;
+        try line.log.print("line {d}: cannot standardize ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
         try self.failed(line, out);
     }
 
@@ -2816,7 +2921,9 @@ const Standardize = struct {
 };
 
 fn standardize(cli: *Cli) !u8 {
-    var handler: Standardize = .{ .uncharger = undefined, .stderr = cli.stderr };
+    var handler: Standardize = .{ .uncharger = undefined };
+    // Set by --tautomer; the enumerator is built once the options are read.
+    var want_tautomer = false;
     var normalize = false;
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--fragments")) {
@@ -2860,7 +2967,7 @@ fn standardize(cli: *Cli) !u8 {
             handler.parent = std.meta.stringToEnum(zchem.standardize.ParentKind, kind) orelse
                 return cli.fail("unknown parent '{s}' ({s})", .{ kind, kinds });
         } else if (std.mem.eql(u8, option, "--tautomer")) {
-            handler.tautomer = undefined;
+            want_tautomer = true;
         } else if (std.mem.eql(u8, option, "--max-tautomers")) {
             handler.tautomer_options.max_tautomers = try cli.intValue(u32, "number", option);
         } else if (std.mem.eql(u8, option, "--unique-matches")) {
@@ -2899,11 +3006,10 @@ fn standardize(cli: *Cli) !u8 {
     defer if (handler.reionizer) |*r| r.deinit();
     if (handler.remove_fragments) handler.fragment_remover = try .init(gpa, handler.remover_options);
     defer if (handler.fragment_remover) |*r| r.deinit();
-    if (handler.tautomer != null) handler.tautomer = try .init(gpa, handler.tautomer_options);
+    if (want_tautomer) handler.tautomer = try .init(gpa, handler.tautomer_options);
     defer if (handler.tautomer) |*t| t.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    const status = try cli.forEachLine(path, .{}, &handler);
-    return if (handler.failures > 0) 2 else status;
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -3093,11 +3199,11 @@ fn react(cli: *Cli) !u8 {
 }
 
 const Scaffold = struct {
-    generic: bool = false,
-    stderr: *Io.Writer,
-    failures: usize = 0,
+    const thread_safe = true;
 
-    fn molecule(self: *Scaffold, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    generic: bool = false,
+
+    fn molecule(self: *const Scaffold, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         var s = zchem.scaffold.murckoScaffold(allocator, m) catch |err| return self.report(err, line, out);
         if (self.generic) {
             s = zchem.scaffold.genericScaffold(allocator, &s) catch |err| return self.report(err, line, out);
@@ -3106,10 +3212,10 @@ const Scaffold = struct {
         try self.failed(line, out);
     }
 
-    fn report(self: *Scaffold, err: zchem.scaffold.Error, line: Line, out: *Io.Writer) !void {
+    fn report(self: *const Scaffold, err: zchem.scaffold.Error, line: Line, out: *Io.Writer) !void {
         if (err == error.OutOfMemory) return err;
-        self.failures += 1;
-        try self.stderr.print("line {d}: no scaffold ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+        line.failures.* += 1;
+        try line.log.print("line {d}: no scaffold ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
         try self.failed(line, out);
     }
 
@@ -3120,23 +3226,22 @@ const Scaffold = struct {
 };
 
 fn scaffold(cli: *Cli) !u8 {
-    var handler: Scaffold = .{ .stderr = cli.stderr };
+    var handler: Scaffold = .{};
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--generic")) {
             handler.generic = true;
         } else return cli.unknownOption(option);
     }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    const status = try cli.forEachLine(path, .{}, &handler);
-    return if (handler.failures > 0) 2 else status;
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 const MolHash = struct {
+    const thread_safe = true;
+
     functions: []const zchem.molhash.Function,
     options: zchem.molhash.Options = .{},
     header: bool = false,
-    stderr: *Io.Writer,
-    failures: usize = 0,
 
     fn begin(self: *const MolHash, out: *Io.Writer) !void {
         if (!self.header) return;
@@ -3145,7 +3250,7 @@ const MolHash = struct {
         try out.writeByte('\n');
     }
 
-    fn molecule(self: *MolHash, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    fn molecule(self: *const MolHash, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
         for (self.functions) |f| {
             const h = try zchem.molhash.hash(allocator, m, f, self.options);
@@ -3156,8 +3261,7 @@ const MolHash = struct {
         try out.writeByte('\n');
     }
 
-    fn failed(self: *MolHash, line: Line, out: *Io.Writer) !void {
-        self.failures += 1;
+    fn failed(self: *const MolHash, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
         for (self.functions) |_| try out.writeByte('\t');
         try out.writeAll(line.rest);
@@ -3167,7 +3271,7 @@ const MolHash = struct {
 
 fn molhashCommand(cli: *Cli) !u8 {
     const all = std.enums.values(zchem.molhash.Function);
-    var handler: MolHash = .{ .functions = all, .stderr = cli.stderr };
+    var handler: MolHash = .{ .functions = all };
     var chosen: std.ArrayList(zchem.molhash.Function) = .empty;
     defer chosen.deinit(cli.init.gpa);
     while (try cli.nextOption(1)) |option| {
@@ -4588,6 +4692,8 @@ fn mcs(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Filter = struct {
+    const thread_safe = true;
+
     catalog: *const zchem.filter_catalog.Catalog,
 
     fn molecule(self: *const Filter, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
@@ -4643,6 +4749,8 @@ fn filterCommand(cli: *Cli) !u8 {
 }
 
 const Features = struct {
+    const thread_safe = true;
+
     factory: *const zchem.features.Factory,
     family: ?[]const u8,
 
@@ -4694,6 +4802,8 @@ fn featuresCommand(cli: *Cli) !u8 {
 }
 
 const Rules = struct {
+    const thread_safe = true;
+
     crippen: zchem.crippen.Model,
 
     const rule_names = std.enums.values(zchem.rules.Rule);
@@ -4739,6 +4849,8 @@ fn rulesCommand(cli: *Cli) !u8 {
 }
 
 const SaScore = struct {
+    const thread_safe = true;
+
     model: *const zchem.sascore.Model,
 
     fn begin(_: *const SaScore, out: *Io.Writer) !void {
