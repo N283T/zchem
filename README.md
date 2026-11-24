@@ -237,10 +237,19 @@ instead of copying it.
   definition files, with `BaseFeatures.fdef` built in (donors, acceptors,
   ionizable groups, aromatic rings, hydrophobes), their atoms and, with
   coordinates, their positions
+- 3D pharmacophores and feature maps (`zchem.pharm3d`, `zchem.featmap`,
+  `zchem pharm3d match`, `zchem featmap score`): distance-bounded
+  pharmacophore matching on conformers after RDKit's `Pharm3D`, and scoring of
+  probe features against a weighted feature map with Gaussian, triangle or
+  box profiles, with RDKit's feature-map text format
 - Drug-likeness rules (`zchem.rules`, `zchem rules`): Lipinski, Veber,
   Ghose, Egan, Muegge, lead-like and the rule of three, each with the
   criteria it fails; and the synthetic accessibility score of Ertl and
   Schuffenhauer (`zchem.sascore`, `zchem sascore`)
+- Property models (`docs/property-models.md`): NP-likeness, ESOL and the
+  general solubility equation, CNS MPO, BBB score, ligand efficiencies,
+  Boettcher complexity, Pfizer 3/75 and GSK 4/400 (`zchem npscore`, `esol`,
+  `complexity`, `efficiency`, `rules --all`)
 - InChI and InChIKey, and molecules from InChI (`zchem.inchi`, `zchem
   inchi [--key] [--options "-FixedH"]`, `zchem convert --in inchi`), through
   the IUPAC InChI library compiled in with `zig build -Dinchi=PATH`
@@ -255,6 +264,11 @@ instead of copying it.
   Tanimoto, Dice or Tversky similarity with popcount bounds, multi-threaded,
   and substructure screening with pattern fingerprints; see
   [docs/fpindex.md](docs/fpindex.md)
+- Molecular formulas and mass spectrometry (`zchem.formula`,
+  `zchem.isotope_pattern`, `zchem.adduct`, `zchem.formula_search`;
+  `zchem formula`, `isotopes`, `adducts`, `formula-search`): masses, RDBE,
+  isotope patterns, adducts and formulas for an accurate mass; see
+  [docs/mass-spec.md](docs/mass-spec.md)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
