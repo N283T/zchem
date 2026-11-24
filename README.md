@@ -82,7 +82,7 @@ through; `zchem --help` lists them all.
   valence and radical electrons; the topological indices of
   `GraphDescriptors` (Balaban J, Bertz CT, Chi0 to Chi4 in simple, valence
   and `n` form, Kappa1 to 3, Hall-Kier alpha); QED; Gasteiger charges, Labute
-  ASA and the PEOE, SMR and SlogP VSA families (`Ipc` is not implemented)
+  ASA and the PEOE, SMR and SlogP VSA families
 - every descriptor of RDKit's `Descriptors.CalcMolDescriptors` (217: `fr_*`
   groups, E-state, BCUT2D, Ipc, SPS, the VSA families, ...) under RDKit's
   names and in its order (`zchem.rdkit_descriptors`, `zchem desc --rdkit`)

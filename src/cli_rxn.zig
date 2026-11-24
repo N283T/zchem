@@ -437,7 +437,7 @@ const SideChains = struct {
         const n = rxn.numReactants();
         if (fields.len - 1 != n) {
             ctx.failures += 1;
-            try ctx.stderr.print("line {d}: expected {d} SMILES\n", .{ line_no, n });
+            try ctx.stderr.print("line {d}: the reaction has {d} reactant template{s}, so the line needs {d} SMILES after it; found {d}\n", .{ line_no, n, if (n == 1) "" else "s", n, fields.len - 1 });
             return out.writeByte('\n');
         }
         const mols = try a.alloc(zchem.Mol, n);

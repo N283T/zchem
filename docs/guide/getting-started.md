@@ -27,8 +27,12 @@ you point to: `zig build -Dinchi=PATH`. See
 
 ## First commands
 
-Every line-oriented command reads one SMILES per line and copies the rest of
-the line (a name, an identifier) through to the output.
+Every line-oriented command reads one SMILES per line and carries the rest of
+the line (a name, an identifier) through to the output, as its last column.
+A command that writes SMILES again (`canon`, `standardize`, ...) copies the
+rest as it is, separator included; a table with a header line has a `name`
+column; any other output gives the name after a tab. `zchem --help` states
+the rule.
 
 ```console
 $ echo 'OC(=O)[C@H](C)N alanine' | zchem canon
@@ -56,9 +60,9 @@ $ zchem match 'c1ccccc1[OX2H]' drugs.smi
 CC(=O)Nc1ccc(O)cc1 paracetamol
 OC(=O)c1ccccc1O salicylic_acid
 $ zchem sim 'OC(=O)c1ccccc1O' drugs.smi | sort -rn | head -3
-1.0000	OC(=O)c1ccccc1O salicylic_acid
-0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
-0.2258	CC(=O)Nc1ccc(O)cc1 paracetamol
+1.0000	OC(=O)c1ccccc1O	salicylic_acid
+0.4483	CC(=O)Oc1ccccc1C(=O)O	aspirin
+0.2258	CC(=O)Nc1ccc(O)cc1	paracetamol
 ```
 
 `zchem --help` lists every command and option. `zchem rxn --help` and
