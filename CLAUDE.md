@@ -9,6 +9,7 @@ zig build
 zig build test --summary all
 zig build test-c
 zig build lib -Doptimize=ReleaseSafe && (cd python && uv run pytest)
+zig build test-wasm
 ```
 
 Zig 0.16: `std.ArrayList` is unmanaged (pass the allocator to every call),
@@ -188,6 +189,14 @@ as relevant.
   A function added to the header gets its signature in `_lib.py`
 - `scripts/build_wheels.py` — Python wheels for every platform, by
   cross-compiling `libzchem`; CI builds them and tests each on its OS
+- `src/wasm_api.zig`, `web/` — WebAssembly (`zig build wasm`, target
+  `wasm32-freestanding`, `zig-out/wasm/zchem.wasm`). `wasm_api.zig` is the
+  root of the module, like `c_api.zig`: handles, a shared result buffer,
+  options as NUL-separated key/value pairs, build options `-Dwasm-profile`
+  (`full`, `small`) and `-Dwasm-mordred`; it is not part of the `zchem`
+  module, and a function added there needs its wrapper in `web/zchem.js`,
+  `web/zchem.d.ts` and a check in `web/test.mjs` (which lists every export).
+  `web/index.html` is the demo page; see `web/README.md`
 - `pg/` — PostgreSQL extension (`mol`, `qmol`, `bfp` types, substructure and
   similarity operators, GiST indexes); see `pg/README.md`. `pg/src/zchem_pg.c`
   is the only code that calls the server, `pg/src/glue.zig` the only code it
@@ -864,6 +873,18 @@ family must show 0 mismatches except molecules counted as `rdkit_reread`
 values on this sample). `max_rel` should stay below 1e-11. `--families all`
 compares all 1,826 descriptors; the 2D families then show what
 `compare_mordred.py` does (InformationContent).
+
+```bash
+zig build test-wasm
+```
+
+Builds the wasm module and the native CLI, then `web/test.mjs` (Node 22)
+compares canonical SMILES, descriptors (basic and the RDKit 217), mordred,
+fingerprints and SVG drawings of a few hundred molecules of
+`work/ccd_openeye.smi` (`ZCHEM_CORPUS`, `ZCHEM_SAMPLE`) with the CLI: all
+must be identical. It also checks every error path and that memory does not
+grow over 10,000 parse/free cycles. `ZCHEM_WASM=path` tests another build
+(`-Dwasm-profile=small`, `-Dwasm-mordred`).
 
 ```bash
 cd pg && pixi run test
