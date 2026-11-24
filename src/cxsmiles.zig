@@ -30,19 +30,26 @@
 //! double-bond marks `c:`, `t:`, `ctu:`, for which the `/` and `\` of the
 //! SMILES decide (RDKit's reader does not apply them either).
 //!
-//! What is refused in strict mode, and in lenient mode ends reading of the
-//! block, keeping the fields before it: query features (`rb:`, `u:`, `s:`,
+//! What is refused in strict mode: query features (`rb:`, `u:`, `s:`,
 //! `LN:`, `m:`), S-groups (`Sg:`, `SgD:`, `SgH:`), hydrogen bonds (`H:`),
-//! and anything unknown. `LN:`, `m:` and `Sg:n` describe several molecules
-//! at once; `mol_enumerator.rawFromCxsmiles` reads them for enumeration. Malformed fields, atom or bond numbers out of
-//! range, an atom in two stereo groups and a coordinate count that differs
-//! from the atom count are errors in strict mode; in lenient mode a
-//! malformed block is ignored as a whole and a number out of range is
-//! skipped, as RDKit's non-strict reader does.
+//! and anything unknown. In lenient mode `LN:`, `m:` and S-groups are
+//! skipped and the others end reading of the block, keeping the fields
+//! before it. `LN:`, `m:` and `Sg:n` describe several molecules at once;
+//! `mol_enumerator.rawFromCxsmiles` reads them for enumeration and
+//! `mol_enumerator.parseSmilesWithFeatures` for writing them again.
+//! Malformed fields, atom or bond numbers out of range, an atom in two
+//! stereo groups and a coordinate count that differs from the atom count
+//! are errors in strict mode; in lenient mode a malformed block is ignored
+//! as a whole and a number out of range is skipped, as RDKit's non-strict
+//! reader does.
 //!
-//! Writing (`appendBlock`) produces coordinates, radicals and stereo groups
-//! for atoms numbered in output order. Group numbers are assigned afresh,
-//! per kind in the order of each group's first atom.
+//! Writing (`appendBlock`) produces coordinates, radicals, stereo groups
+//! and, given `WriteFields.features`, link nodes (`LN:`), position
+//! variation (`m:`) and repeat units (`Sg:n`), for atoms numbered in
+//! output order. Group numbers are assigned afresh, per kind in the order
+//! of each group's first atom. The crossing bonds of `Sg:n` are numbered as
+//! RDKit numbers the bonds of a molecule read from SMILES: ring closures
+//! last.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -50,6 +57,7 @@ const mol_mod = @import("mol.zig");
 const smiles_parser = @import("smiles_parser.zig");
 const coord_stereo = @import("coord_stereo.zig");
 const atrop = @import("atrop.zig");
+const molfile = @import("molfile.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -277,6 +285,8 @@ const Reader = struct {
                 }
             } else if (self.startsWith("H:")) {
                 return self.unsupported(start, "hydrogen bonds are not supported");
+            } else if (!self.strict and (self.startsWith("Sg") or self.startsWith("LN:") or self.startsWith("m:"))) {
+                self.skipFeatureField(end);
             } else if (self.startsWith("Sg") or self.startsWith("LN:") or self.startsWith("rb:") or
                 self.startsWith("u:") or self.startsWith("s:") or self.startsWith("m:"))
             {
@@ -288,6 +298,21 @@ const Reader = struct {
             if (self.peek() != ',') return self.malformed(self.pos, "expected ',' or '|'");
             self.pos += 1;
             if (self.pos == end) return self.malformed(self.pos, "empty field");
+        }
+    }
+
+    /// Skips an `LN:`, `m:` or S-group field: up to the comma that starts
+    /// the next field (one not followed by a digit, ':' or ','), or the
+    /// end of the block. The lists of these fields may end in a comma.
+    fn skipFeatureField(self: *Reader, end: usize) void {
+        while (self.pos < end) : (self.pos += 1) {
+            if (self.text[self.pos] != ',') continue;
+            if (self.pos + 1 == end) {
+                self.pos = end;
+                return;
+            }
+            const next = self.text[self.pos + 1];
+            if (!std.ascii.isDigit(next) and next != ':' and next != ',') return;
         }
     }
 
@@ -662,6 +687,8 @@ pub const OutAtom = struct {
 pub const OutBond = struct {
     bond: BondIdx,
     hydrogen: bool = false,
+    /// Written as a ring-closure digit.
+    ring_closure: bool = false,
 };
 
 pub const WriteFields = struct {
@@ -673,7 +700,147 @@ pub const WriteFields = struct {
     /// coordinates when there are any, else by RDKit's convention for a
     /// molecule without them.
     atropisomers: bool = true,
+    /// Link nodes (`LN:`), position variation (`m:`) and repeat units
+    /// (`Sg:n`) to write, for the atoms and bonds of the molecule written.
+    features: ?*const molfile.Features = null,
 };
+
+/// The written position of every atom of the molecule and the index of
+/// every bond in RDKit's numbering of what is written (see `init`), `none`
+/// for those not written.
+const Positions = struct {
+    atoms: []u32,
+    bonds: []u32,
+
+    const none = std.math.maxInt(u32);
+
+    fn init(allocator: Allocator, mol: *const Mol, order: []const OutAtom, bond_order: []const OutBond) Allocator.Error!Positions {
+        const atoms = try allocator.alloc(u32, mol.numAtoms());
+        errdefer allocator.free(atoms);
+        const bonds = try allocator.alloc(u32, mol.numBonds());
+        @memset(atoms, none);
+        @memset(bonds, none);
+        for (order, 0..) |oa, i| {
+            if (!oa.hydrogen) atoms[oa.atom] = @intCast(i);
+        }
+        // RDKit numbers the bonds of a molecule read from SMILES (and the
+        // crossing bonds of `Sg:`) with the ring closures last.
+        var k: u32 = 0;
+        for ([_]bool{ false, true }) |closures| {
+            for (bond_order) |ob| {
+                if (ob.ring_closure != closures) continue;
+                if (!ob.hydrogen) bonds[ob.bond] = k;
+                k += 1;
+            }
+        }
+        return .{ .atoms = atoms, .bonds = bonds };
+    }
+
+    fn deinit(self: Positions, allocator: Allocator) void {
+        allocator.free(self.atoms);
+        allocator.free(self.bonds);
+    }
+};
+
+/// `LN:a:min.max[.n1.n2],...` (RDKit's `get_linknodes_block`: the outer
+/// atoms only when the node has more than two neighbours) and
+/// `m:d:a1.a2...,...` (the dummy of each variable bond, which must have no
+/// other bond, and the atoms it may attach to; RDKit writes no `m:`).
+fn appendLinkNodes(allocator: Allocator, block: *std.ArrayList(u8), mol: *const Mol, order: []const OutAtom, f: *const molfile.Features) Allocator.Error!void {
+    const pos = try Positions.init(allocator, mol, order, &.{});
+    defer pos.deinit(allocator);
+    var first = true;
+    for (f.link_nodes) |l| {
+        if (l.bonds.len != 2 or l.bonds[0][0] != l.bonds[1][0]) continue;
+        const atom = l.bonds[0][0];
+        const x = l.bonds[0][1];
+        const y = l.bonds[1][1];
+        if (pos.atoms[atom] == Positions.none or pos.atoms[x] == Positions.none or pos.atoms[y] == Positions.none) continue;
+        try block.appendSlice(allocator, if (first) (if (block.items.len != 0) ",LN:" else "LN:") else ",");
+        first = false;
+        try block.print(allocator, "{d}:{d}.{d}", .{ pos.atoms[atom], l.min, l.max });
+        if (mol.degree(atom) > 2) try block.print(allocator, ".{d}.{d}", .{ pos.atoms[x], pos.atoms[y] });
+    }
+    first = true;
+    for (f.variable_bonds) |v| {
+        const b = mol.bonds.items[v.bond];
+        // The atom that stands for the attachment point (`mol_enumerator`).
+        const dummy = if (mol.atoms.items[b.begin].atomic_num == 0) b.begin else b.end;
+        if (mol.degree(dummy) != 1 or pos.atoms[dummy] == Positions.none) continue;
+        try block.appendSlice(allocator, if (first) (if (block.items.len != 0) ",m:" else "m:") else ",");
+        first = false;
+        try block.print(allocator, "{d}:", .{pos.atoms[dummy]});
+        var sep = false;
+        for (v.endpoints) |e| {
+            if (pos.atoms[e] == Positions.none) continue;
+            if (sep) try block.append(allocator, '.');
+            sep = true;
+            try block.print(allocator, "{d}", .{pos.atoms[e]});
+        }
+    }
+}
+
+/// `Sg:n:atoms:label:connect:head:tail:` for each repeat unit, as RDKit's
+/// `get_sgroup_polymer_block` writes it (the label quoted the same way),
+/// except that the crossing bonds are always given: the head bonds, then
+/// the tail bonds in the order that pairs them. RDKit gives them only for
+/// ladders and otherwise lets the reader take the bonds leaving the first
+/// and the last atom.
+fn appendRepeatUnits(allocator: Allocator, block: *std.ArrayList(u8), mol: *const Mol, order: []const OutAtom, bond_order: []const OutBond, f: *const molfile.Features) Allocator.Error!void {
+    if (f.sru.len == 0) return;
+    const pos = try Positions.init(allocator, mol, order, bond_order);
+    defer pos.deinit(allocator);
+    var heads: std.ArrayList(BondIdx) = .empty;
+    defer heads.deinit(allocator);
+    var tails: std.ArrayList(BondIdx) = .empty;
+    defer tails.deinit(allocator);
+    for (f.sru) |u| {
+        var any = false;
+        for (u.atoms) |x| any = any or pos.atoms[x] != Positions.none;
+        if (!any) continue;
+        heads.clearRetainingCapacity();
+        tails.clearRetainingCapacity();
+        if (u.xbcorr.len >= 2) {
+            for (u.xbcorr, 0..) |b, k| try (if (k % 2 == 0) &heads else &tails).append(allocator, b);
+        } else if (u.bonds.len == 2 or u.bonds.len == 4) {
+            const half = u.bonds.len / 2;
+            try heads.appendSlice(allocator, u.bonds[0..half]);
+            try tails.appendSlice(allocator, u.bonds[half..]);
+        }
+        var crossing_ok = true;
+        for (heads.items) |b| crossing_ok = crossing_ok and pos.bonds[b] != Positions.none;
+        for (tails.items) |b| crossing_ok = crossing_ok and pos.bonds[b] != Positions.none;
+        if (!crossing_ok) {
+            heads.clearRetainingCapacity();
+            tails.clearRetainingCapacity();
+        }
+
+        if (block.items.len != 0) try block.append(allocator, ',');
+        try block.appendSlice(allocator, "Sg:n:");
+        var sep = false;
+        for (u.atoms) |x| {
+            if (pos.atoms[x] == Positions.none) continue;
+            if (sep) try block.append(allocator, ',');
+            sep = true;
+            try block.print(allocator, "{d}", .{pos.atoms[x]});
+        }
+        try block.append(allocator, ':');
+        for (u.label) |c| {
+            if (std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "><\"!@#$%()[]./\\?-+*^_~= ", c) != null) {
+                try block.append(allocator, c);
+            } else try block.print(allocator, "&#{d};", .{c});
+        }
+        try block.appendSlice(allocator, switch (u.connect) {
+            .head_to_tail => ":ht:",
+            .head_to_head => ":hh:",
+            .other => ":eu:",
+        });
+        for (heads.items, 0..) |b, k| try block.print(allocator, "{s}{d}", .{ if (k > 0) "," else "", pos.bonds[b] });
+        try block.append(allocator, ':');
+        for (tails.items, 0..) |b, k| try block.print(allocator, "{s}{d}", .{ if (k > 0) "," else "", pos.bonds[b] });
+        try block.append(allocator, ':');
+    }
+}
 
 /// Appends ` |...|` for the atoms in written order, or nothing when there
 /// is nothing to say.
@@ -729,9 +896,13 @@ pub fn appendBlock(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mo
         try appendAtropWedges(allocator, &block, mol, order, bond_order, fields.coords and mol.coords != null);
     }
 
+    if (fields.features) |f| try appendLinkNodes(allocator, &block, mol, order, f);
+
     if (fields.stereo_groups and mol.stereo_groups.items.len != 0) {
         try appendGroups(allocator, &block, mol, order);
     }
+
+    if (fields.features) |f| try appendRepeatUnits(allocator, &block, mol, order, bond_order, f);
 
     if (block.items.len == 0) return;
     try out.appendSlice(allocator, " |");

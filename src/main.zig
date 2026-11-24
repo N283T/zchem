@@ -2167,10 +2167,13 @@ const ConvertLine = union(enum) {
     skip,
     /// Reported.
     failed,
-    mol: struct { mol: zchem.Mol, name: []const u8 },
+    mol: struct { mol: zchem.Mol, name: []const u8, features: zchem.molfile.Features = .{} },
 };
 
-fn readConvertLine(allocator: std.mem.Allocator, from: FileFormat, raw: []const u8, number: usize, parse_options: zchem.ParseOptions, keep_hs: bool, log: *Io.Writer) !ConvertLine {
+/// `features`: a SMILES line whose block has link nodes, position
+/// variation or repeat units is read with them (`convert --cx` writes them
+/// again).
+fn readConvertLine(allocator: std.mem.Allocator, from: FileFormat, raw: []const u8, number: usize, parse_options: zchem.ParseOptions, keep_hs: bool, features: bool, log: *Io.Writer) !ConvertLine {
     const line = std.mem.trim(u8, raw, " \t\r");
     if (line.len == 0) return .skip;
     const end = if (from == .smiles) moleculeEnd(line) else std.mem.indexOfAny(u8, line, " \t") orelse line.len;
@@ -2180,6 +2183,20 @@ fn readConvertLine(allocator: std.mem.Allocator, from: FileFormat, raw: []const 
     var sdiag: zchem.selfies.Diagnostic = .{};
     var options = parse_options;
     options.diagnostic = &diag;
+    if (features and from == .smiles and options.sanitize and hasFeatureFields(line[0..end])) {
+        const read = zchem.mol_enumerator.parseSmilesWithFeatures(allocator, line[0..end], .{
+            .smiles_dialect = options.smiles_dialect,
+            .diagnostic = &diag,
+            .remove_hs = !keep_hs,
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                try reportFailure(log, "line", number, err, diag, line[0..end]);
+                return .failed;
+            },
+        };
+        return .{ .mol = .{ .mol = read.mol, .name = name, .features = read.features } };
+    }
     const attempt: anyerror!zchem.Mol = switch (from) {
         .smiles => zchem.parseSmiles(allocator, line[0..end], options),
         .inchi => zchem.inchi.toMol(allocator, line[0..end], .{ .remove_hs = !keep_hs, .diagnostic = &idiag }),
@@ -2200,6 +2217,16 @@ fn readConvertLine(allocator: std.mem.Allocator, from: FileFormat, raw: []const 
     return .{ .mol = .{ .mol = mol, .name = name } };
 }
 
+/// Whether the SMILES (with its block) has `LN:`, `m:` or `Sg:n` fields.
+fn hasFeatureFields(text: []const u8) bool {
+    const block = zchem.cxsmiles.split(text).block orelse return false;
+    const fields = [_][]const u8{ "|LN:", ",LN:", "|m:", ",m:", "|Sg:n:", ",Sg:n:" };
+    for (fields) |f| {
+        if (std.mem.indexOf(u8, block, f) != null) return true;
+    }
+    return false;
+}
+
 /// What `convert` writes for one record, in every format but JSON (one
 /// document for all records) and CDXML (read only).
 const ConvertWriter = struct {
@@ -2210,10 +2237,14 @@ const ConvertWriter = struct {
 
     /// Writes the record to `out`, problems to `log`; false when it failed.
     /// `sequence` is the record's sequence when it was read from one.
-    fn record(self: *const ConvertWriter, allocator: std.mem.Allocator, mol: *zchem.Mol, name: []const u8, fields: []const zchem.SdfField, sequence: ?*const zchem.sequence.Sequence, number: usize, out: *Io.Writer, log: *Io.Writer) !bool {
+    fn record(self: *const ConvertWriter, allocator: std.mem.Allocator, mol: *zchem.Mol, name: []const u8, fields: []const zchem.SdfField, features: ?*const zchem.molfile.Features, sequence: ?*const zchem.sequence.Sequence, number: usize, out: *Io.Writer, log: *Io.Writer) !bool {
         switch (self.to) {
             .smiles => {
-                const smiles = try zchem.writeSmiles(allocator, mol, self.write_options);
+                var options = self.write_options;
+                if (features) |f| {
+                    if (!f.isEmpty()) options.cx_fields.features = f;
+                }
+                const smiles = try zchem.writeSmiles(allocator, mol, options);
                 try out.writeAll(smiles);
                 if (name.len > 0) try out.print("\t{s}", .{name});
                 try out.writeByte('\n');
@@ -2351,12 +2382,13 @@ const ConvertLines = struct {
 
     fn line(self: *const ConvertLines, worker: *zchem.parallel.Worker, item: zchem.parallel.Line, out: *Io.Writer, log: *Io.Writer) !void {
         const allocator = worker.scratch();
-        switch (try readConvertLine(allocator, self.from, item.text, item.number, self.parse_options, self.keep_hs, log)) {
+        const features = self.writer.to == .smiles and self.writer.write_options.cx;
+        switch (try readConvertLine(allocator, self.from, item.text, item.number, self.parse_options, self.keep_hs, features, log)) {
             .skip => {},
             .failed => self.failures[worker.id] += 1,
             .mol => |r| {
                 var mol = r.mol;
-                if (!try self.writer.record(allocator, &mol, r.name, &.{}, null, item.number, out, log)) self.failures[worker.id] += 1;
+                if (!try self.writer.record(allocator, &mol, r.name, &.{}, &r.features, null, item.number, out, log)) self.failures[worker.id] += 1;
             },
         }
     }
@@ -2539,6 +2571,9 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         var mol: *zchem.Mol = &parsed;
         var name: []const u8 = "";
         var fields: []const zchem.SdfField = &.{};
+        // In the record arena, as the molecule of a line.
+        var line_features: zchem.molfile.Features = .{};
+        var features: ?*const zchem.molfile.Features = &line_features;
         var record: ?zchem.SdfRecord = null;
         defer if (record) |*r| r.deinit();
         var other: ?OtherRecord = null;
@@ -2556,7 +2591,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     else => return err,
                 } orelse break;
                 // The line buffer is reused; the name has to outlive it.
-                switch (try readConvertLine(allocator, from, raw, number, parse_options, keep_hs, stderr)) {
+                switch (try readConvertLine(allocator, from, raw, number, parse_options, keep_hs, to == .smiles and write_options.cx, stderr)) {
                     .skip => continue,
                     .failed => {
                         failures += 1;
@@ -2565,6 +2600,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     .mol => |r| {
                         parsed = r.mol;
                         name = r.name;
+                        line_features = r.features;
                     },
                 }
             },
@@ -2585,6 +2621,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 mol = &record.?.mol;
                 name = record.?.name;
                 fields = record.?.fields;
+                features = &record.?.features;
             },
             .seq, .fasta, .helm => {
                 if (seq_text == null) {
@@ -2682,7 +2719,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 try stderr.writeAll("zchem convert: CDXML is read only\n");
                 return 1;
             },
-            else => if (!try writer.record(allocator, mol, name, if (from == .sdf) fields else &.{}, if (sequence) |*s| s else null, number, out, stderr)) {
+            else => if (!try writer.record(allocator, mol, name, if (from == .sdf) fields else &.{}, features, if (sequence) |*s| s else null, number, out, stderr)) {
                 failures += 1;
             },
         }

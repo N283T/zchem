@@ -33,9 +33,10 @@ pub const usage_text =
     \\             standard error and written with an empty first field.
     \\enumerate    Enumerate the molecules described by position variation
     \\             bonds (ENDPTS/ATTACH=ANY), link nodes (LINKNODE) and
-    \\             repeat units (SRU) of each V3000 record: one SMILES per
-    \\             line, followed by the record's name and the number of the
-    \\             record, tab-separated. --max N limits the number per
+    \\             repeat units (SRU) of each record (V3000, or V2000 M  LIN
+    \\             and SRU S-groups): one SMILES per line, keeping the
+    \\             record's stereo, followed by the record's name and the
+    \\             number of the record, tab-separated. --max N limits the number per
     \\             operation (default 1000). Records without any of these
     \\             features give no lines. With --smiles (or a file named
     \\             .smi or .cxsmi) the input is one SMILES per line whose

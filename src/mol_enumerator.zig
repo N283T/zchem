@@ -22,14 +22,26 @@
 //! each molecule it is applied to. Nothing enumerated, no molecule: the
 //! result is empty, as RDKit's empty bundle.
 //!
-//! The molecules are the graphs of the file after the changes, run through
-//! the reader's perception (hydrogen removal, sanitization). Coordinates,
-//! wedges and stereo marks are not carried over: RDKit keeps the chiral
-//! tags of the parent, whose meaning changes with the bonds an atom gains
-//! or loses. Bonds made by the operations are single; the bonds of a link
-//! node's atom to its neighbours become single in every copy (RDKit builds
-//! them from a reaction template). Every copy of a link node's atom carries
-//! a copy of the atoms hanging on it (not through its two neighbours).
+//! The operations work on the parent as RDKit's reader leaves it: stereo
+//! read from the drawing, sanitized (aromatic, the hydrogens of aromatic
+//! heteroatoms explicit), atoms numbered as in the file. The products are
+//! run through the reader's perception (hydrogen removal, sanitization,
+//! stereo clean-up). Bonds made by the operations are single; the bonds of a
+//! link node's atom to its neighbours become single in every copy (RDKit
+//! builds them from a reaction template). Every copy of a link node's atom
+//! carries a copy of the atoms hanging on it (not through its two
+//! neighbours). An aromatic heteroatom that receives a variable bond gives
+//! up its hydrogen, or takes it from another aromatic heteroatom among the
+//! endpoints (`takeHydrogen`).
+//!
+//! Stereo marks are carried over where their meaning survives: each bond of
+//! a product stands, at each of its atoms, for a bond of the parent (a new
+//! bond for the one it replaces: the bond to the dummy, a crossing bond of a
+//! repeat unit, a link node's bond to its neighbour, or a hydrogen), and a
+//! mark is re-expressed for the atom's new bond list (`carryStereo`). RDKit
+//! keeps the parent's chiral tags as they are, so that a centre whose bond
+//! list changes order may come out inverted; zchem drops a mark it cannot
+//! carry instead. Coordinates and wedges are not carried over.
 //!
 //! Molecules zchem cannot sanitize are counted in `Result.failed` and left
 //! out (RDKit does not sanitize them).
@@ -39,6 +51,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const molfile = @import("molfile.zig");
 const builder = @import("builder.zig");
+const valence = @import("valence.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -101,7 +114,7 @@ pub fn rawFromCxsmiles(allocator: Allocator, text: []const u8, options: CxOption
     mol.clearCoords();
     var features: molfile.Features = .{};
     errdefer features.deinit(allocator);
-    if (parts.block) |b| features = cxFeatures(allocator, &mol, b) catch |err| switch (err) {
+    if (parts.block) |b| features = cxFeatures(allocator, &mol, b, try ringClosures(allocator, parts.smiles, options.smiles_dialect)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Invalid => {
             if (options.diagnostic) |d| d.* = .{ .message = "malformed LN:, m: or Sg: field" };
@@ -119,6 +132,74 @@ pub fn rawFromCxsmiles(allocator: Allocator, text: []const u8, options: CxOption
         .end = text.len,
         .features = features,
     };
+}
+
+/// A molecule read from CXSMILES with its `LN:`, `m:` and `Sg:n` fields.
+pub const SmilesWithFeatures = struct {
+    mol: Mol,
+    /// For the atoms and bonds of `mol`.
+    features: molfile.Features,
+    /// Text after the block (a name), a slice of the input.
+    name: []const u8,
+
+    pub fn deinit(self: *SmilesWithFeatures) void {
+        self.features.deinit(self.mol.allocator);
+        self.mol.deinit();
+        self.* = undefined;
+    }
+};
+
+pub const FeatureOptions = struct {
+    smiles_dialect: @import("smiles_parser.zig").Dialect = .opensmiles,
+    diagnostic: ?*@import("root.zig").Diagnostic = null,
+    remove_hs: bool = true,
+};
+
+/// Reads a SMILES line with a CXSMILES block as `parseSmiles` does
+/// (non-strict, so that the fields it cannot represent do not stop it),
+/// keeping the link nodes, position variation and repeat units the block
+/// describes (`rawFromCxsmiles` reads them) for the atoms of the molecule,
+/// so that `smiles_writer` can write them again (`cx_fields.features`).
+/// Other S-groups are dropped.
+pub fn parseSmilesWithFeatures(allocator: Allocator, text: []const u8, options: FeatureOptions) (Allocator.Error || root.ParseError)!SmilesWithFeatures {
+    const cxsmiles = @import("cxsmiles.zig");
+    const hydrogens = @import("hydrogens.zig");
+    const parts = cxsmiles.split(text);
+    const smiles = if (parts.block) |b| try std.fmt.allocPrint(allocator, "{s} {s}", .{ parts.smiles, b }) else try allocator.dupe(u8, parts.smiles);
+    defer allocator.free(smiles);
+    var mol = try root.parseSmiles(allocator, smiles, .{
+        .remove_hs = false,
+        .strict_cx = false,
+        .smiles_dialect = options.smiles_dialect,
+        .diagnostic = options.diagnostic,
+    });
+    errdefer mol.deinit();
+    var features: molfile.Features = .{};
+    errdefer features.deinit(allocator);
+    if (parts.block) |b| features = cxFeatures(allocator, &mol, b, try ringClosures(allocator, parts.smiles, options.smiles_dialect)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Invalid => {
+            if (options.diagnostic) |d| d.* = .{ .message = "malformed LN:, m: or Sg: field" };
+            return error.InvalidSmiles;
+        },
+    };
+    // The rest of what `parseSmiles` does with `remove_hs`, the atoms
+    // tracked.
+    if (!options.remove_hs) return .{ .mol = mol, .features = features, .name = parts.rest };
+    var before = try mol.clone(allocator);
+    defer before.deinit();
+    const origin = try allocator.alloc(AtomIdx, mol.numAtoms());
+    defer allocator.free(origin);
+    for (origin, 0..) |*o, i| o.* = @intCast(i);
+    if (try hydrogens.removeHsTracked(&mol, origin)) {
+        try @import("sanitize.zig").sanitize(allocator, &mol, null);
+        try @import("stereo.zig").cleanup(allocator, &mol);
+        _ = try hydrogens.removeHsTracked(&mol, origin);
+        const moved = try features.remap(allocator, &before, &mol, origin);
+        features.deinit(allocator);
+        features = moved;
+    }
+    return .{ .mol = mol, .features = features, .name = parts.rest };
 }
 
 const CxReader = struct {
@@ -199,7 +280,25 @@ const CxReader = struct {
 
 /// Reads the `LN:`, `m:` and `Sg:` fields of a CXSMILES block onto `mol`'s
 /// numbering.
-fn cxFeatures(allocator: Allocator, mol: *const Mol, block: []const u8) (error{Invalid} || Allocator.Error)!molfile.Features {
+/// The ring-closure bonds of the SMILES, in the order they are made;
+/// owned by the caller.
+fn ringClosures(allocator: Allocator, smiles: []const u8, dialect: @import("smiles_parser.zig").Dialect) Allocator.Error![]BondIdx {
+    var list: std.ArrayList(BondIdx) = .empty;
+    errdefer list.deinit(allocator);
+    var m = @import("smiles_parser.zig").parseRawOptions(allocator, smiles, .{ .dialect = dialect, .ring_closures = &list }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return list.toOwnedSlice(allocator),
+    };
+    m.deinit();
+    return list.toOwnedSlice(allocator);
+}
+
+/// `closures`: the ring-closure bonds (`ringClosures`, freed here). The
+/// crossing bonds of an `Sg:` field are numbered as RDKit numbers the bonds
+/// of a molecule read from SMILES: the other bonds in order, then the
+/// ring-closure bonds.
+fn cxFeatures(allocator: Allocator, mol: *const Mol, block: []const u8, closures: []BondIdx) (error{Invalid} || Allocator.Error)!molfile.Features {
+    defer allocator.free(closures);
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -268,7 +367,10 @@ fn cxFeatures(allocator: Allocator, mol: *const Mol, block: []const u8) (error{I
                     connect_text = r.textTo(":|,");
                     if (r.eat(':')) {
                         head = try r.intList(a);
-                        if (r.eat(':')) tail = try r.intList(a);
+                        if (r.eat(':')) {
+                            tail = try r.intList(a);
+                            _ = r.eat(':');
+                        }
                     }
                 }
             }
@@ -277,8 +379,8 @@ fn cxFeatures(allocator: Allocator, mol: *const Mol, block: []const u8) (error{I
             var atoms: std.ArrayList(AtomIdx) = .empty;
             for (atoms_in) |x| if (x < n_atoms) try atoms.append(a, x);
             if (atoms.items.len == 0) continue;
-            for (head) |x| if (x >= mol.numBonds()) return error.Invalid;
-            for (tail) |x| if (x >= mol.numBonds()) return error.Invalid;
+            for (head) |*x| x.* = try rdkitBond(a, mol, closures, x.*);
+            for (tail) |*x| x.* = try rdkitBond(a, mol, closures, x.*);
             const flipped = std.mem.indexOf(u8, connect_text, "&#44;f") != null or std.mem.indexOf(u8, connect_text, ",f") != null;
             const connect: molfile.SruConnect = if (std.mem.startsWith(u8, connect_text, "hh"))
                 .head_to_head
@@ -348,6 +450,26 @@ fn cxFeatures(allocator: Allocator, mol: *const Mol, block: []const u8) (error{I
     return out;
 }
 
+/// Bond `index` in RDKit's numbering of a molecule read from SMILES (see
+/// `cxFeatures`) as a bond of `mol`.
+fn rdkitBond(a: Allocator, mol: *const Mol, closures: []const BondIdx, index: u32) (error{Invalid} || Allocator.Error)!BondIdx {
+    const n = mol.numBonds();
+    if (index >= n) return error.Invalid;
+    const ordinary = n - @as(u32, @intCast(closures.len));
+    if (index >= ordinary) return closures[index - ordinary];
+    const is_closure = try a.alloc(bool, n);
+    defer a.free(is_closure);
+    @memset(is_closure, false);
+    for (closures) |c| is_closure[c] = true;
+    var k: u32 = 0;
+    for (is_closure, 0..) |c, bi| {
+        if (c) continue;
+        if (k == index) return @intCast(bi);
+        k += 1;
+    }
+    return error.Invalid;
+}
+
 pub const Result = struct {
     allocator: Allocator,
     mols: []Mol,
@@ -379,15 +501,32 @@ const WAtom = struct {
     poly: bool = false,
     /// Link node tag: the original index plus one.
     tag: u32 = 0,
+    /// The slots (see `WBond`) of the crossing bonds that `head` and
+    /// `tail` stand for.
+    head_slot: u32 = none,
+    tail_slot: u32 = none,
 };
 
+/// A bond. `sa` and `sb` are its slots at `a` and at `b`: the bond of the
+/// parent molecule it stands for at that atom (its index), `h_slot` when it
+/// took the place of a hydrogen, `none` when not known. Copies keep them;
+/// they let `toMol` re-express the parent's stereo marks.
 const WBond = struct {
     a: u32,
     b: u32,
     order: BondOrder,
+    sa: u32 = none,
+    sb: u32 = none,
     /// Dropped by `compact`.
     gone: bool = false,
+
+    fn slotAt(self: WBond, atom: u32) u32 {
+        return if (atom == self.a) self.sa else self.sb;
+    }
 };
+
+/// The slot of a bond that took the place of a hydrogen.
+const h_slot: u32 = none - 1;
 
 const WMol = struct {
     atoms: std.ArrayList(WAtom) = .empty,
@@ -408,8 +547,15 @@ const WMol = struct {
         return null;
     }
 
-    fn addBond(self: *WMol, a: Allocator, x: u32, y: u32, order: BondOrder) Allocator.Error!void {
-        try self.bonds.append(a, .{ .a = x, .b = y, .order = order });
+    /// A new bond; `sx` and `sy` its slots at `x` and `y`.
+    fn addBond(self: *WMol, a: Allocator, x: u32, y: u32, order: BondOrder, sx: u32, sy: u32) Allocator.Error!void {
+        try self.bonds.append(a, .{ .a = x, .b = y, .order = order, .sa = sx, .sb = sy });
+    }
+
+    /// The slot at `x` of its bond to `y`.
+    fn slotOf(self: *const WMol, x: u32, y: u32) u32 {
+        const bi = self.bondBetween(x, y) orelse return none;
+        return self.bonds.items[bi].slotAt(x);
     }
 
     /// The other atoms of the bonds of `x`, in bond order.
@@ -428,7 +574,7 @@ const WMol = struct {
         try self.atoms.appendSlice(a, other.atoms.items);
         for (other.bonds.items) |b| {
             if (b.gone) continue;
-            try self.bonds.append(a, .{ .a = b.a + off, .b = b.b + off, .order = b.order });
+            try self.bonds.append(a, .{ .a = b.a + off, .b = b.b + off, .order = b.order, .sa = b.sa, .sb = b.sb });
         }
     }
 
@@ -447,7 +593,7 @@ const WMol = struct {
         }
         for (self.bonds.items) |b| {
             if (b.gone or map[b.a] == none or map[b.b] == none) continue;
-            try out.bonds.append(a, .{ .a = map[b.a], .b = map[b.b], .order = b.order });
+            try out.bonds.append(a, .{ .a = map[b.a], .b = map[b.b], .order = b.order, .sa = b.sa, .sb = b.sb });
         }
         return out;
     }
@@ -496,7 +642,30 @@ pub fn enumerate(allocator: Allocator, raw: *const molfile.Raw, options: Options
     const a = arena.allocator();
     var ctx: Context = .{ .a = a, .max = if (options.max_per_operation == 0) 1000 else options.max_per_operation, .diag = diag };
 
-    const model = try ctx.fromRaw(raw);
+    // The parent as RDKit's reader leaves it: stereo from the drawing,
+    // sanitized (aromatic, the hydrogens of aromatic heteroatoms explicit),
+    // the atoms and their numbering kept. A parent that does not sanitize
+    // is used as written, without stereo.
+    var base = try raw.mol.clone(allocator);
+    defer base.deinit();
+    builder.perceive(allocator, &base, .{ .remove_hs = false, .wedges = raw.wedges }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            base.deinit();
+            base = try raw.mol.clone(allocator);
+            base.clearCoords();
+            for (base.atoms.items) |*at| at.chiral_tag = .none;
+            for (base.bonds.items) |*b| {
+                b.stereo = .none;
+                b.dir = .none;
+                b.atrop = .none;
+            }
+            base.clearStereoGroups();
+        },
+    };
+    std.debug.assert(base.numAtoms() == raw.mol.numAtoms());
+
+    const model = try ctx.fromRaw(&base, raw.features);
     var round: std.ArrayList(Model) = .empty;
     try round.append(a, model);
     var found = false;
@@ -516,7 +685,7 @@ pub fn enumerate(allocator: Allocator, raw: *const molfile.Raw, options: Options
     var failed: usize = 0;
     if (found) {
         for (round.items) |m| {
-            var mol = try toMol(allocator, m.g);
+            var mol = try toMol(allocator, &ctx, m.g, &base);
             builder.perceive(allocator, &mol, .{}) catch |err| switch (err) {
                 error.OutOfMemory => {
                     mol.deinit();
@@ -545,11 +714,15 @@ const Context = struct {
         return error.CannotEnumerate;
     }
 
-    fn fromRaw(self: *Context, raw: *const molfile.Raw) Error!Model {
+    fn fromRaw(self: *Context, base: *const Mol, features: molfile.Features) Error!Model {
         const a = self.a;
         var g: WMol = .{};
-        for (raw.mol.atoms.items, 0..) |atom, i| try g.atoms.append(a, .{ .atom = atom, .orig = @intCast(i) });
-        for (raw.mol.bonds.items) |b| try g.bonds.append(a, .{ .a = b.begin, .b = b.end, .order = b.order });
+        for (base.atoms.items, 0..) |atom, i| try g.atoms.append(a, .{ .atom = atom, .orig = @intCast(i) });
+        for (base.bonds.items, 0..) |b, i| {
+            const slot: u32 = @intCast(i);
+            try g.bonds.append(a, .{ .a = b.begin, .b = b.end, .order = b.order, .sa = slot, .sb = slot });
+        }
+        const raw = struct { mol: *const Mol, features: molfile.Features }{ .mol = base, .features = features };
 
         const links = try a.alloc(LinkSpec, raw.features.link_nodes.len);
         for (raw.features.link_nodes, links) |l, *out| out.* = .{ .min = l.min, .max = l.max, .bonds = try a.dupe([2]u32, l.bonds) };
@@ -617,7 +790,12 @@ fn positionVariation(ctx: *Context, model: Model, out: *std.ArrayList(Model)) Er
             const x = model.g.indexOfOrig(p.atom) orelse return ctx.fail("variation point atom not found");
             const y = model.g.indexOfOrig(p.endpoints[k]) orelse return ctx.fail("bad variation point index");
             if (g.bondBetween(x, y) != null) continue;
-            try g.addBond(a, x, y, .single);
+            // The new bond takes the place of the bond to the dummy at the
+            // substituent and of a hydrogen at the ring atom.
+            const d = model.g.indexOfOrig(p.dummy);
+            const sx = if (d) |di| model.g.slotOf(x, di) else none;
+            try g.addBond(a, x, y, .single, sx, h_slot);
+            try takeHydrogen(&g, model.g, y, p.endpoints);
         }
         const doomed = try a.alloc(bool, g.atoms.items.len);
         @memset(doomed, false);
@@ -627,6 +805,58 @@ fn positionVariation(ctx: *Context, model: Model, out: *std.ArrayList(Model)) Er
         try out.append(a, .{ .g = try g.without(a, doomed), .vars = &.{}, .links = model.links, .srus = model.srus });
     }
     return choices.len > 0;
+}
+
+/// An aromatic heteroatom that gains the substituent gives up its
+/// hydrogen; one without (the `n` of an imidazole) takes it from another
+/// aromatic heteroatom among the endpoints, the tautomer the substituent
+/// fixes. RDKit (github #4381) clears the hydrogens of every aromatic
+/// heteroatom among the endpoints in every product, so that the products
+/// with the substituent elsewhere (a pyrrole substituted on carbon) do not
+/// sanitize; zchem leaves those alone.
+fn takeHydrogen(g: *WMol, parent: WMol, y: u32, endpoints: []const u32) Allocator.Error!void {
+    const ya = &g.atoms.items[y].atom;
+    if (!ya.is_aromatic or ya.atomic_num == 6) return;
+    if (ya.explicit_hs > 0) {
+        ya.explicit_hs = 0;
+        return;
+    }
+    for (endpoints) |e| {
+        const ei = parent.indexOfOrig(e) orelse continue;
+        if (ei == y) continue;
+        const ea = &g.atoms.items[ei].atom;
+        if (!ea.is_aromatic or ea.atomic_num == 6 or ea.explicit_hs == 0) continue;
+        if (!sameRing(parent, ei, y)) continue;
+        ea.explicit_hs = 0;
+        return;
+    }
+}
+
+/// Whether `x` and `y` are joined by a path of aromatic bonds (systems of
+/// more than 64 atoms are not followed).
+fn sameRing(g: WMol, x: u32, y: u32) bool {
+    var seen: [64]u32 = undefined;
+    var stack: [64]u32 = undefined;
+    var n_seen: usize = 1;
+    var n_stack: usize = 1;
+    seen[0] = x;
+    stack[0] = x;
+    while (n_stack > 0) {
+        n_stack -= 1;
+        const cur = stack[n_stack];
+        if (cur == y) return true;
+        for (g.bonds.items) |b| {
+            if (b.gone or b.order != .aromatic) continue;
+            const nb = if (b.a == cur) b.b else if (b.b == cur) b.a else continue;
+            if (std.mem.indexOfScalar(u32, seen[0..n_seen], nb) != null) continue;
+            if (n_seen == seen.len) return false;
+            seen[n_seen] = nb;
+            n_seen += 1;
+            stack[n_stack] = nb;
+            n_stack += 1;
+        }
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -648,8 +878,15 @@ fn tagAtoms(g: *WMol, a: Allocator, bond: [2]u32, sg: []const bool, index: u32, 
         inner = bond[1];
         frame = bond[0];
     } else return error.CannotEnumerate;
+    const slot = g.slotOf(inner, frame);
     const atom = &g.atoms.items[inner];
-    if (head) atom.head = index else atom.tail = index;
+    if (head) {
+        atom.head = index;
+        atom.head_slot = slot;
+    } else {
+        atom.tail = index;
+        atom.tail_slot = slot;
+    }
     if (connect == .head_to_head) atom.head_head = true;
     const fa = &g.atoms.items[frame];
     const old = if (head) fa.tail_frame else fa.head_frame;
@@ -769,7 +1006,7 @@ fn repeatUnits(ctx: *Context, model: Model, out: *std.ArrayList(Model)) Error!bo
         // Dangling heads and tails that fit.
         var keys = head_map.iterator();
         while (keys.next()) |e| {
-            if (tail_map.get(e.key_ptr.*)) |t| try res.addBond(a, e.value_ptr.*, t, .single);
+            if (tail_map.get(e.key_ptr.*)) |t| try res.addBond(a, e.value_ptr.*, t, .single, none, none);
         }
         try out.append(a, .{ .g = res, .vars = &.{}, .links = model.links, .srus = &.{} });
     }
@@ -796,9 +1033,11 @@ fn flipHeadHead(mol: *WMol, from: u32) void {
         if (!atom.head_head) continue;
         if (atom.head != none) {
             atom.tail = atom.head;
+            atom.tail_slot = atom.head_slot;
             atom.head = none;
         } else if (atom.tail != none) {
             atom.head = atom.tail;
+            atom.head_slot = atom.tail_slot;
             atom.tail = none;
         }
         if (atom.head_frame.len > 0) {
@@ -831,7 +1070,7 @@ fn connectRepeatAtoms(ctx: *Context, mol: *WMol, from: u32) Error!void {
             for (try mol.neighbors(a, j)) |nb| {
                 if (!mol.atoms.items[nb].poly) doomed[nb] = true;
             }
-            try mol.addBond(a, i, j, .single);
+            try mol.addBond(a, i, j, .single, mol.atoms.items[i].tail_slot, mol.atoms.items[j].head_slot);
             break;
         }
         if (!connected) return ctx.fail("no head found for tail");
@@ -852,7 +1091,7 @@ fn connectToFrame(a: Allocator, mol: *WMol, n_orig: u32, head_map: *std.AutoArra
         var atom = &mol.atoms.items[i];
         if (atom.head != none) {
             if (tail_map.get(atom.head)) |t| {
-                try mol.addBond(a, i, t, .single);
+                try mol.addBond(a, i, t, .single, atom.head_slot, none);
                 atom = &mol.atoms.items[i];
                 _ = tail_map.orderedRemove(atom.head);
                 atom.head = none;
@@ -860,7 +1099,7 @@ fn connectToFrame(a: Allocator, mol: *WMol, n_orig: u32, head_map: *std.AutoArra
         }
         if (atom.tail != none) {
             if (head_map.get(atom.tail)) |h| {
-                try mol.addBond(a, i, h, .single);
+                try mol.addBond(a, i, h, .single, atom.tail_slot, none);
                 atom = &mol.atoms.items[i];
                 _ = head_map.orderedRemove(atom.tail);
                 atom.tail = none;
@@ -965,6 +1204,12 @@ fn applyLink(ctx: *Context, g: *WMol, l: LinkSpec, reps: u32) Error!void {
         }
     }
     const old_bonds = g.bonds.items.len;
+    // Each copy of v stands for v: its bond towards x for v's bond to x,
+    // its bond towards y for v's bond to y.
+    const sx = g.slotOf(x, v);
+    const sv_x = g.slotOf(v, x);
+    const sv_y = g.slotOf(v, y);
+    const sy = g.slotOf(y, v);
 
     // The bonds x-v and v-y go; the chain takes their place.
     g.bonds.items[g.bondBetween(x, v).?].gone = true;
@@ -991,27 +1236,173 @@ fn applyLink(ctx: *Context, g: *WMol, l: LinkSpec, reps: u32) Error!void {
                 if (ma == none or mb == none) continue;
                 if (b.a != v and !region[b.a]) continue;
                 if (b.b != v and !region[b.b]) continue;
-                try g.bonds.append(a, .{ .a = ma, .b = mb, .order = b.order });
+                try g.bonds.append(a, .{ .a = ma, .b = mb, .order = b.order, .sa = b.sa, .sb = b.sb });
             }
         }
-        try g.addBond(a, prev, cur, .single);
+        try g.addBond(a, prev, cur, .single, if (prev == x) sx else sv_y, sv_x);
         prev = cur;
     }
-    try g.addBond(a, prev, y, .single);
+    try g.addBond(a, prev, y, .single, if (prev == x) sx else sv_y, sy);
 }
 
 // ---------------------------------------------------------------------------
 
-/// The working graph as a molecule, before perception.
-fn toMol(allocator: Allocator, g: WMol) Allocator.Error!Mol {
+/// The working graph as a molecule, before perception, with the parent's
+/// stereo re-expressed (`carryStereo`).
+fn toMol(allocator: Allocator, ctx: *Context, g: WMol, base: *const Mol) Error!Mol {
     var m = Mol.init(allocator);
     errdefer m.deinit();
-    for (g.atoms.items) |wa| _ = try m.addAtom(wa.atom);
-    for (g.bonds.items) |b| {
-        if (b.gone) continue;
-        _ = try m.addBond(b.a, b.b, b.order);
+    for (g.atoms.items) |wa| {
+        var atom = wa.atom;
+        atom.chiral_tag = .none;
+        atom.explicit_valence = -1;
+        atom.implicit_hs = -1;
+        _ = try m.addAtom(atom);
     }
+    // The product bond of each working bond.
+    const index = try ctx.a.alloc(u32, g.bonds.items.len);
+    for (g.bonds.items, index) |b, *out| {
+        out.* = none;
+        if (b.gone) continue;
+        const bi = try m.addBond(b.a, b.b, b.order);
+        m.bonds.items[bi].is_aromatic = b.order == .aromatic;
+        out.* = bi;
+    }
+    try carryStereo(ctx.a, &m, g, index, base);
     return m;
+}
+
+/// The slots of the bonds of product atom `p` in its bond list order, with
+/// an unknown slot filled in when it is the only one and the parent atom
+/// has exactly one slot left over (the crossing bonds of repeat units at
+/// frame atoms). Null when they cannot be told.
+fn productSlots(a: Allocator, m: *const Mol, g: WMol, bond_of: []const u32, base: *const Mol, p: AtomIdx) Allocator.Error!?[]u32 {
+    const orig = g.atoms.items[p].orig;
+    const bonds = m.bondsOf(p);
+    const slots = try a.alloc(u32, bonds.len);
+    var unknown: ?usize = null;
+    for (bonds, slots, 0..) |pb, *slot, k| {
+        const wi = std.mem.indexOfScalar(u32, bond_of, pb).?;
+        slot.* = g.bonds.items[wi].slotAt(p);
+        if (slot.* == none) {
+            if (unknown != null) return null;
+            unknown = k;
+        }
+    }
+    if (unknown) |k| {
+        var missing: ?u32 = null;
+        for (base.bondsOf(orig)) |rb| {
+            if (std.mem.indexOfScalar(u32, slots, rb) != null) continue;
+            if (missing != null) return null;
+            missing = rb;
+        }
+        slots[k] = missing orelse return null;
+    }
+    return slots;
+}
+
+/// Gives the product the parent's stereo where it can be carried: a
+/// tetrahedral mark when every neighbour of the atom (hydrogens included)
+/// stands for one of the parent atom's, re-expressed for the new bond
+/// list; a cis/trans mark when both ends still have a neighbour standing
+/// for the reference or for the other substituent; enhanced stereo groups
+/// with the atoms that kept their marks (every copy of an atom in the
+/// group of its original). Marks that cannot be carried are dropped, as
+/// are atropisomer marks and allene axes.
+fn carryStereo(a: Allocator, m: *Mol, g: WMol, bond_of: []const u32, base: *const Mol) Error!void {
+    var has_stereo = base.stereo_groups.items.len > 0;
+    for (base.atoms.items) |at| has_stereo = has_stereo or at.chiral_tag != .none;
+    for (base.bonds.items) |b| has_stereo = has_stereo or b.stereo != .none;
+    if (!has_stereo) return;
+    // Hydrogen counts of the product as perception will see them.
+    valence.update(m, false, null) catch return;
+
+    for (0..m.numAtoms()) |i| {
+        const p: AtomIdx = @intCast(i);
+        const orig = g.atoms.items[p].orig;
+        const parent = base.atoms.items[orig];
+        if (parent.chiral_tag == .none) continue;
+        const h_parent = parent.totalHs();
+        const h_product = m.atoms.items[p].totalHs();
+        if (base.degree(orig) + h_parent < 3 or h_parent > 1 or h_product > 1) continue;
+        const slots = (try productSlots(a, m, g, bond_of, base, p)) orelse continue;
+        var want: std.ArrayList(u32) = .empty;
+        try want.appendSlice(a, base.bondsOf(orig));
+        if (h_parent == 1) try want.append(a, h_slot);
+        var got: std.ArrayList(u32) = .empty;
+        try got.appendSlice(a, slots);
+        if (h_product == 1) try got.append(a, h_slot);
+        if (!samePermutation(want.items, got.items)) continue;
+        const odd = @import("reaction_io.zig").permutationOdd(want.items, got.items);
+        m.atoms.items[p].chiral_tag = if (odd) parent.chiral_tag.flipped() else parent.chiral_tag;
+    }
+
+    for (g.bonds.items, bond_of) |wb, pbi| {
+        if (wb.gone or wb.sa != wb.sb or wb.sa >= base.numBonds()) continue;
+        const rb = base.bonds.items[wb.sa];
+        if (rb.stereo == .none) continue;
+        // The product ends standing for the parent's begin and end.
+        const pb = m.bonds.items[pbi];
+        const begin_first = g.atoms.items[pb.begin].orig == rb.begin;
+        const ends: [2]AtomIdx = if (begin_first) .{ pb.begin, pb.end } else .{ pb.end, pb.begin };
+        const parent_ends: [2]AtomIdx = .{ rb.begin, rb.end };
+        var refs: [2]AtomIdx = undefined;
+        var flip = false;
+        var ok = true;
+        for (0..2) |k| {
+            if (try referenceIn(a, m, g, bond_of, base, wb.sa, parent_ends[k], rb.stereo_atoms[k], ends[k], pbi)) |found| {
+                refs[k] = found.atom;
+                flip = flip != found.flipped;
+            } else ok = false;
+        }
+        if (!ok) continue;
+        const out = &m.bonds.items[pbi];
+        // `refs` follow the parent's begin and end; `stereo_atoms` follow
+        // the product's.
+        out.stereo_atoms = if (begin_first) refs else .{ refs[1], refs[0] };
+        out.stereo = if (flip) (if (rb.stereo == .cis) .trans else .cis) else rb.stereo;
+    }
+
+    for (base.stereo_groups.items) |grp| {
+        var members: std.ArrayList(AtomIdx) = .empty;
+        for (g.atoms.items, 0..) |wa, i| {
+            if (m.atoms.items[i].chiral_tag == .none) continue;
+            if (std.mem.indexOfScalar(AtomIdx, grp.atoms, wa.orig) != null) try members.append(a, @intCast(i));
+        }
+        if (members.items.len > 0) try m.addStereoGroup(grp.kind, grp.id, members.items);
+    }
+}
+
+const Reference = struct { atom: AtomIdx, flipped: bool };
+
+/// The product neighbour of `end` (standing for parent atom `parent_end` of
+/// the double bond `double`) that stands for the reference `ref`, or else
+/// for the other substituent (`flipped`).
+fn referenceIn(a: Allocator, m: *const Mol, g: WMol, bond_of: []const u32, base: *const Mol, double: u32, parent_end: AtomIdx, ref: AtomIdx, end: AtomIdx, product_double: u32) Allocator.Error!?Reference {
+    const ref_bond = base.bondBetween(parent_end, ref) orelse return null;
+    var other_bond: ?u32 = null;
+    for (base.bondsOf(parent_end)) |rb| {
+        if (rb != double and rb != ref_bond) other_bond = rb;
+    }
+    const slots = (try productSlots(a, m, g, bond_of, base, end)) orelse return null;
+    var other: ?AtomIdx = null;
+    for (m.bondsOf(end), slots) |pb, slot| {
+        if (pb == product_double) continue;
+        if (slot == ref_bond) return .{ .atom = m.neighbor(end, pb), .flipped = false };
+        if (other_bond != null and slot == other_bond.?) other = m.neighbor(end, pb);
+    }
+    if (other) |o| return .{ .atom = o, .flipped = true };
+    return null;
+}
+
+/// Whether `x` and `y` hold the same elements, each once.
+fn samePermutation(x: []const u32, y: []const u32) bool {
+    if (x.len != y.len) return false;
+    for (x, 0..) |v, i| {
+        if (std.mem.indexOfScalar(u32, x[i + 1 ..], v) != null) return false;
+        if (std.mem.indexOfScalar(u32, y, v) == null) return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1239,4 +1630,134 @@ test "CXSMILES repeat units" {
     const marked = try enumerateCx("*-CC(-*)N(-*)C-* |$star_e;;;star_e;;star_e;;star_e$,Sg:n:6,1,2,4::ht:4,2:0,6|");
     defer freeList(marked);
     try testing.expect(marked.len > 0);
+}
+
+test "stereo of the parent" {
+    // RDKit gives the products with the repeat unit the inverted centre:
+    // its bond to the unit moves to the end of the bond list.
+    const sru = try enumerateCx("C[C@@H](CN)C(=O)O |Sg:n:2:1-2:ht|");
+    defer freeList(sru);
+    try expectSmiles(&.{ "C[C@@H](CN)C(=O)O", "C[C@@H](CCN)C(=O)O" }, sru);
+    // Every copy of a link node keeps its mark (RDKit drops it on the
+    // copies between the first and the last).
+    const link = try enumerateCx("C[C@H](O)CC |LN:1:1.3.0.3|");
+    defer freeList(link);
+    try expectSmiles(&.{ "CC[C@H](C)O", "CC[C@@H](O)[C@H](C)O", "CC[C@@H](O)[C@@H](O)[C@H](C)O" }, link);
+    // Cis/trans marks stay (RDKit loses them).
+    const double = try enumerateCx("C/C=C/CC |Sg:n:3:1-2:ht|");
+    defer freeList(double);
+    try expectSmiles(&.{ "C/C=C/CC", "C/C=C/CCC" }, double);
+    // Stereo groups follow their atoms.
+    var raw = try rawFromCxsmiles(testing.allocator, "C[C@H](O)CC[C@@H](C)O |o1:1,5,LN:3:1.2|", .{});
+    defer raw.deinit();
+    var result = try enumerate(testing.allocator, &raw, .{}, null);
+    defer result.deinit();
+    try testing.expectEqual(@as(usize, 2), result.mols.len);
+    for (result.mols) |*m| {
+        try testing.expectEqual(@as(usize, 1), m.stereo_groups.items.len);
+        try testing.expectEqual(@as(usize, 2), m.stereo_groups.items[0].atoms.len);
+    }
+}
+
+test "position variation on aromatic nitrogen" {
+    // github #4381: the substituent takes the hydrogen's place, on either
+    // nitrogen of an imidazole.
+    const imidazole = try enumerateCx("c1cnc[nH]1.*C |m:5:4.2|");
+    defer freeList(imidazole);
+    try expectSmiles(&.{ "Cn1ccnc1", "Cn1ccnc1" }, imidazole);
+    // A pyrrole substituted on carbon keeps its NH (RDKit's products do
+    // not sanitize).
+    const pyrrole = try enumerateCx("c1ccc[nH]1.*C |m:5:4.3|");
+    defer freeList(pyrrole);
+    try expectSmiles(&.{ "Cn1cccc1", "Cc1ccc[nH]1" }, pyrrole);
+}
+
+test "V2000 link nodes and repeat units" {
+    const link =
+        \\
+        \\  Mrv2007 06222015182D
+        \\
+        \\  5  5  0  0  0  0            999 V2000
+        \\   -1.7411    6.5723    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -2.4085    6.0874    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -2.1536    5.3028    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -1.3286    5.3028    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -1.0736    6.0874    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  1  0  0  0  0
+        \\  2  3  1  0  0  0  0
+        \\  3  4  1  0  0  0  0
+        \\  4  5  1  0  0  0  0
+        \\  1  5  1  0  0  0  0
+        \\M  LIN  2   1   3   2   5   4   4   3   5
+        \\M  END
+        \\
+    ;
+    // Atom 1 once to three times, atom 4 once to four times.
+    const rings = try enumerateText(link, .{});
+    defer freeList(rings);
+    try expectSmiles(&.{
+        "C1CCCC1",   "C1CCCCC1",   "C1CCCCCC1",   "C1CCCCCCC1",
+        "C1CCCCC1",  "C1CCCCCC1",  "C1CCCCCCC1",  "C1CCCCCCCC1",
+        "C1CCCCCC1", "C1CCCCCCC1", "C1CCCCCCCC1", "C1CCCCCCCCC1",
+    }, rings);
+
+    const sru =
+        \\
+        \\  ACCLDraw04231813242D
+        \\
+        \\  4  3  0  0  0  0  0  0  0  0999 V2000
+        \\    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    1.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    2.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    3.0000    0.0000    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  1  0  0  0  0
+        \\  2  3  1  0  0  0  0
+        \\  3  4  1  0  0  0  0
+        \\M  STY  1   1 SRU
+        \\M  SCN  1   1 HT
+        \\M  SAL   1  2   2   3
+        \\M  SBL   1  2   1   3
+        \\M  SMT   1 1-3
+        \\M  END
+        \\
+    ;
+    const chains = try enumerateText(sru, .{});
+    defer freeList(chains);
+    try expectSmiles(&.{ "OCCN", "OCCCCN", "OCCCCCCN" }, chains);
+}
+
+fn rewriteCx(text: []const u8, canonical: bool) ![]u8 {
+    var read = try parseSmilesWithFeatures(testing.allocator, text, .{});
+    defer read.deinit();
+    return root.writeSmiles(testing.allocator, &read.mol, .{ .cx = true, .canonical = canonical, .cx_fields = .{ .features = &read.features } });
+}
+
+test "CXSMILES link nodes, position variation and repeat units written" {
+    const cases = [_][2][]const u8{
+        .{ "OC(F)C |LN:1:1.2.0.3|", "OC(F)C |LN:1:1.2.0.3|" },
+        .{ "C1CCCC1 |LN:0:1.3|", "C1CCCC1 |LN:0:1.3|" },
+        .{ "CO*.C1=CC=NC=C1 |m:2:3.5.4|", "CO*.c1ccncc1 |m:2:3.5.4|" },
+        // The crossing bonds are written out.
+        .{ "*-CO-* |$star_e;;;star_e$,Sg:n:2,1::ht|", "*CO* |$star_e;;;star_e$,Sg:n:2,1::ht:2:0:|" },
+        .{ "*-CC(-*)N(-*)C-* |$star_e;;;star_e;;star_e;;star_e$,Sg:n:6,1,2,4::ht:4,2:0,6|", "*CC(*)N(*)C* |$star_e;;;star_e;;star_e;;star_e$,Sg:n:6,1,2,4::ht:4,2:0,6:|" },
+        // RDKit's order: link nodes before stereo groups, repeat units after.
+        .{ "C[C@H](O)CC[C@@H](C)O |o1:1,5,LN:3:1.2|", "C[C@H](O)CC[C@@H](C)O |LN:3:1.2,o1:1,5|" },
+        .{ "FCN(CC)-* |Sg:n:2,5:2-3:ht|", "FCN(CC)* |Sg:n:2,5:2-3:ht:1:2:|" },
+    };
+    for (cases) |c| {
+        const out = try rewriteCx(c[0], false);
+        defer testing.allocator.free(out);
+        try testing.expectEqualStrings(c[1], out);
+    }
+    // Canonical order: the same molecules come out of the enumeration.
+    for (cases) |c| {
+        const out = try rewriteCx(c[0], true);
+        defer testing.allocator.free(out);
+        const before = try enumerateCx(c[0]);
+        defer freeList(before);
+        const after = try enumerateCx(out);
+        defer freeList(after);
+
+        try expectSmiles(before, after);
+    }
 }

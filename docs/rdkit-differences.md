@@ -783,8 +783,12 @@ toolkits differ:
   long. zchem refuses all of these: each means the block does not describe
   the SMILES it is attached to. Query features (`u:`, `s:`, `rb:`, `LN:`,
   `m:`), S-groups and hydrogen bonds, which RDKit turns into query atoms,
-  substance groups and bonds of type `HYDROGEN`, are refused in strict mode
-  and end the block in lenient mode. Atom labels and values (`$...$`,
+  substance groups and bonds of type `HYDROGEN`, are refused in strict mode;
+  in lenient mode `LN:`, `m:` and S-groups are stepped over (the fields
+  after them are read) and the others end the block. `LN:`, `m:` and `Sg:n`
+  are read for enumeration and conversion by
+  `mol_enumerator.rawFromCxsmiles` and `parseSmilesWithFeatures` (see
+  "Building, joining and enumerating"). Atom labels and values (`$...$`,
   `$_AV:`) are skipped: a `Mol` has no per-atom text. RDKit turns some
   labels into query atoms or R-group numbers.
 - **Ring double bonds** `c:`, `t:` and `ctu:` are read past and ignored,
@@ -804,7 +808,21 @@ toolkits differ:
   wedges. A hydrogen written out to carry a cis/trans mark has an empty
   coordinate entry. Group numbers are assigned afresh, per kind in the
   order of each group's first atom; RDKit numbers them the same way by
-  default. Absolute groups are merged into one.
+  default. Absolute groups are merged into one. Link nodes, position
+  variation and repeat units (`WriteFields.features`; `zchem convert --cx`
+  keeps them from a Mol file or a CXSMILES line) are written as RDKit
+  writes `LN:` (before the stereo groups) and `Sg:n` (after), with atoms in
+  output order; RDKit's writer puts input atom numbers there (its
+  `get_linknodes_block` uses `atomOrder` where it needs the reverse map), so
+  its own canonical CXSMILES of such molecules is wrong unless the order
+  does not change. RDKit writes no `m:`; zchem writes the field as RDKit
+  reads it (`m:dummy:a1.a2...`). An `Sg:n` field always lists its crossing
+  bonds (head, then tail), where RDKit lists them only for ladder polymers
+  and otherwise leaves the reader to take the bonds leaving the first and
+  the last atom. The bond numbers are RDKit's for a molecule read from
+  SMILES, ring closures last (RDKit reads the crossing bonds of `Sg:` that
+  way, unlike the bonds of `wU:` and the other fields), and zchem reads them
+  so too.
 - **Canonical form of OR and AND groups.** A group stands for the
   configuration drawn and the one with all of its marks inverted. RDKit
   ranks the atoms of such a group without their chirality and inverts the
@@ -3135,18 +3153,51 @@ zchem's does not.
   structural repeat units (head to tail, head to head, ladder polymers
   through `XBCORR`), in RDKit's order, with `maxPerOperation`. The files'
   query atoms (`A`, `Q`, ...) are not read (the Molfile reader rejects
-  them). V2000 files (`M  LIN`, `M  SAL`) are not read for link nodes or
-  repeat units; only V3000. The molecules are made from the graph of the
-  file: no coordinates, wedges or stereo marks are carried over, where
-  RDKit keeps the parent's chiral tags (and perceives double bond stereo
-  from the file's 2D coordinates). The bonds of a link node's atom to its
-  neighbours are single in every copy, as in RDKit's reaction, and every
-  copy carries a copy of the atoms hanging on it. Attaching to an
-  aromatic heteroatom that has no hydrogen to give (the pyridine-type
-  nitrogen of imidazole, RDKit github 4381) fails to sanitize in zchem,
-  which builds from the Kekule structure of the file; RDKit's molecule is
-  already aromatic then. A link node in a ring can crash RDKit's
-  `Enumerate` (segmentation fault); zchem enumerates it.
+  them). V2000 files are read too: `M  LIN` (one to the given count, as
+  RDKit translates it) and SRU S-groups (`M  STY`, `SAL`, `SBL`, `SCN`,
+  `SMT`, and `CRS` for ladders, which RDKit's reader refuses). Both work on
+  the parent as RDKit's reader leaves it, sanitized and aromatic. The bonds
+  of a link node's atom to its neighbours are single in every copy, as in
+  RDKit's reaction, and every copy carries a copy of the atoms hanging on
+  it. A link node in a ring can crash RDKit's `Enumerate` (segmentation
+  fault); zchem enumerates it.
+
+  **Stereo.** RDKit keeps the parent's chiral tags as they are on every
+  atom, while the operations change bond lists: the bond to the dummy of a
+  variable bond is replaced by a bond added at the end, and so are the
+  crossing bonds of a repeat unit. A centre whose replaced bond was not its
+  last comes out inverted: for a repeat unit next to a stereocentre, the
+  product with one repeat, which is the molecule as drawn, has the other
+  configuration (`C[C@@H](CN)C(=O)O |Sg:n:2:1-2:ht|` gives
+  `C[C@H](CN)C(=O)O`). zchem gives each bond of a product, at each end, the
+  bond of the parent it stands for and re-expresses the marks for the new
+  bond lists; a mark it cannot carry is dropped. RDKit also loses cis/trans
+  marks whose reference atom is replaced, and drops the mark of the copies
+  of a link node between the first and the last; zchem keeps both. Stereo
+  groups follow their atoms. `scripts/compare_build.py` checks this on the
+  generated files (stereo kept; `--sample 1000`: 263 V3000, 342 V2000 and
+  216 CXSMILES inputs compared, 9, 14 and 23 differing): every difference
+  is a product set where RDKit lacks the molecule as drawn (`parent
+  lacking`, 8, 13 and 21) or the same inversion with a count range that
+  leaves the drawn molecule out, except one CXSMILES whose block has a
+  wedge: RDKit then drops the cis/trans mark of an imine that the SMILES
+  gives (it does so for the molecule itself, without any enumeration), so
+  zchem's products keep a mark RDKit's lack. Order independence holds
+  (`order_dep` 0). The CXSMILES round trip (`cx_roundtrip`: zchem writes,
+  RDKit reads back) gives RDKit's products for every input; its `mol`
+  column is that imine.
+
+  **Aromatic heteroatoms.** A variable bond that lands on an aromatic
+  heteroatom takes its hydrogen; one without (the pyridine-type nitrogen of
+  imidazole, RDKit github 4381) takes the hydrogen of another aromatic
+  heteroatom among the endpoints in the same ring system (both give
+  1-methylimidazole, as in RDKit). RDKit clears the hydrogens of every
+  aromatic heteroatom among the endpoints in every product, so a pyrrole
+  whose substituent may sit on N or on C gives products that do not
+  sanitize when it sits on C; zchem keeps the NH there (the `only zchem`
+  count of `compare_build.py`). RDKit's Mol reader also leaves explicit
+  hydrogen counts on stereocentres, so a variable bond onto a chiral ring
+  carbon gives a pentavalent carbon in RDKit; zchem replaces the hydrogen.
 
 ### RASCAL, Fraggle and the substructure library
 
