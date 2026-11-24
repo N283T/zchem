@@ -2890,7 +2890,7 @@ the parts are the same molecules, and so are the best parts, except that
 when several parts have exactly the same similarity RDKit takes the first in
 the sort order of its own strings and zchem the first in the order of its
 own, so the reported part can be another of the tied ones (the script
-counts these as ties). The pieces of a part (`*A.*B`) are joined in sorted
+counts these as ties; about 1 pair in 6 of the test set, mostly pairs where no part beats the plain fingerprint similarity, which every part then ties at). The pieces of a part (`*A.*B`) are joined in sorted
 order; RDKit joins them in the order of their lowest atom, so its text
 depends on how the molecule was numbered and zchem's does not. A part that cannot be read back as SMILES makes
 RDKit raise; zchem returns `error.UnreadableFragment` (the CLI reports the
