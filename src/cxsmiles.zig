@@ -48,6 +48,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const smiles_parser = @import("smiles_parser.zig");
 const coord_stereo = @import("coord_stereo.zig");
+const atrop = @import("atrop.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -111,12 +112,19 @@ pub const Applied = struct {
     wedges: ?[]Wedge = null,
     /// Whether the block gave coordinates.
     coords: bool = false,
+    /// Wedges and hashes of a block without coordinates, as written (the
+    /// narrow end at `atom`), for `applyAtropWedgesNoCoords`; null when
+    /// there are none. Owned by the molecule's allocator.
+    plain_wedges: ?[]PlainWedge = null,
 
     pub fn deinit(self: *Applied, allocator: Allocator) void {
         if (self.wedges) |w| allocator.free(w);
+        if (self.plain_wedges) |w| allocator.free(w);
         self.* = undefined;
     }
 };
+
+pub const PlainWedge = struct { atom: AtomIdx, bond: BondIdx, wedge: Wedge };
 
 const GroupSpec = struct { kind: StereoGroupKind, id: u32, atoms: std.ArrayList(AtomIdx) = .empty };
 
@@ -523,6 +531,20 @@ fn commit(mol: *Mol, fields: *Fields) Allocator.Error!Applied {
         graph_changed = true;
     }
     if (graph_changed) mol.invalidateRings();
+    if (!out.coords) {
+        var n_plain: usize = 0;
+        for (fields.wedges.items) |w| n_plain += @intFromBool(w.wedge == .up or w.wedge == .down);
+        if (n_plain != 0) {
+            const plain = try allocator.alloc(PlainWedge, n_plain);
+            var k: usize = 0;
+            for (fields.wedges.items) |w| {
+                if (w.wedge != .up and w.wedge != .down) continue;
+                plain[k] = .{ .atom = w.atom, .bond = w.bond, .wedge = w.wedge };
+                k += 1;
+            }
+            out.plain_wedges = plain;
+        }
+    }
     if (out.wedges) |wedges| {
         for (fields.wedges.items) |w| {
             // Without coordinates only a wavy bond means something.
@@ -573,10 +595,71 @@ pub fn applyWavyBonds(mol: *Mol, wedges: []const Wedge) void {
     }
 }
 
+/// Reads atropisomer marks from wedges written without coordinates, by
+/// RDKit's convention for that case (`getBondDirForAtropisomerNoConf`):
+/// the lower-numbered atom of the bond is drawn below the other, and on
+/// each end the lower-numbered substituent on the left. A wedge at the
+/// lower atom on the bond to its lower substituent (or a hash on the bond
+/// to its other one) means `STEREOATROPCCW`; the same at the upper atom
+/// means `STEREOATROPCW`. Only single bonds next to a wedge are read, as
+/// with coordinates. Atoms are numbered as parsed.
+pub fn applyAtropWedgesNoCoords(mol: *Mol, plain: []const PlainWedge) void {
+    for (plain) |pw| {
+        for (mol.bondsOf(pw.atom)) |bi| {
+            if (bi == pw.bond) continue;
+            if (mol.bonds.items[bi].atrop != .none or !atrop.isCandidateShape(mol, bi)) continue;
+            const b = mol.bonds.items[bi];
+            const e = atrop.ends(mol, bi).?;
+            // End 0 is RDKit's begin atom: the lower-numbered one, unless
+            // the bond itself carries a wedge, whose narrow end RDKit makes
+            // the begin atom.
+            var swap = b.begin > b.end;
+            for (plain) |w| {
+                if (w.bond == bi) swap = w.atom != @min(b.begin, b.end);
+            }
+            var dirs: [2]i8 = .{ 0, 0 };
+            var ok = true;
+            for (0..2) |k| {
+                const side: usize = if (swap) 1 - k else k;
+                const atom = if (side == 0) b.begin else b.end;
+                var low = e.ref(side);
+                var high = e.second(side);
+                if (high != null and high.? < low) {
+                    const t = low;
+                    low = high.?;
+                    high = t;
+                }
+                var d: i8 = 0;
+                for (plain) |w| {
+                    // Deliberately not RDKit: the narrow end must be at the
+                    // end described (RDKit's `getBondDir` takes any wedge).
+                    if (w.atom != atom) continue;
+                    var sign: i8 = if (w.wedge == .up) 1 else -1;
+                    const other = mol.bonds.items[w.bond].other(atom);
+                    if (other == low) {} else if (high != null and other == high.?) sign = -sign else continue;
+                    if (d != 0 and d != sign) ok = false;
+                    d = sign;
+                }
+                dirs[k] = d;
+            }
+            if (!ok) continue;
+            const rd = atrop.rdkitNoCoords(dirs) orelse continue;
+            mol.bonds.items[bi].atrop = atrop.fromRdkit(mol, bi, rd);
+        }
+    }
+}
+
 /// One atom of the written SMILES: a molecule atom, or a hydrogen written
 /// out on `atom` to carry a cis/trans mark, which has no coordinates.
 pub const OutAtom = struct {
     atom: AtomIdx,
+    hydrogen: bool = false,
+};
+
+/// One bond of the written SMILES, in the order a reader completes them:
+/// a molecule bond, or the bond to a hydrogen written out on atom `bond`.
+pub const OutBond = struct {
+    bond: BondIdx,
     hydrogen: bool = false,
 };
 
@@ -585,11 +668,15 @@ pub const WriteFields = struct {
     stereo_groups: bool = true,
     radicals: bool = true,
     labels: bool = true,
+    /// Wedges (`wU:`, `wD:`) for atropisomer marks: chosen for the
+    /// coordinates when there are any, else by RDKit's convention for a
+    /// molecule without them.
+    atropisomers: bool = true,
 };
 
 /// Appends ` |...|` for the atoms in written order, or nothing when there
 /// is nothing to say.
-pub fn appendBlock(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol, order: []const OutAtom, fields: WriteFields) Allocator.Error!void {
+pub fn appendBlock(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol, order: []const OutAtom, bond_order: []const OutBond, fields: WriteFields) Allocator.Error!void {
     var block: std.ArrayList(u8) = .empty;
     defer block.deinit(allocator);
 
@@ -637,6 +724,10 @@ pub fn appendBlock(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mo
         }
     }
 
+    if (fields.atropisomers and atrop.hasAny(mol)) {
+        try appendAtropWedges(allocator, &block, mol, order, bond_order, fields.coords and mol.coords != null);
+    }
+
     if (fields.stereo_groups and mol.stereo_groups.items.len != 0) {
         try appendGroups(allocator, &block, mol, order);
     }
@@ -645,6 +736,79 @@ pub fn appendBlock(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mo
     try out.appendSlice(allocator, " |");
     try out.appendSlice(allocator, block.items);
     try out.append(allocator, '|');
+}
+
+/// `wD:` and `wU:` fields for the atropisomer marks, as RDKit writes them
+/// (`atom.bond`, hashes first). With coordinates the wedges are chosen for
+/// the drawing or geometry written (`coord_stereo.wedgesFromAtropisomers`);
+/// without, RDKit's convention for wedges without coordinates applies
+/// (see `applyAtropWedgesNoCoords`), with atoms numbered as written.
+fn appendAtropWedges(allocator: Allocator, block: *std.ArrayList(u8), mol: *const Mol, order: []const OutAtom, bond_order: []const OutBond, with_coords: bool) Allocator.Error!void {
+    const n = mol.numAtoms();
+    const pos = try allocator.alloc(u32, n);
+    defer allocator.free(pos);
+    @memset(pos, std.math.maxInt(u32));
+    for (order, 0..) |oa, i| {
+        if (!oa.hydrogen) pos[oa.atom] = @intCast(i);
+    }
+    const wedges = try allocator.alloc(Wedge, mol.numBonds());
+    defer allocator.free(wedges);
+    @memset(wedges, .none);
+    const reversed = try allocator.alloc(bool, mol.numBonds());
+    defer allocator.free(reversed);
+    @memset(reversed, false);
+
+    if (with_coords) {
+        _ = coord_stereo.wedgesFromAtropisomers(mol, wedges, reversed, false);
+    } else {
+        const Position = struct {
+            pos: []const u32,
+            pub fn of(c: @This(), atom: AtomIdx) u64 {
+                return c.pos[atom];
+            }
+        };
+        for (mol.bonds.items, 0..) |b, i| {
+            if (b.atrop == .none) continue;
+            const bi: BondIdx = @intCast(i);
+            if (pos[b.begin] == std.math.maxInt(u32) or pos[b.end] == std.math.maxInt(u32)) continue;
+            var cands: [4]coord_stereo.AtropWedge = undefined;
+            // A wedge on another marked bond would make its narrow end that
+            // bond's first atom for RDKit, changing what its own wedge says.
+            const n_cands = coord_stereo.atropWedgeCandidates(mol, wedges, bi, false, &cands);
+            if (n_cands == 0) continue;
+            const c = cands[0];
+            const e = atrop.ends(mol, bi).?;
+            const rd = atrop.relativeToOrder(mol, bi, Position{ .pos = pos });
+            // getBondDirForAtropisomerNoConf: which end (0 the atom written
+            // first) and which substituent (0 the one written first).
+            const other_end = b.other(c.end);
+            var flips: u32 = @intFromBool(rd == .cw);
+            if (pos[c.end] > pos[other_end]) flips += 1;
+            const k = c.end_index;
+            if (e.second(k)) |s2| {
+                const this = e.subs[k][c.sub_index];
+                const that = if (c.sub_index == 0) s2 else e.ref(k);
+                if (pos[this] > pos[that]) flips += 1;
+            }
+            reversed[c.bond] = mol.bonds.items[c.bond].begin != c.end;
+            wedges[c.bond] = if (flips % 2 == 1) .down else .up;
+        }
+    }
+
+    for ([_]Wedge{ .down, .up }) |kind| {
+        var first = true;
+        for (bond_order, 0..) |ob, i| {
+            if (ob.hydrogen or wedges[ob.bond] != kind) continue;
+            const b = mol.bonds.items[ob.bond];
+            const narrow = if (reversed[ob.bond]) b.end else b.begin;
+            if (first) {
+                if (block.items.len != 0) try block.append(allocator, ',');
+                try block.appendSlice(allocator, if (kind == .up) "wU:" else "wD:");
+                first = false;
+            } else try block.append(allocator, ',');
+            try block.print(allocator, "{d}.{d}", .{ pos[narrow], i });
+        }
+    }
 }
 
 /// Groups in RDKit's order: absolute, then OR, then AND; within a kind by

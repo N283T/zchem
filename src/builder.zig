@@ -143,6 +143,7 @@ pub fn perceive(allocator: Allocator, m: *Mol, options: PerceiveOptions) sanitiz
         } else if (options.wedges) |w| {
             try coord_stereo.assignChiralTagsFromWedges(allocator, m, w);
         }
+        if (options.wedges) |w| coord_stereo.assignAtropisomers(m, w);
         coord_stereo.assignBondStereoFromCoords(m, options.wedges);
         if (options.coords_known) |known| dropStereoAtUnknownPositions(m, known);
     }

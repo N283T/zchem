@@ -42,6 +42,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const rings_mod = @import("rings.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -228,7 +229,7 @@ const Ranker = struct {
             if (mol.atoms.items[a].chiral_tag != .none) n_atoms += 1;
             for (mol.bondsOf(a)) |bi| {
                 const b = mol.bonds.items[bi];
-                if (b.begin == a and b.stereo != .none) n_bonds += 1;
+                if (b.begin == a and (b.stereo != .none or b.atrop != .none)) n_bonds += 1;
             }
         }
         if (n_atoms + n_bonds == 0) return;
@@ -249,7 +250,7 @@ const Ranker = struct {
             }
             for (mol.bondsOf(a)) |bi| {
                 const b = mol.bonds.items[bi];
-                if (b.begin != a or b.stereo == .none) continue;
+                if (b.begin != a or (b.stereo == .none and b.atrop == .none)) continue;
                 stereo_bonds[n_bonds] = bi;
                 n_bonds += 1;
             }
@@ -941,13 +942,35 @@ fn pickSubstituent(mol: *const Mol, classes: anytype, atom: AtomIdx, double_bond
 
 fn bondDescriptorIn(mol: *const Mol, classes: anytype, bond: BondIdx) ?u8 {
     const b = mol.bonds.items[bond];
-    if (b.stereo == .none) return null;
+    if (b.stereo == .none) {
+        if (b.atrop != .none) return atropDescriptorIn(mol, classes, bond);
+        return null;
+    }
     const x = pickSubstituent(mol, classes, b.begin, bond) orelse return null;
     const y = pickSubstituent(mol, classes, b.end, bond) orelse return null;
     var cis = b.stereo == .cis;
     if (x != b.stereo_atoms[0]) cis = !cis;
     if (y != b.stereo_atoms[1]) cis = !cis;
     return if (cis) 1 else 2;
+}
+
+/// Atropisomer mark relative to the highest-class substituent on each end:
+/// 3 or 4 (apart from the cis/trans values), null when unresolvable. The
+/// mark itself does not depend on which end is `begin`, so neither does
+/// the descriptor.
+fn atropDescriptorIn(mol: *const Mol, classes: anytype, bond: BondIdx) ?u8 {
+    const b = mol.bonds.items[bond];
+    const e = atrop.ends(mol, bond) orelse return null;
+    var mark = b.atrop;
+    for ([2]AtomIdx{ b.begin, b.end }, 0..) |end, k| {
+        const x = pickSubstituent(mol, classes, end, bond) orelse return null;
+        if (x != e.ref(k)) mark = mark.flipped();
+    }
+    return switch (mark) {
+        .none => null,
+        .cw => 3,
+        .ccw => 4,
+    };
 }
 
 /// Cis/trans of a stereo double bond relative to the highest-class

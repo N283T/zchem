@@ -267,6 +267,8 @@ pub fn reduceProductToSideChains(gpa: Allocator, product: *const Mol, template: 
         copy.begin = new_index[b.begin];
         copy.end = new_index[b.end];
         out.bonds.items[bi] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        out.bonds.items[bi].atrop = .none;
     }
     const dummy_of = try gpa.alloc(u32, n_template);
     defer gpa.free(dummy_of);

@@ -4,6 +4,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 const element = @import("element.zig");
 const stereo = @import("stereo.zig");
 const topological = @import("topological.zig");
@@ -85,6 +86,21 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
                 break;
             }
             remove[ref] = false;
+        }
+    }
+
+    // Atropisomer references that go: the other substituent of the end
+    // takes over, which flips the mark; without one the mark goes.
+    for (mol.bonds.items, 0..) |*b, bi| {
+        if (b.atrop == .none) continue;
+        const e = atrop.ends(mol, @intCast(bi)) orelse {
+            b.atrop = .none;
+            continue;
+        };
+        for (0..2) |k| {
+            if (!remove[e.ref(k)]) continue;
+            const other = e.second(k);
+            b.atrop = if (other != null and !remove[other.?]) b.atrop.flipped() else .none;
         }
     }
 

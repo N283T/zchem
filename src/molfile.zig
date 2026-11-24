@@ -30,6 +30,7 @@ const hydrogens = @import("hydrogens.zig");
 const sanitize_mod = @import("sanitize.zig");
 const stereo = @import("stereo.zig");
 const coord_stereo = @import("coord_stereo.zig");
+const atrop = @import("atrop.zig");
 const depict = @import("depict.zig");
 
 const Mol = mol_mod.Mol;
@@ -1076,6 +1077,10 @@ pub fn write(allocator: Allocator, given: *Mol, options: WriteOptions) WriteErro
     for (mol.atoms.items) |a| chiral = chiral or a.chiral_tag != .none;
     if (mol.coords != null) {
         if (chiral and !mol.coords_3d) lost.undrawn_centres = try coord_stereo.wedgesFromChiralTags(mol, wedges, reversed);
+        // Atropisomers: a wedge next to the bond, in 3D as a marker only.
+        // Chosen on the Kekule structure written, so that it sits on a
+        // single bond.
+        if (atrop.hasAny(mol)) lost.undrawn_centres += coord_stereo.wedgesFromAtropisomers(&kekule, wedges, reversed, true);
         try markUnspecifiedDoubleBonds(arena, mol, wedges);
     } else {
         for (mol.atoms.items) |a| lost.undrawn_centres += @intFromBool(a.chiral_tag != .none);

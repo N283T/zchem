@@ -21,7 +21,7 @@
 //! u8    version (1)
 //! u8    flags: 1 coordinates, 2 coordinates are 3D, 4 atom maps,
 //!              8 neighbour lists, 16 indices are u32 (else u16),
-//!              32 stereo groups
+//!              32 stereo groups, 64 atropisomers
 //! u32   number of atoms
 //! u32   number of bonds
 //! atoms, 9 bytes each:
@@ -39,12 +39,16 @@
 //! stereo groups, when flagged:
 //!   idx number of groups, then per group: u8 kind (0 absolute, 1 or,
 //!   2 and), u32 id, idx number of atoms, idx per atom
+//! atropisomer marks, when flagged:
+//!   idx number of marked bonds, then per bond: idx bond, u8 mark (1 cw,
+//!   2 ccw; `Bond.atrop`)
 //! ```
 //!
 //! Flag 32 was added after the first release of version 1. A molecule
 //! without stereo groups is written exactly as before, and bytes with the
 //! flag are rejected by older readers (an unknown flag) instead of being
-//! misread.
+//! misread. Flag 64 (atropisomers) was added the same way: molecules
+//! without atropisomer marks serialize to the same bytes as before.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -66,7 +70,8 @@ const Flags = packed struct(u8) {
     adjacency: bool = false,
     wide: bool = false,
     stereo_groups: bool = false,
-    _reserved: u2 = 0,
+    atropisomers: bool = false,
+    _reserved: u1 = 0,
 };
 
 const AtomBits = packed struct(u8) {
@@ -120,6 +125,9 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
     flags.coords = mol.coords != null;
     flags.coords_3d = mol.coords != null and mol.coords_3d;
     flags.stereo_groups = mol.stereo_groups.items.len != 0;
+    var n_atrop: usize = 0;
+    for (bonds) |b| n_atrop += @intFromBool(b.atrop != .none);
+    flags.atropisomers = n_atrop != 0;
     for (atoms) |a| {
         if (a.atom_map != 0) flags.atom_maps = true;
     }
@@ -139,6 +147,7 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
         size += idx_len;
         for (mol.stereo_groups.items) |g| size += 5 + idx_len * (1 + g.atoms.len);
     }
+    if (flags.atropisomers) size += idx_len + n_atrop * (idx_len + 1);
     try out.ensureUnusedCapacity(allocator, size);
 
     var w: Writer = .{ .out = out, .wide = flags.wide };
@@ -197,6 +206,14 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
             w.int(u32, g.id);
             w.idx(@intCast(g.atoms.len));
             for (g.atoms) |a| w.idx(a);
+        }
+    }
+    if (flags.atropisomers) {
+        w.idx(@intCast(n_atrop));
+        for (bonds, 0..) |b, i| {
+            if (b.atrop == .none) continue;
+            w.idx(@intCast(i));
+            w.byte(@intFromEnum(b.atrop));
         }
     }
 }
@@ -400,6 +417,20 @@ pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
                 try members.append(allocator, a);
             }
             try mol.addStereoGroup(kind, id, members.items);
+        }
+    }
+
+    if (flags.atropisomers) {
+        const count = try r.idx();
+        if (count == 0 or count > mol.numBonds()) return error.Corrupt;
+        for (0..count) |_| {
+            const bi = try r.idx();
+            if (bi >= mol.numBonds()) return error.Corrupt;
+            const b = &mol.bonds.items[bi];
+            if (b.atrop != .none) return error.Corrupt;
+            const mark = try r.byte();
+            if (mark != 1 and mark != 2) return error.Corrupt;
+            b.atrop = @enumFromInt(mark);
         }
     }
 

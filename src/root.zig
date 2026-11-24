@@ -40,6 +40,7 @@ pub const stereo = @import("stereo.zig");
 pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
 pub const coord_stereo = @import("coord_stereo.zig");
+pub const atrop = @import("atrop.zig");
 pub const depict = @import("depict.zig");
 /// Depictions that follow a reference, and straightening (`depict_align.zig`).
 pub const depict_align = @import("depict_align.zig");
@@ -284,6 +285,9 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
         } else if (applied.wedges) |w| {
             try coord_stereo.assignChiralTagsFromWedges(allocator, &m, w);
         }
+        if (applied.wedges) |w| coord_stereo.assignAtropisomers(&m, w);
+    } else if (applied.plain_wedges) |w| {
+        cxsmiles.applyAtropWedgesNoCoords(&m, w);
     }
     if (applied.wedges) |w| cxsmiles.applyWavyBonds(&m, w);
     if (options.remove_hs) try hydrogens.removeHs(&m);

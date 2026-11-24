@@ -468,6 +468,8 @@ pub fn subTemplate(a: Allocator, t: *const Template, keep: []const bool) Allocat
         copy.end = new_index[b.end];
         if (b.stereo != .none) copy.stereo_atoms = .{ new_index[b.stereo_atoms[0]], new_index[b.stereo_atoms[1]] };
         mol.bonds.items[nb] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        mol.bonds.items[nb].atrop = .none;
         try bonds.append(a, t.bonds[bi]);
     }
     // Chirality tags refer to the order of an atom's bonds; keep it when

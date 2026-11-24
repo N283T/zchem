@@ -15,6 +15,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -456,6 +457,78 @@ pub fn assignChiralTagsFrom3D(mol: *Mol, wedges: ?[]const Wedge) void {
     }
 }
 
+/// Whether `atom` has the right coordination for one end of an
+/// atropisomeric bond: two or three neighbours, hydrogens included.
+fn atropEndOk(mol: *const Mol, atom: AtomIdx) bool {
+    const total = mol.degree(atom) + mol.atoms.items[atom].totalHs();
+    return total >= 2 and total <= 3;
+}
+
+/// Lift of end `k`'s reference substituent from the wedges at that end
+/// (narrow end at the bond atom): +1, -1 or 0; null for contradicting
+/// marks or a wavy bond (RDKit's `getBondDir`).
+fn atropLift(mol: *const Mol, wedges: []const Wedge, atom: AtomIdx, e: atrop.Ends, k: usize) ?f64 {
+    var lift: f64 = 0;
+    var subs: [2]AtomIdx = undefined;
+    subs[0] = e.ref(k);
+    var n: usize = 1;
+    if (e.second(k)) |s| {
+        subs[1] = s;
+        n = 2;
+    }
+    for (subs[0..n], 0..) |s, j| {
+        const bi = mol.bondBetween(atom, s).?;
+        const w = wedges[bi];
+        if (w == .either) return null;
+        // Deliberately not RDKit: its `getBondDir` also takes a wedge whose
+        // narrow end is at the substituent; here it must be at `atom`.
+        if (w == .none or mol.bonds.items[bi].begin != atom) continue;
+        var l: f64 = if (w == .up) 1 else -1;
+        if (j == 1) l = -l;
+        if (lift != 0 and lift != l) return null;
+        lift = l;
+    }
+    return lift;
+}
+
+/// Sets atropisomer marks from the drawing or the geometry, on single bonds
+/// next to a wedge or hash whose narrow end is at one of their atoms (the
+/// bonds RDKit's `detectAtropisomerChirality` tries). In 2D the wedged
+/// substituents are lifted out of the plane; in 3D the wedge is only a
+/// marker and the positions decide. Valences must be current. Whether the
+/// bond can be an atropisomer at all is left to `stereo.cleanup`.
+pub fn assignAtropisomers(mol: *Mol, wedges: []const Wedge) void {
+    const coords = mol.coords orelse return;
+    for (mol.bonds.items) |*b| b.atrop = .none;
+    for (mol.bonds.items, wedges, 0..) |wb, w, wbi| {
+        if (w != .up and w != .down) continue;
+        if (wb.order != .single and wb.order != .aromatic) continue;
+        const atom = wb.begin;
+        for (mol.bondsOf(atom)) |bi| {
+            if (bi == wbi) continue;
+            const b = mol.bonds.items[bi];
+            if (b.atrop != .none or !atrop.isCandidateShape(mol, bi)) continue;
+            if (!atropEndOk(mol, b.begin) or !atropEndOk(mol, b.end)) continue;
+            const e = atrop.ends(mol, bi).?;
+            var lifts: [2]f64 = .{ 0, 0 };
+            if (!mol.coords_3d) {
+                for ([2]AtomIdx{ b.begin, b.end }, 0..) |end, k| {
+                    lifts[k] = atropLift(mol, wedges, end, e, k) orelse break;
+                } else {
+                    if (lifts[0] == 0 and lifts[1] == 0) continue;
+                    mol.bonds.items[bi].atrop = atrop.fromPositions(mol, bi, coords, lifts) orelse .none;
+                    continue;
+                }
+                continue;
+            }
+            var wavy = false;
+            for ([2]AtomIdx{ b.begin, b.end }) |end| wavy = wavy or hasWavyBond(mol, wedges, end);
+            if (wavy) continue;
+            mol.bonds.items[bi].atrop = atrop.fromPositions(mol, bi, coords, lifts) orelse .none;
+        }
+    }
+}
+
 /// Whether `v1` and `v2` point in opposite directions to within two degrees.
 /// Zero-length vectors count as linear.
 fn isLinear(v1: Coord, v2: Coord) bool {
@@ -622,6 +695,88 @@ pub fn wedgesFromChiralTags(mol: *Mol, wedges: []Wedge, reversed: []bool) Alloca
             }
             wedges[c.bond] = .none;
             reversed[c.bond] = was_reversed;
+        }
+        if (!done) failed += 1;
+    }
+    return failed;
+}
+
+/// A wedge for an atropisomer: on bond `bond`, narrow end at `end`, the
+/// `end_index`-th end (0 is `begin`) of the marked bond, on its substituent
+/// `sub_index` (0 is the reference).
+pub const AtropWedge = struct { bond: BondIdx, end: AtomIdx, end_index: u8, sub_index: u8, cost: u32 };
+
+/// Bonds a wedge for atropisomer bond `bi` can go on, cheapest first: the
+/// substituent bonds of its two atoms that are single (or aromatic, unless
+/// `single_only`) and not yet marked. A wedge also makes every other single
+/// bond at its narrow end a candidate for RDKit (and for zchem's reader),
+/// so ends where that would add a bond between two unsaturated atoms (the
+/// C-N bond of an anilide) come last.
+pub fn atropWedgeCandidates(mol: *const Mol, wedges: []const Wedge, bi: BondIdx, single_only: bool, out: *[4]AtropWedge) usize {
+    const b = mol.bonds.items[bi];
+    const e = atrop.ends(mol, bi) orelse return 0;
+    var n: usize = 0;
+    for ([2]AtomIdx{ b.begin, b.end }, 0..) |end, k| {
+        for (0..e.count[k]) |j| {
+            const s = e.subs[k][j];
+            const sb = mol.bondBetween(end, s).?;
+            const order = mol.bonds.items[sb].order;
+            if (wedges[sb] != .none or mol.bonds.items[sb].atrop != .none) continue;
+            if (order != .single and (single_only or order != .aromatic)) continue;
+            var cost: u32 = 0;
+            for (mol.bondsOf(end)) |obi| {
+                if (obi == bi or obi == sb) continue;
+                const ob = mol.bonds.items[obi];
+                if (ob.order == .single and !ob.is_aromatic and isUnsaturated(mol, ob.other(end))) cost += 1000;
+                if (ob.atrop != .none) cost += 100;
+            }
+            if (mol.atoms.items[s].chiral_tag != .none) cost += 50;
+            cost += 10 * mol.degree(s);
+            out[n] = .{ .bond = sb, .end = end, .end_index = @intCast(k), .sub_index = @intCast(j), .cost = cost };
+            n += 1;
+        }
+    }
+    std.mem.sort(AtropWedge, out[0..n], {}, struct {
+        fn less(_: void, x: AtropWedge, y: AtropWedge) bool {
+            return x.cost < y.cost;
+        }
+    }.less);
+    return n;
+}
+
+/// Chooses one wedge per atropisomer bond that the reader turns back into
+/// its mark: in 2D read back with the same rules as `assignAtropisomers`;
+/// in 3D any wedge marks the bond (the geometry decides), and the one
+/// chosen is checked against the geometry. `wedges` and `reversed` are as
+/// for `wedgesFromChiralTags`; `single_only` keeps wedges off aromatic
+/// bonds (Molfiles write a Kekule structure, where a wedge on a double
+/// bond would not be read). Returns the number of marks not expressed.
+pub fn wedgesFromAtropisomers(mol: *const Mol, wedges: []Wedge, reversed: []bool, single_only: bool) usize {
+    const coords = mol.coords orelse return 0;
+    var failed: usize = 0;
+    for (mol.bonds.items, 0..) |b, i| {
+        if (b.atrop == .none) continue;
+        const bi: BondIdx = @intCast(i);
+        var cands: [4]AtropWedge = undefined;
+        const n = atropWedgeCandidates(mol, wedges, bi, single_only, &cands);
+        var done = false;
+        if (mol.coords_3d) {
+            if (n > 0 and atrop.fromPositions(mol, bi, coords, .{ 0, 0 }) == b.atrop) {
+                const c = cands[0];
+                reversed[c.bond] = mol.bonds.items[c.bond].begin != c.end;
+                wedges[c.bond] = .up;
+                done = true;
+            }
+        } else {
+            for (cands[0..n]) |c| {
+                var lifts: [2]f64 = .{ 0, 0 };
+                lifts[c.end_index] = if (c.sub_index == 0) 1 else -1;
+                const got = atrop.fromPositions(mol, bi, coords, lifts) orelse continue;
+                reversed[c.bond] = mol.bonds.items[c.bond].begin != c.end;
+                wedges[c.bond] = if (got == b.atrop) .up else .down;
+                done = true;
+                break;
+            }
         }
         if (!done) failed += 1;
     }

@@ -46,6 +46,7 @@ const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const kekulize = @import("kekulize.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -70,6 +71,13 @@ pub const Label = enum(u8) {
     seq_cis,
     /// As `seq_cis`, with the higher-ranked ligands on opposite sides.
     seq_trans,
+    /// Atropisomer (`AtropisomerBond`): the higher-ranked ligands of the two
+    /// ends turn counter-clockwise (M) or clockwise (P) looking along the
+    /// bond; lower case when the ranking depends on chirality.
+    M,
+    P,
+    m,
+    p,
 
     /// The descriptor as RDKit spells it in `_CIPCode`; empty for `none`,
     /// "?" for `unknown`.
@@ -85,6 +93,10 @@ pub const Label = enum(u8) {
             .Z => "Z",
             .seq_cis => "z",
             .seq_trans => "e",
+            .M => "M",
+            .P => "P",
+            .m => "m",
+            .p => "p",
         };
     }
 };
@@ -128,6 +140,7 @@ pub const Labels = struct {
         switch (config) {
             .tetrahedral => |t| self.atoms[t.atom] = label,
             .double_bond => |d| self.bonds[d.bond] = label,
+            .atropisomer => |d| self.bonds[d.bond] = label,
         }
     }
 
@@ -151,6 +164,10 @@ const Desc = enum(u8) {
     seq_cis,
     E,
     Z,
+    M,
+    P,
+    m,
+    p,
 
     fn toLabel(self: Desc) Label {
         return switch (self) {
@@ -163,6 +180,10 @@ const Desc = enum(u8) {
             .seq_cis => .seq_cis,
             .E => .E,
             .Z => .Z,
+            .M => .M,
+            .P => .P,
+            .m => .m,
+            .p => .p,
         };
     }
 
@@ -1165,8 +1186,8 @@ fn rule3Rank(d: Desc) u8 {
 fn rule4aRank(d: Desc) u8 {
     return switch (d) {
         .none, .unknown, .ns => 0,
-        .r, .s, .E, .Z => 1,
-        .R, .S, .seq_trans, .seq_cis => 2,
+        .r, .s, .E, .Z, .m, .p => 1,
+        .R, .S, .seq_trans, .seq_cis, .M, .P => 2,
     };
 }
 
@@ -1203,11 +1224,20 @@ const Config = union(enum) {
         carriers: [2]AtomIdx,
         cis: bool,
     },
+    /// RDKit's `AtropisomerBond`.
+    atropisomer: struct {
+        bond: BondIdx,
+        foci: [2]AtomIdx,
+        /// The ligand on each end the mark refers to (`atrop.Ends.ref`).
+        carriers: [2]AtomIdx,
+        cw: bool,
+    },
 
     fn focus(self: Config) AtomIdx {
         return switch (self) {
             .tetrahedral => |t| t.atom,
             .double_bond => |d| d.foci[0],
+            .atropisomer => |d| d.foci[0],
         };
     }
 
@@ -1219,6 +1249,7 @@ const Config = union(enum) {
                 break :blk labelTetrahedral(g, t.ligands, t.ccw, node, rules);
             },
             .double_bond => |d| labelDoubleBond(g, d.foci, d.carriers, d.cis, node, rules),
+            .atropisomer => |d| labelAtropisomer(g, d.foci, d.carriers, d.cw, node, rules),
         };
     }
 };
@@ -1334,6 +1365,57 @@ fn labelDoubleBond(g: *Digraph, foci: [2]AtomIdx, carriers_in: [2]AtomIdx, cis_m
     return if (chirality_dependent) .seq_trans else .E;
 }
 
+/// `AtropisomerBond::label`: as `labelDoubleBond`, with duplicate nodes and
+/// hydrogens left out of each end's ligands (`removeDuplicatesAndHs`), and M
+/// or P for a counter-clockwise or clockwise turn between the higher-ranked
+/// ligands.
+fn labelAtropisomer(g: *Digraph, foci: [2]AtomIdx, carriers_in: [2]AtomIdx, cw_mark: bool, root1: u32, rules: []const Rule) Error!Desc {
+    const r: Rules = .{ .g = g };
+    const constitutional = rules.len == constitutional_rules.len;
+
+    const root2: u32 = for (try g.edgesOf(root1)) |e| {
+        const edge = g.edges.items[e];
+        const beg = g.nodes.items[edge.beg];
+        const end = g.nodes.items[edge.end];
+        if (beg.has(flag_duplicate) or end.has(flag_duplicate)) continue;
+        if (isBetween(beg, end, foci)) break if (edge.beg == root1) edge.end else edge.beg;
+    } else return .unknown;
+
+    var edges1: EdgeBuf = .{};
+    var edges2: EdgeBuf = .{};
+    inline for (.{ root1, root2 }, .{ &edges1, &edges2 }) |root, out| {
+        const all = try g.copyEdges(root);
+        for (all.buf[0..all.len]) |e| {
+            const edge = g.edges.items[e];
+            if (isBetween(g.nodes.items[edge.beg], g.nodes.items[edge.end], foci)) continue;
+            const end = g.endOf(e);
+            if (end.has(flag_duplicate) or end.atom == null) continue;
+            if (g.ctx.mol.atoms.items[end.atom.?].atomic_num == 1) continue;
+            out.buf[out.len] = e;
+            out.len += 1;
+        }
+    }
+    if (edges1.len == 0 or edges2.len == 0) return .ns;
+
+    var carriers = carriers_in;
+    if (g.nodes.items[root1].atom.? == foci[1]) std.mem.swap(AtomIdx, &carriers[0], &carriers[1]);
+    var cw = cw_mark;
+
+    try g.changeRoot(root1);
+    const p1 = try r.prioritize(rules, root1, edges1.slice(), true);
+    if (!p1.unique and !constitutional) return .unknown;
+    if (edges1.len > 1 and g.endOf(edges1.buf[1]).atom == carriers[0]) cw = !cw;
+
+    try g.changeRoot(root2);
+    const p2 = try r.prioritize(rules, root2, edges2.slice(), true);
+    if (!p1.unique or !p2.unique) return .unknown;
+    if (edges2.len > 1 and g.endOf(edges2.buf[1]).atom == carriers[1]) cw = !cw;
+
+    const chirality_dependent = p1.pseudo != p2.pseudo;
+    if (cw) return if (chirality_dependent) .p else .P;
+    return if (chirality_dependent) .m else .M;
+}
+
 fn isBetween(beg: Node, end: Node, foci: [2]AtomIdx) bool {
     return (beg.atom == foci[0] and end.atom == foci[1]) or (beg.atom == foci[1] and end.atom == foci[0]);
 }
@@ -1370,6 +1452,17 @@ fn findConfigs(allocator: Allocator, mol: *const Mol) Allocator.Error![]Config {
     }
 
     for (mol.bonds.items, 0..) |b, i| {
+        if (b.atrop == .none) continue;
+        const e = atrop.ends(mol, @intCast(i)) orelse continue;
+        try configs.append(allocator, .{ .atropisomer = .{
+            .bond = @intCast(i),
+            .foci = .{ b.begin, b.end },
+            .carriers = .{ e.ref(0), e.ref(1) },
+            .cw = b.atrop == .cw,
+        } });
+    }
+
+    for (mol.bonds.items, 0..) |b, i| {
         if (b.stereo == .none or b.order != .double) continue;
         const ca = b.stereo_atoms[0];
         const cb = b.stereo_atoms[1];
@@ -1401,6 +1494,9 @@ fn labelAuxiliary(g: *Digraph, configs: []const Config, center: usize) Error!voi
         switch (config) {
             .tetrahedral => |t| if (!g.seenAtom(t.atom)) continue,
             .double_bond => |d| if (!g.seenAtom(d.foci[0]) and !g.seenAtom(d.foci[1])) continue,
+            // Deliberately not RDKit: an atropisomer is not labelled as an
+            // auxiliary descriptor for the rules 4 and 5 of other units.
+            .atropisomer => continue,
         }
         found.clearRetainingCapacity();
         try g.nodesOf(config.focus(), &found);
