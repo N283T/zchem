@@ -17,14 +17,19 @@
 //! smoothing), this module checks the distances between the feature
 //! positions of the molecule as it is placed (its coordinates), which is the
 //! test for a given conformer. `coarseScreen` is the port of the screen over
-//! a bounds matrix for callers that have one. Embedding conformers that
-//! satisfy a pharmacophore (`EmbedPharmacophore`) needs the bounds matrix of
-//! `embed.zig`, which that module does not expose, and is not implemented.
+//! a bounds matrix for callers that have one.
+//!
+//! `embedPharmacophore` (`EmbedPharmacophore`) embeds a molecule onto a
+//! pharmacophore: `pharmacophoreBounds` writes the pharmacophore into the
+//! molecule's bounds matrix (`UpdatePharmacophoreBounds`, a feature of
+//! several atoms as an extra point at their centre), and `embed.embed`
+//! embeds with it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const features_mod = @import("features.zig");
+const embed_mod = @import("embed.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -375,6 +380,169 @@ pub fn coarseScreen(atom_match: []const []const AtomIdx, bounds: []const f64, n:
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Embedding (`EmbedLib.UpdatePharmacophoreBounds`, `EmbedPharmacophore`).
+
+pub const EmbedError = Error || embed_mod.Error || error{
+    /// `atom_match` does not have one non-empty list of distinct atoms of
+    /// the molecule per feature.
+    InvalidMatch,
+    /// The molecule's bounds with the pharmacophore's contradict each other
+    /// (RDKit: "could not smooth bounds matrix").
+    CannotSmooth,
+};
+
+/// The bounds matrix of `mol` (`embed.boundsMatrix`, hydrogens as atoms
+/// after the input's atoms) with the pharmacophore written in, smoothed:
+/// `UpdatePharmacophoreBounds`. A feature of several atoms becomes an extra
+/// point at their centre (`BoundsMatrix.addCentroid`, RDKit's
+/// `ReplaceGroup` with `slop`); the bounds between the points of two
+/// features are the pharmacophore's. Unlike RDKit, which overwrites the
+/// molecule's bounds with the pharmacophore's, the two ranges are
+/// intersected (a wider pharmacophore range must not loosen the bond
+/// lengths of two atoms it happens to name), and a pair the pharmacophore
+/// leaves open (lower bound 0, upper bound infinite) is left alone.
+pub fn pharmacophoreBounds(allocator: Allocator, mol: *const Mol, atom_match: []const []const AtomIdx, p: *const Pharmacophore, slop: f64) EmbedError!embed_mod.BoundsMatrix {
+    if (atom_match.len != p.len()) return error.InvalidMatch;
+    const n_atoms = mol.numAtoms();
+    for (atom_match) |atoms| {
+        if (atoms.len == 0) return error.InvalidMatch;
+        for (atoms, 0..) |a, x| {
+            if (a >= n_atoms) return error.InvalidMatch;
+            if (std.mem.indexOfScalar(AtomIdx, atoms[0..x], a) != null) return error.InvalidMatch;
+        }
+    }
+    var bm = try embed_mod.boundsMatrix(allocator, mol, .{});
+    errdefer bm.deinit();
+    const points = try allocator.alloc(usize, atom_match.len);
+    defer allocator.free(points);
+    for (atom_match, points) |atoms, *pt| {
+        pt.* = if (atoms.len > 1) try bm.addCentroid(atoms, slop) else atoms[0];
+    }
+    for (0..points.len) |i| {
+        for (i + 1..points.len) |j| {
+            const lo_p = p.getLowerBound(i, j) catch unreachable;
+            const hi_p = p.getUpperBound(i, j) catch unreachable;
+            if (!(lo_p > 0.0) and !std.math.isFinite(hi_p)) continue;
+            const a = points[i];
+            const b = points[j];
+            if (a == b) return error.InvalidMatch;
+            const lo = @max(lo_p, bm.lower(a, b));
+            const hi = @min(hi_p, bm.upper(a, b));
+            if (!(lo <= hi)) return error.CannotSmooth;
+            bm.restrain(a, b, lo, hi);
+        }
+    }
+    if (!bm.smooth(0.0)) return error.CannotSmooth;
+    return bm;
+}
+
+pub const EmbedOptions = struct {
+    /// Embedding attempts (RDKit's `count`). Attempt i calls the embedder
+    /// with the seed `seed + 10 * i`, as RDKit does.
+    count: u32 = 10,
+    /// Stop after this many conformers (RDKit's `targetNumber`); 0 means
+    /// `count`.
+    target: u32 = 0,
+    seed: u64 = 1,
+    /// Optimize each conformer with UFF, the pharmacophore's distances held
+    /// as restraints. RDKit's `EmbedPharmacophore` returns the
+    /// distance-geometry coordinates.
+    optimize: bool = true,
+    /// `ReplaceGroup`'s slop for features of several atoms.
+    slop: f64 = 0.01,
+    /// Attempts of the embedder per conformer (`embed.Options.max_attempts`).
+    max_attempts: u32 = 0,
+};
+
+pub const Embedding = struct {
+    /// The molecule with its hydrogens as atoms (after the input's atoms)
+    /// and 3D coordinates.
+    mol: Mol,
+    /// The attempt it came from (seed `seed + 10 * attempt`).
+    attempt: u32,
+    /// How far (Angstrom) the distance between two features (the centroids
+    /// of their atoms) lies outside the pharmacophore's bounds, at most.
+    max_violation: f64,
+};
+
+pub const Embeddings = struct {
+    allocator: Allocator,
+    items: []Embedding,
+    /// Attempts that gave no conformer.
+    failed: u32,
+
+    pub fn deinit(self: *Embeddings) void {
+        for (self.items) |*e| e.mol.deinit();
+        self.allocator.free(self.items);
+        self.* = undefined;
+    }
+};
+
+/// `EmbedPharmacophore`: conformers of `mol` whose features `atom_match`
+/// (for each feature of `p`, its atoms in `mol`) keep the distances of the
+/// pharmacophore. Each conformer has the stereo of the input (RDKit drops
+/// the ones whose chiral volumes have the wrong sign; the embedder never
+/// returns them). `error.CannotSmooth` when the bounds contradict each
+/// other.
+pub fn embedPharmacophore(allocator: Allocator, mol: *const Mol, atom_match: []const []const AtomIdx, p: *const Pharmacophore, options: EmbedOptions) EmbedError!Embeddings {
+    var bm = try pharmacophoreBounds(allocator, mol, atom_match, p, options.slop);
+    defer bm.deinit();
+    var list: std.ArrayList(Embedding) = .empty;
+    errdefer {
+        for (list.items) |*e| e.mol.deinit();
+        list.deinit(allocator);
+    }
+    const target = if (options.target == 0) options.count else options.target;
+    var failed: u32 = 0;
+    for (0..options.count) |i| {
+        const attempt: u32 = @intCast(i);
+        var conf = embed_mod.embed(allocator, mol, .{
+            .seed = options.seed +% 10 *% @as(u64, attempt),
+            .optimize = options.optimize,
+            .max_attempts = options.max_attempts,
+            .bounds = &bm,
+        }) catch |err| switch (err) {
+            error.EmbedFailed => {
+                failed += 1;
+                continue;
+            },
+            else => |e| return e,
+        };
+        errdefer conf.deinit();
+        const violation = maxViolation(conf.coords.?, atom_match, p);
+        try list.append(allocator, .{ .mol = conf, .attempt = attempt, .max_violation = violation });
+        if (list.items.len >= target) break;
+    }
+    return .{ .allocator = allocator, .items = try list.toOwnedSlice(allocator), .failed = failed };
+}
+
+/// How far the distances between the centroids of the features'
+/// atoms lie outside the pharmacophore's bounds, at most (0 when all are
+/// inside).
+pub fn maxViolation(coords: []const Coord, atom_match: []const []const AtomIdx, p: *const Pharmacophore) f64 {
+    var worst: f64 = 0.0;
+    for (0..atom_match.len) |i| {
+        const ci = centroidOf(coords, atom_match[i]);
+        for (i + 1..atom_match.len) |j| {
+            const d = distance(ci, centroidOf(coords, atom_match[j]));
+            const lo = p.getLowerBound(i, j) catch unreachable;
+            const hi = p.getUpperBound(i, j) catch unreachable;
+            worst = @max(worst, @max(lo - d, d - hi));
+        }
+    }
+    return worst;
+}
+
+fn centroidOf(coords: []const Coord, atoms: []const AtomIdx) Coord {
+    var c: Coord = .{ 0, 0, 0 };
+    for (atoms) |a| {
+        for (0..3) |x| c[x] += coords[a][x];
+    }
+    const k: f64 = @floatFromInt(atoms.len);
+    return .{ c[0] / k, c[1] / k, c[2] / k };
+}
+
 /// Topological distances; 1e8 between atoms of different fragments, as
 /// RDKit's `GetDistanceMatrix`.
 fn distanceMatrix(arena: Allocator, mol: *const Mol) Allocator.Error![]f64 {
@@ -526,4 +694,56 @@ test "no coordinates" {
     var topo = try getAllPharmacophoreMatches(testing.allocator, &m, list.items, &p, .{ .check_3d = false });
     defer topo.deinit();
     try testing.expectEqual(@as(usize, 1), topo.items.len);
+}
+
+test "embedding onto a pharmacophore" {
+    const allocator = testing.allocator;
+    // RDKit's doctest: OCCN, acceptor O to donor N within 2.5-3.5.
+    var m = try parseSmiles(allocator, "OCCN", .{});
+    defer m.deinit();
+    const feats = [_]Feature{
+        .{ .family = "HBondAcceptor", .pos = .{ 0, 0, 0 } },
+        .{ .family = "HBondDonor", .pos = .{ 2.65, 0, 0 } },
+    };
+    var p = try Pharmacophore.init(allocator, &feats);
+    defer p.deinit();
+    try p.setLowerBound(0, 1, 2.5);
+    try p.setUpperBound(0, 1, 3.5);
+    const match = [_][]const AtomIdx{ &.{0}, &.{3} };
+    var res = try embedPharmacophore(allocator, &m, &match, &p, .{ .seed = 23 });
+    defer res.deinit();
+    try testing.expectEqual(@as(usize, 10), res.items.len);
+    try testing.expectEqual(@as(u32, 0), res.failed);
+    for (res.items) |e| try testing.expect(e.max_violation < 0.05);
+    // A case that cannot succeed.
+    try p.setLowerBound(0, 1, 2.0);
+    try p.setUpperBound(0, 1, 2.1);
+    try testing.expectError(error.CannotSmooth, embedPharmacophore(allocator, &m, &match, &p, .{}));
+    const bad = [_][]const AtomIdx{ &.{0}, &.{9} };
+    try testing.expectError(error.InvalidMatch, embedPharmacophore(allocator, &m, &bad, &p, .{}));
+}
+
+test "a ring centroid held near a chain end" {
+    const allocator = testing.allocator;
+    // The ring centre to the hydroxyl oxygen within 3.9-4.6: closer than
+    // the stretched-out chain (5.1), so the chain has to turn gauche.
+    var m = try parseSmiles(allocator, "c1ccccc1CCCCO", .{});
+    defer m.deinit();
+    const feats = [_]Feature{
+        .{ .family = "Aromatic", .pos = .{ 0, 0, 0 } },
+        .{ .family = "Acceptor", .pos = .{ 4.2, 0, 0 } },
+    };
+    var p = try Pharmacophore.init(allocator, &feats);
+    defer p.deinit();
+    try p.setLowerBound(0, 1, 3.9);
+    try p.setUpperBound(0, 1, 4.6);
+    const match = [_][]const AtomIdx{ &.{ 0, 1, 2, 3, 4, 5 }, &.{10} };
+    for ([_]bool{ true, false }) |optimize| {
+        var res = try embedPharmacophore(allocator, &m, &match, &p, .{ .count = 5, .optimize = optimize });
+        defer res.deinit();
+        try testing.expectEqual(@as(usize, 5), res.items.len);
+        // Distance geometry leaves a few hundredths; the optimization
+        // holds the range as a restraint.
+        for (res.items) |e| try testing.expect(e.max_violation < @as(f64, if (optimize) 0.02 else 0.1));
+    }
 }

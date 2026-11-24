@@ -1257,11 +1257,24 @@ against RDKit 2026.09.2 (ETKDGv3, then UFF with 1,000 iterations):
 - **Embedding.** RDKit embeds 3,353 molecules, zchem 3,399: every molecule
   RDKit embeds and 46 it gives up on (18 metal complexes and clusters, about
   20 lipids and other long chains, a few large flexible molecules). The one
-  zchem fails as well is a Dewar pyrimidinone
-  (`C1[C@@H]([C@H](O[C@H]1N2[C@@H]3C=CN3C2=O)COP(=O)(O)O)O`): the bounds
-  take the nitrogen shared by its two four-membered rings for flat, which
-  puts two of its bonds on one line, and every conformer fails the
-  geometry check.
+  zchem failed as well, a Dewar pyrimidinone
+  (`C1[C@@H]([C@H](O[C@H]1N2[C@@H]3C=CN3C2=O)COP(=O)(O)O)O`), is now
+  embedded: an sp2 atom whose ring angles leave more than 170 degrees for
+  its third angle (the nitrogen shared by two four-membered rings) is
+  taken as pyramidal (125 degrees, no planarity constraint) instead of flat
+  with two bonds on one line. Atoms in three-membered rings or bonded to a
+  metal (pi complexes drawn with bonds, which embed as they are) keep the
+  old rule. A fragment whose attempts fail the chirality check 40 times in
+  a row is given up (`Diagnostic.gave_up`): on the CCD no molecule that
+  embeds has more than 8 such failures, and the molecules that reach 40
+  (marks that cannot be had together, some metal clusters) would fail all
+  200 attempts. Other failures (geometry, tetrahedral centres) do not stop
+  the attempts: molecules that embed after 180 geometry failures exist.
+  Over all 49,540 OpenEye SMILES of the CCD (`zchem embed --verbose`, seed
+  42) both changes leave every molecule that embedded with the same
+  attempts and energy; two more embed (the Dewar pyrimidinone and a
+  bicyclic azetidinone urea with the same nitrogen), 19 fail instead of
+  21, and six of those stop after 40 attempts instead of 70 to 200.
 - **Without UFF.** 43 of zchem's conformers are returned as distance
   geometry leaves them: 41 with an atom UFF cannot type, and 2 iron
   porphyrins with a tetrahedral mark on the iron (`[Fe@@]`), which UFF
@@ -3019,10 +3032,35 @@ cut-off.
 of molecule features against the distance-geometry bounds matrix of the
 molecule (screen, then triangle smoothing), zchem checks the distances between
 the positions of the features as the molecule is placed: the test "does this
-conformer satisfy the pharmacophore". The bounds are inclusive. Generating
-conformers that satisfy a pharmacophore (`EmbedPharmacophore`) is not
-implemented: it needs the bounds matrix of `embed.zig`, which is private.
+conformer satisfy the pharmacophore". The bounds are inclusive.
 `coarseScreen` is the screen over a bounds matrix, for a caller that has one.
+
+`embedPharmacophore` (`zchem pharm3d embed`) is `EmbedPharmacophore` on
+zchem's embedder: `pharmacophoreBounds` writes the pharmacophore into
+`embed.boundsMatrix` of the molecule with its hydrogens (`ReplaceGroup` for
+features of several atoms, `addCentroid`), and attempt i embeds with the
+seed `seed + 10 * i`, as RDKit numbers them. Deliberate differences: the
+pharmacophore's range and the molecule's are intersected (RDKit overwrites
+the molecule's bounds, so a wide pharmacophore range can loosen a bond),
+pairs the pharmacophore leaves open are not touched, the extra point of a
+ring is pulled to the centroid of its atoms (its distances to the atoms
+alone let it sit a third of an Angstrom off the ring plane, so a distance
+met by the point was missed by the ring centre), and the conformers are
+optimized with UFF, the pharmacophore's pairs held as restraints, unless
+`optimize` is off (RDKit returns distance-geometry coordinates and never
+checks the distances). RDKit's chiral-volume filter is the embedder's own
+stereo check. `compare_pharm3d.py` part (d) embeds pharmacophores of 2 to 4
+features (bounds the distances of an RDKit conformer +- 0.5 A) onto every
+third of its 1,000 molecules (331) with both toolkits, five attempts each:
+RDKit returns 585 conformers, 526 of which keep every feature-centroid
+distance within 0.1 A of its bounds; zchem 1,655, all of which do (1,633
+without the optimization). `emb_z_worse` (RDKit has a conforming conformer
+and zchem none), `emb_z_fail` and `emb_z_smooth` are 0. With bounds +- 0.2
+A (`--embed-margin 0.2`, 299 molecules) zchem's bounds do not smooth for
+one: a `ZnBinder` feature of four atoms (carboxylate and the ring carbon),
+which `ReplaceGroup` treats as a square, so its point is not held at a
+centre; RDKit smooths the bounds but has no conformer that meets the
+pharmacophore either.
 
 Features of one definition (two imidazole rings for `BasicGroup`, several
 `ZnBinder` groups) come in the order the SMARTS matcher finds them, which
@@ -3353,8 +3391,24 @@ strained ranges are missed by hundredths of an Angstrom rather than tenths.
 Constrained molecules are embedded as one piece, fragments included (RDKit
 ignores a `coordMap` on several fragments). `BoundsMatrix.addCentroid` is
 RDKit's `EmbedLib.ReplaceGroup`; its point is held to its atoms as firmly
-as a bond in the 3D stage, and restrained pairs with such a point are held
-between the atoms' centroids during the optimization.
+as a bond in the 3D stage and pulled to their centroid in both stages, and
+restrained pairs with such a point are held between the atoms' centroids
+during the optimization. With any constraint, the 3D stage takes chain
+torsions between sp3 atoms to the nearest staggered arrangement instead of
+anti (constraints that bring the ends of a chain together need gauche
+torsions, which distance geometry has found).
+
+`coordMapFromCore(.substructure)` takes the first match of the core, as
+`ConstrainedEmbed` does, unless it would invert a stereocentre the core
+fixes (the centre and three of its references placed): then the first
+match that does not, out of 256 (a cyclopropane core mapped onto a
+1,2-disubstituted cyclopropane either way round). Bonds and angles of the
+fixed atoms that fail the geometry check at the caller's own positions (a
+straight sp3 carbon in an RDKit conformer used as the core) are not held
+against the conformer. `compare_constrained_embed.py` (232 scaffold cores,
+RDKit's conformers): zchem embeds all (`z_only_fail` 0, was 2), core RMSD
+quantiles 0.003/0.028/0.246 A against RDKit's 0.002/0.169/1.277, 5 above
+0.1 A (RDKit 17).
 
 ## Known gaps (not intended)
 

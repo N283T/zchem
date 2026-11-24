@@ -5,6 +5,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const zchem = @import("zchem");
+const cli_lines = @import("cli_lines.zig");
 
 const pharm3d = zchem.pharm3d;
 const featmap = zchem.featmap;
@@ -12,6 +13,7 @@ const featmap = zchem.featmap;
 pub const usage_text =
     \\Usage:
     \\  zchem pharm3d match --features FAMILIES [options] FILE.sdf
+    \\  zchem pharm3d embed --features FAMILIES --bounds LIST [options] [FILE]
     \\  zchem featmap score (--ref REF.sdf | --map FILE.fm) [options] FILE.sdf
     \\  zchem featmap write --ref REF.sdf [options]
     \\
@@ -33,6 +35,36 @@ pub const usage_text =
     \\  --limit N           At most N matches per record
     \\  --fdef FILE         Feature definitions (default: RDKit's
     \\                      BaseFeatures.fdef)
+    \\
+    \\pharm3d embed generates conformers of each SMILES line of FILE whose
+    \\features keep the distances of the pharmacophore (RDKit's
+    \\EmbedPharmacophore), as an SD file with hydrogens. The features of the
+    \\molecule are assigned to the pharmacophore as pharm3d match assigns
+    \\them (without the 3D check); a feature of several atoms is placed at
+    \\their centre. Each conformer is a record titled with the rest of the
+    \\line, with the fields PHARM_MATCH (the assignment, as pharm3d match
+    \\writes it), PHARM_ATTEMPT (from 0; the seed is SEED + 10 * attempt)
+    \\and PHARM_MAX_VIOLATION (Angstrom by which the farthest pair of
+    \\feature centres misses its bounds; 0 when all are met). A molecule
+    \\without an assignment whose bounds are consistent, or without any
+    \\conformer, is reported on standard error (exit status 2).
+    \\  --features LIST     Comma separated families, as for match
+    \\  --bounds LIST       Distance bounds, as for match
+    \\  --bounds2d LIST     Bond-count bounds, applied with --use-2d
+    \\  --use-2d            Apply the --bounds2d limits to the assignments
+    \\  --match ATOMS       Use these atoms instead of the features: one
+    \\                      comma separated list (zero-based) per feature,
+    \\                      separated by semicolons, e.g. 0,1,2,3,4,5;9
+    \\  --matches N         Embed onto the first N assignments whose bounds
+    \\                      are consistent (default 1)
+    \\  --count N           Attempts per assignment (default 10)
+    \\  --target N          Stop after N conformers per assignment
+    \\                      (default: --count)
+    \\  --seed N            Seed of the first attempt (default 1)
+    \\  --no-optimize       Write the distance-geometry coordinates (as
+    \\                      RDKit does) instead of optimizing with UFF,
+    \\                      the pharmacophore held as restraints
+    \\  --fdef FILE         Feature definitions
     \\
     \\featmap score builds a feature map from the features of every record of
     \\the reference file (or reads one in RDKit's text format) and writes the
@@ -119,6 +151,8 @@ fn dispatch(init: std.process.Init, name: []const u8, default_command: []const u
     var a: Args = .{ .args = args[1..], .stderr = stderr, .name = name };
     const result = if (std.mem.eql(u8, name, "pharm3d") and std.mem.eql(u8, command, "match"))
         match(init, &a, stdout)
+    else if (std.mem.eql(u8, name, "pharm3d") and std.mem.eql(u8, command, "embed"))
+        embedCommand(init, &a, stdout)
     else if (std.mem.eql(u8, name, "featmap") and std.mem.eql(u8, command, "score"))
         score(init, &a, stdout)
     else if (std.mem.eql(u8, name, "featmap") and std.mem.eql(u8, command, "write"))
@@ -306,6 +340,209 @@ fn match(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var ctx: MatchContext = .{ .gpa = init.gpa, .out = stdout, .factory = &factory, .pharmacophore = &p, .options = options, .stderr = a.stderr };
     try forEachRecord(init, a, path, &ctx, matchRecord);
     return if (ctx.bad > 0) 2 else 0;
+}
+
+// ---------------------------------------------------------------------------
+
+/// `--match 0,1,2;5`: one atom list per feature.
+fn parseMatch(a: *Args, arena: Allocator, text: []const u8, n: usize) ![]const []const zchem.AtomIdx {
+    var out: std.ArrayList([]const zchem.AtomIdx) = .empty;
+    var it = std.mem.splitScalar(u8, text, ';');
+    while (it.next()) |group| {
+        var atoms: std.ArrayList(zchem.AtomIdx) = .empty;
+        for (try splitList(arena, group)) |item| {
+            try atoms.append(arena, std.fmt.parseInt(zchem.AtomIdx, item, 10) catch return a.fail("bad atom '{s}' in --match", .{item}));
+        }
+        if (atoms.items.len == 0) return a.fail("--match: a feature without atoms", .{});
+        try out.append(arena, atoms.items);
+    }
+    if (out.items.len != n) return a.fail("--match lists {d} feature(s), --features {d}", .{ out.items.len, n });
+    return out.items;
+}
+
+const EmbedHandler = struct {
+    factory: *const zchem.features.Factory,
+    pharmacophore: *const pharm3d.Pharmacophore,
+    families: []const []const u8,
+    match_options: pharm3d.MatchOptions,
+    options: pharm3d.EmbedOptions,
+    fixed_match: ?[]const []const zchem.AtomIdx,
+    matches: usize,
+
+    pub fn line(self: *const EmbedHandler, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
+        var m = zchem.parseSmiles(allocator, text, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                try log.print("line {d}: {s}: {s}\n", .{ number, @errorName(err), text });
+                return false;
+            },
+        };
+        defer m.deinit();
+        const title = std.mem.trim(u8, rest, " \t");
+        if (self.fixed_match) |fixed| {
+            for (fixed) |atoms| for (atoms) |x| if (x >= m.numAtoms()) {
+                try log.print("line {d}: --match names atom {d}, the molecule has {d}: {s}\n", .{ number, x, m.numAtoms(), text });
+                return false;
+            };
+            const label = try matchLabel(allocator, self.families, fixed);
+            return switch (try self.embedOne(allocator, &m, fixed, label, title, out)) {
+                .written => true,
+                .cannot_smooth => blk: {
+                    try log.print("line {d}: the bounds contradict each other: {s}\n", .{ number, text });
+                    break :blk false;
+                },
+                .no_conformer => blk: {
+                    try log.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ number, self.options.count, text });
+                    break :blk false;
+                },
+            };
+        }
+        var list = try self.factory.features(allocator, &m, .{});
+        defer list.deinit();
+        var found = try pharm3d.getAllPharmacophoreMatches(allocator, &m, list.items, self.pharmacophore, self.match_options);
+        defer found.deinit();
+        var embedded: usize = 0;
+        var consistent: usize = 0;
+        for (found.items) |assignment| {
+            if (embedded >= self.matches) break;
+            const atom_match = try allocator.alloc([]const zchem.AtomIdx, assignment.len);
+            for (assignment, atom_match) |fi, *am| am.* = list.items[fi].atoms;
+            const label = try matchLabel(allocator, self.families, atom_match);
+            switch (try self.embedOne(allocator, &m, atom_match, label, title, out)) {
+                .written => {
+                    consistent += 1;
+                    embedded += 1;
+                },
+                .no_conformer => consistent += 1,
+                .cannot_smooth => {},
+            }
+        }
+        if (embedded > 0) return true;
+        if (found.items.len == 0) {
+            try log.print("line {d}: no assignment of the features: {s}\n", .{ number, text });
+        } else if (consistent == 0) {
+            try log.print("line {d}: the bounds contradict each other for all {d} assignment(s): {s}\n", .{ number, found.items.len, text });
+        } else {
+            try log.print("line {d}: no conformer for {d} assignment(s): {s}\n", .{ number, consistent, text });
+        }
+        return false;
+    }
+
+    const Outcome = enum { written, cannot_smooth, no_conformer };
+
+    fn embedOne(self: *const EmbedHandler, allocator: Allocator, m: *const zchem.Mol, atom_match: []const []const zchem.AtomIdx, label: []const u8, title: []const u8, out: *Io.Writer) !Outcome {
+        var res = pharm3d.embedPharmacophore(allocator, m, atom_match, self.pharmacophore, self.options) catch |err| switch (err) {
+            error.CannotSmooth => return .cannot_smooth,
+            error.InvalidMatch, error.EmbedFailed => return .cannot_smooth,
+            else => |e| return e,
+        };
+        defer res.deinit();
+        if (res.items.len == 0) return .no_conformer;
+        var writer = zchem.SdfWriter.init(allocator, out);
+        writer.generate_coords = false;
+        for (res.items) |*e| {
+            const fields = [_]zchem.SdfField{
+                .{ .name = "PHARM_MATCH", .value = label },
+                .{ .name = "PHARM_ATTEMPT", .value = try std.fmt.allocPrint(allocator, "{d}", .{e.attempt}) },
+                .{ .name = "PHARM_MAX_VIOLATION", .value = try std.fmt.allocPrint(allocator, "{d:.4}", .{e.max_violation}) },
+            };
+            try writer.write(&e.mol, title, &fields);
+        }
+        return .written;
+    }
+};
+
+/// `Family@1,2 Family@3`, as `pharm3d match` writes an assignment.
+fn matchLabel(allocator: Allocator, families: []const []const u8, atom_match: []const []const zchem.AtomIdx) ![]const u8 {
+    var buf: Io.Writer.Allocating = .init(allocator);
+    const w = &buf.writer;
+    for (atom_match, 0..) |atoms, k| {
+        if (k > 0) try w.writeByte(' ');
+        try w.print("{s}@", .{families[k]});
+        for (atoms, 0..) |x, ai| try w.print("{s}{d}", .{ if (ai > 0) "," else "", x });
+    }
+    return buf.written();
+}
+
+fn embedCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
+    var arena_state = std.heap.ArenaAllocator.init(init.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var families_text: ?[]const u8 = null;
+    var bounds_text: ?[]const u8 = null;
+    var bounds2d_text: ?[]const u8 = null;
+    var match_text: ?[]const u8 = null;
+    var fdef: ?[]const u8 = null;
+    var input: ?[]const u8 = null;
+    var match_options: pharm3d.MatchOptions = .{ .check_3d = false };
+    var options: pharm3d.EmbedOptions = .{};
+    var matches: usize = 1;
+    while (a.next < a.args.len) {
+        const arg = a.args[a.next];
+        a.next += 1;
+        if (std.mem.eql(u8, arg, "--features")) {
+            families_text = try a.value(arg);
+        } else if (std.mem.eql(u8, arg, "--bounds")) {
+            bounds_text = try a.value(arg);
+        } else if (std.mem.eql(u8, arg, "--bounds2d")) {
+            bounds2d_text = try a.value(arg);
+        } else if (std.mem.eql(u8, arg, "--use-2d")) {
+            match_options.use_2d_limits = true;
+        } else if (std.mem.eql(u8, arg, "--match")) {
+            match_text = try a.value(arg);
+        } else if (std.mem.eql(u8, arg, "--matches")) {
+            matches = try a.int(usize, arg);
+        } else if (std.mem.eql(u8, arg, "--count")) {
+            options.count = try a.int(u32, arg);
+        } else if (std.mem.eql(u8, arg, "--target")) {
+            options.target = try a.int(u32, arg);
+        } else if (std.mem.eql(u8, arg, "--seed")) {
+            options.seed = try a.int(u64, arg);
+        } else if (std.mem.eql(u8, arg, "--no-optimize")) {
+            options.optimize = false;
+        } else if (std.mem.eql(u8, arg, "--fdef")) {
+            fdef = try a.value(arg);
+        } else if (arg.len > 1 and arg[0] == '-') {
+            return a.fail("unknown option '{s}'", .{arg});
+        } else {
+            if (input != null) return a.fail("more than one input file", .{});
+            input = arg;
+        }
+    }
+    const families = try splitList(arena, families_text orelse return a.fail("missing --features", .{}));
+    if (families.len == 0) return a.fail("--features lists no family", .{});
+    const fixed = if (match_text) |t| try parseMatch(a, arena, t, families.len) else null;
+
+    var factory = try loadFactory(init, a, fdef);
+    defer factory.deinit();
+    if (fixed == null) for (families) |fam| {
+        for (factory.definitions) |d| {
+            if (std.mem.eql(u8, d.family, fam)) break;
+        } else return a.fail("no feature of family '{s}' is defined", .{fam});
+    };
+    const specs = try arena.alloc(pharm3d.Feature, families.len);
+    for (families, specs) |fam, *sp| sp.* = .{ .family = fam, .pos = .{ 0, 0, 0 } };
+    var p = try pharm3d.Pharmacophore.initUnbounded(init.gpa, specs);
+    defer p.deinit();
+    if (bounds_text) |t| for (try parseBounds(a, arena, t, families.len)) |b| {
+        if (!(b.lo <= b.hi) or b.lo < 0) return a.fail("bound {d}-{d}: the range {d}-{d} is empty", .{ b.i, b.j, b.lo, b.hi });
+        try p.setLowerBound(b.i, b.j, b.lo);
+        try p.setUpperBound(b.i, b.j, b.hi);
+    };
+    if (bounds2d_text) |t| for (try parseBounds(a, arena, t, families.len)) |b| {
+        try p.setLowerBound2D(b.i, b.j, @intFromFloat(b.lo));
+        try p.setUpperBound2D(b.i, b.j, @intFromFloat(b.hi));
+    };
+    var handler: EmbedHandler = .{
+        .factory = &factory,
+        .pharmacophore = &p,
+        .families = families,
+        .match_options = match_options,
+        .options = options,
+        .fixed_match = fixed,
+        .matches = matches,
+    };
+    return cli_lines.forEachLine(init, stdout, a.stderr, .{ .name = "pharm3d embed", .path = input }, &handler);
 }
 
 // ---------------------------------------------------------------------------

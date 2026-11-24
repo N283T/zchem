@@ -84,6 +84,33 @@ combination against distance-geometry bounds, zchem checks the distances
 between the feature positions against the bounds directly; the module header
 of `src/pharm3d.zig` says how.
 
+## Embed a molecule onto a pharmacophore
+
+`zchem pharm3d embed` generates conformers of each SMILES line whose features
+keep the pharmacophore's distances (RDKit's `EmbedPharmacophore`). The
+features are assigned as `pharm3d match --no-3d` assigns them (the first
+assignment whose bounds agree with the molecule's, or `--matches N` of
+them; `--match 0,1,2;5` names the atoms instead); a feature of several atoms,
+such as an aromatic ring, is placed at their centre. `--count N` makes N
+attempts with the seeds `SEED + 10 * i`; each conformer is a record with the
+fields `PHARM_MATCH`, `PHARM_ATTEMPT` and `PHARM_MAX_VIOLATION` (by how many
+angstroms the farthest pair of feature centres misses its bounds). Here a
+ring centre and a hydroxyl oxygen are held closer than the stretched-out
+chain would put them:
+
+```console
+$ echo 'c1ccccc1CCCCO phenylbutanol' | zchem pharm3d embed --features Aromatic,Acceptor --bounds 0-1:3.9-4.6 --count 3 | awk '/<PHARM_MATCH>/ { getline; m = $0 } /<PHARM_MAX_VIOLATION>/ { getline; print m, ($1 < 0.05 ? "met" : "missed") }'
+Aromatic@0,1,2,3,4,5 Acceptor@10 met
+Aromatic@0,1,2,3,4,5 Acceptor@10 met
+Aromatic@0,1,2,3,4,5 Acceptor@10 met
+```
+
+The conformers are optimized with UFF, the pharmacophore's distances held as
+restraints; `--no-optimize` writes the distance-geometry coordinates, as
+RDKit does, which miss the bounds by up to about a tenth of an angstrom. In
+Zig, `zchem.pharm3d.embedPharmacophore` takes the atoms of each feature, and
+`pharmacophoreBounds` gives the bounds matrix it embeds with.
+
 ## Feature maps
 
 A feature map is a set of weighted feature points, each family with a radius
