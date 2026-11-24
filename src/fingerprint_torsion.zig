@@ -17,6 +17,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const fingerprint = @import("fingerprint.zig");
 const atom_pair = @import("fingerprint_atompair.zig");
+const output = @import("fingerprint_output.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -32,6 +33,14 @@ pub const Options = struct {
     /// Pi electrons of each atom, used instead of perceiving them (see
     /// `fingerprint_atompair.Options.pi_electrons`).
     pi_electrons: ?[]const u32 = null,
+    /// Only torsions that start or end at one of these atoms (RDKit
+    /// `fromAtoms`).
+    from_atoms: ?[]const AtomIdx = null,
+    /// No torsion through any of these atoms (RDKit `ignoreAtoms`).
+    ignore_atoms: ?[]const AtomIdx = null,
+    /// Atom codes to use instead of the computed ones, one per atom (RDKit
+    /// `customAtomInvariants`).
+    atom_invariants: ?[]const u32 = null,
 };
 
 /// The atom codes along a path, made independent of its direction: the
@@ -64,7 +73,15 @@ fn forEachTorsion(allocator: Allocator, mol: *Mol, options: Options, sink: anyty
     const atom_codes = try allocator.alloc(u32, n);
     defer allocator.free(atom_codes);
     // `getAtomCode - 2` (the torsion correction), wrapping like the C++.
-    for (atom_codes, 0..) |*c, i| c.* = atom_pair.atomCode(mol, &context, @intCast(i), 0) -% 2;
+    for (atom_codes, 0..) |*c, i| c.* = if (options.atom_invariants) |custom| custom[i] else atom_pair.atomCode(mol, &context, @intCast(i), 0) -% 2;
+    const from = try allocator.alloc(bool, n);
+    defer allocator.free(from);
+    const ignore = try allocator.alloc(bool, n);
+    defer allocator.free(ignore);
+    @memset(from, options.from_atoms == null);
+    @memset(ignore, false);
+    for (options.from_atoms orelse &.{}) |a| from[a] = true;
+    for (options.ignore_atoms orelse &.{}) |a| ignore[a] = true;
 
     const path = try allocator.alloc(AtomIdx, len);
     defer allocator.free(path);
@@ -80,12 +97,18 @@ fn forEachTorsion(allocator: Allocator, mol: *Mol, options: Options, sink: anyty
         codes: []u32,
         on_path: []bool,
         atom_codes: []const u32,
+        from: []const bool,
+        ignore: []const bool,
 
         fn isHydrogen(self: @This(), atom: AtomIdx) bool {
             return self.mol.atoms.items[atom].atomic_num == 1;
         }
 
         fn emit(self: @This(), s: anytype) Allocator.Error!void {
+            if (!self.from[self.path[0]] and !self.from[self.path[self.path.len - 1]]) return;
+            for (self.path) |atom| {
+                if (self.ignore[atom]) return;
+            }
             const limit: u32 = (1 << atom_pair.code_size) - 1;
             for (self.path, self.codes, 0..) |atom, *c, k| {
                 c.* = self.atom_codes[atom] % limit + 1;
@@ -93,7 +116,7 @@ fn forEachTorsion(allocator: Allocator, mol: *Mol, options: Options, sink: anyty
                 if (k != 0 and k + 1 != self.path.len) c.* -%= 1;
             }
             canonicalCodes(self.codes);
-            try s.add(self.codes);
+            try s.add(self.codes, self.path);
         }
 
         fn extend(self: @This(), depth: usize, s: anytype) Allocator.Error!void {
@@ -129,7 +152,7 @@ fn forEachTorsion(allocator: Allocator, mol: *Mol, options: Options, sink: anyty
             }
         }
     };
-    const walk: Walk = .{ .mol = mol, .path = path, .codes = codes, .on_path = on_path, .atom_codes = atom_codes };
+    const walk: Walk = .{ .mol = mol, .path = path, .codes = codes, .on_path = on_path, .atom_codes = atom_codes, .from = from, .ignore = ignore };
     for (0..n) |start| {
         const atom: AtomIdx = @intCast(start);
         if (walk.isHydrogen(atom)) continue;
@@ -162,7 +185,7 @@ fn hashedCodes(allocator: Allocator, mol: *Mol, options: Options) Allocator.Erro
     const Sink = struct {
         allocator: Allocator,
         list: std.ArrayList(u32) = .empty,
-        fn add(self: *@This(), codes: []const u32) Allocator.Error!void {
+        fn add(self: *@This(), codes: []const u32, _: []const AtomIdx) Allocator.Error!void {
             try self.list.append(self.allocator, hashCodes(codes));
         }
     };
@@ -203,7 +226,7 @@ pub fn counts(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error
         allocator: Allocator,
         options: Options,
         list: std.ArrayList(u64) = .empty,
-        fn add(self: *@This(), codes: []const u32) Allocator.Error!void {
+        fn add(self: *@This(), codes: []const u32, _: []const AtomIdx) Allocator.Error!void {
             try self.list.append(self.allocator, packCodes(codes, self.options));
         }
     };
@@ -211,6 +234,30 @@ pub fn counts(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error
     defer sink.list.deinit(allocator);
     try forEachTorsion(allocator, mol, options, &sink);
     return fingerprint.CountFingerprint64.fromCodes(allocator, sink.list.items);
+}
+
+/// RDKit's `AdditionalOutput` of the folded fingerprint (`n_bits` bits,
+/// count simulation with `options.count_bounds`) or, with `n_bits` 0, of
+/// the unfolded one: `bit_paths` holds the atoms of each torsion in the
+/// order they were walked (RDKit's direction may be the reverse).
+pub fn additionalOutput(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize) Allocator.Error!output.Output {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Sink = struct {
+        arena: Allocator,
+        options: Options,
+        hashed: bool,
+        list: std.ArrayList(output.Feature) = .empty,
+        fn add(self: *@This(), codes: []const u32, path: []const AtomIdx) Allocator.Error!void {
+            const atoms = try self.arena.dupe(u32, path);
+            const code: u64 = if (self.hashed) hashCodes(codes) else packCodes(codes, self.options);
+            try self.list.append(self.arena, .{ .code = code, .atoms = atoms, .path = atoms });
+        }
+    };
+    var sink: Sink = .{ .arena = arena, .options = options, .hashed = n_bits > 0 };
+    try forEachTorsion(allocator, mol, options, &sink);
+    return output.build(allocator, mol.numAtoms(), sink.list.items, n_bits, if (n_bits > 0) options.count_bounds else null);
 }
 
 // ---------------------------------------------------------------------------

@@ -343,3 +343,44 @@ given coordinates (`scripts/compare_scaffold_tree.py pucker`).
   Cremer-Pople modes and no label.
 - Ring systems are classified from all relevant cycles; cages whose faces
   meet only in edges (cubane) are "fused", not "bridged".
+
+
+## MAP4 (reymond-group/map4)
+
+`src/fingerprint_map4.zig` follows `map4/map4.py` of
+[reymond-group/map4](https://github.com/reymond-group/map4) (MIT licence, see
+`THIRD_PARTY_NOTICES.md`): for every pair of atoms and every radius 1 and 2,
+the shingle is the two environment SMILES (rooted, non-isomeric, sorted as
+strings) around the topological distance, and the shingles of a molecule
+are a set. No `map4` package is published on PyPI; the only release there
+is `mapchiral` 0.0.7 (MAP4C), which MinHashes with RDKit's MHFP encoder.
+
+- **MinHash**: the reference hashes with `tmap.Minhash` (TMAP, seed 42), a
+  C++ library that is not part of zchem, and `tmap` does not install from
+  PyPI (that name is another package). zchem hashes the shingles with
+  RDKit's MHFP MinHash (`fingerprint.mhfp.Encoder`, FNV-1a of the shingle,
+  seed 42, 1024 permutations like the reference's default), which is what
+  `mapchiral` does. The shingle sets are the reference's; the numbers are
+  not TMAP's and cannot be compared with fingerprints made by `map4` itself.
+  The test therefore compares the shingles with the reference's
+  `MAP4Calculator._calculate` (with `tmap` stubbed out), and the MinHash
+  with RDKit's `MHFPEncoder(1024).FromStringArray` of those shingles.
+- **Not implemented**: counted shingles (`is_counted`), the folded variant
+  (`is_folded`), and MAP4C (`mapchiral`: isomeric SMILES with stereo marks,
+  all ordered pairs, the `$R$` labels on chiral centres), which needs the
+  stereo writer for fragments that `fingerprint_mhfp_smiles.zig` does not
+  have.
+- The MHFP limit on ring double-bond directions in rings of eight or more
+  atoms applies to the environment SMILES (see `docs/rdkit-differences.md`);
+  no molecule of the test set shows it.
+
+### E3FP (keiserlab/e3fp)
+
+Not implemented. The reference was cloned (LGPL-3.0, `keiserlab/e3fp`); the
+port of its shell, stereo-quadrant and hashing code is open work.
+
+### Comparison
+
+```bash
+uv run scripts/compare_fingerprints_extra.py work/ccd_openeye.smi --limit 10000 --only map4_shingles,map4
+```

@@ -3374,3 +3374,42 @@ difference, described below. Deliberate differences and limits:
   `includeLigand`: residue names to leave out), the surface points and
   the partial sums over atom sets are not ported (`zchem dclv` reports the
   polar area and volume with sulfur, phosphorus and hydrogens).
+
+### MQN, Morgan generator options and additional output
+
+`scripts/compare_fingerprints_extra.py` compares these with RDKit 2026.09.2
+on the organic molecules of the CCD (no metals, at most 60 heavy atoms), read
+from the same SMILES in the same atom order.
+
+- **MQN** (`fingerprint.mqn`, `rdMolDescriptors.MQNs_`, 42 counts):
+  identical except for molecules where a macrocycle has a different set of
+  rings: index 39 (rings of ten or more atoms) counts zchem's relevant
+  cycles where RDKit counts its symmetrized SSSR (one molecule in the first
+  10,000, a macrocycle with several equivalent large rings: RDKit counts 8
+  where zchem finds 4). Everything else,
+  including the polarity counts RDKit defines differently from the paper,
+  is RDKit's.
+- **Morgan generator options** (`fingerprint.morgan_generator`,
+  `GetMorganGenerator`): `useBondTypes=False`, `includeRingMembership=False`
+  (the atom-invariant generator), `onlyNonzeroInvariants` (with the feature
+  invariants), `includeRedundantEnvironments`, `fromAtoms`, custom atom and
+  bond invariants, `includeChirality` together with these, and count
+  simulation. This is a line-by-line port of `MorganGenerator.cpp` with a
+  bit set per atom over the bonds, so memory grows with atoms times bonds;
+  the fast search of `fingerprint.morganBits` stays the default and is used
+  by every command that does not ask for one of these options.
+  `ignoreAtoms` does nothing in RDKit's Morgan generator and is not
+  offered. Not offered either: `confId`, custom `AtomInvariantsGenerator`
+  objects other than the two RDKit ships.
+- **Atom pairs and torsions**: `fromAtoms`, `ignoreAtoms` and custom atom
+  invariants were missing and are added. Not offered: `use2D=False` (3D
+  distances), `atomInvariantsGenerator` objects other than the default, and
+  `fromAtoms` or `ignoreAtoms` for the RDKit-path fingerprint.
+- **Additional output** (`fingerprint.output`, `AdditionalOutput`):
+  `bitInfoMap` (Morgan: atom and radius; atom pairs: the two atoms),
+  `atomToBits`, `atomCounts`, `bitPaths` and `atomsPerBit` (torsions),
+  under count simulation too (RDKit's `duplicateAdditionalOutputBit`). The
+  tables are compared as sets per bit and per atom, and the torsion paths
+  without their direction (RDKit walks a path from either end). The
+  RDKit-path generator's additional output (`bitPaths` over bond paths) is
+  not implemented.

@@ -48,6 +48,14 @@ pub const erg = @import("fingerprint_erg.zig");
 pub const pharm2d = @import("fingerprint_pharm2d.zig");
 /// MinHash fingerprints MHFP and SECFP (RDKit `MHFPEncoder`).
 pub const mhfp = @import("fingerprint_mhfp.zig");
+/// Molecular Quantum Numbers (RDKit `MQNs_`).
+pub const mqn = @import("fingerprint_mqn.zig");
+/// MAP4 MinHashed atom-pair fingerprint (reymond-group/map4).
+pub const map4 = @import("fingerprint_map4.zig");
+/// RDKit's `AdditionalOutput` tables of the fingerprint generators.
+pub const output = @import("fingerprint_output.zig");
+/// Morgan fingerprint with all options of RDKit's generator.
+pub const morgan_generator = @import("fingerprint_morgan_generator.zig");
 /// Pharmacophoric atom invariants for feature Morgan fingerprints.
 pub const feature = @import("fingerprint_feature.zig");
 /// RDKit's legacy R/S and E/Z labels, which its fingerprints hash.
@@ -1385,6 +1393,10 @@ test {
     _ = erg;
     _ = pharm2d;
     _ = mhfp;
+    _ = mqn;
+    _ = map4;
+    _ = output;
+    _ = morgan_generator;
     _ = @import("fingerprint_mhfp_smiles.zig");
 }
 
