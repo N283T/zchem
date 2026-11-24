@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="161" height="130" viewBox="0 0 160.45 129.84">
+<g stroke-linecap="round">
+<circle cx="132.67" cy="55.85" r="13.78" fill="rgba(47,111,224,0.47)"/>
+<circle cx="96.67" cy="55.85" r="19.80" fill="rgba(224,49,49,0.70)"/>
+<circle cx="78.67" cy="24.67" r="10.67" fill="rgba(224,49,49,0.35)"/>
+<circle cx="42.67" cy="24.67" r="10.67" fill="rgba(224,49,49,0.35)"/>
+<circle cx="24.67" cy="55.85" r="10.67" fill="rgba(224,49,49,0.35)"/>
+<circle cx="42.67" cy="87.03" r="10.67" fill="rgba(224,49,49,0.35)"/>
+<circle cx="78.67" cy="87.03" r="10.67" fill="rgba(224,49,49,0.35)"/>
+</g>
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="1.62" stroke-linecap="round">
+<line x1="124.32" y1="55.85" x2="96.67" y2="55.85"/>
+<line x1="96.67" y1="55.85" x2="78.67" y2="24.67"/>
+<line x1="88.31" y1="55.19" x2="75.06" y2="32.24"/>
+<line x1="78.67" y1="24.67" x2="42.67" y2="24.67"/>
+<line x1="42.67" y1="24.67" x2="24.67" y2="55.85"/>
+<line x1="46.28" y1="32.24" x2="33.03" y2="55.19"/>
+<line x1="24.67" y1="55.85" x2="42.67" y2="87.03"/>
+<line x1="42.67" y1="87.03" x2="78.67" y2="87.03"/>
+<line x1="47.42" y1="80.11" x2="73.92" y2="80.11"/>
+<line x1="96.67" y1="55.85" x2="78.67" y2="87.03"/>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="14.4">
+<text x="128.21" y="61.03" text-anchor="start" fill="#d6291f">OH</text>
+</g>
+<text x="80.23" y="118.31" font-family="Helvetica, Arial, sans-serif" font-size="15.1" text-anchor="middle" fill="#1a1a1a">phenol</text>
+</svg>

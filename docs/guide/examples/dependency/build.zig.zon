@@ -1,0 +1,12 @@
+.{
+    .name = .guide_app,
+    .version = "0.0.0",
+    .fingerprint = 0x7a1f8b3c5d2e4f60,
+    .minimum_zig_version = "0.16.0",
+    // region: zon
+    .dependencies = .{
+        .zchem = .{ .path = "../zchem" },
+    },
+    // endregion
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

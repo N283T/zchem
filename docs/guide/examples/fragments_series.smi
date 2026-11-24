@@ -1,0 +1,5 @@
+Cc1ccc(cc1)C(=O)NCC amide_methyl
+Clc1ccc(cc1)C(=O)NCC amide_chloro
+COc1ccc(cc1)C(=O)NC amide_methoxy
+c1ccc(cc1)C(=O)NCCO amide_hydroxyethyl
+c1ccccc1CC unrelated

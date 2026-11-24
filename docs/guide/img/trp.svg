@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="254" height="205" viewBox="0 0 253.05 204.51">
+<g stroke="#1a1a1a" fill="#1a1a1a" stroke-width="1.62" stroke-linecap="round">
+<polygon points="84.36,86.82 102.08,65.39 96.97,62.03" stroke-linejoin="round"/>
+<line x1="84.36" y1="86.82" x2="100.55" y2="118.98"/>
+<line x1="100.55" y1="118.98" x2="136.49" y2="121.03"/>
+<line x1="136.49" y1="121.03" x2="155.96" y2="151.31"/>
+<line x1="144.88" y1="121.29" x2="159.20" y2="143.58"/>
+<line x1="155.96" y1="151.31" x2="182.70" y2="144.28"/>
+<line x1="191.25" y1="133.82" x2="192.83" y2="106.22"/>
+<line x1="192.83" y1="106.22" x2="220.91" y2="83.69"/>
+<line x1="192.21" y1="97.85" x2="212.88" y2="81.27"/>
+<line x1="220.91" y1="83.69" x2="215.45" y2="48.11"/>
+<line x1="215.45" y1="48.11" x2="181.90" y2="35.05"/>
+<line x1="208.51" y1="52.83" x2="183.82" y2="43.21"/>
+<line x1="181.90" y1="35.05" x2="153.81" y2="57.57"/>
+<line x1="153.81" y1="57.57" x2="159.28" y2="93.16"/>
+<line x1="161.37" y1="61.22" x2="165.39" y2="87.41"/>
+<line x1="136.49" y1="121.03" x2="159.28" y2="93.16"/>
+<line x1="192.83" y1="106.22" x2="159.28" y2="93.16"/>
+<line x1="84.36" y1="86.82" x2="48.42" y2="84.77"/>
+<line x1="51.50" y1="83.22" x2="39.07" y2="58.52"/>
+<line x1="45.33" y1="86.33" x2="32.89" y2="61.63"/>
+<line x1="48.42" y1="84.77" x2="33.25" y2="107.89"/>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="14.4">
+<text x="99.64" y="61.91" text-anchor="start" fill="#2b4fd8">NH<tspan font-size="10.1" dy="3.2">2</tspan><tspan dy="-3.2">​</tspan></text>
+<text x="186.31" y="147.34" text-anchor="start" fill="#2b4fd8">NH</text>
+<text x="36.69" y="57.80" text-anchor="end" fill="#d6291f">O</text>
+<text x="33.13" y="120.06" text-anchor="end" fill="#d6291f">HO</text>
+</g>
+<g font-family="Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" fill="#14919b">
+<text x="94.81" y="44.66">0</text>
+<text x="110.71" y="90.86">1 (S)</text>
+<text x="92.70" y="136.61">2</text>
+<text x="128.64" y="138.67">3</text>
+<text x="152.02" y="170.06">4</text>
+<text x="190.78" y="163.32">5</text>
+<text x="205.89" y="117.79">6</text>
+<text x="234.44" y="91.35">7</text>
+<text x="226.52" y="41.07">8</text>
+<text x="177.95" y="24.37">9</text>
+<text x="137.06" y="57.12">10</text>
+<text x="142.52" y="92.70">11</text>
+<text x="57.14" y="103.91">12</text>
+<text x="22.06" y="39.06">13</text>
+<text x="38.83" y="136.50">14</text>
+</g>
+<text x="126.53" y="192.97" font-family="Helvetica, Arial, sans-serif" font-size="15.1" text-anchor="middle" fill="#1a1a1a">L-tryptophan</text>
+</svg>

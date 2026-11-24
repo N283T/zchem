@@ -1,0 +1,4 @@
+# functional groups, one SMARTS per line (text after a blank is a name)
+[CX3](=O)[OX2H1] carboxylic_acid
+c[OX2H] phenol
+[NX3][CX3](=O) amide
