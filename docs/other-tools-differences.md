@@ -438,3 +438,89 @@ leaves that pharmacophore out (as for 2D).
 uv run scripts/compare_fingerprints_extra.py work/ccd_openeye.smi --limit 10000 --only map4_shingles,map4
 uv run scripts/compare_fingerprints_3d.py work/ccd_openeye.smi --limit 1000 --only pharm3d,e3fp,electroshape
 ```
+
+## Reaction templates and retro application (rdchiral)
+
+`src/reaction_template.zig` (`zchem rxn extract`) ports rdchiral's
+`template_extractor.py` and `src/reaction_retro.zig` (`zchem rxn retro`)
+its `rdchiralRun`, against the checkout of
+github.com/connorcoley/rdchiral (MIT; the extractor of the
+`template_extractor.py` in that repository, not an older copy) with RDKit
+2026.09.2 underneath. The extractor's text depends on how RDKit writes a
+fragment with given atom symbols, so the fragments are written by the port
+of RDKit's canonical ranking, traversal and double-bond direction code
+in `fingerprint_mhfp_smiles.zig` (`writeFragment`), working as
+`MolFragmentToSmiles` does on the whole molecule: degrees, rings and the
+bonds that receive a direction are the molecule's, so a direction can land
+on a bond that is not written and leave a single `/` in the template, as
+in rdchiral's.
+
+What RDKit decides and the port has to reproduce:
+
+- Atom texts are `Atom.GetSmarts()` of a SMILES atom; its `@`/`@@` is the
+  tag RDKit stores, relative to RDKit's bond order, in which ring closures
+  come after all other bonds (`rdkitBondOrder`). zchem stores tags relative
+  to its own order, so the mark is converted.
+- RDKit's working copy keeps the molecule's ring information, so a bond in
+  a ring of the molecule ranks as a ring bond in the traversal even when
+  the ring leaves the fragment.
+- Double-bond marks are RDKit's legacy E/Z labels with the substituents of
+  higher legacy CIP rank as references (map numbers cleared), adjusted as
+  `MolFragmentToSmiles` adjusts them: a reference outside the fragment is
+  replaced by the first neighbour inside it, which can be the other atom of
+  the double bond.
+
+Deliberate differences:
+
+- Tetrahedral marks: rdchiral flips the marks of a fragment, one per round,
+  picked at random, until RDKit finds the fragment in the molecule with
+  chirality. zchem runs the same check (its own SMARTS matcher) but flips a
+  mark that is wrong for the written order first, then the lowest map
+  number. Where the fragment is symmetric enough that several sets of marks
+  pass, the two can end on different sets (7 of 17,448 templates of the
+  large run below: Diels-Alder adducts, epoxide openings, a silene; all
+  pairs of centres flipped together).
+- rdchiral's reaction is RDKit's runner; zchem's is `reaction.zig`. Two
+  differences of the runners show up in retro outcomes: double bonds whose
+  configuration the product template sets from `/` and `\` (RDKit's
+  products get the template's directions on bonds whose orientation can be
+  reversed in the product, and its configurations then depend on how the
+  template is written; zchem reads the template as SMILES), and stereo
+  marks zchem's perception drops (a 1,4-disubstituted cyclohexane centre
+  whose partner has no mark: RDKit keeps the mark, rdchiral then rejects
+  or accepts the match by it).
+- Outcomes are zchem's canonical SMILES; the comparison reads them with
+  RDKit. Merging enantiomers into the racemate is done on the text, as
+  rdchiral does, but on zchem's text.
+
+### Comparison
+
+```bash
+zig build
+uv run scripts/compare_rdchiral.py
+uv run scripts/compare_rdchiral.py --out work/rdchiral_big --parts extract \
+    --molecules 50000 --per-template 60 --per-reaction 80 --variants 2
+```
+
+The test reactions are generated (no mapped USPTO set is in the
+repository): rdchiral's own templates run backwards on the products of its
+USPTO-50k test file, the named reactions of `compare_reactions.py` run
+forwards on the same molecules, and rewritten copies of both. Default run
+(1,680 reactions): extract `same` 1,468, `differ` 0, `both_none` 212
+(no change, or more than five unmapped product atoms: rdchiral gives no
+template either). retro: all 43 rdchiral test cases give the expected
+outcomes; own templates on their products 403 `same`, 5 `differ` (the
+runner differences above: 3 polyenes, 2 cyanohydrins), other molecules
+1,224 `same`, 0 `differ`. Large run (20,061 reactions): extract `same`
+17,441, `differ` 7 (the symmetric fragments above).
+
+The canon part has no oracle (`zchem rxn canon` and `balance` are not
+rdchiral features): on the default set `order_dependent_nomaps` and
+`balance_differ` are 0. `order_dependent` is 16 of 1,680: reactions with a
+stereo mark that only the map numbers make real (a double bond between two
+ester groups that differ by their numbers, a 1,4-disubstituted cyclohexane
+centre), which the canonical ranking of the whole reaction does not use to
+tell the two groups apart, so which of them gets the lower number depends
+on the input. `rdkit_differ` (12) counts reactions whose molecules, read
+without map numbers, RDKit and zchem write with different marks: the same
+kind of marks, which RDKit keeps or drops by other rules.

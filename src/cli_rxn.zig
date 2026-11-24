@@ -11,6 +11,9 @@ const mdl = zchem.reaction_mdl;
 const utils = zchem.reaction_utils;
 const rfp = zchem.reaction_fingerprint;
 const renum = zchem.reaction_enumerate;
+const rtemplate = zchem.reaction_template;
+const rretro = zchem.reaction_retro;
+const rcanon = zchem.reaction_canon;
 
 pub const usage_text =
     \\Usage: zchem rxn COMMAND [options] [FILE]
@@ -35,6 +38,21 @@ pub const usage_text =
     \\  side-chains Lines "REACTION<TAB>SMILES<TAB>SMILES...": runs the
     \\              reaction and writes the side chains of every product:
     \\              "{A|B} {C|D}", one brace pair per product set
+    \\  extract     Atom-mapped reaction SMILES, one per line (first
+    \\              column): the retro template rdchiral's extractor
+    \\              gives (products>>reactants), or an empty line
+    \\  retro       Lines "TEMPLATE<TAB>SMILES": applies the template to the
+    \\              molecule with rdchiral's stereo rules (rdchiralRun);
+    \\              the distinct outcomes, tab-separated, each as
+    \\              canonical SMILES with sorted components
+    \\  canon       Reaction SMILES, one per line: written canonically
+    \\              (molecule order, atom order and map numbers do not
+    \\              matter; map numbers renumbered, one-sided ones dropped)
+    \\  balance     Reaction SMILES, one per line: "ok", or the atoms and
+    \\              charge the products have more (+) or fewer (-) than the
+    \\              reactants ("H-2 O-1"); then a tab and the number of
+    \\              map numbers that are inconsistent (product atoms
+    \\              without one reactant atom of the same element)
     \\
     \\Reactions are read as reaction SMARTS, one per line (the text after the
     \\first blank is a name), unless --from says otherwise:
@@ -93,6 +111,15 @@ pub const usage_text =
     \\                  template more than N times
     \\  --sane-partial-products   Drop building blocks whose partial
     \\                  products cannot be sanitized
+    \\
+    \\Options for extract:
+    \\  --details     Tab-separated: template, intra_only and dimer_only
+    \\                (0 or 1), the unmapped product atoms as a reagent
+    \\                fragment, and "ok" or why there is no template
+    \\
+    \\Options for canon:
+    \\  --no-maps     Drop the atom mapping
+    \\  --no-agents   Drop the agents
     \\
     \\Options for side-chains:
     \\  --no-dummies    Do not mark attachment points with dummy atoms
@@ -472,6 +499,79 @@ const SideChains = struct {
     }
 };
 
+const Extract = struct {
+    details: bool = false,
+    extractor: ?rtemplate.Extractor = null,
+
+    fn line(self: *Extract, ctx: *Context, fields: []const []const u8, _: usize) !void {
+        const out = ctx.stdout;
+        if (self.extractor == null) self.extractor = try rtemplate.Extractor.init(ctx.gpa);
+        var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
+        defer arena_state.deinit();
+        const outcome = self.extractor.?.extractReactionSmiles(arena_state.allocator(), fields[0]) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.NotAReaction => rtemplate.Outcome{ .failure = .unreadable },
+        };
+        switch (outcome) {
+            .template => |t| {
+                try out.writeAll(t.reaction_smarts);
+                if (self.details) try out.print("\t{d}\t{d}\t{s}\tok", .{ @intFromBool(t.intra_only), @intFromBool(t.dimer_only), t.necessary_reagent });
+            },
+            .failure => |f| if (self.details) try out.print("\t\t\t\t{s}", .{@tagName(f)}),
+        }
+        try out.writeByte('\n');
+    }
+};
+
+const Retro = struct {
+    fn line(_: *Retro, ctx: *Context, fields: []const []const u8, line_no: usize) !void {
+        const out = ctx.stdout;
+        if (fields.len < 2) return out.writeByte('\n');
+        var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
+        defer arena_state.deinit();
+        const outcomes = rretro.runText(arena_state.allocator(), fields[0], fields[1]) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                ctx.failures += 1;
+                try ctx.stderr.print("line {d}: {s}\n", .{ line_no, @errorName(err) });
+                return out.writeByte('\n');
+            },
+        };
+        for (outcomes, 0..) |o, k| {
+            if (k > 0) try out.writeByte('\t');
+            try out.writeAll(o);
+        }
+        try out.writeByte('\n');
+    }
+};
+
+const Canon = struct {
+    options: rcanon.CanonicalOptions = .{},
+    balance: bool = false,
+
+    fn line(self: *Canon, ctx: *Context, fields: []const []const u8, line_no: usize) !void {
+        const out = ctx.stdout;
+        var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const parsed = rcanon.parse(arena, fields[0], ctx.dialect) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                ctx.failures += 1;
+                try ctx.stderr.print("line {d}: {s}\n", .{ line_no, @errorName(err) });
+                return out.writeByte('\n');
+            },
+        };
+        if (self.balance) {
+            const b = rcanon.balance(parsed);
+            try out.print("{s}\t{d}\n", .{ try rcanon.describe(arena, &b), b.bad_maps });
+        } else {
+            try out.writeAll(try rcanon.canonical(arena, parsed, self.options));
+            try out.writeByte('\n');
+        }
+    }
+};
+
 const Fingerprint = struct {
     structural: bool = false,
     fp_type: ?rfp.FingerprintType = null,
@@ -661,6 +761,10 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var side_chains: SideChains = .{};
     var fp: Fingerprint = .{};
     var enumerate: Enumerate = .{};
+    var extract: Extract = .{};
+    var retro: Retro = .{};
+    var canon: Canon = .{};
+    defer if (extract.extractor) |*e| e.deinit();
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -689,6 +793,10 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             reacting.mapped_only = true;
         } else if (std.mem.eql(u8, arg, "--agents")) {
             has_match.agents = true;
+        } else if (std.mem.eql(u8, arg, "--no-maps")) {
+            canon.options.maps = false;
+        } else if (std.mem.eql(u8, arg, "--details")) {
+            extract.details = true;
         } else if (std.mem.eql(u8, arg, "--no-dummies")) {
             side_chains.dummies = false;
         } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
@@ -728,6 +836,7 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             fp.structural = true;
         } else if (std.mem.eql(u8, arg, "--no-agents")) {
             fp.no_agents = true;
+            canon.options.agents = false;
         } else if (std.mem.eql(u8, arg, "--fp-type")) {
             const names = [_]struct { name: []const u8, t: rfp.FingerprintType }{
                 .{ .name = "atompair", .t = .atom_pair },
@@ -777,6 +886,15 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         try ctx.forEachReaction(input, &fp);
     } else if (std.mem.eql(u8, command, "side-chains")) {
         try forEachLine(&ctx, input.path, &side_chains);
+    } else if (std.mem.eql(u8, command, "extract")) {
+        try forEachLine(&ctx, input.path, &extract);
+    } else if (std.mem.eql(u8, command, "retro")) {
+        try forEachLine(&ctx, input.path, &retro);
+    } else if (std.mem.eql(u8, command, "canon")) {
+        try forEachLine(&ctx, input.path, &canon);
+    } else if (std.mem.eql(u8, command, "balance")) {
+        canon.balance = true;
+        try forEachLine(&ctx, input.path, &canon);
     } else {
         try stderr.print("zchem rxn: unknown command '{s}'\n", .{command});
         return 1;

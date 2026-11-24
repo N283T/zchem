@@ -544,6 +544,25 @@ and excerpts); read the diff afterwards.
   has-match, side-chains, fp, enumerate)
 - `scripts/compare_reaction_extras.py` — differential test of `zchem rxn`
   against `rdChemReactions`
+- `src/reaction_template.zig` — rdchiral's template extractor
+  (`Extractor.extract`, `template_extractor.py` function by function):
+  changed atoms, radius-1 expansion with special groups, generalized SMARTS,
+  canonical retro template; fragments written by `writeFragment` of
+  `fingerprint_mhfp_smiles.zig` (RDKit's `MolFragmentToSmiles` with atom
+  symbols, on the whole molecule: ring bonds, bond directions). Atom texts
+  are RDKit's `GetSmarts()`, marks relative to RDKit's bond order
+  (`rdkitBondOrder`: ring closures last); `zchem rxn extract`
+- `src/reaction_retro.zig` — `rdchiralRun` (`Template`, `Reactants`,
+  `run`, `runText`): runs `reaction.zig` on the reactant without stereo,
+  with `RunOptions.origins` for RDKit's `react_atom_idx`, then rdchiral's
+  tetrahedral and double-bond rules; `zchem rxn retro`
+- `src/reaction_canon.zig` — canonical reaction SMILES (`canonical`: map
+  numbers renumbered by a ranking of the whole reaction graph) and
+  `balance`; `zchem rxn canon`, `zchem rxn balance` (not RDKit features)
+- `scripts/compare_rdchiral.py` — extract and retro against rdchiral
+  (`--rdchiral` checkout), canon and balance self-checks; see "Reaction
+  templates and retro application (rdchiral)" in
+  `docs/other-tools-differences.md`
 - `scripts/gen_salt_set.py` — salts and charged variants of CCD molecules,
   the second test set of `compare_standardize.py`
 - `scripts/compare_standardize.py` — differential test of `zchem

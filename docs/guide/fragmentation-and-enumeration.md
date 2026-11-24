@@ -569,6 +569,8 @@ smiles|rxn|rdf`.
 | `fp` | Difference fingerprint (`index:value`) or `--structural` bits |
 | `enumerate` | Library enumeration |
 | `side-chains` | The side chains of every product |
+| `extract` | Atom-mapped reaction SMILES: the retro template rdchiral's extractor gives |
+| `retro` | `TEMPLATE<TAB>SMILES`: the outcomes of the template, with rdchiral's stereo rules |
 
 ```console
 $ echo 'CC(=O)O.O>>CC(=O)N' | zchem rxn convert --from smiles --to smarts
@@ -583,6 +585,19 @@ $ printf '%s\t%s\t%s\n' '[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]' 'CC(=O
 {[*:1]C.[*:3]Cc1ccccc1}
 $ echo '[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3] amide' | zchem rxn fp
 367:10 399:-10 497:10 1731:-10
+```
+
+`extract` and `retro` follow rdchiral (Coley's template extractor and
+`rdchiralRun`): the template of a mapped reaction is written retro,
+products first, with rdchiral's generalized atoms and map numbers
+renumbered, and `retro` writes the distinct outcomes, tab-separated, with
+enantiomers rdchiral would merge merged.
+
+```console
+$ echo '[CH3:1][C:2](=[O:3])[OH:4].[NH2:5][CH3:6]>>[CH3:1][C:2](=[O:3])[NH:5][CH3:6]' | zchem rxn extract
+[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[NH;D2;+0:6]-[C;D1;H3:5]>>[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[OH;D1;+0:4].[C;D1;H3:5]-[NH2;D1;+0:6]
+$ printf '%s\t%s\n' '[C:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[NH;D2;+0:4]-[C:5]>>[C:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[OH;D1;+0].[C:5]-[NH2;D1;+0:4]' 'O=C(N[C@@H](C)c1ccccc1)C1CCCCC1' | zchem rxn retro
+C[C@H](N)c1ccccc1.O=C(O)C1CCCCC1
 ```
 
 `reacting-atoms` writes template atom indices, comma-separated, templates
