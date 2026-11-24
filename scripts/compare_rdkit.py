@@ -89,9 +89,10 @@ def _bicycle_bridgeheads(ring1: tuple[int, ...], ring2: tuple[int, ...]) -> tupl
     return ring1[k[0]], ring1[(k[0] + s) % n1]
 
 
-def cage_variants(mol: Chem.Mol, limit: int = 4) -> list[Chem.Mol]:
+def cage_variants(mol: Chem.Mol, limit: int = 4, cx: bool = False) -> list[Chem.Mol]:
     """The molecule without the marks on locked bridgeheads, for every subset
-    of the ring systems that have such marks."""
+    of the ring systems that have such marks. With `cx`, the variants keep
+    the stereo groups (written and read as CXSMILES)."""
     rings = [r for r in mol.GetRingInfo().AtomRings() if len(r) <= 8]
     marked = {a.GetIdx() for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED}
     systems: list[dict[str, set[int]]] = []
@@ -120,7 +121,14 @@ def cage_variants(mol: Chem.Mol, limit: int = 4) -> list[Chem.Mol]:
             if mask >> k & 1:
                 for idx in system["marks"]:
                     variant.GetAtomWithIdx(idx).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
-        again = Chem.MolFromSmiles(Chem.MolToSmiles(variant))
+        # Only the groups: written wedges or coordinates would bring the
+        # marks back on reading.
+        text = (
+            Chem.MolToCXSmiles(variant, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ENHANCEDSTEREO)
+            if cx
+            else Chem.MolToSmiles(variant)
+        )
+        again = Chem.MolFromSmiles(text)
         if again is not None:
             out.append(again)
     return out
