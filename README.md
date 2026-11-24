@@ -65,7 +65,11 @@ instead of copying it.
 - Fragmentation: BRICS (`zchem.brics`, `zchem brics`: `BRICSDecompose`,
   `FindBRICSBonds`, `BreakBRICSBonds`), RECAP (`zchem.recap`, `zchem recap`:
   the `RecapDecompose` hierarchy) and cutting chosen bonds with labelled
-  dummy atoms (`zchem.fragment.fragmentOnBonds`, RDKit's `FragmentOnBonds`)
+  dummy atoms (`zchem.fragment.fragmentOnBonds`, RDKit's `FragmentOnBonds`);
+  the other way round, `zchem.brics_build` (`zchem brics-build`, RDKit's
+  `BRICSBuild`) and `zchem.molzip` (`zchem molzip`, `Chem.molzip`), and
+  `zchem.mol_enumerator` (`zchem enumerate`: V3000 position variation, link
+  nodes and repeat units)
 - Stereoisomer enumeration (`zchem.stereoisomers`, `zchem stereoisomers`):
   RDKit's `EnumerateStereoisomers` with `onlyUnassigned`, `unique`,
   `maxIsomers` and OR/AND stereo groups, the same isomers for any atom order
@@ -756,6 +760,10 @@ identical for every set (1,585 patterns, all parsed). MaxMin picks from a
 pool of 20,000 (several seeds, with and without given first picks) and
 Butina clusters of 3,000 (three cutoffs, with and without `reordering`) are
 identical to RDKit's `LazyBitVectorPick` and `Butina.ClusterData`.
+
+`scripts/compare_build.py` compares `brics-build`, `molzip` and `enumerate`
+with RDKit's `BRICSBuild`, `molzip` and `rdMolEnumerator`; see
+[docs/rdkit-differences.md](docs/rdkit-differences.md).
 
 `scripts/compare_fragmentation.py` compares BRICS, RECAP and stereoisomer
 enumeration with RDKit on the 47,490 organic CCD molecules: the BRICS and

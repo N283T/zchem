@@ -182,6 +182,11 @@ as relevant.
   from chiral tags
 - `src/builder.zig` — `build`: molecule from atom and bond tables (and 3D
   coordinates); `perceive`, the pipeline every reader with coordinates ends in
+- `src/brics_build.zig`, `src/molzip.zig`, `src/mol_enumerator.zig` —
+  `BRICSBuild` (generator `Builder`), `Chem.molzip`, and `MolEnumerator`
+  (position variation, link nodes, SRUs, from `molfile.Raw.features`); CLI
+  in `src/cli_build.zig` (`brics-build`, `molzip`, `enumerate`)
+- `scripts/compare_build.py` — differential test of those three against RDKit
 - `src/ccd.zig` — components in the wwPDB Chemical Component Dictionary
   format (minimal CIF reading, `Component.toMol`)
 - `src/inchi.zig` — InChI, InChIKey and InChI to molecule through the IUPAC

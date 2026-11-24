@@ -2824,6 +2824,56 @@ rounds each operation, as `fingerprint.tversky` always has. Targets whose
 scores differ only there can swap places or fall on either side of a k
 cut-off.
 
+### Building, joining and enumerating
+
+`zchem.brics_build`, `zchem.molzip` and `zchem.mol_enumerator`
+(`scripts/compare_build.py`). Where RDKit's result depends on atom order,
+zchem's does not.
+
+- `BRICSBuild`: the joins are RDKit's 43 reverse reactions, run in its
+  order and with its loop, quirks included: when a fragment fits both sides
+  of a bond type only the join with the fragment as second reactant is made
+  (RDKit overwrites the first), and `uniquify` remembers molecules per
+  level. Shuffling (`scrambleReagents`) is not implemented, so the order of
+  the molecules is RDKit's with it off. The generator works one seed at a
+  time. Molecules are compared as canonical SMILES of the sanitized join
+  (RDKit's are unsanitized); a join that does not sanitize is left out. The
+  double bond of BRICS type 7 is made as a double bond, as the reverse
+  reaction's product says.
+- `molzip`: a label that occurs once stays in the result with its dummy; a
+  join of two atoms that are bonded already is an error (RDKit: an
+  invariant failure). RDKit's `FragmentOnBonds` mode keeps one record per
+  label (the dummy's isotope) and dummies that share an isotope overwrite
+  each other's record, so a cut bond can stay open when its atoms have other
+  cuts (RDKit restored the molecule in 2,813 of 2,924 random multi-cut
+  cases of the CCD sample, zchem in 2,866, the rest being cut double
+  bonds); zchem pairs every dummy with the dummy on the atom it names. A
+  dummy labelled 0 (the first atom) is one RDKit does not join in one case
+  of the sample. In the
+  command line, `--label fragment` counts the atoms that are not dummies in
+  the order written (the dummies of `FragmentOnBonds` come after the atoms
+  of the molecule, which a SMILES cannot express); the library does that
+  with `real_atom_labels`. The atom type label is given `atom_symbols`,
+  the atom property label the labels of the atoms (zchem molecules have no
+  properties). Coordinates, enhanced stereo groups and atom labels are not
+  carried over.
+- `MolEnumerator`: position variation, link nodes with two bonds and
+  structural repeat units (head to tail, head to head, ladder polymers
+  through `XBCORR`), in RDKit's order, with `maxPerOperation`. The files'
+  query atoms (`A`, `Q`, ...) are not read (the Molfile reader rejects
+  them). V2000 files (`M  LIN`, `M  SAL`) are not read for link nodes or
+  repeat units; only V3000. The molecules are made from the graph of the
+  file: no coordinates, wedges or stereo marks are carried over, where
+  RDKit keeps the parent's chiral tags (and perceives double bond stereo
+  from the file's 2D coordinates). The bonds of a link node's atom to its
+  neighbours are single in every copy, as in RDKit's reaction, and every
+  copy carries a copy of the atoms hanging on it. Attaching to an
+  aromatic heteroatom that has no hydrogen to give (the pyridine-type
+  nitrogen of imidazole, RDKit github 4381) fails to sanitize in zchem,
+  which builds from the Kekule structure of the file; RDKit's molecule is
+  already aromatic then. A link node in a ring can crash RDKit's
+  `Enumerate` (segmentation fault); zchem enumerates it.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no

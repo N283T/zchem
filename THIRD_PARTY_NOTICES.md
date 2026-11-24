@@ -536,3 +536,18 @@ The clean-up of reconstructed structures in `src/inchi_cleanup.zig` is a
 port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
 (BSD 3-clause licence, above), and `src/inchi.zig` follows the same file's
 `MolToInchi` and `InchiToMol`.
+
+## BRICSBuild, molzip and MolEnumerator (RDKit)
+
+Under the BSD 3-Clause License of RDKit above:
+
+- `src/brics_build.zig` follows `BRICSBuild` of `rdkit/Chem/BRICS.py`
+  (Copyright (c) 2009, Novartis Institutes for BioMedical Research Inc.; the
+  environments and bond types are those ported in `src/brics.zig`).
+- `src/molzip.zig` is a port of `Code/GraphMol/ChemTransforms/MolZip.cpp`
+  (Copyright (C) 2020-2025 Brian Kelley and other RDKit contributors).
+- `src/mol_enumerator.zig` follows `Code/GraphMol/MolEnumerator`
+  (`MolEnumerator.cpp`, `PositionVariation.cpp`, `LinkNode.cpp` and
+  `RepeatUnit.cpp`; Copyright (C) 2020-2021 Greg Landrum and T5
+  Informatics GmbH). Where zchem deliberately differs, see
+  `docs/rdkit-differences.md`, "Building, joining and enumerating".
