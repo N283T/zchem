@@ -552,6 +552,11 @@ and excerpts); read the diff afterwards.
 - `scripts/compare_ccd.py` — `zchem ccd` against ccd2rdmol + RDKit and the
   InChI stored in the CCD
 - `docs/rdkit-differences.md` — where zchem disagrees with RDKit and why
+- `src/featurize.zig`, `src/dataset_split.zig`, `src/dataset.zig` — dataset
+  tools (not RDKit features): spec-string featurization, splits, duplicate
+  keys and summaries; CLI in `src/cli_featurize.zig`, `cli_split.zig`,
+  `cli_dataset.zig`, `cli_sdf.zig` (helpers in `cli_dataset_util.zig`);
+  `docs/dataset-tools.md`, `scripts/compare_dataset_tools.py`
 - `src/protonation.zig` — protonation states at a pH range after
   Dimorphite-DL 2.1.0: `Model` (site table
   `src/protonation_data/site_substructures.smarts`, Dimorphite's file, and

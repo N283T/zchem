@@ -306,6 +306,11 @@ through; `zchem --help` lists them all.
   Tanimoto, Dice or Tversky similarity with popcount bounds, multi-threaded,
   and substructure screening with pattern fingerprints; see
   [docs/fpindex.md](docs/fpindex.md)
+- Dataset tools (`zchem.featurize`, `zchem.dataset_split`, `zchem.dataset`;
+  `zchem featurize`, `split`, `dataset`, `sdf`): fingerprints and descriptors
+  to NumPy/CSV matrices from a spec string, random, scaffold, cluster,
+  stratified and time splits and k-fold, duplicates, filters, sampling and
+  statistics, SD file tables; see [docs/dataset-tools.md](docs/dataset-tools.md)
 - Molecular formulas and mass spectrometry (`zchem.formula`,
   `zchem.isotope_pattern`, `zchem.adduct`, `zchem.formula_search`;
   `zchem formula`, `isotopes`, `adducts`, `formula-search`): masses, RDBE,
