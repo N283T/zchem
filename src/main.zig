@@ -34,6 +34,9 @@ const usage_text =
     \\  zchem rules [FILE]
     \\  zchem sascore [FILE]
     \\  zchem desc3d [--no-masses] [FILE.sdf]
+    \\  zchem desc3d-vec --type T [options] [FILE]
+    \\  zchem sasa [--probe R] [--per-atom] [FILE.sdf]
+    \\  zchem dclv [--probe R] [FILE.sdf]
     \\  zchem rms [options] REF.sdf PROBE.sdf
     \\  zchem tfd [options] REF.sdf [PROBE.sdf]
     \\  zchem align --o3a|--crippen [options] REF.sdf PROBE.sdf
@@ -58,6 +61,21 @@ const usage_text =
     \\  zchem deepsmiles [--decode] [--raw] [--no-rings] [--no-branches] [FILE]
     \\  zchem inchi [--key] [--aux] [--warnings] [--options "..."] [FILE]
     \\  zchem index COMMAND [options] FILE.zfp  (see zchem index --help)
+    \\  zchem npscore [FILE]
+    \\  zchem esol [--mp-column N] [FILE]
+    \\  zchem complexity [FILE]
+    \\  zchem efficiency --pic50-column N [--header] [FILE.tsv]
+    \\  zchem rules --all [FILE]  (more rules; see zchem npscore --help)
+    \\  zchem pharm3d match --features LIST [options] FILE.sdf  (see zchem pharm3d --help)
+    \\  zchem featmap score|write --ref REF.sdf [options] [FILE.sdf]  (see zchem featmap --help)
+    \\  zchem formula|isotopes|adducts|formula-search ...  (see zchem formula --help)
+    \\  zchem scaffold-tree [--tree] [--rule7] [FILE.smi]
+    \\  zchem rings [--pucker] [FILE]
+    \\  zchem ifg [--table] [FILE.smi]
+    \\  zchem brics-build|molzip|enumerate [options] [FILE]  (see zchem brics-build --help)
+    \\  zchem rascal [options] FILE.smi  (see zchem rascal --help)
+    \\  zchem fraggle [options] FILE.smi  (see zchem fraggle --help)
+    \\  zchem sublib build|search ...  (see zchem sublib --help)
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -162,6 +180,9 @@ const usage_text =
     \\           spherocity index, PBF) as a tab-separated table with a
     \\           header line. Hydrogens count when they are atoms;
     \\           --no-masses weighs every atom 1.
+    \\  desc3d-vec, sasa, dclv  RDKit's 3D descriptor vectors, solvent
+    \\           accessible surface area and double cubic lattice volume of
+    \\           an SD file; see `zchem desc3d-vec --help`.
     \\  tfd      Torsion fingerprint deviation (RDKit's TorsionFingerprints):
     \\           with two SD files, the TFD between their records pair by
     \\           pair, then a tab and the probe's name; with one, the
@@ -336,11 +357,23 @@ const usage_text =
     \\                  mhfp     MinHash of ring and atom-environment SMILES:
     \\                           2048 numbers, written comma-separated
     \\                  secfp    the same SMILES hashed into bits
+    \\                  mqn      42 Molecular Quantum Numbers, comma-separated
+    \\                  map4     MinHashed atom pairs of circular substructures
     \\                  Each follows the RDKit fingerprint of the same name.
     \\  --no-count-simulation
     \\                  For atompair and torsion bits: one bit per feature
     \\                  instead of RDKit's default of four, set at 1, 2, 4
     \\                  and 8 occurrences
+    \\  --no-bond-types, --no-ring-membership, --only-nonzero, --redundant,
+    \\  --from-atoms-field, --count-simulation
+    \\                  Morgan generator options of RDKit (useBondTypes=False,
+    \\                  includeRingMembership=False, onlyNonzeroInvariants,
+    \\                  includeRedundantEnvironments, fromAtoms from the first
+    \\                  field after the SMILES, countSimulation); also
+    \\                  --from-atoms-field and --ignore-atoms-field (the
+    \\                  next field) for atompair and torsion
+    \\  --additional T  Write RDKit's additional output table T (bitinfo,
+    \\                  atomtobits, atomcounts) instead of the fingerprint
     \\  --format FMT    hex     bit vector as hexadecimal, bit 0 first (default)
     \\                  bits    comma-separated list of the bits that are set
     \\                  counts  unfolded count fingerprint as CODE:COUNT,...
@@ -359,10 +392,15 @@ const usage_text =
     \\Options for convert:
     \\  --in FORMAT     Input format: smi, sdf (a Mol file is a one-record SD
     \\                  file), xyz, mol2 or pdb, or inchi (one InChI per line,
-    \\                  then a name; needs -Dinchi). Default: from the
-    \\                  extension of FILE, else smi
-    \\  --out FORMAT    Output format, as for --in. Default: from the extension
-    \\                  of the output file, else smi
+    \\                  then a name; needs -Dinchi), cdxml or mrv (documents),
+    \\                  seq, fasta or helm (peptide and nucleic acid
+    \\                  sequences). Default: from the extension of FILE, else smi
+    \\  --out FORMAT    Output format, as for --in (cdxml is read only; mrv
+    \\                  writes one document per molecule; seq, fasta and helm
+    \\                  need molecules read from those). Default: from the
+    \\                  extension of the output file, else smi
+    \\  --flavor N      Alphabet of seq and fasta: 0 protein, 1 protein with
+    \\                  lower case D amino acids, 2-5 RNA, 6-9 DNA (default 0)
     \\  --charge N      Net charge of each XYZ molecule, for its bond orders
     \\                  (default 0; 'auto' for as few charges as possible)
     \\  --keep-hs       Keep hydrogen atoms as atoms (to write XYZ, Mol2 or
@@ -742,6 +780,32 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "selfies")) return @import("cli_encodings.zig").selfies(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "deepsmiles")) return @import("cli_encodings.zig").deepsmiles(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "index")) return @import("cli_index.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "npscore")) return @import("cli_models.zig").npscore(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "esol")) return @import("cli_models.zig").esol(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "complexity")) return @import("cli_models.zig").complexity(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "efficiency")) return @import("cli_models.zig").efficiency(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "rules") and args.len > 2 and std.mem.eql(u8, args[2], "--all")) return @import("cli_models.zig").rulesAll(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
+    for ([_][]const u8{ "formula", "isotopes", "adducts", "formula-search" }) |ms| {
+        if (std.mem.eql(u8, name, ms)) return @import("cli_ms.zig").run(init, name, args[2..], stdout, stderr);
+    }
+    if (std.mem.eql(u8, name, "desc3d-vec")) return @import("cli_desc3d_more.zig").vec(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "sasa")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, false);
+    if (std.mem.eql(u8, name, "dclv")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, true);
+    if (std.mem.eql(u8, name, "scaffold-tree") or std.mem.eql(u8, name, "rings") or std.mem.eql(u8, name, "ifg"))
+        return @import("cli_scaffold_tree.zig").run(init, name, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "conformers")) return @import("cli_conformers.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "torsion-scan")) return @import("cli_conformers.zig").torsionScan(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "rotor-search")) return @import("cli_conformers.zig").rotorSearch(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "brics-build")) return @import("cli_build.zig").bricsBuild(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "molzip")) return @import("cli_build.zig").molzip(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "enumerate")) return @import("cli_build.zig").enumerate(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "rascal")) return @import("cli_rascal.zig").rascalCommand(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "fraggle")) return @import("cli_rascal.zig").fraggleCommand(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "sublib")) return @import("cli_rascal.zig").sublibCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {
@@ -1774,9 +1838,34 @@ const Fp = struct {
     erg: zchem.fingerprint.erg.Generator = undefined,
     sig: zchem.fingerprint.pharm2d.SigFactory = undefined,
     mhfp: zchem.fingerprint.mhfp.Encoder = undefined,
+    /// Options of the full Morgan generator and of the additional output.
+    ext: Ext = .{},
+
+    const Ext = struct {
+        no_bond_types: bool = false,
+        no_ring_membership: bool = false,
+        only_nonzero: bool = false,
+        redundant: bool = false,
+        from_atoms_field: bool = false,
+        ignore_atoms_field: bool = false,
+        count_simulation: bool = false,
+        additional: ?zchem.fingerprint.output.Kind = null,
+        /// map4: write the shingles instead of the MinHash.
+        shingles: bool = false,
+
+        fn active(self: Ext) bool {
+            const plain: Ext = .{ .shingles = self.shingles };
+            return !std.meta.eql(self, plain);
+        }
+    };
 
     const Format = enum { hex, bits, counts };
-    const Kind = enum { morgan, pattern, rdkit, maccs, atompair, torsion, layered, erg, gobbi, pharm2d, mhfp, secfp };
+    const Kind = enum { morgan, pattern, rdkit, maccs, atompair, torsion, layered, erg, gobbi, pharm2d, mhfp, secfp, mqn, map4 };
+
+    /// Types written as a list of numbers: no --format, --size or counts.
+    fn isValueList(kind: Kind) bool {
+        return kind == .erg or kind == .mhfp or kind == .mqn or kind == .map4;
+    }
 
     fn isPharmacophore(kind: Kind) bool {
         return kind == .gobbi or kind == .pharm2d;
@@ -1801,11 +1890,170 @@ const Fp = struct {
         }
     }
 
+    /// Morgan through the generator that has every RDKit option, and the
+    /// additional output tables.
+    fn morganGenerator(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const fingerprint = zchem.fingerprint;
+        const generator = fingerprint.morgan_generator;
+        const morgan = self.options.morgan;
+        var options: generator.Options = .{
+            .radius = morgan.radius,
+            .features = morgan.features,
+            .feature_patterns = morgan.feature_patterns,
+            .include_chirality = morgan.include_chirality,
+            .use_bond_types = !self.ext.no_bond_types,
+            .include_ring_membership = !self.ext.no_ring_membership,
+            .only_nonzero_invariants = self.ext.only_nonzero,
+            .include_redundant_environments = self.ext.redundant,
+        };
+        if (self.ext.from_atoms_field) {
+            var from: std.ArrayList(zchem.mol.AtomIdx) = .empty;
+            var fields = std.mem.tokenizeAny(u8, line.rest, " \t");
+            var atoms = std.mem.tokenizeScalar(u8, fields.next() orelse "", ',');
+            while (atoms.next()) |text| {
+                const atom = std.fmt.parseInt(zchem.mol.AtomIdx, text, 10) catch continue;
+                if (atom < m.numAtoms()) try from.append(allocator, atom);
+            }
+            options.from_atoms = from.items;
+        }
+        const bounds: ?[]const u32 = if (self.ext.count_simulation) &fingerprint.default_count_bounds else null;
+        if (self.ext.additional) |kind| {
+            var table = try generator.additionalOutput(allocator, m, options, self.options.size, bounds);
+            defer table.deinit();
+            try fingerprint.output.writeTable(allocator, out, &table, kind);
+        } else if (self.format == .counts) {
+            try writeCounts(out, (try generator.counts(allocator, m, options)).items);
+        } else {
+            const size = self.options.size;
+            const words = try allocator.alloc(u64, fingerprint.wordCount(size));
+            try generator.bits(allocator, m, options, size, bounds, words);
+            if (self.format == .hex) {
+                try fingerprint.writeHex(out, words, size);
+            } else {
+                var first = true;
+                for (words, 0..) |word, w| {
+                    var rest = word;
+                    while (rest != 0) : (rest &= rest - 1) {
+                        if (!first) try out.writeByte(',');
+                        first = false;
+                        try out.print("{d}", .{w * 64 + @ctz(rest)});
+                    }
+                }
+            }
+        }
+        try self.failed(line, out);
+    }
+
+    /// The atoms in the `field`-th whitespace-separated field after the
+    /// SMILES, comma-separated, as indices into the molecule.
+    fn atomField(allocator: std.mem.Allocator, m: *const zchem.Mol, line: Line, field: usize) ![]zchem.mol.AtomIdx {
+        var fields = std.mem.tokenizeAny(u8, line.rest, " \t");
+        var text: []const u8 = "";
+        for (0..field + 1) |_| text = fields.next() orelse "";
+        var from: std.ArrayList(zchem.mol.AtomIdx) = .empty;
+        var atoms = std.mem.tokenizeScalar(u8, text, ',');
+        while (atoms.next()) |item| {
+            const atom = std.fmt.parseInt(zchem.mol.AtomIdx, item, 10) catch continue;
+            if (atom < m.numAtoms()) try from.append(allocator, atom);
+        }
+        return from.items;
+    }
+
+    fn writeBitList(out: *Io.Writer, words: []const u64) !void {
+        var first = true;
+        for (words, 0..) |word, w| {
+            var rest = word;
+            while (rest != 0) : (rest &= rest - 1) {
+                if (!first) try out.writeByte(',');
+                first = false;
+                try out.print("{d}", .{w * 64 + @ctz(rest)});
+            }
+        }
+    }
+
+    /// Atom pairs and torsions with `fromAtoms`, `ignoreAtoms` and the
+    /// additional output.
+    fn pairGenerator(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const fingerprint = zchem.fingerprint;
+        var field: usize = 0;
+        var from: ?[]zchem.mol.AtomIdx = null;
+        var ignore: ?[]zchem.mol.AtomIdx = null;
+        if (self.ext.from_atoms_field) {
+            from = try atomField(allocator, m, line, field);
+            field += 1;
+        }
+        if (self.ext.ignore_atoms_field) ignore = try atomField(allocator, m, line, field);
+        const size = self.options.size;
+        const chirality = self.options.morgan.include_chirality;
+        if (self.kind == .atompair) {
+            const options: fingerprint.atom_pair.Options = .{
+                .include_chirality = chirality,
+                .count_bounds = self.countBounds(),
+                .from_atoms = from,
+                .ignore_atoms = ignore,
+            };
+            if (self.ext.additional) |kind| {
+                var table = try fingerprint.atom_pair.additionalOutput(allocator, m, options, size);
+                defer table.deinit();
+                try fingerprint.output.writeTable(allocator, out, &table, kind);
+            } else if (self.format == .counts) {
+                try writeCounts(out, (try fingerprint.atom_pair.counts(allocator, m, options)).items);
+            } else {
+                const words = try allocator.alloc(u64, fingerprint.wordCount(size));
+                try fingerprint.atom_pair.bits(allocator, m, options, size, words);
+                if (self.format == .hex) try fingerprint.writeHex(out, words, size) else try writeBitList(out, words);
+            }
+        } else {
+            const options: fingerprint.torsion.Options = .{
+                .include_chirality = chirality,
+                .count_bounds = self.countBounds(),
+                .from_atoms = from,
+                .ignore_atoms = ignore,
+            };
+            if (self.ext.additional) |kind| {
+                var table = try fingerprint.torsion.additionalOutput(allocator, m, options, size);
+                defer table.deinit();
+                try fingerprint.output.writeTable(allocator, out, &table, kind);
+            } else if (self.format == .counts) {
+                try writeCounts(out, (try fingerprint.torsion.counts(allocator, m, options)).items);
+            } else {
+                const words = try allocator.alloc(u64, fingerprint.wordCount(size));
+                try fingerprint.torsion.bits(allocator, m, options, size, words);
+                if (self.format == .hex) try fingerprint.writeHex(out, words, size) else try writeBitList(out, words);
+            }
+        }
+        try self.failed(line, out);
+    }
+
     fn molecule(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const fingerprint = zchem.fingerprint;
-        if (self.kind == .erg) {
+        if (self.kind == .morgan and self.ext.active()) return self.morganGenerator(allocator, m, line, out);
+        if ((self.kind == .atompair or self.kind == .torsion) and self.ext.active()) return self.pairGenerator(allocator, m, line, out);
+        if (self.kind == .map4) {
+            if (self.ext.shingles) {
+                var arena_state = std.heap.ArenaAllocator.init(allocator);
+                defer arena_state.deinit();
+                for (try fingerprint.map4.shingles(arena_state.allocator(), m, .{}), 0..) |text, i| {
+                    if (i > 0) try out.writeByte(0x1f);
+                    try out.writeAll(text);
+                }
+            } else {
+                const values = try allocator.alloc(u32, self.mhfp.permutations());
+                try fingerprint.map4.encode(&self.mhfp, allocator, m, .{}, values);
+                for (values, 0..) |x, i| {
+                    if (i > 0) try out.writeByte(',');
+                    try out.print("{d}", .{x});
+                }
+            }
+        } else if (self.kind == .erg) {
             const values = try allocator.alloc(f64, fingerprint.erg.default_length);
             try self.erg.compute(allocator, m, .{}, values);
+            for (values, 0..) |x, i| {
+                if (i > 0) try out.writeByte(',');
+                try out.print("{d}", .{x});
+            }
+        } else if (self.kind == .mqn) {
+            const values = try fingerprint.mqn.compute(m);
             for (values, 0..) |x, i| {
                 if (i > 0) try out.writeByte(',');
                 try out.print("{d}", .{x});
@@ -1831,7 +2079,7 @@ const Fp = struct {
                 .rdkit => try writeCounts(out, (try fingerprint.rdkit.counts(allocator, m, .{})).items),
                 .atompair => try writeCounts(out, (try fingerprint.atom_pair.counts(allocator, m, self.atomPairOptions())).items),
                 .torsion => try writeCounts(out, (try fingerprint.torsion.counts(allocator, m, self.torsionOptions())).items),
-                .pattern, .maccs, .layered, .erg, .gobbi, .pharm2d, .mhfp, .secfp => unreachable,
+                .pattern, .maccs, .layered, .erg, .gobbi, .pharm2d, .mhfp, .secfp, .mqn, .map4 => unreachable,
             }
         } else {
             const size = if (self.kind == .maccs) fingerprint.maccs.bit_count else self.options.size;
@@ -1845,7 +2093,7 @@ const Fp = struct {
                 .torsion => try fingerprint.torsion.bits(allocator, m, self.torsionOptions(), size, words),
                 .layered => try fingerprint.layered.bits(allocator, m, .{}, size, words),
                 .secfp => try fingerprint.mhfp.secfp(allocator, m, .{}, size, words),
-                .erg, .gobbi, .pharm2d, .mhfp => unreachable,
+                .erg, .gobbi, .pharm2d, .mhfp, .mqn, .map4 => unreachable,
             }
             if (self.format == .hex) {
                 try fingerprint.writeHex(out, words, size);
@@ -1890,6 +2138,26 @@ fn fp(cli: *Cli) !u8 {
                 return cli.fail("unknown fingerprint type '{s}'", .{text});
         } else if (std.mem.eql(u8, option, "--no-count-simulation")) {
             handler.count_simulation = false;
+        } else if (std.mem.eql(u8, option, "--no-bond-types")) {
+            handler.ext.no_bond_types = true;
+        } else if (std.mem.eql(u8, option, "--no-ring-membership")) {
+            handler.ext.no_ring_membership = true;
+        } else if (std.mem.eql(u8, option, "--only-nonzero")) {
+            handler.ext.only_nonzero = true;
+        } else if (std.mem.eql(u8, option, "--redundant")) {
+            handler.ext.redundant = true;
+        } else if (std.mem.eql(u8, option, "--from-atoms-field")) {
+            handler.ext.from_atoms_field = true;
+        } else if (std.mem.eql(u8, option, "--ignore-atoms-field")) {
+            handler.ext.ignore_atoms_field = true;
+        } else if (std.mem.eql(u8, option, "--count-simulation")) {
+            handler.ext.count_simulation = true;
+        } else if (std.mem.eql(u8, option, "--shingles")) {
+            handler.ext.shingles = true;
+        } else if (std.mem.eql(u8, option, "--additional")) {
+            const text = try cli.value("a table", option);
+            handler.ext.additional = std.meta.stringToEnum(zchem.fingerprint.output.Kind, text) orelse
+                return cli.fail("unknown table '{s}'", .{text});
         } else return cli.unknownOption(option);
     }
     const kind_name = @tagName(handler.kind);
@@ -1903,17 +2171,23 @@ fn fp(cli: *Cli) !u8 {
     if (handler.options.morgan.include_chirality and !chiral_kind) {
         return cli.fail("--chirality does not apply to {s} fingerprints", .{kind_name});
     }
+    if (handler.ext.active() and !chiral_kind) {
+        return cli.fail("the generator options do not apply to {s} fingerprints", .{kind_name});
+    }
+    if (handler.ext.shingles and handler.kind != .map4) {
+        return cli.fail("--shingles applies to map4 only", .{});
+    }
     if (!handler.count_simulation and handler.kind != .atompair and handler.kind != .torsion) {
         return cli.fail("--no-count-simulation does not apply to {s} fingerprints", .{kind_name});
     }
-    if (format_given and (handler.kind == .erg or handler.kind == .mhfp)) {
+    if (format_given and Fp.isValueList(handler.kind)) {
         return cli.fail("--format does not apply to {s} fingerprints", .{kind_name});
     }
     if (Fp.isPharmacophore(handler.kind)) {
         if (!format_given) handler.format = .bits;
         if (handler.format == .hex) return cli.fail("{s} fingerprints are written as bits or counts", .{kind_name});
     }
-    if (size_given and (handler.kind == .maccs or handler.kind == .erg or handler.kind == .mhfp or Fp.isPharmacophore(handler.kind))) {
+    if (size_given and (handler.kind == .maccs or Fp.isValueList(handler.kind) or Fp.isPharmacophore(handler.kind))) {
         return cli.fail("--size does not apply to {s} fingerprints", .{kind_name});
     }
     if (handler.format == .counts and (handler.kind == .pattern or handler.kind == .maccs or handler.kind == .layered or handler.kind == .secfp)) {
@@ -1927,15 +2201,16 @@ fn fp(cli: *Cli) !u8 {
         .gobbi => handler.sig = try zchem.fingerprint.pharm2d.gobbi(gpa),
         .pharm2d => handler.sig = try zchem.fingerprint.pharm2d.base(gpa),
         .mhfp => handler.mhfp = try .init(gpa, zchem.fingerprint.mhfp.default_permutations, zchem.fingerprint.mhfp.default_seed),
-        .morgan, .rdkit, .atompair, .torsion, .layered, .secfp => {},
+        .map4 => handler.mhfp = try .init(gpa, zchem.fingerprint.map4.default_permutations, zchem.fingerprint.mhfp.default_seed),
+        .morgan, .rdkit, .atompair, .torsion, .layered, .secfp, .mqn => {},
     }
     defer switch (handler.kind) {
         .pattern => handler.pattern.deinit(),
         .maccs => handler.maccs.deinit(),
         .erg => handler.erg.deinit(),
         .gobbi, .pharm2d => handler.sig.deinit(),
-        .mhfp => handler.mhfp.deinit(),
-        .morgan, .rdkit, .atompair, .torsion, .layered, .secfp => {},
+        .mhfp, .map4 => handler.mhfp.deinit(),
+        .morgan, .rdkit, .atompair, .torsion, .layered, .secfp, .mqn => {},
     };
     try handler.options.prepare(gpa);
     defer handler.options.deinit();
@@ -2303,8 +2578,22 @@ const FileFormat = enum {
     inchi,
     /// One SELFIES string per line, then a name (`zchem.selfies`).
     selfies,
+    /// ChemDraw XML (`zchem.cdxml`, read only) and Marvin documents
+    /// (`zchem.mrv`); whole documents, like JSON.
+    cdxml,
+    mrv,
+    /// One peptide or nucleic acid sequence per line, FASTA records and
+    /// HELM strings (`zchem.sequence`; `--flavor` picks the alphabet).
+    seq,
+    fasta,
+    helm,
 
     fn fromName(name: []const u8) ?FileFormat {
+        if (std.ascii.eqlIgnoreCase(name, "cdxml")) return .cdxml;
+        if (std.ascii.eqlIgnoreCase(name, "mrv")) return .mrv;
+        if (std.ascii.eqlIgnoreCase(name, "seq")) return .seq;
+        if (std.ascii.eqlIgnoreCase(name, "fasta") or std.ascii.eqlIgnoreCase(name, "fa")) return .fasta;
+        if (std.ascii.eqlIgnoreCase(name, "helm")) return .helm;
         if (std.ascii.eqlIgnoreCase(name, "inchi")) return .inchi;
         if (std.ascii.eqlIgnoreCase(name, "selfies")) return .selfies;
         const smiles_names = [_][]const u8{ "smi", "smiles", "ism", "can" };
@@ -2363,6 +2652,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var generate_coords = true;
     var xyz_charge: ?i32 = 0;
     var keep_hs = false;
+    var flavor: u8 = 0;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -2395,6 +2685,13 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 try stderr.print("zchem convert: --charge needs a number or 'auto', not '{s}'\n", .{args[i]});
                 return 1;
             };
+        } else if (std.mem.eql(u8, arg, "--flavor")) {
+            i += 1;
+            flavor = if (i < args.len) std.fmt.parseInt(u8, args[i], 10) catch 255 else 255;
+            if (flavor > 9) {
+                try stderr.writeAll("zchem convert: --flavor needs a number from 0 to 9\n");
+                return 1;
+            }
         } else if (std.mem.eql(u8, arg, "--keep-hs")) {
             keep_hs = true;
         } else if (std.mem.eql(u8, arg, "--v3000")) {
@@ -2490,6 +2787,10 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var json_doc: ?zchem.json.Document = null;
     defer if (json_doc) |*d| d.deinit();
     var json_next: usize = 0;
+    // Sequence texts (seq, FASTA, HELM) are read whole, record by record.
+    var seq_text: ?[]u8 = null;
+    defer if (seq_text) |t| gpa.free(t);
+    var seq_pos: usize = 0;
     var json_writer: zchem.json.Writer = .{ .out = out };
     if (to == .json) try json_writer.begin();
 
@@ -2507,6 +2808,8 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         defer if (record) |*r| r.deinit();
         var other: ?OtherRecord = null;
         defer if (other) |*r| r.deinit();
+        var sequence: ?zchem.sequence.Sequence = null;
+        defer if (sequence) |*s| s.deinit();
 
         switch (from) {
             .smiles => {
@@ -2579,7 +2882,39 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 name = record.?.name;
                 fields = record.?.fields;
             },
-            .json => {
+            .seq, .fasta, .helm => {
+                if (seq_text == null) {
+                    seq_text = reader.allocRemaining(gpa, .unlimited) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => {
+                            try stderr.print("zchem convert: cannot read the input: {s}\n", .{@errorName(err)});
+                            return 1;
+                        },
+                    };
+                }
+                const record_text = zchem.sequence.nextRecord(from == .fasta, seq_text.?, &seq_pos) orelse break;
+                // A sequence or HELM line may carry a name after a blank,
+                // as a SMILES line does; a FASTA record has its title line.
+                const text_end = if (from == .fasta) record_text.len else std.mem.indexOfAny(u8, record_text, " \t") orelse record_text.len;
+                const entry = record_text[0..text_end];
+                const line_name = std.mem.trim(u8, record_text[text_end..], " \t");
+                const read_options: zchem.sequence.ReadOptions = .{ .sanitize = parse_options.sanitize };
+                sequence = (switch (from) {
+                    .seq => zchem.sequence.fromSequence(gpa, entry, flavor, read_options),
+                    .fasta => zchem.sequence.fromFasta(gpa, entry, flavor, read_options),
+                    else => zchem.sequence.fromHelm(gpa, entry, read_options),
+                }) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        failures += 1;
+                        try reportFailure(stderr, "record", number, err, .{}, entry);
+                        continue;
+                    },
+                };
+                mol = &sequence.?.mol;
+                name = sequence.?.name orelse line_name;
+            },
+            .json, .cdxml, .mrv => {
                 if (json_doc == null) {
                     const text = reader.allocRemaining(gpa, .unlimited) catch |err| switch (err) {
                         error.OutOfMemory => return err,
@@ -2590,10 +2925,14 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     };
                     defer gpa.free(text);
                     var jdiag: zchem.json.Diagnostic = .{};
-                    json_doc = zchem.json.parse(gpa, text, .{ .diagnostic = &jdiag }) catch |err| switch (err) {
+                    json_doc = (switch (from) {
+                        .cdxml => zchem.cdxml.parse(gpa, text, .{ .diagnostic = &jdiag }),
+                        .mrv => zchem.mrv.parse(gpa, text, .{ .diagnostic = &jdiag }),
+                        else => zchem.json.parse(gpa, text, .{ .diagnostic = &jdiag }),
+                    }) catch |err| switch (err) {
                         error.OutOfMemory => return err,
                         else => {
-                            try stderr.print("zchem convert: JSON: {s}", .{@errorName(err)});
+                            try stderr.print("zchem convert: {s}: {s}", .{ @tagName(from), @errorName(err) });
                             if (jdiag.molecule) |k| try stderr.print(" in molecule {d}", .{k + 1});
                             if (jdiag.message.len > 0) try stderr.print(": {s}", .{jdiag.message});
                             try stderr.writeByte('\n');
@@ -2684,6 +3023,28 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 try out.writeByte('\n');
             },
             .json => try json_writer.add(allocator, mol, if (name.len > 0) name else null),
+            .cdxml => {
+                try stderr.writeAll("zchem convert: CDXML is read only\n");
+                return 1;
+            },
+            .mrv => try zchem.mrv.write(allocator, out, mol, .{ .generate_coords = generate_coords }),
+            .seq, .fasta, .helm => {
+                const text: anyerror![]u8 = if (sequence) |*s| switch (to) {
+                    .seq => s.toSequence(allocator),
+                    .fasta => s.toFasta(allocator),
+                    else => s.toHelm(allocator),
+                } else error.NoResidues;
+                const written = text catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        failures += 1;
+                        try reportFailure(stderr, "record", number, err, .{ .message = "a sequence can only be written for a molecule read from a sequence" }, name);
+                        continue;
+                    },
+                };
+                try out.writeAll(written);
+                if (to != .fasta) try out.writeByte('\n');
+            },
             .xyz => zchem.xyz.write(out, mol, name) catch |err| switch (err) {
                 error.NoCoordinates => {
                     failures += 1;

@@ -41,6 +41,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const rings_mod = @import("rings.zig");
+const allene = @import("allene.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -682,6 +683,10 @@ const Ranker = struct {
         for (self.stereo_atoms) |i| {
             const a = self.atoms[i];
             if (atomParityIn(mol, self, a) != null) continue;
+            if (alleneTiedClass(mol, self, a)) |c| {
+                if (best == null or c < best.?) best = c;
+                continue;
+            }
             self.tiedNeighborClass(a, null, &best);
         }
         for (self.stereo_bonds) |bi| {
@@ -832,6 +837,9 @@ const Ranker = struct {
 fn atomParityIn(mol: *const Mol, classes: anytype, atom: AtomIdx) ?u8 {
     const a = mol.atoms.items[atom];
     const bonds = mol.bondsOf(atom);
+    if (bonds.len == 2 and a.chiral_tag != .none and a.totalHs() == 0) {
+        if (allene.find(mol, atom)) |axis| return alleneParityIn(classes, axis, a.chiral_tag);
+    }
     if (bonds.len > 4 or bonds.len < 2) return null;
     var nbr_class: [5]i64 = undefined;
     var n: usize = 0;
@@ -863,6 +871,44 @@ fn atomParityIn(mol: *const Mol, classes: anytype, atom: AtomIdx) ?u8 {
         .ccw => 1,
         .cw => 2,
     };
+}
+
+/// Configuration of an allene relative to the higher-class substituent of
+/// each terminal: 1 or 2, or null when a terminal has two substituents in
+/// the same class. Swapping the two terminals is an even permutation of the
+/// references, so the result does not depend on which terminal is first.
+fn alleneParityIn(classes: anytype, axis: allene.Axis, tag: mol_mod.ChiralTag) ?u8 {
+    var t = tag;
+    for (0..2) |e| {
+        const first = axis.refs[2 * e];
+        const second = axis.refs[2 * e + 1];
+        if (second == allene.implicit) continue;
+        const c1 = classes.of(first);
+        const c2 = classes.of(second);
+        if (c1 == c2) return null;
+        if (c1 < c2) t = t.flipped();
+    }
+    return switch (t) {
+        .none => null,
+        .ccw => 1,
+        .cw => 2,
+    };
+}
+
+/// For an allene centre, the class of two equivalent substituents on one
+/// terminal, the lower one if both terminals have such a pair.
+fn alleneTiedClass(mol: *const Mol, classes: anytype, atom: AtomIdx) ?u32 {
+    if (mol.degree(atom) != 2) return null;
+    const axis = allene.find(mol, atom) orelse return null;
+    var best: ?u32 = null;
+    for (0..2) |e| {
+        const second = axis.refs[2 * e + 1];
+        if (second == allene.implicit) continue;
+        const c: u32 = classes.of(axis.refs[2 * e]);
+        if (classes.of(second) != c) continue;
+        if (best == null or c < best.?) best = c;
+    }
+    return best;
 }
 
 /// Parity of a tetrahedral centre relative to its neighbours sorted by class:

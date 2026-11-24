@@ -1,7 +1,8 @@
 //! Stereochemistry perception and clean-up.
 //!
-//! Two kinds of stereo are handled: tetrahedral centres (`Atom.chiral_tag`)
-//! and cis/trans double bonds (`Bond.stereo`). After parsing, stereo marks
+//! Two kinds of stereo are handled: tetrahedral centres (`Atom.chiral_tag`,
+//! also on the middle atom of an allene, see `allene.zig`) and cis/trans
+//! double bonds (`Bond.stereo`). After parsing, stereo marks
 //! that cannot mean anything are removed, so that two inputs describing the
 //! same molecule end up with the same marks:
 //!
@@ -20,6 +21,7 @@ const element = @import("element.zig");
 const rings_mod = @import("rings.zig");
 const canon = @import("canon.zig");
 const aromaticity = @import("aromaticity.zig");
+const allene = @import("allene.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -274,11 +276,45 @@ fn removeImpossibleCentersOpt(allocator: Allocator, mol: *Mol, info: *const Ring
     for (mol.atoms.items, 0..) |*a, i| {
         if (a.chiral_tag == .none) continue;
         const atom: AtomIdx = @intCast(i);
+        if (mol.degree(atom) == 2) {
+            if (allene.find(mol, atom)) |axis| {
+                if (!isPossibleAxis(mol, info, axis)) a.chiral_tag = .none;
+                continue;
+            }
+        }
         // An aromatic atom is planar. It only has a fourth neighbour when
         // the ring coordinates a metal, and a mark there would say on which
         // face the metal sits, once per ring atom.
         if (a.is_aromatic or !isSp3Opt(mol, conjugated, atom, dummy_centers) or !isPotentialCenterOpt(mol, info, conjugated, atom, dummy_centers)) a.chiral_tag = .none;
     }
+}
+
+/// Whether an allene can be stereogenic: two substituents on each terminal
+/// and no cumulated bond in a ring too small to hold a twisted chain (the
+/// limit for double bonds is used; cyclonona-1,2-diene is chiral).
+fn isPossibleAxis(mol: *const Mol, info: *const RingInfo, axis: allene.Axis) bool {
+    if (!allene.isPossible(mol, axis)) return false;
+    for (axis.end_bonds) |bi| {
+        const size = info.minBondRingSize(bi);
+        if (size != 0 and size < min_ring_size_for_bond_stereo) return false;
+    }
+    return true;
+}
+
+/// Ties of an allene: those of the substituents of each terminal.
+fn classifyAxisTies(info: *const RingInfo, mol: *const Mol, class: []const u32, axis: allene.Axis) Ties {
+    var result: Ties = .none;
+    for (0..2) |e| {
+        const first = axis.refs[2 * e];
+        const second = axis.refs[2 * e + 1];
+        if (second == allene.implicit or class[first] != class[second]) continue;
+        const end = axis.ends[e];
+        const b1 = mol.bondBetween(end, first).?;
+        const b2 = mol.bondBetween(end, second).?;
+        if (!info.isBondInRing(b1) and !info.isBondInRing(b2)) return .symmetric;
+        result = .ring;
+    }
+    return result;
 }
 
 /// How the neighbours of a marked centre compare under the symmetry classes.
@@ -446,7 +482,9 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
                 }
                 continue;
             }
-            switch (try classifyTies(allocator, mol, info, class, @intCast(i), null)) {
+            const axis = if (mol.degree(@intCast(i)) == 2) allene.find(mol, @intCast(i)) else null;
+            const ties = if (axis) |x| classifyAxisTies(info, mol, class, x) else try classifyTies(allocator, mol, info, class, @intCast(i), null);
+            switch (ties) {
                 .none => {},
                 .symmetric => {
                     a.chiral_tag = .none;

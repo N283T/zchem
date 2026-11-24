@@ -93,7 +93,9 @@ zig-out/bin/zchem embed molecules.smi | zig-out/bin/zchem convert --in sdf --kee
 ```
 
 `zchem convert` picks the formats from the file extensions (`.smi`, `.sdf`,
-`.mol`, `.xyz`, `.mol2`, `.pdb`) or from `--in` and `--out`. Records that cannot be read are reported
+`.mol`, `.xyz`, `.mol2`, `.pdb`, `.cdxml`, `.mrv`) or from `--in` and `--out`
+(also `seq`, `fasta` and `helm` for peptide and nucleic acid sequences, with
+`--flavor`; CDXML is read only). Records that cannot be read are reported
 on standard error and skipped. Molecules read from SMILES are drawn in 2D for
 SD output, with wedge bonds for their stereocentres; stereo the drawing
 cannot show is reported on standard error, and `--no-coords` writes all atoms
@@ -112,6 +114,8 @@ zig-out/bin/zchem mmff --variant mmff94s alanine.sdf  # MMFF energy by term, ato
 zig-out/bin/zchem embed --force-field mmff94 molecules.smi  # conformers optimized with MMFF94
 zig-out/bin/zchem embed --conformers 20 --all --prune-rms 0.5 molecules.smi  # a pruned conformer set
 zig-out/bin/zchem desc3d conformers.sdf            # PMI1-3, NPR1-2, ..., PBF as TSV
+zig-out/bin/zchem desc3d-vec --type getaway conformers.sdf  # also autocorr3d, rdf, morse, whim; autocorr2d on SMILES
+zig-out/bin/zchem sasa --per-atom conformers.sdf   # Shrake-Rupley accessible area; zchem dclv for the DCLV volume
 zig-out/bin/zchem rms --heavy ref.sdf probe.sdf    # best RMSD over the symmetries, record by record
 zig-out/bin/zchem addhs heavy_atoms.sdf            # hydrogens placed on existing coordinates
 zig-out/bin/zchem usr --cat conformers.sdf         # USRCAT, 60 numbers per record
@@ -215,6 +219,14 @@ zig-out/bin/zchem index search molecules.zfp --query 'c1ccccc1C(=O)O' --threshol
 zig-out/bin/zchem index search molecules.zfp --queries queries.smi --k 10 --threads 0
 zig-out/bin/zchem index build molecules.smi -o pattern.zfp --type pattern
 zig-out/bin/zchem index search pattern.zfp --query 'c1ccccc1[OX2H]' --substructure
+```
+
+```bash
+zig-out/bin/zchem embed --conformers 50 --all --force-field mmff94 molecules.smi > confs.sdf
+zig-out/bin/zchem conformers cluster confs.sdf --rms 0.5 -o representatives.sdf
+zig-out/bin/zchem conformers boltzmann confs.sdf --temperature 298.15 --window 5
+zig-out/bin/zchem torsion-scan --atoms 0,1,2,3 --step 10 --force-field mmff94 molecule.sdf
+zig-out/bin/zchem rotor-search --max-rotors 4 molecules.smi > rotor_conformers.sdf
 ```
 
 ## Library

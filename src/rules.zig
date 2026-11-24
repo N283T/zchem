@@ -190,6 +190,43 @@ pub fn evaluate(rule: Rule, p: Properties) Verdict {
     return v;
 }
 
+/// Further rules, kept apart from `Rule` so that the rules `zchem rules`
+/// and `check` report stay as they were. Both come with `zchem rules --all`.
+///
+/// | rule | limits |
+/// | --- | --- |
+/// | Pfizer 3/75 (Hughes et al., Bioorg. Med. Chem. Lett. 18 (2008) 4872) | a molecule with logP > 3 and TPSA < 75 is in the high-risk region for in vivo toxicity; it fails when both hold (the verdict lists both) |
+/// | GSK 4/400 (Gleeson, J. Med. Chem. 51 (2008) 817) | MW <= 400 and logP <= 4 for generally favourable ADMET properties |
+///
+/// logP is Wildman-Crippen where the papers use ClogP. These are
+/// guidelines about populations of compounds, not filters for single ones.
+/// REOS, Oprea's lead-like window, the beyond-rule-of-5 ranges, CNS
+/// drug-likeness limits and the golden triangle are not here: their limits
+/// could not be checked against the publications.
+pub const ExtendedRule = enum {
+    pfizer_3_75,
+    gsk_4_400,
+};
+
+/// Checks one of the further rules.
+pub fn evaluateExtended(rule: ExtendedRule, p: Properties) Verdict {
+    var v: Verdict = .{};
+    switch (rule) {
+        .pfizer_3_75 => {
+            if (p.logp > 3.0 and p.tpsa < 75.0) {
+                v.failed.insert(.logp);
+                v.failed.insert(.tpsa);
+            }
+        },
+        .gsk_4_400 => {
+            v = above(v, .mol_weight, p.mol_weight, 400.0);
+            v = above(v, .logp, p.logp, 4.0);
+        },
+    }
+    v.passes = v.violations() == 0;
+    return v;
+}
+
 /// The verdicts of every rule, indexed by `Rule`.
 pub const Report = struct {
     properties: Properties,
@@ -289,4 +326,50 @@ test "limits are inclusive" {
     try testing.expect(evaluate(.veber, p).passes);
     try testing.expect(evaluate(.ghose, p).passes);
     try testing.expect(evaluate(.muegge, p).passes);
+}
+
+test "Pfizer 3/75 needs both lipophilicity and low polarity" {
+    var p: Properties = .{
+        .mol_weight = 350,
+        .logp = 3.5,
+        .molar_refractivity = 80,
+        .tpsa = 60,
+        .lipinski_donors = 1,
+        .lipinski_acceptors = 4,
+        .h_bond_donors = 1,
+        .h_bond_acceptors = 3,
+        .rotatable_bonds = 4,
+        .rings = 2,
+        .carbons = 20,
+        .heteroatoms = 4,
+        .atom_count = 40,
+    };
+    try testing.expect(!evaluateExtended(.pfizer_3_75, p).passes);
+    p.tpsa = 75;
+    try testing.expect(evaluateExtended(.pfizer_3_75, p).passes);
+    p.tpsa = 60;
+    p.logp = 3;
+    try testing.expect(evaluateExtended(.pfizer_3_75, p).passes);
+}
+
+test "GSK 4/400 limits are inclusive" {
+    var p: Properties = .{
+        .mol_weight = 400,
+        .logp = 4,
+        .molar_refractivity = 80,
+        .tpsa = 60,
+        .lipinski_donors = 1,
+        .lipinski_acceptors = 4,
+        .h_bond_donors = 1,
+        .h_bond_acceptors = 3,
+        .rotatable_bonds = 4,
+        .rings = 2,
+        .carbons = 20,
+        .heteroatoms = 4,
+        .atom_count = 40,
+    };
+    try testing.expect(evaluateExtended(.gsk_4_400, p).passes);
+    p.mol_weight = 400.5;
+    const v = evaluateExtended(.gsk_4_400, p);
+    try testing.expect(!v.passes and v.fails(.mol_weight));
 }

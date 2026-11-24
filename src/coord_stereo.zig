@@ -14,6 +14,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
+const allene = @import("allene.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -308,6 +309,65 @@ pub fn assignChiralTagsFromWedges(allocator: Allocator, mol: *Mol, wedges: []con
             },
         }
     }
+    for (0..mol.numAtoms()) |i| {
+        if (mol.degree(@intCast(i)) != 2) continue;
+        const axis = allene.find(mol, @intCast(i)) orelse continue;
+        if (hasWavyBond(mol, wedges, axis.ends[0]) or hasWavyBond(mol, wedges, axis.ends[1])) {
+            mol.atoms.items[i].chiral_tag = .none;
+        } else if (alleneTagFromWedges(mol, coords, wedges, null, axis)) |tag| {
+            mol.atoms.items[i].chiral_tag = tag;
+        }
+    }
+}
+
+/// Configuration of an allene from wedges on the substituent bonds of its
+/// terminals (narrow end at the terminal) in a 2D depiction: each wedged
+/// substituent is lifted out of the plane, and the positions are read as in
+/// 3D. Null without a wedge, with a wavy bond at a terminal, or when the
+/// drawing does not decide. RDKit reads no allene stereo; this is the
+/// convention of CDK and ChemDraw.
+fn alleneTagFromWedges(mol: *const Mol, coords: []const Coord, wedges: []const Wedge, reversed: ?[]const bool, axis: allene.Axis) ?ChiralTag {
+    var pos: [4]Coord = undefined;
+    var ends: [2]Coord = undefined;
+    var any = false;
+    for (0..2) |e| {
+        const end = axis.ends[e];
+        if (hasWavyBond(mol, wedges, end)) return null;
+        ends[e] = flat(coords[end]);
+        for (0..2) |k| {
+            const r = axis.refs[2 * e + k];
+            if (r == allene.implicit) {
+                pos[2 * e + k] = ends[e];
+                continue;
+            }
+            var p = flat(coords[r]);
+            const bi = mol.bondBetween(end, r).?;
+            const w = wedges[bi];
+            if ((w == .up or w == .down) and narrowEnd(mol, reversed, bi) == end) {
+                const len = @sqrt(lengthSq(sub(p, ends[e])));
+                p[2] = (if (w == .up) len else -len) * 0.5;
+                any = true;
+            }
+            pos[2 * e + k] = p;
+        }
+    }
+    if (!any) return null;
+    return tagFromRefPositions(axis, pos, ends);
+}
+
+/// `allene.tagFromPositions` for positions given per reference.
+fn tagFromRefPositions(axis: allene.Axis, pos: [4]Coord, ends: [2]Coord) ?ChiralTag {
+    // Atom numbers 0 to 5 stand for the references and the terminals.
+    var local = axis;
+    local.ends = .{ 4, 5 };
+    var table: [6]Coord = undefined;
+    for (0..4) |k| {
+        local.refs[k] = if (axis.refs[k] == allene.implicit) allene.implicit else @intCast(k);
+        table[k] = pos[k];
+    }
+    table[4] = ends[0];
+    table[5] = ends[1];
+    return allene.tagFromPositions(local, &table);
 }
 
 /// Whether two neighbours of `atom` are bonded to each other.
@@ -351,6 +411,14 @@ pub fn assignChiralTagsFrom3D(mol: *Mol, wedges: ?[]const Wedge) void {
         a.chiral_tag = .none;
         const bonds = mol.bondsOf(atom);
         const total = bonds.len + a.totalHs();
+        if (bonds.len == 2) {
+            const axis = allene.find(mol, atom) orelse continue;
+            if (wedges) |w| {
+                if (hasWavyBond(mol, w, axis.ends[0]) or hasWavyBond(mol, w, axis.ends[1])) continue;
+            }
+            a.chiral_tag = allene.tagFromPositions(axis, coords) orelse .none;
+            continue;
+        }
         if (bonds.len < 3 or total > 4) continue;
         if (a.atomic_num == 7 and total == 3 and !inThreeRing(mol, atom)) continue;
         if (wedges) |w| {
@@ -505,6 +573,12 @@ pub fn wedgesFromChiralTags(mol: *Mol, wedges: []Wedge, reversed: []bool) Alloca
         if (a.chiral_tag == .none) continue;
         const atom: AtomIdx = @intCast(i);
         const bonds = mol.bondsOf(atom);
+        if (bonds.len == 2) {
+            if (allene.find(mol, atom)) |axis| {
+                if (!wedgeAllene(mol, coords, info, wedges, reversed, axis)) failed += 1;
+                continue;
+            }
+        }
         if (bonds.len < 3 or bonds.len > 4) {
             failed += 1;
             continue;
@@ -552,6 +626,58 @@ pub fn wedgesFromChiralTags(mol: *Mol, wedges: []Wedge, reversed: []bool) Alloca
         if (!done) failed += 1;
     }
     return failed;
+}
+
+fn isUnsaturated(mol: *const Mol, atom: AtomIdx) bool {
+    for (mol.bondsOf(atom)) |bi| {
+        const b = mol.bonds.items[bi];
+        if (b.is_aromatic or (b.order != .single and b.order != .dative and b.order != .zero)) return true;
+    }
+    return false;
+}
+
+/// Puts one wedge on a substituent bond of an allene terminal so that the
+/// drawing shows the centre's tag. Returns false when no bond works.
+fn wedgeAllene(mol: *const Mol, coords: []const Coord, info: *const @import("rings.zig").RingInfo, wedges: []Wedge, reversed: []bool, axis: allene.Axis) bool {
+    const tag = mol.atoms.items[axis.center].chiral_tag;
+    const Candidate = struct { bond: BondIdx, end: AtomIdx, cost: u32 };
+    var candidates: [4]Candidate = undefined;
+    var n: usize = 0;
+    for (axis.refs, 0..) |r, k| {
+        if (r == allene.implicit) continue;
+        const end = axis.ends[k / 2];
+        const bi = mol.bondBetween(end, r).?;
+        if (wedges[bi] != .none) continue;
+        var cost: u32 = 10 * mol.degree(r);
+        if (mol.atoms.items[r].atomic_num == 1) cost = 0;
+        if (mol.atoms.items[r].chiral_tag != .none) cost += 1000;
+        if (info.isBondInRing(bi)) cost += 100;
+        // RDKit reads a wedge at an sp2 atom as marking the single bonds
+        // next to it as atropisomeric when both of their atoms are sp2:
+        // keep the wedge away from a terminal whose other substituent is
+        // unsaturated.
+        const sibling = axis.refs[k ^ 1];
+        if (sibling != allene.implicit and isUnsaturated(mol, sibling)) cost += 500;
+        candidates[n] = .{ .bond = bi, .end = end, .cost = cost };
+        n += 1;
+    }
+    std.mem.sort(Candidate, candidates[0..n], {}, struct {
+        fn less(_: void, x: Candidate, y: Candidate) bool {
+            return x.cost < y.cost;
+        }
+    }.less);
+    for (candidates[0..n]) |c| {
+        const was_reversed = reversed[c.bond];
+        reversed[c.bond] = mol.bonds.items[c.bond].begin != c.end;
+        wedges[c.bond] = .up;
+        if (alleneTagFromWedges(mol, coords, wedges, reversed, axis)) |got| {
+            if (got != tag) wedges[c.bond] = .down;
+            return true;
+        }
+        wedges[c.bond] = .none;
+        reversed[c.bond] = was_reversed;
+    }
+    return false;
 }
 
 const testing = std.testing;

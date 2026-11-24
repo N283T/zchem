@@ -20,6 +20,7 @@ const mol_mod = @import("mol.zig");
 const stereo = @import("stereo.zig");
 const fingerprint = @import("fingerprint.zig");
 const legacy_cip = @import("legacy_cip.zig");
+const output = @import("fingerprint_output.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -53,6 +54,13 @@ pub const Options = struct {
     /// Pi electrons of each atom, used instead of `piElectrons` (reaction
     /// templates, whose hybridization RDKit leaves unperceived).
     pi_electrons: ?[]const u32 = null,
+    /// Only pairs with at least one of these atoms (RDKit `fromAtoms`).
+    from_atoms: ?[]const AtomIdx = null,
+    /// No pair with any of these atoms (RDKit `ignoreAtoms`).
+    ignore_atoms: ?[]const AtomIdx = null,
+    /// Atom codes to use instead of the computed ones, one per atom (RDKit
+    /// `customAtomInvariants`).
+    atom_invariants: ?[]const u32 = null,
 };
 
 /// Data the atom codes need beyond the graph.
@@ -119,6 +127,8 @@ const Pair = struct {
     first: u32,
     second: u32,
     distance: u32,
+    a: AtomIdx = 0,
+    b: AtomIdx = 0,
 };
 
 /// Calls `sink.add(pair)` for every pair in range, with the atom codes.
@@ -134,7 +144,16 @@ fn forEachPair(allocator: Allocator, mol: *Mol, options: Options, sink: anytype)
     context.pi_electrons = options.pi_electrons;
     const codes = try allocator.alloc(u32, n);
     defer allocator.free(codes);
-    for (codes, 0..) |*c, i| c.* = atomCode(mol, &context, @intCast(i), 0);
+    for (codes, 0..) |*c, i| c.* = if (options.atom_invariants) |custom| custom[i] else atomCode(mol, &context, @intCast(i), 0);
+
+    const from = try allocator.alloc(bool, n);
+    defer allocator.free(from);
+    const ignore = try allocator.alloc(bool, n);
+    defer allocator.free(ignore);
+    @memset(from, options.from_atoms == null);
+    @memset(ignore, false);
+    for (options.from_atoms orelse &.{}) |a| from[a] = true;
+    for (options.ignore_atoms orelse &.{}) |a| ignore[a] = true;
 
     // Distance from the current start, valid where `seen` holds the start.
     const distance = try allocator.alloc(u8, n);
@@ -145,6 +164,7 @@ fn forEachPair(allocator: Allocator, mol: *Mol, options: Options, sink: anytype)
     const queue = try allocator.alloc(AtomIdx, n);
     defer allocator.free(queue);
     for (0..n) |i| {
+        if (ignore[i]) continue;
         const start: AtomIdx = @intCast(i);
         seen[start] = start;
         distance[start] = 0;
@@ -154,8 +174,8 @@ fn forEachPair(allocator: Allocator, mol: *Mol, options: Options, sink: anytype)
         while (head < tail) : (head += 1) {
             const cur = queue[head];
             const d = distance[cur];
-            if (cur > start and d >= options.min_distance) {
-                try sink.add(.{ .first = codes[start], .second = codes[cur], .distance = d });
+            if (cur > start and d >= options.min_distance and !ignore[cur] and (from[start] or from[cur])) {
+                try sink.add(.{ .first = codes[start], .second = codes[cur], .distance = d, .a = start, .b = cur });
             }
             if (d == max_distance) continue;
             for (mol.bondsOf(cur)) |bi| {
@@ -251,6 +271,31 @@ pub fn counts(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error
     defer sink.list.deinit(allocator);
     try forEachPair(allocator, mol, options, &sink);
     return fingerprint.CountFingerprint64.fromCodes(allocator, sink.list.items);
+}
+
+/// RDKit's `AdditionalOutput` of the folded fingerprint (`n_bits` bits,
+/// count simulation with `options.count_bounds`) or, with `n_bits` 0, of
+/// the unfolded one: `bit_info` holds the two atoms of each pair.
+pub fn additionalOutput(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize) Allocator.Error!output.Output {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Sink = struct {
+        arena: Allocator,
+        options: Options,
+        hashed: bool,
+        list: std.ArrayList(output.Feature) = .empty,
+        fn add(self: *@This(), pair: Pair) Allocator.Error!void {
+            const atoms = try self.arena.alloc(u32, 2);
+            atoms[0] = pair.a;
+            atoms[1] = pair.b;
+            const code: u64 = if (self.hashed) hashedCode(pair, self.options) else pairCode(pair, self.options);
+            try self.list.append(self.arena, .{ .code = code, .atoms = atoms, .info = .{ pair.a, pair.b } });
+        }
+    };
+    var sink: Sink = .{ .arena = arena, .options = options, .hashed = n_bits > 0 };
+    try forEachPair(allocator, mol, options, &sink);
+    return output.build(allocator, mol.numAtoms(), sink.list.items, n_bits, if (n_bits > 0) options.count_bounds else null);
 }
 
 // ---------------------------------------------------------------------------
