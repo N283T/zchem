@@ -25,9 +25,9 @@
 //! - 6: the reference-atom rule for centres with two pairs or four copies
 //!   of the same ligand
 //!
-//! All of them are implemented for tetrahedral centres and double bonds.
-//! There are no axial stereo units (allenes, atropisomers), so the parts of
-//! rules 4a to 5 that deal with M and P descriptors have nothing to act on.
+//! All of them are implemented for tetrahedral centres, double bonds and
+//! atropisomer bonds (M and P, which also serve as auxiliary descriptors in
+//! rules 4a to 5). Allenes get no descriptor, as in RDKit.
 //!
 //! Each stereo mark gets its own digraph: the molecule unfolded into a tree
 //! from the centre, with a duplicate node wherever a ring closes or a
@@ -190,8 +190,8 @@ const Desc = enum(u8) {
     /// R-like, S-like or neither, for descriptor pairing.
     fn ref(self: Desc) Desc {
         return switch (self) {
-            .R, .seq_cis => .R,
-            .S, .seq_trans => .S,
+            .R, .M, .seq_cis => .R,
+            .S, .P, .seq_trans => .S,
             else => .none,
         };
     }
@@ -516,6 +516,10 @@ const Digraph = struct {
     edges: std.ArrayList(Edge) = .empty,
     /// The node the digraph was grown from.
     origin: u32 = 0,
+    /// `d_atropisomerMode`: the multiple bonds of the original root are
+    /// expanded as everywhere else (the two atoms of an atropisomer bond are
+    /// ordinary atoms, not a centre whose `>S=O` must stay three-ligand).
+    atropisomer_mode: bool = false,
     root: u32 = 0,
     rule6_ref: ?AtomIdx = null,
     budget: u64,
@@ -643,10 +647,10 @@ const Digraph = struct {
                 try self.newChild(beg, nbr);
                 // The multiple bonds of the centre itself are not expanded
                 // (>S=O is a three-ligand centre).
-                if (self.origin != beg) try self.addBondDuplicates(beg, nbr, bond_order);
+                if (self.origin != beg or self.atropisomer_mode) try self.addBondDuplicates(beg, nbr, bond_order);
             } else if (came_from != null and came_from.? == nbr) {
                 // Multiple bond back towards the root.
-                if (origin_atom != nbr) {
+                if (origin_atom != nbr or self.atropisomer_mode) {
                     var i: i8 = 1;
                     while (i < bond_order) : (i += 1) try self.newDuplicate(beg, nbr, flag_bond_duplicate);
                 }
@@ -1007,8 +1011,8 @@ const Rules = struct {
                 var right: u32 = 0;
                 var left: u32 = 0;
                 for (set) |n| switch (g.nodes.items[n].aux) {
-                    .R, .seq_cis => right += 1,
-                    .S, .seq_trans => left += 1,
+                    .R, .M, .seq_cis => right += 1,
+                    .S, .P, .seq_trans => left += 1,
                     else => {},
                 };
                 if (right + left == 0) continue;
@@ -1193,8 +1197,8 @@ fn rule4aRank(d: Desc) u8 {
 
 fn rule4cRank(d: Desc) u8 {
     return switch (d) {
-        .r => 2,
-        .s => 1,
+        .r, .m => 2,
+        .s, .p => 1,
         else => 0,
     };
 }
@@ -1494,19 +1498,21 @@ fn labelAuxiliary(g: *Digraph, configs: []const Config, center: usize) Error!voi
         switch (config) {
             .tetrahedral => |t| if (!g.seenAtom(t.atom)) continue,
             .double_bond => |d| if (!g.seenAtom(d.foci[0]) and !g.seenAtom(d.foci[1])) continue,
-            // Deliberately not RDKit: an atropisomer is not labelled as an
-            // auxiliary descriptor for the rules 4 and 5 of other units.
-            .atropisomer => continue,
+            .atropisomer => |d| if (!g.seenAtom(d.foci[0]) and !g.seenAtom(d.foci[1])) continue,
         }
         found.clearRetainingCapacity();
         try g.nodesOf(config.focus(), &found);
         for (found.items) |node| {
             if (g.nodes.items[node].has(flag_duplicate)) continue;
-            // A double bond is labelled at whichever of its two nodes is
-            // nearer the root.
+            // A double bond or an atropisomer bond is labelled at whichever
+            // of its two nodes is nearer the root.
             var low = node;
-            if (config == .double_bond) {
-                const other_focus = config.double_bond.foci[1];
+            const second_focus: ?AtomIdx = switch (config) {
+                .tetrahedral => null,
+                .double_bond => |d| d.foci[1],
+                .atropisomer => |d| d.foci[1],
+            };
+            if (second_focus) |other_focus| {
                 for (try g.edgesOf(node)) |e| {
                     const edge = g.edges.items[e];
                     if (g.nodes.items[edge.end].has(flag_duplicate)) continue;
@@ -1556,6 +1562,7 @@ const Stage = enum { constitutional, full };
 fn labelConfig(ctx: *const Context, arena: Allocator, configs: []const Config, center: usize, stage: Stage, budget: *u64) Error!Desc {
     const config = configs[center];
     var g = try Digraph.init(ctx, arena, config.focus(), budget.*);
+    g.atropisomer_mode = config == .atropisomer;
     defer budget.* = g.budget;
     const constitutional = try config.label(&g, g.origin, constitutional_rules);
     if (constitutional != .unknown or stage == .constitutional) return constitutional;
@@ -1731,6 +1738,15 @@ test "the multiple bonds of the centre are not expanded" {
     try expectLabels("CCO[P@H](=O)O", "3:R");
     // =O and O- cannot be told apart.
     try expectLabels("CCOCC[P@H](=O)[O-]", "5:?");
+}
+
+test "atropisomers expand the multiple bonds of both foci" {
+    // RDKit's atropisomer test files (RP-6306, ZM374979): the two
+    // substituents of one end differ only through the duplicate node of
+    // the aromatic bond back to the focus, which an atropisomer's digraph
+    // has and a centre's does not (`d_atropisomerMode`).
+    try expectLabels("Cc1ccc(O)c(C)c1-n1c(N)c(C(N)=O)c2cc(C)c(C)nc21 |wU:9.10|", "8-9:P");
+    try expectLabels("CCc1c(C#N)cc2ccccc2c1C(=O)N(C)C[C@H](CCN1CCC(CC1)c1ccccc1S(C)=O)c1ccc(Cl)c(Cl)c1 |wU:13.13|", "19:R 13-14:M");
 }
 
 test "isotopes" {
