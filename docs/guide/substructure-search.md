@@ -149,7 +149,16 @@ $ zchem match --query-mol query_carbonyl.mol --matches drugs.smi | head -3
 1,3,2;10,12,11	CC(=O)Oc1ccccc1C(=O)O aspirin
 	Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine
 12,14,13	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O ibuprofen
+$ zchem match --query-mol query_carbonyl.mol --write-v3000 | grep 'V30 [123] '
+M  V30 1 C 0.000000 0.000000 0.000000 0
+M  V30 2 [N,O] 1.000000 0.000000 0.000000 0
+M  V30 3 A 0.000000 1.000000 0.000000 0
+M  V30 1 1 1 2
+M  V30 2 2 1 3
 ```
+
+`--write-mol` and `--write-v3000` keep the coordinates the query was read
+with; a query read without coordinates gets a 2D layout.
 
 Bond types are part of the query: the aromatic carbonyl of caffeine does not
 match a single bond to an aromatic nitrogen.

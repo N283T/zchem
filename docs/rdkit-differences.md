@@ -2986,7 +2986,11 @@ and `FeatMapUtils.py`, with these departures:
   tuples), so that merging is decided with the original distance matrix and
   only the `featsInPlay` bookkeeping excludes merged points. The distance
   metric compares squared distances against the tolerance in the list
-  construction, as RDKit does.
+  construction, as RDKit does: `GetFeatFeatDistMatrix` keeps squared
+  distances below `tol^2` and `MergeFeatPoints` then keeps those below
+  `tol`, so the distance tolerance is effectively compared against the
+  squared distance (with `--tol 4`, two points 2.7 apart do not merge:
+  7.29 > 4). zchem keeps this and `featmap --help` says so.
 - The text format writer (`featmap.write`) has no RDKit counterpart (RDKit
   has no writer); numbers are written in the shortest form that reads back
   exactly. The reader keeps RDKit's quirks (a backslash continuation keeps

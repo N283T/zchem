@@ -57,7 +57,10 @@ pub const usage_text =
     \\(two maps; their points are merged by weighted average).
     \\  --metric M          distance or overlap
     \\  --tol T             Distance (or minimum score) for merging
-    \\                      (default 1.5)
+    \\                      (default 1.5). As in RDKit, the squared
+    \\                      distance is compared with T itself, so with
+    \\                      --metric distance points merge only when
+    \\                      closer than min(T, sqrt(T))
     \\  --method M          weighted_average (default), average or use_larger
     \\
 ;

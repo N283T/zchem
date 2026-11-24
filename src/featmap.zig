@@ -705,6 +705,9 @@ pub fn mergeFeatPoints(allocator: Allocator, fm: *FeatMap, options: MergeOptions
         var list: std.ArrayList(Near) = .empty;
         for (0..n) |j| {
             const d = dists[i * n + j];
+            // As in RDKit: for the distance metric `d` is a squared
+            // distance (below `tol^2` already), compared here with `tol`
+            // itself, so points merge only when `dist^2 < tol` too.
             if (d < options.tol) try list.append(a, .{ .dist = d, .idx = j });
         }
         std.mem.sort(Near, list.items, {}, Near.lessThan);
@@ -942,6 +945,19 @@ test "merge nearby points" {
     try testing.expectEqual(@as(usize, 3), fm.points.items.len);
     try testing.expectApproxEqAbs(0.75, fm.points.items[0].pos[0], 1e-12);
     try testing.expectApproxEqAbs(2.0, fm.points.items[0].weight, 1e-12);
+}
+
+test "distance tolerance is compared with the squared distance, as in RDKit" {
+    var fm = FeatMap.init(testing.allocator);
+    defer fm.deinit();
+    try fm.setParams("Donor", .{});
+    try fm.addPoint(pt("Donor", 0, 0, 0, 1.0));
+    try fm.addPoint(pt("Donor", 2.7, 0, 0, 1.0));
+    // 2.7^2 = 7.29: below tol^2 = 16 but not below tol = 4.
+    try testing.expect(!try mergeFeatPoints(testing.allocator, &fm, .{ .metric = .distance, .tol = 4 }));
+    try testing.expectEqual(@as(usize, 2), fm.points.items.len);
+    try testing.expect(try mergeFeatPoints(testing.allocator, &fm, .{ .metric = .distance, .tol = 8 }));
+    try testing.expectEqual(@as(usize, 1), fm.points.items.len);
 }
 
 test "combine maps" {

@@ -174,11 +174,18 @@ pub const SmilesLine = struct {
         return .{ .text = text, .smiles = text[0..end], .rest = std.mem.trim(u8, text[end..], " \t") };
     }
 
-    /// The `n`-th (1-based) field of the line: field 1 is the SMILES, the
-    /// others are the tab- or space-separated fields after it. Empty when
-    /// missing.
+    /// The `n`-th (1-based) field of the line: field 1 is the SMILES. When
+    /// the line contains a TAB, fields are separated by TABs and an empty
+    /// field counts (as `esol --mp-column` and `efficiency` read them);
+    /// otherwise by runs of blanks. Empty when missing.
     pub fn field(self: SmilesLine, n: usize) []const u8 {
         if (n <= 1) return self.smiles;
+        if (std.mem.indexOfScalar(u8, self.text, '\t') != null) {
+            var cols = std.mem.splitScalar(u8, self.text, '\t');
+            var k: usize = 1;
+            while (cols.next()) |f| : (k += 1) if (k == n) return std.mem.trim(u8, f, " ");
+            return "";
+        }
         var it = std.mem.tokenizeAny(u8, self.rest, " \t");
         var k: usize = 2;
         while (it.next()) |f| : (k += 1) if (k == n) return f;
@@ -258,6 +265,14 @@ test "fields of a line" {
     try testing.expectEqualStrings("name", l.field(2));
     try testing.expectEqualStrings("1.5", l.field(3));
     try testing.expectEqualStrings("", l.field(4));
+    // An empty tab-separated field keeps its place.
+    const e = SmilesLine.parse("CCC\t\t3");
+    try testing.expectEqualStrings("", e.field(2));
+    try testing.expectEqualStrings("3", e.field(3));
+    // Without a TAB, runs of blanks separate the fields.
+    const b = SmilesLine.parse("CCC  name   3");
+    try testing.expectEqualStrings("name", b.field(2));
+    try testing.expectEqualStrings("3", b.field(3));
     try testing.expectEqualStrings("name\t1.5", l.rest);
 }
 
