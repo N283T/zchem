@@ -63,6 +63,8 @@ const usage_text =
     \\  zchem complexity [FILE]
     \\  zchem efficiency --pic50-column N [--header] [FILE.tsv]
     \\  zchem rules --all [FILE]  (more rules; see zchem npscore --help)
+    \\  zchem pharm3d match --features LIST [options] FILE.sdf  (see zchem pharm3d --help)
+    \\  zchem featmap score|write --ref REF.sdf [options] [FILE.sdf]  (see zchem featmap --help)
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -752,6 +754,10 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "complexity")) return @import("cli_models.zig").complexity(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "efficiency")) return @import("cli_models.zig").efficiency(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rules") and args.len > 2 and std.mem.eql(u8, args[2], "--all")) return @import("cli_models.zig").rulesAll(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {

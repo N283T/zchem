@@ -39,6 +39,13 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   licence below; `src/features.zig` follows `MolChemicalFeatures`
   (`FeatureParser.cpp`, `MolChemicalFeatureFactory.cpp`,
   `MolChemicalFeature.cpp`).
+- `src/pharm3d.zig` follows `rdkit/Chem/Pharm3D/Pharmacophore.py` and the
+  matching functions of `EmbedLib.py` (Copyright (C) 2004-2008 Rational
+  Discovery LLC and Greg Landrum); `src/featmap.zig` follows
+  `rdkit/Chem/FeatMaps` (`FeatMaps.py`, `FeatMapPoint.py`,
+  `FeatMapParser.py`, `FeatMapUtils.py`; Copyright (C) 2006-2013 Greg
+  Landrum and Rational Discovery LLC), both under RDKit's BSD 3-clause
+  licence below.
 - `src/fragments_data/FragmentDescriptors.csv` is `Data/FragmentDescriptors.csv`
   of RDKit Release_2026_09_2, unchanged, under RDKit's BSD 3-clause licence
   below; `src/fragments.zig` follows `Chem/Fragments.py`. `src/estate.zig`
