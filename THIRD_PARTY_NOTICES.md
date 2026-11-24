@@ -668,3 +668,18 @@ cloned as a reference but nothing of it is used or ported yet.
 `PositionConstraint.cpp` and of the fixed points of `ForceField.cpp` (BSD
 3-clause licence, above). `src/forcefield/lbfgs.zig` follows Nocedal and
 Wright, "Numerical Optimization" (2nd ed.), algorithms 7.4, 3.5 and 3.6.
+
+## BRICSBuild, molzip and MolEnumerator (RDKit)
+
+Under the BSD 3-Clause License of RDKit above:
+
+- `src/brics_build.zig` follows `BRICSBuild` of `rdkit/Chem/BRICS.py`
+  (Copyright (c) 2009, Novartis Institutes for BioMedical Research Inc.; the
+  environments and bond types are those ported in `src/brics.zig`).
+- `src/molzip.zig` is a port of `Code/GraphMol/ChemTransforms/MolZip.cpp`
+  (Copyright (C) 2020-2025 Brian Kelley and other RDKit contributors).
+- `src/mol_enumerator.zig` follows `Code/GraphMol/MolEnumerator`
+  (`MolEnumerator.cpp`, `PositionVariation.cpp`, `LinkNode.cpp` and
+  `RepeatUnit.cpp`; Copyright (C) 2020-2021 Greg Landrum and T5
+  Informatics GmbH). Where zchem deliberately differs, see
+  `docs/rdkit-differences.md`, "Building, joining and enumerating".

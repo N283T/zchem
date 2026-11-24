@@ -72,6 +72,7 @@ const usage_text =
     \\  zchem scaffold-tree [--tree] [--rule7] [FILE.smi]
     \\  zchem rings [--pucker] [FILE]
     \\  zchem ifg [--table] [FILE.smi]
+    \\  zchem brics-build|molzip|enumerate [options] [FILE]  (see zchem brics-build --help)
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -791,6 +792,9 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "conformers")) return @import("cli_conformers.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "torsion-scan")) return @import("cli_conformers.zig").torsionScan(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rotor-search")) return @import("cli_conformers.zig").rotorSearch(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "brics-build")) return @import("cli_build.zig").bricsBuild(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "molzip")) return @import("cli_build.zig").molzip(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "enumerate")) return @import("cli_build.zig").enumerate(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {

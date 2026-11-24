@@ -118,6 +118,13 @@ pub const conformers = @import("conformers.zig");
 pub const o3a = @import("o3a.zig");
 pub const fragment = @import("fragment.zig");
 pub const brics = @import("brics.zig");
+/// `BRICSBuild`: molecules built from BRICS fragments.
+pub const brics_build = @import("brics_build.zig");
+/// `Chem.molzip`: join molecules at labelled dummy atoms.
+pub const molzip = @import("molzip.zig");
+/// `MolEnumerator`: the molecules a V3000 Molfile describes with position
+/// variation, link nodes and repeat units.
+pub const mol_enumerator = @import("mol_enumerator.zig");
 pub const recap = @import("recap.zig");
 pub const stereoisomers = @import("stereoisomers.zig");
 pub const estate = @import("estate.zig");
