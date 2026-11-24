@@ -139,30 +139,34 @@ pub fn kappa3(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
 // ---------------------------------------------------------------------------
 // Paths.
 
-const max_path_bonds = 4;
+/// Longest path `PathFinder` can enumerate, in bonds.
+pub const max_path_bonds = 8;
 const BondKey = [max_path_bonds]BondIdx;
 
 /// Walks over `atoms` distinct atoms, with the ring-closing last step
 /// described in the module documentation, one per set of bonds. Calls
 /// `visit(context, path)` with the atoms of each one (the last may repeat an
 /// earlier one).
-const PathFinder = struct {
+pub const PathFinder = struct {
     allocator: Allocator,
     mol: *const Mol,
     atoms: usize,
+    /// Walk over bonds to hydrogen atoms too (`useHs`).
+    use_hs: bool = false,
     seen: std.AutoHashMapUnmanaged(BondKey, void) = .empty,
     path: [max_path_bonds + 1]AtomIdx = undefined,
 
-    fn deinit(self: *PathFinder) void {
+    pub fn deinit(self: *PathFinder) void {
         self.seen.deinit(self.allocator);
     }
 
-    fn extend(self: *PathFinder, len: usize, context: anytype, comptime visit: anytype) Allocator.Error!void {
+    /// With `path[0..len]` filled in, continues the walk from its last atom.
+    pub fn extend(self: *PathFinder, len: usize, context: anytype, comptime visit: anytype) Allocator.Error!void {
         const mol = self.mol;
         const end = self.path[len - 1];
         for (mol.bondsOf(end)) |bi| {
             const next = mol.neighbor(end, bi);
-            if (mol.atoms.items[next].atomic_num == 1 or mol.atoms.items[end].atomic_num == 1) continue;
+            if (!self.use_hs and (mol.atoms.items[next].atomic_num == 1 or mol.atoms.items[end].atomic_num == 1)) continue;
             const on_path = std.mem.indexOfScalar(AtomIdx, self.path[0..len], next) != null;
             if (on_path) {
                 // A ring closure is only the last step, and not a step back.

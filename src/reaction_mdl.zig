@@ -29,6 +29,7 @@ const valence = @import("valence.zig");
 const depict = @import("depict.zig");
 const coord_stereo = @import("coord_stereo.zig");
 const rio = @import("reaction_io.zig");
+const generic_groups = @import("generic_groups.zig");
 
 const Mol = mol_mod.Mol;
 const Atom = mol_mod.Atom;
@@ -125,7 +126,21 @@ const Draft = struct {
     coords: std.ArrayList(Coord) = .empty,
     wedges: std.ArrayList(Wedge) = .empty,
     name: []const u8 = "",
+    /// Read as a query molecule (`parseQueryMolBlock`): generic-group atom
+    /// symbols and V2000 data and superatom S-groups are read too.
+    query: bool = false,
 };
+
+/// An atom symbol `setSymbol` does not know: in a query block, a generic
+/// group label becomes a dummy atom that only matches dummy atoms (RDKit's
+/// `QueryAtom(0)` with the label kept).
+fn unknownSymbol(a: Allocator, draft: *const Draft, atom: *Atom, info: *AtomInfo, symbol: []const u8) Allocator.Error!bool {
+    if (!draft.query or !generic_groups.isLabel(symbol)) return false;
+    atom.atomic_num = 0;
+    atom.no_implicit = true;
+    info.* = .{ .query = "#0", .kind = .atomic_num, .label = try a.dupe(u8, symbol) };
+    return true;
+}
 
 /// Element for a Molfile atom symbol, and the query of the generic ones.
 fn setSymbol(a: Allocator, atom: *Atom, info: *AtomInfo, symbol: []const u8) Allocator.Error!bool {
@@ -136,8 +151,8 @@ fn setSymbol(a: Allocator, atom: *Atom, info: *AtomInfo, symbol: []const u8) All
         .{ .sym = "QH", .smarts = "!#6" },
         .{ .sym = "X", .smarts = "#9,#17,#35,#53,#85" },
         .{ .sym = "XH", .smarts = "#1,#9,#17,#35,#53,#85" },
-        .{ .sym = "M", .smarts = "!#1&!#2&!#5&!#6&!#7&!#8&!#9&!#10&!#14&!#15&!#16&!#17&!#18&!#33&!#34&!#35&!#36&!#52&!#53&!#54&!#85&!#86" },
-        .{ .sym = "MH", .smarts = "!#2&!#5&!#6&!#7&!#8&!#9&!#10&!#14&!#15&!#16&!#17&!#18&!#33&!#34&!#35&!#36&!#52&!#53&!#54&!#85&!#86" },
+        .{ .sym = "M", .smarts = "!#0&!#1&!#2&!#5&!#6&!#7&!#8&!#9&!#10&!#14&!#15&!#16&!#17&!#18&!#33&!#34&!#35&!#36&!#52&!#53&!#54&!#85&!#86" },
+        .{ .sym = "MH", .smarts = "!#0&!#2&!#5&!#6&!#7&!#8&!#9&!#10&!#14&!#15&!#16&!#17&!#18&!#33&!#34&!#35&!#36&!#52&!#53&!#54&!#85&!#86" },
     };
     _ = a;
     for (generic) |g| {
@@ -271,7 +286,7 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
         const symbol = field(line, 31, 3);
         var atom: Atom = .{};
         var info: AtomInfo = .{};
-        if (!try setSymbol(a, &atom, &info, symbol)) return lines.fail("unknown atom symbol");
+        if (!try setSymbol(a, &atom, &info, symbol) and !try unknownSymbol(a, draft, &atom, &info, symbol)) return lines.fail("unknown atom symbol");
         const mass_diff = try intField(lines, line, 34, 2);
         if (mass_diff != 0 and atom.atomic_num > 0) {
             const base: i32 = @intFromFloat(@round(element.atomicWeight(atom.atomic_num)));
@@ -290,6 +305,7 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
         }
         const hcount = try intField(lines, line, 42, 3);
         if (hcount > 1) try setHCount(a, &info, &atom, hcount - 1) else if (hcount == 1) atom.no_implicit = true;
+        info.mdl_h0 = hcount == 1;
         const map = try intField(lines, line, 60, 3);
         atom.atom_map = @intCast(@max(0, map));
         info.inversion = @intCast(@max(0, @min(255, try intField(lines, line, 63, 3))));
@@ -324,6 +340,7 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
         });
     }
     // Properties.
+    var sgroups: std.ArrayList(V2000Sgroup) = .empty;
     while (true) {
         const line = try lines.expect("M  END");
         if (std.mem.startsWith(u8, line, "M  END")) break;
@@ -348,6 +365,26 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
                     setRGroup(&draft.atoms.items[@intCast(idx - 1)], atom, @intCast(@max(0, val)));
                 }
             }
+        } else if (std.mem.startsWith(u8, line, "M  RBC") or std.mem.startsWith(u8, line, "M  SUB") or std.mem.startsWith(u8, line, "M  UNS")) {
+            const count: usize = @intCast(@max(0, try intField(lines, line, 6, 3)));
+            for (0..count) |k| {
+                const idx = try intField(lines, line, 9 + 8 * k, 4);
+                const val = try intField(lines, line, 13 + 8 * k, 4);
+                if (idx < 1 or idx > n_atoms) return lines.fail("bad atom index");
+                const info = &draft.atoms.items[@intCast(idx - 1)];
+                const v: i8 = @intCast(@max(-128, @min(127, val)));
+                if (std.mem.startsWith(u8, line, "M  RBC")) {
+                    info.mdl_rbc = v;
+                } else if (std.mem.startsWith(u8, line, "M  SUB")) {
+                    info.mdl_subst = v;
+                } else {
+                    info.mdl_unsat = v == 1;
+                }
+            }
+        } else if (draft.query and (std.mem.startsWith(u8, line, "M  STY") or std.mem.startsWith(u8, line, "M  SAL") or
+            std.mem.startsWith(u8, line, "M  SDT") or std.mem.startsWith(u8, line, "M  SED") or std.mem.startsWith(u8, line, "M  SMT")))
+        {
+            try v2000Sgroup(a, lines, &sgroups, line);
         } else if (std.mem.startsWith(u8, line, "M  ALS")) {
             const idx = try intField(lines, line, 7, 3);
             const count: usize = @intCast(@max(0, try intField(lines, line, 10, 3)));
@@ -378,6 +415,68 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
         } else if (std.mem.startsWith(u8, line, "$")) {
             return lines.fail("missing M  END");
         }
+    }
+    for (sgroups.items) |sg| {
+        for (sg.atoms.items) |m| {
+            if (m < 1 or m > draft.atoms.items.len) continue;
+            const i = m - 1;
+            if (sg.smartsq and sg.data.len > 0) {
+                try setSmartsQuery(a, &draft.atoms.items[i], &draft.mol.atoms.items[i], sg.data);
+            } else if (sg.sup and generic_groups.isLabel(sg.label)) {
+                draft.atoms.items[i].label = sg.label;
+            }
+        }
+    }
+}
+
+/// A V2000 S-group of a query block: SMARTSQ data or a superatom label.
+const V2000Sgroup = struct {
+    number: i32,
+    sup: bool = false,
+    dat: bool = false,
+    smartsq: bool = false,
+    atoms: std.ArrayList(u32) = .empty,
+    label: []const u8 = "",
+    data: []const u8 = "",
+};
+
+fn findSgroup(list: *std.ArrayList(V2000Sgroup), a: Allocator, number: i32) Allocator.Error!*V2000Sgroup {
+    for (list.items) |*sg| {
+        if (sg.number == number) return sg;
+    }
+    try list.append(a, .{ .number = number });
+    return &list.items[list.items.len - 1];
+}
+
+fn v2000Sgroup(a: Allocator, lines: *Lines, sgroups: *std.ArrayList(V2000Sgroup), line: []const u8) ParseError!void {
+    if (std.mem.startsWith(u8, line, "M  STY")) {
+        const count: usize = @intCast(@max(0, try intField(lines, line, 6, 3)));
+        for (0..count) |k| {
+            const sg = try findSgroup(sgroups, a, try intField(lines, line, 10 + 8 * k, 3));
+            const kind = field(line, 14 + 8 * k, 3);
+            sg.sup = std.mem.eql(u8, kind, "SUP");
+            sg.dat = std.mem.eql(u8, kind, "DAT");
+        }
+    } else if (std.mem.startsWith(u8, line, "M  SAL")) {
+        const sg = try findSgroup(sgroups, a, try intField(lines, line, 7, 3));
+        const count: usize = @intCast(@max(0, try intField(lines, line, 10, 3)));
+        for (0..count) |k| {
+            const idx = try intField(lines, line, 14 + 4 * k, 3);
+            if (idx > 0) try sg.atoms.append(a, @intCast(idx));
+        }
+    } else if (std.mem.startsWith(u8, line, "M  SMT")) {
+        const sg = try findSgroup(sgroups, a, try intField(lines, line, 7, 3));
+        sg.label = try a.dupe(u8, std.mem.trim(u8, line[@min(line.len, 11)..], " "));
+    } else if (std.mem.startsWith(u8, line, "M  SDT")) {
+        // Field name in 30 columns, then format, units, query type and
+        // operator.
+        const sg = try findSgroup(sgroups, a, try intField(lines, line, 7, 3));
+        const rest = line[@min(line.len, 11)..];
+        const qtype = std.mem.trim(u8, if (rest.len > 52) rest[52..@min(rest.len, 54)] else "", " ");
+        sg.smartsq = std.mem.eql(u8, qtype, "SQ") or std.mem.indexOf(u8, rest, "SMARTSQ") != null;
+    } else if (std.mem.startsWith(u8, line, "M  SED")) {
+        const sg = try findSgroup(sgroups, a, try intField(lines, line, 7, 3));
+        sg.data = try a.dupe(u8, std.mem.trim(u8, line[@min(line.len, 11)..], " "));
     }
 }
 
@@ -463,7 +562,8 @@ fn parseV3000Ctab(a: Allocator, lines: *Lines, draft: *Draft) ParseError!void {
                     // V3000 reads `R` as a plain dummy atom, V2000 as a
                     // null query.
                     atom.atomic_num = 0;
-                } else if (!try setSymbol(a, &atom, &info, symbol)) return lines.fail("unknown atom symbol");
+                } else if (!try setSymbol(a, &atom, &info, symbol) and !try unknownSymbol(a, draft, &atom, &info, symbol)) return lines.fail("unknown atom symbol");
+                info.mdl_v3000 = true;
                 const x = std.fmt.parseFloat(f64, tokens[2]) catch return lines.fail("bad coordinate");
                 const y = std.fmt.parseFloat(f64, tokens[3]) catch return lines.fail("bad coordinate");
                 const z = std.fmt.parseFloat(f64, tokens[4]) catch return lines.fail("bad coordinate");
@@ -479,7 +579,11 @@ fn parseV3000Ctab(a: Allocator, lines: *Lines, draft: *Draft) ParseError!void {
                 if (v3000Value(props, "HCOUNT")) |v| {
                     const h = std.fmt.parseInt(i32, v, 10) catch 0;
                     try setHCount(a, &info, &atom, h);
+                    info.mdl_h0 = h == -1;
                 }
+                if (v3000Value(props, "RBCNT")) |v| info.mdl_rbc = std.fmt.parseInt(i8, v, 10) catch 0;
+                if (v3000Value(props, "SUBST")) |v| info.mdl_subst = std.fmt.parseInt(i8, v, 10) catch 0;
+                if (v3000Value(props, "UNSAT")) |v| info.mdl_unsat = std.mem.eql(u8, v, "1");
                 if (v3000Value(props, "INVRET")) |v| info.inversion = std.fmt.parseInt(u8, v, 10) catch 0;
                 if (v3000Value(props, "EXACHG")) |v| info.exact_change = std.mem.eql(u8, v, "1");
                 if (v3000Value(props, "RGROUPS")) |v| {
@@ -523,6 +627,15 @@ fn parseV3000Ctab(a: Allocator, lines: *Lines, draft: *Draft) ParseError!void {
                 line = try lines.v30(a, "END SGROUP");
                 if (std.ascii.startsWithIgnoreCase(line, "END SGROUP")) break;
                 const tokens = try v3000Tokens(a, line);
+                if (draft.query and tokens.len >= 3 and std.mem.eql(u8, tokens[1], "SUP")) {
+                    const label = std.mem.trim(u8, v3000Value(tokens[3..], "LABEL") orelse continue, "\"");
+                    if (!generic_groups.isLabel(label)) continue;
+                    const members = parseIntList(a, v3000Value(tokens[3..], "ATOMS") orelse continue) catch continue;
+                    for (members) |m| {
+                        if (m >= 1 and m <= draft.atoms.items.len) draft.atoms.items[m - 1].label = try a.dupe(u8, label);
+                    }
+                    continue;
+                }
                 if (tokens.len < 3 or !std.mem.eql(u8, tokens[1], "DAT")) continue;
                 const qtype = v3000Value(tokens[3..], "QUERYTYPE") orelse continue;
                 if (!std.mem.eql(u8, qtype, "SMARTSQ")) continue;
@@ -615,8 +728,21 @@ fn finish(a: Allocator, draft: *Draft) Allocator.Error!Template {
     };
 }
 
+/// Reads a Mol block as a query molecule: the template RDKit's
+/// `MolFromMolBlock` reads, before sanitization, with the query features
+/// in `AtomInfo` and `BondInfo` (see `molfile_query.zig`). Everything is
+/// allocated from `a`, an arena.
+pub fn parseQueryMolBlock(a: Allocator, text: []const u8, diag: ?*Diagnostic) ParseError!Template {
+    var lines: Lines = .{ .text = text, .diag = diag };
+    return parseMolBlockWith(a, &lines, true);
+}
+
 fn parseMolBlock(a: Allocator, lines: *Lines) ParseError!Template {
-    var draft: Draft = .{ .mol = Mol.init(a) };
+    return parseMolBlockWith(a, lines, false);
+}
+
+fn parseMolBlockWith(a: Allocator, lines: *Lines, query: bool) ParseError!Template {
+    var draft: Draft = .{ .mol = Mol.init(a), .query = query };
     draft.name = try a.dupe(u8, try lines.expect("molecule name"));
     _ = try lines.expect("program line");
     _ = try lines.expect("comment line");
@@ -886,6 +1012,69 @@ fn bondType(t: *const Template, bi: usize) u8 {
 }
 
 fn writeV2000Block(a: Allocator, out: *std.ArrayList(u8), t: *const Template) Allocator.Error!void {
+    return writeV2000BlockWith(a, out, t, false);
+}
+
+/// The Molfile hydrogen-count field of a query atom: V2000 `n + 1` for
+/// "at least n" and 1 for none, V3000 `n` and -1; 0 when the atom has no
+/// such query.
+fn hcountField(info: AtomInfo, v3000: bool) i32 {
+    if (info.mdl_h0) return if (v3000) -1 else 1;
+    if (info.query) |q| {
+        // `setHCount`'s form, `...h{n-}`.
+        if (std.mem.lastIndexOf(u8, q, "h{")) |k| {
+            const rest = q[k + 2 ..];
+            const end = std.mem.indexOfScalar(u8, rest, '-') orelse return 0;
+            const n = std.fmt.parseInt(i32, rest[0..end], 10) catch return 0;
+            return if (v3000) n else n + 1;
+        }
+    }
+    return 0;
+}
+
+/// A Mol block of a query molecule (see `molfile_query.write`): the
+/// template writer plus the query properties RXN templates do not write
+/// (hydrogen, ring bond and substitution counts, unsaturation) and V2000
+/// SMARTSQ S-groups with their field description.
+pub fn writeQueryMolBlock(gpa: Allocator, t: *const Template, v3000: bool) Allocator.Error![]u8 {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    if (v3000) {
+        try out.print(a, "{s}\n     RDKit          2D\n\n  0  0  0  0  0  0  0  0  0  0999 V3000\n", .{t.name});
+        try writeV3000CtabWith(a, &out, t, true);
+        try out.appendSlice(a, "M  END\n");
+    } else {
+        try writeV2000BlockWith(a, &out, t, true);
+    }
+    return gpa.dupe(u8, out.items);
+}
+
+fn writeQueryPropertyLines(a: Allocator, out: *std.ArrayList(u8), t: *const Template, comptime kind: []const u8) Allocator.Error!void {
+    var entries: std.ArrayList([2]i32) = .empty;
+    for (t.atoms, 0..) |info, i| {
+        const v: i32 = if (comptime std.mem.eql(u8, kind, "RBC"))
+            info.mdl_rbc
+        else if (comptime std.mem.eql(u8, kind, "SUB"))
+            info.mdl_subst
+        else
+            @intFromBool(info.mdl_unsat);
+        if (v != 0) try entries.append(a, .{ @intCast(i + 1), v });
+    }
+    var k: usize = 0;
+    while (k < entries.items.len) : (k += 8) {
+        const chunk = entries.items[k..@min(k + 8, entries.items.len)];
+        try out.print(a, "M  {s}{d:>3}", .{ kind, chunk.len });
+        for (chunk) |e| {
+            try out.print(a, " {d:>3} ", .{@as(u32, @intCast(e[0]))});
+            try writeSigned(a, out, e[1], 3);
+        }
+        try out.append(a, '\n');
+    }
+}
+
+fn writeV2000BlockWith(a: Allocator, out: *std.ArrayList(u8), t: *const Template, query_props: bool) Allocator.Error!void {
     const n = t.mol.numAtoms();
     const nb = t.mol.numBonds();
     const d = try drawing(a, t, true);
@@ -899,12 +1088,13 @@ fn writeV2000Block(a: Allocator, out: *std.ArrayList(u8), t: *const Template) Al
         const atom = t.mol.atoms.items[i];
         const c = d.coords[i];
         const sym = atomSymbol(t, i);
-        try out.print(a, "{d:>10.4}{d:>10.4}{d:>10.4} {s:<3} 0{d:>3}  0  0  0  0  0  0  0{d:>3}{d:>3}{d:>3}\n", .{
+        try out.print(a, "{d:>10.4}{d:>10.4}{d:>10.4} {s:<3} 0{d:>3}  0{d:>3}  0  0  0  0  0{d:>3}{d:>3}{d:>3}\n", .{
             c[0],
             c[1],
             c[2],
             sym,
             @as(u8, 0),
+            @as(u32, if (query_props) @intCast(hcountField(t.atoms[i], false)) else 0),
             atom.atom_map,
             t.atoms[i].inversion,
             @as(u8, if (t.atoms[i].exact_change) 1 else 0),
@@ -957,11 +1147,27 @@ fn writeV2000Block(a: Allocator, out: *std.ArrayList(u8), t: *const Template) Al
         for (info.list) |z| try out.print(a, "{s:<4}", .{element.symbol(z)});
         try out.append(a, '\n');
     }
+    if (query_props) {
+        try writeQueryPropertyLines(a, out, t, "RBC");
+        try writeQueryPropertyLines(a, out, t, "SUB");
+        try writeQueryPropertyLines(a, out, t, "UNS");
+    }
     var sg: usize = 0;
     for (t.atoms, 0..) |info, i| {
         if (info.query == null or !info.smartsq or info.is_list) continue;
         sg += 1;
-        try out.print(a, "M  STY  1 {d:>3} DAT\nM  SAL {d:>3}  1 {d:>3}\nM  SED {d:>3} {s}\n", .{ sg, sg, i + 1, sg, try queryText(a, t, i) });
+        try out.print(a, "M  STY  1 {d:>3} DAT\nM  SAL {d:>3}  1 {d:>3}\n", .{ sg, sg, i + 1 });
+        // RDKit only reads the data as a query with the field description.
+        if (query_props) {
+            try out.print(a, "M  SDT {d:>3} {s:<30}T {s:<20}SQ=\n", .{ sg, "SMARTSQ", "" });
+            // Data lines hold 69 characters; longer data continues on
+            // `M  SCD` lines.
+            var data = try queryText(a, t, i);
+            while (data.len > 69) : (data = data[69..]) try out.print(a, "M  SCD {d:>3} {s}\n", .{ sg, data[0..69] });
+            try out.print(a, "M  SED {d:>3} {s}\n", .{ sg, data });
+        } else {
+            try out.print(a, "M  SED {d:>3} {s}\n", .{ sg, try queryText(a, t, i) });
+        }
     }
     try out.appendSlice(a, "M  END\n");
 }
@@ -1017,6 +1223,10 @@ fn writeSigned(a: Allocator, out: *std.ArrayList(u8), v: i32, width: usize) Allo
 }
 
 fn writeV3000Ctab(a: Allocator, out: *std.ArrayList(u8), t: *const Template) Allocator.Error!void {
+    return writeV3000CtabWith(a, out, t, false);
+}
+
+fn writeV3000CtabWith(a: Allocator, out: *std.ArrayList(u8), t: *const Template, query_props: bool) Allocator.Error!void {
     const n = t.mol.numAtoms();
     const nb = t.mol.numBonds();
     const d = try drawing(a, t, false);
@@ -1051,6 +1261,13 @@ fn writeV3000Ctab(a: Allocator, out: *std.ArrayList(u8), t: *const Template) All
         if (info.inversion != 0) try out.print(a, " INVRET={d}", .{info.inversion});
         if (info.exact_change) try out.appendSlice(a, " EXACHG=1");
         if (info.rlabel != 0) try out.print(a, " RGROUPS=(1 {d})", .{info.rlabel});
+        if (query_props) {
+            const h = hcountField(info, true);
+            if (h != 0) try out.print(a, " HCOUNT={d}", .{h});
+            if (info.mdl_rbc != 0) try out.print(a, " RBCNT={d}", .{info.mdl_rbc});
+            if (info.mdl_subst != 0) try out.print(a, " SUBST={d}", .{info.mdl_subst});
+            if (info.mdl_unsat) try out.appendSlice(a, " UNSAT=1");
+        }
         try out.append(a, '\n');
     }
     try out.appendSlice(a, "M  V30 END ATOM\n");

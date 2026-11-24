@@ -204,6 +204,32 @@ const Typed = struct {
 
     /// Everything is allocated in `arena`.
     fn init(arena: Allocator, source: *Mol) Error!Typed {
+        var self = try initAromatic(arena, source);
+        const n = source.numAtoms();
+        @memset(self.types, 0);
+        @memset(self.formal_charges, 0);
+        @memset(self.partial_charges, 0);
+        for (0..n) |i| {
+            const idx: AtomIdx = @intCast(i);
+            if (self.z(idx) != 1) {
+                self.types[i] = self.heavyAtomType(idx);
+                if (self.types[i] == 0) self.valid = false;
+            }
+        }
+        for (0..n) |i| {
+            const idx: AtomIdx = @intCast(i);
+            if (self.z(idx) == 1) {
+                self.types[i] = self.hydrogenType(idx);
+                if (self.types[i] == 0) self.valid = false;
+            }
+        }
+        if (self.valid) self.computeCharges();
+        return self;
+    }
+
+    /// The first half of `init`: the molecule with MMFF's aromaticity, no
+    /// atom types yet.
+    fn initAromatic(arena: Allocator, source: *Mol) Error!Typed {
         const n = source.numAtoms();
         const conjugated = try arena.alloc(bool, source.numBonds());
         stereo.findConjugatedBonds(source, conjugated);
@@ -256,25 +282,6 @@ const Typed = struct {
         try self.setAromaticity(arena);
         self.ring_aromatic = try arena.alloc(bool, rings.len);
         for (rings, 0..) |r, i| self.ring_aromatic[i] = self.isRingAromatic(r);
-
-        @memset(self.types, 0);
-        @memset(self.formal_charges, 0);
-        @memset(self.partial_charges, 0);
-        for (0..n) |i| {
-            const idx: AtomIdx = @intCast(i);
-            if (self.z(idx) != 1) {
-                self.types[i] = self.heavyAtomType(idx);
-                if (self.types[i] == 0) self.valid = false;
-            }
-        }
-        for (0..n) |i| {
-            const idx: AtomIdx = @intCast(i);
-            if (self.z(idx) == 1) {
-                self.types[i] = self.hydrogenType(idx);
-                if (self.types[i] == 0) self.valid = false;
-            }
-        }
-        if (self.valid) self.computeCharges();
         return self;
     }
 
@@ -1729,6 +1736,17 @@ pub const Properties = struct {
 };
 
 /// Whether MMFF has a type for every atom (`MMFFHasAllMoleculeParams`).
+/// MMFF94's aromaticity (`setMMFFAromaticity`, RDKit's
+/// `AROMATICITY_MMFF94`): a copy of the sanitized molecule `source` in a
+/// Kekule structure with the atoms and bonds of MMFF's aromatic rings marked
+/// aromatic. Hydrogen counts are those of the input.
+pub fn aromaticCopy(allocator: Allocator, source: *Mol) Error!Mol {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const typed = try Typed.initAromatic(arena.allocator(), source);
+    return typed.mol.clone(allocator);
+}
+
 pub fn hasAllParams(allocator: Allocator, mol: *Mol) Error!bool {
     var props = try Properties.init(allocator, mol);
     defer props.deinit();
