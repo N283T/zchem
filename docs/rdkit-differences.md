@@ -200,7 +200,15 @@ zchem reads each text as RDKit reads it. `zchem embed` turns one side of a
 marked bond by 180 degrees when distance geometry gave the other
 atropisomer, and rejects conformers whose geometry does not show the mark.
 Serialized molecules keep the marks behind flag 64. `zchem cip` labels them
-M/P (`AtropisomerBond`), see the known gaps.
+M/P (`AtropisomerBond`), and the M/P of an atropisomer serves as an
+auxiliary descriptor for the other units (rules 4a to 5), as in RDKit. As
+there, the digraph of an atropisomer expands the multiple bonds of its
+root like those of any other atom (`d_atropisomerMode`): a tetrahedral
+centre's `>S=O` stays three-ligand, but an aryl end's ortho carbons are
+told apart by the duplicate of the focus that the Kekule double bond back
+to it gives (RP-6306, ZM374979 and `atropWedgeError.mol` of RDKit's test
+files depend on it). All CIP labels of the 116 molecules of those files
+agree with RDKit's labeler.
 
 `scripts/compare_stereo_extended.py --parts atrop` checks this on RDKit's
 atropisomer test files (`Code/GraphMol/FileParsers/test_data/atropisomers`
@@ -551,8 +559,8 @@ Deliberate differences from RDKit:
   the CACTVS set and two of the OpenEye set, all in polyoxometalate clusters
   for which RDKit has no descriptor either. RDKit with a limit of 5 million
   comparisons gives up on one molecule, an iron-sulfur cluster.
-- Axial descriptors (M/P for allenes and atropisomers) are not assigned;
-  RDKit labels atropisomer bonds.
+- Allenes get no axial descriptor (M/P), as in RDKit; atropisomer bonds
+  are labelled (see "Atropisomers").
 
 The descriptors stored in the CCD itself are a weaker oracle than they look.
 Its atom and bond tables (`pdbx_stereo_config`) disagree with zchem on 356
@@ -3257,12 +3265,7 @@ between the atoms' centroids during the optimization.
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
 - CIP descriptors exist for tetrahedral centres, double bonds and
   atropisomers (M/P) only: no descriptors for other geometries (allenes get
-  none in RDKit either). An atropisomer is not used as an auxiliary
-  descriptor for other units, and on 12 of the 184 inputs of
-  `compare_stereo_extended.py --parts atrop` (RP-6306, ZM374979 and
-  `atropWedgeError.mol` of RDKit's test files: ends whose two substituents
-  are told apart only several bonds out) `zchem cip` gives the opposite
-  M/P to RDKit's labeler; not resolved.
+  none in RDKit either).
 - Atropisomers: a mark is relative to the bond lists of the bond's two
   atoms (`atrop.zig`). Copying, hydrogen removal and serialization keep it;
   code that rebuilds a molecule with atoms or bonds removed clears it
