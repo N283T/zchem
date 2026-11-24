@@ -358,3 +358,30 @@ test "small carbon fragments" {
         };
     }
 }
+
+test "recap carries allene marks across a cut at a terminal" {
+    // The ether cut puts a dummy where the oxygen was: O, CH3, H, CH3 in
+    // order of appearance becomes *, CH3, H, CH3 (zchem only: RDKit has no
+    // allene stereo).
+    var recap = try Recap.init(testing.allocator);
+    defer recap.deinit();
+    for ([_][2][]const u8{
+        .{ "c1ccccc1OC(C)=[C@]=CC", "*C(C)=[C@]=CC" },
+        .{ "c1ccccc1OC(C)=[C@@]=CC", "*C(C)=[C@@]=CC" },
+    }) |case| {
+        var m = try root.parseSmiles(testing.allocator, case[0], .{});
+        defer m.deinit();
+        var h = try recap.decompose(testing.allocator, &m, .{});
+        defer h.deinit();
+        const all = try h.allChildren(testing.allocator);
+        defer brics.freeSmiles(testing.allocator, all);
+        var w = try root.parseSmiles(testing.allocator, case[1], .{});
+        defer w.deinit();
+        const want = try root.writeSmiles(testing.allocator, &w, .{});
+        defer testing.allocator.free(want);
+        var found = false;
+        for (all) |t| found = found or std.mem.eql(u8, t, want);
+        errdefer for (all) |t| std.debug.print("{s}\n", .{t});
+        try testing.expect(found);
+    }
+}

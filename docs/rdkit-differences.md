@@ -125,6 +125,17 @@ ChemDraw draw it; or 3D coordinates), CXSMILES coordinates and `zchem embed`
 field minimization, a torsion restraint that keeps the terminals at right
 angles, since neither UFF nor MMFF has a term for that) all handle it.
 
+The mark is relative to the bond lists of the terminals, so code that
+changes a terminal's substituents expresses it again for the result
+(`allene.carryMarks`, `allene.carriedTag`): hydrogen removal and addition,
+reaction products (and through them the normalizer, BRICS and RECAP),
+`fragmentOnBonds`, scaffolds, the R-group and MMP tools. A dummy atom at a
+cut, a hydrogen left by a removed substituent, or a template atom that
+replaces one takes the place of what it replaces; a terminal has no other
+place for it. The mark is dropped only when a terminal keeps neither of its
+substituents and nothing says which new one stands for which old one (a
+reaction template that replaces both).
+
 So for an allene with a mark zchem's canonical SMILES carries `[C@]` or
 `[C@@]` where RDKit's has none; RDKit reads zchem's output back as the same
 graph. A 3D structure of an allene, like that of a tetrahedral centre, always
@@ -3280,12 +3291,7 @@ between the atoms' centroids during the optimization.
   are not supported: the bond's atoms leave the group and the mark counts
   as absolute. 2D depictions (`zchem depict`, SVG) draw no atropisomer
   wedges.
-- An allene mark is relative to the bond lists of its terminals. Hydrogen
-  removal and addition and reaction products (`reaction.zig`, which the
-  normalizer uses too) keep it in step; other code that cuts bonds at a
-  terminal or rebuilds its bond list (fragmentation, BRICS and RECAP,
-  scaffolds, R-group and MMP tools) does not, and can leave a wrong mark.
-  The `zchem cip` command reads SMILES only.
+- The `zchem cip` command reads SMILES only.
 - Reaction SMILES are not parsed (reaction SMARTS are, see "Reactions"). Of
   the CXSMILES extensions, query features, link nodes, S-groups and hydrogen
   bonds are refused, and atom labels and values skipped (see "CXSMILES and

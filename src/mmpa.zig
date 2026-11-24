@@ -461,3 +461,40 @@ test "too many cut bonds" {
     defer res.deinit();
     try testing.expectEqual(@as(usize, 0), res.items.len);
 }
+
+test "fragmentation keeps allene configurations" {
+    const a = testing.allocator;
+    // In order of appearance the input is O, CH3, H, CH3 around the axis;
+    // the core below has the dummies of the second CH3, the H, the first
+    // CH3 and O, the reverse order, an even permutation. Two dummies on
+    // one terminal, each standing in for its own neighbour.
+    var m = try root.parseSmiles(a, "c1ccccc1OC(C)=[C@]=CC", .{});
+    defer m.deinit();
+    var res = try fragmentMol(a, &m, .{});
+    defer res.deinit();
+    const want = [_][2][]const u8{
+        .{ "[*:1]C=[C@]=C([*:2])[*:3]", "[*:1]C.[*:2]C.[*:3]Oc1ccccc1" },
+        .{ "[*:1]C=[C@@]=C([*:2])C", "[*:1]C.[*:2]Oc1ccccc1" },
+        .{ "", "[*:1]C.[*:1]C(=[C@@]=CC)Oc1ccccc1" },
+    };
+    for (want) |w| {
+        const core: ?[]u8 = if (w[0].len == 0) null else try canonical(a, w[0]);
+        defer if (core) |c| a.free(c);
+        const chains = try canonical(a, w[1]);
+        defer a.free(chains);
+        var found = false;
+        for (res.items) |f| {
+            if ((f.core == null) != (core == null)) continue;
+            if (f.core) |c| if (!std.mem.eql(u8, c, core.?)) continue;
+            found = found or std.mem.eql(u8, f.chains, chains);
+        }
+        errdefer std.debug.print("missing {s} {s}\n", .{ w[0], w[1] });
+        try testing.expect(found);
+    }
+}
+
+fn canonical(a: Allocator, smiles: []const u8) ![]u8 {
+    var m = try root.parseSmiles(a, smiles, .{});
+    defer m.deinit();
+    return smiles_writer.write(a, &m, .{});
+}

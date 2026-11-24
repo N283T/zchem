@@ -521,6 +521,10 @@ test "brics decompose" {
     try expectDecompose(&brics, "CCCOCc1cc(c2ncccc2)ccc1", .{ .single_pass = true }, &.{ "CCCOCc1cccc(-c2ccccn2)c1", "[14*]c1ccccn1", "[16*]c1cccc(-c2ccccn2)c1", "[16*]c1cccc(COCCC)c1", "[3*]OCCC", "[3*]OCc1cccc(-c2ccccn2)c1", "[4*]CCC", "[4*]Cc1cccc(-c2ccccn2)c1", "[8*]COCCC" });
     try expectDecompose(&brics, "CNC(=O)C1=NC=CC(OC2=CC=C(NC(=O)NC3=CC(=C(Cl)C=C3)C(F)(F)F)C=C2)=C1", .{}, &.{ "[1*]C([1*])=O", "[1*]C([6*])=O", "[14*]c1cc([16*])ccn1", "[16*]c1ccc(Cl)c([16*])c1", "[16*]c1ccc([16*])cc1", "[3*]O[3*]", "[5*]NC", "[5*]N[5*]", "[8*]C(F)(F)F" });
     try expectDecompose(&brics, "CC=CC", .{}, &.{"[7*]CC"});
+    // Allene marks stay with the configuration (zchem only: RDKit has no
+    // allene stereo).
+    try expectDecompose(&brics, "c1ccccc1OC(C)=[C@]=CC", .{}, &.{ "[16*]c1ccccc1", "[3*]OC(C)=[C@]=CC" });
+    try expectDecompose(&brics, "CCOC(c1ccccc1)=[C@@]=CC", .{}, &.{ "[3*]OC(=[C@@]=CC)c1ccccc1", "[4*]CC" });
     try expectDecompose(&brics, "C[C@H](N)C(=O)OCc1ccccc1", .{}, &.{ "[1*]C(=O)[C@H](C)N", "[16*]c1ccccc1", "[3*]O[3*]", "[4*]C[8*]" });
     // No BRICS bond: the molecule itself; ring bonds are never cut.
     try expectDecompose(&brics, "O=C1NCCC1", .{}, &.{"O=C1CCCN1"});

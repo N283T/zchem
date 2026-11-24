@@ -37,6 +37,7 @@ const query_mod = @import("query.zig");
 const substructure = @import("substructure.zig");
 const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
+const allene = @import("allene.zig");
 const canon = @import("canon.zig");
 const smiles_writer = @import("smiles_writer.zig");
 
@@ -184,6 +185,14 @@ pub fn extract(allocator: Allocator, mol: *const Mol, keep: []const bool, drop_b
     }
     // A cut double bond cannot keep its geometry.
     for (cut_bond) |cb| out.bonds.items[cb].stereo = .none;
+    // Allene marks refer to the terminals' substituents in bond-list
+    // order; a lost one leaves its place to the hydrogen.
+    {
+        const stand_ins = try allocator.alloc(allene.Replacement, cuts.len);
+        defer allocator.free(stand_ins);
+        for (cuts, dummies, stand_ins) |c, d, *r| r.* = .{ .end = c.atom, .nbr = mol.bonds.items[c.bond].other(c.atom), .atom = d };
+        allene.carryMarks(mol, &out, map, stand_ins);
+    }
 
     if (mol.coords) |coords| {
         const pos = try allocator.alloc(mol_mod.Coord, out.numAtoms());
@@ -772,6 +781,10 @@ fn replaceMatches(allocator: Allocator, mol: *Mol, raw: *const substructure.Matc
     @memset(keep, true);
     for (0..n) |i| keep[i] = !remove[i];
     var edited = try extract(allocator, &work, keep, null, &.{});
+    // The replacement's connection point takes the place of the first
+    // matched atom at an allene terminal; `extract` saw the terminal with
+    // both bonds and could not carry the mark.
+    allene.carryMarks(mol, &edited.mol, edited.map[0..n], &.{});
     var out = edited.takeMol();
     errdefer out.deinit();
     try finish(allocator, &out);
@@ -947,4 +960,35 @@ test "replace substructs" {
     }
     try testing.expectEqual(@as(usize, 1), all.len);
     try expectSmiles(&all[0], "NC(=O)CCC(N)=O");
+}
+
+test "allene marks follow their terminals' substituents" {
+    const a = testing.allocator;
+    // The configurations below are written in order of appearance, the
+    // new substituent (or hydrogen) where the old one was.
+    // `[H]C(C)=[C@]=CC` is `CC=[C@@]=CC`.
+    var m = try root.parseSmiles(a, "OC(C)=[C@]=CC", .{});
+    defer m.deinit();
+    var q = try root.parseSmarts(a, "[OH]", .{});
+    defer q.deinit();
+    var del = try deleteSubstructs(a, &m, &q, .{});
+    defer del.deinit();
+    try expectSmiles(&del, "CC=[C@@]=CC");
+    var core = (try replaceCore(a, &m, &q, .{})).?;
+    defer core.deinit();
+    try expectSmiles(&core, "[1*]C(C)=[C@]=CC");
+    var rep = try root.parseSmiles(a, "N", .{});
+    defer rep.deinit();
+    const replaced = try replaceSubstructs(a, &m, &q, &rep, .{});
+    defer {
+        for (replaced) |*p| p.deinit();
+        a.free(replaced);
+    }
+    try expectSmiles(&replaced[0], "NC(C)=[C@]=CC");
+    // A substituent that is not first in the terminal's list.
+    var m2 = try root.parseSmiles(a, "CC(O)=[C@]=CC", .{});
+    defer m2.deinit();
+    var del2 = try deleteSubstructs(a, &m2, &q, .{});
+    defer del2.deinit();
+    try expectSmiles(&del2, "CC=[C@]=CC");
 }

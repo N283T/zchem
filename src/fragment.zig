@@ -28,6 +28,7 @@ const valence = @import("valence.zig");
 const hydrogens = @import("hydrogens.zig");
 const sanitize_mod = @import("sanitize.zig");
 const stereo = @import("stereo.zig");
+const allene = @import("allene.zig");
 const smiles_writer = @import("smiles_writer.zig");
 
 const Mol = mol_mod.Mol;
@@ -71,6 +72,7 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
 
     if (!options.add_dummies) {
         try removeBonds(allocator, &out, bonds);
+        allene.carryMarks(mol, &out, null, &.{});
         valence.update(&out, false, null) catch {};
         return out;
     }
@@ -82,6 +84,8 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
     defer if (old_coords) |c| allocator.free(c);
     var new_coords: std.ArrayList(mol_mod.Coord) = .empty;
     defer new_coords.deinit(allocator);
+    var stand_ins: std.ArrayList(allene.Replacement) = .empty;
+    defer stand_ins.deinit(allocator);
     if (old_coords) |c| try new_coords.appendSlice(allocator, c);
 
     for (bonds, 0..) |bi, i| {
@@ -96,6 +100,10 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
         const for_begin = try out.addAtom(.{ .atomic_num = 0, .isotope = labels[0] });
         const for_end = try out.addAtom(.{ .atomic_num = 0, .isotope = labels[1] });
         if (old_coords) |c| try new_coords.appendSlice(allocator, &.{ c[begin], c[end] });
+        try stand_ins.appendSlice(allocator, &.{
+            .{ .end = begin, .nbr = end, .atom = for_end },
+            .{ .end = end, .nbr = begin, .atom = for_begin },
+        });
 
         // The cut bond becomes begin-for_end and keeps its place in
         // `begin`'s list; a new bond for_begin-end takes its place in
@@ -144,6 +152,10 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
         std.mem.sort(BondIdx, items, {}, std.sort.asc(BondIdx));
         if (inversions % 2 == 1) atom.chiral_tag = atom.chiral_tag.flipped();
     }
+    // Allene marks refer to the terminals' bond lists, which the sorting
+    // (or a lost neighbour) changes; the dummy or hydrogen stands where the
+    // partner was.
+    allene.carryMarks(mol, &out, null, stand_ins.items);
     valence.update(&out, false, null) catch {};
     return out;
 }
@@ -352,4 +364,27 @@ test "fragment on bonds does not depend on atom order" {
     }
     defer for (texts) |t| testing.allocator.free(t);
     try testing.expectEqualStrings(texts[0], texts[1]);
+}
+
+test "fragment on bonds keeps allene configurations" {
+    // The dummy (or the hydrogen) takes the place of the partner, so the
+    // configuration written in order of appearance stays the same. The
+    // cut bond comes first in the terminal's bond list here, and is put
+    // last when the lists are sorted.
+    const a = try cutAndWrite("OCC(C)=[C@]=CC", &.{.{ 1, 2 }}, .{});
+    defer testing.allocator.free(a);
+    try expectCanonical(a, "OC[2*].[1*]C(C)=[C@]=CC");
+    const b = try cutAndWrite("OCC(C)=[C@@]=CC", &.{.{ 1, 2 }}, .{});
+    defer testing.allocator.free(b);
+    try expectCanonical(b, "OC[2*].[1*]C(C)=[C@@]=CC");
+    const c = try cutAndWrite("OCC(C)=[C@]=CC", &.{.{ 1, 2 }}, .{ .add_dummies = false });
+    defer testing.allocator.free(c);
+    try expectCanonical(c, "OC.[H]C(C)=[C@]=CC");
+    const d = try cutAndWrite("CC(CO)=[C@]=CC", &.{.{ 1, 2 }}, .{ .add_dummies = false });
+    defer testing.allocator.free(d);
+    try expectCanonical(d, "OC.CC([H])=[C@]=CC");
+    // Both substituents of a terminal cut: each dummy stands for its own.
+    const e = try cutAndWrite("FC(Cl)=[C@]=CC", &.{ .{ 0, 1 }, .{ 1, 2 } }, .{});
+    defer testing.allocator.free(e);
+    try expectCanonical(e, "F[1*].Cl[1*].*C([2*])=[C@]=CC");
 }

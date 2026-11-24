@@ -20,6 +20,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
+const allene = @import("allene.zig");
 const hydrogens = @import("hydrogens.zig");
 
 const Mol = mol_mod.Mol;
@@ -37,7 +38,7 @@ pub fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool)
     const map = try allocator.alloc(AtomIdx, mol.numAtoms());
     defer allocator.free(map);
     for (mol.atoms.items, 0..) |a, i| {
-        if (!remove[i]) map[i] = try out.addAtom(a);
+        map[i] = if (remove[i]) mol_mod.removed_atom else try out.addAtom(a);
     }
     for (mol.bonds.items, 0..) |b, bi| {
         if (remove[b.begin] or remove[b.end]) continue;
@@ -73,6 +74,9 @@ pub fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool)
         // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
         out.bonds.items[nb].atrop = .none;
     }
+    // Allene marks refer to the terminals' substituents in bond-list
+    // order; a removed one leaves its place to the hydrogen.
+    allene.carryMarks(mol, &out, map, &.{});
     if (mol.coords) |coords| {
         const kept = try allocator.alloc(mol_mod.Coord, out.numAtoms());
         for (coords, 0..) |c, i| {
@@ -85,9 +89,6 @@ pub fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool)
     // `removeAtom` leaves them; `stereo.cleanup` later drops the members
     // that are no longer centres.
     if (mol.stereo_groups.items.len > 0) {
-        for (map, remove) |*m, r| {
-            if (r) m.* = mol_mod.removed_atom;
-        }
         for (mol.stereo_groups.items) |g| try out.addStereoGroup(g.kind, g.id, g.atoms);
         try out.remapStereoGroups(map);
     }
@@ -318,6 +319,11 @@ test "murcko scaffold" {
     try expectScaffold("C[C@H]1CCCC[C@@H]1O", "C1CCCCC1", false);
     try expectScaffold("C[C@]12CCCC[C@@]1(C)CCCC2", "C1CCC2CCCCC2C1", false);
     try expectScaffold("C1[C@](Cl)(F)O1", "C1CO1", false);
+    // An allene in a linker keeps its configuration, the hydrogen in the
+    // place of the removed substituent.
+    try expectScaffold("OCC(c1ccccc1)=[C@]=CC1CC1", "[H]C(c1ccccc1)=[C@]=CC1CC1", false);
+    try expectScaffold("OCC(c1ccccc1)=[C@@]=CC1CC1", "[H]C(c1ccccc1)=[C@@]=CC1CC1", false);
+    try expectScaffold("c1ccccc1C(CO)=[C@]=CC1CC1", "c1ccccc1C([H])=[C@]=CC1CC1", false);
 }
 
 test "generic scaffold" {
