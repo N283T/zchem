@@ -255,6 +255,11 @@ instead of copying it.
   Tanimoto, Dice or Tversky similarity with popcount bounds, multi-threaded,
   and substructure screening with pattern fingerprints; see
   [docs/fpindex.md](docs/fpindex.md)
+- Molecular formulas and mass spectrometry (`zchem.formula`,
+  `zchem.isotope_pattern`, `zchem.adduct`, `zchem.formula_search`;
+  `zchem formula`, `isotopes`, `adducts`, `formula-search`): masses, RDBE,
+  isotope patterns, adducts and formulas for an accurate mass; see
+  [docs/mass-spec.md](docs/mass-spec.md)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
