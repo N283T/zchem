@@ -34,6 +34,7 @@ pub const rings = @import("rings.zig");
 pub const kekulize = @import("kekulize.zig");
 pub const aromaticity = @import("aromaticity.zig");
 pub const aromaticity_models = @import("aromaticity_models.zig");
+pub const graph = @import("graph.zig");
 pub const canon = @import("canon.zig");
 pub const stereo = @import("stereo.zig");
 pub const hydrogens = @import("hydrogens.zig");

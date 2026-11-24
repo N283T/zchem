@@ -70,7 +70,16 @@ and excerpts); read the diff afterwards.
 - `src/valence.zig` — explicit/implicit valence, radicals
 - `src/rings.zig` — ring perception (relevant cycles, SSSR subset)
 - `src/kekulize.zig` — kekulization by graph matching
-- `src/aromaticity.zig` — RDKit default aromaticity model
+- `src/aromaticity.zig` — RDKit default aromaticity model (`Rules` select
+  the simple and MDL variants for `perceiveWith`)
+- `src/aromaticity_models.zig` — `apply(mol, .simple|.mdl|.mmff94|.rdkit)`
+  re-perceives a sanitized molecule in place (RDKit's `SetAromaticity`),
+  `kekulize` clears the flags; readers still use the default model
+- `src/graph.zig` — adjacency, distance (topological, bond-order, 3D) and
+  Laplacian matrices, shortest path, paths, subgraphs, atom environments,
+  `pathToSubmol`, components, ring accessors per ring set, symmetry classes,
+  automorphisms and orbits, `renumberAtoms`; CLI in `src/cli_graph.zig`
+  (`zchem aromaticity`, `zchem graph`)
 - `src/canon.zig` — canonical ranking, symmetry classes, stereo certificate
 - `src/stereo.zig` — stereo perception and clean-up
 - `src/allene.zig` — allene (even cumulene) axes: the tag on the middle
@@ -411,6 +420,9 @@ and excerpts); read the diff afterwards.
   `src/fingerprint_maccs.zig` — RDKit's pattern fingerprint (substructure
   screening), its hashed-subgraph fingerprint and MACCS keys, exported as
   `fingerprint.pattern`, `fingerprint.rdkit` and `fingerprint.maccs`
+- `scripts/compare_aromaticity_graph.py` — aromaticity models, distance
+  matrices, paths, subgraphs, environments, symmetry classes and
+  automorphisms against RDKit
 - `scripts/compare_scaffold.py` — Murcko and generic scaffolds against RDKit
   (the oracle is RDKit 2025.9.1 because 2026.09.2's `MurckoDecompose` raises)
 - `scripts/compare_molhash.py` — `molhash`, `reghash` and JSON against RDKit:
