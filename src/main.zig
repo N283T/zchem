@@ -34,6 +34,9 @@ const usage_text =
     \\  zchem rules [FILE]
     \\  zchem sascore [FILE]
     \\  zchem desc3d [--no-masses] [FILE.sdf]
+    \\  zchem desc3d-vec --type T [options] [FILE]
+    \\  zchem sasa [--probe R] [--per-atom] [FILE.sdf]
+    \\  zchem dclv [--probe R] [FILE.sdf]
     \\  zchem rms [options] REF.sdf PROBE.sdf
     \\  zchem tfd [options] REF.sdf [PROBE.sdf]
     \\  zchem align --o3a|--crippen [options] REF.sdf PROBE.sdf
@@ -170,6 +173,9 @@ const usage_text =
     \\           spherocity index, PBF) as a tab-separated table with a
     \\           header line. Hydrogens count when they are atoms;
     \\           --no-masses weighs every atom 1.
+    \\  desc3d-vec, sasa, dclv  RDKit's 3D descriptor vectors, solvent
+    \\           accessible surface area and double cubic lattice volume of
+    \\           an SD file; see `zchem desc3d-vec --help`.
     \\  tfd      Torsion fingerprint deviation (RDKit's TorsionFingerprints):
     \\           with two SD files, the TFD between their records pair by
     \\           pair, then a tab and the probe's name; with one, the
@@ -762,6 +768,9 @@ fn run(init: std.process.Init) !u8 {
     for ([_][]const u8{ "formula", "isotopes", "adducts", "formula-search" }) |ms| {
         if (std.mem.eql(u8, name, ms)) return @import("cli_ms.zig").run(init, name, args[2..], stdout, stderr);
     }
+    if (std.mem.eql(u8, name, "desc3d-vec")) return @import("cli_desc3d_more.zig").vec(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "sasa")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, false);
+    if (std.mem.eql(u8, name, "dclv")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, true);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {
