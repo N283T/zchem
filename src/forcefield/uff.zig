@@ -18,6 +18,7 @@ const stereo = @import("../stereo.zig");
 const topological = @import("../topological.zig");
 const params_mod = @import("uff_params.zig");
 const bfgs = @import("bfgs.zig");
+const constraints_mod = @import("constraints.zig");
 /// Platform-independent sin, cos, exp and log: see `detmath.zig`.
 const dm = @import("detmath.zig");
 
@@ -247,9 +248,11 @@ pub const Terms = struct {
     torsion: f64 = 0,
     inversion: f64 = 0,
     vdw: f64 = 0,
+    /// The constraints added to the field.
+    constraint: f64 = 0,
 
     pub fn total(self: Terms) f64 {
-        return self.bond + self.angle + self.torsion + self.inversion + self.vdw;
+        return self.bond + self.angle + self.torsion + self.inversion + self.vdw + self.constraint;
     }
 };
 
@@ -296,6 +299,9 @@ pub const ForceField = struct {
     torsions: []TorsionTerm,
     inversions: []InversionTerm,
     vdw: []VdwTerm,
+    /// Extra terms: distance, angle, torsion and position constraints and
+    /// fixed atoms (`constraints.Set`). Empty unless a caller adds some.
+    constraints: constraints_mod.Set = .{},
 
     /// Builds the field for `mol` at its coordinates (which choose the van
     /// der Waals pairs and the axes of trigonal bipyramids).
@@ -575,6 +581,7 @@ pub const ForceField = struct {
         self.allocator.free(self.torsions);
         self.allocator.free(self.inversions);
         self.allocator.free(self.vdw);
+        self.constraints.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -608,6 +615,7 @@ pub const ForceField = struct {
             const r6 = r * r * r * r * r * r;
             t.vdw += v.depth * (r6 * r6 - 2.0 * r6);
         }
+        t.constraint = self.constraints.energy(pos);
         return t;
     }
 
@@ -652,6 +660,7 @@ pub const ForceField = struct {
             addTo(grad, v.i, g);
             addTo(grad, v.j, scale(g, -1.0));
         }
+        self.constraints.addGradient(pos, grad);
     }
 
     /// Minimizes the energy from `pos`, in place.

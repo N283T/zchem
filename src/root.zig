@@ -73,6 +73,12 @@ pub const reaction_enumerate = @import("reaction_enumerate.zig");
 pub const scaffold = @import("scaffold.zig");
 /// Scaffold networks (RDKit's `rdScaffoldNetwork`).
 pub const scaffold_network = @import("scaffold_network.zig");
+/// Scaffold trees (Schuffenhauer et al. 2007; ScaffoldGraph's rules).
+pub const scaffold_tree = @import("scaffold_tree.zig");
+/// Ring systems and Cremer-Pople ring puckering.
+pub const ring_analysis = @import("ring_analysis.zig");
+/// Functional groups after Ertl (2017), RDKit's `Contrib/IFG`.
+pub const functional_groups = @import("functional_groups.zig");
 pub const topological = @import("topological.zig");
 pub const qed = @import("qed.zig");
 pub const gasteiger = @import("gasteiger.zig");
@@ -84,18 +90,30 @@ pub const mcs = @import("mcs.zig");
 pub const diversity = @import("diversity.zig");
 pub const filter_catalog = @import("filter_catalog.zig");
 pub const sascore = @import("sascore.zig");
+pub const npscore = @import("npscore.zig");
+pub const property_models = @import("property_models.zig");
+pub const bottcher = @import("bottcher.zig");
 pub const rules = @import("rules.zig");
 pub const features = @import("features.zig");
+pub const featmap = @import("featmap.zig");
+pub const pharm3d = @import("pharm3d.zig");
 /// Superposition and RMSD (`align.zig`; `align` is a keyword).
 pub const alignment = @import("align.zig");
 pub const small_eigen = @import("small_eigen.zig");
 pub const descriptors3d = @import("descriptors3d.zig");
+pub const descriptors3d_vectors = @import("descriptors3d_vectors.zig");
+pub const autocorr2d = @import("autocorr2d.zig");
+pub const sasa = @import("sasa.zig");
+pub const dclv = @import("dclv.zig");
 pub const determine_bonds = @import("determine_bonds.zig");
 pub const xyz = @import("xyz.zig");
 pub const mol2 = @import("mol2.zig");
 pub const pdb = @import("pdb.zig");
 /// Torsion fingerprints and TFD (`TorsionFingerprints.py`).
 pub const tfd = @import("tfd.zig");
+/// Conformer ensembles: RMSD and TFD matrices, clustering, Boltzmann
+/// weights, torsion scans, rotor search (`conformers.zig`).
+pub const conformers = @import("conformers.zig");
 /// Open3DAlign (`O3AAlignMolecules.cpp`).
 pub const o3a = @import("o3a.zig");
 pub const fragment = @import("fragment.zig");
@@ -139,6 +157,14 @@ pub const parallel = @import("parallel.zig");
 /// On-disk fingerprint index for Tanimoto, Dice and Tversky searches
 /// (threshold and k-nearest) and substructure screening.
 pub const fpindex = @import("fpindex.zig");
+/// Molecular formulas with masses, RDBE and composition.
+pub const formula = @import("formula.zig");
+/// Isotope patterns of formulas (fine structure and centroided).
+pub const isotope_pattern = @import("isotope_pattern.zig");
+/// Mass spectrometry adducts (`[M+H]+`) applied to formulas.
+pub const adduct = @import("adduct.zig");
+/// Candidate formulas for an accurate mass, with the Seven Golden Rules.
+pub const formula_search = @import("formula_search.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

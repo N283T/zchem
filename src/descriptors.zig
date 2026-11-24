@@ -417,6 +417,22 @@ pub fn rotatableBondCount(mol: *Mol) Allocator.Error!u32 {
     return n;
 }
 
+/// The bonds `rotatableBondCount` counts, in bond order. The molecule must
+/// not have hydrogens as atoms (their degree would hide terminal atoms); see
+/// `conformers.rotors` for one that has. The caller owns the slice.
+pub fn rotatableBonds(allocator: Allocator, mol: *Mol) Allocator.Error![]mol_mod.BondIdx {
+    const info = try mol.ringInfo();
+    var out: std.ArrayList(mol_mod.BondIdx) = .empty;
+    errdefer out.deinit(allocator);
+    for (mol.bonds.items, 0..) |b, i| {
+        if (!isDefaultBond(b) or info.isBondInRing(@intCast(i))) continue;
+        if (isRotorBlocker(mol, b.begin) or isRotorBlocker(mol, b.end)) continue;
+        if (isInAmideBond(mol, info, b.begin) and isInAmideBond(mol, info, b.end)) continue;
+        try out.append(allocator, @intCast(i));
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 // ---------------------------------------------------------------------------
 // Stereo.
 
