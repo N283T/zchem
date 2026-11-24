@@ -139,6 +139,12 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   `Reaction.cpp`, `ReactionUtils.cpp`, `ReactionRunner.cpp`; Copyright (c)
   2007-2023, Novartis Institutes for BioMedical Research Inc. and other
   RDKit contributors, distributed under the same three-clause BSD terms).
+- `src/molfile_query.zig` builds query molecules from Mol blocks as
+  `MolFileParser.cpp`, `MolSGroupParsing.cpp` and `QueryOps.cpp` of
+  `Code/GraphMol` do (generic atom definitions, ring bond, substitution,
+  unsaturation and hydrogen-count queries); `src/generic_groups.zig` lists
+  the labels of `Code/GraphMol/GenericGroups/GenericGroups.h` (same
+  three-clause BSD terms).
 - `src/reaction_mdl.zig`, `src/reaction_utils.zig`,
   `src/reaction_fingerprint.zig` and `src/reaction_enumerate.zig` port
   RDKit's `MDLParser.cpp`, `ReactionWriter.cpp`, `ReactionUtils.cpp`,

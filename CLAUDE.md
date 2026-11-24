@@ -477,7 +477,15 @@ and excerpts); read the diff afterwards.
   written as `ReactionToSmarts` / `ReactionToSmiles`; `compile` gives a
   `reaction.Reaction` (SMARTS reactions compile from their own text)
 - `src/reaction_mdl.zig` — RXN blocks (V2000, V3000) and RD files, after
-  RDKit's `MDLParser.cpp` and `ReactionWriter.cpp`
+  RDKit's `MDLParser.cpp` and `ReactionWriter.cpp`; also reads and writes
+  the Mol blocks of `molfile_query.zig` (`parseQueryMolBlock`,
+  `writeQueryMolBlock`)
+- `src/molfile_query.zig` — query Mol blocks (`parseQuery`, `write`): MDL
+  query features as RDKit's `MolFromMolBlock` builds them; CLI in
+  `src/cli_query.zig` (`zchem match --query-mol`, `zchem smarts
+  --from-mol`); `scripts/compare_query_features.py` is the differential test.
+  `molfile.ParseOptions.query_features = .lenient` reads such files as
+  molecules (dummy atoms, zero-order bonds)
 - `src/reaction_utils.zig` — `RemoveUnmapped*Templates`,
   `RemoveAgentTemplates`, `getReactingAtoms`, template matching
   (`IsMoleculeReactant/ProductOfReaction`, `HasReactionSubstructMatch`),

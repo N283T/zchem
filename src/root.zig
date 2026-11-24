@@ -43,6 +43,9 @@ pub const depict = @import("depict.zig");
 pub const depict_align = @import("depict_align.zig");
 pub const molfile = @import("molfile.zig");
 pub const sdf = @import("sdf.zig");
+/// Query molecules from Mol blocks and back (`molfile_query.zig`).
+pub const molfile_query = @import("molfile_query.zig");
+pub const generic_groups = @import("generic_groups.zig");
 pub const query = @import("query.zig");
 pub const smarts = @import("smarts.zig");
 pub const smarts_writer = @import("smarts_writer.zig");
