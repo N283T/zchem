@@ -733,6 +733,13 @@ pub fn atropWedgeCandidates(mol: *const Mol, wedges: []const Wedge, bi: BondIdx,
                 if (ob.atrop != .none) cost += 100;
             }
             if (mol.atoms.items[s].chiral_tag != .none) cost += 50;
+            // RDKit's `getBondDir` also takes a wedge whose narrow end is
+            // at the far atom: one on a bond to an end of another marked
+            // bond (the middle ring of a terphenyl) would change RDKit's
+            // reading of that bond too.
+            for (mol.bondsOf(s)) |obi| {
+                if (obi != sb and mol.bonds.items[obi].atrop != .none) cost += 200;
+            }
             cost += 10 * mol.degree(s);
             out[n] = .{ .bond = sb, .end = end, .end_index = @intCast(k), .sub_index = @intCast(j), .cost = cost, .tie = 0 };
             if (rank) |r| out[n].tie = @as(u64, r[end]) << 32 | r[s];
