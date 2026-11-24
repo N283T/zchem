@@ -64,6 +64,8 @@ as relevant.
 - `src/aromaticity.zig` — RDKit default aromaticity model
 - `src/canon.zig` — canonical ranking, symmetry classes, stereo certificate
 - `src/stereo.zig` — stereo perception and clean-up
+- `src/allene.zig` — allene (even cumulene) axes: the tag on the middle
+  atom, its reference order, reading it from positions
 - `src/hydrogens.zig` — explicit hydrogen removal, and `addHs`, which turns
   the hydrogen counts of a molecule into atoms
 - `src/forcefield.zig`, `src/forcefield/uff.zig` — UFF as RDKit implements
