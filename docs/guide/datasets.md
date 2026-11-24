@@ -10,10 +10,11 @@ the validation are in [docs/dataset-tools.md](../dataset-tools.md).
 
 All of these read a SMILES file with one molecule per line. The text after the
 SMILES is kept with the line; where an option takes a column, 1 is the SMILES
-and 2 the first field after it. Fields are separated by white space, so an
-empty tab-separated field shifts the columns after it (`zchem esol` and
-`efficiency` split on tabs only). A line that cannot be read is reported on
-standard error and left out, and the exit status is 2.
+and 2 the first field after it. When a line contains a TAB, its fields are
+separated by TABs and an empty field keeps its place (as `zchem esol` and
+`efficiency` read them); otherwise runs of blanks separate them. A line that
+cannot be read is reported on standard error and left out, and the exit
+status is 2.
 
 The example files here are a small messy set, `dataset_messy.smi` (a sodium
 salt, a stereoisomer pair, a duplicate, a line that is not SMILES, a mercury
@@ -178,6 +179,12 @@ CC(=O)Nc1ccc(O)cc1	paracetamol	1877	valid
 OC(=O)c1ccccc1O	salicylic_acid	1838	train
 CCO	ethanol	1000	train
 zchem split: time, 6 molecules, train 3, valid 2, test 1
+$ printf 'CCO\ta\t1\nCCC\t\t3\nCCCC\tb\t2\nCCCCC\tc\t4\n' | zchem split --method time --column 3 --frac 0.5,0.5 --assign -
+CCO	a	1	train
+CCC		3	test
+CCCC	b	2	train
+CCCCC	c	4	test
+zchem split: time, 4 molecules, train 2, test 2
 $ zchem split --method cluster --cutoff 0.6 --folds 2 --assign - drugs.smi
 CC(=O)Oc1ccccc1C(=O)O aspirin	0
 Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine	0

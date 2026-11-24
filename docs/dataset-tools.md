@@ -9,7 +9,10 @@ A small toolkit for preparing molecule datasets: featurization into matrices
 
 Input files are SMILES files: one molecule per line, the text after the
 SMILES (separated by white space) is the name and, for the tools that take a
-column, further fields. CXSMILES blocks are read. `-` or no file is standard
+column, further fields. Column 1 is the SMILES. When a line contains a TAB,
+its fields are separated by TABs and an empty field counts (`CCC<TAB><TAB>3`
+has `3` in column 3); otherwise they are separated by runs of blanks.
+CXSMILES blocks are read. `-` or no file is standard
 input.
 
 ## featurize

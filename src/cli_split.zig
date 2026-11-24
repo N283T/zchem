@@ -28,7 +28,9 @@ pub const usage_text =
     \\                  scaffold-balanced, cluster, stratified)
     \\  --seed S        Seed (default 0)
     \\  --column N      The column (1 is the SMILES, 2 the first field after
-    \\                  it, ...) that stratified and time read
+    \\                  it, ...) that stratified and time read; on a line
+    \\                  with a TAB, fields are separated by TABs (an empty
+    \\                  field counts), otherwise by runs of blanks
     \\  --classes       stratified: the column holds labels, not numbers
     \\                  (otherwise labels are recognised by there being at
     \\                  most 20 distinct numbers)

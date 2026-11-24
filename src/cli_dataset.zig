@@ -21,7 +21,9 @@ pub const usage_text =
     \\  zchem dataset stats [--descriptors A,B,...] [FILE.smi]
     \\
     \\Input is a SMILES file: one molecule per line, the text after it is kept
-    \\(a name, columns); "-" or no file is standard input. Output goes to
+    \\(a name, columns); "-" or no file is standard input. Column 1 is the
+    \\SMILES; on a line with a TAB, columns are separated by TABs (an empty
+    \\field counts), otherwise by runs of blanks. Output goes to
     \\standard output, or to the file of -o. Lines that cannot be read are
     \\reported on standard error and left out (exit status 2). Every command
     \\also takes --threads N (0: one per CPU, the default), --smiles-dialect D
