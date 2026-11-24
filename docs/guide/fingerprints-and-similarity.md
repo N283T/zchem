@@ -19,15 +19,15 @@ lists the set bits and `--format counts` writes the unfolded counts as
 
 ```console
 $ zchem fp --size 64 drugs.smi | head -3
-a72dc30092808432 aspirin
-0b84030893341807 caffeine
-3284630e9202d02c ibuprofen
+a72dc30092808432	aspirin
+0b84030893341807	caffeine
+3284630e9202d02c	ibuprofen
 $ zchem fp --size 64 --format bits drugs.smi | head -3
-0,1,2,5,7,8,10,11,13,16,17,22,23,33,36,39,47,50,55,57,60,61 aspirin
-0,1,3,10,15,16,17,27,32,33,36,39,42,44,45,51,52,56,57,58 caffeine
-1,4,5,10,15,16,17,21,22,25,26,27,33,36,39,41,52,54,55,58,59,61 ibuprofen
+0,1,2,5,7,8,10,11,13,16,17,22,23,33,36,39,47,50,55,57,60,61	aspirin
+0,1,3,10,15,16,17,27,32,33,36,39,42,44,45,51,52,56,57,58	caffeine
+1,4,5,10,15,16,17,21,22,25,26,27,33,36,39,41,52,54,55,58,59,61	ibuprofen
 $ zchem fp --format counts drugs.smi | sed -n 8p
-864662311:1,1535166686:1,2245384272:1,2246728737:1,3542456614:1,4018048386:1 ethanol
+864662311:1,1535166686:1,2245384272:1,2246728737:1,3542456614:1,4018048386:1	ethanol
 ```
 
 `--radius N`, `--features` (feature Morgan, FCFP) and `--chirality` change
@@ -51,9 +51,9 @@ instead of RDKit's default of four bits for 1, 2, 4 and 8 occurrences.
 
 ```console
 $ zchem fp --type maccs --format bits drugs.smi | sed -n 8p
-82,109,114,139,153,155,157,160,164 ethanol
+82,109,114,139,153,155,157,160,164	ethanol
 $ zchem fp --type atompair --size 128 --format bits drugs.smi | sed -n 8p
-60,124,125 ethanol
+60,124,125	ethanol
 $ zchem fp --type erg drugs.smi | sed -n 1p | cut -c1-50
 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.3,1,0.6,1,0.6,1,0.
 ```
@@ -95,30 +95,30 @@ fpSize=2048).GetFingerprint(mol)` and the generators of the same family.
 
 `zchem sim QUERY FILE` writes the similarity of each molecule to the query
 (Morgan bits, with `--radius`, `--size`, `--features` and `--chirality` as for
-`fp`; `sim` has no `--type`), then a tab and the input line. Tanimoto is the
-default.
+`fp`; `sim` has no `--type`), then a tab, the input SMILES and the name.
+Tanimoto is the default.
 
 ```console
 $ zchem sim 'OC(=O)c1ccccc1O' drugs.smi | head -3
-0.4483	CC(=O)Oc1ccccc1C(=O)O aspirin
-0.0750	Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine
-0.1944	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O ibuprofen
+0.4483	CC(=O)Oc1ccccc1C(=O)O	aspirin
+0.0750	Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
+0.1944	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen
 $ zchem sim --dice 'OC(=O)c1ccccc1O' drugs.smi | head -3
-0.6190	CC(=O)Oc1ccccc1C(=O)O aspirin
-0.1395	Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine
-0.3256	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O ibuprofen
+0.6190	CC(=O)Oc1ccccc1C(=O)O	aspirin
+0.1395	Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
+0.3256	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen
 $ zchem sim --tversky 0.9,0.1 'OC(=O)c1ccccc1O' drugs.smi | head -3
-0.6989	CC(=O)Oc1ccccc1C(=O)O aspirin
-0.1604	Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine
-0.3743	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O ibuprofen
+0.6989	CC(=O)Oc1ccccc1C(=O)O	aspirin
+0.1604	Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
+0.3743	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen
 $ zchem sim --metric cosine --digits 3 'OC(=O)c1ccccc1O' drugs.smi | head -3
-0.625	CC(=O)Oc1ccccc1C(=O)O aspirin
-0.141	Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine
-0.330	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O ibuprofen
+0.625	CC(=O)Oc1ccccc1C(=O)O	aspirin
+0.141	Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
+0.330	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen
 $ zchem sim --counts 'OC(=O)c1ccccc1O' drugs.smi | head -3
-0.5122	CC(=O)Oc1ccccc1C(=O)O aspirin
-0.0667	Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine
-0.2407	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O ibuprofen
+0.5122	CC(=O)Oc1ccccc1C(=O)O	aspirin
+0.0667	Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
+0.2407	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen
 ```
 
 `--metric` takes tanimoto, dice, cosine, sokal, russel, kulczynski,

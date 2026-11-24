@@ -201,7 +201,7 @@ def run_zchem(
         for e in proc.stderr.splitlines()
         if e.startswith("line ")
     }
-    # The header line of `desc` has no marker to remove.
+    # The header line of `desc` ends in a `name` cell, not the marker.
     return [ln.removesuffix("\tx") for ln in lines], failed
 
 
@@ -246,6 +246,9 @@ def main() -> None:
 
     desc_lines, failed = run_zchem(args.zchem, ["desc"], smiles)
     header, desc_lines = desc_lines[0].split("\t"), desc_lines[1:]
+    # The last header cell names the input's name column (the marker).
+    if header[-1] == "name":
+        header.pop()
     outputs = {"desc": desc_lines}
     for fmt in ("bits", "hex", "counts"):
         outputs[fmt], _ = run_zchem(

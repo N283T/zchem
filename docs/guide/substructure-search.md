@@ -237,17 +237,18 @@ RDKit equivalent: `rdFMCS.FindMCS(mols, ...)`; `mcs.Options` has
 
 `zchem filter` runs RDKit's built-in filter catalogs (PAINS, BRENK, NIH, ZINC
 and the seven ChEMBL sets) and writes the names of the entries each molecule
-matches, separated by `|`, then a tab and the input line. `--catalog` takes
+matches, separated by `|`, then a tab, the input SMILES and the name.
+`--catalog` takes
 one or more set names (`pains`, `brenk`, `chembl_glaxo`, ... or `all`).
 
 ```console
 $ echo 'CC(=O)C=C methyl_vinyl_ketone' | zchem filter --catalog brenk
-Michael_acceptor_1	CC(=O)C=C methyl_vinyl_ketone
+Michael_acceptor_1	CC(=O)C=C	methyl_vinyl_ketone
 $ zchem filter --catalog pains,brenk drugs.smi | head -4
-phenol_ester	CC(=O)Oc1ccccc1C(=O)O aspirin
-	Cn1cnc2c1c(=O)n(C)c(=O)n2C caffeine
-	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O ibuprofen
-hydroquinone	CC(=O)Nc1ccc(O)cc1 paracetamol
+phenol_ester	CC(=O)Oc1ccccc1C(=O)O	aspirin
+	Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
+	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen
+hydroquinone	CC(=O)Nc1ccc(O)cc1	paracetamol
 ```
 
 <!-- zig: examples/zig/search_filters.zig#filter -->
@@ -280,7 +281,7 @@ sets on the comparison described in the [README](../../README.md#validation).
 
 ```console
 $ echo 'OC(=O)c1ccccc1O salicylic_acid' | zchem features --family Aromatic
-Aromatic/Arom6:3,4,5,6,7,8	OC(=O)c1ccccc1O salicylic_acid
+Aromatic/Arom6:3,4,5,6,7,8	OC(=O)c1ccccc1O	salicylic_acid
 ```
 
 <!-- zig: examples/zig/search_filters.zig#features -->

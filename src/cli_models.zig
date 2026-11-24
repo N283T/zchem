@@ -4,6 +4,7 @@
 //! command line.
 
 const std = @import("std");
+const common = @import("cli_common.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const zchem = @import("zchem");
@@ -16,12 +17,11 @@ pub const usage_text =
     \\  zchem efficiency --pic50-column N [--header] [FILE.tsv]
     \\  zchem rules --all [FILE]
     \\
-    \\Every command reads one SMILES per line (text after it is kept and
-    \\written after the new columns; "-" is standard input), writes a header
-    \\line, and then one line per input line: the SMILES, the new columns
-    \\(empty for a line that cannot be read or has no value), the rest of
-    \\the input line. Unreadable lines are reported on standard error; the
-    \\exit status is then 2.
+    \\Every command reads one SMILES per line (text after it is the name;
+    \\"-" is standard input), writes a header line, and then one line per
+    \\input line: the SMILES, the new columns (empty for a line that cannot
+    \\be read or has no value) and the name. Unreadable lines are reported
+    \\on standard error; the exit status is then 2.
     \\
     \\npscore      Natural-product-likeness score (Ertl, Roggo and
     \\             Schuffenhauer 2008) and its confidence, the fraction of
@@ -194,14 +194,15 @@ const NpScore = struct {
 
     fn line(self: *NpScore, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer) !bool {
         var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
-            try out.print("{s}\t\t{s}\n", .{ text, rest });
+            try out.print("{s}\t\t", .{text});
+            try common.endRow(out, rest);
             return false;
         };
         const r = try self.model.scoreMolWithConfidence(allocator, &m);
         try out.writeAll(text);
         try printOrBlank(out, if (r) |v| v.score else null);
         try printOrBlank(out, if (r) |v| v.confidence else null);
-        try out.print("{s}\n", .{rest});
+        try common.endRow(out, rest);
         return true;
     }
 };
@@ -218,7 +219,7 @@ pub fn npscore(init: std.process.Init, args: []const []const u8, stdout: *Io.Wri
     }
     var model = try zchem.npscore.Model.init(init.gpa);
     defer model.deinit();
-    try stdout.writeAll("smiles\tnp_score\tnp_confidence\n");
+    try stdout.writeAll("smiles\tnp_score\tnp_confidence\tname\n");
     var handler: NpScore = .{ .ctx = &ctx, .model = &model, .dialect = a.dialect };
     return forEachLine(&ctx, a.path, &handler);
 }
@@ -235,7 +236,7 @@ const Esol = struct {
         var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
             try out.writeAll(text);
             try out.writeAll(if (self.mp_column != null) "\t\t" else "\t");
-            try out.print("{s}\n", .{rest});
+            try common.endRow(out, rest);
             return false;
         };
         const inputs = try zchem.property_models.esolInputs(allocator, self.crippen, &m);
@@ -254,7 +255,7 @@ const Esol = struct {
             }
             try printOrBlank(out, gse);
         }
-        try out.print("{s}\n", .{rest});
+        try common.endRow(out, rest);
         return ok;
     }
 };
@@ -279,7 +280,7 @@ pub fn esol(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer
     }
     var model = try zchem.crippen.Model.init(init.gpa);
     defer model.deinit();
-    try stdout.writeAll(if (mp_column != null) "smiles\tesol_logs\tgse_logs\n" else "smiles\tesol_logs\n");
+    try stdout.writeAll(if (mp_column != null) "smiles\tesol_logs\tgse_logs\tname\n" else "smiles\tesol_logs\tname\n");
     var handler: Esol = .{ .ctx = &ctx, .crippen = &model, .mp_column = mp_column, .dialect = a.dialect };
     return forEachLine(&ctx, a.path, &handler);
 }
@@ -296,7 +297,7 @@ const Complexity = struct {
         var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
             try out.writeAll(text);
             try out.splatByteAll('\t', n_columns);
-            try out.print("{s}\n", .{rest});
+            try common.endRow(out, rest);
             return false;
         };
         const flat = try zchem.property_models.flatness(allocator, &m);
@@ -307,7 +308,8 @@ const Complexity = struct {
         try printOrBlank(out, flat.fsp3);
         try out.print("\t{d}", .{flat.aromatic_rings});
         try printOrBlank(out, flat.aromatic_proportion);
-        try out.print("\t{d}{s}\n", .{ flat.stereocenters, rest });
+        try out.print("\t{d}", .{flat.stereocenters});
+        try common.endRow(out, rest);
         return true;
     }
 };
@@ -322,7 +324,7 @@ pub fn complexity(init: std.process.Init, args: []const []const u8, stdout: *Io.
             .option => |o| return ctx.usage("unknown option '{s}'", .{o}),
         }
     }
-    try stdout.writeAll("smiles\tbertz_ct\tbottcher\tsps\tfsp3\taromatic_rings\taromatic_proportion\tstereocenters\n");
+    try stdout.writeAll("smiles\tbertz_ct\tbottcher\tsps\tfsp3\taromatic_rings\taromatic_proportion\tstereocenters\tname\n");
     var handler: Complexity = .{ .ctx = &ctx, .dialect = a.dialect };
     return forEachLine(&ctx, a.path, &handler);
 }
@@ -344,15 +346,16 @@ const Efficiency = struct {
         if (self.first) {
             self.first = false;
             if (self.header) {
-                try out.print("{s}\t{s}{s}\n", .{ text, names, rest });
+                try out.print("{s}\t{s}", .{ text, names });
+                try common.endRow(out, rest);
                 return true;
             }
-            try out.print("smiles\t{s}\n", .{names});
+            try out.print("smiles\t{s}\tname\n", .{names});
         }
         var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
             try out.writeAll(text);
             try out.splatByteAll('\t', n_columns);
-            try out.print("{s}\n", .{rest});
+            try common.endRow(out, rest);
             return false;
         };
         const heavy = zchem.descriptors.heavyAtomCount(&m);
@@ -380,7 +383,7 @@ const Efficiency = struct {
         try printOrBlank(out, if (p) |v| pm.lipophilicEfficiency(v, logp) else null);
         try printOrBlank(out, if (p != null and mw > 0) pm.bindingEfficiencyIndex(p.?, mw) else null);
         try printOrBlank(out, if (p != null and tpsa > 0) pm.surfaceEfficiencyIndex(p.?, tpsa) else null);
-        try out.print("{s}\n", .{rest});
+        try common.endRow(out, rest);
         return ok;
     }
 };
@@ -438,14 +441,14 @@ const RulesAll = struct {
         var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
             try out.writeAll(text);
             try out.splatByteAll('\t', rule_names.len + extended_names.len);
-            try out.print("{s}\n", .{rest});
+            try common.endRow(out, rest);
             return false;
         };
         const report = try zchem.rules.check(allocator, self.crippen, &m);
         try out.writeAll(text);
         for (rule_names) |r| try writeVerdict(out, report.get(r));
         for (extended_names) |r| try writeVerdict(out, zchem.rules.evaluateExtended(r, report.properties));
-        try out.print("{s}\n", .{rest});
+        try common.endRow(out, rest);
         return true;
     }
 };
@@ -468,7 +471,7 @@ pub fn rulesAll(init: std.process.Init, args: []const []const u8, stdout: *Io.Wr
     try stdout.writeAll("smiles");
     for (RulesAll.rule_names) |r| try stdout.print("\t{s}", .{@tagName(r)});
     for (RulesAll.extended_names) |r| try stdout.print("\t{s}", .{@tagName(r)});
-    try stdout.writeByte('\n');
+    try stdout.writeAll("\tname\n");
     var handler: RulesAll = .{ .ctx = &ctx, .crippen = &model, .dialect = a.dialect };
     return forEachLine(&ctx, a.path, &handler);
 }

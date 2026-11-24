@@ -93,13 +93,13 @@ const usage_text =
     \\           mordred's 213 3D descriptors (ignore_3D=False order),
     \\           with the record name as the last column.
     \\  cip      Write the CIP stereo descriptors of each molecule, followed by
-    \\           a tab and the input line: ATOM:LABEL for centres and
+    \\           a tab, the input SMILES and the name: ATOM:LABEL for centres and
     \\           BEGIN-END:LABEL for double bonds, separated by spaces, atoms
     \\           numbered from 0 in input order. Labels are R, S, r, s, E, Z,
     \\           e (seqTrans), z (seqCis) and ? where none could be determined.
     \\  fp       Write a fingerprint of each molecule (Morgan by default).
     \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
-    \\           Morgan fingerprint, followed by a tab and the input line.
+    \\           Morgan fingerprint, followed by a tab and the input SMILES.
     \\  match    Print the lines whose molecule contains the SMARTS pattern.
     \\  convert  Convert between SMILES, SD/Mol, XYZ, Mol2, PDB and
     \\           JSON (RDKit's MolInterchange) files.
@@ -144,7 +144,7 @@ const usage_text =
     \\           number of bonds, separated by tabs.
     \\  filter   Write the names of the filter catalog entries (PAINS, BRENK,
     \\           NIH, ZINC, ChEMBL structural alerts) each molecule matches,
-    \\           separated by vertical bars, then a tab and the input line.
+    \\           separated by vertical bars, then a tab and the input SMILES.
     \\           --catalog takes pains, pains_a, pains_b, pains_c, brenk, nih,
     \\           zinc, chembl (all seven sets), one ChEMBL set (chembl_glaxo,
     \\           chembl_dundee, chembl_bms, chembl_surechembl, chembl_mlsmr,
@@ -165,7 +165,7 @@ const usage_text =
     \\           FAMILY/TYPE:ATOMS, atoms numbered from 0 and separated by
     \\           commas, features separated by vertical bars (then
     \\           @X,Y,Z when the molecule has coordinates), a tab and the
-    \\           input line. --family keeps one family.
+    \\           input SMILES. --family keeps one family.
     \\  rules    Write a table with a header line: the input SMILES and
     \\           the verdict of each drug-likeness rule (lipinski, veber,
     \\           ghose, egan, muegge, lead_like, rule_of_three), pass or
@@ -223,17 +223,17 @@ const usage_text =
     \\           CORE (SMILES, or SMARTS with --smarts; [*:1] marks
     \\           attachment points): a header line, then for each molecule
     \\           its core and R groups as SMILES, tab-separated, followed by
-    \\           the rest of the input line. Unmatched molecules get empty
+    \\           the name. Unmatched molecules get empty
     \\           fields.
     \\  mmpa     Matched molecular pair fragmentation (RDKit's FragmentMol):
     \\           one line per way of cutting one to three acyclic single
     \\           bonds, core and side chains with [*:n] attachment points,
-    \\           tab-separated, then the rest of the input line. The core
+    \\           tab-separated, then the name. The core
     \\           is empty for a single cut.
     \\  resonance
     \\           Write the resonance structures of each molecule (RDKit's
     \\           ResonanceMolSupplier) as canonical SMILES separated by
-    \\           spaces, most important first, then the rest of the line.
+    \\           spaces, most important first.
     \\  usr      Read an SD file with 3D coordinates and write the USR shape
     \\           descriptor of each record (12 numbers, tab-separated, then
     \\           the title); --cat writes USRCAT (60 numbers). Hydrogens count
@@ -293,10 +293,26 @@ const usage_text =
     \\           standard error. Needs zchem built with -Dinchi=PATH.
     \\
     \\Every command reads one SMILES per line. Text after the first whitespace
-    \\on a line (a name or other columns) is copied through unchanged after
-    \\the output for that line, except a CXSMILES block |...| right after the
-    \\whitespace, which belongs to the molecule (coordinates, enhanced stereo
-    \\groups, radicals, coordinate and zero-order bonds, wedges).
+    \\on a line (a name or other columns) is the name, except a CXSMILES
+    \\block |...| right after the whitespace, which belongs to the molecule
+    \\(coordinates, enhanced stereo groups, radicals, coordinate and
+    \\zero-order bonds, wedges). A command that writes a line per molecule
+    \\carries the name as the last column of that line:
+    \\  - a SMILES line (canon, standardize, scaffold, smarts, abbreviate,
+    \\    selfies, deepsmiles, protonate, react) copies the rest of the input
+    \\    line as it is, separating whitespace included;
+    \\  - a table with a header line has a last column "name" on every row,
+    \\    empty when the line has no name;
+    \\  - any other line ends in a tab and the name when there is one.
+    \\match and pick write input lines as they are; convert and embed write
+    \\the name as the record title.
+    \\
+    \\A line that cannot be read is reported on standard error and the exit
+    \\status is 2. Where the output has one line per input line, the line is
+    \\still written, with empty fields, so that outputs stay aligned with the
+    \\input. Writers of records (convert, embed, depict, SD output) and
+    \\commands that write any number of lines per molecule (react, mmpa,
+    \\protonate --sites, rings, ifg, ...) leave the molecule out.
     \\
     \\Option for every command that reads SMILES (all but ccd and uff):
     \\  --smiles-dialect D  opensmiles (default) or rdkit. Use rdkit for
@@ -575,7 +591,7 @@ const usage_text =
     \\  --exp-torsions    Write the torsions the ETKDG patterns assign
     \\                    (BOND:PATTERN:A1-A2-A3-A4, hydrogens as atoms; the
     \\                    etkdg_v3 tables unless --torsions says otherwise)
-    \\                    and the input line instead of conformers
+    \\                    and the input SMILES instead of conformers
     \\
     \\The record title is the text after the SMILES. A molecule for which no
     \\conformer with the stereo of the SMILES is found is reported on standard
@@ -714,10 +730,9 @@ const usage_text =
     \\  --timing            Report the time spent matching on standard error
     \\  -h, --help          Show this help
     \\
-    \\FILE defaults to standard input ("-"). Lines that fail to parse are
-    \\reported on standard error and written with empty output fields (match
-    \\skips them; with --count the count is left empty). The exit status is 2
-    \\if any line or pattern failed.
+    \\FILE defaults to standard input ("-"). match skips lines that fail to
+    \\parse (with --count the count is left empty). The exit status is 2 if
+    \\any line or pattern failed.
     \\
 ;
 
@@ -1131,7 +1146,24 @@ const Line = struct {
             .failures = failures,
         };
     }
+
+    /// The rest without its separating whitespace (`cli_common.name`).
+    fn name(self: Line) []const u8 {
+        return cli_common.name(self.rest);
+    }
+
+    /// Ends a headerless output line: a tab and the name if any.
+    fn endLine(self: Line, out: *Io.Writer) !void {
+        try cli_common.endLine(out, self.rest);
+    }
+
+    /// Ends a table row: the `name` cell.
+    fn endRow(self: Line, out: *Io.Writer) !void {
+        try cli_common.endRow(out, self.rest);
+    }
 };
+
+const cli_common = @import("cli_common.zig");
 
 /// Where the molecule ends on a line: after the SMILES, or after the
 /// CXSMILES block `|...|` that follows it (as RDKit reads a line). What
@@ -1208,8 +1240,6 @@ const Inchi = struct {
                 try self.stderr.print("line {d}: {s}", .{ line.number, @errorName(err) });
                 if (diag.len > 0) try self.stderr.print(": {s}", .{diag.message()});
                 try self.stderr.print(": {s}\n", .{line.smiles});
-                if (self.key) try out.writeByte('\t');
-                if (self.aux) try out.writeByte('\t');
                 return self.failed(line, out);
             },
         };
@@ -1222,12 +1252,14 @@ const Inchi = struct {
         if (self.warnings and result.warnings.len > 0) {
             try self.stderr.print("line {d}: warning: {s}\n", .{ line.number, result.warnings });
         }
-        try self.failed(line, out);
+        try line.endLine(out);
     }
 
-    fn failed(_: *const Inchi, line: Line, out: *Io.Writer) !void {
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+    /// An empty InChI, InChIKey and AuxInfo.
+    fn failed(self: *const Inchi, line: Line, out: *Io.Writer) !void {
+        if (self.key) try out.writeByte('\t');
+        if (self.aux) try out.writeByte('\t');
+        try line.endLine(out);
     }
 };
 
@@ -1486,7 +1518,9 @@ const Abbreviate = struct {
         try self.failed(line, out);
     }
 
-    fn failed(_: *const Abbreviate, line: Line, out: *Io.Writer) !void {
+    fn failed(self: *const Abbreviate, line: Line, out: *Io.Writer) !void {
+        // A CXSMILES line keeps the rest as it is; the labels are a column.
+        if (self.label_only) return line.endLine(out);
         try out.writeAll(line.rest);
         try out.writeByte('\n');
     }
@@ -1526,8 +1560,9 @@ const desc_header = "smiles\tformula\tmol_weight\texact_mass\tformal_charge\thea
     "\tpeoe_vsa10\tpeoe_vsa11\tpeoe_vsa12\tpeoe_vsa13\tpeoe_vsa14" ++
     "\tsmr_vsa1\tsmr_vsa2\tsmr_vsa3\tsmr_vsa4\tsmr_vsa5\tsmr_vsa6\tsmr_vsa7\tsmr_vsa8\tsmr_vsa9\tsmr_vsa10" ++
     "\tslogp_vsa1\tslogp_vsa2\tslogp_vsa3\tslogp_vsa4\tslogp_vsa5\tslogp_vsa6\tslogp_vsa7\tslogp_vsa8" ++
-    "\tslogp_vsa9\tslogp_vsa10\tslogp_vsa11\tslogp_vsa12\n";
-const desc_columns = std.mem.count(u8, desc_header, "\t") + 1;
+    "\tslogp_vsa9\tslogp_vsa10\tslogp_vsa11\tslogp_vsa12\tname\n";
+/// Columns between the SMILES and the name.
+const desc_columns = std.mem.count(u8, desc_header, "\t") - 1;
 
 const Desc = struct {
     const thread_safe = true;
@@ -1583,14 +1618,13 @@ const Desc = struct {
         for (vsa.peoe) |v| try out.print("\t{d:.4}", .{v});
         for (vsa.smr) |v| try out.print("\t{d:.4}", .{v});
         for (vsa.slogp) |v| try out.print("\t{d:.4}", .{v});
-        try out.print("{s}\n", .{line.rest});
+        try line.endRow(out);
     }
 
     fn failed(_: *const Desc, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
-        try out.splatByteAll('\t', desc_columns - 1);
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try out.splatByteAll('\t', desc_columns);
+        try line.endRow(out);
     }
 };
 
@@ -1602,7 +1636,7 @@ const RdkitDesc = struct {
     fn begin(_: *const RdkitDesc, out: *Io.Writer) !void {
         try out.writeAll("smiles");
         for (zchem.rdkit_descriptors.names) |name| try out.print("\t{s}", .{name});
-        try out.writeByte('\n');
+        try out.writeAll("\tname\n");
     }
 
     fn molecule(self: *const RdkitDesc, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
@@ -1614,14 +1648,13 @@ const RdkitDesc = struct {
             // Shortest text that reads back as the same double.
             if (!std.math.isNan(x)) try out.print("{d}", .{x});
         }
-        try out.print("{s}\n", .{line.rest});
+        try line.endRow(out);
     }
 
     fn failed(_: *const RdkitDesc, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
         try out.splatByteAll('\t', zchem.rdkit_descriptors.names.len);
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try line.endRow(out);
     }
 };
 
@@ -1658,7 +1691,7 @@ const Mordred = struct {
     fn begin(_: *const Mordred, out: *Io.Writer) !void {
         try out.writeAll("smiles");
         for (zchem.mordred.names) |name| try out.print("\t{s}", .{name});
-        try out.writeByte('\n');
+        try out.writeAll("\tname\n");
     }
 
     fn molecule(self: *const Mordred, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
@@ -1670,14 +1703,13 @@ const Mordred = struct {
             // Shortest text that reads back as the same double.
             if (v.get()) |x| try out.print("{d}", .{x});
         }
-        try out.print("{s}\n", .{line.rest});
+        try line.endRow(out);
     }
 
     fn failed(_: *const Mordred, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
         try out.splatByteAll('\t', zchem.mordred.names.len);
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try line.endRow(out);
     }
 };
 
@@ -1719,7 +1751,7 @@ fn mordred3D(cli: *Cli) !u8 {
     defer input.deinit(gpa);
     try cli.stdout.writeAll("smiles");
     for (names) |name| try cli.stdout.print("\t{s}", .{name});
-    try cli.stdout.writeByte('\n');
+    try cli.stdout.writeAll("\tname\n");
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     var failures: usize = 0;
@@ -1774,8 +1806,8 @@ const Cip = struct {
 
     fn failed(_: *const Cip, line: Line, out: *Io.Writer) !void {
         try out.writeByte('\t');
-        try out.writeAll(line.text);
-        try out.writeByte('\n');
+        try out.writeAll(line.smiles);
+        try line.endLine(out);
     }
 };
 
@@ -2113,8 +2145,7 @@ const Fp = struct {
     }
 
     fn failed(_: *const Fp, line: Line, out: *Io.Writer) !void {
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try line.endLine(out);
     }
 };
 
@@ -2258,11 +2289,13 @@ const Sim = struct {
             else
                 fingerprint.tanimoto(self.query_bits, words);
         }
-        try out.print("{d:.[2]}\t{s}\n", .{ similarity, line.text, self.digits });
+        try out.print("{d:.[1]}", .{ similarity, self.digits });
+        try self.failed(line, out);
     }
 
     fn failed(_: *const Sim, line: Line, out: *Io.Writer) !void {
-        try out.print("\t{s}\n", .{line.text});
+        try out.print("\t{s}", .{line.smiles});
+        try line.endLine(out);
     }
 };
 
@@ -3393,12 +3426,13 @@ const Tautomers = struct {
             try out.writeAll(s);
         }
         try out.print("\t{s}", .{@tagName(result.status)});
-        try self.failed(line, out);
+        try line.endLine(out);
     }
 
+    /// Empty fields for the tautomers and the status.
     fn failed(_: *const Tautomers, line: Line, out: *Io.Writer) !void {
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try out.writeByte('\t');
+        try line.endLine(out);
     }
 };
 
@@ -3608,7 +3642,12 @@ const MolHash = struct {
         if (!self.header) return;
         try out.writeAll("smiles");
         for (self.functions) |f| try out.print("\t{s}", .{f.name()});
-        try out.writeByte('\n');
+        try out.writeAll("\tname\n");
+    }
+
+    /// With --header the output is a table with a `name` column.
+    fn end(self: *const MolHash, line: Line, out: *Io.Writer) !void {
+        if (self.header) try line.endRow(out) else try line.endLine(out);
     }
 
     fn molecule(self: *const MolHash, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
@@ -3618,15 +3657,13 @@ const MolHash = struct {
             try out.writeByte('\t');
             try out.writeAll(h);
         }
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try self.end(line, out);
     }
 
     fn failed(self: *const MolHash, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
         for (self.functions) |_| try out.writeByte('\t');
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try self.end(line, out);
     }
 };
 
@@ -3676,16 +3713,14 @@ const RegHash = struct {
                 try out.writeAll(&layers.hash(scheme));
             }
         }
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try line.endLine(out);
     }
 
     fn failed(self: *RegHash, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
         const columns: usize = if (self.layers) 7 else 3;
         for (0..columns) |_| try out.writeByte('\t');
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try line.endLine(out);
     }
 };
 
@@ -4016,7 +4051,7 @@ const Embed = struct {
     /// `--exp-torsions`: RDKit's `GetExperimentalTorsions` of the molecule
     /// with its hydrogens as atoms, as BOND:PATTERN:A1-A2-A3-A4 items (0-based
     /// indices, pattern numbers in table order) separated by spaces, then a
-    /// tab and the input line.
+    /// tab, the input SMILES and the name.
     fn listTorsions(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         var withh = try mol.clone(allocator);
         defer withh.deinit();
@@ -4027,11 +4062,14 @@ const Embed = struct {
             if (i > 0) try out.writeByte(' ');
             try out.print("{d}:{d}:{d}-{d}-{d}-{d}", .{ t.bond, t.pattern, t.atoms[0], t.atoms[1], t.atoms[2], t.atoms[3] });
         }
-        try out.print("\t{s}\n", .{line.text});
+        try out.print("\t{s}", .{line.smiles});
+        try line.endLine(out);
     }
 
     pub fn failed(self: *Embed, line: Line, out: *Io.Writer) !void {
-        if (self.exp_torsions) try out.print("\t{s}\n", .{line.text});
+        if (!self.exp_torsions) return;
+        try out.print("\t{s}", .{line.smiles});
+        try line.endLine(out);
     }
 };
 
@@ -5063,13 +5101,12 @@ const Filter = struct {
             if (i > 0) try out.writeByte('|');
             try out.writeAll(item.entry.name);
         }
-        try out.writeByte('\t');
-        try out.writeAll(line.text);
-        try out.writeByte('\n');
+        try self.failed(line, out);
     }
 
     fn failed(_: *const Filter, line: Line, out: *Io.Writer) !void {
-        try out.print("\t{s}\n", .{line.text});
+        try out.print("\t{s}", .{line.smiles});
+        try line.endLine(out);
     }
 };
 
@@ -5124,13 +5161,12 @@ const Features = struct {
             for (f.atoms, 0..) |a, k| try out.print("{s}{d}", .{ if (k > 0) "," else "", a });
             if (f.position) |p| try out.print("@{d:.4},{d:.4},{d:.4}", .{ p[0], p[1], p[2] });
         }
-        try out.writeByte('\t');
-        try out.writeAll(line.text);
-        try out.writeByte('\n');
+        try self.failed(line, out);
     }
 
     fn failed(_: *const Features, line: Line, out: *Io.Writer) !void {
-        try out.print("\t{s}\n", .{line.text});
+        try out.print("\t{s}", .{line.smiles});
+        try line.endLine(out);
     }
 };
 
@@ -5172,7 +5208,7 @@ const Rules = struct {
     fn begin(_: *const Rules, out: *Io.Writer) !void {
         try out.writeAll("smiles");
         for (rule_names) |r| try out.print("\t{s}", .{@tagName(r)});
-        try out.writeByte('\n');
+        try out.writeAll("\tname\n");
     }
 
     fn molecule(self: *const Rules, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
@@ -5189,15 +5225,13 @@ const Rules = struct {
                 try out.writeAll(@tagName(c));
             }
         }
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try line.endRow(out);
     }
 
     fn failed(_: *const Rules, line: Line, out: *Io.Writer) !void {
         try out.writeAll(line.smiles);
         try out.splatByteAll('\t', rule_names.len);
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try line.endRow(out);
     }
 };
 
@@ -5215,7 +5249,7 @@ const SaScore = struct {
     model: *const zchem.sascore.Model,
 
     fn begin(_: *const SaScore, out: *Io.Writer) !void {
-        try out.writeAll("smiles\tsa_score\n");
+        try out.writeAll("smiles\tsa_score\tname\n");
     }
 
     fn molecule(self: *const SaScore, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
@@ -5223,11 +5257,12 @@ const SaScore = struct {
         if (try self.model.calc(allocator, m)) |score| {
             try out.print("\t{d:.6}", .{score});
         } else try out.writeByte('\t');
-        try out.print("{s}\n", .{line.rest});
+        try line.endRow(out);
     }
 
     fn failed(_: *const SaScore, line: Line, out: *Io.Writer) !void {
-        try out.print("{s}\t{s}\n", .{ line.smiles, line.rest });
+        try out.print("{s}\t", .{line.smiles});
+        try line.endRow(out);
     }
 };
 
@@ -5365,11 +5400,6 @@ fn writeSpaced(out: *Io.Writer, list: []const []const u8) !void {
     }
 }
 
-fn endLine(line: Line, out: *Io.Writer) !void {
-    try out.writeAll(line.rest);
-    try out.writeByte('\n');
-}
-
 const Brics = struct {
     brics: zchem.brics.Brics,
     options: zchem.brics.DecomposeOptions = .{},
@@ -5385,18 +5415,18 @@ const Brics = struct {
             const frags = self.brics.decompose(allocator, m, self.options) catch |err| return self.report(err, line, out);
             try writeSpaced(out, frags);
         }
-        try endLine(line, out);
+        try line.endLine(out);
     }
 
     fn report(self: *Brics, err: zchem.brics.Error, line: Line, out: *Io.Writer) !void {
         if (err == error.OutOfMemory) return err;
         self.failures += 1;
         try self.stderr.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
-        try endLine(line, out);
+        try line.endLine(out);
     }
 
     fn failed(_: *const Brics, line: Line, out: *Io.Writer) !void {
-        try endLine(line, out);
+        try line.endLine(out);
     }
 };
 
@@ -5432,15 +5462,15 @@ const Recap = struct {
             if (err == error.OutOfMemory) return err;
             self.failures += 1;
             try self.stderr.print("line {d}: cannot fragment ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
-            return endLine(line, out);
+            return line.endLine(out);
         };
         const frags = if (self.all) try tree.allChildren(allocator) else try tree.leaves(allocator);
         try writeSpaced(out, frags);
-        try endLine(line, out);
+        try line.endLine(out);
     }
 
     fn failed(_: *const Recap, line: Line, out: *Io.Writer) !void {
-        try endLine(line, out);
+        try line.endLine(out);
     }
 };
 
@@ -5470,14 +5500,14 @@ const Stereoisomers = struct {
             if (err == error.OutOfMemory) return err;
             self.failures += 1;
             try self.stderr.print("line {d}: cannot enumerate stereoisomers ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
-            return endLine(line, out);
+            return line.endLine(out);
         };
         try writeSpaced(out, result.smiles);
-        try endLine(line, out);
+        try line.endLine(out);
     }
 
     fn failed(_: *const Stereoisomers, line: Line, out: *Io.Writer) !void {
-        try endLine(line, out);
+        try line.endLine(out);
     }
 };
 
@@ -5551,8 +5581,7 @@ const Replace = struct {
     }
 
     fn failed(_: *const Replace, line: Line, out: *Io.Writer) !void {
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try line.endLine(out);
     }
 };
 
@@ -5702,7 +5731,7 @@ fn rgdCommand(cli: *Cli) !u8 {
     const out = cli.stdout;
     try out.writeAll("Core");
     for (result.labels) |l| try out.print("\tR{d}", .{l});
-    try out.writeByte('\n');
+    try out.writeAll("\tname\n");
     for (input.lines.items, input.rests.items) |mi, rest| {
         const row: ?zchem.rgroup_decomp.Row = if (mi) |i| (if (row_of[i]) |k| result.rows[k] else null) else null;
         if (row) |r| try out.writeAll(r.core);
@@ -5710,8 +5739,7 @@ fn rgdCommand(cli: *Cli) !u8 {
             try out.writeByte('\t');
             if (row) |r| if (r.groups[c]) |g| try out.writeAll(g);
         }
-        try out.writeAll(rest);
-        try out.writeByte('\n');
+        try cli_common.endRow(out, rest);
     }
     return status;
 }
@@ -5726,7 +5754,8 @@ const Mmpa = struct {
         var result = try zchem.mmpa.fragmentMol(allocator, m, self.options);
         defer result.deinit();
         for (result.items) |f| {
-            try out.print("{s}\t{s}{s}\n", .{ f.core orelse "", f.chains, line.rest });
+            try out.print("{s}\t{s}", .{ f.core orelse "", f.chains });
+            try line.endLine(out);
         }
     }
 
@@ -5778,8 +5807,7 @@ const Resonance = struct {
     }
 
     fn failed(_: *const Resonance, line: Line, out: *Io.Writer) !void {
-        try out.writeAll(line.rest);
-        try out.writeByte('\n');
+        try line.endLine(out);
     }
 };
 
