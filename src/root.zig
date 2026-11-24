@@ -84,6 +84,7 @@ pub const mcs = @import("mcs.zig");
 pub const diversity = @import("diversity.zig");
 pub const filter_catalog = @import("filter_catalog.zig");
 pub const sascore = @import("sascore.zig");
+pub const npscore = @import("npscore.zig");
 pub const rules = @import("rules.zig");
 pub const features = @import("features.zig");
 /// Superposition and RMSD (`align.zig`; `align` is a keyword).

@@ -57,6 +57,12 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   Institutes for BioMedical Research Inc., BSD 3-clause licence as stated in
   that file; the data file carries no notice of its own). The method is
   Ertl and Schuffenhauer, J. Cheminformatics 1:8 (2009).
+- `src/np_scores.bin` is the model `publicnp.model.gz` of RDKit's
+  `Contrib/NP_Score`, converted by `scripts/gen_np_scores.py`;
+  `src/npscore.zig` is a port of its `npscorer.py` (Peter Ertl, Novartis
+  Institutes for BioMedical Research Inc., BSD 3-clause licence as stated in
+  that file; the data file carries no notice of its own). The method is
+  Ertl, Roggo and Schuffenhauer, J. Chem. Inf. Model. 48:68 (2008).
 - `src/forcefield/uff_params.zig` is generated from `defaultParamData` of
   `Code/ForceField/UFF/Params.cpp`: the parameters of the Universal Force
   Field as published by Rappé, Casewit, Colwell, Goddard and Skiff (J. Am.
