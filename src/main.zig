@@ -34,6 +34,9 @@ const usage_text =
     \\  zchem rules [FILE]
     \\  zchem sascore [FILE]
     \\  zchem desc3d [--no-masses] [FILE.sdf]
+    \\  zchem desc3d-vec --type T [options] [FILE]
+    \\  zchem sasa [--probe R] [--per-atom] [FILE.sdf]
+    \\  zchem dclv [--probe R] [FILE.sdf]
     \\  zchem rms [options] REF.sdf PROBE.sdf
     \\  zchem tfd [options] REF.sdf [PROBE.sdf]
     \\  zchem align --o3a|--crippen [options] REF.sdf PROBE.sdf
@@ -58,6 +61,14 @@ const usage_text =
     \\  zchem deepsmiles [--decode] [--raw] [--no-rings] [--no-branches] [FILE]
     \\  zchem inchi [--key] [--aux] [--warnings] [--options "..."] [FILE]
     \\  zchem index COMMAND [options] FILE.zfp  (see zchem index --help)
+    \\  zchem npscore [FILE]
+    \\  zchem esol [--mp-column N] [FILE]
+    \\  zchem complexity [FILE]
+    \\  zchem efficiency --pic50-column N [--header] [FILE.tsv]
+    \\  zchem rules --all [FILE]  (more rules; see zchem npscore --help)
+    \\  zchem pharm3d match --features LIST [options] FILE.sdf  (see zchem pharm3d --help)
+    \\  zchem featmap score|write --ref REF.sdf [options] [FILE.sdf]  (see zchem featmap --help)
+    \\  zchem formula|isotopes|adducts|formula-search ...  (see zchem formula --help)
     \\  zchem scaffold-tree [--tree] [--rule7] [FILE.smi]
     \\  zchem rings [--pucker] [FILE]
     \\  zchem ifg [--table] [FILE.smi]
@@ -165,6 +176,9 @@ const usage_text =
     \\           spherocity index, PBF) as a tab-separated table with a
     \\           header line. Hydrogens count when they are atoms;
     \\           --no-masses weighs every atom 1.
+    \\  desc3d-vec, sasa, dclv  RDKit's 3D descriptor vectors, solvent
+    \\           accessible surface area and double cubic lattice volume of
+    \\           an SD file; see `zchem desc3d-vec --help`.
     \\  tfd      Torsion fingerprint deviation (RDKit's TorsionFingerprints):
     \\           with two SD files, the TFD between their records pair by
     \\           pair, then a tab and the probe's name; with one, the
@@ -745,6 +759,21 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "selfies")) return @import("cli_encodings.zig").selfies(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "deepsmiles")) return @import("cli_encodings.zig").deepsmiles(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "index")) return @import("cli_index.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "npscore")) return @import("cli_models.zig").npscore(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "esol")) return @import("cli_models.zig").esol(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "complexity")) return @import("cli_models.zig").complexity(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "efficiency")) return @import("cli_models.zig").efficiency(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "rules") and args.len > 2 and std.mem.eql(u8, args[2], "--all")) return @import("cli_models.zig").rulesAll(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
+    for ([_][]const u8{ "formula", "isotopes", "adducts", "formula-search" }) |ms| {
+        if (std.mem.eql(u8, name, ms)) return @import("cli_ms.zig").run(init, name, args[2..], stdout, stderr);
+    }
+    if (std.mem.eql(u8, name, "desc3d-vec")) return @import("cli_desc3d_more.zig").vec(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "sasa")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, false);
+    if (std.mem.eql(u8, name, "dclv")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, true);
     if (std.mem.eql(u8, name, "scaffold-tree") or std.mem.eql(u8, name, "rings") or std.mem.eql(u8, name, "ifg"))
         return @import("cli_scaffold_tree.zig").run(init, name, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {

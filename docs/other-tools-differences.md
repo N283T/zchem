@@ -202,6 +202,55 @@ text for every one, and the molecule back for every one. The decoded SMILES
 equals the input as text for 11,846: the decoder numbers ring closures in
 the order they close, so the digits often differ.
 
+## Boettcher complexity (boskovicgroup/bottchercomplexity)
+
+`zchem.bottcher` follows the definitions of Boettcher's paper as the Boskovic
+group's code and notebook state them (the README's `GetBottcherComplexity`,
+which counts a class of n symmetric atoms n/2 times), and reproduces the
+values of the paper's supplementary tables the notebook lists for alkanes,
+alkenes, alcohols, carbonyls, benzenes and pyrrole (the unit tests in
+`src/bottcher.zig`). Amino acids, sugars, small strained rings, the
+carboxylates and the series hexanoic to dodecanoic acid in the notebook's
+list disagree with any consistent reading of the formula (hexanoic acid is
+listed lower than butanoic acid), so they are not used as tests.
+
+The reference code itself (BSD 3-clause) is not a usable oracle as it is:
+
+- it reads `_CIPRank`, which RDKit 2026.09.2 sets only when the molecule has
+  a possible stereo element (`KeyError` for butane or benzene);
+- the substituents of an atom are compared as lists of element symbols in
+  atom-index order within each distance shell (so the value depends on the
+  atom order, 7 of 267 molecules change when they are renumbered, and a
+  methyl is not told from an `=CH2`), and a ring neighbour reached from two
+  sides is listed twice;
+- b adds 3 for any aromatic carbon (4 is right for a fusion atom) and 2 for
+  aromatic N and S, nothing for aromatic O, Se or P, whose log(0) raises
+  (furan, isoxazole: 151 of 3,000 molecules);
+- s counts only atoms RDKit labelled (assigned stereo), not the possible
+  stereocentres of the paper;
+- explicit hydrogen atoms that RDKit keeps next to stereo double bonds
+  count as neighbours;
+- a molecule of several fragments makes `determineAtomSubstituents` loop over
+  1e8 distance shells.
+
+zchem uses constitutional symmetry classes (so the value is atom-order
+independent), neighbour classes for d, Kekule bond orders for b, possible and
+assigned stereocentres for s, and no hydrogen atoms; the value is undefined
+(empty) for an atom without heavy neighbours or outside the main groups.
+
+```bash
+uv run scripts/compare_property_models.py work/ccd_openeye.smi
+```
+
+On 3,000 single-fragment organic molecules of at most 40 heavy atoms:
+710 equal to the reference, 2,137 differ, 153 undefined in both. The
+differences are classified by the smallest set of changes to the reference
+that removes them: b (Kekule bonds) 1,017; d (neighbour classes) 526; d and
+b 425; reference undefined for aromatic O and similar 151; explicit hydrogen
+atom 59; the others combinations with s (possible stereocentres) and rank
+(canonical classes instead of `_CIPRank`); 2 molecules (1,4-disubstituted
+cyclohexanes with a sulfonate side chain) are not explained by those changes.
+
 ## Scaffold trees (ScaffoldGraph)
 
 `zchem.scaffold_tree` and `zchem scaffold-tree` follow ScaffoldGraph's

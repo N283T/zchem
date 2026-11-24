@@ -90,12 +90,21 @@ pub const mcs = @import("mcs.zig");
 pub const diversity = @import("diversity.zig");
 pub const filter_catalog = @import("filter_catalog.zig");
 pub const sascore = @import("sascore.zig");
+pub const npscore = @import("npscore.zig");
+pub const property_models = @import("property_models.zig");
+pub const bottcher = @import("bottcher.zig");
 pub const rules = @import("rules.zig");
 pub const features = @import("features.zig");
+pub const featmap = @import("featmap.zig");
+pub const pharm3d = @import("pharm3d.zig");
 /// Superposition and RMSD (`align.zig`; `align` is a keyword).
 pub const alignment = @import("align.zig");
 pub const small_eigen = @import("small_eigen.zig");
 pub const descriptors3d = @import("descriptors3d.zig");
+pub const descriptors3d_vectors = @import("descriptors3d_vectors.zig");
+pub const autocorr2d = @import("autocorr2d.zig");
+pub const sasa = @import("sasa.zig");
+pub const dclv = @import("dclv.zig");
 pub const determine_bonds = @import("determine_bonds.zig");
 pub const xyz = @import("xyz.zig");
 pub const mol2 = @import("mol2.zig");
@@ -138,6 +147,14 @@ pub const parallel = @import("parallel.zig");
 /// On-disk fingerprint index for Tanimoto, Dice and Tversky searches
 /// (threshold and k-nearest) and substructure screening.
 pub const fpindex = @import("fpindex.zig");
+/// Molecular formulas with masses, RDBE and composition.
+pub const formula = @import("formula.zig");
+/// Isotope patterns of formulas (fine structure and centroided).
+pub const isotope_pattern = @import("isotope_pattern.zig");
+/// Mass spectrometry adducts (`[M+H]+`) applied to formulas.
+pub const adduct = @import("adduct.zig");
+/// Candidate formulas for an accurate mass, with the Seven Golden Rules.
+pub const formula_search = @import("formula_search.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
