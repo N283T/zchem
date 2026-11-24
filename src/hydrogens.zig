@@ -49,11 +49,23 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
     const n = mol.numAtoms();
     const remove = try allocator.alloc(bool, n);
     defer allocator.free(remove);
+    for (0..n) |i| remove[i] = isRemovable(mol, @intCast(i));
+    return removeSelected(mol, remove, origin);
+}
+
+/// Removes the hydrogen atoms marked in `remove` (one entry per atom, each
+/// marked atom a hydrogen with exactly one bond, single or of order zero),
+/// recording those on single bonds as hydrogen counts on their neighbours,
+/// as `removeHsTracked` does. A
+/// hydrogen that is the only stereo reference of a double bond end stays;
+/// on return `remove` says which atoms went. `origin` as for
+/// `removeHsTracked`.
+pub fn removeSelected(mol: *Mol, remove: []bool, origin: ?[]AtomIdx) Allocator.Error!bool {
+    const allocator = mol.allocator;
+    const n = mol.numAtoms();
+    std.debug.assert(remove.len == n);
     var any = false;
-    for (0..n) |i| {
-        remove[i] = isRemovable(mol, @intCast(i));
-        any = any or remove[i];
-    }
+    for (remove) |r| any = any or r;
     if (!any) return false;
 
     // Hydrogens used as double-bond stereo references: move the reference to
@@ -110,7 +122,9 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
         const bi = mol.bondsOf(@intCast(i))[0];
         const heavy_idx = mol.neighbor(@intCast(i), bi);
         const heavy = &mol.atoms.items[heavy_idx];
-        heavy.explicit_hs +|= 1;
+        // A hydrogen on a zero-order (query) bond added nothing to the
+        // valence and leaves no count behind.
+        if (mol.bonds.items[bi].order == .single) heavy.explicit_hs +|= 1;
         if (heavy.chiral_tag != .none) {
             // The hydrogen moves from its place in the bond list to the
             // implicit position at the end.

@@ -12,13 +12,15 @@
 //!
 //! RDKit sanitizes the query molecule, so a Kekulé benzene ring of plain
 //! atoms becomes aromatic and its bonds then match only aromatic bonds; the
-//! same is done here. Plain atoms match as RDKit's `Atom::Match`: element,
+//! same is done here, with query bonds in rings as RDKit treats them
+//! (`mol.Bond.query`), after removing hydrogen atoms as RDKit's `removeHs`
+//! does (`removableHydrogen`). Plain atoms match as RDKit's `Atom::Match`: element,
 //! and charge, isotope and unpaired electrons when not zero; plain bonds
 //! by bond type, an unspecified one (type 0) matching any bond.
 //!
 //! `write` goes the other way: a `Query` as a Mol block, with the MDL form
 //! of the features that have one and a SMARTSQ data S-group for the rest
-//! (RDKit's `MolToMolBlock` of a query).
+//! (RDKit's `MolToMolBlock` of a query), aromatic bonds in a Kekulé form.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -32,6 +34,8 @@ const rio = @import("reaction_io.zig");
 const smarts_writer = @import("smarts_writer.zig");
 const element = @import("element.zig");
 const depict = @import("depict.zig");
+const hydrogens = @import("hydrogens.zig");
+const kekulize_mod = @import("kekulize.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -57,6 +61,10 @@ pub const ParseOptions = struct {
     /// Sanitize the query molecule as RDKit does (aromaticity of plain
     /// rings). Without it, bonds match with the type the file gives.
     sanitize: bool = true,
+    /// With `sanitize`, remove hydrogen atoms as RDKit's `removeHs` does
+    /// (`removableHydrogen`). A query hydrogen atom needs a hydrogen atom in
+    /// the target; a removed one matches anything.
+    remove_hs: bool = true,
 };
 
 /// A query molecule with what matching needs besides the query graph.
@@ -69,6 +77,14 @@ pub const QueryMol = struct {
     /// null when it had none (every coordinate zero). Owned by the query's
     /// arena; `write` takes them as `WriteOptions.coords`.
     coords: ?[]const mol_mod.Coord = null,
+    /// A Kekule structure for the bonds of the query (single or double
+    /// where the query has aromatic bonds, every other bond as it is), null
+    /// when there is none; owned by the query's arena. `write` takes it as
+    /// `WriteOptions.kekule`.
+    kekule: ?[]const mol_mod.BondOrder = null,
+    /// Per bond, whether the block drew it crossed (configuration unknown);
+    /// owned by the query's arena. `write` takes it as `WriteOptions.crossed`.
+    crossed: ?[]const bool = null,
 
     pub fn deinit(self: *QueryMol) void {
         self.query.deinit();
@@ -112,12 +128,49 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
     defer scratch_state.deinit();
     const scratch = scratch_state.allocator();
 
-    // The molecule as RDKit sees it after sanitization; atom order is kept.
+    // RDKit removes the ordinary hydrogen atoms of a sanitized molecule
+    // (`removeHs` in `finishMolProcessing`); the remaining atoms keep their
+    // order. `atom_src` and `bond_src` map the atoms and bonds left to
+    // those of the template.
     var mol = try tmpl.mol.clone(scratch);
+    const n_tmpl = mol.numAtoms();
+    const atom_src = try scratch.alloc(AtomIdx, n_tmpl);
+    for (atom_src, 0..) |*s, i| s.* = @intCast(i);
+    if (options.sanitize and options.remove_hs) {
+        const remove = try scratch.alloc(bool, n_tmpl);
+        for (remove, 0..) |*r, i| r.* = try removableHydrogen(tmpl, &mol, @intCast(i));
+        _ = try hydrogens.removeSelected(&mol, remove, atom_src);
+    }
+    const bond_src = try scratch.alloc(mol_mod.BondIdx, mol.numBonds());
+    {
+        var kept = try scratch.alloc(bool, n_tmpl);
+        @memset(kept, false);
+        for (atom_src[0..mol.numAtoms()]) |s| kept[s] = true;
+        var k: usize = 0;
+        for (tmpl.mol.bonds.items, 0..) |bond, bi| {
+            if (!kept[bond.begin] or !kept[bond.end]) continue;
+            bond_src[k] = @intCast(bi);
+            k += 1;
+        }
+        std.debug.assert(k == mol.numBonds());
+    }
+    const file_orders = try scratch.alloc(mol_mod.BondOrder, mol.numBonds());
+    for (mol.bonds.items, file_orders) |bond, *o| o.* = bond.order;
+
+    // The molecule as RDKit sees it after sanitization. Query bonds (order
+    // zero here) stay in rings and aromatic systems, as in RDKit.
+    for (mol.bonds.items, bond_src) |*bond, s| {
+        const info = tmpl.bonds[s];
+        if (bond.order != .zero or info.query == null) continue;
+        bond.query = if (info.complex_type) .order else .other;
+    }
+    mol.invalidateRings();
+    var sanitized = false;
     if (options.sanitize and mol.numAtoms() > 0) {
         var copy = try mol.clone(scratch);
         if (sanitize_mod.sanitizeWith(scratch, &copy, .{ .check_valence = false }, null)) {
             mol = copy;
+            sanitized = true;
         } else |_| {
             valence.update(&mol, false, null) catch {};
         }
@@ -130,8 +183,10 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
     errdefer b.deinit();
     var g: GraphBuilder = .{};
     const labels = try b.allocator.alloc(?[]const u8, mol.numAtoms());
+    const kekule: ?[]const mol_mod.BondOrder = if (sanitized) try kekuleOrders(scratch, b.allocator, &mol, file_orders) else null;
 
-    for (mol.atoms.items, tmpl.atoms, 0..) |atom, info, i| {
+    for (mol.atoms.items, atom_src[0..mol.numAtoms()], 0..) |atom, src, i| {
+        const info = tmpl.atoms[src];
         labels[i] = if (info.label) |l| try b.allocator.dupe(u8, l) else null;
         var expr: ExprIdx = undefined;
         if (info.query) |q| {
@@ -169,7 +224,8 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
             if (count == -1) {
                 count = 0;
             } else if (count == -2) {
-                count = @intCast(tmpl.mol.degree(a));
+                // The degree as drawn, hydrogen atoms included.
+                count = @intCast(tmpl.mol.degree(src));
             } else if (info.mdl_v3000 and count >= 6) {
                 at_least = true;
             }
@@ -182,7 +238,8 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
         }
         _ = try g.addAtom(&b, .{ .expr = expr, .atom_map = atom.atom_map });
     }
-    for (mol.bonds.items, tmpl.bonds) |bond, info| {
+    for (mol.bonds.items, bond_src) |bond, src| {
+        const info = tmpl.bonds[src];
         var expr: ExprIdx = undefined;
         if (info.query) |q| {
             const text = try std.fmt.allocPrint(scratch, "*{s}*", .{q});
@@ -195,7 +252,7 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
         _ = try g.addBond(&b, .{ .begin = bond.begin, .end = bond.end, .expr = expr });
     }
     var coords: ?[]const mol_mod.Coord = null;
-    if (tmpl.mol.coords) |c| {
+    if (mol.coords) |c| {
         const any = for (c) |p| {
             if (p[0] != 0 or p[1] != 0 or p[2] != 0) break true;
         } else false;
@@ -204,7 +261,87 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
     const pattern = try g.finish(&b, false);
     var q = b.finish(pattern);
     q.uses_hybridization = usesHybridization(q.atom_exprs);
-    return .{ .query = q, .labels = labels, .coords = coords };
+    const crossed = try b.allocator.alloc(bool, mol.numBonds());
+    for (crossed, bond_src) |*c, s| c.* = tmpl.bonds[s].crossed;
+    return .{ .query = q, .labels = labels, .coords = coords, .kekule = kekule, .crossed = crossed };
+}
+
+/// RDKit's `shouldRemoveH` with the default `RemoveHsParameters`, for atom
+/// `h` of the template (`mol` is a copy of its molecule). Kept: query atoms,
+/// hydrogens without a bond or with more than one, isotopes, hydrides, H2,
+/// hydrogens on dummy or query atoms (atomic number 0), and a hydrogen whose
+/// bond RDKit marks with a direction because it fixes the geometry of a
+/// double bond (`detectBondStereochemistry` before `removeHs`). Only a
+/// hydrogen on a single or a query bond goes; RDKit also removes one on a
+/// double bond and the like.
+fn removableHydrogen(tmpl: *const Template, mol: *Mol, h: AtomIdx) Allocator.Error!bool {
+    const atom = mol.atoms.items[h];
+    if (atom.atomic_num != 1) return false;
+    const info = tmpl.atoms[h];
+    if (info.query != null or info.label != null or info.mdl_h0 or info.mdl_rbc != 0 or
+        info.mdl_subst != 0 or info.mdl_unsat) return false;
+    const bonds = mol.bondsOf(h);
+    if (bonds.len != 1) return false;
+    if (atom.isotope != 0 or atom.formal_charge == -1) return false;
+    const bond = mol.bonds.items[bonds[0]];
+    // A hydrogen on a query bond goes too (and leaves no count behind).
+    if (bond.order != .single and bond.order != .zero) return false;
+    const nbr = bond.other(h);
+    const z = mol.atoms.items[nbr].atomic_num;
+    if (z == 0 or z == 1) return false;
+    if (mol.degree(nbr) == 2 and try fixesDoubleBond(tmpl, mol, nbr)) return false;
+    return true;
+}
+
+/// Whether RDKit's `setDoubleBondNeighborDirections` gives the bonds of
+/// `atom` a direction: it has a double bond that can carry stereo
+/// (`isBondCandidateForStereo`: both ends with another neighbour, not in a
+/// ring of fewer than eight atoms, not drawn crossed) and the block has
+/// coordinates.
+fn fixesDoubleBond(tmpl: *const Template, mol: *Mol, atom: AtomIdx) Allocator.Error!bool {
+    const coords = mol.coords orelse return false;
+    const placed = for (coords) |p| {
+        if (p[0] != 0 or p[1] != 0 or p[2] != 0) break true;
+    } else false;
+    if (!placed) return false;
+    const ring_info = try mol.ringInfo();
+    for (mol.bondsOf(atom)) |bi| {
+        const b = mol.bonds.items[bi];
+        if (b.order != .double or tmpl.bonds[bi].crossed) continue;
+        if (mol.degree(b.other(atom)) < 2) continue;
+        const ring_size = ring_info.minBondRingSize(bi);
+        if (ring_size != 0 and ring_size < 8) continue;
+        return true;
+    }
+    return false;
+}
+
+/// The Kekule structure `QueryMol.kekule` of the sanitized query molecule:
+/// the bond orders of the file when each bond that is aromatic now was a
+/// single or double bond there, otherwise a kekulization of the molecule.
+/// Null when no bond is aromatic or the molecule cannot be kekulized.
+fn kekuleOrders(scratch: Allocator, out: Allocator, mol: *const Mol, file_orders: []const mol_mod.BondOrder) Allocator.Error!?[]const mol_mod.BondOrder {
+    var any = false;
+    var from_file = true;
+    for (mol.bonds.items, file_orders) |b, o| {
+        if (b.order != .aromatic) continue;
+        any = true;
+        if (o != .single and o != .double) from_file = false;
+    }
+    if (!any) return null;
+    const orders = try out.alloc(mol_mod.BondOrder, mol.numBonds());
+    if (from_file) {
+        for (mol.bonds.items, file_orders, orders) |b, o, *k| k.* = if (b.order == .aromatic) o else b.order;
+        return orders;
+    }
+    var copy = try mol.clone(scratch);
+    const ring_info = try copy.ringInfo();
+    kekulize_mod.kekulize(scratch, &copy, ring_info) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    for (copy.bonds.items, orders) |b, *k| k.* = b.order;
+    return orders;
 }
 
 fn usesHybridization(exprs: []const AtomExpr) bool {
@@ -280,11 +417,23 @@ fn mergeQuery(b: *Builder, src: *const Query) Allocator.Error!Offsets {
 
 pub const WriteOptions = struct {
     v3000: bool = false,
-    /// Generic-group labels of the atoms (`QueryMol.labels`). Not written
-    /// yet; accepted so that callers can pass them through.
+    /// Generic-group labels of the atoms (`QueryMol.labels`): a dummy atom
+    /// (or any atom) with a label is written with the label as its atom
+    /// symbol, which the reader takes back as the label.
     labels: ?[]const ?[]const u8 = null,
     /// Coordinates of the atoms (`QueryMol.coords`); null: a 2D layout.
     coords: ?[]const mol_mod.Coord = null,
+    /// Bond orders to write for the query's aromatic bonds
+    /// (`QueryMol.kekule`), as RDKit's writer kekulizes; null: aromatic
+    /// bonds are written as type 4, which RDKit may then fail to kekulize
+    /// (next to query atoms, or with hydrogens it cannot place).
+    kekule: ?[]const mol_mod.BondOrder = null,
+    /// Bonds drawn crossed in the block the query was read from
+    /// (`QueryMol.crossed`). With `coords`, the other double bonds keep the
+    /// configuration the coordinates give them, as RDKit's writer does with
+    /// the stereo it perceived; without, every double bond that could have
+    /// one is drawn crossed.
+    crossed: ?[]const bool = null,
 };
 
 pub const WriteError = error{
@@ -606,22 +755,48 @@ pub fn write(allocator: Allocator, q: *const Query, options: WriteOptions) Write
         var atom: mol_mod.Atom = .{ .atom_map = qa.atom_map, .no_implicit = true };
         try describeAtom(a, q, qa.expr, &atom, info, options.v3000);
         if (options.labels) |labels| {
-            if (i < labels.len) info.label = labels[i];
+            if (i < labels.len) {
+                if (labels[i]) |l| {
+                    const dummy = switch (q.atom_exprs[qa.expr]) {
+                        .any => true,
+                        .element => |z| z == 0,
+                        else => false,
+                    };
+                    if (dummy and l.len > 0 and l.len <= 3) {
+                        atom = .{ .atomic_num = 0, .atom_map = qa.atom_map, .no_implicit = true };
+                        info.* = .{ .query = "#0", .kind = .atomic_num, .label = l, .mdl_symbol = l };
+                    }
+                }
+            }
         }
         _ = try mol.addAtom(atom);
     }
-    for (q.pattern.bonds, bonds) |qb, *info| {
+    for (q.pattern.bonds, bonds, 0..) |qb, *info, i| {
         const bi = try mol.addBond(qb.begin, qb.end, .single);
-        try describeBond(a, q, qb.expr, &mol.bonds.items[bi], info);
+        const bond = &mol.bonds.items[bi];
+        try describeBond(a, q, qb.expr, bond, info);
+        if (options.crossed) |c| {
+            if (i < c.len and bond.order == .double) info.crossed = c[i];
+        }
+        if (options.kekule) |k| {
+            if (bond.order == .aromatic and i < k.len and (k[i] == .single or k[i] == .double)) {
+                bond.order = k[i];
+                bond.is_aromatic = false;
+            }
+        }
     }
     valence.update(&mol, false, null) catch {};
     // The input coordinates when there are any, otherwise a 2D layout, so
     // that V2000 and V3000 agree.
+    var input_coords = false;
     if (options.coords) |c| {
-        if (c.len == mol.numAtoms()) try mol.setCoords(c, false);
+        if (c.len == mol.numAtoms()) {
+            try mol.setCoords(c, false);
+            input_coords = true;
+        }
     }
     if (mol.coords == null and mol.numAtoms() > 0) _ = try depict.compute2DCoords(a, &mol, .{});
-    const tmpl: Template = .{ .mol = mol, .atoms = atoms, .bonds = bonds };
+    const tmpl: Template = .{ .mol = mol, .atoms = atoms, .bonds = bonds, .cross_unspecified = !input_coords };
     return reaction_mdl.writeQueryMolBlock(allocator, &tmpl, options.v3000);
 }
 
@@ -734,4 +909,258 @@ test "ring bond count, substitution and unsaturation" {
     try testing.expectEqual(@as(usize, 1), try countMatches(&q, "Oc1ccccc1"));
     try testing.expectEqual(@as(usize, 0), try countMatches(&q, "OC1CCCCC1"));
     try testing.expectEqual(@as(usize, 0), try countMatches(&q, "OC(=O)C"));
+}
+
+/// Phenol in a Kekule form; `T` is replaced by a bond type.
+const phenol_query_bond =
+    \\
+    \\  test
+    \\
+    \\  7  7  0  0  0  0  0  0  0  0999 V2000
+    \\    2.5714    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+    \\    1.0714    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    \\    0.3214    1.2990    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    \\   -1.1786    1.2990    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    \\   -1.9286    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    \\   -1.1786   -1.2990    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    \\    0.3214   -1.2990    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    \\  1  2  1  0
+    \\  2  3  2  0
+    \\  3  4  T  0
+    \\  4  5  2  0
+    \\  5  6  1  0
+    \\  6  7  2  0
+    \\  7  2  1  0
+    \\M  END
+    \\
+;
+
+/// `phenol_query_bond` with bond 3-4 of type `t`; `on_double` swaps the
+/// Kekule structure so that the query bond replaces a double bond.
+fn phenolWithQueryBond(buf: *[phenol_query_bond.len]u8, t: u8, on_double: bool) []const u8 {
+    buf.* = phenol_query_bond.*;
+    const set = struct {
+        fn f(b: []u8, line: []const u8, order: u8) void {
+            const at = std.mem.indexOf(u8, b, line).?;
+            b[at + 8] = order;
+        }
+    }.f;
+    set(buf, "  3  4  T", t);
+    if (on_double) {
+        set(buf, "  2  3  2", '1');
+        set(buf, "  4  5  2", '1');
+        set(buf, "  5  6  1", '2');
+        set(buf, "  6  7  2", '1');
+        set(buf, "  7  2  1", '2');
+    }
+    return buf;
+}
+
+test "a query bond in a ring takes part in aromaticity as in RDKit" {
+    var buf: [phenol_query_bond.len]u8 = undefined;
+    // Any bond (type 8) in place of a Kekule single bond: RDKit leaves it
+    // out of the degree, the ring is aromatic and matches phenol.
+    {
+        var q = try parseQuery(testing.allocator, phenolWithQueryBond(&buf, '8', false), .{});
+        defer q.deinit();
+        try testing.expectEqual(@as(usize, 1), try countMatches(&q, "Oc1ccccc1"));
+        try testing.expectEqual(@as(usize, 0), try countMatches(&q, "OC1=CCCC=C1"));
+    }
+    // In place of a double bond, the atoms at its ends get a hydrogen too
+    // many: not aromatic.
+    {
+        var q = try parseQuery(testing.allocator, phenolWithQueryBond(&buf, '8', true), .{});
+        defer q.deinit();
+        try testing.expectEqual(@as(usize, 0), try countMatches(&q, "Oc1ccccc1"));
+    }
+    // Double or aromatic (type 7) in place of a single bond: a bond-order
+    // query counts towards the degree and leaves its atoms without implicit
+    // hydrogens, so each of them has two electrons to give and the ring
+    // has eight: not aromatic in RDKit either.
+    {
+        var q = try parseQuery(testing.allocator, phenolWithQueryBond(&buf, '7', false), .{});
+        defer q.deinit();
+        try testing.expectEqual(@as(usize, 0), try countMatches(&q, "Oc1ccccc1"));
+    }
+    // Thiazolium with the C-S bond as type 7: three bonds at the carbon,
+    // one electron each from carbon, two from sulfur: aromatic.
+    {
+        const block =
+            \\
+            \\  test
+            \\
+            \\  7  7  0  0  0  0  0  0  0  0999 V2000
+            \\    2.7760    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+            \\    1.2760    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+            \\    0.3943    1.2135    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+            \\   -1.0323    0.7500    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+            \\   -1.0323   -0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+            \\    0.3943   -1.2135    0.0000 S   0  0  0  0  0  0  0  0  0  0  0  0
+            \\   -2.2458   -1.6317    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+            \\  1  2  1  0
+            \\  2  3  2  0
+            \\  3  4  1  0
+            \\  4  5  2  0
+            \\  5  6  7  0
+            \\  5  7  1  0
+            \\  6  2  1  0
+            \\M  CHG  1   4   1
+            \\M  END
+            \\
+        ;
+        var q = try parseQuery(testing.allocator, block, .{});
+        defer q.deinit();
+        try testing.expectEqual(@as(usize, 1), try countMatches(&q, "Cc1c[nH+]c(s1)N"));
+    }
+}
+
+test "explicit hydrogens are removed as RDKit's removeHs does" {
+    // Methanol with its hydrogens drawn: they go, so the query matches
+    // molecules whose hydrogens are counts.
+    const methanol =
+        \\
+        \\  test
+        \\
+        \\  6  5  0  0  0  0  0  0  0  0999 V2000
+        \\   -0.3633    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    0.9367    0.7500    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -1.4240   -1.0607    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -1.4240    1.0607    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    0.3867   -1.2990    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    2.2357    0.0000    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  1  0
+        \\  1  3  1  0
+        \\  1  4  1  0
+        \\  1  5  1  0
+        \\  2  6  1  0
+        \\M  END
+        \\
+    ;
+    {
+        var qm = try parseQueryMol(testing.allocator, methanol, .{});
+        defer qm.deinit();
+        try testing.expectEqual(@as(u32, 2), qm.query.numAtoms());
+        try testing.expectEqual(@as(usize, 1), try countMatches(&qm.query, "CO"));
+        try testing.expectEqual(@as(usize, 2), qm.coords.?.len);
+        try testing.expectEqual(@as(f64, 0.9367), qm.coords.?[1][0]);
+    }
+    {
+        var q = try parseQuery(testing.allocator, methanol, .{ .remove_hs = false });
+        defer q.deinit();
+        try testing.expectEqual(@as(u32, 6), q.numAtoms());
+        try testing.expectEqual(@as(usize, 0), try countMatches(&q, "CO"));
+    }
+    // Kept: the hydrogen that fixes the geometry of the double bond of
+    // formaldimine, a hydrogen on a query atom, an isotope.
+    const kept =
+        \\
+        \\  test
+        \\
+        \\  9  6  0  0  0  0  0  0  0  0999 V2000
+        \\   -1.5871   -0.0947    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -0.2827   -0.8354    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    1.0109   -0.0761    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -2.8914    0.6460    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -2.3278   -1.3991    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    5.0000    0.0000    0.0000 A   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    6.0000    0.0000    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    8.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    9.0000    0.0000    0.0000 D   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  2  0
+        \\  2  3  1  0
+        \\  1  4  1  0
+        \\  1  5  1  0
+        \\  6  7  1  0
+        \\  8  9  1  0
+        \\M  END
+        \\
+    ;
+    var q = try parseQuery(testing.allocator, kept, .{});
+    defer q.deinit();
+    // The two hydrogens on carbon go.
+    try testing.expectEqual(@as(u32, 7), q.numAtoms());
+}
+
+test "aromatic bonds are written in a Kekule form" {
+    // Benzotriazole with an `AH` atom: written with aromatic bonds, RDKit
+    // could not tell which nitrogen has the hydrogen.
+    const block =
+        \\
+        \\  test
+        \\
+        \\ 10 11  0  0  0  0  0  0  0  0999 V2000
+        \\    1.0044    2.5838    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    2.4962    2.7406    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    3.3779    1.5271    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    2.7678    0.1568    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    1.2760    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    0.3943    1.2135    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -1.0323    0.7500    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+        \\   -1.0323   -0.7500    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    0.3943   -1.2135    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    3.6494   -1.0567    0.0000 AH  0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  1  0
+        \\  2  3  2  0
+        \\  3  4  1  0
+        \\  4  5  2  0
+        \\  5  6  1  0
+        \\  6  7  1  0
+        \\  7  8  2  0
+        \\  8  9  1  0
+        \\  4 10  1  0
+        \\  6  1  2  0
+        \\  9  5  1  0
+        \\M  END
+        \\
+    ;
+    const target = "Cc1cccc2[nH]nnc12";
+    var qm = try parseQueryMol(testing.allocator, block, .{});
+    defer qm.deinit();
+    try testing.expect(qm.kekule != null);
+    try testing.expectEqual(@as(usize, 1), try countMatches(&qm.query, target));
+    // The file's own Kekule structure, no aromatic bond.
+    const v2 = try write(testing.allocator, &qm.query, .{ .coords = qm.coords, .kekule = qm.kekule });
+    defer testing.allocator.free(v2);
+    try testing.expect(std.mem.indexOf(u8, v2, "  2  3  2  0") != null);
+    try testing.expect(std.mem.indexOf(u8, v2, "  4  0\n") == null);
+    const v3 = try write(testing.allocator, &qm.query, .{ .v3000 = true, .coords = qm.coords, .kekule = qm.kekule });
+    defer testing.allocator.free(v3);
+    try testing.expect(std.mem.indexOf(u8, v3, "M  V30 2 2 2 3") != null);
+    for ([_][]const u8{ v2, v3 }) |text| {
+        var back = try parseQuery(testing.allocator, text, .{});
+        defer back.deinit();
+        try testing.expectEqual(@as(usize, 1), try countMatches(&back, target));
+    }
+    // Without them, as before: type 4.
+    const plain = try write(testing.allocator, &qm.query, .{ .coords = qm.coords });
+    defer testing.allocator.free(plain);
+    try testing.expect(std.mem.indexOf(u8, plain, "  2  3  4  0") != null);
+}
+
+test "generic-group labels are written as atom symbols" {
+    const block =
+        \\
+        \\  test
+        \\
+        \\  3  2  0  0  0  0  0  0  0  0999 V2000
+        \\    0.0000    0.0000    0.0000 ARY 0  0  0  0  0  0  0  0  0  0  0  0
+        \\    1.5000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    2.2500    1.2990    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  1  0
+        \\  2  3  2  0
+        \\M  END
+        \\
+    ;
+    var qm = try parseQueryMol(testing.allocator, block, .{});
+    defer qm.deinit();
+    try testing.expectEqualStrings("ARY", qm.labels[0].?);
+    for ([_]bool{ false, true }) |v3000| {
+        const text = try write(testing.allocator, &qm.query, .{ .v3000 = v3000, .labels = qm.labels, .coords = qm.coords });
+        defer testing.allocator.free(text);
+        try testing.expect(std.mem.indexOf(u8, text, if (v3000) "M  V30 1 ARY " else " ARY ") != null);
+        var back = try parseQueryMol(testing.allocator, text, .{});
+        defer back.deinit();
+        try testing.expectEqualStrings("ARY", back.labels[0].?);
+        try testing.expect(back.labels[1] == null);
+    }
 }

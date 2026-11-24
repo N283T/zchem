@@ -123,6 +123,11 @@ pub fn calcImplicit(mol: *const Mol, idx: AtomIdx, explicit_valence: i8, strict:
     const atom = mol.atoms.items[idx];
     if (atom.no_implicit) return 0;
     if (atom.atomic_num == 0) return 0;
+    // RDKit gives an atom with a bond-order query bond no implicit
+    // hydrogens (`hasComplexBondTypeQuery` in `calculateImplicitValence`).
+    for (mol.bondsOf(idx)) |bi| {
+        if (mol.bonds.items[bi].query == .order) return 0;
+    }
 
     if (explicit_valence == 0 and atom.radical_electrons == 0 and atom.atomic_num == 1) {
         return switch (atom.formal_charge) {

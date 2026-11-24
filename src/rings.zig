@@ -103,9 +103,11 @@ pub const RingInfo = struct {
 /// Dative and zero-order bonds do not take part in ring perception: the
 /// chelate ring of a metal complex is not a ring. This follows RDKit, so that
 /// ring-based properties (SMARTS `R`, rotatable bonds, fingerprints) agree
-/// with it for coordination compounds.
-fn closesRings(order: mol_mod.BondOrder) bool {
-    return order != .dative and order != .zero;
+/// with it for coordination compounds. A query bond of a query molecule
+/// (`Bond.query`) has order zero but closes rings: in RDKit it is a bond of
+/// unspecified type.
+fn closesRings(bond: mol_mod.Bond) bool {
+    return bond.order != .dative and (bond.order != .zero or bond.query != .none);
 }
 
 /// Marks bonds that lie on a cycle (non-bridges) with an iterative DFS.
@@ -139,7 +141,7 @@ fn findRingBonds(allocator: Allocator, mol: *const Mol, in_ring: []bool) Allocat
             if (top.next < bonds.len) {
                 const bi = bonds[top.next];
                 top.next += 1;
-                if (bi == top.parent_bond or !closesRings(mol.bonds.items[bi].order)) continue;
+                if (bi == top.parent_bond or !closesRings(mol.bonds.items[bi])) continue;
                 const nbr = mol.neighbor(top.atom, bi);
                 if (disc[nbr] == unvisited) {
                     disc[nbr] = counter;
@@ -165,7 +167,7 @@ fn findRingBonds(allocator: Allocator, mol: *const Mol, in_ring: []bool) Allocat
     // always join a vertex to one of its ancestors, so the same test holds
     // for them with the deeper endpoint in the role of the child.
     for (mol.bonds.items, 0..) |b, i| {
-        if (in_ring[i] or !closesRings(b.order)) continue;
+        if (in_ring[i] or !closesRings(b)) continue;
         const child: AtomIdx = if (disc[b.begin] > disc[b.end]) b.begin else b.end;
         const parent = b.other(child);
         if (low[child] <= disc[parent]) in_ring[i] = true;

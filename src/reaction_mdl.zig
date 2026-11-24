@@ -953,7 +953,7 @@ fn drawing(a: Allocator, t: *const Template, need_coords: bool) Allocator.Error!
             wedges[bi] = .either;
             continue;
         }
-        if (b.stereo != .none or info.isBondInRing(@intCast(bi))) continue;
+        if (!t.cross_unspecified or b.stereo != .none or info.isBondInRing(@intCast(bi))) continue;
         if (!stereoCandidateEnd(&mol, b.begin, @intCast(bi)) or !stereoCandidateEnd(&mol, b.end, @intCast(bi))) continue;
         wedges[bi] = .either;
     }

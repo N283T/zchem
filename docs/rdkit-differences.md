@@ -3919,9 +3919,25 @@ and SMARTS output read back by RDKit). Differences:
   (`QueryMol.labels`). `generic_groups.prepareQuery` and `zchem match
   --generic` then match them as RDKit does with the labels set and
   `useGenericMatchers`; see "Generic groups" below.
-- **Explicit hydrogens** of the query are not removed (RDKit's `removeHs`
-  on the query molecule); a query with hydrogen atoms then needs hydrogen
-  atoms in the target.
+- **Explicit hydrogens** are removed as RDKit's `removeHs` removes them
+  from the query molecule (`ParseOptions.remove_hs`), with its default
+  rules: hydrogens that are query atoms, have no bond or several, carry an
+  isotope or a charge of -1, sit on a dummy or query atom or on another
+  hydrogen, or fix the geometry of a double bond (a neighbour with no other
+  substituent, a double bond outside rings of fewer than eight atoms whose
+  other end has another neighbour, not drawn crossed, and coordinates in the
+  block: RDKit's `detectBondStereochemistry` gives the bond a direction
+  then) stay and match only hydrogen atoms. zchem keeps a hydrogen on a
+  double (or higher) bond, which RDKit would remove.
+- **Query bonds in rings**: a bond of type 5 to 8 is a bond of unspecified
+  type in RDKit, which closes rings and can be part of an aromatic ring.
+  zchem reads it as a zero-order bond marked as a query bond
+  (`mol.Bond.query`), with RDKit's rules: it adds nothing to the valence;
+  a bond-order query (types 5 to 7, `hasComplexBondTypeQuery`) leaves its
+  atoms without implicit hydrogens and counts towards their degree when
+  aromaticity counts electrons (`countAtomElec`), an any bond (type 8) does
+  neither. Whether a ring through such a bond is aromatic then depends, as
+  in RDKit, on which Kekule bond the query bond replaced.
 - **Sanitization** of the query is zchem's (`sanitize` without the valence
   check); a query RDKit cannot sanitize RDKit does not read, zchem reads
   with the bond types of the file.
@@ -3931,8 +3947,19 @@ and SMARTS output read back by RDKit). Differences:
   S-group (in V2000 with an `M  SDT` line so that RDKit reads it as a
   query, which RDKit's own V2000 writer leaves out). Bond tests that are not
   a type 1 to 9 combined with ring or chain topology (ring counts) cannot be
-  written. Chirality is not written. A V2000 block with aromatic bonds next
-  to query atoms can be one RDKit then fails to kekulize.
+  written. Chirality is not written. Aromatic bonds are written as single
+  and double bonds, as RDKit's writer kekulizes (`QueryMol.kekule`: the
+  file's own Kekule structure when it had one, else a kekulization of the
+  query molecule); with type 4 bonds next to query atoms or nitrogens
+  whose hydrogen is not drawn, RDKit could not kekulize what it read. A
+  query that never had a Mol block (SMARTS) still gets type 4 bonds. With
+  the coordinates the block was read with, double bonds are drawn crossed
+  only where the block drew them so (`QueryMol.crossed`), so that RDKit
+  reads the same configuration from the coordinates and keeps the same
+  hydrogens; a fresh layout crosses every double bond that could have a
+  configuration. Generic-group labels (`WriteOptions.labels`) are written
+  as the atom symbols of their dummy atoms, which both toolkits read back
+  as the labels.
 - **Lenient molecules** (`molfile.ParseOptions.query_features = .lenient`):
   generic atoms and atom lists become dummy atoms without implicit
   hydrogens and query bonds zero-order bonds. RDKit keeps query atoms on

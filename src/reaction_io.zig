@@ -177,6 +177,11 @@ pub const Template = struct {
     name: []const u8 = "",
     /// 2D coordinates of a Molfile template.
     has_coords: bool = false,
+    /// Writing: draw double bonds that could have a configuration but have
+    /// none crossed (RDKit's `shouldBeACrossedBond`). Off when the
+    /// coordinates are the ones read and so already say what the file did;
+    /// `BondInfo.crossed` still applies.
+    cross_unspecified: bool = true,
 
     pub fn numAtoms(self: *const Template) usize {
         return self.atoms.len;
