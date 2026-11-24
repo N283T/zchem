@@ -86,6 +86,8 @@ pub const filter_catalog = @import("filter_catalog.zig");
 pub const sascore = @import("sascore.zig");
 pub const rules = @import("rules.zig");
 pub const features = @import("features.zig");
+pub const featmap = @import("featmap.zig");
+pub const pharm3d = @import("pharm3d.zig");
 /// Superposition and RMSD (`align.zig`; `align` is a keyword).
 pub const alignment = @import("align.zig");
 pub const small_eigen = @import("small_eigen.zig");

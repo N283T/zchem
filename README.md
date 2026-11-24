@@ -237,6 +237,11 @@ instead of copying it.
   definition files, with `BaseFeatures.fdef` built in (donors, acceptors,
   ionizable groups, aromatic rings, hydrophobes), their atoms and, with
   coordinates, their positions
+- 3D pharmacophores and feature maps (`zchem.pharm3d`, `zchem.featmap`,
+  `zchem pharm3d match`, `zchem featmap score`): distance-bounded
+  pharmacophore matching on conformers after RDKit's `Pharm3D`, and scoring of
+  probe features against a weighted feature map with Gaussian, triangle or
+  box profiles, with RDKit's feature-map text format
 - Drug-likeness rules (`zchem.rules`, `zchem rules`): Lipinski, Veber,
   Ghose, Egan, Muegge, lead-like and the rule of three, each with the
   criteria it fails; and the synthetic accessibility score of Ertl and
