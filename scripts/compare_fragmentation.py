@@ -62,12 +62,13 @@ from pathlib import Path
 
 from rdkit import Chem, RDLogger
 from rdkit.Chem import BRICS, Recap
-from compare_rdkit import cage_variants
 from rdkit.Chem.EnumerateStereoisomers import (
     EnumerateStereoisomers,
     GetStereoisomerCount,
     StereoEnumerationOptions,
 )
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
