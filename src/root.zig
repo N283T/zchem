@@ -37,6 +37,7 @@ pub const aromaticity_models = @import("aromaticity_models.zig");
 pub const graph = @import("graph.zig");
 pub const canon = @import("canon.zig");
 pub const stereo = @import("stereo.zig");
+pub const cage_locks = @import("cage_locks.zig");
 pub const hydrogens = @import("hydrogens.zig");
 pub const sanitize_mod = @import("sanitize.zig");
 pub const coord_stereo = @import("coord_stereo.zig");
