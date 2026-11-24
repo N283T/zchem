@@ -742,6 +742,9 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "selfies")) return @import("cli_encodings.zig").selfies(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "deepsmiles")) return @import("cli_encodings.zig").deepsmiles(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "index")) return @import("cli_index.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "conformers")) return @import("cli_conformers.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "torsion-scan")) return @import("cli_conformers.zig").torsionScan(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "rotor-search")) return @import("cli_conformers.zig").rotorSearch(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {

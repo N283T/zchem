@@ -536,3 +536,9 @@ The clean-up of reconstructed structures in `src/inchi_cleanup.zig` is a
 port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
 (BSD 3-clause licence, above), and `src/inchi.zig` follows the same file's
 `MolToInchi` and `InchiToMol`.
+
+`src/forcefield/constraints.zig` is a port of RDKit's `Code/ForceField`
+`DistanceConstraint.cpp`, `AngleConstraint.cpp`, `TorsionConstraint.cpp` and
+`PositionConstraint.cpp` and of the fixed points of `ForceField.cpp` (BSD
+3-clause licence, above). `src/forcefield/lbfgs.zig` follows Nocedal and
+Wright, "Numerical Optimization" (2nd ed.), algorithms 7.4, 3.5 and 3.6.

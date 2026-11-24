@@ -162,6 +162,12 @@ instead of copying it.
   aromaticity, atom types, partial charges and terms, with types, charges
   and energies that agree with RDKit's on the MMFF94 validation suite;
   `zchem embed --force-field mmff94` optimizes conformers with it
+- Conformer tools (`zchem.conformers`, `zchem conformers`, `zchem
+  torsion-scan`, `zchem rotor-search`): force-field constraints (distance,
+  angle, torsion, position, fixed atoms) and an L-BFGS minimizer next to the
+  dense BFGS one, RMSD and TFD matrices, Butina clusters with lowest-energy
+  representatives, Boltzmann weights, energy windows, multi-record SD files,
+  relaxed torsion scans and a systematic rotor search
 - Chemical reactions (`zchem.reaction`): reaction SMARTS
   (`reactants>>products`, with agents) read as RDKit reads them, and
   applied to reactant molecules. Every combination of matches gives a
@@ -473,6 +479,14 @@ zig-out/bin/zchem index search molecules.zfp --query 'c1ccccc1C(=O)O' --threshol
 zig-out/bin/zchem index search molecules.zfp --queries queries.smi --k 10 --threads 0
 zig-out/bin/zchem index build molecules.smi -o pattern.zfp --type pattern
 zig-out/bin/zchem index search pattern.zfp --query 'c1ccccc1[OX2H]' --substructure
+```
+
+```bash
+zig-out/bin/zchem embed --conformers 50 --all --force-field mmff94 molecules.smi > confs.sdf
+zig-out/bin/zchem conformers cluster confs.sdf --rms 0.5 -o representatives.sdf
+zig-out/bin/zchem conformers boltzmann confs.sdf --temperature 298.15 --window 5
+zig-out/bin/zchem torsion-scan --atoms 0,1,2,3 --step 10 --force-field mmff94 molecule.sdf
+zig-out/bin/zchem rotor-search --max-rotors 4 molecules.smi > rotor_conformers.sdf
 ```
 
 ## Library
