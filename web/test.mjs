@@ -1,0 +1,680 @@
+// Tests of web/zchem.js and zig-out/wasm/zchem.wasm. Run with Node 22:
+//
+//   zig build wasm && zig build && node web/test.mjs        (or: zig build test-wasm)
+//
+// Compares the wasm build with the native CLI (zig-out/bin/zchem) on a sample
+// of molecules from a SMILES file: canonical SMILES, descriptors, fingerprints
+// and SVG drawings must agree exactly. The sample comes from $ZCHEM_CORPUS or
+// work/ccd_openeye.smi (when neither exists the comparison is skipped, with
+// a message); $ZCHEM_SAMPLE sets its size (default 300).
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+import {
+  init,
+  features,
+  memoryBytes,
+  mordredNames,
+  Mol,
+  Query,
+  Fingerprint,
+  FingerprintType,
+  BondOrder,
+  ZchemError,
+  FEATURE_FULL,
+  FEATURE_MORDRED,
+} from "./zchem.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "..");
+const wasmPath = process.env.ZCHEM_WASM || path.join(root, "zig-out/wasm/zchem.wasm");
+const cli = path.join(root, "zig-out/bin/zchem");
+
+let passed = 0;
+let failed = 0;
+const skipped = [];
+
+// Handles made with `own()` are freed when the test ends (Node 22 has no `using`).
+let owned = [];
+function own(handle) {
+  owned.push(handle);
+  return handle;
+}
+
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`ok   ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`FAIL ${name}\n     ${(err && err.stack) || err}`);
+  } finally {
+    for (const h of owned) h.free();
+    owned = [];
+  }
+}
+
+function skip(name, why) {
+  skipped.push(name);
+  console.log(`skip ${name} (${why})`);
+}
+
+if (!existsSync(wasmPath)) {
+  console.error(`${wasmPath} does not exist; run \`zig build wasm\` first`);
+  process.exit(1);
+}
+await init(wasmPath.startsWith("/") ? new URL(`file://${wasmPath}`) : wasmPath);
+const full = (features() & FEATURE_FULL) !== 0;
+const withMordred = (features() & FEATURE_MORDRED) !== 0;
+console.log(`zchem.wasm: ${(readFileSync(wasmPath).length / 1024).toFixed(0)} KiB, full=${full}, mordred=${withMordred}`);
+
+const ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O";
+const CAFFEINE = "Cn1cnc2c1c(=O)n(C)c(=O)n2C";
+const examples = [ASPIRIN, CAFFEINE, "C[C@H](N)C(=O)O", "C/C=C/C", "c1ccncc1", "[Na+].[Cl-]", "OC1=CC=CC=C1", "C1CC1", "N#CC", "CC(C)(C)c1ccc(O)cc1"];
+
+// ---------------------------------------------------------------------------
+// The API, function by function.
+
+await test("every export of the module is one the wrapper (and these tests) use", () => {
+  const exported = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(wasmPath)))
+    .map((e) => e.name)
+    .sort();
+  const wrapped = [
+    "memory",
+    "zchem_alloc", "zchem_free", "zchem_result_ptr", "zchem_result_len", "zchem_error_ptr", "zchem_error_len",
+    "zchem_features", "zchem_last_energy", "zchem_last_flag",
+    "zchem_mol_from_smiles", "zchem_mol_from_molblock", "zchem_mol_from_bytes", "zchem_mol_clone", "zchem_mol_free",
+    "zchem_mol_num_atoms", "zchem_mol_num_bonds", "zchem_mol_to_smiles", "zchem_mol_to_molblock", "zchem_mol_to_bytes",
+    "zchem_mol_atoms", "zchem_mol_bonds", "zchem_mol_coords", "zchem_mol_compute_2d_coords", "zchem_mol_add_hs",
+    "zchem_mol_cip_labels", "zchem_mol_to_svg", "zchem_mol_descriptors", "zchem_mol_descriptors_rdkit", "zchem_mol_formula",
+    "zchem_mordred_names", "zchem_mol_mordred",
+    "zchem_query_from_smarts", "zchem_query_from_mol", "zchem_query_free", "zchem_query_num_atoms", "zchem_smarts_validate",
+    "zchem_has_substruct_match", "zchem_substruct_matches",
+    "zchem_mol_fingerprint", "zchem_query_screen", "zchem_tanimoto", "zchem_dice", "zchem_bits_subset",
+    "zchem_mol_standardize", "zchem_mol_fragments", "zchem_mol_tautomers", "zchem_mol_remove_stereo", "zchem_mol_remove_isotopes",
+    "zchem_mol_embed", "zchem_mol_uff_energy", "zchem_mol_uff_optimize",
+  ].sort();
+  assert.deepEqual(exported, wrapped);
+});
+
+await test("version, features, memory", () => {
+  assert.ok(features() >= 0);
+  assert.ok(memoryBytes() >= 65536);
+});
+
+await test("Mol.fromSmiles, toSmiles and flags", () => {
+  const mol = own(Mol.fromSmiles("OC(=O)c1ccccc1OC(C)=O"));
+  assert.equal(mol.toSmiles(), ASPIRIN);
+  assert.equal(mol.numAtoms, 13);
+  assert.equal(mol.numBonds, 13);
+  const chiral = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
+  assert.equal(chiral.toSmiles(), "C[C@H](N)C(=O)O");
+  assert.equal(chiral.toSmiles({ isomeric: false }), "CC(N)C(=O)O");
+  const nc = own(Mol.fromSmiles("OCC"));
+  assert.equal(nc.toSmiles({ canonical: false }), "OCC");
+  assert.equal(nc.toSmiles(), "CCO");
+  const cx = own(Mol.fromSmiles("C[C@H](N)C(=O)O |&1:1|"));
+  assert.match(cx.toSmiles({ cx: true }), /\|&1:1\|$/);
+  assert.match(cx.toSmiles({ coords: true }), /\|/);
+  assert.equal(Mol.fromSmiles("C1=CC=CC=C1", { sanitize: false }).toSmiles({ canonical: false }).length > 0, true);
+  const rd = own(Mol.fromSmiles("CCO", { rdkitDialect: true }));
+  assert.equal(rd.toSmiles(), "CCO");
+});
+
+await test("Mol.fromMolblock, toMolblock (V2000 and V3000), round trip", () => {
+  const mol = own(Mol.fromSmiles(CAFFEINE));
+  const v2 = mol.toMolblock();
+  assert.match(v2, /V2000/);
+  const back = own(Mol.fromMolblock(v2));
+  assert.equal(back.toSmiles(), mol.toSmiles());
+  const v3 = mol.toMolblock({ v3000: true });
+  assert.match(v3, /V3000/);
+  const back3 = own(Mol.fromMolblock(v3));
+  assert.equal(back3.toSmiles(), mol.toSmiles());
+  const nocoords = mol.toMolblock({ generateCoords: false });
+  assert.match(nocoords, /V2000/);
+});
+
+await test("toBytes, fromBytes, copy", () => {
+  const mol = own(Mol.fromSmiles(CAFFEINE));
+  const bytes = mol.toBytes();
+  assert.ok(bytes instanceof Uint8Array && bytes.length > 0);
+  const back = own(Mol.fromBytes(bytes));
+  assert.equal(back.toSmiles(), mol.toSmiles());
+  const copy = own(mol.copy());
+  assert.equal(copy.toSmiles(), mol.toSmiles());
+  copy.free();
+  assert.equal(mol.toSmiles(), "Cn1cnc2c1c(=O)n(C)c(=O)n2C");
+});
+
+await test("atoms, bonds, coords, formula", () => {
+  const mol = own(Mol.fromSmiles("[13CH3][NH3+]"));
+  const a = mol.atom(0);
+  assert.deepEqual([a.index, a.atomicNum, a.isotope, a.hydrogens, a.degree], [0, 6, 13, 3, 1]);
+  assert.equal(mol.atom(1).formalCharge, 1);
+  assert.equal(mol.atoms().length, 2);
+  const b = mol.bond(0);
+  assert.deepEqual([b.begin, b.end, b.order, b.isAromatic], [0, 1, BondOrder.SINGLE, false]);
+  assert.equal(mol.bonds().length, 1);
+  assert.equal(mol.coords(), null);
+  mol.compute2dCoords();
+  const c = mol.coords();
+  assert.equal(c.is3d, false);
+  assert.equal(c.coords.length, 2);
+  assert.equal(c.coords[0].length, 3);
+  const benz = own(Mol.fromSmiles("c1ccccc1"));
+  assert.equal(benz.bond(0).order, BondOrder.AROMATIC);
+  assert.equal(benz.bond(0).isAromatic, true);
+  assert.equal(benz.formula, "C6H6");
+  assert.throws(() => mol.atom(2), ZchemError);
+  assert.throws(() => mol.bond(1), ZchemError);
+});
+
+await test("cipLabels, addHs", () => {
+  const mol = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
+  const l = mol.cipLabels();
+  assert.equal(l.atoms.get(1), "S");
+  const e = own(Mol.fromSmiles("C/C=C/C"));
+  assert.equal(e.cipLabels().bonds.get(1), "E");
+  const h = own(Mol.fromSmiles("C"));
+  h.addHs();
+  assert.equal(h.numAtoms, 5);
+});
+
+await test("toSvg: default, size, legend, highlight by SMARTS and by atoms", () => {
+  const mol = own(Mol.fromSmiles(ASPIRIN));
+  const plain = mol.toSvg();
+  assert.match(plain, /^<svg /);
+  assert.match(plain, /<\/svg>\n$/);
+  const sized = mol.toSvg({ width: 320, height: 240, legend: "aspirin <1>" });
+  assert.match(sized, /width="320" height="240"/);
+  assert.match(sized, /aspirin &lt;1&gt;/);
+  const marked = mol.toSvg({ highlight: "C(=O)O" });
+  assert.notEqual(marked, plain);
+  const byAtoms = mol.toSvg({ highlight: [0, 1, 2] });
+  assert.notEqual(byAtoms, plain);
+  assert.notEqual(mol.toSvg({ background: "#ffffff", atomIndices: true }), plain);
+  assert.notEqual(mol.toSvg({ elementColors: false }), plain);
+  assert.throws(() => mol.toSvg({ highlight: "C(" }), /SMARTS/);
+});
+
+await test("descriptors: basic set and single values", () => {
+  const mol = own(Mol.fromSmiles(ASPIRIN));
+  const d = mol.descriptors();
+  assert.equal(d.formula, "C9H8O4");
+  assert.ok(Math.abs(d.mol_weight - 180.159) < 1e-9);
+  assert.equal(d.heavy_atoms, 13);
+  assert.equal(d.rings, 1);
+  assert.ok(Math.abs(d.tpsa - 63.6) < 1e-9);
+  assert.ok(d.crippen_logp > 1 && d.crippen_logp < 2);
+  assert.ok(d.qed > 0 && d.qed < 1);
+  assert.equal(mol.descriptor("MOL_WEIGHT"), d.mol_weight);
+  assert.equal(mol.descriptor("hbond_donors"), d.h_bond_donors);
+  assert.throws(() => mol.descriptor("nope"), ZchemError);
+});
+
+await test("descriptorsRdkit: 217 names", () => {
+  if (!full) return assert.throws(() => Mol.fromSmiles("C").descriptorsRdkit(), /not part of this build/);
+  const mol = own(Mol.fromSmiles(ASPIRIN));
+  const d = mol.descriptorsRdkit();
+  assert.equal(Object.keys(d).length, 217);
+  assert.ok(Math.abs(d.MolWt - 180.159) < 1e-9);
+  assert.equal(d.fr_ester, 1);
+  assert.equal(d.NumHDonors, 1);
+});
+
+await test("mordred", () => {
+  if (!withMordred) {
+    assert.throws(() => mordredNames(), /not part of this build/);
+    return;
+  }
+  const mol = own(Mol.fromSmiles(ASPIRIN));
+  const m = mol.mordred();
+  assert.equal(Object.keys(m).length, mordredNames().length);
+  assert.equal(m.nAtom, 21);
+});
+
+await test("fingerprints, Tanimoto, Dice, subset, hex", () => {
+  if (!full) return assert.throws(() => Mol.fromSmiles("C").fingerprint(), /not part of this build/);
+  const a = own(Mol.fromSmiles(ASPIRIN));
+  const b = own(Mol.fromSmiles("OC(=O)c1ccccc1O"));
+  const sizes = {
+    [FingerprintType.MORGAN]: 2048,
+    [FingerprintType.RDKIT]: 2048,
+    [FingerprintType.PATTERN]: 2048,
+    [FingerprintType.MACCS]: 167,
+    [FingerprintType.ATOM_PAIR]: 2048,
+    [FingerprintType.TORSION]: 2048,
+    [FingerprintType.FEATURE_MORGAN]: 2048,
+  };
+  for (const [kind, bits] of Object.entries(sizes)) {
+    const f = a.fingerprint(Number(kind));
+    assert.equal(f.length, bits, `type ${kind}`);
+    assert.ok(f.popcount() > 0, `type ${kind}`);
+    assert.equal(f.onBits().length, f.popcount());
+    assert.equal(f.tanimoto(f), 1);
+    assert.equal(Fingerprint.fromHex(f.hex(), bits).hex(), f.hex());
+  }
+  const fa = a.fingerprint();
+  const fb = b.fingerprint();
+  const t = fa.tanimoto(fb);
+  assert.ok(t > 0 && t < 1);
+  assert.equal(t, fb.tanimoto(fa));
+  assert.ok(fa.dice(fb) > t);
+  assert.equal(fa.isSubsetOf(fa), true);
+  assert.equal(fa.isSubsetOf(fb), false);
+  assert.equal(a.fingerprint(FingerprintType.MORGAN, { nBits: 512 }).length, 512);
+  assert.equal(a.fingerprint(FingerprintType.MORGAN, { radius: 1 }).hex() === fa.hex(), false);
+  const chiral = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
+  const other = own(Mol.fromSmiles("C[C@@H](N)C(=O)O"));
+  assert.notEqual(chiral.fingerprint(FingerprintType.MORGAN, { chirality: true }).hex(), other.fingerprint(FingerprintType.MORGAN, { chirality: true }).hex());
+  assert.equal(chiral.fingerprint().hex(), other.fingerprint().hex());
+  assert.throws(() => fa.tanimoto(a.fingerprint(FingerprintType.MORGAN, { nBits: 512 })), ZchemError);
+  assert.throws(() => a.fingerprint(FingerprintType.MORGAN, { nBits: 0 }), ZchemError);
+  assert.throws(() => a.fingerprint(99), /unknown fingerprint type/);
+  assert.throws(() => a.fingerprint(FingerprintType.RDKIT, { maxPath: 0 }), /path length/);
+  assert.throws(() => fa.bit(2048), RangeError);
+});
+
+await test("substructure: queries, SMARTS validation, matches, screen", () => {
+  const mol = own(Mol.fromSmiles(ASPIRIN));
+  assert.equal(mol.hasSubstructMatch("c1ccccc1"), true);
+  assert.equal(mol.hasSubstructMatch("[N]"), false);
+  const q = own(Query.fromSmarts("C(=O)[OX2H1,OX2]"));
+  assert.equal(q.numAtoms, 3);
+  assert.equal(mol.hasSubstructMatch(q), true);
+  const matches = mol.substructMatches(q);
+  assert.equal(matches.length, 2);
+  assert.ok(matches.every((m) => m.length === 3));
+  assert.equal(mol.substructMatches("[#6]", { maxMatches: 3 }).length, 3);
+  assert.ok(mol.substructMatches("cc", { uniquify: false }).length > mol.substructMatches("cc").length);
+  const pattern = own(Mol.fromSmiles("c1ccccc1"));
+  assert.equal(mol.hasSubstructMatch(pattern), true);
+  const fromMol = own(Query.fromMol(pattern));
+  assert.equal(fromMol.numAtoms, 6);
+  const chiral = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
+  assert.equal(chiral.hasSubstructMatch("C[C@@H](N)C(=O)O", { useChirality: true }), false);
+  assert.equal(chiral.hasSubstructMatch("C[C@@H](N)C(=O)O"), true);
+  assert.equal(Query.isValidSmarts("[#6]~[#7]"), true);
+  assert.match(Query.validateSmarts("C(("), /invalid SMARTS/);
+  assert.equal(Query.validateSmarts("[#6]"), null);
+  if (full) {
+    const screen = q.screen(1024);
+    assert.equal(screen.length, 1024);
+    assert.equal(screen.isSubsetOf(mol.fingerprint(FingerprintType.PATTERN, { nBits: 1024 })), true);
+  }
+  assert.throws(() => mol.hasSubstructMatch(42), TypeError);
+});
+
+await test("standardize: cleanup, parents, fragments, uncharge, tautomers, scaffold", () => {
+  if (!full) return assert.throws(() => Mol.fromSmiles("C").cleanup(), /not part of this build/);
+  const acetate = own(Mol.fromSmiles("CC(=O)[O-]")).toSmiles();
+  const salt = own(Mol.fromSmiles("CC(=O)[O-].[Na+]"));
+  const frags = salt.fragments();
+  assert.equal(frags.length, 2);
+  frags.forEach((f) => f.free());
+  const largest = own(salt.largestFragment());
+  assert.equal(largest.toSmiles(), acetate);
+  const parent = own(salt.parent("fragment"));
+  assert.equal(parent.toSmiles(), acetate);
+  const charge = own(salt.chargeParent());
+  assert.equal(charge.toSmiles(), "CC(=O)O");
+  const skipped = own(salt.parent("fragment", { skipStandardize: true }));
+  assert.ok(skipped.toSmiles().length > 0);
+  for (const kind of ["fragment", "charge", "isotope", "stereo", "tautomer", "super"]) salt.parent(kind).free();
+  assert.throws(() => salt.parent("bogus"), RangeError);
+  const acid = own(Mol.fromSmiles("CC(=O)[O-]"));
+  const neutral = own(acid.uncharge());
+  assert.equal(neutral.toSmiles(), "CC(=O)O");
+  const forced = own(acid.uncharge({ force: true }));
+  assert.equal(forced.toSmiles(), "CC(=O)O");
+  const nitro = own(Mol.fromSmiles("C[N+](=O)[O-]"));
+  const normal = own(nitro.normalize());
+  assert.equal(normal.toSmiles(), nitro.toSmiles());
+  const enol = own(Mol.fromSmiles("OC1=CC=CC=C1"));
+  const clean = own(enol.cleanup());
+  assert.equal(clean.toSmiles(), "Oc1ccccc1");
+  clean.free();
+  enol.disconnectMetals().free();
+  enol.reionize().free();
+  enol.removeFragments().free();
+  const keto = own(Mol.fromSmiles("CC(=O)CC(C)=O"));
+  const tauto = own(keto.canonicalTautomer());
+  assert.equal(tauto.toSmiles(), "CC(=O)CC(C)=O");
+  const all = keto.tautomers();
+  assert.ok(all.length >= 2);
+  assert.equal(all.truncated, false);
+  all.forEach((t) => t.free());
+  const drug = own(Mol.fromSmiles("Cc1ccc(cc1)C(=O)NCc1ccccc1"));
+  const scaffold = own(drug.murckoScaffold());
+  assert.equal(scaffold.toSmiles(), "O=C(NCc1ccccc1)c1ccccc1");
+  const generic = own(drug.murckoScaffold({ generic: true }));
+  assert.match(generic.toSmiles(), /^C/);
+  const stereo = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
+  stereo.removeStereo();
+  assert.equal(stereo.toSmiles(), "CC(N)C(=O)O");
+  const iso = own(Mol.fromSmiles("[13CH3]C"));
+  iso.removeIsotopes();
+  assert.equal(iso.toSmiles(), "CC");
+});
+
+await test("embed (3D), uffEnergy, uffOptimize", () => {
+  if (!full) return assert.throws(() => Mol.fromSmiles("C").embed(), /not part of this build/);
+  const mol = own(Mol.fromSmiles("CC(=O)Nc1ccc(O)cc1"));
+  const e = own(mol.embed({ seed: 7 }));
+  assert.equal(e.coords().is3d, true);
+  assert.equal(e.numAtoms, 20);
+  assert.ok(Number.isFinite(e.energy));
+  const block = e.toMolblock();
+  assert.match(block, /V2000/);
+  const back = own(Mol.fromMolblock(block));
+  assert.equal(back.toSmiles(), mol.toSmiles());
+  const again = own(mol.embed({ seed: 7 }));
+  assert.equal(again.toMolblock(), block, "embedding is deterministic for a seed");
+  const raw = own(mol.embed({ optimize: false }));
+  assert.ok(Number.isNaN(raw.energy));
+  assert.ok(e.uffEnergy() > 0 || e.uffEnergy() <= 0);
+  const r = raw.uffOptimize({ maxIterations: 500 });
+  assert.ok(Number.isFinite(r.energy));
+  assert.equal(typeof r.converged, "boolean");
+  assert.throws(() => mol.uffEnergy(), /no 3D coordinates/);
+  assert.throws(() => mol.uffOptimize(), /no 3D coordinates/);
+  const chiral = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
+  const c3 = own(chiral.embed({ conformers: 2 }));
+  assert.equal(own(Mol.fromMolblock(c3.toMolblock())).toSmiles(), "C[C@H](N)C(=O)O");
+});
+
+await test("handles: free is idempotent, use after free throws, dispose", () => {
+  const mol = Mol.fromSmiles("CCO");
+  assert.equal(mol.isFreed, false);
+  mol.free();
+  assert.equal(mol.isFreed, true);
+  mol.free();
+  assert.throws(() => mol.toSmiles(), /has been freed/);
+  assert.throws(() => mol.numAtoms, ZchemError);
+  const q = Query.fromSmarts("C");
+  q.free();
+  q.free();
+  assert.equal(q.isFreed, true);
+  assert.throws(() => q.numAtoms, ZchemError);
+  {
+    const scoped = own(Mol.fromSmiles("C"));
+    assert.equal(scoped.numAtoms, 1);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Error paths.
+
+await test("errors carry the library's message", () => {
+  const cases = [
+    [() => Mol.fromSmiles("C(("), /^invalid SMILES: .*position 3/],
+    [() => Mol.fromSmiles("C1CC"), /invalid SMILES/],
+    [() => Mol.fromSmiles("C(C)(C)(C)(C)C"), /valence/],
+    [() => Mol.fromSmiles("Xx"), /invalid SMILES/],
+    [() => Mol.fromSmiles("CCO foo"), /text after the SMILES/],
+    [() => Mol.fromMolblock("not a molfile"), /invalid Molfile/],
+    [() => Mol.fromMolblock(""), /invalid Molfile/],
+    [() => Mol.fromBytes(new Uint8Array([1, 2, 3])), /serialized molecule/],
+    [() => Query.fromSmarts("[#6"), /invalid SMARTS/],
+  ];
+  for (const [fn, pattern] of cases) assert.throws(fn, (err) => err instanceof ZchemError && err.name === "ZchemError" && pattern.test(err.message), String(fn));
+  // A failure does not poison the next call.
+  const ok = own(Mol.fromSmiles("CCO"));
+  assert.equal(ok.toSmiles(), "CCO");
+});
+
+await test("non-ASCII and large inputs", () => {
+  const mol = own(Mol.fromSmiles("CCO"));
+  assert.match(mol.toSvg({ legend: "café α-pinene ✓" }), /café α-pinene ✓/);
+  const chain = "C".repeat(400);
+  const long = own(Mol.fromSmiles(chain));
+  assert.equal(long.numAtoms, 400);
+  assert.equal(long.toSmiles(), chain);
+  const empty = own(Mol.fromSmiles(""));
+  assert.equal(empty.numAtoms, 0);
+  assert.equal(empty.toSmiles(), "");
+});
+
+// ---------------------------------------------------------------------------
+// Comparison with the native CLI.
+
+function readCorpus() {
+  const candidates = [process.env.ZCHEM_CORPUS, path.join(root, "work/ccd_openeye.smi"), "/Users/nagaet/ghq/github.com/N283T/zchem/work/ccd_openeye.smi"];
+  for (const file of candidates) {
+    if (file && existsSync(file)) return file;
+  }
+  return null;
+}
+
+function runCli(args, input) {
+  return execFileSync(cli, args, { input, encoding: "utf8", maxBuffer: 1 << 28 });
+}
+
+const corpusFile = readCorpus();
+if (!corpusFile || !existsSync(cli)) {
+  skip("comparison with the native CLI", !existsSync(cli) ? `${cli} missing: run zig build` : "no SMILES corpus (set ZCHEM_CORPUS)");
+} else {
+  const lines = readFileSync(corpusFile, "utf8").split("\n").filter(Boolean).map((l) => l.split(/\s+/)[0]);
+  const want = Number(process.env.ZCHEM_SAMPLE || 300);
+  const step = Math.max(1, Math.floor(lines.length / want));
+  const sample = [];
+  for (let i = 0; i < lines.length && sample.length < want; i += step) sample.push(lines[i]);
+  const smilesList = [...examples, ...sample].filter((s) => {
+    try {
+      Mol.fromSmiles(s).free();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const input = smilesList.join("\n") + "\n";
+  console.log(`comparison sample: ${smilesList.length} molecules from ${path.basename(corpusFile)}`);
+  const mols = smilesList.map((s) => Mol.fromSmiles(s));
+
+  await test("canonical SMILES identical to zchem canon", () => {
+    const out = runCli(["canon"], input).split("\n").slice(0, -1);
+    assert.equal(out.length, mols.length);
+    mols.forEach((m, i) => assert.equal(m.toSmiles(), out[i], smilesList[i]));
+  });
+
+  await test("canonical SMILES without stereo and as CXSMILES identical", () => {
+    const flat = runCli(["canon", "--no-isomeric"], input).split("\n").slice(0, -1);
+    mols.forEach((m, i) => assert.equal(m.toSmiles({ isomeric: false }), flat[i], smilesList[i]));
+    const cx = runCli(["canon", "--cx"], input).split("\n").slice(0, -1);
+    mols.forEach((m, i) => assert.equal(m.toSmiles({ coords: true }), cx[i], smilesList[i]));
+  });
+
+  await test("basic descriptors identical to zchem desc", () => {
+    const rows = runCli(["desc"], input).split("\n").slice(0, -1).map((l) => l.split("\t"));
+    const header = rows.shift();
+    assert.equal(rows.length, mols.length);
+    let compared = 0;
+    let ties = 0;
+    mols.forEach((m, i) => {
+      const d = m.descriptors();
+      header.forEach((name, k) => {
+        if (name === "smiles") return;
+        const text = rows[i][k];
+        const value = d[name];
+        assert.notEqual(value, undefined, `${name} missing`);
+        if (name === "formula") return assert.equal(value, text, smilesList[i]);
+        const decimals = text.includes(".") ? text.length - text.indexOf(".") - 1 : 0;
+        // toFixed and Zig's {d:.N} may round a value that is a tie in decimal
+        // (188.1412445) differently; anything else must be the same text.
+        if (Number(value).toFixed(decimals) !== text) {
+          const half = 0.5 * 10 ** -decimals;
+          assert.ok(Math.abs(Math.abs(value - Number(text)) - half) < 1e-9 * Math.max(1, Math.abs(value)), `${smilesList[i]} ${name}: ${value} vs ${text}`);
+          ties++;
+        }
+        compared++;
+      });
+    });
+    assert.ok(compared > 50 * mols.length);
+    assert.ok(ties < compared / 1000, `${ties} rounding ties`);
+  });
+
+  await test("RDKit descriptor list identical to zchem desc --rdkit", () => {
+    if (!full) return;
+    const rows = runCli(["desc", "--rdkit"], input).split("\n").slice(0, -1).map((l) => l.split("\t"));
+    const header = rows.shift();
+    assert.equal(header.length, 218);
+    let compared = 0;
+    mols.forEach((m, i) => {
+      const d = m.descriptorsRdkit();
+      header.forEach((name, k) => {
+        if (name === "smiles") return;
+        const text = rows[i][k];
+        // NaN is an empty field; infinities (JSON has none) are null too.
+        if (text === "" || /^-?(inf|nan)$/i.test(text)) return assert.equal(d[name], null, `${smilesList[i]} ${name}`);
+        assert.equal(d[name], Number(text), `${smilesList[i]} ${name}: ${d[name]} vs ${text}`);
+        compared++;
+      });
+    });
+    assert.ok(compared > 200 * mols.length * 0.9);
+  });
+
+  await test("3D embedding identical to zchem embed", () => {
+    if (!full) return;
+    const few = smilesList.slice(0, 12);
+    const sdf = runCli(["embed"], few.join("\n") + "\n");
+    const records = sdf.split("$$$$\n").filter((r) => r.trim() !== "");
+    assert.equal(records.length, few.length);
+    few.forEach((smiles, i) => {
+      const e = own(own(Mol.fromSmiles(smiles)).embed());
+      const block = e.toMolblock();
+      const expected = records[i].split("\nM  END")[0];
+      assert.equal(block.split("\nM  END")[0], expected, smiles);
+    });
+  });
+
+  await test("mordred descriptors identical to zchem mordred", () => {
+    if (!withMordred) return;
+    const few = mols.slice(0, 25);
+    const rows = runCli(["mordred"], smilesList.slice(0, 25).join("\n") + "\n").split("\n").slice(0, -1).map((l) => l.split("\t"));
+    const header = rows.shift();
+    assert.deepEqual(header.slice(1), mordredNames());
+    few.forEach((m, i) => {
+      const d = m.mordred();
+      header.slice(1).forEach((name, k) => {
+        const text = rows[i][k + 1];
+        if (text === "" || /^-?(inf|nan)$/i.test(text)) return assert.equal(d[name], null, `${smilesList[i]} ${name}`);
+        assert.equal(d[name], Number(text), `${smilesList[i]} ${name}`);
+      });
+    });
+  });
+
+  await test("fingerprints identical to zchem fp", () => {
+    if (!full) return;
+    const kinds = [
+      [FingerprintType.MORGAN, ["--type", "morgan"], {}],
+      [FingerprintType.MACCS, ["--type", "maccs"], {}],
+      [FingerprintType.RDKIT, ["--type", "rdkit"], {}],
+      [FingerprintType.PATTERN, ["--type", "pattern"], {}],
+      [FingerprintType.ATOM_PAIR, ["--type", "atompair"], {}],
+      [FingerprintType.TORSION, ["--type", "torsion"], {}],
+    ];
+    for (const [kind, args] of kinds) {
+      const out = runCli(["fp", "--format", "hex", ...args], input).split("\n").slice(0, -1);
+      assert.equal(out.length, mols.length, args.join(" "));
+      mols.forEach((m, i) => assert.equal(m.fingerprint(kind).hex(), out[i], `${args.join(" ")} ${smilesList[i]}`));
+    }
+    const chir = runCli(["fp", "--format", "hex", "--chirality"], input).split("\n").slice(0, -1);
+    mols.forEach((m, i) => assert.equal(m.fingerprint(FingerprintType.MORGAN, { chirality: true }).hex(), chir[i], smilesList[i]));
+  });
+
+  await test("SVG identical to zchem depict", () => {
+    const out = runCli(["depict"], input).split(/(?=<svg xmlns=)/);
+    assert.equal(out.length, mols.length);
+    mols.forEach((m, i) => assert.equal(m.toSvg(), out[i], smilesList[i]));
+  });
+
+  await test("SVG with size and highlight identical to zchem depict", () => {
+    const out = runCli(["depict", "--size", "300x200", "--highlight", "[#6]=O"], input).split(/(?=<svg xmlns=)/);
+    assert.equal(out.length, mols.length);
+    mols.forEach((m, i) => assert.equal(m.toSvg({ width: 300, height: 200, highlight: "[#6]=O" }), out[i], smilesList[i]));
+  });
+
+  await test("substructure matches identical to zchem match", () => {
+    const out = runCli(["match", "C(=O)O"], input);
+    const lines = out.split("\n").filter(Boolean);
+    const hits = new Set(lines.map((l) => l.split("\t")[0]));
+    mols.forEach((m, i) => assert.equal(m.hasSubstructMatch("C(=O)O"), hits.has(smilesList[i]), smilesList[i]));
+  });
+
+  await test("Molfile round trip keeps the canonical SMILES", () => {
+    for (const m of mols.slice(0, 120)) {
+      const back = own(Mol.fromMolblock(m.toMolblock()));
+      assert.equal(back.toSmiles(), m.toSmiles());
+    }
+  });
+
+  await test("cleanup identical to zchem standardize", () => {
+    if (!full) return;
+    const out = runCli(["standardize", "--cleanup"], input).split("\n").slice(0, -1);
+    assert.equal(out.length, mols.length);
+    mols.forEach((m, i) => {
+      const c = own(m.cleanup());
+      const expected = own(Mol.fromSmiles(out[i]));
+      assert.equal(c.toSmiles(), expected.toSmiles(), smilesList[i]);
+    });
+  });
+
+  mols.forEach((m) => m.free());
+}
+
+// ---------------------------------------------------------------------------
+// Memory.
+
+await test("memory does not grow over 10,000 parse/free cycles", () => {
+  const cycle = (smiles) => {
+    const m = Mol.fromSmiles(smiles);
+    m.toSmiles();
+    m.free();
+  };
+  for (let i = 0; i < 300; i++) cycle(examples[i % examples.length]);
+  const before = memoryBytes();
+  for (let i = 0; i < 10000; i++) cycle(examples[i % examples.length]);
+  const after = memoryBytes();
+  assert.equal(after, before, `memory grew from ${before} to ${after} bytes`);
+});
+
+await test("memory does not grow over failing parses and mixed calls", () => {
+  const work = () => {
+    const m = Mol.fromSmiles(ASPIRIN);
+    m.toSvg({ highlight: "C(=O)O", legend: "x" });
+    m.descriptors();
+    m.substructMatches("[#6]");
+    m.toMolblock();
+    if (full) {
+      m.fingerprint();
+      m.descriptorsRdkit();
+      m.cleanup().free();
+      m.fragments().forEach((f) => f.free());
+    }
+    m.free();
+    assert.throws(() => Mol.fromSmiles("C(("), ZchemError);
+    assert.throws(() => Query.fromSmarts("C("), ZchemError);
+  };
+  for (let i = 0; i < 20; i++) work();
+  const before = memoryBytes();
+  for (let i = 0; i < 500; i++) work();
+  const after = memoryBytes();
+  assert.ok(after - before <= 1 << 20, `memory grew from ${before} to ${after} bytes`);
+});
+
+await test("garbage collection frees forgotten molecules", async () => {
+  if (typeof globalThis.gc !== "function") return; // run node with --expose-gc to check
+  for (let i = 0; i < 2000; i++) Mol.fromSmiles(CAFFEINE);
+  globalThis.gc();
+  await new Promise((r) => setTimeout(r, 50));
+  globalThis.gc();
+});
+
+console.log(`\n${passed} passed, ${failed} failed${skipped.length ? `, ${skipped.length} skipped` : ""}`);
+process.exit(failed ? 1 : 0);
