@@ -195,7 +195,18 @@ pub const Diagnostic = struct {
     /// With `coord_map`: RMSD of those atoms from their positions after
     /// superposition, in the result.
     coord_rmsd: f64 = 0,
+    /// The attempts stopped early: `give_up_chirality` attempts in a row
+    /// failed the chirality check.
+    gave_up: bool = false,
 };
+
+/// Attempts in a row that fail the chirality check of distance geometry
+/// (the marked configurations cannot be had together, as in a cis-fused
+/// ring system marked trans) after which a fragment is given up. On the
+/// 49,540 molecules of the CCD no molecule that embeds has more than 8
+/// such failures in all, so this ends only hopeless runs, which otherwise
+/// take every attempt.
+const give_up_chirality = 40;
 
 pub const Error = Allocator.Error || error{
     /// No conformer with the stereo of the input was found within
@@ -522,6 +533,9 @@ const Extra = struct {
     coord_map: []const CoordConstraint,
     distances: []const DistanceConstraint,
     torsions: []const TorsionConstraint,
+    /// The positions of `coord_map`, one entry per atom (empty without
+    /// one).
+    fixed: []const ?Coord = &.{},
 
     /// Smoothing tolerance: RDKit smooths with 0.05 when a `coordMap`
     /// fixes distances, which rarely agree with the topology to the
@@ -708,6 +722,12 @@ const Topology = struct {
     /// four-membered ring, and not bridged (no three atoms shared with
     /// another ring).
     chair_ring: []bool,
+    /// Three-coordinate sp2 atoms whose ring angles leave no room for a
+    /// flat centre (the nitrogen shared by two fused four-membered rings:
+    /// 90 + 90 degrees would put its third bond on a line). They are
+    /// embedded pyramidal. Atoms in three-membered rings or bonded to a
+    /// metal (pi complexes drawn with bonds) are left as they were.
+    bent_sp2: []bool,
 
     const none = std.math.maxInt(u32);
 
@@ -732,6 +752,11 @@ fn compute14(d1: f64, d2: f64, d3: f64, ang12: f64, ang23: f64, tau: f64) f64 {
     const dz = d3 * dm.sin(ang23) * dm.sin(tau);
     return @sqrt(dx * dx + dy * dy + dz * dz);
 }
+
+/// An sp2 atom whose last angle would open beyond this is not flat
+/// (`Topology.bent_sp2`); that angle is then `bent_sp2_angle`.
+const bent_sp2_from = 170.0 * pi / 180.0;
+const bent_sp2_angle = 125.0 * pi / 180.0;
 
 fn ringAngle(hyb: i8, size: usize) f64 {
     const n: f64 = @floatFromInt(size);
@@ -831,7 +856,9 @@ fn buildTopology(arena: Allocator, mol: *Mol) Allocator.Error!Topology {
         .ring_order = ring_order,
         .bond_ring = bond_ring,
         .chair_ring = chair_ring,
+        .bent_sp2 = try arena.alloc(bool, n),
     };
+    @memset(topo.bent_sp2, false);
 
     // Angles inside rings, smallest ring first.
     const visited = try arena.alloc(u32, n);
@@ -873,7 +900,16 @@ fn buildTopology(arena: Allocator, mol: *Mol) Allocator.Error!Topology {
                 var ang: f64 = undefined;
                 if (in_ring) {
                     ang = switch (hyb[i]) {
-                        Hyb.sp2 => (2.0 * pi - first_taken) / @as(f64, @floatFromInt(n13 - first_visited)),
+                        Hyb.sp2 => blk: {
+                            const flat = (2.0 * pi - first_taken) / @as(f64, @floatFromInt(n13 - first_visited));
+                            // Fused rings too small for a flat centre: a
+                            // pyramid, as in a Dewar pyridinone.
+                            if (deg == 3 and flat > bent_sp2_from and !atomInRingOfSize(info, a, 3) and !metalNeighbor(mol, a)) {
+                                topo.bent_sp2[i] = true;
+                                break :blk bent_sp2_angle;
+                            }
+                            break :blk flat;
+                        },
                         Hyb.sp3 => blk: {
                             if (atomInRingOfSize(info, a, 3)) break :blk 116.0 * pi / 180.0;
                             if (atomInRingOfSize(info, a, 4)) break :blk 112.0 * pi / 180.0;
@@ -899,6 +935,13 @@ fn buildTopology(arena: Allocator, mol: *Mol) Allocator.Error!Topology {
         }
     }
     return topo;
+}
+
+fn metalNeighbor(mol: *const Mol, atom: AtomIdx) bool {
+    for (mol.bondsOf(atom)) |bi| {
+        if (element.isMetal(mol.atoms.items[mol.neighbor(atom, bi)].atomic_num)) return true;
+    }
+    return false;
 }
 
 fn atomInRingOfSize(info: *const rings.RingInfo, atom: AtomIdx, size: usize) bool {
@@ -1406,6 +1449,28 @@ const DistanceField = struct {
     torsion_weight: f64 = 0.0,
     /// Hand the minimizer the gradient scaled down, as RDKit does.
     scale_gradient: bool = true,
+    /// Extra points that stand for the centroids of atoms
+    /// (`BoundsMatrix.addCentroid`): point `first_centroid + k` is pulled to
+    /// the centroid of `centroids[k]`. Its distances to those atoms alone
+    /// leave it free to move off the centre (out of the plane of a ring by
+    /// a third of an Angstrom), and a distance given to the point is meant
+    /// for the centre.
+    centroids: []const []const AtomIdx = &.{},
+    first_centroid: usize = 0,
+    centroid_weight: f64 = 0.0,
+
+    /// The centroid of the atoms of extra point `k`, in `dim` dimensions.
+    fn centroidOffset(self: *const DistanceField, pos: []const f64, k: usize) [4]f64 {
+        const d = self.dim;
+        const p = self.first_centroid + k;
+        var off: [4]f64 = .{ 0, 0, 0, 0 };
+        const w = 1.0 / @as(f64, @floatFromInt(self.centroids[k].len));
+        for (self.centroids[k]) |a| {
+            for (0..d) |x| off[x] -= w * pos[a * d + x];
+        }
+        for (0..d) |x| off[x] += pos[p * d + x];
+        return off;
+    }
 
     fn torsionPoints(pos: []const f64, set: TorsionSet) [4][3]f64 {
         var p: [4][3]f64 = undefined;
@@ -1481,6 +1546,10 @@ const DistanceField = struct {
                 e += self.volume_weight * (vol - set.upper) * (vol - set.upper);
             }
         }
+        for (0..self.centroids.len) |k| {
+            const off = self.centroidOffset(pos, k);
+            for (0..d) |x| e += self.centroid_weight * off[x] * off[x];
+        }
         if (d == 4) {
             for (0..n) |i| e += self.fourth_dim_weight * pos[i * 4 + 3] * pos[i * 4 + 3];
         } else {
@@ -1545,6 +1614,16 @@ const DistanceField = struct {
                 grad[set.idx[3] * d + x] -= pre * (g1[x] + g2[x] + g3[x]);
             }
         }
+        for (self.centroids, 0..) |atoms, k| {
+            const off = self.centroidOffset(pos, k);
+            const p = self.first_centroid + k;
+            const w = 1.0 / @as(f64, @floatFromInt(atoms.len));
+            for (0..d) |x| {
+                const g = 2.0 * self.centroid_weight * off[x];
+                grad[p * d + x] += g;
+                for (atoms) |a| grad[a * d + x] -= w * g;
+            }
+        }
         if (d == 4) {
             for (0..n) |i| grad[i * 4 + 3] += 2.0 * self.fourth_dim_weight * pos[i * 4 + 3];
         } else {
@@ -1562,6 +1641,10 @@ const DistanceField = struct {
         return bfgs.scaleGradient(grad);
     }
 };
+
+/// Weight of the pull of an extra point to the centroid of its atoms in the
+/// 4D stage (per square Angstrom; the distance terms there are relative).
+const centroid_weight_4d = 10.0;
 
 /// Force constants of the 3D stage: 100 for bonds and angles, as RDKit
 /// holds its known distances, less for torsions and the rest.
@@ -2057,7 +2140,7 @@ fn buildConstraints(arena: Allocator, topo: *const Topology, frag: *const Fragme
         if (atom.atomic_num == 1) continue;
         const nbrs = mol.bondsOf(a);
         const center = frag.local[a];
-        if (nbrs.len == 3 and atom.chiral_tag == .none and topo.hyb[a] == Hyb.sp2) {
+        if (nbrs.len == 3 and atom.chiral_tag == .none and topo.hyb[a] == Hyb.sp2 and !topo.bent_sp2[a]) {
             try planar.append(arena, .{
                 .center = center,
                 .idx = .{ frag.local[mol.neighbor(a, nbrs[0])], frag.local[mol.neighbor(a, nbrs[1])], frag.local[mol.neighbor(a, nbrs[2])], center },
@@ -2184,6 +2267,12 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
 
     // Distances and chirality, with the fourth dimension nearly free.
     var field: DistanceField = .{ .dim = 4, .bounds = bounds, .volumes = cons.chiral, .volume_weight = 1.0, .fourth_dim_weight = 0.1 };
+    const custom: ?*const BoundsMatrix = if (extra) |x| x.custom else null;
+    if (custom) |c| {
+        field.centroids = c.centroids;
+        field.first_centroid = c.num_atoms;
+        field.centroid_weight = centroid_weight_4d;
+    }
     try minimizeFully(arena, &field, pos4, 400);
     if (field.energy(pos4) / @as(f64, @floatFromInt(n)) >= max_minimized_e_per_atom) return .minimization;
     for (cons.tetrahedral) |set| {
@@ -2213,6 +2302,11 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
     @memcpy(all[0..cons.chiral.len], cons.chiral);
     @memcpy(all[cons.chiral.len..], cons.planar);
     var field3: DistanceField = .{ .dim = 3, .bounds = bounds, .mode = .harmonic, .volumes = all, .volume_weight = 1.0, .fourth_dim_weight = 0.0 };
+    if (custom) |c| {
+        field3.centroids = c.centroids;
+        field3.first_centroid = c.num_atoms;
+        field3.centroid_weight = harmonicWeight(kind_restrained);
+    }
     if (tier == .chair and cons.chairs.len + cons.staggered.len > 0) {
         var sets: std.ArrayList(TorsionSet) = .empty;
         // Each ring is pulled to the chair it is nearer to: torsions of 55
@@ -2239,10 +2333,13 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
         }
         // Chains are stretched out: heavy atoms anti to each other. A
         // torsion measured from a hydrogen goes to the staggered
-        // arrangement it is nearest to.
+        // arrangement it is nearest to, and so does every torsion when the
+        // caller constrains the conformer: distances that bring the ends of
+        // a chain together need gauche torsions, which distance geometry
+        // has already found.
         for (cons.staggered) |set| {
             var target: f64 = pi;
-            if (!set.anti) {
+            if (!set.anti or extra != null) {
                 const tau = torsionWithGradient(DistanceField.torsionPoints(out, .{ .idx = set.idx, .target = 0, .tolerance = 0 })).tau;
                 for ([_]f64{ pi / 3.0, -pi / 3.0 }) |candidate| {
                     if (@abs(angleDifference(tau, candidate)) < @abs(angleDifference(tau, target))) target = candidate;
@@ -2271,48 +2368,62 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
 /// in: a bond far from its length, an atom with two neighbours on top of
 /// each other, or an sp2 or sp3 atom with two neighbours opposite each
 /// other.
-fn geometrySane(topo: *const Topology, atoms: []const AtomIdx, coords: []const Coord) bool {
+///
+/// A bond or angle whose atoms all have positions the caller fixed
+/// (`fixed`, from `Options.coord_map`; empty without one) and that fails
+/// the same way at those positions is the caller's geometry and is not
+/// held against the conformer.
+fn geometrySane(topo: *const Topology, atoms: []const AtomIdx, coords: []const Coord, fixed: []const ?Coord) bool {
     const mol = topo.mol;
     for (atoms) |a| {
         const nbrs = mol.bondsOf(a);
         for (nbrs) |bi| {
-            const d = sub3(coords[a], coords[mol.neighbor(a, bi)]);
-            const ratio = @sqrt(dot3(d, d)) / topo.bond_length[bi];
-            if (!(ratio > 0.75 and ratio < 1.3)) return false;
+            const o = mol.neighbor(a, bi);
+            if (bondBad(topo, bi, coords[a], coords[o]) and
+                !(fixed.len > 0 and fixed[a] != null and fixed[o] != null and bondBad(topo, bi, fixed[a].?, fixed[o].?)))
+            {
+                return false;
+            }
         }
         // A metal with four neighbours may be flat whatever its
         // hybridization is called (the magnesium of a chlorin).
         const metal = element.isMetal(mol.atoms.items[a].atomic_num);
-        if ((topo.hyb[a] != Hyb.sp2 and topo.hyb[a] != Hyb.sp3) or nbrs.len > 4 or metal) {
-            // Any other centre: no two neighbours in nearly the same
-            // direction (within 25 degrees).
-            for (nbrs, 0..) |b1, x| {
-                const v1 = unit3(sub3(coords[mol.neighbor(a, b1)], coords[a]));
-                for (nbrs[x + 1 ..]) |b2| {
-                    const v2 = unit3(sub3(coords[mol.neighbor(a, b2)], coords[a]));
-                    if (dot3(v1, v2) > 0.906) return false;
-                }
-            }
-            continue;
-        }
-        // An sp3 atom outside small rings does not open an angle beyond
-        // 135 degrees; a chain caught on something does. An sp2 atom gets
-        // 155, and an atom in a three- or four-membered ring 170: the
-        // spiro atom between two such rings, or the nitrogen of a bicyclic
-        // beta-lactam, which the bounds take for flat.
+        const any_angle = (topo.hyb[a] != Hyb.sp2 and topo.hyb[a] != Hyb.sp3) or nbrs.len > 4 or metal;
+        // Any other centre: no two neighbours in nearly the same direction
+        // (within 25 degrees). An sp3 atom outside small rings does not
+        // open an angle beyond 135 degrees; a chain caught on something
+        // does. An sp2 atom gets 155, and an atom in a three- or
+        // four-membered ring 170: the spiro atom between two such rings,
+        // or the nitrogen of a bicyclic beta-lactam, which the bounds take
+        // for flat. Below 40 degrees is wrong for all of them.
         const small_ring = topo.info.atom_min_ring[a] != 0 and topo.info.atom_min_ring[a] < 5;
-        const widest: f64 = if (small_ring) -0.985 else if (topo.hyb[a] == Hyb.sp3) -0.707 else -0.906;
+        const narrowest: f64 = if (any_angle) 0.906 else 0.766;
+        const widest: f64 = if (any_angle) -2.0 else if (small_ring) -0.985 else if (topo.hyb[a] == Hyb.sp3) -0.707 else -0.906;
         for (nbrs, 0..) |b1, x| {
-            const v1 = unit3(sub3(coords[mol.neighbor(a, b1)], coords[a]));
+            const n1 = mol.neighbor(a, b1);
             for (nbrs[x + 1 ..]) |b2| {
-                const v2 = unit3(sub3(coords[mol.neighbor(a, b2)], coords[a]));
-                const cos = dot3(v1, v2);
-                // Below 40 degrees, or wider than the atom allows.
-                if (cos > 0.766 or cos < widest) return false;
+                const n2 = mol.neighbor(a, b2);
+                if (!angleBad(coords[a], coords[n1], coords[n2], narrowest, widest)) continue;
+                if (fixed.len > 0 and fixed[a] != null and fixed[n1] != null and fixed[n2] != null and
+                    angleBad(fixed[a].?, fixed[n1].?, fixed[n2].?, narrowest, widest)) continue;
+                return false;
             }
         }
     }
     return true;
+}
+
+fn bondBad(topo: *const Topology, bi: BondIdx, p: Coord, q: Coord) bool {
+    const d = sub3(p, q);
+    const ratio = @sqrt(dot3(d, d)) / topo.bond_length[bi];
+    return !(ratio > 0.75 and ratio < 1.3);
+}
+
+/// Whether the cosine of the angle n1 - a - n2 lies outside
+/// [widest, narrowest].
+fn angleBad(a: Coord, n1: Coord, n2: Coord, narrowest: f64, widest: f64) bool {
+    const cos = dot3(unit3(sub3(n1, a)), unit3(sub3(n2, a)));
+    return cos > narrowest or cos < widest;
 }
 
 /// Whether the coordinates show the stereo the molecule carries: every
@@ -2543,7 +2654,12 @@ fn embedFragment(
     const pos = try arena.alloc(f64, 3 * np);
     const loosen = extra == null or extra.?.custom == null;
     var tries: u32 = 0;
+    var chirality_streak: u32 = 0;
     while (tries < limit) : (tries += 1) {
+        if (chirality_streak >= give_up_chirality) {
+            diag.gave_up = true;
+            return false;
+        }
         _ = scratch_state.reset(.retain_capacity);
         diag.attempts += 1;
         // Bounds that keep failing are loosened: after a quarter of the
@@ -2556,7 +2672,9 @@ fn embedFragment(
                 return false;
             };
         }
-        switch (try attempt(scratch, &bounds, &cons, tier, &rng, pos, extra)) {
+        const stage = try attempt(scratch, &bounds, &cons, tier, &rng, pos, extra);
+        chirality_streak = if (stage == .chirality) chirality_streak + 1 else 0;
+        switch (stage) {
             .ok => {},
             .minimization => {
                 diag.failed_minimization += 1;
@@ -2581,7 +2699,7 @@ fn embedFragment(
         }
         for (atoms, 0..) |a, i| coords[a] = pos[3 * i ..][0..3].*;
         try turnAtropisomers(scratch, topo.mol, atoms, coords);
-        if (!geometrySane(topo, atoms, coords)) {
+        if (!geometrySane(topo, atoms, coords, if (extra) |x| x.fixed else &.{})) {
             diag.failed_geometry += 1;
             continue;
         }
@@ -2678,6 +2796,12 @@ const Run = struct {
                 .distances = options.distance_constraints,
                 .torsions = options.torsion_constraints,
             };
+            if (options.coord_map.len > 0) {
+                const fixed = try arena.alloc(?Coord, n);
+                @memset(fixed, null);
+                for (options.coord_map) |c| fixed[c.atom] = c.pos;
+                self.extra.?.fixed = fixed;
+            }
             self.fragments = try arena.alloc([]AtomIdx, @intFromBool(n > 0));
             if (n > 0) self.fragments[0] = self.all_atoms;
         } else {
@@ -2771,7 +2895,7 @@ const Run = struct {
         // The energy is that of the force field alone.
         if (self.extra != null) field.constraints.clear();
         for (self.optimized, 0..) |*c, i| c.* = flat[3 * i ..][0..3].*;
-        if (!geometrySane(&self.topo, self.all_atoms, self.optimized)) {
+        if (!geometrySane(&self.topo, self.all_atoms, self.optimized, if (self.extra) |*x| x.fixed else &.{})) {
             self.diag.failed_geometry += 1;
             return .spoiled;
         }
@@ -3255,6 +3379,9 @@ pub const CorePair = struct { core: AtomIdx, mol: AtomIdx };
 pub const CoreMatch = union(enum) {
     /// The first match of the core's heavy atoms, as a substructure
     /// (stereo ignored), in the molecule: `AllChem.ConstrainedEmbed`.
+    /// Unlike RDKit, a match that would put a stereocentre of the molecule
+    /// into the other configuration (the core fixes the centre and three
+    /// of its neighbours) is passed over for the next one that does not.
     substructure,
     /// Given by the caller, from an MCS or a SMARTS match for example.
     pairs: []const CorePair,
@@ -3275,11 +3402,24 @@ pub fn coordMapFromCore(allocator: Allocator, mol: *const Mol, core: *const Mol,
     const coords = core.coords orelse return error.NoCoordinates;
     switch (match) {
         .substructure => {
-            var found = try alignment.findMatches(allocator, core, mol, .{ .max_matches = 1, .symmetrize_terminal_groups = false, .heavy_atoms_only = true });
+            var found = try alignment.findMatches(allocator, core, mol, .{ .max_matches = max_core_matches, .symmetrize_terminal_groups = false, .heavy_atoms_only = true });
             defer found.deinit();
             if (found.len() == 0 or found.probe_atoms.len == 0) return error.NoCoreMatch;
+            const placed = try allocator.alloc(?Coord, mol.numAtoms());
+            defer allocator.free(placed);
+            // The first match whose positions keep the stereocentres; the
+            // first match when none does.
+            var chosen: usize = 0;
+            for (0..found.len()) |k| {
+                @memset(placed, null);
+                for (found.probe_atoms, found.get(k)) |c, m| placed[m] = coords[c];
+                if (stereoFitsPlaced(mol, placed)) {
+                    chosen = k;
+                    break;
+                }
+            }
             const map = try allocator.alloc(CoordConstraint, found.probe_atoms.len);
-            for (found.probe_atoms, found.get(0), map) |c, m, *out| out.* = .{ .atom = m, .pos = coords[c] };
+            for (found.probe_atoms, found.get(chosen), map) |c, m, *out| out.* = .{ .atom = m, .pos = coords[c] };
             return map;
         },
         .pairs => |pairs| {
@@ -3292,6 +3432,45 @@ pub fn coordMapFromCore(allocator: Allocator, mol: *const Mol, core: *const Mol,
             return map;
         },
     }
+}
+
+/// Matches of a core looked at for one that keeps the stereocentres.
+const max_core_matches = 256;
+
+/// Whether the atoms given a position in `placed` leave every tetrahedral
+/// centre of `mol` that they fix (the centre and three of its neighbours
+/// placed) in the configuration its tag says. Chirality tags are relative
+/// to the bond list, followed by an implicit hydrogen.
+fn stereoFitsPlaced(mol: *const Mol, placed: []const ?Coord) bool {
+    for (mol.atoms.items, 0..) |a, i| {
+        if (a.chiral_tag == .none) continue;
+        const centre = placed[i] orelse continue;
+        const nbrs = mol.bondsOf(@intCast(i));
+        // Four references: the neighbours, then an implicit hydrogen.
+        if (nbrs.len + @min(a.totalHs(), 1) != 4 or nbrs.len < 3) continue;
+        var p: [3]Coord = undefined;
+        var got: usize = 0;
+        var missing: usize = 3;
+        for (nbrs, 0..) |bi, x| {
+            if (placed[mol.neighbor(@intCast(i), bi)]) |q| {
+                if (got < 3) {
+                    p[got] = q;
+                    got += 1;
+                    continue;
+                }
+            }
+            if (missing == 3) missing = x else got = 0;
+        }
+        if (got < 3) continue;
+        const vol = dot3(sub3(p[0], centre), cross3(sub3(p[1], centre), sub3(p[2], centre)));
+        if (@abs(vol) < 0.1) continue;
+        // The three placed references in order, then the missing one: an
+        // odd permutation of the tag's order when (3 - missing) is odd.
+        var ccw = vol > 0;
+        if ((3 - missing) % 2 == 1) ccw = !ccw;
+        if (ccw != (a.chiral_tag == .ccw)) return false;
+    }
+    return true;
 }
 
 /// RDKit's `AllChem.ConstrainedEmbed`: a conformer of `mol` whose atoms
@@ -3613,22 +3792,22 @@ test "broken geometries are recognized" {
     const atoms = try arena_state.allocator().alloc(AtomIdx, conformer.numAtoms());
     for (atoms, 0..) |*a, i| a.* = @intCast(i);
     const coords = conformer.coords.?;
-    try testing.expect(geometrySane(&topo, atoms, coords));
+    try testing.expect(geometrySane(&topo, atoms, coords, &.{}));
 
     // The chain pulled out straight.
     const saved = coords[2];
     const along = sub3(coords[1], coords[0]);
     coords[2] = .{ coords[1][0] + along[0], coords[1][1] + along[1], coords[1][2] + along[2] };
-    try testing.expect(!geometrySane(&topo, atoms, coords));
+    try testing.expect(!geometrySane(&topo, atoms, coords, &.{}));
     // A bond stretched by half.
     coords[2] = .{
         coords[1][0] + 1.5 * (saved[0] - coords[1][0]),
         coords[1][1] + 1.5 * (saved[1] - coords[1][1]),
         coords[1][2] + 1.5 * (saved[2] - coords[1][2]),
     };
-    try testing.expect(!geometrySane(&topo, atoms, coords));
+    try testing.expect(!geometrySane(&topo, atoms, coords, &.{}));
     coords[2] = saved;
-    try testing.expect(geometrySane(&topo, atoms, coords));
+    try testing.expect(geometrySane(&topo, atoms, coords, &.{}));
 }
 
 test "the same seed gives the same coordinates" {
@@ -3840,6 +4019,66 @@ test "a core keeps the coordinates of its reference" {
     var other = try root.parseSmiles(allocator, "CCO", .{});
     defer other.deinit();
     try testing.expectError(error.NoCoreMatch, constrained(allocator, &other, &core, .substructure, .{}));
+}
+
+test "an sp2 nitrogen shared by two four-membered rings" {
+    // Flat, its third bond would lie on a line with the second.
+    try expectRoundTrip("C1C2C=CN2C1=O", .{});
+    try expectRoundTrip("C1[C@@H]([C@H](O[C@H]1N2[C@@H]3C=CN3C2=O)COP(=O)(O)O)O", .{});
+}
+
+test "marks that cannot be had together are given up early" {
+    const allocator = testing.allocator;
+    // A bicyclo[3.1.0] ring fusion marked trans.
+    var m = try root.parseSmiles(allocator, "NC1[C@@H]2[C@@H]1CNC2", .{});
+    defer m.deinit();
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.EmbedFailed, embed(allocator, &m, .{ .diagnostic = &diag }));
+    try testing.expect(diag.gave_up);
+    try testing.expectEqual(@as(u32, give_up_chirality), diag.attempts);
+    // Marked cis, it embeds.
+    var cis = try root.parseSmiles(allocator, "NC1[C@H]2[C@@H]1CNC2", .{});
+    defer cis.deinit();
+    var c = try embed(allocator, &cis, .{});
+    defer c.deinit();
+}
+
+test "a core match that keeps the stereocentres is chosen" {
+    const allocator = testing.allocator;
+    // The cyclopropane of the core maps onto the molecule's two ways; one
+    // of them puts the CH2N carbon into the other configuration.
+    var mol = try root.parseSmiles(allocator, "C[C@H]1C[C@@H]1CN", .{});
+    defer mol.deinit();
+    var ref = try embed(allocator, &mol, .{ .seed = 5 });
+    defer ref.deinit();
+    const pos = ref.coords.?;
+    // Core NCC1CC1: N, CH2, ring CH, then the ring's other two carbons,
+    // given the molecule's positions in both orders.
+    for ([_][2]usize{ .{ 1, 2 }, .{ 2, 1 } }) |order| {
+        var core = try root.parseSmiles(allocator, "NCC1CC1", .{});
+        defer core.deinit();
+        try core.setCoords(&.{ pos[5], pos[4], pos[3], pos[order[0]], pos[order[1]] }, true);
+        var diag: Diagnostic = .{};
+        var c = try constrained(allocator, &mol, &core, .substructure, .{ .diagnostic = &diag, .max_attempts = 30 });
+        defer c.deinit();
+        try testing.expect(diag.coord_rmsd < 0.1);
+    }
+}
+
+test "a core with a strained geometry of its own" {
+    const allocator = testing.allocator;
+    // The core's middle carbon is straight, which the geometry check would
+    // refuse in any conformer; the core is the caller's to give.
+    var mol = try root.parseSmiles(allocator, "CCCCO", .{});
+    defer mol.deinit();
+    var core = try root.parseSmiles(allocator, "CCCC", .{});
+    defer core.deinit();
+    try core.setCoords(&.{ .{ -1.52, 0, 0 }, .{ 0, 0, 0 }, .{ 1.52, 0, 0 }, .{ 2.03, 1.43, 0 } }, true);
+    var diag: Diagnostic = .{};
+    var c = try constrained(allocator, &mol, &core, .substructure, .{ .diagnostic = &diag, .max_attempts = 30 });
+    defer c.deinit();
+    // The optimization opens the angle a little against the tethers.
+    try testing.expect(diag.coord_rmsd < 0.5);
 }
 
 test "extra points of a bounds matrix" {
