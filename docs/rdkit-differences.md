@@ -3874,10 +3874,11 @@ files with query features, generated queries, and zchem's own V2000, V3000
 and SMARTS output read back by RDKit). Differences:
 
 - **Generic groups** (`ARY`, `ALK`, ... as atom symbols or SUP labels) are
-  read as RDKit reads them without `adjustQueryPropertiesWithGenericGroups`:
-  a dummy atom that only matches dummy atoms, the label kept
-  (`QueryMol.labels`). The generic-group matchers are not implemented yet;
-  `zchem match --generic` ignores the labels.
+  read as RDKit reads them without `setGenericQueriesFromProperties`: a
+  dummy atom that only matches dummy atoms, the label kept
+  (`QueryMol.labels`). `generic_groups.prepareQuery` and `zchem match
+  --generic` then match them as RDKit does with the labels set and
+  `useGenericMatchers`; see "Generic groups" below.
 - **Explicit hydrogens** of the query are not removed (RDKit's `removeHs`
   on the query molecule); a query with hydrogen atoms then needs hydrogen
   atoms in the target.
@@ -3897,5 +3898,70 @@ and SMARTS output read back by RDKit). Differences:
   hydrogens and query bonds zero-order bonds. RDKit keeps query atoms on
   the molecule (a V2000 list keeps its first element as atomic number);
   its SMILES writer writes them as `*`, as zchem does.
-- Not read: CXSMILES link nodes and variable attachments, the query
-  features of Marvin and CDXML files, `mol_enumerator` from CXSMILES.
+- Not read: CXSMILES link nodes and variable attachments as query
+  features (they are read for enumeration, see "Enumerating from
+  CXSMILES"), the query features of Marvin and CDXML files.
+
+## Enumerating from CXSMILES
+
+`mol_enumerator.rawFromCxsmiles` reads the `LN:`, `m:` and `Sg:n` fields
+of a CXSMILES block into the side table the V3000 reader fills, so that
+`zchem enumerate --smiles` enumerates what RDKit's
+`Enumerate(MolFromSmiles(cxsmiles))` does. Compared by
+`scripts/compare_build.py --items enumerate_cx_files,enumerate_cx_gen`
+(RDKit's CXSMILES of its test Mol blocks and of generated ones, plus the
+literals of its tests): the same sets everywhere RDKit reads its own text.
+Differences and remarks:
+
+- A position-variation bond attached to an atom with a hydrogen count
+  written in the SMILES (`[nH]`) keeps that count in zchem, which makes
+  the product unsanitizable; RDKit's product comes out without the
+  hydrogen (`c1cnc[nH]1.*C |m:5:4.2|`, one case of `enumerator_catch.cpp`).
+- RDKit's canonical `MolToCXSmiles` writes the atom numbers of `LN:` and
+  the crossing bonds of `Sg:` without renumbering them to the output order,
+  so its canonical text often names other atoms than it should and RDKit
+  cannot read it back. The comparison writes with `canonical=False`.
+  RDKit's writer has no `m:` field; the script adds it.
+- Without crossing bonds in an `Sg:` field, the bonds leaving the first
+  and the last atom of the list are the head and tail (RDKit's
+  `setupUnmarkedPolymerSGroup`). Writing the fields back is not
+  implemented.
+
+## Generic groups
+
+`generic_groups.zig` ports RDKit's `GenericGroups.cpp`: every matcher of
+`genericMatchers` (34 groups, long and short labels) and the final check
+`genericAtomMatcher` that `SubstructMatch` runs with `useGenericMatchers`.
+The check runs through `substructure.Options.filter` on each complete
+mapping, before uniquifying, as RDKit's final check does. Labels come from
+Mol block atom symbols and SUP S-groups (`parseQueryMol`) and from
+CXSMILES `$...$` labels, with RDKit's removal of `_p` from labels longer
+than four characters. Compared by `scripts/compare_query_features.py
+--parts generic`: RDKit's cases of `generic_tests.cpp` all agree (1,295
+counts as CXSMARTS, SUP blocks and generic atom symbols), and so do the
+chain groups on generated queries. Differences:
+
+- **Ring systems.** The ring groups (`CBC`, `CAL`, `CEL`, `ARY`, `CYC`,
+  `CHC`, `HAR`, `CXX` and their `H` forms) test the ring system at the
+  attachment atom. RDKit's `FusedRingMatch` starts from the first ring
+  through the atom in its ring list and adds, in one pass over the list,
+  each ring that shares two atoms with the rings so far. The result then
+  depends on the ring order twice: a ring fused only to a ring listed
+  after it is missed (in a phenanthrene-like system the third ring may or
+  may not be tested), and at a spiro atom only one of the two ring
+  systems is tested, whichever comes first. zchem starts from every ring
+  through the atom and repeats the pass until nothing is added, so the
+  whole fused system (both systems at a spiro atom) is tested whatever the
+  order. The comparison counts these pairs as `ring_order`.
+- **Ring sets.** zchem's rings are its relevant cycles, RDKit's the
+  symmetrized SSSR. The fused system they span is the same, and rings
+  that add no new atom are not tested in either, so this only matters
+  together with the order effects above. Ring membership of atoms and
+  bonds (`Acyclic`, `Alkyl`, `Group*` ...) does not depend on the ring
+  set.
+- **SMILES queries.** RDKit's `setGenericQueriesFromProperties` turns a
+  labelled atom whose query is "atomic number 0" into an any-atom query,
+  which covers Mol block generic atoms and SMARTS `[#0]`; a `*` read from
+  SMILES has no query there and keeps matching only dummy atoms. zchem
+  treats a molecule used as a query (`zchem match --generic --smiles`) like
+  the Mol block case, so that `*C=O |$ARY_p;;$|` is useful as SMILES too.

@@ -22,6 +22,15 @@ Parts:
   gen     generated queries: random molecules with random atoms and bonds
           turned into each query feature in a V2000 block (and RDKit's V3000
           rewrite of it).
+  generic generic groups (`zchem match --generic`; RDKit's
+          SetGenericQueriesFromProperties and useGenericMatchers), only
+          with `--parts generic`: RDKit's cases of generic_tests.cpp (`*C=O`
+          with each label as CXSMARTS, as a V2000 block with a SUP group and
+          with the label as atom symbol; expected counts), then each label
+          on the dummies of a few cores, as CXSMARTS and SUP blocks, against
+          the molecules. ring_order counts pairs of a ring group and a
+          molecule where RDKit's ring system depends on the order of its
+          ring list (see "Generic groups" in docs/rdkit-differences.md).
   write   for every query of `files` and `gen` that zchem reads: zchem
           writes it back as V2000 and V3000 (`--write-mol`, `--write-v3000`)
           and as SMARTS (`--write-smarts`); RDKit reads that and must find
@@ -211,7 +220,15 @@ class Tally:
             if (
                 example
                 and len(self.examples[k]) < 5
-                and key in ("z_fail", "differ", "w_fail", "rd_fail")
+                and key
+                in (
+                    "z_fail",
+                    "differ",
+                    "w_fail",
+                    "rd_fail",
+                    "pair_differ",
+                    "ring_order",
+                )
             ):
                 self.examples[k].append(f"{key}: {example}")
 
@@ -366,6 +383,241 @@ FEATURES = sorted(GENERIC) + [
     "unsat",
     "hcount",
 ]
+# --- part generic -----------------------------------------------------------
+
+GENERIC_LABELS = [
+    "G", "GH", "G*", "GH*", "ALK", "ALH", "AEL", "AEH", "AYL", "AYH",
+    "CBC", "CBH", "CAL", "CAH", "CEL", "CEH", "ARY", "ARH", "CYC", "CYH",
+    "ACY", "ACH", "ABC", "ABH", "AHC", "AHH", "AOX", "AOH", "CHC", "CHH",
+    "HAR", "HAH", "CXX", "CXH",
+]  # fmt: skip
+RING_GROUPS = {
+    "CBC", "CBH", "CAL", "CAH", "CEL", "CEH", "ARY", "ARH", "CYC", "CYH",
+    "CHC", "CHH", "HAR", "HAH", "CXX", "CXH",
+}  # fmt: skip
+# Cores with one or two attachment dummies, as SMILES.
+GENERIC_CORES = [
+    "*C=O",
+    "*O",
+    "*N",
+    "*C(=O)O",
+    "*C(=O)N*",
+    "*S(=O)(=O)*",
+    "*c1ccccc1",
+    "*N*",
+    "*OC",
+    "*C#N",
+]
+
+
+def generic_block(core: str, labels: list[str | None], symbols: bool) -> str:
+    """A V2000 block of `core`: each labelled dummy a `*` in a SUP
+    S-group, or (`symbols`) with the label as its atom symbol."""
+    m = Chem.MolFromSmiles(core)
+    lines = Chem.MolToMolBlock(m).splitlines()
+    sup = []
+    for i in range(m.GetNumAtoms()):
+        if m.GetAtomWithIdx(i).GetAtomicNum() != 0:
+            continue
+        line = lines[4 + i]
+        label = labels[i]
+        sym = label if (symbols and label) else "*"
+        lines[4 + i] = line[:31] + sym.ljust(3) + line[34:]
+        if label and not symbols:
+            sup.append((i + 1, label))
+    end = lines.index("M  END")
+    extra = []
+    if sup:
+        extra.append(
+            f"M  STY  {len(sup)}" + "".join(f" {k + 1:3d} SUP" for k in range(len(sup)))
+        )
+        for k, (atom, label) in enumerate(sup):
+            extra.append(f"M  SAL {k + 1:3d}  1 {atom:3d}")
+            extra.append(f"M  SMT {k + 1:3d} {label}")
+    return "\n".join(lines[:end] + extra + lines[end:]) + "\n"
+
+
+def rd_generic_matches(q: Chem.Mol, mols) -> list[frozenset]:
+    ps = Chem.SubstructMatchParameters()
+    ps.useGenericMatchers = True
+    ps.maxMatches = MAX_MATCHES
+    ps.uniquify = True
+    return [
+        frozenset(frozenset(t) for t in m.GetSubstructMatches(q, ps)) for _, m in mols
+    ]
+
+
+def z_generic(zchem: str, args: list[str], smi_path: Path, n: int):
+    _, out = z_run(zchem, ["match", "--generic", "--matches", *args], smi_path)
+    lines = out.splitlines()
+    if len(lines) != n:
+        return None
+    res = []
+    for line in lines:
+        field = line.split("\t", 1)[0]
+        sets = set()
+        if field:
+            for t in field.split(";"):
+                sets.add(frozenset(int(x) for x in t.split(",")))
+        res.append(frozenset(sets))
+    return res
+
+
+def ring_order_dependent(m: Chem.Mol) -> bool:
+    """Whether RDKit's FusedRingMatch can see another ring system than
+    zchem's at some ring atom: RDKit starts from the first ring through the
+    atom (one of two systems at a spiro atom) and collects the fused rings
+    in one pass over its ring list; zchem starts from every ring through
+    the atom and repeats the pass until nothing is added."""
+    rings = [set(r) for r in m.GetRingInfo().AtomRings()]
+
+    def collect(start: int, rdkit: bool) -> set[int]:
+        seen: set[int] = set()
+        for r in rings:
+            if start in r:
+                seen |= r
+                if rdkit:
+                    break
+        added = True
+        while added:
+            added = False
+            for r in rings:
+                new = r - seen
+                if new and len(r) - len(new) >= 2:
+                    seen |= r
+                    added = True
+            if rdkit:
+                break
+        return seen
+
+    for a in range(m.GetNumAtoms()):
+        if any(a in r for r in rings) and collect(a, True) != collect(a, False):
+            return True
+    return False
+
+
+def rdkit_release_file(rdkit_src: Path, rel: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(rdkit_src), "show", f"Release_2026_09_2:{rel}"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode == 0:
+        return proc.stdout
+    return (rdkit_src / rel).read_text()
+
+
+def run_generic(args, tmp: Path, mols, smi_path: Path) -> None:
+    # RDKit's own cases: `*C=O` with the label, targets read with
+    # removeHs=False, expected counts from generic_tests.cpp.
+    src = rdkit_release_file(
+        args.rdkit_src, "Code/GraphMol/GenericGroups/generic_tests.cpp"
+    )
+    by_label: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for chunk in src.split("TEST_CASE(")[1:]:
+        labels = re.findall(r'runTest\("([^"]+)", tests\)', chunk)
+        pairs = re.findall(r'\{"([^"]+)",\s*(\d+)\}', chunk)
+        for label in labels:
+            for smi, n in pairs:
+                by_label[label].append((smi, int(n)))
+    targets = sorted({smi for tests in by_label.values() for smi, _ in tests})
+    tpath = tmp / "generic_targets.smi"
+    tpath.write_text("".join(s + "\n" for s in targets))
+    params = Chem.SmilesParserParams()
+    params.removeHs = False
+    tmols = [(s, Chem.MolFromSmiles(s, params)) for s in targets]
+    index = {s: i for i, s in enumerate(targets)}
+    sup = tmp / "generic_sup.mol"
+    sym = tmp / "generic_sym.mol"
+    tally = Tally()
+    for label, tests in sorted(by_label.items()):
+        sup.write_text(generic_block("*C=O", [label, None, None], False))
+        sym.write_text(generic_block("*C=O", [label, None, None], True))
+        forms = [
+            ("cxsmarts", [f"*C=O |${label};;$|"]),
+            ("sup", ["--query-mol", str(sup)]),
+        ]
+        if len(label) <= 3:
+            forms.append(("symbol", ["--query-mol", str(sym)]))
+        q = Chem.MolFromSmarts(f"*C=O |${label};;$|")
+        Chem.SetGenericQueriesFromProperties(q)
+        rd = rd_generic_matches(q, tmols)
+        for form, zargs in forms:
+            z = z_generic(args.zchem, ["--keep-hs", *zargs], tpath, len(targets))
+            for smi, n in tests:
+                tally.add([form], "n")
+                got_rd = len(rd[index[smi]])
+                if got_rd != n:
+                    tally.add(
+                        [form],
+                        "rd_wrong",
+                        example=f"{label} {smi} rdkit={got_rd} expected={n}",
+                    )
+                if z is None:
+                    tally.add([form], "z_fail", example=f"{label} {smi}")
+                    continue
+                got = len(z[index[smi]])
+                if got != n:
+                    tally.add(
+                        [form],
+                        "differ",
+                        example=f"{label} {smi} zchem={got} expected={n}",
+                    )
+    tally.print(
+        "generic groups: RDKit's test cases",
+        ["n", "rd_wrong", "z_fail", "differ"],
+        args.brief,
+    )
+
+    # Generated queries: each core with the label on its dummies, as
+    # CXSMARTS and as a V2000 block with SUP groups, against the molecules.
+    misses = [ring_order_dependent(m) for _, m in mols]
+    block = tmp / "generic_q.mol"
+    tally = Tally()
+    for label in GENERIC_LABELS:
+        for core in GENERIC_CORES:
+            m = Chem.MolFromSmiles(core)
+            labels = [label if a.GetAtomicNum() == 0 else None for a in m.GetAtoms()]
+            cx = core + " |$" + ";".join(lab or "" for lab in labels) + "$|"
+            block.write_text(generic_block(core, labels, False))
+            for form in ("cxsmarts", "sup"):
+                if form == "cxsmarts":
+                    q = Chem.MolFromSmarts(cx)
+                    zargs = [cx]
+                else:
+                    q = Chem.MolFromMolBlock(block.read_text())
+                    zargs = ["--query-mol", str(block)]
+                if q is None:
+                    continue
+                Chem.SetGenericQueriesFromProperties(q)
+                rd = rd_generic_matches(q, mols)
+                z = z_generic(args.zchem, zargs, smi_path, len(mols))
+                tally.add([label], "n")
+                if z is None:
+                    tally.add([label], "z_fail", example=f"{form} {cx}")
+                    continue
+                tally.add([label], "pairs", len(mols))
+                tally.add([label], "rd_hits", sum(1 for r in rd if r))
+                bad = [i for i in range(len(mols)) if z[i] != rd[i]]
+                if not bad:
+                    continue
+                tally.add([label], "differ")
+                for i in bad:
+                    kind = (
+                        "ring_order"
+                        if label in RING_GROUPS and misses[i]
+                        else "pair_differ"
+                    )
+                    tally.add(
+                        [label],
+                        kind,
+                        example=f"{form} {cx} on {mols[i][0]} zchem={len(z[i])} rdkit={len(rd[i])}",
+                    )
+    tally.print(
+        "generic groups: generated queries",
+        ["n", "z_fail", "differ", "pairs", "rd_hits", "pair_differ", "ring_order"],
+        args.brief,
+    )
 
 
 def main() -> int:
@@ -472,6 +724,9 @@ def main() -> int:
                 ["n", "z_fail", "differ", "pairs", "pair_differ"],
                 args.brief,
             )
+
+        if "generic" in parts:
+            run_generic(args, tmp, mols, smi_path)
 
         if write_tally is not None:
             write_tally.print(

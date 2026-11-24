@@ -74,7 +74,9 @@ through; `zchem --help` lists them all.
 - Query Mol blocks with MDL query features (generic atoms, atom lists,
   query bonds, ring bond, substitution and hydrogen counts, unsaturation,
   SMARTSQ) read and written (`zchem.molfile_query`, `zchem match --query-mol`,
-  `zchem smarts --from-mol`)
+  `zchem smarts --from-mol`); generic groups (`ARY`, `ALK`, `CYC`, ... as
+  atom symbols, SUP groups or CXSMILES labels) matched as RDKit's
+  `useGenericMatchers` (`zchem.generic_groups`, `zchem match --generic`)
 - CXSMILES (`C[C@H](O)[C@@H](C)F |&1:1,3|`): coordinates, enhanced stereo
   groups (absolute, OR, AND), radicals, coordinate and zero-order bonds and
   wedges are read; coordinates, radicals and stereo groups are written, in
@@ -110,7 +112,8 @@ through; `zchem --help` lists them all.
   the other way round, `zchem.brics_build` (`zchem brics-build`, RDKit's
   `BRICSBuild`) and `zchem.molzip` (`zchem molzip`, `Chem.molzip`), and
   `zchem.mol_enumerator` (`zchem enumerate`: V3000 position variation, link
-  nodes and repeat units)
+  nodes and repeat units, or the same as CXSMILES `m:`, `LN:` and `Sg:`
+  fields with `--smiles`)
 - Stereoisomer enumeration (`zchem.stereoisomers`, `zchem stereoisomers`):
   RDKit's `EnumerateStereoisomers` with `onlyUnassigned`, `unique`,
   `maxIsomers` and OR/AND stereo groups, the same isomers for any atom order

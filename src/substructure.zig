@@ -49,6 +49,18 @@ pub const Options = struct {
     max_matches: usize = 1000,
     /// A way to abandon a search that takes too long; see `Interrupt`.
     interrupt: ?*Interrupt = null,
+    /// A last test of each complete mapping, before it is counted or
+    /// deduplicated (RDKit's final match checks, `extraFinalCheck`); see
+    /// `Filter`. Generic groups use it (`generic_groups.matches`).
+    filter: ?*const Filter = null,
+};
+
+/// A test of a complete mapping of the top-level pattern: `accept` gets
+/// the target atom of each query atom and returns whether the mapping
+/// counts as a match. Recursive environments are not filtered.
+pub const Filter = struct {
+    context: *anyopaque,
+    accept: *const fn (context: *anyopaque, map: []const AtomIdx) Allocator.Error!bool,
 };
 
 /// Lets the caller stop a search from outside: a signal handler's flag, a
@@ -384,6 +396,9 @@ const Sink = struct {
 
     /// Returns true when the search should stop.
     fn accept(self: *Sink, map: []const AtomIdx) Allocator.Error!bool {
+        if (self.options.filter) |f| {
+            if (!try f.accept(f.context, map)) return false;
+        }
         if (self.options.uniquify) {
             @memcpy(self.sorted, map);
             std.mem.sort(AtomIdx, self.sorted, {}, std.sort.asc(AtomIdx));

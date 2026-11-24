@@ -142,9 +142,11 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
 - `src/molfile_query.zig` builds query molecules from Mol blocks as
   `MolFileParser.cpp`, `MolSGroupParsing.cpp` and `QueryOps.cpp` of
   `Code/GraphMol` do (generic atom definitions, ring bond, substitution,
-  unsaturation and hydrogen-count queries); `src/generic_groups.zig` lists
-  the labels of `Code/GraphMol/GenericGroups/GenericGroups.h` (same
-  three-clause BSD terms).
+  unsaturation and hydrogen-count queries); `src/generic_groups.zig` is a
+  port of `Code/GraphMol/GenericGroups/GenericGroups.cpp` and `.h` (the
+  labels, the group matchers and `genericAtomMatcher`; Copyright (C) 2021
+  Greg Landrum, same three-clause BSD terms), its tests taken from
+  `generic_tests.cpp`.
 - `src/reaction_mdl.zig`, `src/reaction_utils.zig`,
   `src/reaction_fingerprint.zig` and `src/reaction_enumerate.zig` port
   RDKit's `MDLParser.cpp`, `ReactionWriter.cpp`, `ReactionUtils.cpp`,
@@ -729,7 +731,11 @@ Under the BSD 3-Clause License of RDKit above:
   (`MolEnumerator.cpp`, `PositionVariation.cpp`, `LinkNode.cpp` and
   `RepeatUnit.cpp`; Copyright (C) 2020-2021 Greg Landrum and T5
   Informatics GmbH). Where zchem deliberately differs, see
-  `docs/rdkit-differences.md`, "Building, joining and enumerating".
+  `docs/rdkit-differences.md`, "Building, joining and enumerating". Its
+  reading of CXSMILES `LN:`, `m:` and `Sg:` fields follows
+  `Code/GraphMol/SmilesParse/CXSmilesOps.cpp` (`parse_linknodes`,
+  `parse_variable_attachments`, `parse_polymer_sgroup`,
+  `finalizePolymerSGroup`; same three-clause BSD terms).
 
 ## RASCAL and Fraggle
 

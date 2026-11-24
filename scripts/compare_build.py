@@ -36,6 +36,14 @@ S, Cl, Br and I, at most `--max-atoms` heavy atoms (40).
     and the files of the same kind in `Code/GraphMol/FileParsers/test_data`)
     and on files generated here: a ring or a chain with position variation
     bonds, link nodes and repeat units.
+- enumerate_cx_files, enumerate_cx_gen
+    `zchem enumerate --smiles` against `Enumerate(MolFromSmiles(cx))` on
+    CXSMILES with `LN:`, `m:` and `Sg:` fields: the literals of RDKit's
+    `enumerator_catch.cpp` and `cxsmiles_test.cpp` and RDKit's CXSMILES of
+    the Mol blocks of `enumerator_catch.cpp` (files), and of the generated
+    blocks above (gen). RDKit writes no `m:`; it is added from the ENDPTS
+    bonds. Atoms keep their input order (`canonical=False`). Stereo is
+    stripped on both sides.
 
 Mismatches are written to `OUT/STEM.ITEM.tsv`.
 
@@ -71,6 +79,8 @@ ITEMS = [
     "molzip_fragment",
     "enumerate_files",
     "enumerate_gen",
+    "enumerate_cx_files",
+    "enumerate_cx_gen",
 ]
 DIALECT = ["--smiles-dialect", "rdkit"]
 ZCHEM = "zig-out/bin/zchem"
@@ -414,7 +424,9 @@ def run_enumerate(zchem: str, blocks: list[str]):
             fh.write("$$$$\n")
         tmp = fh.name
     try:
-        proc = subprocess.run([zchem, "enumerate", tmp], capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            [zchem, "enumerate", tmp], capture_output=True, text=True, check=False
+        )
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
@@ -499,7 +511,12 @@ def generated_block(smi: str, kind: str, rng: random.Random):
             return None
         ring = rng.choice(rings)
         # Carbons with a hydrogen to give up.
-        free = [i for i in ring if mol.GetAtomWithIdx(i).GetAtomicNum() == 6 and mol.GetAtomWithIdx(i).GetTotalNumHs() > 0]
+        free = [
+            i
+            for i in ring
+            if mol.GetAtomWithIdx(i).GetAtomicNum() == 6
+            and mol.GetAtomWithIdx(i).GetTotalNumHs() > 0
+        ]
         if len(free) < 2:
             return None
         ends = rng.sample(free, rng.randint(2, min(4, len(free))))
@@ -511,7 +528,9 @@ def generated_block(smi: str, kind: str, rng: random.Random):
         want = f"M  V30 {rw.GetNumBonds()} 1 {x + 1} {d + 1}"
         for i, ln in enumerate(lines):
             if ln.startswith(want):
-                lines[i] += f" ENDPTS=({len(ends)} {' '.join(str(e + 1) for e in ends)}) ATTACH=ANY"
+                lines[i] += (
+                    f" ENDPTS=({len(ends)} {' '.join(str(e + 1) for e in ends)}) ATTACH=ANY"
+                )
                 return "\n".join(lines)
         return None
     ring_ok = kind == "link"
@@ -533,7 +552,10 @@ def generated_block(smi: str, kind: str, rng: random.Random):
     if kind == "link":
         lo = rng.randint(1, 2)
         hi = lo + rng.randint(0, 3)
-        lines.insert(end_bond + 1, f"M  V30 LINKNODE {lo} {hi} 2 {v + 1} {nbrs[0] + 1} {v + 1} {nbrs[1] + 1}")
+        lines.insert(
+            end_bond + 1,
+            f"M  V30 LINKNODE {lo} {hi} 2 {v + 1} {nbrs[0] + 1} {v + 1} {nbrs[1] + 1}",
+        )
         return "\n".join(lines)
     atoms = [v]
     # A second atom of the chain makes head-to-head meaningful.
@@ -552,7 +574,9 @@ def generated_block(smi: str, kind: str, rng: random.Random):
     if len(cross) != 2:
         return None
     bonds = cross
-    label = rng.choice(["", " LABEL=2", " LABEL=3", ' LABEL="1-3"', " LABEL=n", " LABEL=2-4"])
+    label = rng.choice(
+        ["", " LABEL=2", " LABEL=3", ' LABEL="1-3"', " LABEL=n", " LABEL=2-4"]
+    )
     connect = "HH" if kind == "sruhh" else "HT"
     counts = next(i for i, ln in enumerate(lines) if ln.startswith("M  V30 COUNTS"))
     p = lines[counts].split(" ")
@@ -575,7 +599,9 @@ def item_enumerate(item, args, smiles=()):
     names: list[str] = []
     if item == "enumerate_files":
         src = args.rdkit_src / "Code/GraphMol/MolEnumerator/enumerator_catch.cpp"
-        for k, b in enumerate(re.findall(r'R"CTAB\((.*?)\)CTAB"', src.read_text(), re.S)):
+        for k, b in enumerate(
+            re.findall(r'R"CTAB\((.*?)\)CTAB"', src.read_text(), re.S)
+        ):
             blocks.append(b)
             names.append(f"enumerator_catch#{k}")
     else:
@@ -626,10 +652,203 @@ def item_enumerate(item, args, smiles=()):
             differ += 1
             only_z = sorted(set(got[i]) - set(w))
             only_r = sorted(set(w) - set(got[i]))
-            rows.append(f"{name}\t{len(got[i])}/{len(w)}\t{' '.join(only_z)}\t{' '.join(only_r)}")
+            rows.append(
+                f"{name}\t{len(got[i])}/{len(w)}\t{' '.join(only_z)}\t{' '.join(only_r)}"
+            )
     return (
         f"{compared:9d}{differ:8d}{z_fail:8d}{rd_fail:8d}{order_dep:10d}  molecules {produced}"
-        + (f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})" if item == "enumerate_gen" else ""),
+        + (
+            f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})"
+            if item == "enumerate_gen"
+            else ""
+        ),
+        rows,
+    )
+
+
+def cx_from_block(block: str):
+    """The CXSMILES RDKit writes for a Mol block with link nodes, repeat
+    units or position variation (atoms in input order: RDKit's canonical
+    writer misplaces LN: and Sg: indices when it reorders atoms). RDKit's
+    writer has no m: field; it is added here from the ENDPTS bonds."""
+    mol = Chem.MolFromMolBlock(block, sanitize=True, removeHs=True)
+    if mol is None:
+        return None
+    Chem.MolToSmiles(mol, canonical=False)  # sets _smilesAtomOutputOrder
+    order = [
+        int(x)
+        for x in mol.GetProp("_smilesAtomOutputOrder").strip("[]").split(",")
+        if x
+    ]
+    cx = Chem.MolToCXSmiles(mol, canonical=False)
+    pos = {a: i for i, a in enumerate(order)}
+    extra = []
+    for b in mol.GetBonds():
+        if not b.HasProp("_MolFileBondEndPts"):
+            continue
+        ends = b.GetProp("_MolFileBondEndPts").strip("()").split()[1:]
+        dummy = (
+            b.GetBeginAtom() if b.GetBeginAtom().GetAtomicNum() == 0 else b.GetEndAtom()
+        )
+        if dummy.GetDegree() != 1:
+            return None
+        extra.append(
+            f"{pos[dummy.GetIdx()]}:" + ".".join(str(pos[int(e) - 1]) for e in ends)
+        )
+    if extra:
+        field = "m:" + ",".join(extra)
+        if cx.endswith("|"):
+            cx = cx[:-1] + "," + field + "|"
+        else:
+            cx += " |" + field + "|"
+    if not any(f in cx for f in ("LN:", "m:", "Sg:")):
+        return None
+    return cx
+
+
+def rd_enumerate_cx(cx: str):
+    """RDKit's Enumerate of MolFromSmiles(cx), as rd_enumerate."""
+    from rdkit.Chem import rdMolEnumerator  # noqa: PLC0415
+
+    mol = Chem.MolFromSmiles(cx)
+    if mol is None:
+        return None
+    try:
+        bundle = rdMolEnumerator.Enumerate(mol)
+    except Exception:  # noqa: BLE001
+        return None
+    out = []
+    for m in bundle:
+        try:
+            m = Chem.Mol(m)
+            Chem.RemoveStereochemistry(m)
+            Chem.SanitizeMol(m)
+            out.append(canonical(Chem.MolToSmiles(m)))
+        except Exception:  # noqa: BLE001
+            return "SANITIZE"
+    return tuple(sorted(out))
+
+
+def _rd_cx_worker(cx, queue):
+    queue.put(rd_enumerate_cx(cx))
+
+
+def rd_enumerate_cx_isolated(cx: str):
+    ctx = multiprocessing.get_context("fork")
+    queue = ctx.Queue()
+    proc = ctx.Process(target=_rd_cx_worker, args=(cx, queue))
+    proc.start()
+    proc.join(60)
+    if proc.is_alive():
+        proc.kill()
+        proc.join()
+        return "CRASH"
+    if proc.exitcode != 0 or queue.empty():
+        return "CRASH"
+    return queue.get()
+
+
+def run_enumerate_cx(zchem: str, lines: list[str]):
+    """zchem enumerate --smiles over the CXSMILES: per line the sorted
+    canonical SMILES (stereo stripped), and the failure messages."""
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+        for cx in lines:
+            fh.write(cx + "\n")
+        tmp = fh.name
+    try:
+        proc = subprocess.run(
+            [zchem, "enumerate", "--smiles", tmp],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        Path(tmp).unlink()
+    if proc.returncode not in (0, 2):
+        sys.exit(f"zchem enumerate failed ({proc.returncode}): {proc.stderr[-1000:]}")
+    got: list[list[str]] = [[] for _ in lines]
+    for ln in proc.stdout.splitlines():
+        smi, _, num = ln.split("\t")
+        m = Chem.MolFromSmiles(smi)
+        if m is not None:
+            Chem.RemoveStereochemistry(m)
+            smi = Chem.MolToSmiles(m)
+        got[int(num) - 1].append(canonical(smi))
+    failed: dict[int, str] = {}
+    for ln in proc.stderr.splitlines():
+        if ln.startswith("line "):
+            failed[int(ln.split()[1].rstrip(":")) - 1] = ln
+    return [tuple(sorted(g)) for g in got], failed
+
+
+def item_enumerate_cx(item, args, smiles=()):
+    """zchem enumerate --smiles against RDKit's Enumerate on CXSMILES with
+    LN:, m: and Sg: fields: those of RDKit's tests, RDKit's CXSMILES of the
+    test Mol blocks (enumerate_cx_files) or of generated ones
+    (enumerate_cx_gen)."""
+    import re  # noqa: PLC0415
+
+    rows: list[str] = []
+    lines: list[str] = []
+    names: list[str] = []
+    if item == "enumerate_cx_files":
+        for rel in (
+            "Code/GraphMol/MolEnumerator/enumerator_catch.cpp",
+            "Code/GraphMol/SmilesParse/cxsmiles_test.cpp",
+        ):
+            src = (args.rdkit_src / rel).read_text()
+            for k, lit in enumerate(re.findall(r'"([^"\n]*\|[^"\n]*\|)"_smiles', src)):
+                if any(f in lit for f in ("LN:", "m:", "Sg:n")):
+                    lines.append(lit)
+                    names.append(f"{Path(rel).stem}:literal#{k}")
+            if rel.endswith("enumerator_catch.cpp"):
+                for k, b in enumerate(re.findall(r'R"CTAB\((.*?)\)CTAB"', src, re.S)):
+                    cx = cx_from_block(b)
+                    if cx:
+                        lines.append(cx)
+                        names.append(f"enumerator_catch#{k}")
+    else:
+        rng = random.Random(args.seed)
+        kinds = ["pos", "link", "sru", "sruhh"]
+        for s in smiles:
+            kind = rng.choice(kinds)
+            b = generated_block(s, kind, rng)
+            cx = cx_from_block(b) if b else None
+            if cx:
+                lines.append(cx)
+                names.append(f"{kind}:{s}")
+    want = [rd_enumerate_cx_isolated(cx) for cx in lines]
+    got, failed = run_enumerate_cx(args.zchem, lines)
+    compared = differ = z_fail = rd_fail = produced = 0
+    kinds_seen: dict[str, int] = {}
+    for i, name in enumerate(names):
+        w = want[i]
+        if w is None or w in ("SANITIZE", "CRASH"):
+            rd_fail += 1
+            rows.append(f"{name}\tRDKIT_{w}\t{lines[i]}")
+            continue
+        if i in failed:
+            z_fail += 1
+            rows.append(f"{name}\tZFAIL\t{failed[i]}\t{lines[i]}")
+            continue
+        compared += 1
+        produced += len(w)
+        kind = name.split(":")[0]
+        kinds_seen[kind] = kinds_seen.get(kind, 0) + 1
+        if got[i] != w:
+            differ += 1
+            only_z = sorted(set(got[i]) - set(w))
+            only_r = sorted(set(w) - set(got[i]))
+            rows.append(
+                f"{name}\t{len(got[i])}/{len(w)}\t{lines[i]}\t{' '.join(only_z)}\t{' '.join(only_r)}"
+            )
+    return (
+        f"{compared:9d}{differ:8d}{z_fail:8d}{rd_fail:8d}{0:10d}  molecules {produced}"
+        + (
+            f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})"
+            if item == "enumerate_cx_gen"
+            else ""
+        ),
         rows,
     )
 
@@ -682,6 +901,8 @@ def main() -> None:
                 )
             elif item.startswith("molzip"):
                 summary, rows = item_molzip(smiles, item.split("_")[1], args, pool)
+            elif item.startswith("enumerate_cx"):
+                summary, rows = item_enumerate_cx(item, args, smiles)
             else:
                 summary, rows = item_enumerate(item, args, smiles)
             (args.out / f"{args.file.stem}.{item}.tsv").write_text(

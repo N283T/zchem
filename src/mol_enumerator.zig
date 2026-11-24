@@ -3,8 +3,8 @@
 //! `RepeatUnit.cpp`, `MolEnumerator.cpp`).
 //!
 //! `enumerate` takes a parsed Molfile (`molfile.Raw`, whose `features` hold
-//! what the file says) and applies, in RDKit's order, to each molecule of
-//! the previous round:
+//! what the file says; `rawFromCxsmiles` makes one from CXSMILES) and
+//! applies, in RDKit's order, to each molecule of the previous round:
 //!
 //! 1. position variation: a bond with `ENDPTS=(...) ATTACH=ANY` attaches its
 //!    substituent atom to each of the listed atoms in turn; the bond's other
@@ -41,6 +41,8 @@ const molfile = @import("molfile.zig");
 const builder = @import("builder.zig");
 
 const Mol = mol_mod.Mol;
+const AtomIdx = mol_mod.AtomIdx;
+const BondIdx = mol_mod.BondIdx;
 const Atom = mol_mod.Atom;
 const BondOrder = mol_mod.BondOrder;
 
@@ -58,6 +60,293 @@ pub const Options = struct {
     /// (`maxPerOperation`); 0 for RDKit's default, 1000.
     max_per_operation: usize = 1000,
 };
+
+pub const CxOptions = struct {
+    smiles_dialect: @import("smiles_parser.zig").Dialect = .opensmiles,
+    diagnostic: ?*@import("root.zig").Diagnostic = null,
+};
+
+/// The input of `enumerate` from a SMILES line with a CXSMILES block, as
+/// RDKit's `MolFromSmiles` prepares it for `MolEnumerator.Enumerate`:
+///
+/// - `LN:a:min.max[.n1.n2],...` link nodes (atom `a` repeated between
+///   `n1` and `n2`; without them, its two neighbours);
+/// - `m:d:a1.a2...,...` position variation (the bond of the dummy `d`,
+///   which must have one, attaches to any of the atoms listed);
+/// - `Sg:n:atoms:label:connect[:head bonds:tail bonds]` repeat units
+///   (`ht`, `hh` or `eu`, `,f` for flipped); without crossing bonds, the
+///   bonds leaving the first and the last atom of the list, as RDKit's
+///   `setupUnmarkedPolymerSGroup`. Other S-group types are skipped.
+///
+/// Atoms and bonds are numbered as written. The molecule is the SMILES
+/// read with its explicit hydrogens (the products lose them in
+/// perception); the rest of the block is read as `parseSmiles` reads it
+/// without `strict_cx`, so the first of these fields ends it. Text after
+/// the block (a name) becomes `Raw.name`.
+pub fn rawFromCxsmiles(allocator: Allocator, text: []const u8, options: CxOptions) (Allocator.Error || error{InvalidSmiles})!molfile.Raw {
+    const cxsmiles = @import("cxsmiles.zig");
+    const parts = cxsmiles.split(text);
+    const smiles = if (parts.block) |b| try std.fmt.allocPrint(allocator, "{s} {s}", .{ parts.smiles, b }) else try allocator.dupe(u8, parts.smiles);
+    defer allocator.free(smiles);
+    var mol = root.parseSmiles(allocator, smiles, .{
+        .remove_hs = false,
+        .strict_cx = false,
+        .smiles_dialect = options.smiles_dialect,
+        .diagnostic = options.diagnostic,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidSmiles,
+    };
+    errdefer mol.deinit();
+    mol.clearCoords();
+    var features: molfile.Features = .{};
+    errdefer features.deinit(allocator);
+    if (parts.block) |b| features = cxFeatures(allocator, &mol, b) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Invalid => {
+            if (options.diagnostic) |d| d.* = .{ .message = "malformed LN:, m: or Sg: field" };
+            return error.InvalidSmiles;
+        },
+    };
+    const wedges = try allocator.alloc(@import("coord_stereo.zig").Wedge, mol.numBonds());
+    @memset(wedges, .none);
+    return .{
+        .allocator = allocator,
+        .mol = mol,
+        .wedges = wedges,
+        .name = parts.rest,
+        .chiral_flag = false,
+        .end = text.len,
+        .features = features,
+    };
+}
+
+const CxReader = struct {
+    text: []const u8,
+    pos: usize = 0,
+
+    fn peek(self: *const CxReader) ?u8 {
+        return if (self.pos < self.text.len) self.text[self.pos] else null;
+    }
+
+    fn eat(self: *CxReader, c: u8) bool {
+        if (self.peek() == c) {
+            self.pos += 1;
+            return true;
+        }
+        return false;
+    }
+
+    fn startsDigit(self: *const CxReader) bool {
+        const c = self.peek() orelse return false;
+        return std.ascii.isDigit(c);
+    }
+
+    fn int(self: *CxReader) error{Invalid}!u32 {
+        const start = self.pos;
+        while (self.startsDigit()) self.pos += 1;
+        if (self.pos == start) return error.Invalid;
+        return std.fmt.parseInt(u32, self.text[start..self.pos], 10) catch error.Invalid;
+    }
+
+    /// Integers separated by commas (RDKit's `read_int_list`); a comma
+    /// not followed by a digit is consumed and ends the list.
+    fn intList(self: *CxReader, a: Allocator) (error{Invalid} || Allocator.Error)![]u32 {
+        var out: std.ArrayList(u32) = .empty;
+        while (self.startsDigit()) {
+            try out.append(a, try self.int());
+            if (!self.eat(',')) break;
+        }
+        return out.toOwnedSlice(a);
+    }
+
+    /// Text up to one of `stops`.
+    fn textTo(self: *CxReader, stops: []const u8) []const u8 {
+        const start = self.pos;
+        while (self.peek()) |c| {
+            if (std.mem.indexOfScalar(u8, stops, c) != null) break;
+            self.pos += 1;
+        }
+        return self.text[start..self.pos];
+    }
+
+    /// Skips a field this reader does not use: up to a comma outside
+    /// parentheses and `$...$` that is not followed by a digit.
+    fn skipField(self: *CxReader) void {
+        var depth: usize = 0;
+        var in_label = false;
+        while (self.peek()) |c| : (self.pos += 1) {
+            switch (c) {
+                '(' => if (!in_label) {
+                    depth += 1;
+                },
+                ')' => if (!in_label and depth > 0) {
+                    depth -= 1;
+                },
+                '$' => in_label = !in_label,
+                ',' => if (depth == 0 and !in_label) {
+                    const next = if (self.pos + 1 < self.text.len) self.text[self.pos + 1] else 0;
+                    if (!std.ascii.isDigit(next)) {
+                        self.pos += 1;
+                        return;
+                    }
+                },
+                else => {},
+            }
+        }
+    }
+};
+
+/// Reads the `LN:`, `m:` and `Sg:` fields of a CXSMILES block onto `mol`'s
+/// numbering.
+fn cxFeatures(allocator: Allocator, mol: *const Mol, block: []const u8) (error{Invalid} || Allocator.Error)!molfile.Features {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const n_atoms = mol.numAtoms();
+    var vars: std.ArrayList(molfile.VariableBond) = .empty;
+    var links: std.ArrayList(molfile.LinkNode) = .empty;
+    var srus: std.ArrayList(molfile.Sru) = .empty;
+    var n_sgroups: i32 = 0;
+
+    var r: CxReader = .{ .text = std.mem.trim(u8, block, "|") };
+    while (r.pos < r.text.len) {
+        const rest = r.text[r.pos..];
+        if (std.mem.startsWith(u8, rest, "LN:")) {
+            r.pos += 3;
+            while (r.startsDigit()) {
+                const atom = try r.int();
+                if (!r.eat(':')) return error.Invalid;
+                const min = try r.int();
+                if (!r.eat('.')) return error.Invalid;
+                const max = try r.int();
+                var nbrs: [2]u32 = undefined;
+                if (r.eat('.')) {
+                    nbrs[0] = try r.int();
+                    if (!r.eat('.')) return error.Invalid;
+                    nbrs[1] = try r.int();
+                } else {
+                    if (atom >= n_atoms or mol.degree(atom) != 2) return error.Invalid;
+                    for (mol.bondsOf(atom), 0..) |b, k| nbrs[k] = mol.bonds.items[b].other(atom);
+                }
+                _ = r.eat(',');
+                if (atom >= n_atoms or nbrs[0] >= n_atoms or nbrs[1] >= n_atoms) continue;
+                const bonds = try a.alloc([2]AtomIdx, 2);
+                bonds[0] = .{ atom, nbrs[0] };
+                bonds[1] = .{ atom, nbrs[1] };
+                try links.append(a, .{ .min = min, .max = max, .bonds = bonds });
+            }
+        } else if (std.mem.startsWith(u8, rest, "m:")) {
+            r.pos += 2;
+            while (r.startsDigit()) {
+                const atom = try r.int();
+                if (atom < n_atoms and mol.degree(atom) != 1) return error.Invalid;
+                if (!r.eat(':')) return error.Invalid;
+                var others: std.ArrayList(AtomIdx) = .empty;
+                while (r.startsDigit()) {
+                    const o = try r.int();
+                    if (o < n_atoms) try others.append(a, o);
+                    _ = r.eat('.');
+                }
+                _ = r.eat(',');
+                if (atom >= n_atoms) continue;
+                try vars.append(a, .{ .bond = mol.bondsOf(atom)[0], .endpoints = others.items });
+            }
+        } else if (std.mem.startsWith(u8, rest, "Sg:")) {
+            r.pos += 3;
+            n_sgroups += 1;
+            const type_code = r.textTo(":");
+            if (!r.eat(':')) return error.Invalid;
+            const atoms_in = try r.intList(a);
+            var label: []const u8 = "";
+            var connect_text: []const u8 = "";
+            var head: []u32 = &.{};
+            var tail: []u32 = &.{};
+            if (r.eat(':')) {
+                label = r.textTo(":|,");
+                if (r.eat(':')) {
+                    connect_text = r.textTo(":|,");
+                    if (r.eat(':')) {
+                        head = try r.intList(a);
+                        if (r.eat(':')) tail = try r.intList(a);
+                    }
+                }
+            }
+            if (r.peek() == ',') r.pos += 1;
+            if (!std.mem.eql(u8, type_code, "n")) continue;
+            var atoms: std.ArrayList(AtomIdx) = .empty;
+            for (atoms_in) |x| if (x < n_atoms) try atoms.append(a, x);
+            if (atoms.items.len == 0) continue;
+            for (head) |x| if (x >= mol.numBonds()) return error.Invalid;
+            for (tail) |x| if (x >= mol.numBonds()) return error.Invalid;
+            const flipped = std.mem.indexOf(u8, connect_text, "&#44;f") != null or std.mem.indexOf(u8, connect_text, ",f") != null;
+            const connect: molfile.SruConnect = if (std.mem.startsWith(u8, connect_text, "hh"))
+                .head_to_head
+            else if (std.mem.startsWith(u8, connect_text, "ht"))
+                .head_to_tail
+            else
+                .other;
+            if (head.len == 0 and tail.len == 0) {
+                // RDKit's setupUnmarkedPolymerSGroup.
+                var hl: std.ArrayList(u32) = .empty;
+                var tl: std.ArrayList(u32) = .empty;
+                const first = atoms.items[0];
+                for (mol.bondsOf(first)) |b| {
+                    const nbr = mol.bonds.items[b].other(first);
+                    if (std.mem.indexOfScalar(AtomIdx, atoms.items, nbr) != null) continue;
+                    if (atoms.items.len > 1 or hl.items.len == 0) {
+                        try hl.append(a, b);
+                    } else if (tl.items.len == 0) {
+                        try tl.append(a, b);
+                    }
+                }
+                if (atoms.items.len > 1) {
+                    const last = atoms.items[atoms.items.len - 1];
+                    for (mol.bondsOf(last)) |b| {
+                        const nbr = mol.bonds.items[b].other(last);
+                        if (std.mem.indexOfScalar(AtomIdx, atoms.items, nbr) == null) try tl.append(a, b);
+                    }
+                }
+                head = hl.items;
+                tail = tl.items;
+            }
+            if (head.len == 0 and tail.len == 0) continue;
+            const bonds = try a.alloc(BondIdx, head.len + tail.len);
+            @memcpy(bonds[0..head.len], head);
+            @memcpy(bonds[head.len..], tail);
+            const n_pairs = @min(head.len, tail.len);
+            const xbcorr = try a.alloc(BondIdx, 2 * n_pairs);
+            for (0..n_pairs) |i| {
+                xbcorr[2 * i] = head[i];
+                xbcorr[2 * i + 1] = if (flipped) tail[tail.len - i - 1] else tail[i];
+            }
+            try srus.append(a, .{ .number = n_sgroups, .atoms = atoms.items, .bonds = bonds, .xbcorr = xbcorr, .connect = connect, .label = @constCast(label) });
+        } else {
+            r.skipField();
+        }
+    }
+
+    // Copy out of the arena into what `Features.deinit` frees.
+    var out: molfile.Features = .{};
+    errdefer out.deinit(allocator);
+    out.variable_bonds = try allocator.alloc(molfile.VariableBond, vars.items.len);
+    for (out.variable_bonds) |*v| v.* = .{ .bond = 0, .endpoints = &.{} };
+    for (vars.items, out.variable_bonds) |v, *o| o.* = .{ .bond = v.bond, .endpoints = try allocator.dupe(AtomIdx, v.endpoints) };
+    out.link_nodes = try allocator.alloc(molfile.LinkNode, links.items.len);
+    for (out.link_nodes) |*l| l.* = .{ .min = 0, .max = 0, .bonds = &.{} };
+    for (links.items, out.link_nodes) |l, *o| o.* = .{ .min = l.min, .max = l.max, .bonds = try allocator.dupe([2]AtomIdx, l.bonds) };
+    out.sru = try allocator.alloc(molfile.Sru, srus.items.len);
+    for (out.sru) |*s| s.* = .{ .number = 0, .atoms = &.{}, .bonds = &.{}, .xbcorr = &.{}, .connect = .other, .label = &.{} };
+    for (srus.items, out.sru) |s, *o| o.* = .{
+        .number = s.number,
+        .atoms = try allocator.dupe(AtomIdx, s.atoms),
+        .bonds = try allocator.dupe(BondIdx, s.bonds),
+        .xbcorr = try allocator.dupe(BondIdx, s.xbcorr),
+        .connect = s.connect,
+        .label = try allocator.dupe(u8, s.label),
+    };
+    return out;
+}
 
 pub const Result = struct {
     allocator: Allocator,
@@ -904,4 +1193,50 @@ test "repeat unit" {
     , .{});
     defer freeList(plain);
     try testing.expectEqual(@as(usize, 0), plain.len);
+}
+
+fn enumerateCx(text: []const u8) ![][]u8 {
+    var raw = try rawFromCxsmiles(testing.allocator, text, .{});
+    defer raw.deinit();
+    var result = try enumerate(testing.allocator, &raw, .{}, null);
+    defer result.deinit();
+    const list = try testing.allocator.alloc([]u8, result.mols.len);
+    var n: usize = 0;
+    errdefer {
+        for (list[0..n]) |s| testing.allocator.free(s);
+        testing.allocator.free(list);
+    }
+    for (result.mols) |*m| {
+        list[n] = try root.writeSmiles(testing.allocator, m, .{});
+        n += 1;
+    }
+    return list;
+}
+
+// Cases of RDKit's `enumerator_catch.cpp` and `cxsmiles_test.cpp`.
+test "CXSMILES link nodes" {
+    const list = try enumerateCx("COC1=NNC(*)=C1 |LN:1:1.3|");
+    defer freeList(list);
+    try expectSmiles(&.{ "COC1=NNC(*)=C1", "COOC1=NNC(*)=C1", "COOOC1=NNC(*)=C1" }, list);
+    const outer = try enumerateCx("OC(F)C |LN:1:1.2.0.3|");
+    defer freeList(outer);
+    try expectSmiles(&.{ "OC(F)C", "OC(F)C(F)C" }, outer);
+}
+
+test "CXSMILES position variation" {
+    const list = try enumerateCx("CO*.C1=CC=NC=C1 |m:2:3.5.4|");
+    defer freeList(list);
+    try expectSmiles(&.{ "COc1ccncc1", "COc1ccccn1", "COc1cccnc1" }, list);
+}
+
+test "CXSMILES repeat units" {
+    const ht = try enumerateCx("*-CO-* |$star_e;;;star_e$,Sg:n:2,1::ht|");
+    defer freeList(ht);
+    try expectSmiles(&.{ "**", "*CO*", "*COCO*", "*COCOCO*" }, ht);
+    const counted = try enumerateCx("FCN(CC)-* |Sg:n:2,5:2-3:ht|");
+    defer freeList(counted);
+    try testing.expectEqual(@as(usize, 2), counted.len);
+    const marked = try enumerateCx("*-CC(-*)N(-*)C-* |$star_e;;;star_e;;star_e;;star_e$,Sg:n:6,1,2,4::ht:4,2:0,6|");
+    defer freeList(marked);
+    try testing.expect(marked.len > 0);
 }
