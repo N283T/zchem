@@ -114,9 +114,100 @@ pub fn flipForRemoved(mol: *Mol, atom: AtomIdx, removed: AtomIdx) void {
     }
 }
 
-/// Clears every atropisomer mark. Used where atoms are removed or bond
-/// lists reordered and keeping the marks in step is not worth it: losing a
-/// mark is acceptable, a wrong one is not.
+/// A new atom of a built molecule that stands in for the neighbour `nbr`
+/// of `end` (indices of the source): a dummy at a cut bond.
+pub const Replacement = @import("allene.zig").Replacement;
+
+/// The mark `mark` of bond `bi` of `src` re-expressed on the image of that
+/// bond in `dst`, a molecule built from `src` (or a reaction product).
+/// `map.of(x)` gives the image of atom `x` of `src` in `dst`, or null when
+/// it is gone; `map.ref(end, x)`, if declared, the atom that takes the
+/// place of neighbour `x` of `end` (a dummy at a cut). On each end the
+/// image of the source reference is looked for among the new end's
+/// substituents (the same place keeps the mark, the other flips it); when
+/// it is gone, the image of the second substituent decides, the new atom
+/// (or hydrogen) taking the reference's place. Null when neither
+/// substituent of an end is found: the mark cannot be carried.
+pub fn carriedMark(src: *const Mol, bi: BondIdx, mark: AtropStereo, dst: *const Mol, map: anytype) ?AtropStereo {
+    if (mark == .none) return null;
+    const sb = src.bonds.items[bi];
+    const se = ends(src, bi) orelse return null;
+    const p_begin = map.of(sb.begin) orelse return null;
+    const p_end = map.of(sb.end) orelse return null;
+    const dbi = dst.bondBetween(p_begin, p_end) orelse return null;
+    const db = dst.bonds.items[dbi];
+    if (db.order != .single or db.is_aromatic) return null;
+    const de = ends(dst, dbi) orelse return null;
+    var out = mark;
+    for ([2]AtomIdx{ sb.begin, sb.end }, 0..) |atom, k| {
+        const dk: usize = if (db.begin == map.of(atom).?) 0 else 1;
+        const d0 = de.ref(dk);
+        const d1 = de.second(dk);
+        const r0 = imageOf(map, atom, se.ref(k));
+        if (r0) |x| {
+            if (x == d0) continue;
+            if (d1 != null and x == d1.?) {
+                out = out.flipped();
+                continue;
+            }
+        }
+        const r1 = if (se.second(k)) |s| imageOf(map, atom, s) else null;
+        if (r1) |x| {
+            if (x == d0) {
+                out = out.flipped();
+                continue;
+            }
+            if (d1 != null and x == d1.?) continue;
+        }
+        return null;
+    }
+    return out;
+}
+
+fn imageOf(map: anytype, end: AtomIdx, x: AtomIdx) ?AtomIdx {
+    if (comptime @hasDecl(@TypeOf(map), "ref")) return map.ref(end, x);
+    return map.of(x);
+}
+
+/// Re-expresses the atropisomer marks of `src` on `dst`, a molecule built
+/// from it whose atoms may hold their substituents in another order or
+/// have lost or gained some (fragmentation, scaffolds, R-groups,
+/// standardization). `map` gives the index in `dst` of each atom of `src`
+/// (`mol.removed_atom` for one that is gone); null means the same indices.
+/// `replacements` name the atoms that stand in for lost neighbours. Every
+/// mark of `dst` is replaced: the carried mark on the image of each marked
+/// bond (`carriedMark`), none elsewhere. A mark that cannot be carried is
+/// lost rather than wrong; whether the bond is still an atropisomer is left
+/// to `stereo.cleanup`.
+pub fn carryMarks(src: *const Mol, dst: *Mol, map: ?[]const AtomIdx, replacements: []const Replacement) void {
+    clearAll(dst);
+    if (!hasAny(src)) return;
+    const Map = struct {
+        map: ?[]const AtomIdx,
+        replacements: []const Replacement,
+        n: usize,
+        pub fn of(self: @This(), x: AtomIdx) ?AtomIdx {
+            const y = if (self.map) |m| m[x] else x;
+            return if (y == mol_mod.removed_atom or y >= self.n) null else y;
+        }
+        pub fn ref(self: @This(), end: AtomIdx, x: AtomIdx) ?AtomIdx {
+            for (self.replacements) |r| {
+                if (r.end == end and r.nbr == x) return r.atom;
+            }
+            return self.of(x);
+        }
+    };
+    const m: Map = .{ .map = map, .replacements = replacements, .n = dst.numAtoms() };
+    for (src.bonds.items, 0..) |b, i| {
+        if (b.atrop == .none) continue;
+        const bi: BondIdx = @intCast(i);
+        const mark = carriedMark(src, bi, b.atrop, dst, m) orelse continue;
+        const db = dst.bondBetween(m.of(b.begin).?, m.of(b.end).?).?;
+        dst.bonds.items[db].atrop = mark;
+    }
+}
+
+/// Clears every atropisomer mark.
 pub fn clearAll(mol: *Mol) void {
     for (mol.bonds.items) |*b| b.atrop = .none;
 }
@@ -282,4 +373,136 @@ test "atropisomers survive serialization behind their own flag" {
     const plain_bytes = try serialize.write(testing.allocator, &plain);
     defer testing.allocator.free(plain_bytes);
     try testing.expect(plain_bytes[3] & 64 == 0);
+}
+
+// -- test support, for the tests of the modules that carry marks ------------
+
+/// `smiles` (CXSMILES with atropisomer wedges) embedded in 3D, its
+/// hydrogens removed again: a molecule whose marks can be checked against
+/// its coordinates after an edit that keeps them.
+pub fn testEmbedded(allocator: std.mem.Allocator, smiles: []const u8) !Mol {
+    const root = @import("root.zig");
+    var m = try root.parseSmiles(allocator, smiles, .{});
+    defer m.deinit();
+    var e = try @import("embed.zig").embed(allocator, &m, .{});
+    errdefer e.deinit();
+    try @import("hydrogens.zig").removeHs(&e);
+    return e;
+}
+
+/// The number of marked bonds of `mol`; an error when a mark is not the
+/// one its 3D coordinates show.
+pub fn expectMarksFromCoords(mol: *const Mol) !usize {
+    const coords = mol.coords.?;
+    try testing.expect(mol.coords_3d);
+    var n: usize = 0;
+    for (mol.bonds.items, 0..) |b, i| {
+        if (b.atrop == .none) continue;
+        const got = fromPositions(mol, @intCast(i), coords, .{ 0, 0 });
+        errdefer std.debug.print("bond {d}: mark {s}, coordinates {?}\n", .{ i, @tagName(b.atrop), got });
+        try testing.expectEqual(@as(?AtropStereo, b.atrop), got);
+        n += 1;
+    }
+    return n;
+}
+
+test "carried marks follow lost and reordered substituents" {
+    const a = testing.allocator;
+    // N-aryl amide: the N end has the acyl and the ethyl, the ring end the
+    // two ortho carbons.
+    var m = try testEmbedded(a, "CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|");
+    defer m.deinit();
+    try testing.expectEqual(@as(usize, 1), try expectMarksFromCoords(&m));
+    const axis = for (m.bonds.items, 0..) |b, i| {
+        if (b.atrop != .none) break i;
+    } else unreachable;
+    const ab = m.bonds.items[axis];
+    // Drop each atom off the axis in turn, and build the rest with atoms
+    // and bonds in reverse order, so that every bond list is reversed too:
+    // the mark stays (each end keeps a substituent) and agrees with the
+    // coordinates.
+    const n = m.numAtoms();
+    for (0..n) |drop| {
+        if (drop == ab.begin or drop == ab.end) continue;
+        const map = try a.alloc(AtomIdx, n);
+        defer a.free(map);
+        var dst = Mol.init(a);
+        defer dst.deinit();
+        var pos: std.ArrayList(Coord) = .empty;
+        defer pos.deinit(a);
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            if (i == drop) {
+                map[i] = mol_mod.removed_atom;
+                continue;
+            }
+            map[i] = try dst.addAtom(m.atoms.items[i]);
+            try pos.append(a, m.coords.?[i]);
+        }
+        var bi = m.numBonds();
+        while (bi > 0) {
+            bi -= 1;
+            const b = m.bonds.items[bi];
+            if (map[b.begin] == mol_mod.removed_atom or map[b.end] == mol_mod.removed_atom) continue;
+            _ = try dst.addBond(map[b.end], map[b.begin], b.order);
+        }
+        try dst.setCoords(pos.items, true);
+        carryMarks(&m, &dst, map, &.{});
+        try testing.expectEqual(@as(usize, 1), try expectMarksFromCoords(&dst));
+    }
+}
+
+test "atropisomer bonds in enhanced stereo groups" {
+    const a = testing.allocator;
+    const root = @import("root.zig");
+    // RDKit reads an atom of a marked bond in a group as the bond in the
+    // group; zchem keeps both atoms of the bond as members.
+    for ([_][]const u8{ "&1", "o1" }) |label| {
+        var texts: [4][]u8 = undefined;
+        var n: usize = 0;
+        defer for (texts[0..n]) |t| a.free(t);
+        for ([_][]const u8{ "wU:7.7", "wD:7.7" }) |wedge| {
+            for ([_][]const u8{ ":7", ":8" }) |member| {
+                const smiles = try std.fmt.allocPrint(a, "Cc1cccc(Cl)c1-c1c(Br)cccc1I |{s},{s}{s}|", .{ wedge, label, member });
+                defer a.free(smiles);
+                var m = try root.parseSmiles(a, smiles, .{});
+                defer m.deinit();
+                try testing.expectEqual(@as(usize, 1), m.stereo_groups.items.len);
+                try testing.expectEqualSlices(AtomIdx, &.{ 7, 8 }, m.stereo_groups.items[0].atoms);
+                texts[n] = try root.writeSmiles(a, &m, .{ .cx = true });
+                n += 1;
+                // The text reads back as itself.
+                var back = try root.parseSmiles(a, texts[n - 1], .{});
+                defer back.deinit();
+                const again = try root.writeSmiles(a, &back, .{ .cx = true });
+                defer a.free(again);
+                try testing.expectEqualStrings(texts[n - 1], again);
+            }
+        }
+        // Either configuration, either member: one group meaning both.
+        for (texts[1..n]) |t| try testing.expectEqualStrings(texts[0], t);
+        try testing.expect(std.mem.indexOf(u8, texts[0], label) != null);
+    }
+    // An absolute mark, an AND group and an OR group give three molecules.
+    var abs = try root.parseSmiles(a, "Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.7|", .{});
+    defer abs.deinit();
+    const abs_text = try root.writeSmiles(a, &abs, .{ .cx = true });
+    defer a.free(abs_text);
+    try testing.expect(std.mem.indexOf(u8, abs_text, "&") == null);
+    // Through a V3000 Molfile.
+    const molfile = @import("molfile.zig");
+    var m = try root.parseSmiles(a, "Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.7,&1:7|", .{});
+    defer m.deinit();
+    const block = try molfile.write(a, &m, .{});
+    defer a.free(block);
+    try testing.expect(std.mem.indexOf(u8, block, "STERAC1") != null);
+    var back = try root.parseMolfile(a, block, .{});
+    defer back.deinit();
+    back.clearCoords();
+    const want = try root.writeSmiles(a, &m, .{ .cx = true });
+    defer a.free(want);
+    const got = try root.writeSmiles(a, &back, .{ .cx = true });
+    defer a.free(got);
+    try testing.expectEqualStrings(want, got);
 }

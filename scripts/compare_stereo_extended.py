@@ -520,15 +520,24 @@ def check_atrop_roundtrip(
     """Mol block and CXSMILES written by zchem from `ref`'s Mol block, and
     zchem's reading of RDKit's CXSMILES without coordinates, all read back by
     RDKit. Returns RDKit's key of the reference."""
-    full = atrop_key(ref)
-    key = atrop_key(ref, drop_symmetric=True)
+    groups = any(len(g.GetBonds()) for g in ref.GetStereoGroups())
+
+    def key_of(m: Chem.Mol, drop_symmetric: bool = False) -> tuple[str, tuple]:
+        # An OR or AND group may be written with all of its marks
+        # inverted; RDKit's canonical choice of the inversion makes the
+        # keys comparable.
+        if groups:
+            m = Chem.Mol(m)
+            Chem.CanonicalizeEnhancedStereo(m)
+        return atrop_key(m, drop_symmetric=drop_symmetric)
+
+    full = key_of(ref)
+    key = key_of(ref, drop_symmetric=True)
     counts["atrop_inputs"] += 1
     counts["atrop_marked"] += n_marks(full) > 0
     counts["atrop_symmetric"] += full != key
-    # Enhanced stereo groups with atropisomer bonds: zchem's groups hold
-    # tetrahedral centres only, so the bond leaves its group and the
-    # remaining marks may be written inverted; compare the marks only.
-    groups = any(len(g.GetBonds()) for g in ref.GetStereoGroups())
+    # Enhanced stereo groups with atropisomer bonds (counted; the keys are
+    # taken after `key_of` has canonicalized the groups).
     counts["atrop_groups"] += groups
 
     def same(a, b) -> bool:
@@ -540,7 +549,7 @@ def check_atrop_roundtrip(
     # What zchem is given is RDKit's Mol block; RDKit's own reading of it is
     # the reference (it loses a mark now and then, counted as rdkit_self).
     rd_in = Chem.MolFromMolBlock(block)
-    rd_in_key = atrop_key(rd_in, drop_symmetric=True) if rd_in is not None else None
+    rd_in_key = key_of(rd_in, drop_symmetric=True) if rd_in is not None else None
     if not same(rd_in_key, key):
         counts["atrop_rdkit_self"] += 1
         out.append(f"atrop_rdkit_self\t{name}\t{key[1]}\t{rd_in_key[1] if rd_in_key else None}")
@@ -560,7 +569,7 @@ def check_atrop_roundtrip(
             counts[f"atrop_{kind}"] += 1
             out.append(f"atrop_{kind}\t{name}\tnot read back")
             continue
-        got = atrop_key(back)
+        got = key_of(back)
         if not same(got, rd_in_key):
             counts[f"atrop_{kind}"] += 1
             out.append(f"atrop_{kind}\t{name}\t{key[1]}\t{got[1]}\t{res[0][:200] if kind == 'cx' else ''}")
@@ -583,13 +592,13 @@ def check_atrop_roundtrip(
         # input's atropisomer only for some atom orders. zchem must read
         # each text as RDKit reads it, and write it so RDKit reads the same.
         rd_t = Chem.MolFromSmiles(t)
-        rd_key = atrop_key(rd_t, drop_symmetric=True) if rd_t is not None else None
+        rd_key = key_of(rd_t, drop_symmetric=True) if rd_t is not None else None
         if not same(rd_key, key):
             counts["atrop_rdkit_noconf"] += 1
         else:
             seen.add(z)
         back = Chem.MolFromSmiles(z)
-        got = atrop_key(back) if back is not None else None
+        got = key_of(back) if back is not None else None
         if not same(got, rd_key):
             counts["atrop_noconf"] += 1
             out.append(f"atrop_noconf\t{name}\t{t}\t{z}\t{rd_key[1] if rd_key else None}\t{got[1] if got else None}")

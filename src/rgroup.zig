@@ -38,6 +38,7 @@ const substructure = @import("substructure.zig");
 const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 const canon = @import("canon.zig");
 const smiles_writer = @import("smiles_writer.zig");
 
@@ -123,8 +124,6 @@ pub fn extract(allocator: Allocator, mol: *const Mol, keep: []const bool, drop_b
         copy.begin = map[b.begin];
         copy.end = map[b.end];
         out.bonds.items[nb] = copy;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        out.bonds.items[nb].atrop = .none;
         new_bond[bi] = nb;
     }
     const cut_bond = try allocator.alloc(BondIdx, cuts.len);
@@ -142,8 +141,6 @@ pub fn extract(allocator: Allocator, mol: *const Mol, keep: []const bool, drop_b
         copy.dir = b.dir;
         copy.is_aromatic = if (c.order == null) b.is_aromatic else order == .aromatic;
         out.bonds.items[nb] = copy;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        out.bonds.items[nb].atrop = .none;
         cb.* = nb;
     }
 
@@ -185,13 +182,14 @@ pub fn extract(allocator: Allocator, mol: *const Mol, keep: []const bool, drop_b
     }
     // A cut double bond cannot keep its geometry.
     for (cut_bond) |cb| out.bonds.items[cb].stereo = .none;
-    // Allene marks refer to the terminals' substituents in bond-list
-    // order; a lost one leaves its place to the hydrogen.
+    // Allene and atropisomer marks refer to substituents in bond-list
+    // order; a lost one leaves its place to the dummy or the hydrogen.
     {
         const stand_ins = try allocator.alloc(allene.Replacement, cuts.len);
         defer allocator.free(stand_ins);
         for (cuts, dummies, stand_ins) |c, d, *r| r.* = .{ .end = c.atom, .nbr = mol.bonds.items[c.bond].other(c.atom), .atom = d };
         allene.carryMarks(mol, &out, map, stand_ins);
+        atrop.carryMarks(mol, &out, map, stand_ins);
     }
 
     if (mol.coords) |coords| {
@@ -758,7 +756,8 @@ fn replaceMatches(allocator: Allocator, mol: *Mol, raw: *const substructure.Matc
             copy.end += base;
             if (copy.stereo != .none) copy.stereo_atoms = .{ copy.stereo_atoms[0] + base, copy.stereo_atoms[1] + base };
             work.bonds.items[nb] = copy;
-            // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+            // The replacement's own atropisomer marks are not carried
+            // (`atrop.carryMarks` below replaces every mark).
             work.bonds.items[nb].atrop = .none;
         }
         const first = m[0];
@@ -782,9 +781,10 @@ fn replaceMatches(allocator: Allocator, mol: *Mol, raw: *const substructure.Matc
     for (0..n) |i| keep[i] = !remove[i];
     var edited = try extract(allocator, &work, keep, null, &.{});
     // The replacement's connection point takes the place of the first
-    // matched atom at an allene terminal; `extract` saw the terminal with
-    // both bonds and could not carry the mark.
+    // matched atom at an allene terminal or an atropisomer end; `extract`
+    // saw the atom with both bonds and could not carry the mark.
     allene.carryMarks(mol, &edited.mol, edited.map[0..n], &.{});
+    atrop.carryMarks(mol, &edited.mol, edited.map[0..n], &.{});
     var out = edited.takeMol();
     errdefer out.deinit();
     try finish(allocator, &out);
@@ -991,4 +991,60 @@ test "allene marks follow their terminals' substituents" {
     var del2 = try deleteSubstructs(a, &m2, &q, .{});
     defer del2.deinit();
     try expectSmiles(&del2, "CC=[C@]=CC");
+}
+
+fn canonicalCx(m: *Mol) ![]u8 {
+    return smiles_writer.write(testing.allocator, m, .{ .cx = true });
+}
+
+fn expectCx(m: *Mol, want: []const u8) !void {
+    const got = try canonicalCx(m);
+    defer testing.allocator.free(got);
+    var w = try root.parseSmiles(testing.allocator, want, .{});
+    defer w.deinit();
+    const want_text = try canonicalCx(&w);
+    defer testing.allocator.free(want_text);
+    try testing.expect(std.mem.indexOf(u8, want_text, "|w") != null);
+    try testing.expectEqualStrings(want_text, got);
+}
+
+test "atropisomer marks follow their ends' substituents" {
+    const a = testing.allocator;
+    // Deleting atoms keeps the coordinates: the carried marks must be the
+    // ones the coordinates show. The ethyl is on the N end of the axis.
+    var m = try atrop.testEmbedded(a, "CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|");
+    defer m.deinit();
+    try testing.expectEqual(@as(usize, 1), try atrop.expectMarksFromCoords(&m));
+    for ([_][]const u8{ "[CH2][CH3]", "[CH3][CH2]", "C(=O)[CH3]", "Cl", "[CH3]c" }) |pattern| {
+        var q = try root.parseSmarts(a, pattern, .{});
+        defer q.deinit();
+        var del = try deleteSubstructs(a, &m, &q, .{});
+        defer del.deinit();
+        errdefer std.debug.print("pattern {s}\n", .{pattern});
+        try testing.expectEqual(@as(usize, 1), try atrop.expectMarksFromCoords(&del));
+        if (try replaceCore(a, &m, &q, .{})) |core| {
+            var c = core;
+            defer c.deinit();
+            try testing.expect(try atrop.expectMarksFromCoords(&c) <= 1);
+        }
+    }
+
+    // A replacement takes the place of the first matched atom; written
+    // with the atoms of the axis in the same relative order, the expected
+    // molecule carries the same wedge.
+    var s = try root.parseSmiles(a, "CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|", .{});
+    defer s.deinit();
+    var q = try root.parseSmarts(a, "[CH2][CH3]", .{});
+    defer q.deinit();
+    var rep = try root.parseSmiles(a, "O", .{});
+    defer rep.deinit();
+    const replaced = try replaceSubstructs(a, &s, &q, &rep, .{});
+    defer {
+        for (replaced) |*p| p.deinit();
+        a.free(replaced);
+    }
+    try expectCx(&replaced[0], "CC(=O)N(O)c1c(C)cccc1Cl |wU:5.5|");
+    var del = try deleteSubstructs(a, &s, &q, .{});
+    defer del.deinit();
+    try expectCx(&del, "CC(=O)[NH]c1c(C)cccc1Cl |wU:4.4|");
 }

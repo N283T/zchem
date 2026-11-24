@@ -29,6 +29,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
+const atrop = @import("atrop.zig");
 const query_mod = @import("query.zig");
 const smarts = @import("smarts.zig");
 const smiles_parser = @import("smiles_parser.zig");
@@ -473,10 +474,9 @@ pub fn subTemplate(a: Allocator, t: *const Template, keep: []const bool) Allocat
         copy.end = new_index[b.end];
         if (b.stereo != .none) copy.stereo_atoms = .{ new_index[b.stereo_atoms[0]], new_index[b.stereo_atoms[1]] };
         mol.bonds.items[nb] = copy;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        mol.bonds.items[nb].atrop = .none;
         try bonds.append(a, t.bonds[bi]);
     }
+    atrop.carryMarks(&t.mol, &mol, new_index, &.{});
     // Chirality tags refer to the order of an atom's bonds; keep it when
     // every bond survives, drop the mark otherwise.
     for (0..n) |i| {

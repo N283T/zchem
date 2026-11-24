@@ -148,6 +148,7 @@ fn removeStereochemistry(mol: *Mol) void {
     for (mol.bonds.items) |*b| {
         b.stereo = .none;
         b.dir = .none;
+        b.atrop = .none;
     }
     mol.clearStereoGroups();
 }

@@ -25,6 +25,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
+const atrop = @import("atrop.zig");
 const query = @import("query.zig");
 const smarts = @import("smarts.zig");
 const query_adjust = @import("query_adjust.zig");
@@ -385,9 +386,9 @@ fn removeAtoms(mol: *Mol, remove: []const bool) Allocator.Error!void {
             if (r0 == mol_mod.removed_atom or r1 == mol_mod.removed_atom) copy.stereo = .none else copy.stereo_atoms = .{ r0, r1 };
         }
         out.bonds.items[nb] = copy;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        out.bonds.items[nb].atrop = .none;
     }
+    // The dummy of a condensed group keeps its atom's place.
+    atrop.carryMarks(mol, &out, map, &.{});
     if (mol.coords) |coords| {
         const kept = try allocator.alloc(mol_mod.Coord, out.numAtoms());
         for (coords, 0..) |c, i| {

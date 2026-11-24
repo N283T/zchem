@@ -163,8 +163,20 @@ pub fn enumerate(allocator: Allocator, mol: *const Mol, options: Options) Error!
                     };
                     b.stereo = if (flag) .cis else .trans;
                 },
-                .group => |g| for (work.stereo_groups.items[g].atoms) |a| {
-                    iso.atoms.items[a].chiral_tag = if (flag) original[a] else original[a].flipped();
+                .group => |g| {
+                    const members = work.stereo_groups.items[g].atoms;
+                    for (members) |a| {
+                        iso.atoms.items[a].chiral_tag = if (flag) original[a] else original[a].flipped();
+                    }
+                    // The atropisomer bonds the group holds (`iso` starts
+                    // from the original marks).
+                    if (!flag) {
+                        for (iso.bonds.items) |*b| {
+                            if (b.atrop == .none) continue;
+                            if (std.mem.indexOfScalar(AtomIdx, members, b.begin) != null or
+                                std.mem.indexOfScalar(AtomIdx, members, b.end) != null) b.atrop = b.atrop.flipped();
+                        }
+                    }
                 },
             }
         }

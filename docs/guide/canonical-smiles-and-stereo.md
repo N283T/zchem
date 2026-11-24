@@ -233,8 +233,8 @@ are symmetric (2,6-dimethylphenyl) loses the mark, which RDKit keeps.
 
 ```console
 $ printf 'Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.7| atrop_a\nCc1cccc(Cl)c1-c1c(Br)cccc1I |wD:7.7| atrop_b\nCc1cccc(Cl)c1-c1c(Br)cccc1I flat\n' | zchem canon --cx
-Cc1cccc(Cl)c1-c1c(Br)cccc1I |wD:7.6| atrop_a
-Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.6| atrop_b
+Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.7| atrop_a
+Cc1cccc(Cl)c1-c1c(Br)cccc1I |wD:7.7| atrop_b
 Cc1cccc(Cl)c1-c1c(Br)cccc1I flat
 $ printf 'Cc1cccc(C)c1-c1c(Br)cccc1I |wU:7.7| symmetric\n' | zchem canon --cx
 Cc1cccc(C)c1-c1c(Br)cccc1I symmetric

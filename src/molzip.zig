@@ -40,6 +40,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
+const atrop = @import("atrop.zig");
 const valence = @import("valence.zig");
 
 const Mol = mol_mod.Mol;
@@ -332,8 +333,6 @@ fn compact(allocator: Allocator, w: *Mol, doomed: []const bool) Error!Mol {
         new_bond[i] = @intCast(out.bonds.items.len);
         var nb = b;
         nb.begin = new_atom[b.begin];
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        nb.atrop = .none;
         nb.end = new_atom[b.end];
         for (&nb.stereo_atoms) |*s| {
             s.* = if (s.* < n and new_atom[s.*] != mol_mod.removed_atom) new_atom[s.*] else 0;
@@ -358,6 +357,9 @@ fn compact(allocator: Allocator, w: *Mol, doomed: []const bool) Error!Mol {
             atom.chiral_tag = atom.chiral_tag.flipped();
         }
     }
+    // `applyPair` put each partner in the place of its dummy, so the marks
+    // of `w` hold; expressed again on the sorted lists.
+    atrop.carryMarks(w, &out, new_atom, &.{});
     valence.update(&out, false, null) catch {};
     return out;
 }

@@ -760,7 +760,7 @@ fn appendAtropWedges(allocator: Allocator, block: *std.ArrayList(u8), mol: *cons
     @memset(reversed, false);
 
     if (with_coords) {
-        _ = coord_stereo.wedgesFromAtropisomers(mol, wedges, reversed, false);
+        _ = coord_stereo.wedgesFromAtropisomers(mol, wedges, reversed, false, pos);
     } else {
         const Position = struct {
             pos: []const u32,
@@ -768,14 +768,18 @@ fn appendAtropWedges(allocator: Allocator, block: *std.ArrayList(u8), mol: *cons
                 return c.pos[atom];
             }
         };
-        for (mol.bonds.items, 0..) |b, i| {
+        // Marked bonds in the order written, ties between wedges broken by
+        // the positions written: the same text for any input atom order.
+        for (bond_order) |ob| {
+            if (ob.hydrogen) continue;
+            const bi = ob.bond;
+            const b = mol.bonds.items[bi];
             if (b.atrop == .none) continue;
-            const bi: BondIdx = @intCast(i);
             if (pos[b.begin] == std.math.maxInt(u32) or pos[b.end] == std.math.maxInt(u32)) continue;
             var cands: [4]coord_stereo.AtropWedge = undefined;
             // A wedge on another marked bond would make its narrow end that
             // bond's first atom for RDKit, changing what its own wedge says.
-            const n_cands = coord_stereo.atropWedgeCandidates(mol, wedges, bi, false, &cands);
+            const n_cands = coord_stereo.atropWedgeCandidates(mol, wedges, bi, false, pos, &cands);
             if (n_cands == 0) continue;
             const c = cands[0];
             const e = atrop.ends(mol, bi).?;
@@ -836,17 +840,17 @@ fn appendGroups(allocator: Allocator, block: *std.ArrayList(u8), mol: *const Mol
     for (mol.stereo_groups.items) |g| {
         if (g.kind == .absolute) {
             for (g.atoms) |a| {
-                if (mol.atoms.items[a].chiral_tag != .none) try absolute.append(allocator, pos[a]);
+                if (mol.hasGroupStereo(a)) try absolute.append(allocator, pos[a]);
             }
             continue;
         }
         var n_marked: usize = 0;
-        for (g.atoms) |a| n_marked += @intFromBool(mol.atoms.items[a].chiral_tag != .none);
+        for (g.atoms) |a| n_marked += @intFromBool(mol.hasGroupStereo(a));
         if (n_marked == 0) continue;
         const atoms = try allocator.alloc(u32, n_marked);
         var k: usize = 0;
         for (g.atoms) |a| {
-            if (mol.atoms.items[a].chiral_tag == .none) continue;
+            if (!mol.hasGroupStereo(a)) continue;
             atoms[k] = pos[a];
             k += 1;
         }

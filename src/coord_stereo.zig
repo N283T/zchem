@@ -704,15 +704,17 @@ pub fn wedgesFromChiralTags(mol: *Mol, wedges: []Wedge, reversed: []bool) Alloca
 /// A wedge for an atropisomer: on bond `bond`, narrow end at `end`, the
 /// `end_index`-th end (0 is `begin`) of the marked bond, on its substituent
 /// `sub_index` (0 is the reference).
-pub const AtropWedge = struct { bond: BondIdx, end: AtomIdx, end_index: u8, sub_index: u8, cost: u32 };
+pub const AtropWedge = struct { bond: BondIdx, end: AtomIdx, end_index: u8, sub_index: u8, cost: u32, tie: u64 = 0 };
 
 /// Bonds a wedge for atropisomer bond `bi` can go on, cheapest first: the
 /// substituent bonds of its two atoms that are single (or aromatic, unless
 /// `single_only`) and not yet marked. A wedge also makes every other single
 /// bond at its narrow end a candidate for RDKit (and for zchem's reader),
 /// so ends where that would add a bond between two unsaturated atoms (the
-/// C-N bond of an anilide) come last.
-pub fn atropWedgeCandidates(mol: *const Mol, wedges: []const Wedge, bi: BondIdx, single_only: bool, out: *[4]AtropWedge) usize {
+/// C-N bond of an anilide) come last. `rank`, when given, breaks ties by
+/// the rank of the narrow end and then of the substituent (canonical
+/// output); otherwise ties keep bond-list order.
+pub fn atropWedgeCandidates(mol: *const Mol, wedges: []const Wedge, bi: BondIdx, single_only: bool, rank: ?[]const u32, out: *[4]AtropWedge) usize {
     const b = mol.bonds.items[bi];
     const e = atrop.ends(mol, bi) orelse return 0;
     var n: usize = 0;
@@ -731,14 +733,23 @@ pub fn atropWedgeCandidates(mol: *const Mol, wedges: []const Wedge, bi: BondIdx,
                 if (ob.atrop != .none) cost += 100;
             }
             if (mol.atoms.items[s].chiral_tag != .none) cost += 50;
+            // RDKit's `getBondDir` also takes a wedge whose narrow end is
+            // at the far atom: one on a bond to an end of another marked
+            // bond (the middle ring of a terphenyl) would change RDKit's
+            // reading of that bond too.
+            for (mol.bondsOf(s)) |obi| {
+                if (obi != sb and mol.bonds.items[obi].atrop != .none) cost += 200;
+            }
             cost += 10 * mol.degree(s);
-            out[n] = .{ .bond = sb, .end = end, .end_index = @intCast(k), .sub_index = @intCast(j), .cost = cost };
+            out[n] = .{ .bond = sb, .end = end, .end_index = @intCast(k), .sub_index = @intCast(j), .cost = cost, .tie = 0 };
+            if (rank) |r| out[n].tie = @as(u64, r[end]) << 32 | r[s];
             n += 1;
         }
     }
     std.mem.sort(AtropWedge, out[0..n], {}, struct {
         fn less(_: void, x: AtropWedge, y: AtropWedge) bool {
-            return x.cost < y.cost;
+            if (x.cost != y.cost) return x.cost < y.cost;
+            return x.tie < y.tie;
         }
     }.less);
     return n;
@@ -750,15 +761,38 @@ pub fn atropWedgeCandidates(mol: *const Mol, wedges: []const Wedge, bi: BondIdx,
 /// chosen is checked against the geometry. `wedges` and `reversed` are as
 /// for `wedgesFromChiralTags`; `single_only` keeps wedges off aromatic
 /// bonds (Molfiles write a Kekule structure, where a wedge on a double
-/// bond would not be read). Returns the number of marks not expressed.
-pub fn wedgesFromAtropisomers(mol: *const Mol, wedges: []Wedge, reversed: []bool, single_only: bool) usize {
+/// bond would not be read). `rank`, when given, makes the choice
+/// independent of the atom order: the bonds are taken by the ranks of
+/// their atoms and ties broken by rank (`atropWedgeCandidates`). Returns
+/// the number of marks not expressed.
+pub fn wedgesFromAtropisomers(mol: *const Mol, wedges: []Wedge, reversed: []bool, single_only: bool, rank: ?[]const u32) usize {
     const coords = mol.coords orelse return 0;
     var failed: usize = 0;
-    for (mol.bonds.items, 0..) |b, i| {
-        if (b.atrop == .none) continue;
+    var last: ?u64 = null;
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        // Without ranks, bond index order; with them, the order of the
+        // (lower, higher) ranks of the bonds' atoms.
+        if (rank) |r| {
+            var best: ?u64 = null;
+            for (mol.bonds.items, 0..) |b, k| {
+                if (b.atrop == .none) continue;
+                const key = atropKey(r, b);
+                if (last != null and key <= last.?) continue;
+                if (best == null or key < best.?) {
+                    best = key;
+                    i = k;
+                }
+            }
+            last = best orelse break;
+        } else {
+            if (i >= mol.numBonds()) break;
+            if (mol.bonds.items[i].atrop == .none) continue;
+        }
+        const b = mol.bonds.items[i];
         const bi: BondIdx = @intCast(i);
         var cands: [4]AtropWedge = undefined;
-        const n = atropWedgeCandidates(mol, wedges, bi, single_only, &cands);
+        const n = atropWedgeCandidates(mol, wedges, bi, single_only, rank, &cands);
         var done = false;
         if (mol.coords_3d) {
             if (n > 0 and atrop.fromPositions(mol, bi, coords, .{ 0, 0 }) == b.atrop) {
@@ -781,6 +815,12 @@ pub fn wedgesFromAtropisomers(mol: *const Mol, wedges: []Wedge, reversed: []bool
         if (!done) failed += 1;
     }
     return failed;
+}
+
+fn atropKey(rank: []const u32, b: mol_mod.Bond) u64 {
+    const x = rank[b.begin];
+    const y = rank[b.end];
+    return @as(u64, @min(x, y)) << 32 | @max(x, y);
 }
 
 fn isUnsaturated(mol: *const Mol, atom: AtomIdx) bool {

@@ -4,7 +4,8 @@
 //! A document holds any number of molecules. Atoms carry their atomic
 //! number, hydrogen count (`impHs`), charge, isotope, radical electrons and
 //! tetrahedral chirality; bonds their order (Kekule form), atoms and
-//! cis/trans mark; there are enhanced stereo groups and conformers. Values
+//! cis/trans or atropisomer mark (`atrop_cw`, `atrop_ccw`, relative to the
+//! lowest-numbered neighbours as in RDKit); there are enhanced stereo groups and conformers. Values
 //! equal to the document's defaults are left out. RDKit's own extension
 //! (`rdkitjson` header instead of `commonchem`) adds which atoms and bonds
 //! are aromatic.
@@ -23,6 +24,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const mol_mod = @import("mol.zig");
+const atrop = @import("atrop.zig");
 const builder = @import("builder.zig");
 const sanitize_mod = @import("sanitize.zig");
 const kekulize = @import("kekulize.zig");
@@ -258,11 +260,15 @@ fn readMolecule(
         if (!ok) return fail(options, index, "bad bond stereo value for bond");
         const sa = field(bv, "stereoAtoms");
         const cis_trans = std.mem.eql(u8, stereo, "cis") or std.mem.eql(u8, stereo, "trans");
-        if (sa == null) {
-            if (cis_trans) return fail(options, index, "bond stereo provided without stereoAtoms");
+        if (sa == null and cis_trans) return fail(options, index, "bond stereo provided without stereoAtoms");
+        // Atropisomer marks refer to the lowest-numbered neighbour of each
+        // end, as RDKit's `STEREOATROPCW` / `STEREOATROPCCW` do.
+        if (std.mem.startsWith(u8, stereo, "atrop_")) {
+            const rd: mol_mod.AtropStereo = if (std.mem.eql(u8, stereo, "atrop_cw")) .cw else .ccw;
+            m.bonds.items[bi].atrop = atrop.fromRdkit(&m, @intCast(bi), rd);
             continue;
         }
-        if (!cis_trans) continue;
+        if (sa == null or !cis_trans) continue;
         if (sa.? != .array or sa.?.array.items.len != 2) return fail(options, index, "stereoAtoms must be a pair");
         var r0: i64 = asInt(sa.?.array.items[0]) orelse return fail(options, index, "bad stereo atom");
         var r1: i64 = asInt(sa.?.array.items[1]) orelse return fail(options, index, "bad stereo atom");
@@ -527,6 +533,11 @@ fn writeMolecule(allocator: Allocator, out: *Io.Writer, mol: *const Mol, name: ?
                 b.stereo_atoms[0],
                 b.stereo_atoms[1],
             });
+        } else if (b.atrop != .none) {
+            // RDKit's convention: relative to the lowest-numbered
+            // neighbours, no reference atoms written.
+            const rd = atrop.relativeToOrder(mol, @intCast(i), IdentityOrder{});
+            try out.print(",\"stereo\":\"{s}\"", .{if (rd == .cw) "atrop_cw" else "atrop_ccw"});
         }
         try out.writeByte('}');
     }
@@ -604,6 +615,13 @@ fn writeMolecule(allocator: Allocator, out: *Io.Writer, mol: *const Mol, name: ?
     }
     try out.writeByte('}');
 }
+
+/// Atom positions for `atrop.relativeToOrder`: the atom indices.
+const IdentityOrder = struct {
+    pub fn of(_: IdentityOrder, x: mol_mod.AtomIdx) mol_mod.AtomIdx {
+        return x;
+    }
+};
 
 const testing = std.testing;
 
@@ -687,4 +705,43 @@ test "malformed documents are refused" {
     try testing.expectError(error.BadFormat, parse(testing.allocator,
         \\{"commonchem":{"version":10},"molecules":[{"atoms":[{"z":6}],"bonds":[{"atoms":[0,5]}]}]}
     , .{}));
+}
+
+test "atropisomer marks, in RDKit's convention" {
+    const root = @import("root.zig");
+    const a = testing.allocator;
+    for ([_][]const u8{ "CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|", "CC(=O)N(CC)c1c(C)cccc1Cl |wD:6.6|", "Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.7|" }) |smiles| {
+        var m = try root.parseSmiles(a, smiles, .{});
+        defer m.deinit();
+        var buf: Io.Writer.Allocating = .init(a);
+        defer buf.deinit();
+        var w: Writer = .{ .out = &buf.writer };
+        try w.begin();
+        try w.add(a, &m, "mol1");
+        try w.end();
+        try testing.expect(std.mem.indexOf(u8, buf.written(), "\"stereo\":\"atrop_c") != null);
+        var doc = try parse(a, buf.written(), .{});
+        defer doc.deinit();
+        const want = try root.writeSmiles(a, &m, .{ .cx = true });
+        defer a.free(want);
+        const got = try root.writeSmiles(a, &doc.entries[0].mol, .{ .cx = true });
+        defer a.free(got);
+        try testing.expectEqualStrings(want, got);
+    }
+    // RDKit 2026.09.2's `MolToJSON` of the first anilide above
+    // (`atrop_cw`, relative to the lowest-numbered neighbours).
+    const text =
+        \\{"rdkitjson":{"version":12},"defaults":{"atom":{"z":6,"impHs":0,"chg":0,"nRad":0,"isotope":0,"stereo":"unspecified"},"bond":{"bo":1,"stereo":"unspecified"}},
+        \\"molecules":[{"atoms":[{"impHs":3},{},{"z":8},{"z":7},{"impHs":2},{"impHs":3},{},{},{"impHs":3},{"impHs":1},{"impHs":1},{"impHs":1},{},{"z":17}],
+        \\"bonds":[{"atoms":[0,1]},{"bo":2,"atoms":[1,2]},{"atoms":[1,3]},{"atoms":[3,4]},{"atoms":[4,5]},{"atoms":[3,6],"stereo":"atrop_cw"},{"atoms":[6,7]},{"atoms":[7,8]},{"bo":2,"atoms":[7,9]},{"atoms":[9,10]},{"bo":2,"atoms":[10,11]},{"atoms":[11,12]},{"atoms":[12,13]},{"bo":2,"atoms":[12,6]}]}]}
+    ;
+    var doc = try parse(a, text, .{});
+    defer doc.deinit();
+    var m = try root.parseSmiles(a, "CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|", .{});
+    defer m.deinit();
+    const want = try root.writeSmiles(a, &m, .{ .cx = true });
+    defer a.free(want);
+    const got = try root.writeSmiles(a, &doc.entries[0].mol, .{ .cx = true });
+    defer a.free(got);
+    try testing.expectEqualStrings(want, got);
 }

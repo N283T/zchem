@@ -25,6 +25,7 @@ const depict = @import("depict.zig");
 const kekulize = @import("kekulize.zig");
 const valence = @import("valence.zig");
 const coord_stereo = @import("coord_stereo.zig");
+const atrop = @import("atrop.zig");
 const cip = @import("cip.zig");
 const stereo = @import("stereo.zig");
 
@@ -798,6 +799,9 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
     var chiral = false;
     for (mol.atoms.items) |a| chiral = chiral or a.chiral_tag != .none;
     if (chiral and mol.coords != null) _ = try coord_stereo.wedgesFromChiralTags(mol, wedges, reversed);
+    // Atropisomers: a wedge next to the bond, chosen on the Kekule
+    // structure drawn so that it sits on a single bond (as in Molfiles).
+    if (mol.coords != null and atrop.hasAny(mol)) _ = coord_stereo.wedgesFromAtropisomers(kekule, wedges, reversed, true, null);
 
     // Wavy bonds on stereocentres that are marked as unknown.
     if (options.wavy_atoms.len != 0 or options.wavy_unspecified) {
@@ -1792,4 +1796,21 @@ test "weights become circles that grow with the weight" {
     try testing.expect(std.mem.startsWith(u8, h[1].color.?, "rgba(47,111,224,"));
     const none = try weightHighlights(arena, &.{ 0, 0 }, .{});
     try testing.expectEqual(@as(usize, 0), none.len);
+}
+
+test "atropisomers are drawn with a wedge" {
+    const plain = try draw("CC(=O)N(CC)c1c(C)cccc1Cl", .{});
+    defer testing.allocator.free(plain);
+    const up = try draw("CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|", .{});
+    defer testing.allocator.free(up);
+    const down = try draw("CC(=O)N(CC)c1c(C)cccc1Cl |wD:6.6|", .{});
+    defer testing.allocator.free(down);
+    // No wedge without the mark; one wedge (solid, or hashed lines) with
+    // it, the two configurations drawn differently.
+    try testing.expectEqual(@as(usize, 0), count(plain, "<polygon "));
+    for ([_][]const u8{ up, down }) |svg| {
+        try testing.expect(count(svg, "<polygon ") == 1 or count(svg, "<line ") > count(plain, "<line "));
+        try testing.expect(wellFormed(svg));
+    }
+    try testing.expect(!std.mem.eql(u8, up, down));
 }

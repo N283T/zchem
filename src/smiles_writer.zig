@@ -946,10 +946,7 @@ pub fn writeWithOrder(allocator: Allocator, mol: *Mol, options: Options) Allocat
 }
 
 fn invertGroup(m: *Mol, group: usize) void {
-    for (m.stereo_groups.items[group].atoms) |a| {
-        const atom = &m.atoms.items[a];
-        atom.chiral_tag = atom.chiral_tag.flipped();
-    }
+    m.invertStereoGroup(group);
 }
 
 /// Writes `m` and replaces `best` if the text is smaller. Returns whether

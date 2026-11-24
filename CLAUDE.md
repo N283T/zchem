@@ -870,7 +870,10 @@ and `allene_inputs` columns must be 0. `--parts atrop` (atropisomers; RDKit's
 test files extracted to `work/atrop_data/atropisomers`, see "Atropisomers"
 in `docs/rdkit-differences.md`): `molfile`, `shuffle`, `real`, `distinct`
 and `embed` must be 0; `cx` and `noconf` may only list the terphenyl and
-the glutarimide described there, `cip` the 12 known inputs (known gaps).
+the glutarimide described there, and `cx` also `AtropManyChiralsEnhanced`
+(its OR and AND groups written inverted, the same molecule; RDKit's
+`CanonicalizeEnhancedStereo` does not settle atropisomer bonds), `cip` the
+12 known inputs (known gaps).
 
 ```bash
 zig build -Doptimize=ReleaseFast

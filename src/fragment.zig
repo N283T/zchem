@@ -29,6 +29,7 @@ const hydrogens = @import("hydrogens.zig");
 const sanitize_mod = @import("sanitize.zig");
 const stereo = @import("stereo.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 const smiles_writer = @import("smiles_writer.zig");
 
 const Mol = mol_mod.Mol;
@@ -73,6 +74,7 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
     if (!options.add_dummies) {
         try removeBonds(allocator, &out, bonds);
         allene.carryMarks(mol, &out, null, &.{});
+        atrop.carryMarks(mol, &out, null, &.{});
         valence.update(&out, false, null) catch {};
         return out;
     }
@@ -152,10 +154,11 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
         std.mem.sort(BondIdx, items, {}, std.sort.asc(BondIdx));
         if (inversions % 2 == 1) atom.chiral_tag = atom.chiral_tag.flipped();
     }
-    // Allene marks refer to the terminals' bond lists, which the sorting
+    // Allene and atropisomer marks refer to bond lists, which the sorting
     // (or a lost neighbour) changes; the dummy or hydrogen stands where the
     // partner was.
     allene.carryMarks(mol, &out, null, stand_ins.items);
+    atrop.carryMarks(mol, &out, null, stand_ins.items);
     valence.update(&out, false, null) catch {};
     return out;
 }
@@ -251,7 +254,7 @@ fn removeBonds(allocator: Allocator, m: *Mol, bonds: []const BondIdx) Allocator.
         if (gone[bi]) continue;
         new_index[bi] = n;
         m.bonds.items[n] = m.bonds.items[bi];
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        // The caller expresses atropisomer marks again (`atrop.carryMarks`).
         m.bonds.items[n].atrop = .none;
         n += 1;
     }
@@ -387,4 +390,29 @@ test "fragment on bonds keeps allene configurations" {
     const e = try cutAndWrite("FC(Cl)=[C@]=CC", &.{ .{ 0, 1 }, .{ 1, 2 } }, .{});
     defer testing.allocator.free(e);
     try expectCanonical(e, "F[1*].Cl[1*].*C([2*])=[C@]=CC");
+}
+
+test "fragment on bonds keeps atropisomer configurations" {
+    // Every bond but the axis cut in turn, with and without dummies: the
+    // sorted bond lists and the lost partners re-express the mark, which
+    // must still be the one the coordinates show.
+    const a = testing.allocator;
+    var m = try atrop.testEmbedded(a, "CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|");
+    defer m.deinit();
+    try testing.expectEqual(@as(usize, 1), try atrop.expectMarksFromCoords(&m));
+    for (m.bonds.items, 0..) |b, i| {
+        if (b.atrop != .none) continue;
+        for ([_]bool{ true, false }) |dummies| {
+            var out = try fragmentOnBonds(a, &m, &.{@intCast(i)}, .{ .add_dummies = dummies });
+            defer out.deinit();
+            try testing.expectEqual(@as(usize, 1), try atrop.expectMarksFromCoords(&out));
+        }
+    }
+    // The axis itself: gone.
+    for (m.bonds.items, 0..) |b, i| {
+        if (b.atrop == .none) continue;
+        var out = try fragmentOnBonds(a, &m, &.{@intCast(i)}, .{});
+        defer out.deinit();
+        try testing.expectEqual(@as(usize, 0), try atrop.expectMarksFromCoords(&out));
+    }
 }
