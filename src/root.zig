@@ -137,6 +137,14 @@ pub const parallel = @import("parallel.zig");
 /// On-disk fingerprint index for Tanimoto, Dice and Tversky searches
 /// (threshold and k-nearest) and substructure screening.
 pub const fpindex = @import("fpindex.zig");
+/// Molecular formulas with masses, RDBE and composition.
+pub const formula = @import("formula.zig");
+/// Isotope patterns of formulas (fine structure and centroided).
+pub const isotope_pattern = @import("isotope_pattern.zig");
+/// Mass spectrometry adducts (`[M+H]+`) applied to formulas.
+pub const adduct = @import("adduct.zig");
+/// Candidate formulas for an accurate mass, with the Seven Golden Rules.
+pub const formula_search = @import("formula_search.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

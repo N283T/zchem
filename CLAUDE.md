@@ -209,6 +209,13 @@ as relevant.
   Dice and Tversky searches with popcount bounds (`searchMany` scores
   blocks of 16 queries per pass), substructure screening with pattern
   fingerprints. A layout change needs a new `version`
+- `src/formula.zig` (+ `formula_parse.zig`), `src/isotope_pattern.zig`,
+  `src/adduct.zig`, `src/formula_search.zig`, `src/cli_ms.zig`,
+  `docs/mass-spec.md` — formulas, isotope patterns, adducts and formula
+  generation (`zchem formula|isotopes|adducts|formula-search`); not RDKit
+  features. `element_data.zig` carries NIST abundances (`gen_elements.py`)
+- `scripts/compare_ms.py` — formulas and masses against RDKit, patterns
+  against IsoSpecPy and molmass, adducts, formula search (brute force)
 - `scripts/bench_index.py` — `corpus` (1M-line test set), `check`
   (against RDKit's bulk similarity on the same bit vectors), `bench`
 - `scripts/compare_threads.py` — every `--threads` command at several thread

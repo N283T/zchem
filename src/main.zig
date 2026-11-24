@@ -65,6 +65,7 @@ const usage_text =
     \\  zchem rules --all [FILE]  (more rules; see zchem npscore --help)
     \\  zchem pharm3d match --features LIST [options] FILE.sdf  (see zchem pharm3d --help)
     \\  zchem featmap score|write --ref REF.sdf [options] [FILE.sdf]  (see zchem featmap --help)
+    \\  zchem formula|isotopes|adducts|formula-search ...  (see zchem formula --help)
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -758,6 +759,9 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
+    for ([_][]const u8{ "formula", "isotopes", "adducts", "formula-search" }) |ms| {
+        if (std.mem.eql(u8, name, ms)) return @import("cli_ms.zig").run(init, name, args[2..], stdout, stderr);
+    }
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {

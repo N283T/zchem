@@ -5,6 +5,10 @@
 zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
 
 - `src/element_data.zig` is generated from `Code/GraphMol/atomic_data.cpp`.
+  Its isotope masses and natural abundances are NIST's "Atomic Weights and
+  Isotopic Compositions with Relative Atomic Masses" (J. S. Coursey et al.,
+  physics.nist.gov/Comp, a US government work in the public domain), as
+  RDKit carries them.
 - Valence, aromaticity, kekulization and ring perception follow the behaviour
   of the corresponding RDKit routines and were written with reference to their
   source.
@@ -564,3 +568,11 @@ port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
   et al., ACS Chem. Neurosci. 1:435 (2010); the ESOL coefficients are those of
   Delaney, J. Chem. Inf. Comput. Sci. 44:1000 (2004).
 - The NP-likeness model data is described under RDKit above.
+
+## Kind and Fiehn
+
+The element ratio limits and multiple element count restrictions of
+`src/formula_search.zig` are those of Tables 2 and 3 of T. Kind and O. Fiehn,
+"Seven Golden Rules for heuristic filtering of molecular formulas obtained by
+accurate mass spectrometry", BMC Bioinformatics 8, 105 (2007), an open access
+article (CC BY 2.0); the code is written from the paper's description.
