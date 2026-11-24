@@ -8,6 +8,7 @@ const Allocator = std.mem.Allocator;
 const zchem = @import("zchem");
 
 const rascal = zchem.rascal;
+const Runner = @import("cli_batch.zig").Runner;
 
 pub const rascal_usage =
     \\Usage: zchem rascal [options] FILE.smi
@@ -43,6 +44,9 @@ pub const rascal_usage =
     \\  --canonical                Search in canonical atom order, so that the
     \\                             answer does not depend on the input order
     \\  --smiles-dialect D         opensmiles (default) or rdkit
+    \\  --threads N                Process pairs on N threads (0: one per CPU;
+    \\                             default 1); the output is the same for any
+    \\                             N unless a search reaches --time-limit
     \\
 ;
 
@@ -104,7 +108,10 @@ fn wrap(a: *Args, result: anyerror!u8) !u8 {
 // ---------------------------------------------------------------------
 // rascal
 
-var deadline_ns: i96 = 0;
+// The deadline of the pair the thread is working on (`--time-limit`); per
+// thread, since `--threads` runs several pairs at once. `clock_io` is set
+// before the pairs start.
+threadlocal var deadline_ns: i96 = 0;
 var clock_io: ?Io = null;
 
 fn deadlinePassed() bool {
@@ -156,6 +163,7 @@ fn runRascal(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writ
     var dialect: zchem.smiles_parser.Dialect = .opensmiles;
     var input: ?[]const u8 = null;
     var time_limit: f64 = 60;
+    var threads: usize = 1;
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
@@ -195,6 +203,8 @@ fn runRascal(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writ
             time_limit = try a.float(arg);
         } else if (std.mem.eql(u8, arg, "--canonical")) {
             options.canonical_order = true;
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            threads = try a.int(usize, arg);
         } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
             dialect = try a.dialect(arg);
         } else if (arg.len > 1 and arg[0] == '-') {
@@ -209,39 +219,51 @@ fn runRascal(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writ
     defer gpa.free(text);
     const read = try readPairs(gpa, text, stderr, "rascal");
     defer gpa.free(read.pairs);
-    var failed = read.bad;
-
-    var interrupt: rascal.Interrupt = .{ .requested = deadlinePassed };
     clock_io = init.io;
-    if (time_limit > 0) options.interrupt = &interrupt;
-
     try out.writeAll("pair\tresult\tsimilarity\tbonds\tatoms\tfragments\tlargest_fragment\ttier1\ttier2\ttimed_out\tsmarts\tbond_matches\tatom_matches\n");
-    for (read.pairs) |pair| {
-        var m1 = zchem.parseSmiles(gpa, pair.first, .{ .smiles_dialect = dialect }) catch |err| {
-            try stderr.print("zchem rascal: line {d}: cannot parse '{s}': {t}\n", .{ pair.line, pair.first, err });
-            failed += 1;
-            continue;
+    var runner = try Runner.init(gpa, init.io, threads);
+    defer runner.deinit();
+    const job: RascalJob = .{ .pairs = read.pairs, .options = options, .dialect = dialect, .time_limit = time_limit, .io = init.io };
+    const failed = read.bad + try runner.run(read.pairs.len, out, stderr, &job, RascalJob.body);
+    return if (failed > 0) 2 else 0;
+}
+
+fn parsePair(allocator: Allocator, command: []const u8, pair: Pair, dialect: zchem.smiles_parser.Dialect, log: *Io.Writer) !?[2]zchem.Mol {
+    var mols: [2]zchem.Mol = undefined;
+    for (&mols, [_][]const u8{ pair.first, pair.second }) |*m, smiles| {
+        m.* = zchem.parseSmiles(allocator, smiles, .{ .smiles_dialect = dialect }) catch |err| {
+            try log.print("zchem {s}: line {d}: cannot parse '{s}': {t}\n", .{ command, pair.line, smiles, err });
+            return null;
         };
-        defer m1.deinit();
-        var m2 = zchem.parseSmiles(gpa, pair.second, .{ .smiles_dialect = dialect }) catch |err| {
-            try stderr.print("zchem rascal: line {d}: cannot parse '{s}': {t}\n", .{ pair.line, pair.second, err });
-            failed += 1;
-            continue;
-        };
-        defer m2.deinit();
-        if (time_limit > 0) {
-            interrupt.interrupted = false;
-            deadline_ns = Io.Timestamp.now(init.io, .awake).nanoseconds + @as(i96, @intFromFloat(time_limit * 1e9));
+    }
+    return mols;
+}
+
+const RascalJob = struct {
+    pairs: []const Pair,
+    options: rascal.Options,
+    dialect: zchem.smiles_parser.Dialect,
+    time_limit: f64,
+    io: Io,
+
+    fn body(job: *const RascalJob, worker: *zchem.parallel.Worker, i: usize, out: *Io.Writer, log: *Io.Writer) !bool {
+        const pair = job.pairs[i];
+        const allocator = worker.scratch();
+        var mols = (try parsePair(allocator, "rascal", pair, job.dialect, log)) orelse return false;
+        var options = job.options;
+        var interrupt: rascal.Interrupt = .{ .requested = deadlinePassed };
+        if (job.time_limit > 0) {
+            options.interrupt = &interrupt;
+            deadline_ns = Io.Timestamp.now(job.io, .awake).nanoseconds + @as(i96, @intFromFloat(job.time_limit * 1e9));
         }
-        var res = try rascal.findMces(gpa, &m1, &m2, options);
-        defer res.deinit();
+        const res = try rascal.findMces(allocator, &mols[0], &mols[1], options);
         if (res.items.len == 0) {
             try out.print("{d}\t-\t-\t-\t-\t-\t-\t", .{pair.line});
             try writeScreen(out, res.tier1_sim);
             try out.writeByte('\t');
             try writeScreen(out, res.tier2_sim);
             try out.writeAll("\t-\t-\t-\t-\n");
-            continue;
+            return true;
         }
         for (res.items, 1..) |r, k| {
             try out.print("{d}\t{d}\t{d:.6}\t{d}\t{d}\t{d}\t{d}\t", .{ pair.line, k, r.similarity, r.bond_matches.len, r.atom_matches.len, r.num_frags, r.largest_frag_size });
@@ -254,9 +276,9 @@ fn runRascal(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writ
             try writePairs(out, r.atom_matches);
             try out.writeByte('\n');
         }
+        return true;
     }
-    return if (failed > 0) 2 else 0;
-}
+};
 
 fn writeScreen(out: *Io.Writer, v: f64) !void {
     if (v < 0) try out.writeByte('-') else try out.print("{d:.6}", .{v});
@@ -286,6 +308,8 @@ pub const fraggle_usage =
     \\  --tversky-threshold T  Atoms below this Tversky similarity to the part
     \\                         are replaced (default 0.8)
     \\  --smiles-dialect D     opensmiles (default) or rdkit
+    \\  --threads N            Process pairs on N threads (0: one per CPU;
+    \\                         default 1); the output is the same for any N
     \\
 ;
 
@@ -302,11 +326,14 @@ fn runFraggle(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Wri
     var options: zchem.fraggle.Options = .{};
     var dialect: zchem.smiles_parser.Dialect = .opensmiles;
     var input: ?[]const u8 = null;
+    var threads: usize = 1;
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
         if (std.mem.eql(u8, arg, "--tversky-threshold")) {
             options.tversky_threshold = try a.float(arg);
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            threads = try a.int(usize, arg);
         } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
             dialect = try a.dialect(arg);
         } else if (arg.len > 1 and arg[0] == '-') {
@@ -321,34 +348,34 @@ fn runFraggle(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Wri
     defer gpa.free(text);
     const read = try readPairs(gpa, text, stderr, "fraggle");
     defer gpa.free(read.pairs);
-    var failed = read.bad;
     try out.writeAll("pair\tsimilarity\tfragment\n");
-    for (read.pairs) |pair| {
-        var q = zchem.parseSmiles(gpa, pair.first, .{ .smiles_dialect = dialect }) catch |err| {
-            try stderr.print("zchem fraggle: line {d}: cannot parse '{s}': {t}\n", .{ pair.line, pair.first, err });
-            failed += 1;
-            continue;
-        };
-        defer q.deinit();
-        var m = zchem.parseSmiles(gpa, pair.second, .{ .smiles_dialect = dialect }) catch |err| {
-            try stderr.print("zchem fraggle: line {d}: cannot parse '{s}': {t}\n", .{ pair.line, pair.second, err });
-            failed += 1;
-            continue;
-        };
-        defer m.deinit();
-        var r = zchem.fraggle.similarity(gpa, &q, &m, options) catch |err| switch (err) {
+    var runner = try Runner.init(gpa, init.io, threads);
+    defer runner.deinit();
+    const job: FraggleJob = .{ .pairs = read.pairs, .options = options, .dialect = dialect };
+    const failed = read.bad + try runner.run(read.pairs.len, out, stderr, &job, FraggleJob.body);
+    return if (failed > 0) 2 else 0;
+}
+
+const FraggleJob = struct {
+    pairs: []const Pair,
+    options: zchem.fraggle.Options,
+    dialect: zchem.smiles_parser.Dialect,
+
+    fn body(job: *const FraggleJob, worker: *zchem.parallel.Worker, i: usize, out: *Io.Writer, log: *Io.Writer) !bool {
+        const pair = job.pairs[i];
+        const allocator = worker.scratch();
+        var mols = (try parsePair(allocator, "fraggle", pair, job.dialect, log)) orelse return false;
+        const r = zchem.fraggle.similarity(allocator, &mols[0], &mols[1], job.options) catch |err| switch (err) {
             error.UnreadableFragment => {
-                try stderr.print("zchem fraggle: line {d}: a part of the query cannot be read back as SMILES\n", .{pair.line});
-                failed += 1;
-                continue;
+                try log.print("zchem fraggle: line {d}: a part of the query cannot be read back as SMILES\n", .{pair.line});
+                return false;
             },
             else => |e| return e,
         };
-        defer r.deinit(gpa);
         try out.print("{d}\t{d:.8}\t{s}\n", .{ pair.line, r.similarity, r.fragment orelse "-" });
+        return true;
     }
-    return if (failed > 0) 2 else 0;
-}
+};
 
 // ---------------------------------------------------------------------
 // sublib

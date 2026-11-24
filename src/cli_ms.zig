@@ -7,17 +7,20 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const zchem = @import("zchem");
 
+const Runner = @import("cli_batch.zig").Runner;
 const Formula = zchem.formula.Formula;
 const Adduct = zchem.adduct.Adduct;
 
 pub const usage_text =
     \\Usage:
-    \\  zchem formula [--smiles | --formula] [--composition] [INPUT...]
+    \\  zchem formula [--smiles | --formula] [--composition] [--threads N]
+    \\                 [INPUT...]
     \\  zchem isotopes [--smiles | --formula] [--adduct A] [--resolution R]
     \\                 [--bin-width W] [--charge Z] [--min-abundance X]
     \\                 [--min-probability P] [--max-peaks N]
     \\                 [--normalize max|sum|probability] INPUT
-    \\  zchem adducts [--smiles | --formula] [--mode pos|neg] INPUT...
+    \\  zchem adducts [--smiles | --formula] [--mode pos|neg] [--threads N]
+    \\                 [INPUT...]
     \\  zchem formula-search --mass M [--ppm P] [--adduct A]
     \\                 [--elements "C0-50H0-100N0-10O0-20"] [--halogens]
     \\                 [--rules] [--rdbe-min X] [--rdbe-max Y] [--lewis]
@@ -31,7 +34,9 @@ pub const usage_text =
     \\= # @ / \ % :, and otherwise as a formula, falling back to SMILES when
     \\that fails; an ambiguous string such as CCO is a formula (use --smiles).
     \\Without INPUT, lines are read from standard input (a SMILES line ends
-    \\at the first blank).
+    \\at the first blank). formula and adducts take --threads N: the inputs
+    \\are processed on N threads (0: one per CPU; default 1), with the same
+    \\output for any N.
     \\
     \\formula      One line per input: the Hill formula, monoisotopic mass,
     \\             average mass (standard atomic weights), nominal mass, mass
@@ -128,7 +133,7 @@ fn looksLikeSmiles(text: []const u8) bool {
 }
 
 /// The formula of an input text, or null after reporting why not.
-fn resolve(ctx: *const Ctx, allocator: Allocator, text: []const u8, mode: InputMode) !?Formula {
+fn resolve(ctx: *const Ctx, log: *Io.Writer, allocator: Allocator, text: []const u8, mode: InputMode) !?Formula {
     var smiles_text = text;
     if (mode != .formula) {
         const end = std.mem.indexOfAny(u8, text, " \t") orelse text.len;
@@ -141,7 +146,7 @@ fn resolve(ctx: *const Ctx, allocator: Allocator, text: []const u8, mode: InputM
         } else |err| switch (err) {
             error.OutOfMemory => return err,
             else => if (mode == .formula) {
-                try ctx.stderr.print("zchem {s}: '{s}' is not a formula ({s})\n", .{ ctx.name, text, @errorName(err) });
+                try log.print("zchem {s}: '{s}' is not a formula ({s})\n", .{ ctx.name, text, @errorName(err) });
                 return null;
             },
         }
@@ -150,7 +155,7 @@ fn resolve(ctx: *const Ctx, allocator: Allocator, text: []const u8, mode: InputM
     var mol = zchem.parseSmiles(allocator, smiles_text, .{ .diagnostic = &diag }) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => {
-            try ctx.stderr.print("zchem {s}: cannot read '{s}' as a formula or SMILES ({s})\n", .{ ctx.name, text, @errorName(err) });
+            try log.print("zchem {s}: cannot read '{s}' as a formula or SMILES ({s})\n", .{ ctx.name, text, @errorName(err) });
             return null;
         },
     };
@@ -158,7 +163,7 @@ fn resolve(ctx: *const Ctx, allocator: Allocator, text: []const u8, mode: InputM
     return Formula.fromMol(allocator, &mol) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => {
-            try ctx.stderr.print("zchem {s}: '{s}': {s}\n", .{ ctx.name, text, @errorName(err) });
+            try log.print("zchem {s}: '{s}': {s}\n", .{ ctx.name, text, @errorName(err) });
             return null;
         },
     };
@@ -205,6 +210,7 @@ fn symbolText(z: u8, isotope: u16, buf: []u8) []const u8 {
 fn formulaCommand(ctx: *Ctx) !u8 {
     var mode: InputMode = .auto;
     var composition = false;
+    var threads: usize = 1;
     var arena_state = std.heap.ArenaAllocator.init(ctx.init.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -216,6 +222,8 @@ fn formulaCommand(ctx: *Ctx) !u8 {
             mode = .formula;
         } else if (std.mem.eql(u8, arg, "--composition")) {
             composition = true;
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            threads = try numberValue(ctx, usize, arg);
         } else if (std.mem.startsWith(u8, arg, "--")) {
             return unknownOption(ctx, arg);
         } else try inputs.append(arena, arg);
@@ -228,21 +236,29 @@ fn formulaCommand(ctx: *Ctx) !u8 {
     const w = ctx.stdout;
     try w.writeAll("input\tformula\tmonoisotopic_mass\taverage_mass\tnominal_mass\tmass_defect\trdbe\tcharge");
     try w.writeAll(if (composition) "\tcomposition\n" else "\n");
-    var status: u8 = 0;
-    for (inputs.items) |text| {
-        var scratch = std.heap.ArenaAllocator.init(ctx.init.gpa);
-        defer scratch.deinit();
-        const a = scratch.allocator();
-        var f = (try resolve(ctx, a, text, mode)) orelse {
-            status = 2;
-            continue;
-        };
+    var runner = try Runner.init(ctx.init.gpa, ctx.init.io, threads);
+    defer runner.deinit();
+    const job: FormulaJob = .{ .ctx = ctx, .inputs = inputs.items, .mode = mode, .composition = composition };
+    const failed = try runner.run(inputs.items.len, w, ctx.stderr, &job, FormulaJob.body);
+    return if (failed > 0) 2 else 0;
+}
+
+const FormulaJob = struct {
+    ctx: *const Ctx,
+    inputs: []const []const u8,
+    mode: InputMode,
+    composition: bool,
+
+    fn body(job: *const FormulaJob, worker: *zchem.parallel.Worker, i: usize, w: *Io.Writer, log: *Io.Writer) !bool {
+        const text = job.inputs[i];
+        const a = worker.scratch();
+        var f = (try resolve(job.ctx, log, a, text, job.mode)) orelse return false;
         try w.print("{s}\t", .{text});
         try f.write(w);
         try w.print("\t{d:.8}\t{d:.8}\t{d}\t{d:.8}\t", .{ f.monoisotopicMass(), f.averageMass(), f.nominalMass(), f.massDefect() });
         if (f.rdbe()) |r| try w.print("{d:.1}", .{r}) else try w.writeAll("-");
         try w.print("\t{d}", .{f.charge});
-        if (composition) {
+        if (job.composition) {
             try w.writeByte('\t');
             const c = try f.composition(a);
             var buf: [8]u8 = undefined;
@@ -252,9 +268,9 @@ fn formulaCommand(ctx: *Ctx) !u8 {
             }
         }
         try w.writeByte('\n');
+        return true;
     }
-    return status;
-}
+};
 
 // ---------------------------------------------------------------------------
 
@@ -314,7 +330,7 @@ fn isotopesCommand(ctx: *Ctx) !u8 {
     var arena_state = std.heap.ArenaAllocator.init(ctx.init.gpa);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    var f = (try resolve(ctx, a, text, mode)) orelse return 2;
+    var f = (try resolve(ctx, ctx.stderr, a, text, mode)) orelse return 2;
     if (adduct_text) |at| {
         var ad = (try parseAdduct(ctx, a, at)) orelse return 2;
         f = ad.ionFormula(&f) catch |err| {
@@ -334,6 +350,7 @@ fn isotopesCommand(ctx: *Ctx) !u8 {
 fn adductsCommand(ctx: *Ctx) !u8 {
     var mode: InputMode = .auto;
     var polarity: zchem.adduct.Mode = .positive;
+    var threads: usize = 1;
     var arena_state = std.heap.ArenaAllocator.init(ctx.init.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -353,6 +370,8 @@ fn adductsCommand(ctx: *Ctx) !u8 {
                 _ = try ctx.fail("--mode takes pos or neg", .{});
                 return error.Usage;
             }
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            threads = try numberValue(ctx, usize, arg);
         } else if (std.mem.startsWith(u8, arg, "--")) {
             return unknownOption(ctx, arg);
         } else try inputs.append(arena, arg);
@@ -363,16 +382,24 @@ fn adductsCommand(ctx: *Ctx) !u8 {
     }
     const w = ctx.stdout;
     try w.writeAll("input\tadduct\tion_formula\tcharge\tmz\n");
-    var status: u8 = 0;
-    for (inputs.items) |text| {
-        var scratch = std.heap.ArenaAllocator.init(ctx.init.gpa);
-        defer scratch.deinit();
-        const a = scratch.allocator();
-        var f = (try resolve(ctx, a, text, mode)) orelse {
-            status = 2;
-            continue;
-        };
-        for (zchem.adduct.defaultAdducts(polarity)) |notation| {
+    var runner = try Runner.init(ctx.init.gpa, ctx.init.io, threads);
+    defer runner.deinit();
+    const job: AdductsJob = .{ .ctx = ctx, .inputs = inputs.items, .mode = mode, .polarity = polarity };
+    const failed = try runner.run(inputs.items.len, w, ctx.stderr, &job, AdductsJob.body);
+    return if (failed > 0) 2 else 0;
+}
+
+const AdductsJob = struct {
+    ctx: *const Ctx,
+    inputs: []const []const u8,
+    mode: InputMode,
+    polarity: zchem.adduct.Mode,
+
+    fn body(job: *const AdductsJob, worker: *zchem.parallel.Worker, i: usize, w: *Io.Writer, log: *Io.Writer) !bool {
+        const text = job.inputs[i];
+        const a = worker.scratch();
+        var f = (try resolve(job.ctx, log, a, text, job.mode)) orelse return false;
+        for (zchem.adduct.defaultAdducts(job.polarity)) |notation| {
             var ad = try Adduct.parse(a, notation);
             var ion = ad.ionFormula(&f) catch continue; // a loss the molecule cannot afford
             const mz = try ad.mz(&f);
@@ -380,9 +407,9 @@ fn adductsCommand(ctx: *Ctx) !u8 {
             try ion.write(w);
             try w.print("\t{d}\t{d:.8}\n", .{ ion.charge, mz });
         }
+        return true;
     }
-    return status;
-}
+};
 
 // ---------------------------------------------------------------------------
 

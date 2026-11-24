@@ -8,7 +8,11 @@ Runs every line command that takes `--threads` on a SMILES file, once on
 one thread (the sequential loop) and once per thread count given, and
 compares standard output, standard error and the exit status byte for
 byte. Lines that fail to parse, a blank line and a CRLF line ending are
-added to the input, so that the error paths are compared too. With
+added to the input, so that the error paths are compared too. Commands
+that read something else get inputs made from the same sample: an
+activity column (efficiency), pairs of molecules (rascal, fraggle),
+SELFIES, conformers from `zchem embed` (rings on SD files) and standard
+input (formula, adducts). With
 --baseline, a second binary (for instance one built from the main branch)
 is run without --threads and compared the same way.
 
@@ -83,12 +87,56 @@ COMMANDS = [
     ["esol"],
     ["complexity"],
     ["rules", "--all"],
+    ["embed", "--exp-torsions"],
+    ["scaffold-tree"],
+    ["scaffold-tree", "--tree"],
+    ["scaffold-tree", "--rule7"],
+    ["rings"],
+    ["ifg"],
+    ["ifg", "--table"],
+    ["depict"],
+    ["depict", "--molfile", "--straighten"],
+    ["depict", "--align-to", "c1ccccc1", "--legend", "--highlight", "[#7]"],
+    ["depict", "--weights", "crippen", "--stereo"],
+    ["depict", "--grid", "4"],
+    ["convert", "--out", "sdf"],
+    ["convert", "--cx", "--no-canonical"],
+    ["convert", "--out", "selfies"],
+    ["convert", "--out", "mol2"],
+    ["convert", "--out", "fasta"],
 ]
-SLOW = [["mordred"], ["standardize", "--tautomer"]]
+# Commands that read another input than the SMILES file (see `inputs` in
+# main): (command, input kind).
+OTHER_INPUTS = [
+    (["efficiency", "--pic50-column", "2"], "activity"),
+    (["efficiency", "--pic50-column", "2", "--header"], "activity_header"),
+    (["convert", "--in", "selfies", "--out", "sdf"], "selfies"),
+    (["selfies", "--decode"], "selfies"),
+    (["rings"], "sdf3d"),
+    (["rings", "--pucker"], "sdf3d"),
+    (["fraggle"], "pairs"),
+    (["rascal", "--time-limit", "0", "--max-steps", "100000"], "pairs"),
+    (
+        [
+            "rascal",
+            "--all-best",
+            "--threshold",
+            "0.5",
+            "--time-limit",
+            "0",
+            "--max-steps",
+            "100000",
+        ],
+        "pairs",
+    ),
+    (["formula", "--smiles", "--composition"], "stdin"),
+    (["adducts", "--smiles", "--mode", "neg"], "stdin"),
+]
+SLOW = [["mordred"], ["standardize", "--tautomer"], ["embed"]]
 
 
-def run(cmd: list[str]) -> tuple[int, bytes, bytes]:
-    p = subprocess.run(cmd, capture_output=True)
+def run(cmd: list[str], stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+    p = subprocess.run(cmd, input=stdin, capture_output=True)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -111,7 +159,9 @@ def main() -> int:
         help="lines taken from the file (evenly spaced)",
     )
     ap.add_argument(
-        "--slow", action="store_true", help="also mordred and standardize --tautomer"
+        "--slow",
+        action="store_true",
+        help="also mordred, standardize --tautomer and embed (with and without --core)",
     )
     ap.add_argument(
         "--inchi", action="store_true", help="also inchi (zchem built with -Dinchi)"
@@ -130,8 +180,9 @@ def main() -> int:
         f.write(text)
         path = f.name
     threads = [t for t in args.threads.split(",") if t]
+    stem = Path(path).with_suffix("")
     # A query Mol block for match --query-mol, and SELFIES to decode.
-    query = Path(path).with_suffix(".mol")
+    query = stem.with_suffix(".mol")
     query.write_bytes(
         subprocess.run(
             [args.zchem, "convert", "--out", "sdf"],
@@ -140,32 +191,84 @@ def main() -> int:
             check=True,
         ).stdout
     )
-    encoded = Path(path).with_suffix(".selfies")
-    encoded.write_bytes(run([args.zchem, "selfies", path])[1])
+    inputs: dict[str, Path] = {"smiles": Path(path), "query": query}
+    inputs["selfies"] = stem.with_suffix(".selfies")
+    inputs["selfies"].write_bytes(run([args.zchem, "selfies", path])[1])
+    # A tab-separated activity column for efficiency: values, a blank cell
+    # and a value that is not a number.
+    rows = []
+    for i, line in enumerate(sample):
+        fields = line.split(None, 1)
+        smiles = fields[0] if fields else ""
+        activity = (
+            "x" if i % 97 == 5 else "" if i % 89 == 3 else f"{4 + i % 60 / 10:.1f}"
+        )
+        rows.append(f"{smiles}\t{activity}\t{fields[1] if len(fields) > 1 else ''}")
+    rows[len(rows) // 2 : len(rows) // 2] = ["C1CC\t7.0\tbad", ""]
+    inputs["activity"] = stem.with_suffix(".act.tsv")
+    inputs["activity"].write_text("\n".join(rows) + "\n")
+    inputs["activity_header"] = stem.with_suffix(".acth.tsv")
+    inputs["activity_header"].write_text(
+        "smiles\tpic50\tname\n" + "\n".join(rows) + "\n"
+    )
+    # Pairs of consecutive molecules for rascal and fraggle, with a line
+    # that has one SMILES and one that does not parse.
+    first = [line.split()[0] for line in sample if line.split()]
+    pairs = [f"{a} {b}" for a, b in zip(first[0::2], first[1::2])]
+    pairs[len(pairs) // 2 : len(pairs) // 2] = ["CCO", "C1CC CCO", ""]
+    inputs["pairs"] = stem.with_suffix(".pairs")
+    inputs["pairs"].write_text("\n".join(pairs) + "\n")
+    # 3D records for rings (and --pucker): conformers of the first
+    # molecules, and a record that cannot be read.
+    sdf = run(
+        [args.zchem, "embed", "--threads", "0", "-"], "\n".join(sample[:300]).encode()
+    )[1]
+    inputs["sdf3d"] = stem.with_suffix(".sdf")
+    records = sdf.split(b"$$$$\n")
+    broken = b"broken\n\n\nnot a counts line\n$$$$\n"
+    inputs["sdf3d"].write_bytes(
+        b"$$$$\n".join(records[:100])
+        + b"$$$$\n"
+        + broken
+        + b"$$$$\n".join(records[100:])
+    )
+    # A core for embed --core.
+    core = stem.with_suffix(".core.sdf")
+    core.write_bytes(run([args.zchem, "embed", "-"], b"c1ccccc1C(=O)N\n")[1])
+    slow = SLOW + [["embed", "--core", str(core)]]
     extra_commands = [
         ["match", "--query-mol", str(query)],
         ["match", "--query-mol", str(query), "--matches"],
     ]
     if args.inchi:
-        extra_commands += [["inchi", "--key", "--aux", "--warnings"]]
-    decode = [["selfies", "--decode"]]
+        extra_commands += [
+            ["inchi", "--key", "--aux", "--warnings"],
+            ["convert", "--out", "inchi"],
+        ]
+    jobs = [(cmd, "smiles") for cmd in COMMANDS + extra_commands] + OTHER_INPUTS
+    if args.slow:
+        jobs += [(cmd, "smiles") for cmd in slow]
     failures = 0
-    for cmd in COMMANDS + extra_commands + decode + (SLOW if args.slow else []):
-        input_path = encoded if cmd in decode else path
-        name = " ".join(cmd)
-        ref = run([args.zchem, *cmd, "--threads", "1", input_path])
+    for cmd, kind in jobs:
+        if kind == "stdin":
+            # formula and adducts read standard input ("-").
+            source, stdin = "-", Path(path).read_bytes()
+        else:
+            source, stdin = str(inputs[kind]), None
+        name = " ".join(cmd) + ("" if kind == "smiles" else f" [{kind}]")
+        ref = run([args.zchem, *cmd, "--threads", "1", source], stdin)
         bad = []
         for t in threads:
-            if run([args.zchem, *cmd, "--threads", t, input_path]) != ref:
+            if run([args.zchem, *cmd, "--threads", t, source], stdin) != ref:
                 bad.append(f"--threads {t}")
-        if args.baseline and run([args.baseline, *cmd, input_path]) != ref:
+        if args.baseline and run([args.baseline, *cmd, source], stdin) != ref:
             bad.append("baseline")
         status = "ok" if not bad else "DIFFERS: " + ", ".join(bad)
         print(
             f"{name:<55} {ref[1].count(b'\n'):>6} lines {ref[2].count(b'\n'):>4} messages  status {ref[0]}  {status}"
         )
         failures += len(bad)
-    for p in (Path(path), query, encoded):
+    for p in [*inputs.values(), core]:
         p.unlink()
     print("all identical" if failures == 0 else f"{failures} differences")
     return 1 if failures else 0

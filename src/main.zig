@@ -227,7 +227,7 @@ const Cli = struct {
     const file_output_commands = [_][]const u8{ "depict", "embed", "uff", "mmff", "addhs", "orient", "setgeom", "align" };
 
     /// Commands whose line handler declares `thread_safe`.
-    const threaded_commands = [_][]const u8{ "canon", "desc", "mordred", "cip", "fp", "sim", "standardize", "scaffold", "molhash", "filter", "features", "rules", "sascore", "tautomers", "reghash", "brics", "recap", "stereoisomers", "replace", "resonance", "mmpa", "abbreviate", "inchi", "match" };
+    const threaded_commands = [_][]const u8{ "canon", "desc", "mordred", "cip", "fp", "sim", "standardize", "scaffold", "molhash", "filter", "features", "rules", "sascore", "tautomers", "reghash", "brics", "recap", "stereoisomers", "replace", "resonance", "mmpa", "abbreviate", "inchi", "match", "embed", "depict" };
 
     const Error = error{ Usage, Help } || Io.Writer.Error;
 
@@ -650,10 +650,24 @@ const Depict = struct {
     cmd: depict_cli.Command,
 
     fn molecule(self: *Depict, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
-        try self.cmd.molecule(allocator, m, std.mem.trim(u8, line.rest, " \t"), out);
+        try self.cmd.molecule(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log);
     }
 
     fn failed(_: *Depict, _: Line, _: *Io.Writer) !void {}
+};
+
+/// `Depict` for a command that draws every molecule on its own
+/// (`Command.threadSafe`), which `--threads` can spread over threads.
+const DepictShared = struct {
+    const thread_safe = true;
+
+    cmd: *const depict_cli.Command,
+
+    fn molecule(self: *const DepictShared, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        try self.cmd.moleculeShared(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log);
+    }
+
+    fn failed(_: *const DepictShared, _: Line, _: *Io.Writer) !void {}
 };
 
 /// Reads "WxH" (or "W" alone for a square).
@@ -734,8 +748,12 @@ fn depictCommand(cli: *Cli) !u8 {
     if (cmd.align_to) |text| {
         if (!try cmd.setTemplate(text)) return cli.fail("'{s}' is neither a SMILES nor a SMARTS", .{text});
     }
+    try cmd.prepare();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    const status = try cli.forEachLine(path, .{}, &handler);
+    // A grid or a SMARTS template makes a molecule depend on the ones
+    // before it; those run on one thread whatever --threads says.
+    var shared: DepictShared = .{ .cmd = cmd };
+    const status = if (cmd.threadSafe()) try cli.forEachLine(path, .{}, &shared) else try cli.forEachLine(path, .{}, &handler);
     try cmd.finish(cli.stdout);
     return status;
 }
@@ -2143,6 +2161,207 @@ fn readOther(format: FileFormat, xyz_reader: *zchem.xyz.Reader, mol2_reader: *zc
     }
 }
 
+/// One line of a line format (SMILES, InChI, SELFIES) read by `convert`.
+const ConvertLine = union(enum) {
+    /// A blank line.
+    skip,
+    /// Reported.
+    failed,
+    mol: struct { mol: zchem.Mol, name: []const u8 },
+};
+
+fn readConvertLine(allocator: std.mem.Allocator, from: FileFormat, raw: []const u8, number: usize, parse_options: zchem.ParseOptions, keep_hs: bool, log: *Io.Writer) !ConvertLine {
+    const line = std.mem.trim(u8, raw, " \t\r");
+    if (line.len == 0) return .skip;
+    const end = if (from == .smiles) moleculeEnd(line) else std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+    const name = try allocator.dupe(u8, std.mem.trim(u8, line[end..], " \t"));
+    var diag: zchem.Diagnostic = .{};
+    var idiag: zchem.inchi.Diagnostic = .{};
+    var sdiag: zchem.selfies.Diagnostic = .{};
+    var options = parse_options;
+    options.diagnostic = &diag;
+    const attempt: anyerror!zchem.Mol = switch (from) {
+        .smiles => zchem.parseSmiles(allocator, line[0..end], options),
+        .inchi => zchem.inchi.toMol(allocator, line[0..end], .{ .remove_hs = !keep_hs, .diagnostic = &idiag }),
+        .selfies => zchem.selfies.decode(allocator, line[0..end], .{ .smiles_dialect = parse_options.smiles_dialect }, &sdiag),
+        else => unreachable,
+    };
+    const mol = attempt catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            switch (from) {
+                .smiles => try reportFailure(log, "line", number, err, diag, line[0..end]),
+                .inchi => try reportFailure(log, "line", number, err, .{ .message = idiag.message() }, line[0..end]),
+                else => try reportFailure(log, "line", number, err, .{ .message = sdiag.message }, line[0..end]),
+            }
+            return .failed;
+        },
+    };
+    return .{ .mol = .{ .mol = mol, .name = name } };
+}
+
+/// What `convert` writes for one record, in every format but JSON (one
+/// document for all records) and CDXML (read only).
+const ConvertWriter = struct {
+    to: FileFormat,
+    write_options: zchem.WriteOptions,
+    v3000: bool,
+    generate_coords: bool,
+
+    /// Writes the record to `out`, problems to `log`; false when it failed.
+    /// `sequence` is the record's sequence when it was read from one.
+    fn record(self: *const ConvertWriter, allocator: std.mem.Allocator, mol: *zchem.Mol, name: []const u8, fields: []const zchem.SdfField, sequence: ?*const zchem.sequence.Sequence, number: usize, out: *Io.Writer, log: *Io.Writer) !bool {
+        switch (self.to) {
+            .smiles => {
+                const smiles = try zchem.writeSmiles(allocator, mol, self.write_options);
+                try out.writeAll(smiles);
+                if (name.len > 0) try out.print("\t{s}", .{name});
+                try out.writeByte('\n');
+            },
+            .sdf => {
+                var sdf_writer = zchem.SdfWriter.init(allocator, out);
+                sdf_writer.force_v3000 = self.v3000;
+                sdf_writer.generate_coords = self.generate_coords;
+                var ok = true;
+                sdf_writer.write(mol, name, fields) catch |err| switch (err) {
+                    error.UnsupportedBondOrder => {
+                        ok = false;
+                        try reportFailure(log, "record", number, err, .{ .message = "bond order has no Molfile equivalent" }, name);
+                    },
+                    else => return err,
+                };
+                const lost = sdf_writer.diagnostic;
+                if (self.generate_coords and (lost.undrawn_centres > 0 or lost.undrawn_double_bonds > 0)) {
+                    try log.print("zchem convert: record {d}: stereo not drawn for {d} centre(s) and {d} double bond(s)", .{
+                        number, lost.undrawn_centres, lost.undrawn_double_bonds,
+                    });
+                    if (name.len > 0) try log.print(": {s}", .{name});
+                    try log.writeByte('\n');
+                }
+                return ok;
+            },
+            .inchi => {
+                var idiag: zchem.inchi.Diagnostic = .{};
+                if (zchem.inchi.fromMol(allocator, mol, .{ .diagnostic = &idiag })) |result| {
+                    try out.writeAll(result.inchi);
+                    if (name.len > 0) try out.print("\t{s}", .{name});
+                    try out.writeByte('\n');
+                } else |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        try reportFailure(log, "record", number, err, .{ .message = idiag.message() }, name);
+                        return false;
+                    },
+                }
+            },
+            .selfies => {
+                var sdiag: zchem.selfies.Diagnostic = .{};
+                const text = zchem.selfies.encode(allocator, mol, &sdiag) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        try reportFailure(log, "record", number, err, .{ .message = sdiag.message }, name);
+                        return false;
+                    },
+                };
+                try out.writeAll(text);
+                if (name.len > 0) try out.print("\t{s}", .{name});
+                try out.writeByte('\n');
+            },
+            .json, .cdxml => unreachable,
+            .mrv => try zchem.mrv.write(allocator, out, mol, .{ .generate_coords = self.generate_coords }),
+            .seq, .fasta, .helm => {
+                const text: anyerror![]u8 = if (sequence) |s| switch (self.to) {
+                    .seq => s.toSequence(allocator),
+                    .fasta => s.toFasta(allocator),
+                    else => s.toHelm(allocator),
+                } else error.NoResidues;
+                const written = text catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        try reportFailure(log, "record", number, err, .{ .message = "a sequence can only be written for a molecule read from a sequence" }, name);
+                        return false;
+                    },
+                };
+                try out.writeAll(written);
+                if (self.to != .fasta) try out.writeByte('\n');
+            },
+            .xyz => zchem.xyz.write(out, mol, name) catch |err| switch (err) {
+                error.NoCoordinates => {
+                    try reportFailure(log, "record", number, err, .{ .message = "XYZ needs coordinates (see zchem embed)" }, name);
+                    return false;
+                },
+                else => return err,
+            },
+            .mol2 => try zchem.mol2.write(allocator, out, mol, .{ .name = name, .generate_coords = self.generate_coords }),
+            .pdb => zchem.pdb.write(allocator, out, mol, name) catch |err| switch (err) {
+                error.NoCoordinates => {
+                    try reportFailure(log, "record", number, err, .{ .message = "PDB needs coordinates (see zchem embed)" }, name);
+                    return false;
+                },
+                else => return err,
+            },
+        }
+        return true;
+    }
+};
+
+/// `convert --threads`: a line format (SMILES, InChI, SELFIES) read with
+/// `zchem.parallel.streamLines`, each record written by `ConvertWriter`.
+/// Other inputs are read record by record on one thread, and JSON output
+/// is a single document; those run the sequential loop.
+const ConvertLines = struct {
+    from: FileFormat,
+    parse_options: zchem.ParseOptions,
+    keep_hs: bool,
+    writer: ConvertWriter,
+    failures: []usize = &.{},
+
+    fn canRun(from: FileFormat, to: FileFormat) bool {
+        const line_input = from == .smiles or from == .inchi or from == .selfies;
+        if (!line_input or to == .json or to == .cdxml) return false;
+        // The InChI library keeps global state before 1.07.2.
+        if (from == .inchi or to == .inchi) {
+            const version = zchem.inchi.libraryVersion() catch return false;
+            if (!inchiReentrant(version)) return false;
+        }
+        return true;
+    }
+
+    fn run(self: *ConvertLines, gpa: std.mem.Allocator, io: Io, threads: usize, reader: *Io.Reader, out: *Io.Writer, stderr: *Io.Writer) !u8 {
+        var pool = try zchem.parallel.Pool.init(gpa, io, threads);
+        defer pool.deinit();
+        self.failures = try gpa.alloc(usize, pool.threadCount());
+        defer gpa.free(self.failures);
+        @memset(self.failures, 0);
+        var summary: zchem.parallel.Summary = .{};
+        _ = zchem.parallel.streamLines(&pool, reader, out, stderr, .{
+            .stop_on_error = true,
+            .chunk = .{ .max_lines = @max(4096, 256 * pool.threadCount()) },
+        }, &summary, self, line) catch |err| switch (err) {
+            error.StreamTooLong => {
+                try stderr.print("zchem convert: line {d} is too long\n", .{summary.lines + 1});
+                return 1;
+            },
+            else => return err,
+        };
+        var total: usize = 0;
+        for (self.failures) |n| total += n;
+        return if (total > 0) 2 else 0;
+    }
+
+    fn line(self: *const ConvertLines, worker: *zchem.parallel.Worker, item: zchem.parallel.Line, out: *Io.Writer, log: *Io.Writer) !void {
+        const allocator = worker.scratch();
+        switch (try readConvertLine(allocator, self.from, item.text, item.number, self.parse_options, self.keep_hs, log)) {
+            .skip => {},
+            .failed => self.failures[worker.id] += 1,
+            .mol => |r| {
+                var mol = r.mol;
+                if (!try self.writer.record(allocator, &mol, r.name, &.{}, null, item.number, out, log)) self.failures[worker.id] += 1;
+            },
+        }
+    }
+};
+
 fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     var parse_options: zchem.ParseOptions = .{};
     var write_options: zchem.WriteOptions = .{};
@@ -2155,6 +2374,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var xyz_charge: ?i32 = 0;
     var keep_hs = false;
     var flavor: u8 = 0;
+    var threads: usize = 1;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -2194,6 +2414,15 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 try stderr.writeAll("zchem convert: --flavor needs a number from 0 to 9\n");
                 return 1;
             }
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            i += 1;
+            threads = if (i < args.len) std.fmt.parseInt(usize, args[i], 10) catch {
+                try stderr.print("zchem convert: invalid number of threads '{s}'\n", .{args[i]});
+                return 1;
+            } else {
+                try stderr.writeAll("zchem convert: --threads needs a number of threads\n");
+                return 1;
+            };
         } else if (std.mem.eql(u8, arg, "--keep-hs")) {
             keep_hs = true;
         } else if (std.mem.eql(u8, arg, "--v3000")) {
@@ -2281,9 +2510,13 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     defer mol2_reader.deinit();
     var pdb_reader = zchem.pdb.Reader.init(gpa, reader, .{ .sanitize = parse_options.sanitize, .remove_hs = !keep_hs });
     defer pdb_reader.deinit();
-    var sdf_writer = zchem.SdfWriter.init(allocator, out);
-    sdf_writer.force_v3000 = v3000;
-    sdf_writer.generate_coords = generate_coords;
+    const writer: ConvertWriter = .{ .to = to, .write_options = write_options, .v3000 = v3000, .generate_coords = generate_coords };
+    if (threads != 1 and ConvertLines.canRun(from, to)) {
+        var lines: ConvertLines = .{ .from = from, .parse_options = parse_options, .keep_hs = keep_hs, .writer = writer };
+        const status = try lines.run(gpa, init.io, threads, reader, out, stderr);
+        if (out_path != null) try out.flush();
+        return status;
+    }
 
     // JSON documents hold all their molecules: read whole, written as one.
     var json_doc: ?zchem.json.Document = null;
@@ -2314,7 +2547,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         defer if (sequence) |*s| s.deinit();
 
         switch (from) {
-            .smiles => {
+            .smiles, .inchi, .selfies => {
                 const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
                     error.StreamTooLong => {
                         try stderr.print("zchem convert: line {d} is too long\n", .{number});
@@ -2322,49 +2555,18 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     },
                     else => return err,
                 } orelse break;
-                const line = std.mem.trim(u8, raw, " \t\r");
-                if (line.len == 0) continue;
-                const smiles_end = moleculeEnd(line);
                 // The line buffer is reused; the name has to outlive it.
-                name = try allocator.dupe(u8, std.mem.trim(u8, line[smiles_end..], " \t"));
-                var diag: zchem.Diagnostic = .{};
-                parse_options.diagnostic = &diag;
-                parsed = zchem.parseSmiles(allocator, line[0..smiles_end], parse_options) catch |err| switch (err) {
-                    error.OutOfMemory => return err,
-                    else => {
+                switch (try readConvertLine(allocator, from, raw, number, parse_options, keep_hs, stderr)) {
+                    .skip => continue,
+                    .failed => {
                         failures += 1;
-                        try reportFailure(stderr, "line", number, err, diag, line[0..smiles_end]);
                         continue;
                     },
-                };
-            },
-            .inchi, .selfies => |line_format| {
-                const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
-                    error.StreamTooLong => {
-                        try stderr.print("zchem convert: line {d} is too long\n", .{number});
-                        return 1;
+                    .mol => |r| {
+                        parsed = r.mol;
+                        name = r.name;
                     },
-                    else => return err,
-                } orelse break;
-                const line = std.mem.trim(u8, raw, " \t\r");
-                if (line.len == 0) continue;
-                const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
-                name = try allocator.dupe(u8, std.mem.trim(u8, line[end..], " \t"));
-                var idiag: zchem.inchi.Diagnostic = .{};
-                var sdiag: zchem.selfies.Diagnostic = .{};
-                const attempt = if (line_format == .inchi)
-                    @as(anyerror!zchem.Mol, zchem.inchi.toMol(allocator, line[0..end], .{ .remove_hs = !keep_hs, .diagnostic = &idiag }))
-                else
-                    @as(anyerror!zchem.Mol, zchem.selfies.decode(allocator, line[0..end], .{ .smiles_dialect = parse_options.smiles_dialect }, &sdiag));
-                parsed = attempt catch |err| switch (err) {
-                    error.OutOfMemory => return err,
-                    else => {
-                        failures += 1;
-                        const message = if (line_format == .inchi) idiag.message() else sdiag.message;
-                        try reportFailure(stderr, "line", number, err, .{ .message = message }, line[0..end]);
-                        continue;
-                    },
-                };
+                }
             },
             .sdf => {
                 record = sdf_reader.next() catch |err| switch (err) {
@@ -2475,95 +2677,13 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         }
 
         switch (to) {
-            .smiles => {
-                const smiles = try zchem.writeSmiles(allocator, mol, write_options);
-                try out.writeAll(smiles);
-                if (name.len > 0) try out.print("\t{s}", .{name});
-                try out.writeByte('\n');
-            },
-            .sdf => {
-                sdf_writer.diagnostic = .{};
-                sdf_writer.write(mol, name, if (from == .sdf) fields else &.{}) catch |err| switch (err) {
-                    error.UnsupportedBondOrder => {
-                        failures += 1;
-                        try reportFailure(stderr, "record", number, err, .{ .message = "bond order has no Molfile equivalent" }, name);
-                    },
-                    else => return err,
-                };
-                const lost = sdf_writer.diagnostic;
-                if (generate_coords and (lost.undrawn_centres > 0 or lost.undrawn_double_bonds > 0)) {
-                    try stderr.print("zchem convert: record {d}: stereo not drawn for {d} centre(s) and {d} double bond(s)", .{
-                        number, lost.undrawn_centres, lost.undrawn_double_bonds,
-                    });
-                    if (name.len > 0) try stderr.print(": {s}", .{name});
-                    try stderr.writeByte('\n');
-                }
-            },
-            .inchi => {
-                var idiag: zchem.inchi.Diagnostic = .{};
-                if (zchem.inchi.fromMol(allocator, mol, .{ .diagnostic = &idiag })) |result| {
-                    try out.writeAll(result.inchi);
-                    if (name.len > 0) try out.print("\t{s}", .{name});
-                    try out.writeByte('\n');
-                } else |err| switch (err) {
-                    error.OutOfMemory => return err,
-                    else => {
-                        failures += 1;
-                        try reportFailure(stderr, "record", number, err, .{ .message = idiag.message() }, name);
-                    },
-                }
-            },
-            .selfies => {
-                var sdiag: zchem.selfies.Diagnostic = .{};
-                const text = zchem.selfies.encode(allocator, mol, &sdiag) catch |err| switch (err) {
-                    error.OutOfMemory => return err,
-                    else => {
-                        failures += 1;
-                        try reportFailure(stderr, "record", number, err, .{ .message = sdiag.message }, name);
-                        continue;
-                    },
-                };
-                try out.writeAll(text);
-                if (name.len > 0) try out.print("\t{s}", .{name});
-                try out.writeByte('\n');
-            },
             .json => try json_writer.add(allocator, mol, if (name.len > 0) name else null),
             .cdxml => {
                 try stderr.writeAll("zchem convert: CDXML is read only\n");
                 return 1;
             },
-            .mrv => try zchem.mrv.write(allocator, out, mol, .{ .generate_coords = generate_coords }),
-            .seq, .fasta, .helm => {
-                const text: anyerror![]u8 = if (sequence) |*s| switch (to) {
-                    .seq => s.toSequence(allocator),
-                    .fasta => s.toFasta(allocator),
-                    else => s.toHelm(allocator),
-                } else error.NoResidues;
-                const written = text catch |err| switch (err) {
-                    error.OutOfMemory => return err,
-                    else => {
-                        failures += 1;
-                        try reportFailure(stderr, "record", number, err, .{ .message = "a sequence can only be written for a molecule read from a sequence" }, name);
-                        continue;
-                    },
-                };
-                try out.writeAll(written);
-                if (to != .fasta) try out.writeByte('\n');
-            },
-            .xyz => zchem.xyz.write(out, mol, name) catch |err| switch (err) {
-                error.NoCoordinates => {
-                    failures += 1;
-                    try reportFailure(stderr, "record", number, err, .{ .message = "XYZ needs coordinates (see zchem embed)" }, name);
-                },
-                else => return err,
-            },
-            .mol2 => try zchem.mol2.write(allocator, out, mol, .{ .name = name, .generate_coords = generate_coords }),
-            .pdb => zchem.pdb.write(allocator, out, mol, name) catch |err| switch (err) {
-                error.NoCoordinates => {
-                    failures += 1;
-                    try reportFailure(stderr, "record", number, err, .{ .message = "PDB needs coordinates (see zchem embed)" }, name);
-                },
-                else => return err,
+            else => if (!try writer.record(allocator, mol, name, if (from == .sdf) fields else &.{}, if (sequence) |*s| s else null, number, out, stderr)) {
+                failures += 1;
             },
         }
     }
@@ -3421,10 +3541,12 @@ fn writeList(comptime T: type, out: *Io.Writer, values: []const T, comptime fmt:
 }
 
 const Embed = struct {
-    stderr: *Io.Writer,
+    // The random generator starts from `options.seed` for every molecule,
+    // so a conformer does not depend on which thread embeds it.
+    const thread_safe = true;
+
     options: zchem.embed.Options = .{},
     verbose: bool = false,
-    failures: usize = 0,
     /// Write every conformer kept (`--all`), not only the best one.
     all: bool = false,
     prune_rms: f64 = 0,
@@ -3432,27 +3554,27 @@ const Embed = struct {
     exp_torsions: bool = false,
     model: ?*const zchem.embed.torsion_preferences.Model = null,
     /// `--core`, `--core-smarts`, `--bounds-matrix` (see `cli_embed.zig`).
-    core: ?*cli_embed.Core = null,
+    core: ?*const cli_embed.Core = null,
     bounds_matrix: bool = false,
 
     /// With `--core`: the coordinate map of `mol`, false (reported) when
     /// the core does not correspond to it.
-    fn setCore(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, options: *zchem.embed.Options) !bool {
+    fn setCore(self: *const Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, options: *zchem.embed.Options) !bool {
         const core = self.core orelse return true;
         options.coord_map = (try cli_embed.coordMap(core, allocator, mol)) orelse {
-            self.failures += 1;
-            try self.stderr.print("line {d}: the core does not match: {s}\n", .{ line.number, line.smiles });
+            line.failures.* += 1;
+            try line.log.print("line {d}: the core does not match: {s}\n", .{ line.number, line.smiles });
             return false;
         };
         return true;
     }
 
-    pub fn molecule(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    pub fn molecule(self: *const Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         if (self.exp_torsions) return self.listTorsions(allocator, mol, line, out);
         if (self.bounds_matrix) return cli_embed.writeBounds(allocator, mol, std.mem.trim(u8, line.rest, " \t"), out) catch |err| switch (err) {
             error.EmbedFailed => {
-                self.failures += 1;
-                try self.stderr.print("line {d}: contradictory bounds: {s}\n", .{ line.number, line.smiles });
+                line.failures.* += 1;
+                try line.log.print("line {d}: contradictory bounds: {s}\n", .{ line.number, line.smiles });
             },
             else => return err,
         };
@@ -3463,7 +3585,7 @@ const Embed = struct {
         if (!try self.setCore(allocator, mol, line, &options)) return;
         const result = zchem.embed.embed(allocator, mol, options);
         if (self.verbose) {
-            try self.stderr.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}, planarity {d}), optimized {}, converged {}, energy {d:.4}\n", .{
+            try line.log.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}, planarity {d}), optimized {}, converged {}, energy {d:.4}\n", .{
                 line.number,             diag.attempts,         diag.failed_bounds,   diag.failed_minimization,
                 diag.failed_tetrahedral, diag.failed_chirality, diag.failed_geometry, diag.failed_stereo_check,
                 diag.failed_planarity,   diag.optimized,        diag.converged,       diag.energy,
@@ -3472,21 +3594,21 @@ const Embed = struct {
         var conformer = result catch |err| switch (err) {
             error.OutOfMemory => return err,
             error.EmbedFailed => {
-                self.failures += 1;
-                try self.stderr.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
+                line.failures.* += 1;
+                try line.log.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
                 return;
             },
         };
         if (self.options.optimize and !diag.optimized) {
-            try self.stderr.print("line {d}: not optimized, geometry from distance geometry: {s}\n", .{ line.number, line.smiles });
+            try line.log.print("line {d}: not optimized, geometry from distance geometry: {s}\n", .{ line.number, line.smiles });
         }
         var writer = zchem.SdfWriter.init(allocator, out);
         writer.generate_coords = false;
         const rmsd = [_]zchem.SdfField{.{ .name = "CORE_RMSD", .value = try std.fmt.allocPrint(allocator, "{d:.4}", .{diag.coord_rmsd}) }};
         writer.write(&conformer, std.mem.trim(u8, line.rest, " \t"), if (self.core != null) &rmsd else &.{}) catch |err| switch (err) {
             error.UnsupportedBondOrder => {
-                self.failures += 1;
-                try self.stderr.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
+                line.failures.* += 1;
+                try line.log.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
             },
             else => return err,
         };
@@ -3495,7 +3617,7 @@ const Embed = struct {
     /// `--all`: every conformer kept, lowest energy first, each a record
     /// with the fields CONFORMER (from 1), UFF_ENERGY and UFF_CONVERGED
     /// (empty when not optimized).
-    fn moleculeAll(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    fn moleculeAll(self: *const Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         var diag: zchem.embed.Diagnostic = .{};
         var options = self.options;
         options.diagnostic = &diag;
@@ -3505,7 +3627,7 @@ const Embed = struct {
             .prune_rms_thresh = self.prune_rms,
         });
         if (self.verbose) {
-            try self.stderr.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}), conformers {d}, lowest energy {d:.4}\n", .{
+            try line.log.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}), conformers {d}, lowest energy {d:.4}\n", .{
                 line.number,                                     diag.attempts,         diag.failed_bounds,   diag.failed_minimization,
                 diag.failed_tetrahedral,                         diag.failed_chirality, diag.failed_geometry, diag.failed_stereo_check,
                 if (result) |set| set.conformers.len else |_| 0, diag.energy,
@@ -3514,14 +3636,14 @@ const Embed = struct {
         var set = result catch |err| switch (err) {
             error.OutOfMemory => return err,
             error.EmbedFailed => {
-                self.failures += 1;
-                try self.stderr.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
+                line.failures.* += 1;
+                try line.log.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
                 return;
             },
         };
         defer set.deinit();
         if (self.options.optimize and !diag.optimized) {
-            try self.stderr.print("line {d}: not optimized, geometry from distance geometry: {s}\n", .{ line.number, line.smiles });
+            try line.log.print("line {d}: not optimized, geometry from distance geometry: {s}\n", .{ line.number, line.smiles });
         }
         var writer = zchem.SdfWriter.init(allocator, out);
         writer.generate_coords = false;
@@ -3538,8 +3660,8 @@ const Embed = struct {
             };
             writer.write(&set.mol, std.mem.trim(u8, line.rest, " \t"), fields[0..if (self.core != null) 4 else 3]) catch |err| switch (err) {
                 error.UnsupportedBondOrder => {
-                    self.failures += 1;
-                    try self.stderr.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
+                    line.failures.* += 1;
+                    try line.log.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
                     return;
                 },
                 else => return err,
@@ -3551,7 +3673,7 @@ const Embed = struct {
     /// with its hydrogens as atoms, as BOND:PATTERN:A1-A2-A3-A4 items (0-based
     /// indices, pattern numbers in table order) separated by spaces, then a
     /// tab, the input SMILES and the name.
-    fn listTorsions(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+    fn listTorsions(self: *const Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         var withh = try mol.clone(allocator);
         defer withh.deinit();
         try zchem.hydrogens.addHs(&withh);
@@ -3565,7 +3687,7 @@ const Embed = struct {
         try line.endLine(out);
     }
 
-    pub fn failed(self: *Embed, line: Line, out: *Io.Writer) !void {
+    pub fn failed(self: *const Embed, line: Line, out: *Io.Writer) !void {
         if (!self.exp_torsions) return;
         try out.print("\t{s}", .{line.smiles});
         try line.endLine(out);
@@ -3574,7 +3696,7 @@ const Embed = struct {
 
 /// `zchem embed`: a 3D conformer of each SMILES, as an SD file.
 fn embedCommand(cli: *Cli) !u8 {
-    var handler: Embed = .{ .stderr = cli.stderr };
+    var handler: Embed = .{};
     var core_path: ?[]const u8 = null;
     var core_smarts: ?[]const u8 = null;
     var distances: std.ArrayList(zchem.embed.DistanceConstraint) = .empty;
@@ -3638,8 +3760,7 @@ fn embedCommand(cli: *Cli) !u8 {
         handler.options.torsion_model = &model.?;
     }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
-    const status = try cli.forEachLine(path, .{}, &handler);
-    return if (handler.failures > 0) 2 else status;
+    return cli.forEachLine(path, .{}, &handler);
 }
 
 /// Records of an SD file read with their hydrogens, one at a time.
