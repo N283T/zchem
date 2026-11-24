@@ -77,7 +77,16 @@ and excerpts); read the diff afterwards.
 - `src/valence.zig` — explicit/implicit valence, radicals
 - `src/rings.zig` — ring perception (relevant cycles, SSSR subset)
 - `src/kekulize.zig` — kekulization by graph matching
-- `src/aromaticity.zig` — RDKit default aromaticity model
+- `src/aromaticity.zig` — RDKit default aromaticity model (`Rules` select
+  the simple and MDL variants for `perceiveWith`)
+- `src/aromaticity_models.zig` — `apply(mol, .simple|.mdl|.mmff94|.rdkit)`
+  re-perceives a sanitized molecule in place (RDKit's `SetAromaticity`),
+  `kekulize` clears the flags; readers still use the default model
+- `src/graph.zig` — adjacency, distance (topological, bond-order, 3D) and
+  Laplacian matrices, shortest path, paths, subgraphs, atom environments,
+  `pathToSubmol`, components, ring accessors per ring set, symmetry classes,
+  automorphisms and orbits, `renumberAtoms`; CLI in `src/cli_graph.zig`
+  (`zchem aromaticity`, `zchem graph`)
 - `src/canon.zig` — canonical ranking, symmetry classes, stereo certificate
 - `src/stereo.zig` — stereo perception and clean-up
 - `src/allene.zig` — allene (even cumulene) axes: the tag on the middle
@@ -419,6 +428,9 @@ and excerpts); read the diff afterwards.
   `src/fingerprint_maccs.zig` — RDKit's pattern fingerprint (substructure
   screening), its hashed-subgraph fingerprint and MACCS keys, exported as
   `fingerprint.pattern`, `fingerprint.rdkit` and `fingerprint.maccs`
+- `scripts/compare_aromaticity_graph.py` — aromaticity models, distance
+  matrices, paths, subgraphs, environments, symmetry classes and
+  automorphisms against RDKit
 - `scripts/compare_scaffold.py` — Murcko and generic scaffolds against RDKit
   (the oracle is RDKit 2025.9.1 because 2026.09.2's `MurckoDecompose` raises)
 - `scripts/compare_molhash.py` — `molhash`, `reghash` and JSON against RDKit:
@@ -453,7 +465,13 @@ and excerpts); read the diff afterwards.
   generator, line-by-line port) and `src/fingerprint_output.zig` (RDKit's
   `AdditionalOutput`, also for `atom_pair` and `torsion`);
   `scripts/compare_fingerprints_extra.py` checks them against RDKit and the
-  MAP4 reference code (E3FP and MAP4C are not implemented)
+  MAP4 reference code (MAP4C is not implemented)
+- `src/fingerprint_e3fp.zig` (E3FP, an independent implementation, not a
+  port: the package is LGPL), `src/fingerprint_electroshape.zig`, the 3D mode
+  of `fingerprint_pharm2d.zig` (`counts3d`) and `src/cli_fp3d.zig` (`zchem fp
+  --type e3fp|gobbi3d|pharm3d|electroshape` on SD files);
+  `scripts/compare_fingerprints_3d.py` checks them against e3fp, RDKit and
+  ODDT
 - `src/standardize.zig` — standardization after RDKit's `MolStandardize`:
   `fragments`, `largestFragment`, `Uncharger` (the compiled patterns, like
   `crippen.Model`), `fragmentParent`, `chargeParent`, `removeStereo`,
@@ -479,7 +497,15 @@ and excerpts); read the diff afterwards.
   written as `ReactionToSmarts` / `ReactionToSmiles`; `compile` gives a
   `reaction.Reaction` (SMARTS reactions compile from their own text)
 - `src/reaction_mdl.zig` — RXN blocks (V2000, V3000) and RD files, after
-  RDKit's `MDLParser.cpp` and `ReactionWriter.cpp`
+  RDKit's `MDLParser.cpp` and `ReactionWriter.cpp`; also reads and writes
+  the Mol blocks of `molfile_query.zig` (`parseQueryMolBlock`,
+  `writeQueryMolBlock`)
+- `src/molfile_query.zig` — query Mol blocks (`parseQuery`, `write`): MDL
+  query features as RDKit's `MolFromMolBlock` builds them; CLI in
+  `src/cli_query.zig` (`zchem match --query-mol`, `zchem smarts
+  --from-mol`); `scripts/compare_query_features.py` is the differential test.
+  `molfile.ParseOptions.query_features = .lenient` reads such files as
+  molecules (dummy atoms, zero-order bonds)
 - `src/reaction_utils.zig` — `RemoveUnmapped*Templates`,
   `RemoveAgentTemplates`, `getReactingAtoms`, template matching
   (`IsMoleculeReactant/ProductOfReaction`, `HasReactionSubstructMatch`),
@@ -560,6 +586,11 @@ and excerpts); read the diff afterwards.
 - `scripts/compare_ccd.py` — `zchem ccd` against ccd2rdmol + RDKit and the
   InChI stored in the CCD
 - `docs/rdkit-differences.md` — where zchem disagrees with RDKit and why
+- `src/featurize.zig`, `src/dataset_split.zig`, `src/dataset.zig` — dataset
+  tools (not RDKit features): spec-string featurization, splits, duplicate
+  keys and summaries; CLI in `src/cli_featurize.zig`, `cli_split.zig`,
+  `cli_dataset.zig`, `cli_sdf.zig` (helpers in `cli_dataset_util.zig`);
+  `docs/dataset-tools.md`, `scripts/compare_dataset_tools.py`
 - `src/protonation.zig` — protonation states at a pH range after
   Dimorphite-DL 2.1.0: `Model` (site table
   `src/protonation_data/site_substructures.smarts`, Dimorphite's file, and

@@ -10,6 +10,10 @@ const usage_text =
     \\  zchem desc [--rdkit] [FILE]
     \\  zchem mordred [--names] [--3d] [FILE]
     \\  zchem cip [FILE]
+    \\  zchem featurize --spec SPEC -o OUT [options] [FILE]
+    \\  zchem split --method M (-o PREFIX | --assign FILE) [options] [FILE]
+    \\  zchem dataset dedupe|filter|sort|sample|stats [options] [FILE]
+    \\  zchem sdf fields|to-table|from-table|split [options] [FILE]
     \\  zchem fp [options] [FILE]
     \\  zchem sim [options] QUERY_SMILES [FILE]
     \\  zchem match [options] SMARTS [FILE]
@@ -76,6 +80,7 @@ const usage_text =
     \\  zchem rascal [options] FILE.smi  (see zchem rascal --help)
     \\  zchem fraggle [options] FILE.smi  (see zchem fraggle --help)
     \\  zchem sublib build|search ...  (see zchem sublib --help)
+    \\  zchem aromaticity --model M [FILE.smi]; zchem graph distances|paths|rings|symmetry|automorphisms ...  (see zchem graph --help)
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -389,6 +394,9 @@ const usage_text =
     \\                  secfp    the same SMILES hashed into bits
     \\                  mqn      42 Molecular Quantum Numbers, comma-separated
     \\                  map4     MinHashed atom pairs of circular substructures
+    \\                  e3fp, gobbi3d, pharm3d, electroshape  fingerprints of
+    \\                           the conformers of an SD file (see
+    \\                           zchem fp --type e3fp --help)
     \\                  Each follows the RDKit fingerprint of the same name.
     \\  --no-count-simulation
     \\                  For atompair and torsion bits: one bit per feature
@@ -803,6 +811,10 @@ fn run(init: std.process.Init) !u8 {
         try stdout.writeAll(usage_text);
         return 0;
     }
+    if (std.mem.eql(u8, name, "featurize")) return @import("cli_featurize.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "split")) return @import("cli_split.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "sdf")) return @import("cli_sdf.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "dataset")) return @import("cli_dataset.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "match")) return match(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "convert")) return convert(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rxn")) return @import("cli_rxn.zig").run(init, args[2..], stdout, stderr);
@@ -819,6 +831,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "fp") and @import("cli_fp3d.zig").selects(args[2..])) return @import("cli_fp3d.zig").run(init, args[2..], stdout, stderr);
     for ([_][]const u8{ "formula", "isotopes", "adducts", "formula-search" }) |ms| {
         if (std.mem.eql(u8, name, ms)) return @import("cli_ms.zig").run(init, name, args[2..], stdout, stderr);
     }
@@ -836,6 +849,8 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "rascal")) return @import("cli_rascal.zig").rascalCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "fraggle")) return @import("cli_rascal.zig").fraggleCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "sublib")) return @import("cli_rascal.zig").sublibCommand(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "aromaticity")) return @import("cli_graph.zig").aromaticity(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "graph")) return @import("cli_graph.zig").graphCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {
@@ -1492,6 +1507,8 @@ fn smartsCommand(cli: *Cli) !u8 {
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--smarts")) {
             from_smarts = true;
+        } else if (std.mem.eql(u8, option, "--from-mol")) {
+            return @import("cli_query.zig").smartsFromMol(cli.init, try cli.value("file", option), cli.stdout, cli.stderr);
         } else if (std.mem.eql(u8, option, "--adjust")) {
             const text = try cli.value("parameters", option);
             const spec = if (std.mem.eql(u8, text, "default")) "" else text;
@@ -2514,6 +2531,9 @@ fn parsePattern(gpa: std.mem.Allocator, text: []const u8, as_smiles: ?SmilesDial
 }
 
 fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
+    for (args) |arg| {
+        if (std.mem.eql(u8, arg, "--query-mol")) return @import("cli_query.zig").match(init, args, stdout, stderr);
+    }
     const arena = init.arena.allocator();
     var options: zchem.MatchOptions = .{};
     var count = false;
