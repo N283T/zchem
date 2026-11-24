@@ -53,6 +53,7 @@ const usage_text =
     \\  zchem network [options] [FILE]
     \\  zchem smarts [--smarts] [--adjust PARAMS] [FILE]
     \\  zchem abbreviate [--linkers] [--label] [--max-coverage X] [FILE]
+    \\  zchem index COMMAND [options] FILE.zfp  (see zchem index --help)
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -724,6 +725,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "match")) return match(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "convert")) return convert(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rxn")) return @import("cli_rxn.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "index")) return @import("cli_index.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {

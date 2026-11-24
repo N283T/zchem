@@ -123,6 +123,9 @@ pub const json = @import("json.zig");
 /// Parallel batch processing with results in input order: a worker pool on
 /// `std.Io`, per-worker arenas and a chunked line-streaming driver.
 pub const parallel = @import("parallel.zig");
+/// On-disk fingerprint index for Tanimoto, Dice and Tversky searches
+/// (threshold and k-nearest) and substructure screening.
+pub const fpindex = @import("fpindex.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
