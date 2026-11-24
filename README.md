@@ -321,6 +321,11 @@ through; `zchem --help` lists them all.
   puckering with conformation labels (`zchem.ring_analysis`, `zchem rings
   [--pucker]`) and Ertl's functional groups (`zchem.functional_groups`,
   `zchem ifg`); see [docs/other-tools-differences.md](docs/other-tools-differences.md)
+- RDKit's other aromaticity models (`zchem.aromaticity_models`: simple, MDL,
+  MMFF94; `zchem aromaticity`) and graph utilities (`zchem.graph`:
+  distance matrices, paths, subgraphs, environments, symmetry classes,
+  automorphisms; `zchem graph`); see "Aromaticity models and graph
+  utilities" in [docs/rdkit-differences.md](docs/rdkit-differences.md)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - RASCAL maximum common edge subgraphs (`zchem.rascal`, `zchem rascal`),
   Fraggle similarity (`zchem.fraggle`, `zchem fraggle`) and in-memory

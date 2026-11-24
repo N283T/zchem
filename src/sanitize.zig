@@ -234,7 +234,7 @@ fn convert(mol: *Mol, idx: AtomIdx, bi: mol_mod.BondIdx) void {
 /// After aromaticity perception an aromatic atom is only filled up to its
 /// default valence, which can drop a hydrogen the Kekule form had (pyrrole
 /// nitrogen). Such hydrogens are made explicit so they are not lost.
-fn adjustHs(mol: *Mol) void {
+pub fn adjustHs(mol: *Mol) void {
     for (0..mol.numAtoms()) |i| {
         const idx: AtomIdx = @intCast(i);
         const atom = &mol.atoms.items[idx];

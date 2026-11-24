@@ -76,6 +76,7 @@ const usage_text =
     \\  zchem rascal [options] FILE.smi  (see zchem rascal --help)
     \\  zchem fraggle [options] FILE.smi  (see zchem fraggle --help)
     \\  zchem sublib build|search ...  (see zchem sublib --help)
+    \\  zchem aromaticity --model M [FILE.smi]; zchem graph distances|paths|rings|symmetry|automorphisms ...  (see zchem graph --help)
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -810,6 +811,8 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "rascal")) return @import("cli_rascal.zig").rascalCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "fraggle")) return @import("cli_rascal.zig").fraggleCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "sublib")) return @import("cli_rascal.zig").sublibCommand(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "aromaticity")) return @import("cli_graph.zig").aromaticity(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "graph")) return @import("cli_graph.zig").graphCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {

@@ -3100,6 +3100,48 @@ and always screened with pattern fingerprints (RDKit's `PatternHolder`).
 Hits equal a plain loop of substructure matches for any thread count and
 come back in index order.
 
+**Aromaticity models and graph utilities (`aromaticity_models.zig`,
+`graph.zig`, `zchem aromaticity`, `zchem graph`).**
+`scripts/compare_aromaticity_graph.py` compares them with RDKit 2026.09.2 on
+the 47,624 ordinary organic molecules (no metals, at most 60 heavy atoms) of
+the OpenEye CCD set.
+
+- `aromaticity_models.apply` is `Chem.SetAromaticity` on a sanitized
+  molecule, in place; the readers still use the default model, and `custom`
+  has no counterpart. After `Kekulize(clearAromaticFlags=True)`, the aromatic
+  atoms and bonds of `simple`, `mdl` and `rdkit` equal RDKit's on all of
+  them. `mmff94` equals RDKit's on all but 21 (0.04%): the rule reads the
+  double bonds of the Kekule structure, the two toolkits choose different
+  Kekule structures of large fused systems (indolocarbazoles and the like),
+  and for 20 of them zchem gives RDKit's answer when the same molecule is
+  written in another atom order (the 21st is a system where RDKit's answer
+  itself depends on the atom order). The rings are zchem's relevant cycles
+  and RDKit's the symmetrized SSSR, which differ for 6 of the 47,624
+  molecules; none of those changes an aromatic set of any model.
+- Distance matrices (topological, `1/bond order` weighted, 3D of an
+  RDKit-embedded conformer, 1e8 between fragments), shortest paths (equal
+  length and valid; which of several shortest paths comes out is not
+  RDKit's choice), `FindAllPathsOfLengthN` for N = 2 to 6,
+  `FindAllSubgraphsOfLengthN` for N = 2 to 5, `FindAtomEnvironmentOfRadiusN`
+  for radius 1 to 3, and the number of `FindUniqueSubgraphsOfLengthN` (with
+  zchem's own hash for the discriminator, the classes are the same)
+  agree on every molecule tested (all for distances, 300 conformers, 2,500 for paths, 1,761
+  of at most 30 atoms for the rest). Bond indices are not those of RDKit for
+  molecules with ring closures (RDKit adds the ring-closing bond at a
+  different place), so the script compares bonds by their end atoms; the CLI
+  has `--bond-atoms`. Paths and subgraphs longer than 8 and 16 bonds are not
+  enumerated. Zero-order and dative bonds weigh 1 in the bond-order matrix.
+- Symmetry classes (`CanonicalRankAtoms(breakTies=False)`) give the same
+  partition on all 47,624 molecules. Automorphisms are found by the
+  substructure matcher with the molecule as the query, like
+  `GetSubstructMatches(m, m, uniquify=False)`, so their counts equal RDKit's
+  (two molecules reach the cap of 5,000) and, as there, they ignore stereo
+  and hydrogen counts: the orbit of an atom can join atoms of different
+  symmetry classes (578 molecules, for example tautomeric tetrazoles and
+  triazoles, where the position of the `[nH]` is not part of the match).
+- The ring accessors take a `RingSet`: `relevant` (zchem's rings, every
+  smallest ring where several tie) or `sssr` (the subset chosen as the SSSR).
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no
