@@ -99,7 +99,8 @@ const usage_text =
     \\           e (seqTrans), z (seqCis) and ? where none could be determined.
     \\  fp       Write a fingerprint of each molecule (Morgan by default).
     \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
-    \\           Morgan fingerprint, followed by a tab and the input SMILES.
+    \\           the fingerprint of --type (Morgan by default), followed by a
+    \\           tab and the input SMILES.
     \\  match    Print the lines whose molecule contains the SMARTS pattern.
     \\  convert  Convert between SMILES, SD/Mol, XYZ, Mol2, PDB and
     \\           JSON (RDKit's MolInterchange) files.
@@ -358,7 +359,10 @@ const usage_text =
     \\                  hashes RDKit's legacy CIP labels); also for atompair
     \\                  and torsion
     \\
-    \\Options for fp:
+    \\Options for fp (sim takes --type and --no-count-simulation too, for
+    \\the types with a bit vector: morgan, pattern, rdkit, maccs, atompair,
+    \\torsion, layered, secfp; with --counts morgan, rdkit, atompair and
+    \\torsion):
     \\  --type TYPE     morgan   circular environments, ECFP-like (default)
     \\                  pattern  substructure screening fingerprint
     \\                  rdkit    hashed subgraphs of 1 to 7 bonds
@@ -408,6 +412,7 @@ const usage_text =
     \\                  DataStructs); counts: tanimoto and dice
     \\  --digits N      Decimals written (default 4)
     \\  --counts        Compare unfolded count fingerprints instead of bits
+    \\                  (morgan, rdkit, atompair, torsion)
     \\
     \\Options for convert:
     \\  --in FORMAT     Input format: smi, sdf (a Mol file is a one-record SD
@@ -2163,19 +2168,9 @@ const Fp = struct {
                 .pattern, .maccs, .layered, .erg, .gobbi, .pharm2d, .mhfp, .secfp, .mqn, .map4 => unreachable,
             }
         } else {
-            const size = if (self.kind == .maccs) fingerprint.maccs.bit_count else self.options.size;
+            const size = self.bitSize();
             const words = try allocator.alloc(u64, fingerprint.wordCount(size));
-            switch (self.kind) {
-                .morgan => try fingerprint.morganBits(allocator, m, self.options.morgan, size, words),
-                .pattern => try self.pattern.bits(allocator, m, size, words),
-                .rdkit => try fingerprint.rdkit.bits(allocator, m, .{}, size, words),
-                .maccs => @memcpy(words, &(try self.maccs.bits(allocator, m)).words),
-                .atompair => try fingerprint.atom_pair.bits(allocator, m, self.atomPairOptions(), size, words),
-                .torsion => try fingerprint.torsion.bits(allocator, m, self.torsionOptions(), size, words),
-                .layered => try fingerprint.layered.bits(allocator, m, .{}, size, words),
-                .secfp => try fingerprint.mhfp.secfp(allocator, m, .{}, size, words),
-                .erg, .gobbi, .pharm2d, .mhfp, .mqn, .map4 => unreachable,
-            }
+            try self.bits(allocator, m, words);
             if (self.format == .hex) {
                 try fingerprint.writeHex(out, words, size);
             } else {
@@ -2196,104 +2191,176 @@ const Fp = struct {
     fn failed(_: *const Fp, line: Line, out: *Io.Writer) !void {
         try line.endLine(out);
     }
+
+    /// Types with a bit vector, which `bits` computes.
+    fn hasBits(kind: Kind) bool {
+        return switch (kind) {
+            .morgan, .pattern, .rdkit, .maccs, .atompair, .torsion, .layered, .secfp => true,
+            .erg, .gobbi, .pharm2d, .mhfp, .mqn, .map4 => false,
+        };
+    }
+
+    /// Types with an unfolded count form, which `countFingerprint` computes.
+    fn hasCounts(kind: Kind) bool {
+        return kind == .morgan or kind == .rdkit or kind == .atompair or kind == .torsion;
+    }
+
+    fn bitSize(self: *const Fp) usize {
+        return if (self.kind == .maccs) zchem.fingerprint.maccs.bit_count else self.options.size;
+    }
+
+    /// The bit vector of `m` (`bitSize()` bits; `hasBits(self.kind)`).
+    fn bits(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, words: []u64) !void {
+        const fingerprint = zchem.fingerprint;
+        const size = self.bitSize();
+        switch (self.kind) {
+            .morgan => try fingerprint.morganBits(allocator, m, self.options.morgan, size, words),
+            .pattern => try self.pattern.bits(allocator, m, size, words),
+            .rdkit => try fingerprint.rdkit.bits(allocator, m, .{}, size, words),
+            .maccs => @memcpy(words, &(try self.maccs.bits(allocator, m)).words),
+            .atompair => try fingerprint.atom_pair.bits(allocator, m, self.atomPairOptions(), size, words),
+            .torsion => try fingerprint.torsion.bits(allocator, m, self.torsionOptions(), size, words),
+            .layered => try fingerprint.layered.bits(allocator, m, .{}, size, words),
+            .secfp => try fingerprint.mhfp.secfp(allocator, m, .{}, size, words),
+            .erg, .gobbi, .pharm2d, .mhfp, .mqn, .map4 => unreachable,
+        }
+    }
+
+    /// The unfolded count fingerprint of `m` (`hasCounts(self.kind)`), with
+    /// 64-bit codes for every type.
+    fn countFingerprint(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol) !zchem.fingerprint.CountFingerprint64 {
+        const fingerprint = zchem.fingerprint;
+        const narrow = switch (self.kind) {
+            .morgan => try fingerprint.morganCounts(allocator, m, self.options.morgan),
+            .rdkit => try fingerprint.rdkit.counts(allocator, m, .{}),
+            .atompair => return fingerprint.atom_pair.counts(allocator, m, self.atomPairOptions()),
+            .torsion => return fingerprint.torsion.counts(allocator, m, self.torsionOptions()),
+            else => unreachable,
+        };
+        const items = try allocator.alloc(fingerprint.CountFingerprint64.Item, narrow.items.len);
+        for (items, narrow.items) |*wide, item| wide.* = .{ .code = item.code, .count = item.count };
+        return .{ .allocator = allocator, .items = items };
+    }
+
+    /// What the options of `fp` gave, for `check`.
+    const Given = struct { radius: bool = false, size: bool = false, format: bool = false };
+
+    /// Handles an option of `fp` (also read by `sim`); false if `option` is
+    /// not one.
+    fn parseOption(self: *Fp, cli: *Cli, option: []const u8, given: *Given) Cli.Error!bool {
+        if (try self.options.parse(cli, option)) {
+            given.radius = given.radius or std.mem.eql(u8, option, "--radius");
+            given.size = given.size or std.mem.eql(u8, option, "--size");
+        } else if (std.mem.eql(u8, option, "--format")) {
+            const text = try cli.value("a format", option);
+            self.format = std.meta.stringToEnum(Format, text) orelse
+                return cli.fail("unknown format '{s}'", .{text});
+            given.format = true;
+        } else if (std.mem.eql(u8, option, "--type")) {
+            const text = try cli.value("a fingerprint type", option);
+            self.kind = std.meta.stringToEnum(Kind, text) orelse
+                return cli.fail("unknown fingerprint type '{s}'", .{text});
+        } else if (std.mem.eql(u8, option, "--no-count-simulation")) {
+            self.count_simulation = false;
+        } else if (std.mem.eql(u8, option, "--no-bond-types")) {
+            self.ext.no_bond_types = true;
+        } else if (std.mem.eql(u8, option, "--no-ring-membership")) {
+            self.ext.no_ring_membership = true;
+        } else if (std.mem.eql(u8, option, "--only-nonzero")) {
+            self.ext.only_nonzero = true;
+        } else if (std.mem.eql(u8, option, "--redundant")) {
+            self.ext.redundant = true;
+        } else if (std.mem.eql(u8, option, "--from-atoms-field")) {
+            self.ext.from_atoms_field = true;
+        } else if (std.mem.eql(u8, option, "--ignore-atoms-field")) {
+            self.ext.ignore_atoms_field = true;
+        } else if (std.mem.eql(u8, option, "--count-simulation")) {
+            self.ext.count_simulation = true;
+        } else if (std.mem.eql(u8, option, "--shingles")) {
+            self.ext.shingles = true;
+        } else if (std.mem.eql(u8, option, "--additional")) {
+            const text = try cli.value("a table", option);
+            self.ext.additional = std.meta.stringToEnum(zchem.fingerprint.output.Kind, text) orelse
+                return cli.fail("unknown table '{s}'", .{text});
+        } else return false;
+        return true;
+    }
+
+    /// Rejects options that do not apply to the type.
+    fn check(self: *Fp, cli: *Cli, given: Given) Cli.Error!void {
+        const kind_name = @tagName(self.kind);
+        if (given.radius and self.kind != .morgan) {
+            return cli.fail("--radius does not apply to {s} fingerprints", .{kind_name});
+        }
+        if (self.options.morgan.features and self.kind != .morgan) {
+            return cli.fail("--features does not apply to {s} fingerprints", .{kind_name});
+        }
+        const chiral_kind = self.kind == .morgan or self.kind == .atompair or self.kind == .torsion;
+        if (self.options.morgan.include_chirality and !chiral_kind) {
+            return cli.fail("--chirality does not apply to {s} fingerprints", .{kind_name});
+        }
+        if (self.ext.active() and !chiral_kind) {
+            return cli.fail("the generator options do not apply to {s} fingerprints", .{kind_name});
+        }
+        if (self.ext.shingles and self.kind != .map4) {
+            return cli.fail("--shingles applies to map4 only", .{});
+        }
+        if (!self.count_simulation and self.kind != .atompair and self.kind != .torsion) {
+            return cli.fail("--no-count-simulation does not apply to {s} fingerprints", .{kind_name});
+        }
+        if (given.format and isValueList(self.kind)) {
+            return cli.fail("--format does not apply to {s} fingerprints", .{kind_name});
+        }
+        if (isPharmacophore(self.kind)) {
+            if (!given.format) self.format = .bits;
+            if (self.format == .hex) return cli.fail("{s} fingerprints are written as bits or counts", .{kind_name});
+        }
+        if (given.size and (self.kind == .maccs or isValueList(self.kind) or isPharmacophore(self.kind))) {
+            return cli.fail("--size does not apply to {s} fingerprints", .{kind_name});
+        }
+        if (self.format == .counts and (self.kind == .pattern or self.kind == .maccs or self.kind == .layered or self.kind == .secfp)) {
+            return cli.fail("{s} fingerprints have no count form", .{kind_name});
+        }
+    }
+
+    /// Compiles what the type and the options need; `self` must not move
+    /// afterwards.
+    fn prepare(self: *Fp, gpa: std.mem.Allocator) !void {
+        switch (self.kind) {
+            .pattern => self.pattern = try .init(gpa),
+            .maccs => self.maccs = try .init(gpa),
+            .erg => self.erg = try .init(gpa),
+            .gobbi => self.sig = try zchem.fingerprint.pharm2d.gobbi(gpa),
+            .pharm2d => self.sig = try zchem.fingerprint.pharm2d.base(gpa),
+            .mhfp => self.mhfp = try .init(gpa, zchem.fingerprint.mhfp.default_permutations, zchem.fingerprint.mhfp.default_seed),
+            .map4 => self.mhfp = try .init(gpa, zchem.fingerprint.map4.default_permutations, zchem.fingerprint.mhfp.default_seed),
+            .morgan, .rdkit, .atompair, .torsion, .layered, .secfp, .mqn => {},
+        }
+        try self.options.prepare(gpa);
+    }
+
+    fn deinit(self: *Fp) void {
+        self.options.deinit();
+        switch (self.kind) {
+            .pattern => self.pattern.deinit(),
+            .maccs => self.maccs.deinit(),
+            .erg => self.erg.deinit(),
+            .gobbi, .pharm2d => self.sig.deinit(),
+            .mhfp, .map4 => self.mhfp.deinit(),
+            .morgan, .rdkit, .atompair, .torsion, .layered, .secfp, .mqn => {},
+        }
+    }
 };
 
 fn fp(cli: *Cli) !u8 {
     var handler: Fp = .{};
-    var radius_given = false;
-    var size_given = false;
-    var format_given = false;
+    var given: Fp.Given = .{};
     while (try cli.nextOption(1)) |option| {
-        if (try handler.options.parse(cli, option)) {
-            radius_given = radius_given or std.mem.eql(u8, option, "--radius");
-            size_given = size_given or std.mem.eql(u8, option, "--size");
-        } else if (std.mem.eql(u8, option, "--format")) {
-            const text = try cli.value("a format", option);
-            handler.format = std.meta.stringToEnum(Fp.Format, text) orelse
-                return cli.fail("unknown format '{s}'", .{text});
-            format_given = true;
-        } else if (std.mem.eql(u8, option, "--type")) {
-            const text = try cli.value("a fingerprint type", option);
-            handler.kind = std.meta.stringToEnum(Fp.Kind, text) orelse
-                return cli.fail("unknown fingerprint type '{s}'", .{text});
-        } else if (std.mem.eql(u8, option, "--no-count-simulation")) {
-            handler.count_simulation = false;
-        } else if (std.mem.eql(u8, option, "--no-bond-types")) {
-            handler.ext.no_bond_types = true;
-        } else if (std.mem.eql(u8, option, "--no-ring-membership")) {
-            handler.ext.no_ring_membership = true;
-        } else if (std.mem.eql(u8, option, "--only-nonzero")) {
-            handler.ext.only_nonzero = true;
-        } else if (std.mem.eql(u8, option, "--redundant")) {
-            handler.ext.redundant = true;
-        } else if (std.mem.eql(u8, option, "--from-atoms-field")) {
-            handler.ext.from_atoms_field = true;
-        } else if (std.mem.eql(u8, option, "--ignore-atoms-field")) {
-            handler.ext.ignore_atoms_field = true;
-        } else if (std.mem.eql(u8, option, "--count-simulation")) {
-            handler.ext.count_simulation = true;
-        } else if (std.mem.eql(u8, option, "--shingles")) {
-            handler.ext.shingles = true;
-        } else if (std.mem.eql(u8, option, "--additional")) {
-            const text = try cli.value("a table", option);
-            handler.ext.additional = std.meta.stringToEnum(zchem.fingerprint.output.Kind, text) orelse
-                return cli.fail("unknown table '{s}'", .{text});
-        } else return cli.unknownOption(option);
+        if (!try handler.parseOption(cli, option, &given)) return cli.unknownOption(option);
     }
-    const kind_name = @tagName(handler.kind);
-    if (radius_given and handler.kind != .morgan) {
-        return cli.fail("--radius does not apply to {s} fingerprints", .{kind_name});
-    }
-    if (handler.options.morgan.features and handler.kind != .morgan) {
-        return cli.fail("--features does not apply to {s} fingerprints", .{kind_name});
-    }
-    const chiral_kind = handler.kind == .morgan or handler.kind == .atompair or handler.kind == .torsion;
-    if (handler.options.morgan.include_chirality and !chiral_kind) {
-        return cli.fail("--chirality does not apply to {s} fingerprints", .{kind_name});
-    }
-    if (handler.ext.active() and !chiral_kind) {
-        return cli.fail("the generator options do not apply to {s} fingerprints", .{kind_name});
-    }
-    if (handler.ext.shingles and handler.kind != .map4) {
-        return cli.fail("--shingles applies to map4 only", .{});
-    }
-    if (!handler.count_simulation and handler.kind != .atompair and handler.kind != .torsion) {
-        return cli.fail("--no-count-simulation does not apply to {s} fingerprints", .{kind_name});
-    }
-    if (format_given and Fp.isValueList(handler.kind)) {
-        return cli.fail("--format does not apply to {s} fingerprints", .{kind_name});
-    }
-    if (Fp.isPharmacophore(handler.kind)) {
-        if (!format_given) handler.format = .bits;
-        if (handler.format == .hex) return cli.fail("{s} fingerprints are written as bits or counts", .{kind_name});
-    }
-    if (size_given and (handler.kind == .maccs or Fp.isValueList(handler.kind) or Fp.isPharmacophore(handler.kind))) {
-        return cli.fail("--size does not apply to {s} fingerprints", .{kind_name});
-    }
-    if (handler.format == .counts and (handler.kind == .pattern or handler.kind == .maccs or handler.kind == .layered or handler.kind == .secfp)) {
-        return cli.fail("{s} fingerprints have no count form", .{kind_name});
-    }
-    const gpa = cli.init.gpa;
-    switch (handler.kind) {
-        .pattern => handler.pattern = try .init(gpa),
-        .maccs => handler.maccs = try .init(gpa),
-        .erg => handler.erg = try .init(gpa),
-        .gobbi => handler.sig = try zchem.fingerprint.pharm2d.gobbi(gpa),
-        .pharm2d => handler.sig = try zchem.fingerprint.pharm2d.base(gpa),
-        .mhfp => handler.mhfp = try .init(gpa, zchem.fingerprint.mhfp.default_permutations, zchem.fingerprint.mhfp.default_seed),
-        .map4 => handler.mhfp = try .init(gpa, zchem.fingerprint.map4.default_permutations, zchem.fingerprint.mhfp.default_seed),
-        .morgan, .rdkit, .atompair, .torsion, .layered, .secfp, .mqn => {},
-    }
-    defer switch (handler.kind) {
-        .pattern => handler.pattern.deinit(),
-        .maccs => handler.maccs.deinit(),
-        .erg => handler.erg.deinit(),
-        .gobbi, .pharm2d => handler.sig.deinit(),
-        .mhfp, .map4 => handler.mhfp.deinit(),
-        .morgan, .rdkit, .atompair, .torsion, .layered, .secfp, .mqn => {},
-    };
-    try handler.options.prepare(gpa);
-    defer handler.options.deinit();
+    try handler.check(cli, given);
+    try handler.prepare(cli.init.gpa);
+    defer handler.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     return cli.forEachLine(path, .{}, &handler);
 }
@@ -2303,7 +2370,8 @@ fn fp(cli: *Cli) !u8 {
 const Sim = struct {
     const thread_safe = true;
 
-    options: FpOptions = .{},
+    /// The fingerprint type and its options, as for `fp`.
+    fp: Fp = .{},
     use_dice: bool = false,
     /// Set with --metric.
     metric: ?zchem.fingerprint.Metric = null,
@@ -2313,13 +2381,13 @@ const Sim = struct {
     tversky: ?[2]f64 = null,
     use_counts: bool = false,
     query_bits: []const u64 = &.{},
-    query_counts: zchem.fingerprint.CountFingerprint = undefined,
+    query_counts: zchem.fingerprint.CountFingerprint64 = undefined,
 
     fn molecule(self: *const Sim, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const fingerprint = zchem.fingerprint;
         var similarity: f64 = undefined;
         if (self.use_counts) {
-            const counts = try fingerprint.morganCounts(allocator, m, self.options.morgan);
+            const counts = try self.fp.countFingerprint(allocator, m);
             similarity = if (self.tversky) |w|
                 self.query_counts.tversky(counts, w[0], w[1])
             else if (self.use_dice)
@@ -2328,11 +2396,11 @@ const Sim = struct {
                 self.query_counts.tanimoto(counts);
         } else {
             const words = try allocator.alloc(u64, self.query_bits.len);
-            try fingerprint.morganBits(allocator, m, self.options.morgan, self.options.size, words);
+            try self.fp.bits(allocator, m, words);
             similarity = if (self.tversky) |w|
                 fingerprint.tversky(self.query_bits, words, w[0], w[1])
             else if (self.metric) |metric|
-                metric.of(self.query_bits, words, self.options.size)
+                metric.of(self.query_bits, words, self.fp.bitSize())
             else if (self.use_dice)
                 fingerprint.dice(self.query_bits, words)
             else
@@ -2350,8 +2418,9 @@ const Sim = struct {
 
 fn sim(cli: *Cli) !u8 {
     var handler: Sim = .{};
+    var given: Fp.Given = .{};
     while (try cli.nextOption(2)) |option| {
-        if (try handler.options.parse(cli, option)) continue;
+        if (try handler.fp.parseOption(cli, option, &given)) continue;
         if (std.mem.eql(u8, option, "--dice")) {
             handler.use_dice = true;
         } else if (std.mem.eql(u8, option, "--counts")) {
@@ -2376,6 +2445,17 @@ fn sim(cli: *Cli) !u8 {
             handler.tversky = w;
         } else return cli.unknownOption(option);
     }
+    const kind = handler.fp.kind;
+    if (given.format or handler.fp.ext.active() or handler.fp.ext.shingles) {
+        return cli.fail("--format, --additional, --shingles and the generator options are for fp only", .{});
+    }
+    try handler.fp.check(cli, given);
+    if (handler.use_counts and !Fp.hasCounts(kind)) {
+        return cli.fail("{s} fingerprints have no count form (--counts: morgan, rdkit, atompair, torsion)", .{@tagName(kind)});
+    }
+    if (!handler.use_counts and !Fp.hasBits(kind)) {
+        return cli.fail("{s} fingerprints are not bit vectors; sim compares morgan, pattern, rdkit, maccs, atompair, torsion, layered and secfp", .{@tagName(kind)});
+    }
     if (handler.tversky != null and (handler.use_dice or handler.metric != null)) {
         return cli.fail("--tversky cannot be combined with --dice or --metric", .{});
     }
@@ -2391,8 +2471,8 @@ fn sim(cli: *Cli) !u8 {
     const query = cli.positional[0];
     const path = if (cli.n_positional > 1) cli.positional[1] else null;
 
-    try handler.options.prepare(cli.init.gpa);
-    defer handler.options.deinit();
+    try handler.fp.prepare(cli.init.gpa);
+    defer handler.fp.deinit();
     const arena = cli.init.arena.allocator();
     var diag: zchem.Diagnostic = .{};
     var m = zchem.parseSmiles(arena, query, .{ .smiles_dialect = cli.dialect, .diagnostic = &diag }) catch |err| switch (err) {
@@ -2400,10 +2480,10 @@ fn sim(cli: *Cli) !u8 {
         else => return cli.fail("cannot parse query '{s}': {s}", .{ query, diag.message }),
     };
     if (handler.use_counts) {
-        handler.query_counts = try zchem.fingerprint.morganCounts(arena, &m, handler.options.morgan);
+        handler.query_counts = try handler.fp.countFingerprint(arena, &m);
     } else {
-        const words = try arena.alloc(u64, zchem.fingerprint.wordCount(handler.options.size));
-        try zchem.fingerprint.morganBits(arena, &m, handler.options.morgan, handler.options.size, words);
+        const words = try arena.alloc(u64, zchem.fingerprint.wordCount(handler.fp.bitSize()));
+        try handler.fp.bits(arena, &m, words);
         handler.query_bits = words;
     }
     return cli.forEachLine(path, .{}, &handler);

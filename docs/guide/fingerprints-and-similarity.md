@@ -94,8 +94,9 @@ fpSize=2048).GetFingerprint(mol)` and the generators of the same family.
 ## Compare molecules
 
 `zchem sim QUERY FILE` writes the similarity of each molecule to the query
-(Morgan bits, with `--radius`, `--size`, `--features` and `--chirality` as for
-`fp`; `sim` has no `--type`), then a tab, the input SMILES and the name.
+(Morgan bits by default; `--type` and the other fingerprint options as for
+`fp`, for every type with a bit vector, and `--counts` for unfolded counts),
+then a tab, the input SMILES and the name.
 Tanimoto is the default.
 
 ```console
