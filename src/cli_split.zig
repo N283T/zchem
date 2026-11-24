@@ -1,0 +1,446 @@
+//! `zchem split`: training, validation and test sets (or folds) of a SMILES
+//! file.
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const zchem = @import("zchem");
+const util = @import("cli_dataset_util.zig");
+
+const dataset_split = zchem.dataset_split;
+const parallel = zchem.parallel;
+const diversity = zchem.diversity;
+const Args = util.Args;
+
+pub const usage_text =
+    \\Usage: zchem split --method M [options] (-o PREFIX | --assign FILE) [FILE.smi]
+    \\
+    \\Divides a SMILES file (one molecule per line, the text after it kept as it
+    \\is; "-" or no file: standard input) into a training, a validation and a
+    \\test set, or into folds. Lines that cannot be read are reported on
+    \\standard error and left out (exit status 2).
+    \\
+    \\  --method M      random, scaffold, scaffold-balanced, cluster,
+    \\                  stratified or time (see docs/dataset-tools.md)
+    \\  --frac A,B,C    Training, validation and test fractions (or A,B for
+    \\                  training and test); default 0.8,0.1,0.1
+    \\  --folds K       K folds instead of fractions (random, scaffold,
+    \\                  scaffold-balanced, cluster, stratified)
+    \\  --seed S        Seed (default 0)
+    \\  --column N      The column (1 is the SMILES, 2 the first field after
+    \\                  it, ...) that stratified and time read
+    \\  --classes       stratified: the column holds labels, not numbers
+    \\                  (otherwise labels are recognised by there being at
+    \\                  most 20 distinct numbers)
+    \\  --bins B        stratified: quantile bins of a numeric column (10)
+    \\  --generic       scaffold: use generic (all-carbon, single-bond)
+    \\                  scaffolds
+    \\  --cutoff D      cluster: Butina distance cutoff on Morgan
+    \\                  fingerprints, 1 - Tanimoto (default 0.4)
+    \\  --radius R, --size N   cluster: the Morgan fingerprint (2, 2048)
+    \\  -o, --output PREFIX    Write PREFIX.train.smi, PREFIX.valid.smi and
+    \\                  PREFIX.test.smi (PREFIX.fold0.smi, ... with --folds):
+    \\                  the input lines, in input order
+    \\  --assign FILE   Write every input line followed by a tab and the set
+    \\                  (train, valid, test) or fold number; "-" is standard
+    \\                  output. Lines left out get "-"
+    \\  --groups FILE   scaffold, scaffold-balanced, cluster: write the group of
+    \\                  every line (its scaffold SMILES, or for a cluster
+    \\                  its smallest member SMILES; empty for a molecule
+    \\                  without a ring; "-" for unreadable lines) after the
+    \\                  line number, tab-separated; groups of equal size are
+    \\                  ordered by this text
+    \\  --threads N     Threads for reading the molecules (0: one per CPU,
+    \\                  the default)
+    \\  --smiles-dialect D   opensmiles (default) or rdkit
+    \\
+;
+
+const Item = struct {
+    ok: bool = false,
+    key: []const u8 = "",
+    scaffold: []const u8 = "",
+    words: []const u64 = &.{},
+};
+
+const Work = struct {
+    lines: []const []const u8,
+    items: []Item,
+    need_scaffold: bool,
+    generic: bool,
+    need_fp: bool,
+    radius: u8,
+    size: usize,
+    dialect: zchem.smiles_parser.Dialect,
+
+    fn body(w: *const Work, worker: *parallel.Worker, i: usize) void {
+        w.item(worker, i) catch {
+            w.items[i].ok = false;
+        };
+    }
+
+    fn item(w: *const Work, worker: *parallel.Worker, i: usize) !void {
+        const line = util.SmilesLine.parse(w.lines[i]);
+        const scratch = worker.scratch();
+        var m = try zchem.parseSmiles(scratch, line.smiles, .{ .smiles_dialect = w.dialect });
+        const keep = worker.allocator();
+        var it: Item = .{ .ok = true };
+        it.key = try zchem.writeSmiles(keep, &m, .{});
+        if (w.need_scaffold) it.scaffold = try dataset_split.scaffoldKey(keep, &m, w.generic);
+        if (w.need_fp) {
+            const words = try keep.alloc(u64, zchem.fingerprint.wordCount(w.size));
+            try zchem.fingerprint.morganBits(scratch, &m, .{ .radius = w.radius }, w.size, words);
+            it.words = words;
+        }
+        w.items[i] = it;
+    }
+};
+
+pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
+    if (util.helpRequested(args)) {
+        try stdout.writeAll(usage_text);
+        return 0;
+    }
+    var a: Args = .{ .args = args, .stderr = stderr, .command = "split" };
+    return command(init, &a, stdout) catch |err| switch (err) {
+        error.Usage => 1,
+        else => err,
+    };
+}
+
+fn parseFractions(a: *Args, text: []const u8, out: *[3]f64) !usize {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, text, ',');
+    while (it.next()) |part| {
+        if (n == 3) return a.fail("--frac takes two or three fractions", .{});
+        out[n] = std.fmt.parseFloat(f64, std.mem.trim(u8, part, " ")) catch return a.fail("invalid fraction '{s}'", .{part});
+        n += 1;
+    }
+    if (n < 2) return a.fail("--frac takes two or three fractions", .{});
+    return n;
+}
+
+fn parseMethod(text: []const u8) ?dataset_split.Method {
+    if (std.mem.eql(u8, text, "scaffold-balanced")) return .scaffold_balanced;
+    return std.meta.stringToEnum(dataset_split.Method, text);
+}
+
+fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
+    const gpa = init.gpa;
+    var method: ?dataset_split.Method = null;
+    var fractions: [3]f64 = .{ 0.8, 0.1, 0.1 };
+    var n_fractions: usize = 3;
+    var folds: usize = 0;
+    var seed: u64 = 0;
+    var column: usize = 0;
+    var force_classes = false;
+    var bins: usize = 10;
+    var generic = false;
+    var cutoff: f64 = 0.4;
+    var radius: u8 = 2;
+    var size: usize = 2048;
+    var prefix: ?[]const u8 = null;
+    var assign_path: ?[]const u8 = null;
+    var groups_path: ?[]const u8 = null;
+    var threads: usize = 0;
+    var dialect: zchem.smiles_parser.Dialect = .opensmiles;
+    var path: ?[]const u8 = null;
+    while (a.take()) |arg| {
+        if (std.mem.eql(u8, arg, "--method")) {
+            const t = try a.value(arg);
+            method = parseMethod(t) orelse return a.fail("unknown method '{s}'", .{t});
+        } else if (std.mem.eql(u8, arg, "--frac")) {
+            n_fractions = try parseFractions(a, try a.value(arg), &fractions);
+        } else if (std.mem.eql(u8, arg, "--folds")) {
+            folds = try a.int(usize, arg);
+        } else if (std.mem.eql(u8, arg, "--seed")) {
+            seed = try a.int(u64, arg);
+        } else if (std.mem.eql(u8, arg, "--column")) {
+            column = try a.int(usize, arg);
+        } else if (std.mem.eql(u8, arg, "--classes")) {
+            force_classes = true;
+        } else if (std.mem.eql(u8, arg, "--bins")) {
+            bins = try a.int(usize, arg);
+            if (bins == 0) return a.fail("--bins must be positive", .{});
+        } else if (std.mem.eql(u8, arg, "--generic")) {
+            generic = true;
+        } else if (std.mem.eql(u8, arg, "--cutoff")) {
+            cutoff = try a.float(arg);
+        } else if (std.mem.eql(u8, arg, "--radius")) {
+            radius = try a.int(u8, arg);
+        } else if (std.mem.eql(u8, arg, "--size")) {
+            size = try a.int(usize, arg);
+            if (size == 0 or size > 1 << 20) return a.fail("--size must be between 1 and {d}", .{1 << 20});
+        } else if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
+            prefix = try a.value(arg);
+        } else if (std.mem.eql(u8, arg, "--assign")) {
+            assign_path = try a.value(arg);
+        } else if (std.mem.eql(u8, arg, "--groups")) {
+            groups_path = try a.value(arg);
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            threads = try a.int(usize, arg);
+        } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
+            dialect = try a.dialect(arg);
+        } else if (util.isOption(arg)) {
+            return a.fail("unknown option '{s}'", .{arg});
+        } else if (path == null) {
+            path = arg;
+        } else return a.fail("more than one input file", .{});
+    }
+    const m = method orelse return a.fail("--method is required", .{});
+    if (prefix == null and assign_path == null) return a.fail("give -o PREFIX or --assign FILE", .{});
+    if ((m == .stratified or m == .time) and column == 0) return a.fail("{s} needs --column N", .{@tagName(m)});
+    if (folds == 1 or folds > 255) return a.fail("--folds must be between 2 and 255", .{});
+    if (folds > 0 and m == .time) return a.fail("time cannot be split into folds", .{});
+
+    // Everything is read first: the groups need the whole file.
+    var file = try util.Lines.read(init, a, path);
+    defer file.deinit();
+    const lines = &file.lines;
+    const line_numbers = &file.numbers;
+    const n = lines.items.len;
+
+    var pool = try parallel.Pool.init(gpa, init.io, threads);
+    defer pool.deinit();
+    const items = try gpa.alloc(Item, n);
+    defer gpa.free(items);
+    @memset(items, .{});
+    const work: Work = .{
+        .lines = lines.items,
+        .items = items,
+        .need_scaffold = m == .scaffold or m == .scaffold_balanced,
+        .generic = generic,
+        .need_fp = m == .cluster,
+        .radius = radius,
+        .size = size,
+        .dialect = dialect,
+    };
+    pool.forEach(n, .{ .grain = 16 }, &work, Work.body);
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // The readable lines, as positions into `lines`.
+    var valid: std.ArrayList(u32) = .empty;
+    defer valid.deinit(gpa);
+    var failures: usize = 0;
+    for (items, 0..) |it, i| {
+        if (it.ok) {
+            try valid.append(gpa, @intCast(i));
+        } else {
+            failures += 1;
+            if (failures <= 10) try a.stderr.print("zchem split: line {d} cannot be read\n", .{line_numbers.items[i]});
+        }
+    }
+    if (failures > 10) try a.stderr.print("zchem split: ... and {d} more lines\n", .{failures - 10});
+    const count = valid.items.len;
+    if (count == 0) return a.fail("no molecule could be read", .{});
+
+    const keys = try arena.alloc([]const u8, count);
+    for (valid.items, keys) |i, *k| k.* = items[i].key;
+
+    var split_items: dataset_split.Items = .{ .keys = keys };
+    const group_ids = try arena.alloc(u32, count);
+    const class_ids = try arena.alloc(u32, count);
+    const values = try arena.alloc(f64, count);
+    switch (m) {
+        .random => {},
+        .scaffold, .scaffold_balanced => {
+            const labels = try arena.alloc([]const u8, count);
+            for (valid.items, labels) |i, *l| l.* = items[i].scaffold;
+            split_items.group_keys = try dataset_split.groupLabels(arena, labels, group_ids);
+            split_items.groups = group_ids;
+        },
+        .cluster => try clusterGroups(arena, items, valid.items, keys, cutoff, size, group_ids, &split_items),
+        .stratified, .time => {
+            const column_text = try arena.alloc([]const u8, count);
+            for (valid.items, column_text) |i, *t| t.* = util.SmilesLine.parse(lines.items[i]).field(column);
+            const numeric = parseNumbers(column_text, values);
+            if (numeric == .missing) return a.fail("column {d} is empty or missing in some lines (first: line {d})", .{ column, line_numbers.items[valid.items[numeric.missing]] });
+            if (m == .time) {
+                if (numeric != .all) {
+                    if (!parseDates(column_text, values)) return a.fail("column {d} holds neither numbers nor dates (YYYY-MM-DD)", .{column});
+                }
+                split_items.values = values;
+            } else {
+                const distinct = if (numeric == .all) countDistinct(arena, values) else 0;
+                if (numeric == .all and !force_classes and distinct > 20) {
+                    try dataset_split.quantileBins(arena, values, bins, class_ids);
+                } else {
+                    _ = try dataset_split.groupLabels(arena, column_text, class_ids);
+                }
+                split_items.classes = class_ids;
+            }
+        },
+    }
+
+    const result = dataset_split.assign(arena, split_items, .{
+        .method = m,
+        .fractions = fractions[0..n_fractions],
+        .seed = seed,
+        .folds = folds,
+    }) catch |err| switch (err) {
+        error.InvalidFractions => return a.fail("the fractions must be non-negative and add up to 1", .{}),
+        else => return a.fail("{t}", .{err}),
+    };
+
+    // Which set every line is in; -1 for lines left out.
+    const set_of = try arena.alloc(i16, n);
+    @memset(set_of, -1);
+    for (valid.items, result) |i, s| set_of[i] = s;
+
+    const n_sets: usize = if (folds > 0) folds else if (n_fractions == 2) 2 else 3;
+    const set_counts = try arena.alloc(usize, n_sets);
+    @memset(set_counts, 0);
+    for (result) |s| {
+        const k: usize = if (folds == 0 and n_fractions == 2 and s == 2) 1 else s;
+        set_counts[k] += 1;
+    }
+
+    if (groups_path) |p| {
+        const gk = split_items.group_keys orelse return a.fail("--groups needs a scaffold or cluster method", .{});
+        const output = try util.Output.create(init, a, p, stdout);
+        const out = output.out();
+        const label = try arena.alloc(?[]const u8, n);
+        @memset(label, null);
+        for (valid.items, split_items.groups.?) |i, g| label[i] = gk[g];
+        for (label, line_numbers.items) |l, number| try out.print("{d}\t{s}\n", .{ number, l orelse "-" });
+        try output.close();
+    }
+    if (prefix) |p| {
+        for (0..n_sets) |k| {
+            const file_path = if (folds > 0)
+                try std.fmt.allocPrint(arena, "{s}.fold{d}.smi", .{ p, k })
+            else
+                try std.fmt.allocPrint(arena, "{s}.{s}.smi", .{ p, setLabel(k, n_fractions) });
+            const output = try util.Output.create(init, a, file_path, stdout);
+            const out = output.out();
+            for (lines.items, set_of) |line, s| {
+                if (s < 0) continue;
+                const idx: usize = if (folds == 0 and n_fractions == 2 and s == 2) 1 else @intCast(s);
+                if (idx != k) continue;
+                try out.writeAll(line);
+                try out.writeByte('\n');
+            }
+            try output.close();
+        }
+    }
+    if (assign_path) |p| {
+        const output = try util.Output.create(init, a, p, stdout);
+        const out = output.out();
+        for (lines.items, set_of) |line, s| {
+            try out.writeAll(line);
+            if (s < 0) {
+                try out.writeAll("\t-\n");
+            } else if (folds > 0) {
+                try out.print("\t{d}\n", .{s});
+            } else try out.print("\t{s}\n", .{dataset_split.set_names[@intCast(s)]});
+        }
+        try output.close();
+    }
+
+    try a.stderr.print("zchem split: {s}, {d} molecules", .{ @tagName(m), count });
+    for (set_counts, 0..) |c, k| {
+        if (folds > 0) try a.stderr.print(", fold{d} {d}", .{ k, c }) else try a.stderr.print(", {s} {d}", .{ setLabel(k, n_fractions), c });
+    }
+    try a.stderr.writeByte('\n');
+    return if (failures > 0) 2 else 0;
+}
+
+fn setLabel(k: usize, n_fractions: usize) []const u8 {
+    if (n_fractions == 2 and k == 1) return "test";
+    return dataset_split.set_names[k];
+}
+
+const Numbers = union(enum) { all, some, missing: usize };
+
+/// Parses the texts as numbers into `out`: `all` if every one is a number,
+/// `missing` (with the position) at the first empty text.
+fn parseNumbers(text: []const []const u8, out: []f64) Numbers {
+    var all = true;
+    for (text, out, 0..) |t, *o, i| {
+        if (t.len == 0) return .{ .missing = i };
+        o.* = std.fmt.parseFloat(f64, t) catch blk: {
+            all = false;
+            break :blk 0;
+        };
+        if (std.math.isNan(o.*)) all = false;
+    }
+    return if (all) .all else .some;
+}
+
+/// `YYYY`, `YYYY-MM` or `YYYY-MM-DD` (also with `/` or `.`), as a number
+/// that orders like the date.
+fn parseDates(text: []const []const u8, out: []f64) bool {
+    for (text, out) |t, *o| {
+        var parts: [3]u32 = .{ 0, 0, 0 };
+        var it = std.mem.tokenizeAny(u8, t, "-/.T ");
+        var k: usize = 0;
+        while (it.next()) |p| : (k += 1) {
+            if (k == 3) break;
+            parts[k] = std.fmt.parseInt(u32, p, 10) catch return false;
+        }
+        if (k == 0) return false;
+        o.* = @floatFromInt(parts[0] * 10000 + parts[1] * 100 + parts[2]);
+    }
+    return true;
+}
+
+fn countDistinct(arena: Allocator, values: []const f64) usize {
+    const sorted = arena.dupe(f64, values) catch return std.math.maxInt(usize);
+    std.mem.sort(f64, sorted, {}, std.sort.asc(f64));
+    var n: usize = 0;
+    for (sorted, 0..) |v, i| {
+        if (i == 0 or v != sorted[i - 1]) n += 1;
+    }
+    return n;
+}
+
+/// Butina clusters of the readable molecules, taken in the order of their
+/// canonical SMILES so that the result does not depend on the order of the
+/// lines.
+fn clusterGroups(
+    arena: Allocator,
+    items: []const Item,
+    valid: []const u32,
+    keys: []const []const u8,
+    cutoff: f64,
+    size: usize,
+    group_ids: []u32,
+    split_items: *dataset_split.Items,
+) !void {
+    const count = valid.len;
+    const order = try arena.alloc(u32, count);
+    for (order, 0..) |*o, i| o.* = @intCast(i);
+    const Ctx = struct {
+        keys: []const []const u8,
+        fn less(c: @This(), x: u32, y: u32) bool {
+            return switch (std.mem.order(u8, c.keys[x], c.keys[y])) {
+                .lt => true,
+                .gt => false,
+                .eq => x < y,
+            };
+        }
+    };
+    std.mem.sort(u32, order, Ctx{ .keys = keys }, Ctx.less);
+    const n_words = zchem.fingerprint.wordCount(size);
+    const words = try arena.alloc(u64, count * n_words);
+    for (order, 0..) |orig, pos| @memcpy(words[pos * n_words ..][0..n_words], items[valid[orig]].words);
+    const set: diversity.BitVectors = .{ .n_words = n_words, .words = words };
+    var clusters = try diversity.butina(arena, count, diversity.Distance.tanimoto(&set), cutoff, .{});
+    defer clusters.deinit();
+    const group_keys = try arena.alloc([]const u8, clusters.len());
+    for (0..clusters.len()) |c| {
+        var first: u32 = std.math.maxInt(u32);
+        for (clusters.get(c)) |pos| {
+            group_ids[order[pos]] = @intCast(c);
+            first = @min(first, pos);
+        }
+        // Positions follow the canonical order: the smallest is the smallest
+        // SMILES.
+        group_keys[c] = keys[order[first]];
+    }
+    split_items.groups = group_ids;
+    split_items.group_keys = group_keys;
+}
