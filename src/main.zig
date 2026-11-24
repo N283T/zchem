@@ -2405,6 +2405,9 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                         continue;
                     },
                 };
+                // The name after the line is the molecule's name, which
+                // RDKit's MolToFASTA writes as the header (`_Name`).
+                if (sequence.?.name == null and line_name.len > 0) sequence.?.name = try gpa.dupe(u8, line_name);
                 mol = &sequence.?.mol;
                 name = sequence.?.name orelse line_name;
             },

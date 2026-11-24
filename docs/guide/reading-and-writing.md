@@ -372,13 +372,17 @@ $ echo 'PEPTIDE1{A.C.D}$$$$' | zchem convert --in helm
 C[C@H](N)C(=O)N[C@@H](CS)C(=O)N[C@@H](CC(=O)O)C(=O)O
 $ printf '>x a short peptide\nACD\n' | zchem convert --in fasta
 C[C@H](N)C(=O)N[C@@H](CS)C(=O)N[C@@H](CC(=O)O)C(=O)O	x a short peptide
+$ echo 'ACDEFG hexapeptide' | zchem convert --in seq --out fasta
+>hexapeptide
+ACDEFG
 $ echo 'ACDEFG hexapeptide' | zchem convert --in seq --out smi | zchem convert --out seq
 record 1: NoResidues: a sequence can only be written for a molecule read from a sequence: hexapeptide
 ```
 
 The last command shows the rule: SMILES carry no residues, so there is no
-sequence to write. The FASTA writer of a molecule read from a sequence writes
-an empty header (`>`), not the name.
+sequence to write. The FASTA writer uses the molecule's name as the header,
+as RDKit's `MolToFASTA` does: the FASTA title, or the name after a sequence
+or HELM line (an empty header `>` when there is none).
 
 <!-- zig: examples/zig/io_more.zig#documents -->
 ```zig
