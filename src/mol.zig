@@ -156,7 +156,11 @@ pub const Mol = struct {
     /// Ring perception cache; see `ringInfo`. Dropped when atoms or bonds are
     /// added. Code that turns a bond into a dative or zero-order bond (or
     /// back) must call `invalidateRings` itself, since such bonds do not
-    /// close rings.
+    /// close rings. Filled on first use, also by functions that take a
+    /// `*const Mol` and cast it away (`substructure.Target`, `svg`), so a
+    /// molecule must not be read by two threads at once unless
+    /// `ringInfo` has been called first; `parallel` gives each molecule to
+    /// one worker.
     ring_cache: ?rings.RingInfo = null,
     /// One position per atom, or null when the molecule has none. A single
     /// set of coordinates, not a conformer list. Adding an atom drops them,

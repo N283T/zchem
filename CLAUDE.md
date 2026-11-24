@@ -26,7 +26,8 @@ as relevant.
   `hasSubstructMatch`, `getSubstructMatches`, `descriptors`, `crippen`,
   `fingerprint`, `cip`, `parseMolfile`, `writeMolfile`, `SdfReader`,
   `SdfWriter`, `buildMol`, `ccd`, `standardize`, `tautomer`, `reaction`, `scaffold`,
-  `topological`, `qed`, `gasteiger`, `surface`, `cxsmiles`, `mcs`); `parseSmiles`
+  `topological`, `qed`, `gasteiger`, `surface`, `cxsmiles`, `mcs`, `parallel`,
+  `fpindex`); `parseSmiles`
   reads a CXSMILES block (`ParseOptions.cx_extensions`, `strict_cx`) and
   `writeSmiles` writes one with `WriteOptions.cx`
 - `src/main.zig` — CLI (`zchem canon`, `desc`, `cip`, `fp`, `sim`, `match`,
@@ -179,6 +180,23 @@ as relevant.
   format (minimal CIF reading, `Component.toMol`)
 - `src/serialize.zig` — compact binary form of a perceived molecule
   (`serialize.write`, `serialize.read`); what the PostgreSQL extension stores
+- `src/parallel.zig` — `Pool` (workers as `Io.Group.concurrent` tasks plus
+  the caller, per-worker arenas), `forEach`, `map`, `LineChunks` and
+  `streamLines` (chunked, output in input order). `--threads` in
+  `main.zig`: `Cli.forEachLine` hands handlers that declare `thread_safe`
+  (`molecule` takes `*const`; messages and failures go through
+  `Line.log`, `Line.failures`) to `forEachLineParallel`. Shared models
+  must be immutable; per-molecule caches stay in the `Mol`
+- `src/fpindex.zig`, `src/cli_index.zig`, `docs/fpindex.md` — fingerprint
+  index files (`zchem index build|info|search|dump`): popcount-sorted,
+  memory-mapped (`Io.File.MemoryMap`), threshold and k-nearest Tanimoto,
+  Dice and Tversky searches with popcount bounds (`searchMany` scores
+  blocks of 16 queries per pass), substructure screening with pattern
+  fingerprints. A layout change needs a new `version`
+- `scripts/bench_index.py` — `corpus` (1M-line test set), `check`
+  (against RDKit's bulk similarity on the same bit vectors), `bench`
+- `scripts/compare_threads.py` — every `--threads` command at several thread
+  counts (and optionally against another binary), byte for byte
 - `src/c_api.zig`, `include/zchem.h`, `capi/test.c` — C interface
   (`zig build lib`, `zig build test-c`). `c_api.zig` is the root of
   `libzchem`, not part of the `zchem` module; a function added there needs
@@ -981,6 +999,33 @@ at 0, and so must `differ` for `smarts`, every `adjust[...]` line and
 (the input reading difference of `compare_rdkit.py`) and `linkers_rd_error`
 (RDKit's own invariant checks fail); see "Writers, query adjustment and
 abbreviations" in `docs/rdkit-differences.md`.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_threads.py work/ccd_openeye.smi --lines 4000 --threads 2,3,7,0
+uv run scripts/compare_threads.py work/ccd_openeye.smi --lines 800 --slow
+```
+
+`--threads`: standard output, standard error and exit status of every
+threaded command must be identical for every thread count ("all
+identical"). Run it on a ReleaseSafe build after a change to a handler or
+to a model it shares between threads.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/bench_index.py check work/ccd_openeye.smi
+uv run scripts/bench_index.py check work/ccd_cactvs.smi --seed 2
+```
+
+The fingerprint index against RDKit's `Bulk*Similarity` on the same bit
+vectors: every line must report 0 queries or patterns differing ("check
+passed"). Tanimoto and Dice are compared exactly; Tversky within 1e-12
+(RDKit fuses multiply-adds, see "Fingerprint index searches" in
+`docs/rdkit-differences.md`). The Morgan line is information (the metal
+complexes of `fp_bits`). For timings:
+`uv run scripts/bench_index.py corpus work/ccd_openeye.smi work/ccd_cactvs.smi -o work/index_corpus.smi`
+(about 2.5 minutes, 1M lines) and
+`uv run scripts/bench_index.py bench work/index_corpus.smi`.
 
 ## Conventions
 
