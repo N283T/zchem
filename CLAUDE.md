@@ -26,6 +26,15 @@ what the change touches: the unit tests always, plus `zig build test-c`,
 the Python tests, `cd pg && pixi run test` and the comparison scripts below
 as relevant.
 
+User guide: `docs/guide/` (index `docs/guide/README.md`). Every `console`
+block is run and compared by `scripts/check_guide.py`
+(`zig build check-docs`), and every Zig excerpt comes from a file in
+`docs/guide/examples/zig/` that `zig build test-guide` compiles and runs
+(`-Dguide=NAME` for one file). A change to a command's output or a public
+function the guide uses needs the page updated (`python3
+scripts/check_guide.py --update docs/guide/PAGE.md` rewrites expected output
+and excerpts); read the diff afterwards.
+
 ## Layout
 
 - `src/root.zig` — public API (`parseSmiles`, `writeSmiles`, `parseSmarts`,

@@ -33,6 +33,46 @@ pub fn build(b: *std.Build) void {
     addPgExtension(b, library, target, optimize);
     addCLibrary(b, target, optimize);
     addWasm(b, optimize);
+    addGuide(b, library, exe, target, optimize);
+}
+
+/// `zig build test-guide` compiles and runs the Zig examples of the user
+/// guide (`docs/guide/examples/zig`, one `test` block each) against the
+/// `zchem` module. `zig build check-docs` builds the command line tool, the
+/// C library and the wasm module and runs `scripts/check_guide.py`: every
+/// `console` block of `docs/guide` is executed and its output compared, and
+/// every excerpt is compared with its source file.
+fn addGuide(
+    b: *std.Build,
+    library: *std.Build.Module,
+    exe: *std.Build.Step.Compile,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) void {
+    // `-Dguide=NAME` runs only `docs/guide/examples/zig/NAME.zig`.
+    const only = b.option([]const u8, "guide", "Run one guide example (a file name without .zig) instead of all");
+    const root = if (only) |name| b.fmt("docs/guide/examples/zig/{s}.zig", .{name}) else "docs/guide/examples/zig/all.zig";
+    const examples = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path(root),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zchem", .module = library }},
+    }) });
+    b.step("test-guide", "Compile and run the Zig examples of the user guide").dependOn(&b.addRunArtifact(examples).step);
+
+    const step = b.step("check-docs", "Run every example of the user guide (scripts/check_guide.py)");
+    const python = b.findProgram(&.{"python3"}, &.{}) catch {
+        step.dependOn(&b.addFail("check-docs needs python3 on PATH").step);
+        return;
+    };
+    const run = b.addSystemCommand(&.{ python, "scripts/check_guide.py", "--bin" });
+    run.addDirectoryArg(exe.getEmittedBinDirectory());
+    run.setCwd(b.path("."));
+    // The C, Python and JavaScript examples need the libraries installed.
+    for ([_][]const u8{ "lib", "wasm" }) |name| {
+        if (b.top_level_steps.get(name)) |top| run.step.dependOn(&top.step);
+    }
+    step.dependOn(&run.step);
 }
 
 /// `-Dinchi=PATH`: InChI and InChIKey (`zchem.inchi`) through the IUPAC InChI
