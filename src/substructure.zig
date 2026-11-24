@@ -281,6 +281,7 @@ pub const Target = struct {
             .isotope => p.isotope,
             .radical_electrons => p.radical_electrons,
             .hybridization => self.hybridization.?[atom],
+            .unsaturated => @intFromBool(@as(i32, p.degree) + p.implicit_h < p.valence),
         };
     }
 

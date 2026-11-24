@@ -64,6 +64,10 @@ through; `zchem --help` lists them all.
   (`rdAbbreviations`, `zchem abbreviate`, `*c1ccccc1 |$OMe;...$|`) and
   tautomer-insensitive substructure search (`TautomerQuery`, `zchem match
   --tautomer`)
+- Query Mol blocks with MDL query features (generic atoms, atom lists,
+  query bonds, ring bond, substitution and hydrogen counts, unsaturation,
+  SMARTSQ) read and written (`zchem.molfile_query`, `zchem match --query-mol`,
+  `zchem smarts --from-mol`)
 - CXSMILES (`C[C@H](O)[C@@H](C)F |&1:1,3|`): coordinates, enhanced stereo
   groups (absolute, OR, AND), radicals, coordinate and zero-order bonds and
   wedges are read; coordinates, radicals and stereo groups are written, in
@@ -142,7 +146,8 @@ through; `zchem --help` lists them all.
 - RDKit's layered fingerprint, the ErG vector, 2D pharmacophore fingerprints
   (Gobbi-Poppinger and `BaseFeatures.fdef`, RDKit's bit numbering) and the
   MinHash fingerprints MHFP and SECFP (RDKit's shingle SMILES), each
-  identical to RDKit's on ordinary organic molecules; MQN, MAP4 shingles,
+  identical to RDKit's on ordinary organic molecules; the 3D form of those
+  pharmacophore bits, E3FP and ElectroShape for conformers of SD files; MQN, MAP4 shingles,
   every option of RDKit's Morgan generator and its additional output tables
   (also for atom pairs and torsions); Russel and
   Braun-Blanquet similarity on bits and Tversky on counts as well

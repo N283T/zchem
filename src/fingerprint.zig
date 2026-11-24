@@ -52,6 +52,10 @@ pub const mhfp = @import("fingerprint_mhfp.zig");
 pub const mqn = @import("fingerprint_mqn.zig");
 /// MAP4 MinHashed atom-pair fingerprint (reymond-group/map4).
 pub const map4 = @import("fingerprint_map4.zig");
+/// E3FP, the 3D extended fingerprint of a conformer (Axen et al. 2017).
+pub const e3fp = @import("fingerprint_e3fp.zig");
+/// ElectroShape, USR with partial charge as a fourth dimension.
+pub const electroshape = @import("fingerprint_electroshape.zig");
 /// RDKit's `AdditionalOutput` tables of the fingerprint generators.
 pub const output = @import("fingerprint_output.zig");
 /// Morgan fingerprint with all options of RDKit's generator.
@@ -1395,6 +1399,8 @@ test {
     _ = mhfp;
     _ = mqn;
     _ = map4;
+    _ = e3fp;
+    _ = electroshape;
     _ = output;
     _ = morgan_generator;
     _ = @import("fingerprint_mhfp_smiles.zig");
