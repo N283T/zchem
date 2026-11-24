@@ -55,9 +55,7 @@ def rdkit_values(smiles: str) -> list[float | None]:
     out = []
     for name, _ in Descriptors._descList:
         v = res[name]
-        out.append(
-            None if v is None or (isinstance(v, float) and math.isnan(v)) else float(v)
-        )
+        out.append(None if v is None or (isinstance(v, float) and math.isnan(v)) else float(v))
     return out
 
 
@@ -70,9 +68,7 @@ def differ(z: float | None, r: float | None, rtol: float) -> bool:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--limit", type=int, help="read only the first N lines")
     ap.add_argument("--sample", type=int, help="compare a random sample of N molecules")
@@ -99,9 +95,7 @@ def main() -> None:
     if args.limit:
         smiles = smiles[: args.limit]
     with Pool(args.jobs) as pool:
-        keep = pool.starmap(
-            ordinary, [(s, args.max_heavy) for s in smiles], chunksize=256
-        )
+        keep = pool.starmap(ordinary, [(s, args.max_heavy) for s in smiles], chunksize=256)
     smiles = [s for s, k in zip(smiles, keep) if k]
     if args.sample and args.sample < len(smiles):
         smiles = random.Random(args.seed).sample(smiles, args.sample)

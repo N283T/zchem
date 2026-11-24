@@ -11,6 +11,7 @@ zig build test --summary all -Dinchi=$HOME/ghq/github.com/IUPAC-InChI/InChI
 zig build test-c
 zig build lib -Doptimize=ReleaseSafe && (cd python && uv run pytest)
 zig build test-wasm
+uv run --with ruff ruff check scripts && uv run --with ruff ruff format --check scripts
 ```
 
 `-Dinchi=PATH` (a checkout of IUPAC-InChI/InChI, tag v1.07.5) compiles the

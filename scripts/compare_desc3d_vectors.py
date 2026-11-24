@@ -170,9 +170,7 @@ def parse(cells: list[str], count: int) -> list[float] | None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("smiles", type=Path)
     ap.add_argument("--sample", type=int, default=1500)
     ap.add_argument("--max-heavy", type=int, default=50)
@@ -192,9 +190,7 @@ def main() -> None:
     chosen = choose(args.smiles, args.sample, args.max_heavy, args.seed)
     t0 = time.time()
     with ProcessPoolExecutor(args.jobs) as pool:
-        results = list(
-            pool.map(work, [(i, s, probes) for i, s in enumerate(chosen)], chunksize=8)
-        )
+        results = list(pool.map(work, [(i, s, probes) for i, s in enumerate(chosen)], chunksize=8))
     rd_seconds = time.time() - t0
     ids = [i for i, r in enumerate(results) if r is not None]
     embed_failed = len(chosen) - len(ids)
@@ -208,26 +204,20 @@ def main() -> None:
     out_rows: dict[str, list[str]] = {}
     max_rel: dict[str, float] = {}
 
-    def compare(
-        family: str, k: int, rd: list[float], z: list[float] | None, labels=None
-    ):
+    def compare(family: str, k: int, rd: list[float], z: list[float] | None, labels=None):
         counts.setdefault(family, 0)
         elements.setdefault(family, 0)
         max_rel.setdefault(family, 0.0)
         bad = 0
         if z is None or len(z) != len(rd):
             counts[family] += 1
-            out_rows.setdefault(family, []).append(
-                f"{ids[k]}\t{chosen[ids[k]]}\tmissing\t\t"
-            )
+            out_rows.setdefault(family, []).append(f"{ids[k]}\t{chosen[ids[k]]}\tmissing\t\t")
             return
         for e, (a, b) in enumerate(zip(rd, z)):
             if not close(a, b, args.rtol, args.atol):
                 bad += 1
                 label = labels[e] if labels else str(e)
-                out_rows.setdefault(family, []).append(
-                    f"{ids[k]}\t{chosen[ids[k]]}\t{label}\t{a!r}\t{b!r}"
-                )
+                out_rows.setdefault(family, []).append(f"{ids[k]}\t{chosen[ids[k]]}\t{label}\t{a!r}\t{b!r}")
             elif a != 0 and not (math.isnan(a) or math.isinf(a)):
                 max_rel[family] = max(max_rel[family], abs(a - b) / abs(a))
         if bad:

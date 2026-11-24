@@ -141,9 +141,7 @@ def graph_smiles(
     return "".join(out)
 
 
-def prune(
-    count: int, edges: list[tuple[int, int]]
-) -> tuple[int, list[tuple[int, int]]]:
+def prune(count: int, edges: list[tuple[int, int]]) -> tuple[int, list[tuple[int, int]]]:
     """Removes atoms with fewer than two neighbours until none is left."""
     adj: list[set[int]] = [set() for _ in range(count)]
     for a, b in edges:
@@ -164,9 +162,7 @@ def prune(
     return len(renum), [(renum[a], renum[b]) for a, b in edges if alive[a] and alive[b]]
 
 
-def brick_wall(
-    width: int, height: int, wrap: bool
-) -> tuple[int, list[tuple[int, int]]]:
+def brick_wall(width: int, height: int, wrap: bool) -> tuple[int, list[tuple[int, int]]]:
     """Hexagonal lattice drawn as a brick wall; `wrap` rolls it into a tube."""
     idx = lambda i, j: j * width + i  # noqa: E731
     edges = []
@@ -531,9 +527,7 @@ def run_bounded(cmd: list[str], max_seconds: float, max_rss_gb: float) -> Result
         thread.join()
         proc.returncode = status
         # ru_maxrss is in bytes on macOS and kilobytes on Linux.
-        res.rss_mb = usage.ru_maxrss / (
-            1024 * 1024 if sys.platform == "darwin" else 1024
-        )
+        res.rss_mb = usage.ru_maxrss / (1024 * 1024 if sys.platform == "darwin" else 1024)
         out.seek(0)
         err.seek(0)
         res.stdout = out.read()
@@ -544,9 +538,7 @@ def run_bounded(cmd: list[str], max_seconds: float, max_rss_gb: float) -> Result
             res.status = f"signal {os.WTERMSIG(status)}"
         elif os.WEXITSTATUS(status) != 0:
             first = res.stderr.decode(errors="replace").strip().splitlines()
-            res.status = "error: " + (
-                first[0][:60] if first else f"exit {os.WEXITSTATUS(status)}"
-            )
+            res.status = "error: " + (first[0][:60] if first else f"exit {os.WEXITSTATUS(status)}")
     return res
 
 
@@ -556,14 +548,10 @@ def count_atoms(smiles: str) -> int:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--families", help="comma-separated subset (default: all)")
-    ap.add_argument(
-        "--scale", type=float, default=1.0, help="multiply every size by this factor"
-    )
+    ap.add_argument("--scale", type=float, default=1.0, help="multiply every size by this factor")
     ap.add_argument("--max-seconds", type=float, default=60.0)
     ap.add_argument("--max-rss-gb", type=float, default=4.0)
     ap.add_argument(
@@ -598,14 +586,10 @@ def main() -> None:
         tmp = args.emit or Path(tmp_name)
         tmp.mkdir(parents=True, exist_ok=True)
         if args.markdown:
-            print(
-                "| family | n | atoms | time (s) | exponent | peak RSS (MB) | status |"
-            )
+            print("| family | n | atoms | time (s) | exponent | peak RSS (MB) | status |")
             print("|---|---:|---:|---:|---:|---:|---|")
         else:
-            print(
-                f"{'family':20s} {'n':>7s} {'atoms':>8s} {'time s':>9s} {'exp':>5s} {'RSS MB':>9s}  status"
-            )
+            print(f"{'family':20s} {'n':>7s} {'atoms':>8s} {'time s':>9s} {'exp':>5s} {'RSS MB':>9s}  status")
         # The first run of a binary pays for loading it; keep that out of the table.
         warm = tmp / "warmup.smi"
         warm.write_text("C\n")
@@ -626,16 +610,9 @@ def main() -> None:
                 path.write_text(smiles + "\n")
                 if args.emit:
                     continue
-                res = run_bounded(
-                    [args.zchem, "canon", str(path)], args.max_seconds, args.max_rss_gb
-                )
+                res = run_bounded([args.zchem, "canon", str(path)], args.max_seconds, args.max_rss_gb)
                 exponent = ""
-                if (
-                    res.status == "ok"
-                    and prev
-                    and res.seconds > 0.02
-                    and prev[1] > 0.02
-                ):
+                if res.status == "ok" and prev and res.seconds > 0.02 and prev[1] > 0.02:
                     exponent = f"{math.log(res.seconds / prev[1]) / math.log(atoms / prev[0]):.2f}"
                 status = res.status
                 if status == "ok" and seeds:
@@ -654,9 +631,7 @@ def main() -> None:
                             args.max_rss_gb,
                         )
                         if shuffled.status != "ok" or again.status != "ok":
-                            status = (
-                                f"shuffle {seed}: {shuffled.status} / {again.status}"
-                            )
+                            status = f"shuffle {seed}: {shuffled.status} / {again.status}"
                             break
                         if again.stdout != canonical:
                             status = f"ORDER-DEPENDENT (seed {seed})"
@@ -666,9 +641,7 @@ def main() -> None:
                 if not status.startswith("ok"):
                     failures += 1
                 if args.markdown:
-                    print(
-                        f"| {name} | {n} | {atoms} | {res.seconds:.3f} | {exponent} | {res.rss_mb:.0f} | {status} |"
-                    )
+                    print(f"| {name} | {n} | {atoms} | {res.seconds:.3f} | {exponent} | {res.rss_mb:.0f} | {status} |")
                 else:
                     print(
                         f"{name:20s} {n:7d} {atoms:8d} {res.seconds:9.3f} {exponent:>5s} {res.rss_mb:9.0f}  {status}",

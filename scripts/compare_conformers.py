@@ -36,7 +36,6 @@ from collections import defaultdict
 import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, rdMolAlign, rdMolTransforms
-from rdkit.ForceField import rdForceField
 from rdkit.ML.Cluster import Butina
 
 RDLogger.DisableLog("rdApp.*")
@@ -72,9 +71,7 @@ def embed(item):
     ps.randomSeed = 7
     if AllChem.EmbedMolecule(m, ps) != 0:
         return None
-    if not AllChem.MMFFHasAllMoleculeParams(m) or not AllChem.UFFHasAllMoleculeParams(
-        m
-    ):
+    if not AllChem.MMFFHasAllMoleculeParams(m) or not AllChem.UFFHasAllMoleculeParams(m):
         return None
     m.SetProp("_Name", name)
     return m
@@ -111,9 +108,7 @@ def table(text):
 def rd_field(mol, kind):
     if kind == "uff":
         return AllChem.UFFGetMoleculeForceField(mol)
-    return AllChem.MMFFGetMoleculeForceField(
-        mol, AllChem.MMFFGetMoleculeProperties(mol)
-    )
+    return AllChem.MMFFGetMoleculeForceField(mol, AllChem.MMFFGetMoleculeProperties(mol))
 
 
 def wrap(a):
@@ -131,12 +126,7 @@ def quantity(conf, spec, origin):
         return (
             rdMolTransforms.GetBondLength(conf, a[0], a[1])
             if False
-            else float(
-                np.linalg.norm(
-                    np.array(conf.GetAtomPosition(a[0]))
-                    - np.array(conf.GetAtomPosition(a[1]))
-                )
-            )
+            else float(np.linalg.norm(np.array(conf.GetAtomPosition(a[0])) - np.array(conf.GetAtomPosition(a[1]))))
         )
     if t == "angle":
         return rdMolTransforms.GetAngleDeg(conf, *a)
@@ -152,11 +142,7 @@ def random_spec(mol, kind_name, rng, relative):
     conf = mol.GetConformer()
     if kind_name == "distance":
         i, j = rng.sample(range(n), 2)
-        d = float(
-            np.linalg.norm(
-                np.array(conf.GetAtomPosition(i)) - np.array(conf.GetAtomPosition(j))
-            )
-        )
+        d = float(np.linalg.norm(np.array(conf.GetAtomPosition(i)) - np.array(conf.GetAtomPosition(j))))
         delta = rng.choice([-0.5, -0.3, 0.3, 0.6])
         lo, hi = (delta, delta) if relative else (max(d + delta, 0.5),) * 2
         return (
@@ -212,17 +198,11 @@ def zchem_args(spec, relative):
     t, a, lo, hi, k, _ = spec
     j = lambda xs: ",".join(map(str, xs))
     if t == "distance":
-        return ["--distance", f"{j(a)},{lo},{hi},{k}"] + (
-            ["--relative"] if relative else []
-        )
+        return ["--distance", f"{j(a)},{lo},{hi},{k}"] + (["--relative"] if relative else [])
     if t == "angle":
-        return ["--angle", f"{j(a)},{lo},{hi},{k}"] + (
-            ["--relative"] if relative else []
-        )
+        return ["--angle", f"{j(a)},{lo},{hi},{k}"] + (["--relative"] if relative else [])
     if t == "torsion":
-        return ["--torsion", f"{j(a)},{lo},{hi},{k}"] + (
-            ["--relative"] if relative else []
-        )
+        return ["--torsion", f"{j(a)},{lo},{hi},{k}"] + (["--relative"] if relative else [])
     if t == "position":
         return ["--position", f"{a[0]},{hi},{k}"]
     return ["--fixed", j(a)]
@@ -283,14 +263,8 @@ def part_constraints(zchem, mols, tmp, rng, report):
                 add_rdkit_constraint(ff, kind, spec, relative)
                 ff.Initialize()
                 e0 = ff.CalcEnergy()
-                stats[(kind, ctype)]["e_start"].append(
-                    abs(e0 - float(z["energy_start"]))
-                )
-                origin = (
-                    np.array(m0.GetConformer().GetAtomPosition(spec[1][0]))
-                    if ctype == "position"
-                    else None
-                )
+                stats[(kind, ctype)]["e_start"].append(abs(e0 - float(z["energy_start"])))
+                origin = np.array(m0.GetConformer().GetAtomPosition(spec[1][0])) if ctype == "position" else None
                 # energy at zchem's minimized coordinates
                 zm = next(Chem.SDMolSupplier(out, removeHs=False, sanitize=True))
                 pos = [float(x) for p in zm.GetConformer().GetPositions() for x in p]
@@ -301,7 +275,7 @@ def part_constraints(zchem, mols, tmp, rng, report):
                 ff2 = rd_field(rm, kind)
                 add_rdkit_constraint(ff2, kind, spec, relative)
                 ff2.Initialize()
-                conv = ff2.Minimize(maxIts=3000, forceTol=1e-4)
+                ff2.Minimize(maxIts=3000, forceTol=1e-4)
                 rq = quantity(rm.GetConformer(), spec, origin)
                 zq = quantity(zm.GetConformer(), spec, origin)
                 if ctype in ("distance", "angle", "torsion"):
@@ -316,7 +290,7 @@ def part_constraints(zchem, mols, tmp, rng, report):
                     stats[(kind, ctype)]["q_zchem"].append(max(zq - spec[5], 0.0))
                     stats[(kind, ctype)]["q_rdkit"].append(max(rq - spec[5], 0.0))
                 else:
-                    moved = lambda a, b: max(
+                    moved = lambda a, b, spec=spec: max(
                         float(
                             np.linalg.norm(
                                 np.array(a.GetConformer().GetAtomPosition(i))
@@ -331,7 +305,24 @@ def part_constraints(zchem, mols, tmp, rng, report):
                 stats[(kind, ctype)]["e_min_diff"].append(float(z["energy_end"]) - ff2.CalcEnergy())
                 q_z = stats[(kind, ctype)]["q_zchem"][-1]
                 if abs(e1 - float(z["energy_end"])) > 1e-2 or q_z > 1.0 + 20 * (ctype == "distance"):
-                    worst.append((kind, ctype, mi, mol.GetProp("_Name"), spec[:4], relative, "e_end rdkit/zchem", e1, float(z["energy_end"]), "q", q_z, "converged", z["converged"], z["iterations"]))
+                    worst.append(
+                        (
+                            kind,
+                            ctype,
+                            mi,
+                            mol.GetProp("_Name"),
+                            spec[:4],
+                            relative,
+                            "e_end rdkit/zchem",
+                            e1,
+                            float(z["energy_end"]),
+                            "q",
+                            q_z,
+                            "converged",
+                            z["converged"],
+                            z["iterations"],
+                        )
+                    )
                 if abs(e0 - float(z["energy_start"])) > 1e-3:
                     worst.append((kind, ctype, mi, e0, float(z["energy_start"])))
     report.append(
@@ -374,7 +365,7 @@ def part_lbfgs(zchem, mols, tmp, report):
     pre = os.path.join(tmp, "l_uff.sdf")
     out, _ = run(zchem, "uff", "--optimize", inp)
     open(pre, "w").write(out)
-    for kind, label, inp in (
+    for kind, label, start in (
         ("mmff94", "raw start", inp),
         ("uff", "raw start", inp),
         ("mmff94", "UFF-optimized start", pre),
@@ -383,7 +374,7 @@ def part_lbfgs(zchem, mols, tmp, report):
             zchem,
             "conformers",
             "constrain",
-            inp,
+            start,
             "--force-field",
             kind,
             "--minimize",
@@ -394,7 +385,7 @@ def part_lbfgs(zchem, mols, tmp, report):
             zchem,
             "conformers",
             "constrain",
-            inp,
+            start,
             "--force-field",
             kind,
             "--lbfgs",
@@ -440,17 +431,11 @@ def part_lbfgs(zchem, mols, tmp, report):
 
 
 def rotatable_quartets(mol, rng, count):
-    patt = Chem.MolFromSmarts(
-        "[!$([NH]!@C(=O))&!D1&!$(*#*)]-&!@[!$([NH]!@C(=O))&!D1&!$(*#*)]"
-    )
+    patt = Chem.MolFromSmarts("[!$([NH]!@C(=O))&!D1&!$(*#*)]-&!@[!$([NH]!@C(=O))&!D1&!$(*#*)]")
     out = []
     for j, k in mol.GetSubstructMatches(patt):
-        a = [
-            x.GetIdx() for x in mol.GetAtomWithIdx(j).GetNeighbors() if x.GetIdx() != k
-        ]
-        d = [
-            x.GetIdx() for x in mol.GetAtomWithIdx(k).GetNeighbors() if x.GetIdx() != j
-        ]
+        a = [x.GetIdx() for x in mol.GetAtomWithIdx(j).GetNeighbors() if x.GetIdx() != k]
+        d = [x.GetIdx() for x in mol.GetAtomWithIdx(k).GetNeighbors() if x.GetIdx() != j]
         if a and d:
             out.append((rng.choice(a), j, k, rng.choice(d)))
     rng.shuffle(out)
@@ -527,7 +512,6 @@ def part_scan(zchem, mols, tmp, rng, report, count):
         t_r += time.time() - t
         ez = np.array([float(r["energy"]) for r in rows])
         cz = np.array([int(r["converged"]) for r in rows]).astype(bool)
-        az = np.array([float(r["achieved"]) for r in rows])
         both = cz & cr
         rz, rr = ez - ez.min(), er - er.min()
         # relative energies are only comparable when both found the same minimum point
@@ -551,9 +535,7 @@ def part_scan(zchem, mols, tmp, rng, report, count):
     report.append(
         f"  profiles within 0.1 kcal/mol where both converged: {ok}/{len(cases)}; median max |diff| {np.median(md):.4f}, 90th percentile {np.percentile(md, 90):.4f}"
     )
-    report.append(
-        f"  wall time of all scans: zchem {t_z:.1f} s (process starts included), RDKit {t_r:.1f} s"
-    )
+    report.append(f"  wall time of all scans: zchem {t_z:.1f} s (process starts included), RDKit {t_r:.1f} s")
     for b in bad[:12]:
         report.append(f"  not matching: {b}")
 
@@ -577,18 +559,16 @@ def part_rms(zchem, mols, tmp, report, nconf=8):
             continue
         res = AllChem.MMFFOptimizeMoleculeConfs(mh, maxIters=2000)
         w = Chem.SDWriter(os.path.join(tmp, "r_in.sdf"))
-        for cid, (conv, e) in zip(cids, res):
+        for cid, (_conv, e) in zip(cids, res):
             mh.SetProp("ENERGY", f"{e:.6f}")
             mh.SetProp("_Name", "m")
             w.write(mh, confId=cid)
         w.close()
         inp = os.path.join(tmp, "r_in.sdf")
-        sup = [x for x in Chem.SDMolSupplier(inp, removeHs=False)]
+        sup = list(Chem.SDMolSupplier(inp, removeHs=False))
         energies = np.array([float(x.GetProp("ENERGY")) for x in sup])
         mat = os.path.join(tmp, "r_mat.tsv")
-        stdout, _ = run(
-            zchem, "conformers", "cluster", inp, "--rms", 1.0, "--matrix", mat
-        )
+        stdout, _ = run(zchem, "conformers", "cluster", inp, "--rms", 1.0, "--matrix", mat)
         rows = table(stdout)
         n = len(sup)
         zm = {}
@@ -608,9 +588,7 @@ def part_rms(zchem, mols, tmp, report, nconf=8):
                     bad.append((m.GetProp("_Name"), i, j, rd, zm[(i, j)]))
                 n_pairs += 1
                 dists.append(zm[(i, j)])
-        rd_clusters = Butina.ClusterData(
-            dists, n, 1.0, isDistData=True, reordering=False
-        )
+        rd_clusters = Butina.ClusterData(dists, n, 1.0, isDistData=True, reordering=False)
         rd_sets = sorted(tuple(sorted(c)) for c in rd_clusters)
         by_cluster = defaultdict(list)
         for r in rows:
@@ -626,9 +604,7 @@ def part_rms(zchem, mols, tmp, report, nconf=8):
             rep = [
                 int(r["conformer"]) - 1
                 for r in rows
-                if r["cluster"] == r["cluster"]
-                and r["representative"] == "1"
-                and int(r["conformer"]) - 1 in c
+                if r["cluster"] == r["cluster"] and r["representative"] == "1" and int(r["conformer"]) - 1 in c
             ]
             if rep != [min(c, key=lambda i: (energies[i], i))]:
                 bad.append((m.GetProp("_Name"), "representative", c, rep))
@@ -690,9 +666,7 @@ def main():
             big = sorted(mols, key=lambda m: -m.GetNumAtoms())[:60]
             part_lbfgs(args.zchem, mols[: args.n_lbfgs] + big, tmp, report)
         if "scan" in parts:
-            part_scan(
-                args.zchem, mols[: args.n_scan * 3], tmp, rng, report, args.n_scan
-            )
+            part_scan(args.zchem, mols[: args.n_scan * 3], tmp, rng, report, args.n_scan)
         if "rms" in parts:
             part_rms(args.zchem, mols[: args.n_rms], tmp, report)
     print("\n".join(report))

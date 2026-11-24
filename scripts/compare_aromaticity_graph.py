@@ -189,9 +189,7 @@ def kekule_dependent(m, model, tries=24):
             Chem.SetAromaticity(mm, model)
         except Exception:
             continue
-        seen.add(
-            frozenset(order[a.GetIdx()] for a in mm.GetAtoms() if a.GetIsAromatic())
-        )
+        seen.add(frozenset(order[a.GetIdx()] for a in mm.GetAtoms() if a.GetIsAromatic()))
         if len(seen) > 1:
             return True
     return False
@@ -204,9 +202,7 @@ def check_aromaticity(zchem, mols, text, rings_z, report):
         for i, (_, m) in enumerate(mols)
         if {frozenset(r) for r in m.GetRingInfo().AtomRings()} != rings_z.get(i, set())
     )
-    print(
-        f"molecules whose RDKit SSSR differs from zchem's relevant cycles: {n_ring_set}"
-    )
+    print(f"molecules whose RDKit SSSR differs from zchem's relevant cycles: {n_ring_set}")
     report["ring_set_differs"] = n_ring_set
     for name, model in MODELS.items():
         rows, err = run(zchem, ["aromaticity", "--model", name, "--flags"], text)
@@ -226,18 +222,10 @@ def check_aromaticity(zchem, mols, text, rings_z, report):
                 c["rdkit_failed"] += 1
                 continue
             ra = {a.GetIdx() for a in mm.GetAtoms() if a.GetIsAromatic()}
-            rb = {
-                tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx())))
-                for b in mm.GetBonds()
-                if b.GetIsAromatic()
-            }
+            rb = {tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in mm.GetBonds() if b.GetIsAromatic()}
             fa, fb = z[i]
             za = set() if fa == "-" else {int(x) for x in fa.split(",")}
-            zb = (
-                set()
-                if fb == "-"
-                else {tuple(int(y) for y in x.split("-")) for x in fb.split(",")}
-            )
+            zb = set() if fb == "-" else {tuple(int(y) for y in x.split("-")) for x in fb.split(",")}
             if ra == za and rb == zb:
                 c["equal"] += 1
                 continue
@@ -255,9 +243,7 @@ def check_aromaticity(zchem, mols, text, rings_z, report):
             c[kind] += 1
             examples.setdefault(kind, []).append((smi, sorted(ra ^ za)))
         total = sum(c.values())
-        print(
-            f"{name:7s} n={total} " + " ".join(f"{k}={v}" for k, v in sorted(c.items()))
-        )
+        print(f"{name:7s} n={total} " + " ".join(f"{k}={v}" for k, v in sorted(c.items())))
         for kind, ex in examples.items():
             if kind != "other":
                 continue
@@ -296,12 +282,11 @@ def check_distances(zchem, mols, text, report):
 
 
 def check_3d(zchem, mols, count, seed, report):
-    sub = mols[:count]
     ok = []
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "conf.sdf")
         w = Chem.SDWriter(path)
-        for i, (smi, m) in enumerate(mols):
+        for _smi, m in mols:
             if len(ok) >= count:
                 break
             mh = Chem.AddHs(m)
@@ -334,7 +319,7 @@ def check_shortest(zchem, mols, text, report):
     rows, _ = run(zchem, ["graph", "paths", "--mode", "shortest"], text)
     z = by_name(rows)
     bad = n_paths = 0
-    for i, (smi, m) in enumerate(mols):
+    for i, (_smi, m) in enumerate(mols):
         f = z.get(i)
         if f is None:
             bad += 1
@@ -345,9 +330,7 @@ def check_shortest(zchem, mols, text, report):
             zp = [int(x) for x in atoms.split(",")] if atoms else []
             rp = list(Chem.GetShortestPath(m, a, b))
             n_paths += 1
-            valid = len(set(zp)) == len(zp) and all(
-                m.GetBondBetweenAtoms(x, y) is not None for x, y in zip(zp, zp[1:])
-            )
+            valid = len(set(zp)) == len(zp) and all(m.GetBondBetweenAtoms(x, y) is not None for x, y in zip(zp, zp[1:]))
             if zp:
                 valid = valid and zp[0] == a and zp[-1] == b
             if len(zp) != len(rp) or not valid:
@@ -382,24 +365,17 @@ def rd_pairs(m, bonds):
 def check_paths(zchem, mols, text, lengths, sub_lengths, report):
     print("\n== b) paths, subgraphs, environments")
     for n in lengths:
-        rows, _ = run(
-            zchem, ["graph", "paths", "--bond-atoms", "--length", str(n)], text
-        )
+        rows, _ = run(zchem, ["graph", "paths", "--bond-atoms", "--length", str(n)], text)
         z = by_name(rows)
         bad = 0
         for i, (smi, m) in enumerate(mols):
             f = z.get(i)
-            rd = {
-                rd_pairs(m, p)
-                for p in Chem.FindAllPathsOfLengthN(m, n, useBonds=True, useHs=False)
-            }
+            rd = {rd_pairs(m, p) for p in Chem.FindAllPathsOfLengthN(m, n, useBonds=True, useHs=False)}
             zs = set(bondsets(f[1])) if f and len(f) > 1 else set()
             if f is None or int(f[0]) != len(zs) or rd != zs:
                 bad += 1
                 if bad <= 2:
-                    print(
-                        f"    paths N={n} differ: {smi} rdkit={len(rd)} zchem={len(zs)}"
-                    )
+                    print(f"    paths N={n} differ: {smi} rdkit={len(rd)} zchem={len(zs)}")
         print(f"paths N={n}    n={len(mols)} mismatch={bad}")
         report[f"paths_{n}"] = bad
     small = [(s, m) for s, m in mols if m.GetNumAtoms() <= 30]
@@ -428,23 +404,16 @@ def check_paths(zchem, mols, text, lengths, sub_lengths, report):
         bad = ubad = 0
         for i, (smi, m) in enumerate(small):
             f = z.get(i)
-            rd = {
-                rd_pairs(m, p)
-                for p in Chem.FindAllSubgraphsOfLengthN(m, n, useHs=False)
-            }
+            rd = {rd_pairs(m, p) for p in Chem.FindAllSubgraphsOfLengthN(m, n, useHs=False)}
             zs = set(bondsets(f[1])) if f and len(f) > 1 else set()
             if f is None or int(f[0]) != len(zs) or rd != zs:
                 bad += 1
                 if bad <= 2:
-                    print(
-                        f"    subgraphs N={n} differ: {smi} rdkit={len(rd)} zchem={len(zs)}"
-                    )
+                    print(f"    subgraphs N={n} differ: {smi} rdkit={len(rd)} zchem={len(zs)}")
             ru = len(Chem.FindUniqueSubgraphsOfLengthN(m, n, useHs=False, useBO=True))
             if int(uz[i][0]) != ru:
                 ubad += 1
-        print(
-            f"subgraphs N={n} n={len(small)} mismatch={bad}   unique-count mismatch={ubad}"
-        )
+        print(f"subgraphs N={n} n={len(small)} mismatch={bad}   unique-count mismatch={ubad}")
         report[f"subgraphs_{n}"] = bad
         report[f"unique_{n}"] = ubad
     for r in (1, 2, 3):
@@ -455,13 +424,11 @@ def check_paths(zchem, mols, text, lengths, sub_lengths, report):
         )
         z = by_name(rows)
         bad = 0
-        for i, (smi, m) in enumerate(small):
+        for i, (_smi, m) in enumerate(small):
             envs = {}
             for item in z[i][1].split(";"):
                 a, _, bs = item.partition(":")
-                envs[int(a)] = (
-                    frozenset(pair(x) for x in bs.split(",")) if bs else frozenset()
-                )
+                envs[int(a)] = frozenset(pair(x) for x in bs.split(",")) if bs else frozenset()
             for a in range(m.GetNumAtoms()):
                 rd = rd_pairs(m, Chem.FindAtomEnvironmentOfRadiusN(m, r, a))
                 if rd != envs.get(a):
@@ -495,9 +462,7 @@ def check_symmetry(zchem, mols, text, report):
                 other += 1
             if len(examples) < 5:
                 examples.append(smi)
-    print(
-        f"classes      n={len(mols)} same={same} zchem_finer={finer} zchem_coarser={coarser} crossing={other}"
-    )
+    print(f"classes      n={len(mols)} same={same} zchem_finer={finer} zchem_coarser={coarser} crossing={other}")
     for e in examples:
         print(f"    differs: {e}")
     report["sym_same"] = same
@@ -520,15 +485,13 @@ def check_symmetry(zchem, mols, text, report):
             if shown < 5:
                 shown += 1
                 print(f"    automorphisms differ: {smi} rdkit={rd} zchem={count}")
-    print(
-        f"automorphisms n={len(mols)} equal={equal} differ={differ} skipped(cap)={skipped}"
-    )
+    print(f"automorphisms n={len(mols)} equal={equal} differ={differ} skipped(cap)={skipped}")
     report["aut_differ"] = differ
 
     # Orbits refine the classes (a consistency check of zchem against itself).
     srows, _ = run(zchem, ["graph", "symmetry", "--no-stereo"], text)
     sz = by_name(srows)
-    for i, (smi, m) in enumerate(mols):
+    for i, (_smi, _m) in enumerate(mols):
         if z[i][1] == "0":
             continue
         orbit = [int(x) for x in z[i][2].split()]
@@ -537,16 +500,12 @@ def check_symmetry(zchem, mols, text, report):
             if cls[a] != cls[o]:
                 orbit_bad += 1
                 break
-    print(
-        f"orbits       merging atoms of different classes (hydrogen counts, as in a mol-as-query match): {orbit_bad}"
-    )
+    print(f"orbits       merging atoms of different classes (hydrogen counts, as in a mol-as-query match): {orbit_bad}")
     report["orbit_bad"] = orbit_bad
 
 
 def main():
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("smiles")
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--max-heavy", type=int, default=60)
@@ -569,11 +528,7 @@ def main():
     if "a" in parts:
         rows, _ = run(args.zchem, ["graph", "rings"], text)
         check_aromaticity(args.zchem, mols, text, ring_sets(rows), report)
-    gmols = (
-        mols
-        if len(mols) <= args.graph_sample
-        else random.Random(args.seed).sample(mols, args.graph_sample)
-    )
+    gmols = mols if len(mols) <= args.graph_sample else random.Random(args.seed).sample(mols, args.graph_sample)
     gmols = sorted(gmols, key=lambda t: t[0])
     gtext = smi_text(gmols)
     if "b" in parts:

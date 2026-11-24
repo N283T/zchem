@@ -142,11 +142,7 @@ def field(record: str, name: str) -> str | None:
 
 def cip_labels(mol: Chem.Mol) -> tuple[dict[int, str], dict[tuple[int, int], str]]:
     Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
-    atoms = {
-        a.GetIdx(): a.GetProp("_CIPCode")
-        for a in mol.GetAtoms()
-        if a.HasProp("_CIPCode")
-    }
+    atoms = {a.GetIdx(): a.GetProp("_CIPCode") for a in mol.GetAtoms() if a.HasProp("_CIPCode")}
     bonds = {}
     for b in mol.GetBonds():
         st = b.GetStereo()
@@ -157,17 +153,13 @@ def cip_labels(mol: Chem.Mol) -> tuple[dict[int, str], dict[tuple[int, int], str
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("smiles", type=Path)
     ap.add_argument("--sample", type=int, default=2000)
     ap.add_argument("--max-heavy", type=int, default=50)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--tol", type=float, default=1e-4)
-    ap.add_argument(
-        "--multi", type=int, default=200, help="molecules for the conformer-set checks"
-    )
+    ap.add_argument("--multi", type=int, default=200, help="molecules for the conformer-set checks")
     ap.add_argument("--conformers", type=int, default=10)
     ap.add_argument("--prune", type=float, default=0.5)
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
@@ -178,9 +170,7 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
 
     chosen = choose(args.smiles, args.sample, args.max_heavy, args.seed)
-    (args.out / "sample.smi").write_text(
-        "".join(f"{s}\t{i}\n" for i, (s, _) in enumerate(chosen))
-    )
+    (args.out / "sample.smi").write_text("".join(f"{s}\t{i}\n" for i, (s, _) in enumerate(chosen)))
 
     # RDKit conformers, written and read back.
     t0 = time.time()
@@ -218,20 +208,15 @@ def main() -> None:
         rd_rms["best_heavy"].append(rdMolAlign.GetBestRMS(Chem.Mol(hb), ha))
         rd_rms["inplace_heavy"].append(rdMolAlign.CalcRMS(Chem.Mol(hb), ha))
         n = ma.GetNumAtoms()
-        rd_rms["identity_all"].append(
-            rdMolAlign.AlignMol(Chem.Mol(mb), ma, atomMap=[(k, k) for k in range(n)])
-        )
+        rd_rms["identity_all"].append(rdMolAlign.AlignMol(Chem.Mol(mb), ma, atomMap=[(k, k) for k in range(n)]))
         heavy = [(k, k) for k in range(n) if ma.GetAtomWithIdx(k).GetAtomicNum() != 1]
-        rd_rms["identity_heavy"].append(
-            rdMolAlign.AlignMol(Chem.Mol(mb), ma, atomMap=heavy)
-        )
+        rd_rms["identity_heavy"].append(rdMolAlign.AlignMol(Chem.Mol(mb), ma, atomMap=heavy))
 
     # zchem's.
     t0 = time.time()
     z_desc = read_table(run_zchem(args.zchem, ["desc3d", str(a_path)]))[1:]
     z_rms = {
-        k: read_table(run_zchem(args.zchem, ["rms", *opts, str(a_path), str(b_path)]))
-        for k, opts in RMS_KINDS.items()
+        k: read_table(run_zchem(args.zchem, ["rms", *opts, str(a_path), str(b_path)])) for k, opts in RMS_KINDS.items()
     }
     z_seconds = time.time() - t0
 
@@ -260,7 +245,7 @@ def main() -> None:
     # Hydrogens placed on heavy-atom coordinates.
     heavy_blocks: list[str] = []
     rd_h: list[Chem.Mol] = []
-    for j, ba in enumerate(blocks_a):
+    for _j, ba in enumerate(blocks_a):
         m = Chem.MolFromMolBlock(ba)
         heavy_blocks.append(Chem.MolToMolBlock(m))
         rd_h.append(Chem.AddHs(Chem.MolFromMolBlock(heavy_blocks[-1]), addCoords=True))
@@ -271,28 +256,18 @@ def main() -> None:
     counts["h_coords"] = 0
     h_max = 0.0
     for j, i in enumerate(ids):
-        zm = (
-            Chem.MolFromMolBlock(z_h[j], removeHs=False, sanitize=False)
-            if j < len(z_h)
-            else None
-        )
+        zm = Chem.MolFromMolBlock(z_h[j], removeHs=False, sanitize=False) if j < len(z_h) else None
         rm = rd_h[j]
         if (
             zm is None
             or zm.GetNumAtoms() != rm.GetNumAtoms()
-            or any(
-                a.GetAtomicNum() != b.GetAtomicNum()
-                for a, b in zip(zm.GetAtoms(), rm.GetAtoms())
-            )
+            or any(a.GetAtomicNum() != b.GetAtomicNum() for a, b in zip(zm.GetAtoms(), rm.GetAtoms()))
         ):
             report("h_layout", f"{i}\t{chosen[i][0]}")
             continue
         zc = zm.GetConformer()
         rc = rm.GetConformer()
-        dev = max(
-            (zc.GetAtomPosition(k) - rc.GetAtomPosition(k)).Length()
-            for k in range(rm.GetNumAtoms())
-        )
+        dev = max((zc.GetAtomPosition(k) - rc.GetAtomPosition(k)).Length() for k in range(rm.GetNumAtoms()))
         h_max = max(h_max, dev)
         if dev > 1e-3:
             report("h_coords", f"{i}\t{chosen[i][0]}\t{dev:.5f}")
@@ -347,32 +322,18 @@ def main() -> None:
                 report("stereo_changed", f"{i}\t{multi[i][0]}\t{c + 1}\tunreadable")
                 continue
             atoms, bonds = cip_labels(m)
-            bad = [
-                f"{a}:{lab}>{atoms.get(a, '-')}"
-                for a, lab in in_atoms.items()
-                if atoms.get(a) != lab
-            ]
-            bad += [
-                f"{b[0]}-{b[1]}:{lab}>{bonds.get(b, '-')}"
-                for b, lab in in_bonds.items()
-                if bonds.get(b) != lab
-            ]
+            bad = [f"{a}:{lab}>{atoms.get(a, '-')}" for a, lab in in_atoms.items() if atoms.get(a) != lab]
+            bad += [f"{b[0]}-{b[1]}:{lab}>{bonds.get(b, '-')}" for b, lab in in_bonds.items() if bonds.get(b) != lab]
             if bad:
-                report(
-                    "stereo_changed", f"{i}\t{multi[i][0]}\t{c + 1}\t{' '.join(bad)}"
-                )
+                report("stereo_changed", f"{i}\t{multi[i][0]}\t{c + 1}\t{' '.join(bad)}")
 
     for name, lines in rows.items():
         (args.out / f"{name}.tsv").write_text("\n".join(lines) + "\n")
     print(f"molecules {len(chosen)}  rdkit_embedded {len(ids)}  rdkit_failed {rd_fail}")
-    print(
-        f"seconds  rdkit_embed {rd_seconds:.1f}  zchem_desc_rms {z_seconds:.1f}  zchem_multi {multi_seconds:.1f}"
-    )
+    print(f"seconds  rdkit_embed {rd_seconds:.1f}  zchem_desc_rms {z_seconds:.1f}  zchem_multi {multi_seconds:.1f}")
     print("descriptors  " + "  ".join(f"{n} {counts[n]}" for n, _ in DESCRIPTORS))
     print("rms  " + "  ".join(f"{k} {counts[k]}" for k in RMS_KINDS))
-    print(
-        f"addhs  h_layout {counts['h_layout']}  h_coords {counts['h_coords']}  max_deviation {h_max:.5f}"
-    )
+    print(f"addhs  h_layout {counts['h_layout']}  h_coords {counts['h_coords']}  max_deviation {h_max:.5f}")
     print(
         f"multi  molecules {len(multi)}  conformers {n_conf}  several {several}  "
         f"nondeterministic {counts['nondeterministic']}  prune_violations {counts['prune_violations']}  "

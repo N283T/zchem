@@ -97,7 +97,7 @@ def skeleton(mol: Chem.Mol | None) -> str | None:
 def strip_stereo(key: str | None) -> str | None:
     if key is None:
         return None
-    return "/".join(p for p in key.split("/") if not p[:1] in {"b", "t", "m", "s"})
+    return "/".join(p for p in key.split("/") if p[:1] not in {"b", "t", "m", "s"})
 
 
 def select(path: Path, n: int, n_charged: int, seed: int, max_heavy: int) -> list[str]:
@@ -113,10 +113,7 @@ def select(path: Path, n: int, n_charged: int, seed: int, max_heavy: int) -> lis
             mol = Chem.MolFromSmiles(parts[0])
             if mol is None or mol.GetNumAtoms() < 2 or mol.GetNumAtoms() > max_heavy:
                 continue
-            if any(
-                a.GetAtomicNum() not in ALLOWED or a.GetNumRadicalElectrons()
-                for a in mol.GetAtoms()
-            ):
+            if any(a.GetAtomicNum() not in ALLOWED or a.GetNumRadicalElectrons() for a in mol.GetAtoms()):
                 continue
             if any(a.GetFormalCharge() for a in mol.GetAtoms()):
                 charged.append(parts[0])
@@ -179,9 +176,7 @@ def prepare(job: tuple[int, str, int, int]) -> dict:
         "pdb_conect": Chem.MolToPDBBlock(mh, flavor=8),
         # Flavor 2 still lists the bonds of higher order; drop those too.
         "pdb_bare": "".join(
-            line
-            for line in Chem.MolToPDBBlock(mh, flavor=2).splitlines(keepends=True)
-            if not line.startswith("CONECT")
+            line for line in Chem.MolToPDBBlock(mh, flavor=2).splitlines(keepends=True) if not line.startswith("CONECT")
         ),
         "molblock": Chem.MolToMolBlock(mh),
         "rd": rd,
@@ -198,12 +193,8 @@ def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
     return proc
 
 
-def zchem_read(
-    zchem: str, fmt: str, path: Path, extra: list[str] | None = None
-) -> tuple[dict[str, str], list[str]]:
-    proc = run(
-        [zchem, "convert", "--in", fmt, "--out", "smi", *(extra or []), str(path)]
-    )
+def zchem_read(zchem: str, fmt: str, path: Path, extra: list[str] | None = None) -> tuple[dict[str, str], list[str]]:
+    proc = run([zchem, "convert", "--in", fmt, "--out", "smi", *(extra or []), str(path)])
     out: dict[str, str] = {}
     for line in proc.stdout.splitlines():
         smi, _, name = line.partition("\t")
@@ -237,9 +228,7 @@ def openbabel_mol2(sdf: Path, mol2: Path) -> bool:
     return proc.returncode == 0 and mol2.exists()
 
 
-def judge(
-    records: list[dict], smiles: dict[str, str], skels: dict[str, str | None]
-) -> dict[str, str | None]:
+def judge(records: list[dict], smiles: dict[str, str], skels: dict[str, str | None]) -> dict[str, str | None]:
     """InChI of zchem's reading of each record, by name; None when zchem
     failed. Fills `skels` with the skeleton of each reading."""
     out: dict[str, str | None] = {}
@@ -252,9 +241,7 @@ def judge(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("smiles", type=Path)
     ap.add_argument("--sample", type=int, default=3000)
     ap.add_argument("--charged", type=int, default=1000)
@@ -280,9 +267,7 @@ def main() -> None:
         prepared = pool.map(prepare, jobs, chunksize=8)
     records = [r for r in prepared if not r.get("embed_fail")]
     n_charged = sum(1 for r in records if any(c in r["smiles"] for c in "+-"))
-    print(
-        f"molecules: {len(records)} ({n_charged} charged), embed_fail: {len(prepared) - len(records)}"
-    )
+    print(f"molecules: {len(records)} ({n_charged} charged), embed_fail: {len(prepared) - len(records)}")
 
     # XYZ: one file per net charge.
     zchem_xyz: dict[str, str] = {}
@@ -337,9 +322,7 @@ def main() -> None:
         else:
             print("Open Babel could not be run; mol2_ob skipped")
 
-    print(
-        f"{'format':<11} {'n':>6} {'fail':>6} {'diff':>6} {'diff_const':>11} {'resonance':>10} {'diff_stereo':>12}"
-    )
+    print(f"{'format':<11} {'n':>6} {'fail':>6} {'diff':>6} {'diff_const':>11} {'resonance':>10} {'diff_stereo':>12}")
     examples: dict[str, list[str]] = {}
     for key, res in results.items():
         c: Counter[str] = Counter()
@@ -347,23 +330,15 @@ def main() -> None:
             got = res.get(r["name"])
             if got is None:
                 c["fail"] += 1
-                examples.setdefault(f"{key}_fail", []).append(
-                    f"{r['name']}\t{r['smiles']}\t{r.get('rd_error', '')}"
-                )
+                examples.setdefault(f"{key}_fail", []).append(f"{r['name']}\t{r['smiles']}\t{r.get('rd_error', '')}")
             elif got != r["ref"]:
                 c["diff"] += 1
-                kind = (
-                    "diff_const"
-                    if strip_stereo(got) != strip_stereo(r["ref"])
-                    else "diff_stereo"
-                )
+                kind = "diff_const" if strip_stereo(got) != strip_stereo(r["ref"]) else "diff_stereo"
                 c[kind] += 1
                 if kind == "diff_const" and skels[key].get(r["name"]) == r["ref_skel"]:
                     c["resonance"] += 1
                     kind = "diff_resonance"
-                examples.setdefault(f"{key}_{kind}", []).append(
-                    f"{r['name']}\t{r['smiles']}\t{r['ref']}\t{got}"
-                )
+                examples.setdefault(f"{key}_{kind}", []).append(f"{r['name']}\t{r['smiles']}\t{r['ref']}\t{got}")
         print(
             f"{key:<11} {len(records):>6} {c['fail']:>6} {c['diff']:>6} {c['diff_const']:>11} {c['resonance']:>10} {c['diff_stereo']:>12}"
         )
@@ -375,9 +350,7 @@ def main() -> None:
         rd_ok = r["rd"] == r["ref"]
         if z_ok and not rd_ok:
             cross["z_right"] += 1
-            examples.setdefault("xyz_z_right", []).append(
-                f"{r['name']}\t{r['smiles']}\t{r['rd_error'] or r['rd']}"
-            )
+            examples.setdefault("xyz_z_right", []).append(f"{r['name']}\t{r['smiles']}\t{r['rd_error'] or r['rd']}")
         elif rd_ok and not z_ok:
             cross["rd_right"] += 1
             examples.setdefault("xyz_rd_right", []).append(
@@ -385,31 +358,22 @@ def main() -> None:
             )
         elif not z_ok and not rd_ok:
             cross["both_wrong"] += 1
-            examples.setdefault("xyz_both_wrong", []).append(
-                f"{r['name']}\t{r['smiles']}"
-            )
+            examples.setdefault("xyz_both_wrong", []).append(f"{r['name']}\t{r['smiles']}")
     self_diff = 0
     for r in records:
         a = zchem_xyz.get(r["name"])
         b = zchem_xyz_shuffled.get(r["name"])
         if a != b:
             self_diff += 1
-            examples.setdefault("xyz_self", []).append(
-                f"{r['name']}\t{r['smiles']}\t{a}\t{b}"
-            )
+            examples.setdefault("xyz_self", []).append(f"{r['name']}\t{r['smiles']}\t{a}\t{b}")
     rd_errors = Counter(r["rd_error"] for r in records if r["rd_error"])
     rd_slow = sorted(records, key=lambda r: -r["rd_time"])[:3]
     print(
         f"xyz cross: z_right {cross['z_right']}, rd_right {cross['rd_right']}, both_wrong {cross['both_wrong']}; self {self_diff}"
     )
     if rd_errors:
-        print(
-            "rdkit errors: " + ", ".join(f"{k} {v}" for k, v in rd_errors.most_common())
-        )
-    print(
-        "rdkit slowest: "
-        + ", ".join(f"{r['name']} {r['rd_time']:.1f}s" for r in rd_slow)
-    )
+        print("rdkit errors: " + ", ".join(f"{k} {v}" for k, v in rd_errors.most_common()))
+    print("rdkit slowest: " + ", ".join(f"{r['name']} {r['rd_time']:.1f}s" for r in rd_slow))
 
     for key, lines in sorted(examples.items()):
         (args.out / f"{key}.tsv").write_text("\n".join(lines) + "\n")

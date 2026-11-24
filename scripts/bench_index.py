@@ -144,10 +144,7 @@ def corpus(args: argparse.Namespace) -> None:
     need = max(0, args.size - len(base))
     # Twice what is needed: not every variant succeeds; the rest is cut.
     per = 2 * -(-need // max(1, len(base)))
-    jobs = [
-        (line.split("\t")[0], line.split("\t")[1], per, i)
-        for i, line in enumerate(base)
-    ]
+    jobs = [(line.split("\t")[0], line.split("\t")[1], per, i) for i, line in enumerate(base)]
     lines = list(base)
     with multiprocessing.Pool(args.processes) as pool:
         for variants in pool.imap(_variants, jobs, chunksize=256):
@@ -170,9 +167,7 @@ def zchem_hits(out: str, scored: bool = True) -> dict[int, list[tuple[int, float
     hits: dict[int, list[tuple[int, float]]] = {}
     for line in out.splitlines()[1:]:
         f = line.split("\t")
-        hits.setdefault(int(f[0]), []).append(
-            (int(f[2]), float(f[4]) if scored else 0.0)
-        )
+        hits.setdefault(int(f[0]), []).append((int(f[2]), float(f[4]) if scored else 0.0))
     return hits
 
 
@@ -217,9 +212,7 @@ def check(args: argparse.Namespace) -> int:
 
     failures = 0
 
-    def same(
-        z: list[tuple[int, float]], r: list[tuple[int, float]], tolerance: float
-    ) -> bool:
+    def same(z: list[tuple[int, float]], r: list[tuple[int, float]], tolerance: float) -> bool:
         if tolerance == 0:
             return z == r
 
@@ -238,9 +231,7 @@ def check(args: argparse.Namespace) -> int:
         floor = min(zs[-1], rs[-1]) + tolerance
         return {t for t, s in z if s > floor} == {t for t, s in r if s > floor}
 
-    def compare(
-        name: str, cmd_extra: list[str], expected_of, tolerance: float = 0
-    ) -> None:
+    def compare(name: str, cmd_extra: list[str], expected_of, tolerance: float = 0) -> None:
         nonlocal failures
         outputs = {}
         for threads in ("1", "0"):
@@ -269,9 +260,7 @@ def check(args: argparse.Namespace) -> int:
             if not same(got.get(q, []), expected, tolerance):
                 bad += 1
                 if bad <= 3:
-                    print(
-                        f"  {name}: query {q} differs: zchem {got.get(q, [])[:5]} rdkit {expected[:5]}"
-                    )
+                    print(f"  {name}: query {q} differs: zchem {got.get(q, [])[:5]} rdkit {expected[:5]}")
         print(f"{name}: {len(qfps)} queries, {n_hits} hits, {bad} queries differ")
         failures += bad
 
@@ -301,9 +290,7 @@ def check(args: argparse.Namespace) -> int:
         ["--k", "50", "--threshold", "0.3"],
         lambda q: [h for h in top(tanimoto, 50)(q) if h[1] >= 0.3],
     )
-    compare(
-        "dice >= 0.8", ["--metric", "dice", "--threshold", "0.8"], threshold(dice, 0.8)
-    )
+    compare("dice >= 0.8", ["--metric", "dice", "--threshold", "0.8"], threshold(dice, 0.8))
     # RDKit's Tversky denominator, a*y + b*z + (1-a-b)*x, may be compiled
     # with fused multiply-adds (clang contracts it on arm64); zchem rounds
     # each operation. The scores then differ in the last bits.
@@ -330,11 +317,7 @@ def check(args: argparse.Namespace) -> int:
     )
 
     # Top-k identical up to ties: the scores, and the targets above the k-th score.
-    got = zchem_hits(
-        run(
-            [zchem, "index", "search", str(index), "--queries", str(qfile), "--k", "10"]
-        ).stdout
-    )
+    got = zchem_hits(run([zchem, "index", "search", str(index), "--queries", str(qfile), "--k", "10"]).stdout)
     tie_bad = 0
     for q, qfp in qfps.items():
         expected = sorted(tanimoto(qfp), reverse=True)[:10]
@@ -400,11 +383,7 @@ def check(args: argparse.Namespace) -> int:
             capture_output=True,
             text=True,
         ).stdout
-        ml = sorted(
-            n
-            for n, line in enumerate(m.splitlines(), 1)
-            if line.split("\t")[0] not in ("", "0")
-        )
+        ml = sorted(n for n, line in enumerate(m.splitlines(), 1) if line.split("\t")[0] not in ("", "0"))
         indexed = set(lines)
         ml = [n for n in ml if n in indexed]
         if zl != ml:
@@ -426,9 +405,7 @@ def check(args: argparse.Namespace) -> int:
         total += 1
         if gen.GetFingerprint(mol) != by_line[number]:
             differ += 1
-    print(
-        f"(information) Morgan fingerprints differing from RDKit's own: {differ} of {total}"
-    )
+    print(f"(information) Morgan fingerprints differing from RDKit's own: {differ} of {total}")
     shutil.rmtree(work)
     print("check passed" if failures == 0 else f"check FAILED ({failures})")
     return 0 if failures == 0 else 1
@@ -568,16 +545,11 @@ def bench(args: argparse.Namespace) -> None:
 
     # RDKit: the same fingerprints in memory, BulkTanimotoSimilarity.
     dump = run([zchem, "index", "dump", str(index)]).stdout
-    fps = [
-        DataStructs.CreateFromFPSText(line.rsplit("\t", 1)[1])
-        for line in dump.splitlines()
-    ]
+    fps = [DataStructs.CreateFromFPSText(line.rsplit("\t", 1)[1]) for line in dump.splitlines()]
     qfp_out = run([zchem, "fp", str(qfile)], check=False).stdout.splitlines()
-    qfps = [
-        DataStructs.CreateFromFPSText(line.split("\t")[0])
-        for line in qfp_out
-        if line.split("\t")[0]
-    ][: args.rdkit_queries]
+    qfps = [DataStructs.CreateFromFPSText(line.split("\t")[0]) for line in qfp_out if line.split("\t")[0]][
+        : args.rdkit_queries
+    ]
     t = time.perf_counter()
     for q in qfps:
         scores = DataStructs.BulkTanimotoSimilarity(q, fps)
@@ -591,9 +563,7 @@ def bench(args: argparse.Namespace) -> None:
         )
     )
 
-    print(
-        f"corpus: {args.file} ({n_lines:,} lines), index {size / 2**20:.0f} MiB, {cpus} logical CPUs"
-    )
+    print(f"corpus: {args.file} ({n_lines:,} lines), index {size / 2**20:.0f} MiB, {cpus} logical CPUs")
     width = max(len(r[0]) for r in rows)
     for name, rate, extra in rows:
         print(f"{name:<{width}}  {rate:>20}  {extra}")
@@ -601,9 +571,7 @@ def bench(args: argparse.Namespace) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zchem", default=ZCHEM)
     sub = ap.add_subparsers(dest="command", required=True)
     c = sub.add_parser("corpus")

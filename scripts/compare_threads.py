@@ -141,17 +141,11 @@ def run(cmd: list[str], stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
-    ap.add_argument(
-        "--baseline", help="another zchem binary to compare without --threads"
-    )
-    ap.add_argument(
-        "--threads", default="2,5,0", help="thread counts to compare with one thread"
-    )
+    ap.add_argument("--baseline", help="another zchem binary to compare without --threads")
+    ap.add_argument("--threads", default="2,5,0", help="thread counts to compare with one thread")
     ap.add_argument(
         "--lines",
         type=int,
@@ -163,19 +157,14 @@ def main() -> int:
         action="store_true",
         help="also mordred, standardize --tautomer and embed (with and without --core)",
     )
-    ap.add_argument(
-        "--inchi", action="store_true", help="also inchi (zchem built with -Dinchi)"
-    )
+    ap.add_argument("--inchi", action="store_true", help="also inchi (zchem built with -Dinchi)")
     args = ap.parse_args()
 
     lines = args.file.read_text().splitlines()
     step = max(1, len(lines) // args.lines)
     sample = lines[::step][: args.lines]
     extra = ["C1CC", "not_a_smiles foo", "C[N+](C)(C)(C)(C)C bad valence", ""]
-    text = (
-        "\n".join(sample[: len(sample) // 2] + extra + sample[len(sample) // 2 :])
-        + "\nc1ccccc1\r\n"
-    )
+    text = "\n".join(sample[: len(sample) // 2] + extra + sample[len(sample) // 2 :]) + "\nc1ccccc1\r\n"
     with tempfile.NamedTemporaryFile("w", suffix=".smi", delete=False) as f:
         f.write(text)
         path = f.name
@@ -200,17 +189,13 @@ def main() -> int:
     for i, line in enumerate(sample):
         fields = line.split(None, 1)
         smiles = fields[0] if fields else ""
-        activity = (
-            "x" if i % 97 == 5 else "" if i % 89 == 3 else f"{4 + i % 60 / 10:.1f}"
-        )
+        activity = "x" if i % 97 == 5 else "" if i % 89 == 3 else f"{4 + i % 60 / 10:.1f}"
         rows.append(f"{smiles}\t{activity}\t{fields[1] if len(fields) > 1 else ''}")
     rows[len(rows) // 2 : len(rows) // 2] = ["C1CC\t7.0\tbad", ""]
     inputs["activity"] = stem.with_suffix(".act.tsv")
     inputs["activity"].write_text("\n".join(rows) + "\n")
     inputs["activity_header"] = stem.with_suffix(".acth.tsv")
-    inputs["activity_header"].write_text(
-        "smiles\tpic50\tname\n" + "\n".join(rows) + "\n"
-    )
+    inputs["activity_header"].write_text("smiles\tpic50\tname\n" + "\n".join(rows) + "\n")
     # Pairs of consecutive molecules for rascal and fraggle, with a line
     # that has one SMILES and one that does not parse.
     first = [line.split()[0] for line in sample if line.split()]
@@ -220,18 +205,11 @@ def main() -> int:
     inputs["pairs"].write_text("\n".join(pairs) + "\n")
     # 3D records for rings (and --pucker): conformers of the first
     # molecules, and a record that cannot be read.
-    sdf = run(
-        [args.zchem, "embed", "--threads", "0", "-"], "\n".join(sample[:300]).encode()
-    )[1]
+    sdf = run([args.zchem, "embed", "--threads", "0", "-"], "\n".join(sample[:300]).encode())[1]
     inputs["sdf3d"] = stem.with_suffix(".sdf")
     records = sdf.split(b"$$$$\n")
     broken = b"broken\n\n\nnot a counts line\n$$$$\n"
-    inputs["sdf3d"].write_bytes(
-        b"$$$$\n".join(records[:100])
-        + b"$$$$\n"
-        + broken
-        + b"$$$$\n".join(records[100:])
-    )
+    inputs["sdf3d"].write_bytes(b"$$$$\n".join(records[:100]) + b"$$$$\n" + broken + b"$$$$\n".join(records[100:]))
     # A core for embed --core.
     core = stem.with_suffix(".core.sdf")
     core.write_bytes(run([args.zchem, "embed", "-"], b"c1ccccc1C(=O)N\n")[1])
@@ -264,9 +242,8 @@ def main() -> int:
         if args.baseline and run([args.baseline, *cmd, source], stdin) != ref:
             bad.append("baseline")
         status = "ok" if not bad else "DIFFERS: " + ", ".join(bad)
-        print(
-            f"{name:<55} {ref[1].count(b'\n'):>6} lines {ref[2].count(b'\n'):>4} messages  status {ref[0]}  {status}"
-        )
+        lines, messages = ref[1].count(b"\n"), ref[2].count(b"\n")
+        print(f"{name:<55} {lines:>6} lines {messages:>4} messages  status {ref[0]}  {status}")
         failures += len(bad)
     for p in [*inputs.values(), core]:
         p.unlink()

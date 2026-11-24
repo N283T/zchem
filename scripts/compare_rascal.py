@@ -37,7 +37,7 @@ from collections import Counter
 from pathlib import Path
 
 from rdkit import Chem, DataStructs, RDConfig, RDLogger, rdBase
-from rdkit.Chem import AllChem, rdFingerprintGenerator, rdRascalMCES
+from rdkit.Chem import rdFingerprintGenerator, rdRascalMCES
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -63,7 +63,9 @@ def ordinary(mol, max_heavy: int = 50) -> bool:
     return all(a.GetAtomicNum() in ORGANIC for a in mol.GetAtoms())
 
 
-def make_pairs(smiles: list[str], n: int, rng: random.Random, lo: float = 0.5, hi: float = 0.95) -> list[tuple[str, str]]:
+def make_pairs(
+    smiles: list[str], n: int, rng: random.Random, lo: float = 0.5, hi: float = 0.95
+) -> list[tuple[str, str]]:
     """Pairs of ordinary molecules with Morgan Tanimoto in lo to hi."""
     pool = rng.sample(smiles, min(len(smiles), 30000))
     mols, kept = [], []
@@ -146,9 +148,7 @@ OPTION_SETS: list[tuple[str, dict, list[str]]] = [
 ]
 
 
-def zchem_rascal(
-    zchem: str, pairs: list[tuple[str, str]], extra: list[str], limit: float
-):
+def zchem_rascal(zchem: str, pairs: list[tuple[str, str]], extra: list[str], limit: float):
     """Rows of `zchem rascal`: {pair index: [row dict, ...]}."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "pairs.smi"
@@ -247,7 +247,7 @@ def part_a(args, smiles: list[str], rng: random.Random) -> int:
         examples: list[str] = []
         for i, pair in enumerate(pairs):
             r = rdkit_rascal(pair, attrs, args.timeout)
-            zr = [x for x in z.get(i, [])]
+            zr = list(z.get(i, []))
             r_has = bool(r) and r[0]["bonds"] > 0
             z_has = bool(zr) and zr[0]["bonds"] > 0
             if any(x["timed_out"] for x in r):
@@ -261,16 +261,12 @@ def part_a(args, smiles: list[str], rng: random.Random) -> int:
                 continue
             if r_has != z_has:
                 stats["only one found"] += 1
-                examples.append(
-                    f"  {name} only-one rd={r_has} z={z_has} {pair[0]} {pair[1]}"
-                )
+                examples.append(f"  {name} only-one rd={r_has} z={z_has} {pair[0]} {pair[1]}")
                 continue
             if name == "all_best":
                 rk = Counter(key(x) for x in r)
                 zk = Counter(key(x) for x in zr)
-                same = len(r) == len(zr) and {(k[0], k[1]) for k in rk} == {
-                    (k[0], k[1]) for k in zk
-                }
+                same = len(r) == len(zr) and {(k[0], k[1]) for k in rk} == {(k[0], k[1]) for k in zk}
                 stats["compared"] += 1
                 if not same:
                     stats["differ"] += 1
@@ -294,14 +290,14 @@ def part_a(args, smiles: list[str], rng: random.Random) -> int:
                     else:
                         stats["differ"] += 1
                         stats["differs even with zchem's bond order"] += 1
-                        examples.append(f"  {name} differs rd={key(r[0])} rd(zchem order)={key(r2[0]) if r2 else None} z={key(zr[0])} {pair[0]} {pair[1]}")
+                        examples.append(
+                            f"  {name} differs rd={key(r[0])} rd(zchem order)={key(r2[0]) if r2 else None} z={key(zr[0])} {pair[0]} {pair[1]}"
+                        )
                     continue
             # The SMARTS must match both molecules.
             smarts = zr[0]["smarts"]
             q = Chem.MolFromSmarts(smarts)
-            if q is None or not (
-                mols[i][0].HasSubstructMatch(q) and mols[i][1].HasSubstructMatch(q)
-            ):
+            if q is None or not (mols[i][0].HasSubstructMatch(q) and mols[i][1].HasSubstructMatch(q)):
                 stats["smarts"] += 1
                 examples.append(f"  {name} smarts {smarts} {pair[0]} {pair[1]}")
         line = " ".join(f"{k}={v}" for k, v in sorted(stats.items()))
@@ -314,10 +310,8 @@ def part_a(args, smiles: list[str], rng: random.Random) -> int:
     shuffled = []
     for a, b in pairs:
         ma, mb = Chem.MolFromSmiles(a), Chem.MolFromSmiles(b)
-        shuffled.append(
-            (Chem.MolToSmiles(ma, doRandom=True), Chem.MolToSmiles(mb, doRandom=True))
-        )
-    for name, attrs, extra in OPTION_SETS:
+        shuffled.append((Chem.MolToSmiles(ma, doRandom=True), Chem.MolToSmiles(mb, doRandom=True)))
+    for name, _attrs, extra in OPTION_SETS:
         if name in {"all_best"}:
             continue
         base = zchem_rascal(args.zchem, pairs, extra + ["--canonical"], args.timeout)
@@ -335,9 +329,7 @@ def part_a(args, smiles: list[str], rng: random.Random) -> int:
             if kb != ks:
                 dep += 1
                 if dep <= 3:
-                    print(
-                        f"  order-dependent ({name}, --canonical): {pairs[i]} {kb} vs {shuffled[i]} {ks}"
-                    )
+                    print(f"  order-dependent ({name}, --canonical): {pairs[i]} {kb} vs {shuffled[i]} {ks}")
             o, p = orig.get(i, []), plain.get(i, [])
             bo = o[0]["bonds"] if o else 0
             bp = p[0]["bonds"] if p else 0
@@ -451,7 +443,12 @@ def part_b(args, smiles: list[str], rng: random.Random) -> int:
         if i not in zs or abs(zs[i][0] - z[i][0]) > 1e-9 or zs[i][1] != z[i][1]:
             stats["order dependent"] += 1
     print("fraggle " + " ".join(f"{k}={v}" for k, v in sorted(stats.items())))
-    return stats["similarity differs"] + stats["fragment differs"] + stats["zchem failed, rdkit answered"] + stats["order dependent"]
+    return (
+        stats["similarity differs"]
+        + stats["fragment differs"]
+        + stats["zchem failed, rdkit answered"]
+        + stats["order dependent"]
+    )
 
 
 def part_c(args, smiles: list[str], rng: random.Random) -> int:
@@ -524,18 +521,14 @@ def part_c(args, smiles: list[str], rng: random.Random) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--part", default="all", choices=["a", "b", "c", "all"])
     ap.add_argument("--pairs", type=int, default=300)
     ap.add_argument("--fraggle-pairs", type=int, default=2000)
     ap.add_argument("--library-mols", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument(
-        "--timeout", type=int, default=10, help="seconds per pair, both toolkits"
-    )
+    ap.add_argument("--timeout", type=int, default=10, help="seconds per pair, both toolkits")
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--show", type=int, default=8)
     args = ap.parse_args()

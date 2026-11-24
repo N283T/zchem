@@ -94,9 +94,7 @@ def rdkit_params(spec: str):
             setattr(
                 p,
                 key,
-                Chem.AdjustQueryWhichFlags(flags)
-                if flags in Chem.AdjustQueryWhichFlags.values
-                else flags,
+                Chem.AdjustQueryWhichFlags(flags) if flags in Chem.AdjustQueryWhichFlags.values else flags,
             )
         else:
             setattr(p, key, value == "1")
@@ -129,15 +127,11 @@ def run(zchem: str, command: list[str], lines: list[str]) -> list[str | None]:
         fh.write("".join(f"{s}\tx\n" for s in lines))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *command, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *command, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(command)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(command)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     out = proc.stdout.split("\n")
     if out and out[-1] == "":
         out.pop()
@@ -169,9 +163,7 @@ def _key_batch(batch: list[str | None]):
 
 def keys_parallel(pool, smiles: list[str | None]):
     chunk = 200
-    parts = pool.map(
-        _key_batch, [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
-    )
+    parts = pool.map(_key_batch, [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)])
     return [k for part in parts for k in part]
 
 
@@ -193,11 +185,7 @@ def connected_subset(mol: Chem.Mol, rng: random.Random) -> list[int]:
     frontier = deque([start])
     while frontier and len(seen) < size:
         a = frontier.popleft()
-        nbrs = [
-            x.GetIdx()
-            for x in mol.GetAtomWithIdx(a).GetNeighbors()
-            if x.GetIdx() not in seen
-        ]
+        nbrs = [x.GetIdx() for x in mol.GetAtomWithIdx(a).GetNeighbors() if x.GetIdx() not in seen]
         rng.shuffle(nbrs)
         for b in nbrs:
             if len(seen) >= size:
@@ -257,9 +245,7 @@ def part_smiles(args, smiles: list[str], pool) -> None:
         ("noncanon", ["--no-canonical"]),
         ("kekule_noncanon", ["--kekule", "--no-canonical", "--all-bonds-explicit"]),
     ]
-    variants += [
-        (f"random{k}", ["--shuffle", str(1000 + k)]) for k in range(args.seeds)
-    ]
+    variants += [(f"random{k}", ["--shuffle", str(1000 + k)]) for k in range(args.seeds)]
     counts: Counter = Counter()
     examples: dict[str, list] = {}
 
@@ -278,14 +264,10 @@ def part_smiles(args, smiles: list[str], pool) -> None:
             else:
                 if k[0] != r[0]:
                     counts[name + "_smiles"] += 1
-                    examples.setdefault(name + "_smiles", []).append(
-                        f"{inputs[i]} -> {o}"
-                    )
+                    examples.setdefault(name + "_smiles", []).append(f"{inputs[i]} -> {o}")
                 if k[1] != r[1]:
                     counts[name + "_inchi"] += 1
-                    examples.setdefault(name + "_inchi", []).append(
-                        f"{inputs[i]} -> {o}"
-                    )
+                    examples.setdefault(name + "_inchi", []).append(f"{inputs[i]} -> {o}")
 
     for name, opts in variants:
         out = run(zc, ["canon", *opts], smiles)
@@ -336,16 +318,12 @@ def part_smiles(args, smiles: list[str], pool) -> None:
         rd = Chem.MolFragmentToSmiles(mol, atomsToUse=sub, isomericSmiles=False)
         if not same_fragment(o.split("\t")[0] if o else None, rd):
             counts["fragment_differ"] += 1
-            examples.setdefault("fragment_differ", []).append(
-                f"{s} {sub}: zchem {o} rdkit {rd}"
-            )
+            examples.setdefault("fragment_differ", []).append(f"{s} {sub}: zchem {o} rdkit {rd}")
     report("smiles", counts, examples, args.brief, args.show)
 
 
 def load_patterns(args):
-    spec = importlib.util.spec_from_file_location(
-        "compare_substruct", Path(__file__).with_name("compare_substruct.py")
-    )
+    spec = importlib.util.spec_from_file_location("compare_substruct", Path(__file__).with_name("compare_substruct.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return [p[2] for p in mod.load_patterns(Path(RDConfig.RDDataDir), args.rdkit_src)]
@@ -369,14 +347,8 @@ def _compare_queries(pair):
     bad = []
     hits = 0
     for i, t in enumerate(_targets):
-        ma = {
-            frozenset(m)
-            for m in t.GetSubstructMatches(a, uniquify=True, maxMatches=1000)
-        }
-        mb = {
-            frozenset(m)
-            for m in t.GetSubstructMatches(b, uniquify=True, maxMatches=1000)
-        }
+        ma = {frozenset(m) for m in t.GetSubstructMatches(a, uniquify=True, maxMatches=1000)}
+        mb = {frozenset(m) for m in t.GetSubstructMatches(b, uniquify=True, maxMatches=1000)}
         hits += bool(ma or mb)
         if ma != mb:
             bad.append(i)
@@ -397,9 +369,7 @@ def make_query(text: str, kind: str, spec: str):
 def compare_pairs(args, pairs, targets, title, labels):
     counts: Counter = Counter()
     examples: dict[str, list] = {}
-    with multiprocessing.Pool(
-        args.jobs, initializer=_init_targets, initargs=(targets,)
-    ) as pool:
+    with multiprocessing.Pool(args.jobs, initializer=_init_targets, initargs=(targets,)) as pool:
         results = pool.map(_compare_queries, pairs, chunksize=4)
     for (a_text, a_kind, b_text, _bk, _spec), res, label in zip(pairs, results, labels):
         counts["pairs"] += 1
@@ -409,9 +379,7 @@ def compare_pairs(args, pairs, targets, title, labels):
             counts["matching_pairs"] += hits > 0
         if res is None:
             counts["rd_unreadable"] += 1
-            examples.setdefault("rd_unreadable", []).append(
-                f"{label}: {a_text} -> {b_text}"
-            )
+            examples.setdefault("rd_unreadable", []).append(f"{label}: {a_text} -> {b_text}")
         elif res:
             # A molecule's single bond written `/` or `\` reads back as
             # single or aromatic, in RDKit's own MolToSmarts too.
@@ -440,14 +408,10 @@ def part_smarts(args, smiles: list[str], rng) -> None:
             continue
         pairs.append((p, "smarts", w, "smarts", ""))
         labels.append("pattern")
-    print(
-        f"smarts: {len(patterns)} patterns, {zfail} not read by zchem, {len(targets)} molecules"
-    )
+    print(f"smarts: {len(patterns)} patterns, {zfail} not read by zchem, {len(targets)} molecules")
     compare_pairs(args, pairs, targets, "smarts", labels)
 
-    small = [
-        s for s in smiles if Chem.MolFromSmiles(s).GetNumAtoms() <= args.query_atoms
-    ]
+    small = [s for s in smiles if Chem.MolFromSmiles(s).GetNumAtoms() <= args.query_atoms]
     queries = rng.sample(small, min(args.queries, len(small)))
     written = run(args.zchem, ["smarts"], queries)
     pairs = [(q, "mol", w, "smarts", "") for q, w in zip(queries, written) if w]
@@ -455,17 +419,13 @@ def part_smarts(args, smiles: list[str], rng) -> None:
 
 
 def part_adjust(args, smiles: list[str], rng) -> None:
-    small = [
-        s for s in smiles if Chem.MolFromSmiles(s).GetNumAtoms() <= args.query_atoms
-    ]
+    small = [s for s in smiles if Chem.MolFromSmiles(s).GetNumAtoms() <= args.query_atoms]
     queries = rng.sample(small, min(args.queries, len(small)))
     targets = rng.sample(smiles, min(args.mols, len(smiles)))
     total: Counter = Counter()
     for spec in ADJUST_SPECS:
         written = run(args.zchem, ["smarts", "--adjust", spec or "default"], queries)
-        pairs = [
-            (q, "adjust", w, "smarts", spec) for q, w in zip(queries, written) if w
-        ]
+        pairs = [(q, "adjust", w, "smarts", spec) for q, w in zip(queries, written) if w]
         counts = compare_pairs(
             args,
             pairs,
@@ -488,9 +448,7 @@ def rd_cx_canon(cx: str | None) -> str | None:
 
 def lone_pair_centre(mol: Chem.Mol) -> bool:
     return any(
-        a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
-        and a.GetDegree() == 3
-        and a.GetTotalNumHs() == 0
+        a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED and a.GetDegree() == 3 and a.GetTotalNumHs() == 0
         for a in mol.GetAtoms()
     )
 
@@ -528,9 +486,7 @@ def part_abbrev(args, smiles: list[str]) -> None:
                 counts[name + "_lonepair"] += 1
             elif rd != z:
                 counts[name + "_differ"] += 1
-                examples.setdefault(name + "_differ", []).append(
-                    f"{s}: zchem {o} rdkit {rd}"
-                )
+                examples.setdefault(name + "_differ", []).append(f"{s}: zchem {o} rdkit {rd}")
             if rd is not None and "$" in rd:
                 counts[name + "_condensed"] += 1
             labelled = rdAbbreviations.LabelMolAbbreviations(mol, defs)
@@ -540,22 +496,16 @@ def part_abbrev(args, smiles: list[str]) -> None:
             )
             z_labels = sorted(
                 f"{item.split(':')[0]}:{','.join(map(str, sorted(int(x) for x in item.split(':')[1].split(','))))}"
-                for item in (
-                    lab.split("\t")[0].split("|") if lab and lab.split("\t")[0] else []
-                )
+                for item in (lab.split("\t")[0].split("|") if lab and lab.split("\t")[0] else [])
             )
             if rd_labels != z_labels:
                 counts[name + "_labels_differ"] += 1
-                examples.setdefault(name + "_labels_differ", []).append(
-                    f"{s}: zchem {z_labels} rdkit {rd_labels}"
-                )
+                examples.setdefault(name + "_labels_differ", []).append(f"{s}: zchem {z_labels} rdkit {rd_labels}")
     report("abbreviations", counts, examples, args.brief, args.show)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument(
         "--limit",
@@ -566,15 +516,9 @@ def main() -> int:
     ap.add_argument("--max-heavy", type=int, default=60)
     ap.add_argument("--parts", default="smiles,smarts,adjust,abbrev")
     ap.add_argument("--seeds", type=int, default=5)
-    ap.add_argument(
-        "--mols", type=int, default=2000, help="target molecules for the matching parts"
-    )
-    ap.add_argument(
-        "--queries", type=int, default=150, help="molecules used as queries"
-    )
-    ap.add_argument(
-        "--query-atoms", type=int, default=10, help="largest molecule used as a query"
-    )
+    ap.add_argument("--mols", type=int, default=2000, help="target molecules for the matching parts")
+    ap.add_argument("--queries", type=int, default=150, help="molecules used as queries")
+    ap.add_argument("--query-atoms", type=int, default=10, help="largest molecule used as a query")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--jobs", type=int, default=multiprocessing.cpu_count())
     ap.add_argument("--rdkit-src", type=Path, default=None)
@@ -585,11 +529,7 @@ def main() -> int:
 
     rng = random.Random(args.seed)
     smiles = read_input(args.file, args.max_heavy)
-    sample = (
-        smiles
-        if not args.limit or args.limit >= len(smiles)
-        else rng.sample(smiles, args.limit)
-    )
+    sample = smiles if not args.limit or args.limit >= len(smiles) else rng.sample(smiles, args.limit)
     print(
         f"RDKit {rdBase.rdkitVersion}: {len(smiles)} organic molecules, {len(sample)} sampled",
         file=sys.stderr,
@@ -621,10 +561,7 @@ def _tautomer_counts(pair):
 def part_tautomer(args, smiles: list[str], rng) -> None:
     """`zchem match --tautomer --count` against RDKit's TautomerQuery."""
     small = [
-        s
-        for s in smiles
-        if Chem.MolFromSmiles(s).GetNumAtoms() <= args.query_atoms
-        and any(c in s for c in "NOS")
+        s for s in smiles if Chem.MolFromSmiles(s).GetNumAtoms() <= args.query_atoms and any(c in s for c in "NOS")
     ]
     queries = rng.sample(small, min(args.queries, len(small)))
     targets = rng.sample(smiles, min(args.mols, len(smiles)))
@@ -653,20 +590,14 @@ def part_tautomer(args, smiles: list[str], rng) -> None:
         Path(pattern_file).unlink()
         Path(target_file).unlink()
     rows = [line.split("\t")[: len(queries)] for line in proc.stdout.splitlines()]
-    with multiprocessing.Pool(
-        args.jobs, initializer=_init_targets, initargs=(targets,)
-    ) as pool:
+    with multiprocessing.Pool(args.jobs, initializer=_init_targets, initargs=(targets,)) as pool:
         rd = pool.map(_tautomer_counts, [(q, None) for q in queries], chunksize=2)
     counts: Counter = Counter()
     examples: dict[str, list] = {}
     for qi, q in enumerate(queries):
         counts["queries"] += 1
         bad = [ti for ti in range(len(targets)) if rows[ti][qi] != str(rd[qi][ti])]
-        hits = sum(
-            1
-            for ti in range(len(targets))
-            if rd[qi][ti] or rows[ti][qi] not in ("0", "")
-        )
+        hits = sum(1 for ti in range(len(targets)) if rd[qi][ti] or rows[ti][qi] not in ("0", ""))
         counts["hits"] += hits
         if bad:
             counts["differ"] += 1

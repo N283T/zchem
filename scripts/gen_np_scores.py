@@ -52,11 +52,7 @@ def main() -> int:
     src = root / "Contrib/NP_Score/publicnp.model.gz"
     if not src.exists():
         src = root / "NP_Score/publicnp.model.gz"
-    out = (
-        Path(sys.argv[2])
-        if len(sys.argv) == 3
-        else Path(__file__).resolve().parent.parent / "src/np_scores.bin"
-    )
+    out = Path(sys.argv[2]) if len(sys.argv) == 3 else Path(__file__).resolve().parent.parent / "src/np_scores.bin"
     with gzip.open(src) as fh:
         data = pickle.load(fh)  # noqa: S301 (trusted RDKit data)
 

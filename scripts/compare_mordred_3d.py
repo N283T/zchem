@@ -74,9 +74,7 @@ def _init_worker(families: list[str] | None) -> None:
     RDLogger.DisableLog("rdApp.*")
     _calc = Calculator(descriptors, ignore_3D=False)
     if families:
-        _calc.descriptors = [
-            d for d in _calc.descriptors if d.__module__.split(".")[-1] in families
-        ]
+        _calc.descriptors = [d for d in _calc.descriptors if d.__module__.split(".")[-1] in families]
 
 
 def _run_block(block: str) -> list[str] | None:
@@ -93,20 +91,11 @@ def _run_block(block: str) -> list[str] | None:
     out = []
     for v in result.values():
         if hasattr(v, "error"):
-            out.append(
-                "!"
-                + type(v.error).__name__
-                + ":"
-                + str(v.error).replace("\t", " ").replace("\n", " ")[:80]
-            )
+            out.append("!" + type(v.error).__name__ + ":" + str(v.error).replace("\t", " ").replace("\n", " ")[:80])
         else:
             # MomentOfInertia comes from np.linalg.eig, as a complex number
             # with a zero imaginary part.
-            f = (
-                float(v.real)
-                if isinstance(v, complex) or hasattr(v, "imag")
-                else float(v)
-            )
+            f = float(v.real) if isinstance(v, complex) or hasattr(v, "imag") else float(v)
             out.append("" if math.isnan(f) else repr(f))
     return out
 
@@ -174,10 +163,7 @@ def rdkit_reread(block: str) -> bool:
         return False
     copy = Chem.Mol(mol)
     Chem.SanitizeMol(copy)
-    return any(
-        a.GetHybridization() != b.GetHybridization()
-        for a, b in zip(mol.GetAtoms(), copy.GetAtoms())
-    )
+    return any(a.GetHybridization() != b.GetHybridization() for a, b in zip(mol.GetAtoms(), copy.GetAtoms()))
 
 
 def block_name(block: str) -> str:
@@ -192,12 +178,7 @@ def write_reference(sdf: Path, path: Path) -> None:
         f.write("name\t" + "\t".join(names) + "\n")
         for block in read_blocks(sdf):
             row = _run_block(block)
-            f.write(
-                block_name(block)
-                + "\t"
-                + "\t".join("" if v.startswith("!") else v for v in row)
-                + "\n"
-            )
+            f.write(block_name(block) + "\t" + "\t".join("" if v.startswith("!") else v for v in row) + "\n")
 
 
 def agree(z: str, m: str, rel: float) -> bool:
@@ -212,9 +193,7 @@ def agree(z: str, m: str, rel: float) -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", type=Path)
     ap.add_argument(
         "--sample",
@@ -232,9 +211,7 @@ def main() -> int:
     ap.add_argument("--nproc", type=int, default=os.cpu_count())
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--out", type=Path, default=Path("work/mordred3d"))
-    ap.add_argument(
-        "--brief", action="store_true", help="table only, no example mismatches"
-    )
+    ap.add_argument("--brief", action="store_true", help="table only, no example mismatches")
     ap.add_argument(
         "--write-reference",
         type=Path,
@@ -246,9 +223,7 @@ def main() -> int:
         write_reference(args.input, args.write_reference)
         return 0
 
-    families = (
-        None if args.families == "all" else [f for f in args.families.split(",") if f]
-    )
+    families = None if args.families == "all" else [f for f in args.families.split(",") if f]
     args.out.mkdir(parents=True, exist_ok=True)
     tag = f"{args.input.stem}.n{args.sample}.s{args.seed}.h{args.max_heavy}"
     sdf = args.out / f"{tag}.sdf"
@@ -259,19 +234,13 @@ def main() -> int:
             if parts:
                 entries.append((parts[0], parts[1] if len(parts) > 1 else str(i)))
         with multiprocessing.Pool(args.nproc) as pool:
-            keep = pool.starmap(
-                organic, [(s, args.max_heavy) for s, _ in entries], chunksize=256
-            )
+            keep = pool.starmap(organic, [(s, args.max_heavy) for s, _ in entries], chunksize=256)
         entries = [e for e, k in zip(entries, keep) if k]
         if args.sample and args.sample < len(entries):
-            idx = sorted(
-                random.Random(args.seed).sample(range(len(entries)), args.sample)
-            )
+            idx = sorted(random.Random(args.seed).sample(range(len(entries)), args.sample))
             entries = [entries[i] for i in idx]
         with multiprocessing.Pool(args.nproc) as pool:
-            blocks = pool.map(
-                _embed, [(s, n, args.seed) for s, n in entries], chunksize=4
-            )
+            blocks = pool.map(_embed, [(s, n, args.seed) for s, n in entries], chunksize=4)
         failed = sum(b is None for b in blocks)
         sdf.write_text("".join(b + "$$$$\n" for b in blocks if b is not None))
         print(f"{len(entries)} molecules, {failed} not embedded", file=sys.stderr)
@@ -287,9 +256,7 @@ def main() -> int:
         ref = {line.split("\t")[0]: line.split("\t")[1:] for line in lines[1:]}
     else:
         start = time.perf_counter()
-        with multiprocessing.Pool(
-            args.nproc, initializer=_init_worker, initargs=(families,)
-        ) as pool:
+        with multiprocessing.Pool(args.nproc, initializer=_init_worker, initargs=(families,)) as pool:
             results = pool.map(_run_block, blocks, chunksize=2)
         ref_time = time.perf_counter() - start
         ref = {}
@@ -326,7 +293,7 @@ def main() -> int:
     if [x for x in names if x in z_col] != z_names:
         print("zchem's descriptor order differs from mordred's", file=sys.stderr)
 
-    family_of = dict((nm, f) for f, nm in descriptor_table(families))
+    family_of = {nm: f for f, nm in descriptor_table(families)}
     stats: dict[str, list[int]] = {}
     max_rel: dict[str, float] = {}
     order: list[str] = []
@@ -352,20 +319,11 @@ def main() -> int:
             if not agree(z, m, rel):
                 st[2] += 1
                 mismatch_lines.append(f"{mol}\t{smiles_of[mol]}\t{name}\t{z}\t{m}\n")
-            elif (
-                z != ""
-                and m != ""
-                and abs(float(m)) >= 1e-6
-                and not math.isinf(float(m))
-            ):
-                max_rel[fam] = max(
-                    max_rel[fam], abs(float(z) - float(m)) / abs(float(m))
-                )
+            elif z != "" and m != "" and abs(float(m)) >= 1e-6 and not math.isinf(float(m)):
+                max_rel[fam] = max(max_rel[fam], abs(float(z) - float(m)) / abs(float(m)))
 
     (args.out / f"{tag}.{fam_tag}.mismatch.tsv").write_text("".join(mismatch_lines))
-    print(
-        f"{'family':28} {'mordred':>7} {'zchem':>6} {'mols':>6} {'mismatch':>8} {'mols_bad':>8} {'max_rel':>8}"
-    )
+    print(f"{'family':28} {'mordred':>7} {'zchem':>6} {'mols':>6} {'mismatch':>8} {'mols_bad':>8} {'max_rel':>8}")
     bad_mols_of: dict[str, set[str]] = {}
     for line in mismatch_lines:
         mol, _, name = line.split("\t")[:3]
@@ -379,9 +337,7 @@ def main() -> int:
         bad = len(bad_mols_of.get(fam, ()))
         print(f"{fam:28} {d:7} {impl:6} {nm:6} {mm:8} {bad:8} {max_rel[fam]:8.1e}")
     print(f"{'total':28} {total[0]:7} {total[1]:6} {len(molecules):6} {total[2]:8}")
-    print(
-        f"mordred: {ref_time:.1f} s for {len(ref)} molecules (nproc={args.nproc}); zchem: {z_time:.2f} s, 1 thread"
-    )
+    print(f"mordred: {ref_time:.1f} s for {len(ref)} molecules (nproc={args.nproc}); zchem: {z_time:.2f} s, 1 thread")
     bad_mols = {line.split("\t")[0] for line in mismatch_lines}
     block_of = {block_name(b): b for b in blocks}
     reread = sorted(m for m in bad_mols if rdkit_reread(block_of[m]))

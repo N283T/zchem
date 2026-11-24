@@ -60,9 +60,7 @@ def read_smiles(path: Path, limit: int | None) -> list[str]:
 
 
 def is_ordinary(mol: Chem.Mol, max_heavy: int) -> bool:
-    return mol.GetNumHeavyAtoms() <= max_heavy and all(
-        a.GetAtomicNum() in ORGANIC for a in mol.GetAtoms()
-    )
+    return mol.GetNumHeavyAtoms() <= max_heavy and all(a.GetAtomicNum() in ORGANIC for a in mol.GetAtoms())
 
 
 def run_zchem(zchem: str, args: list[str], lines: list[str]) -> list[str]:
@@ -73,15 +71,11 @@ def run_zchem(zchem: str, args: list[str], lines: list[str]) -> list[str]:
         fh.write("".join(f"{s}\tx\n" for s in lines))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     out = proc.stdout.split("\n")
     if out and out[-1] == "":
         out.pop()
@@ -91,9 +85,7 @@ def run_zchem(zchem: str, args: list[str], lines: list[str]) -> list[str]:
 
 
 def ints(text: str) -> list[int]:
-    return (
-        [int(x) for x in text.split("\t")[0].split(",")] if text.split("\t")[0] else []
-    )
+    return [int(x) for x in text.split("\t")[0].split(",")] if text.split("\t")[0] else []
 
 
 # ---------------------------------------------------------------------------
@@ -168,17 +160,11 @@ def rd_map4(line: str):
 
 
 def fmt_bitinfo(info) -> str:
-    return ";".join(
-        f"{bit}:" + ",".join(sorted(f"{a}.{b}" for a, b in info[bit]))
-        for bit in sorted(info)
-    )
+    return ";".join(f"{bit}:" + ",".join(sorted(f"{a}.{b}" for a, b in info[bit])) for bit in sorted(info))
 
 
 def fmt_atomtobits(per_atom) -> str:
-    return ";".join(
-        f"{i}:" + ",".join(sorted(str(b) for b in bits))
-        for i, bits in enumerate(per_atom)
-    )
+    return ";".join(f"{i}:" + ",".join(sorted(str(b) for b in bits)) for i, bits in enumerate(per_atom))
 
 
 def fmt_atomcounts(counts) -> str:
@@ -192,10 +178,7 @@ def norm_path(path) -> str:
 
 
 def fmt_paths(paths) -> str:
-    return ";".join(
-        f"{bit}:" + ",".join(sorted(norm_path(p) for p in paths[bit]))
-        for bit in sorted(paths)
-    )
+    return ";".join(f"{bit}:" + ",".join(sorted(norm_path(p) for p in paths[bit])) for bit in sorted(paths))
 
 
 def normalize_paths(text: str) -> str:
@@ -232,9 +215,7 @@ def make_generator(kind: str, opts: dict):
         if inv == "feature":
             opts["atomInvariantsGenerator"] = rfg.GetMorganFeatureAtomInvGen()
         elif inv == "noring":
-            opts["atomInvariantsGenerator"] = rfg.GetMorganAtomInvGen(
-                includeRingMembership=False
-            )
+            opts["atomInvariantsGenerator"] = rfg.GetMorganAtomInvGen(includeRingMembership=False)
         return rfg.GetMorganGenerator(radius=2, fpSize=2048, **opts)
     if kind == "atompair":
         return rfg.GetAtomPairGenerator(fpSize=2048, **opts)
@@ -416,9 +397,7 @@ TESTS = {
 for _name, _spec in GENERATOR_TESTS.items():
     TESTS[_name] = (
         generator_zargs(_name),
-        (normalize_paths if _spec[3] in ("bitpaths", "atomsperbit") else first_column)
-        if _spec[3]
-        else ints,
+        (normalize_paths if _spec[3] in ("bitpaths", "atomsperbit") else first_column) if _spec[3] else ints,
         functools.partial(rd_generator, _name),
     )
 
@@ -445,6 +424,8 @@ def input_lines(name: str, smiles: list[str]) -> list[str]:
             cols.append(",".join(map(str, ignore_atoms_for(smi, n))))
         out.append(smi + "\t" + "\t".join(cols))
     return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("file", type=Path)
@@ -463,11 +444,7 @@ def main() -> None:
     smiles: list[str] = []
     for smi in read_smiles(args.file, args.limit):
         mol = Chem.MolFromSmiles(smi)
-        if (
-            mol is None
-            or mol.GetNumAtoms() == 0
-            or not is_ordinary(mol, args.max_heavy)
-        ):
+        if mol is None or mol.GetNumAtoms() == 0 or not is_ordinary(mol, args.max_heavy):
             continue
         smiles.append(smi)
     print(f"{len(smiles)} molecules", flush=True)
@@ -483,9 +460,7 @@ def main() -> None:
             for begin in range(0, len(smiles), step):
                 chunk = input_lines(name, smiles[begin : begin + step])
                 out = run_zchem(args.zchem, zargs, chunk)
-                results = pool.map(
-                    functools.partial(reference, name), chunk, chunksize=32
-                )
+                results = pool.map(functools.partial(reference, name), chunk, chunksize=32)
                 for smi, expected, text in zip(chunk, results, out):
                     if expected is None:
                         rd_errors += 1

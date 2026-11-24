@@ -202,22 +202,16 @@ def random_smiles(mol: Chem.Mol, seed: int) -> str:
     return Chem.MolToSmiles(shuffled(mol, rng), canonical=False)
 
 
-def run_zchem(
-    zchem: str, args: list[str], lines: list[str], allow_empty: bool = False
-) -> list[str]:
+def run_zchem(zchem: str, args: list[str], lines: list[str], allow_empty: bool = False) -> list[str]:
     with tempfile.NamedTemporaryFile("w", suffix=".smi", delete=False) as fh:
         fh.write("".join(f"{s}\tx{i}\n" for i, s in enumerate(lines)))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     out = proc.stdout.split("\n")
     if out and out[-1] == "":
         out.pop()
@@ -253,11 +247,7 @@ def make_groups(args, smiles: list[str]) -> list[tuple[str, list[int]]]:
         if not s:
             continue
         members[canonical(s)].append(i)
-    groups = [
-        (core, idx)
-        for core, idx in members.items()
-        if len(idx) >= args.min_group and not core.startswith("ERR")
-    ]
+    groups = [(core, idx) for core, idx in members.items() if len(idx) >= args.min_group and not core.startswith("ERR")]
     groups.sort(key=lambda g: (-len(g[1]), g[0]))
     rng = random.Random(1)
     rng.shuffle(groups)
@@ -283,7 +273,7 @@ def rdkit_replace_core_all(mol: Chem.Mol, core: Chem.Mol, shuffles: int) -> set[
     for m in renumberings(mol, shuffles, 11):
         for match in m.GetSubstructMatches(core, uniquify=False, maxMatches=1000):
             res = Chem.ReplaceCore(m, core, match)
-            out.add(canonical((res)) if res is not None else "")
+            out.add(canonical(res) if res is not None else "")
     return out
 
 
@@ -291,7 +281,7 @@ def rdkit_sidechains_all(mol: Chem.Mol, core: Chem.Mol, shuffles: int) -> set[st
     out = set()
     for m in renumberings(mol, shuffles, 7):
         res = Chem.ReplaceSidechains(m, core)
-        out.add(canonical((res)) if res is not None else "")
+        out.add(canonical(res) if res is not None else "")
     return out
 
 
@@ -304,7 +294,7 @@ def nostereo(text: str) -> str:
     if mol is None:
         return text
     Chem.RemoveStereochemistry(mol)
-    return canonical((mol))
+    return canonical(mol)
 
 
 def section_replace(args, smiles, mols, groups, report):
@@ -324,21 +314,17 @@ def section_replace(args, smiles, mols, groups, report):
         "subst_rd_order",
         "self",
     ]
-    counts = {k: 0 for k in names}
+    counts = dict.fromkeys(names, 0)
     rows = {k: [] for k in names}
     compared = 0
     for gi, (core_smi, idx) in enumerate(groups):
         core = Chem.MolFromSmiles(core_smi)
         lines = [smiles[i] for i in idx]
         z_core = per_line(args.zchem, ["replace", "core", "--smiles", core_smi], lines)
-        z_side = per_line(
-            args.zchem, ["replace", "sidechains", "--smiles", core_smi], lines
-        )
+        z_side = per_line(args.zchem, ["replace", "sidechains", "--smiles", core_smi], lines)
         shuf = [random_smiles(mols[i], 31 + gi) for i in idx]
         z_core_s = per_line(args.zchem, ["replace", "core", "--smiles", core_smi], shuf)
-        z_side_s = per_line(
-            args.zchem, ["replace", "sidechains", "--smiles", core_smi], shuf
-        )
+        z_side_s = per_line(args.zchem, ["replace", "sidechains", "--smiles", core_smi], shuf)
         for i, zc, zs, zcs, zss in zip(idx, z_core, z_side, z_core_s, z_side_s):
             compared += 1
             mol = mols[i]
@@ -379,7 +365,7 @@ def section_replace(args, smiles, mols, groups, report):
         for s, m, zd, za, zo in zip(subst_smiles, subst_mols, z_del, z_all, z_one):
             if not m.HasSubstructMatch(patt):
                 continue
-            want = canonical((Chem.DeleteSubstructs(m, patt)))
+            want = canonical(Chem.DeleteSubstructs(m, patt))
             if canonical(zd) != want:
                 counts["delete"] += 1
                 rows["delete"].append(f"{s}\t{patt_text}\t{canonical(zd)}\t{want}")
@@ -388,16 +374,11 @@ def section_replace(args, smiles, mols, groups, report):
             # keeps the configuration. Compare with RDKit's results on
             # renumbered copies too.
             variants = renumberings(m, args.shuffles, 13)
-            wants = [
-                canonical(Chem.ReplaceSubstructs(v, patt, repl, replaceAll=True)[0])
-                for v in variants
-            ]
+            wants = [canonical(Chem.ReplaceSubstructs(v, patt, repl, replaceAll=True)[0]) for v in variants]
             got = canonical(za)
             if got != wants[0] and len(set(wants)) > 1:
                 counts["subst_all_rd_order"] += 1
-                rows["subst_all_rd_order"].append(
-                    f"{s}\t{patt_text}\t{got}\t{' '.join(sorted(set(wants)))}"
-                )
+                rows["subst_all_rd_order"].append(f"{s}\t{patt_text}\t{got}\t{' '.join(sorted(set(wants)))}")
             if got not in wants:
                 same = nostereo(got) in {nostereo(w) for w in wants}
                 name = "subst_all_stereo" if same else "subst_all"
@@ -408,17 +389,10 @@ def section_replace(args, smiles, mols, groups, report):
                         counts["subst_all_stereo_confirmed"] += 1
                     else:
                         counts["subst_all_stereo_wrong"] += 1
-                        rows["subst_all_stereo_wrong"].append(
-                            f"{s}\t{patt_text}\t{got}"
-                        )
+                        rows["subst_all_stereo_wrong"].append(f"{s}\t{patt_text}\t{got}")
                 counts[name] += 1
-                rows[name].append(
-                    f"{s}\t{patt_text}\t{got}\t{' '.join(sorted(set(wants)))}"
-                )
-            sets = [
-                frozenset(canonical((p)) for p in Chem.ReplaceSubstructs(v, patt, repl))
-                for v in variants
-            ]
+                rows[name].append(f"{s}\t{patt_text}\t{got}\t{' '.join(sorted(set(wants)))}")
+            sets = [frozenset(canonical(p) for p in Chem.ReplaceSubstructs(v, patt, repl)) for v in variants]
             got_set = frozenset(canonical(p) for p in zo.split(" ") if p)
             allowed = set().union(*sets)
             if got_set != sets[0] and len(set(sets)) > 1:
@@ -430,9 +404,7 @@ def section_replace(args, smiles, mols, groups, report):
                 same = {nostereo(g) for g in got_set} == {nostereo(w) for w in sets[0]}
                 name = "subst_stereo" if same else "subst"
                 counts[name] += 1
-                rows[name].append(
-                    f"{s}\t{patt_text}\t{' '.join(sorted(got_set))}\t{' '.join(sorted(sets[0]))}"
-                )
+                rows[name].append(f"{s}\t{patt_text}\t{' '.join(sorted(got_set))}\t{' '.join(sorted(sets[0]))}")
     report(
         "replace",
         f"{compared} molecules in {len(groups)} groups; substitutions on {len(subst_smiles)}",
@@ -445,9 +417,7 @@ def section_replace(args, smiles, mols, groups, report):
 # rgd
 
 
-def rdkit_rgd(
-    core: Chem.Mol, group_mols: list[Chem.Mol]
-) -> tuple[list[dict | None], list[str]]:
+def rdkit_rgd(core: Chem.Mol, group_mols: list[Chem.Mol]) -> tuple[list[dict | None], list[str]]:
     rows, unmatched = RGD.RGroupDecompose([core], group_mols, asSmiles=True)
     out: list[dict | None] = [None] * len(group_mols)
     it = iter(rows)
@@ -456,15 +426,11 @@ def rdkit_rgd(
         if i in um:
             continue
         out[i] = next(it)
-    labels = sorted(
-        {k for r in rows for k in r if k != "Core"}, key=lambda k: int(k[1:])
-    )
+    labels = sorted({k for r in rows for k in r if k != "Core"}, key=lambda k: int(k[1:]))
     return out, labels
 
 
-def zchem_rgd(
-    zchem: str, core_smi: str, lines: list[str]
-) -> tuple[list[dict | None], list[str]]:
+def zchem_rgd(zchem: str, core_smi: str, lines: list[str]) -> tuple[list[dict | None], list[str]]:
     out = run_zchem(zchem, ["rgd", core_smi], lines)
     header = out[0].split("\t")
     labels = header[1:]
@@ -513,9 +479,7 @@ def rows_equal_under(zr: list, rr: list, mapping: dict[int, int]) -> bool:
         for k, v in z.items():
             if k == "Core":
                 continue
-            mapped[f"R{mapping.get(int(k[1:]), 1000)}"] = canonical(
-                relabel_text(v, mapping)
-            )
+            mapped[f"R{mapping.get(int(k[1:]), 1000)}"] = canonical(relabel_text(v, mapping))
         if mapped != r:
             return False
     return True
@@ -526,10 +490,7 @@ def find_relabel(zr: list, rr: list, zl: list[str], rl: list[str]) -> bool:
         return False
     zn = [int(x[1:]) for x in zl]
     rn = [int(x[1:]) for x in rl]
-    for perm in itertools.permutations(rn):
-        if rows_equal_under(zr, rr, dict(zip(zn, perm))):
-            return True
-    return False
+    return any(rows_equal_under(zr, rr, dict(zip(zn, perm))) for perm in itertools.permutations(rn))
 
 
 def heavy_multiset(row: dict | None) -> list[str] | None:
@@ -574,9 +535,7 @@ def section_rgd(args, smiles, mols, groups, report):
             continue
         if zr_c != rr:
             counts["rows"] += 1
-            detail = " | ".join(
-                f"{s} z={z} r={r}" for s, z, r in zip(lines, zr_c, rr) if z != r
-            )
+            detail = " | ".join(f"{s} z={z} r={r}" for s, z, r in zip(lines, zr_c, rr) if z != r)
             rows_out["rows"].append(f"{desc}\t{detail}")
             # Does RDKit change its mind with renumbered molecules?
             rng = random.Random(gi)
@@ -591,10 +550,7 @@ def section_rgd(args, smiles, mols, groups, report):
                 rows_out["relabel"].append(desc)
 
             def flat_core(rows):
-                return [
-                    None if r is None else {**r, "Core": nostereo(r["Core"])}
-                    for r in rows
-                ]
+                return [None if r is None else {**r, "Core": nostereo(r["Core"])} for r in rows]
 
             if flat_core(zr_c) == flat_core(rr):
                 counts["core_stereo"] += 1
@@ -644,9 +600,7 @@ def canonical_cached(text: str) -> str:
 
 
 def rdkit_mmpa(mol: Chem.Mol) -> set[str]:
-    return {
-        min_label_form(c, s) for c, s in rdMMPA.FragmentMol(mol, resultsAsMols=False)
-    }
+    return {min_label_form(c, s) for c, s in rdMMPA.FragmentMol(mol, resultsAsMols=False)}
 
 
 def zchem_mmpa(zchem: str, lines: list[str]) -> list[set[str]]:
@@ -679,21 +633,15 @@ def section_mmpa(args, smiles, mols, report):
         if g != want:
             # RDKit merges results with the same pieces joined differently
             # and keeps the first it finds.
-            if not (want - g) and {pieces(k) for k in g - want} <= {
-                pieces(k) for k in want
-            }:
+            if not (want - g) and {pieces(k) for k in g - want} <= {pieces(k) for k in want}:
                 counts["rd_dedup"] += 1
             elif {nostereo(k.replace(">", ".").strip(".")) for k in g} == {
                 nostereo(k.replace(">", ".").strip(".")) for k in want
             }:
                 counts["stereo"] += 1
-                rows["stereo"].append(
-                    f"{s}\tonly_z={' '.join(sorted(g - want))}\tonly_rd={' '.join(sorted(want - g))}"
-                )
+                rows["stereo"].append(f"{s}\tonly_z={' '.join(sorted(g - want))}\tonly_rd={' '.join(sorted(want - g))}")
             counts["pairs"] += 1
-            rows["pairs"].append(
-                f"{s}\tonly_z={' '.join(sorted(g - want))}\tonly_rd={' '.join(sorted(want - g))}"
-            )
+            rows["pairs"].append(f"{s}\tonly_z={' '.join(sorted(g - want))}\tonly_rd={' '.join(sorted(want - g))}")
         if g != h:
             counts["self"] += 1
             rows["self"].append(s)
@@ -731,9 +679,7 @@ def section_resonance(args, smiles, mols, report):
     }
     rows = {k: [] for k in counts}
     got = per_line(args.zchem, ["resonance"], lines)
-    shuf = per_line(
-        args.zchem, ["resonance"], [random_smiles(m, 5 + i) for i, m in enumerate(ms)]
-    )
+    shuf = per_line(args.zchem, ["resonance"], [random_smiles(m, 5 + i) for i, m in enumerate(ms)])
     for s, m, g, h in zip(lines, ms, got, shuf):
         gs = {canonical_cached(x) for x in g.split(" ") if x}
         hs = {canonical_cached(x) for x in h.split(" ") if x}
@@ -757,13 +703,12 @@ def section_resonance(args, smiles, mols, report):
             )
     report("resonance", f"{len(lines)} molecules", counts, rows)
 
+
 # ---------------------------------------------------------------------------
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--only", default="replace,rgd,mmpa,resonance")
     ap.add_argument("--limit", type=int, help="read at most N lines of the file")
@@ -775,9 +720,7 @@ def main() -> None:
         help="molecules sharing a scaffold for it to be a core",
     )
     ap.add_argument("--group-size", type=int, default=12, help="molecules per core")
-    ap.add_argument(
-        "--groups", type=int, default=300, help="cores (a fixed random sample)"
-    )
+    ap.add_argument("--groups", type=int, default=300, help="cores (a fixed random sample)")
     ap.add_argument("--limit-subst", type=int, default=3000)
     ap.add_argument("--limit-mmpa", type=int, default=3000)
     ap.add_argument("--limit-resonance", type=int, default=10000)
@@ -808,9 +751,7 @@ def main() -> None:
         print(f"{section}: {what}")
         for name, n in counts.items():
             print(f"  {name:28s}{n:7d}")
-            (args.out / f"{args.file.stem}.{section}_{name}.tsv").write_text(
-                "".join(r + "\n" for r in rows[name])
-            )
+            (args.out / f"{args.file.stem}.{section}_{name}.tsv").write_text("".join(r + "\n" for r in rows[name]))
 
     only = set(args.only.split(","))
     groups = make_groups(args, smiles) if only & {"replace", "rgd"} else []

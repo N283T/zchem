@@ -131,13 +131,9 @@ def oracle(job: tuple[str, list[str], int]) -> dict[str, tuple[str, ...] | None]
             if item == "brics":
                 out[item] = canonical_set(BRICS.BRICSDecompose(Chem.Mol(mol)))
             elif item == "brics_all":
-                out[item] = canonical_set(
-                    BRICS.BRICSDecompose(Chem.Mol(mol), keepNonLeafNodes=True)
-                )
+                out[item] = canonical_set(BRICS.BRICSDecompose(Chem.Mol(mol), keepNonLeafNodes=True))
             elif item == "brics_break":
-                out[item] = (
-                    canonical(Chem.MolToSmiles(BRICS.BreakBRICSBonds(Chem.Mol(mol)))),
-                )
+                out[item] = (canonical(Chem.MolToSmiles(BRICS.BreakBRICSBonds(Chem.Mol(mol)))),)
             elif item in ("recap", "recap_all"):
                 tree = Recap.RecapDecompose(Chem.Mol(mol))
                 nodes = tree.GetLeaves() if item == "recap" else tree.GetAllChildren()
@@ -171,9 +167,7 @@ def shuffled(smiles: str, rng: random.Random) -> str:
     return Chem.MolToSmiles(Chem.RenumberAtoms(mol, order), canonical=False)
 
 
-def run_zchem(
-    zchem: str, args: list[str], smiles: list[str]
-) -> tuple[list[list[str]], set[int]]:
+def run_zchem(zchem: str, args: list[str], smiles: list[str]) -> tuple[list[list[str]], set[int]]:
     """zchem's output per input line (split at spaces) and the lines it
     reported failures for (zero-based)."""
     with tempfile.NamedTemporaryFile("w", suffix=".smi", delete=False) as fh:
@@ -181,22 +175,16 @@ def run_zchem(
         fh.write("".join(f"{s}\tx\n" for s in smiles))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     lines = proc.stdout.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     if len(lines) != len(smiles):
-        sys.exit(
-            f"zchem {' '.join(args)} returned {len(lines)} lines for {len(smiles)} inputs"
-        )
+        sys.exit(f"zchem {' '.join(args)} returned {len(lines)} lines for {len(smiles)} inputs")
     failed = set()
     for ln in proc.stderr.splitlines():
         if ln.startswith("line "):
@@ -205,14 +193,10 @@ def run_zchem(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--limit", type=int)
-    ap.add_argument(
-        "--sample", type=int, help="compare a random sample of this many molecules"
-    )
+    ap.add_argument("--sample", type=int, help="compare a random sample of this many molecules")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--items", default=",".join(ITEMS))
     ap.add_argument("--shuffles", type=int, default=1)
@@ -251,21 +235,13 @@ def main() -> None:
                 changed.add(i)
 
     with multiprocessing.Pool(args.jobs) as pool:
-        expected = pool.map(
-            oracle, [(s, items, args.max_stereo) for s in smiles], chunksize=16
-        )
+        expected = pool.map(oracle, [(s, items, args.max_stereo) for s in smiles], chunksize=16)
 
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"file        {args.file}")
-    print(
-        f"molecules   {len(read)}  ({selected} organic, up to {args.max_atoms} heavy atoms; {len(smiles)} compared)"
-    )
-    print(
-        f"shuffles    {args.shuffles}  ({len(changed)} molecules read differently once shuffled, not order-checked)"
-    )
-    print(
-        f"{'item':14s}{'compared':>9s}{'differ':>8s}{'z_fail':>8s}{'rd_fail':>8s}{'order_dep':>10s}"
-    )
+    print(f"molecules   {len(read)}  ({selected} organic, up to {args.max_atoms} heavy atoms; {len(smiles)} compared)")
+    print(f"shuffles    {args.shuffles}  ({len(changed)} molecules read differently once shuffled, not order-checked)")
+    print(f"{'item':14s}{'compared':>9s}{'differ':>8s}{'z_fail':>8s}{'rd_fail':>8s}{'order_dep':>10s}")
     for item in items:
         got, z_failed = run_zchem(args.zchem, ZCHEM_ARGS[item], smiles)
         others = [run_zchem(args.zchem, ZCHEM_ARGS[item], sh)[0] for sh in shuffles]
@@ -279,20 +255,14 @@ def main() -> None:
                 continue
             if i not in changed and any(sorted(o[i]) != sorted(got[i]) for o in others):
                 order_dep += 1
-                dep_rows.append(
-                    f"{smi}\t{' '.join(got[i])}\t{' | '.join(' '.join(o[i]) for o in others)}"
-                )
+                dep_rows.append(f"{smi}\t{' '.join(got[i])}\t{' | '.join(' '.join(o[i]) for o in others)}")
             if want == ("ERR",):
                 rd_fail += 1
                 continue
             if i in z_failed:
                 continue
             compared += 1
-            mine = (
-                canonical_set(got[i])
-                if item != "brics_break"
-                else (canonical(got[i][0]) if got[i] else "",)
-            )
+            mine = canonical_set(got[i]) if item != "brics_break" else (canonical(got[i][0]) if got[i] else "",)
             if mine != want:
                 differ += 1
                 only_z = sorted(set(mine) - set(want))
@@ -301,22 +271,12 @@ def main() -> None:
                 if item.startswith("stereo"):
                     mine_i, want_i = inchi_set(mine), inchi_set(want)
                     if mine_i != want_i:
-                        inchi_rows.append(
-                            f"{smi}\t{len(mine)}\t{len(want)}\t{' '.join(only_z)}\t{' '.join(only_r)}"
-                        )
-        (args.out / f"{args.file.stem}.{item}.tsv").write_text(
-            "".join(r + "\n" for r in rows)
-        )
-        (args.out / f"{args.file.stem}.{item}.order.tsv").write_text(
-            "".join(r + "\n" for r in dep_rows)
-        )
-        print(
-            f"{item:14s}{compared:9d}{differ:8d}{len(z_failed):8d}{rd_fail:8d}{order_dep:10d}"
-        )
+                        inchi_rows.append(f"{smi}\t{len(mine)}\t{len(want)}\t{' '.join(only_z)}\t{' '.join(only_r)}")
+        (args.out / f"{args.file.stem}.{item}.tsv").write_text("".join(r + "\n" for r in rows))
+        (args.out / f"{args.file.stem}.{item}.order.tsv").write_text("".join(r + "\n" for r in dep_rows))
+        print(f"{item:14s}{compared:9d}{differ:8d}{len(z_failed):8d}{rd_fail:8d}{order_dep:10d}")
         if item.startswith("stereo"):
-            (args.out / f"{args.file.stem}.{item}.inchi.tsv").write_text(
-                "".join(r + "\n" for r in inchi_rows)
-            )
+            (args.out / f"{args.file.stem}.{item}.inchi.tsv").write_text("".join(r + "\n" for r in inchi_rows))
             print(f"{'  by InChI':14s}{compared:9d}{len(inchi_rows):8d}")
     print(f"details     {args.out}/{args.file.stem}.ITEM.tsv (and ITEM.order.tsv)")
 

@@ -80,10 +80,7 @@ def choose(path: Path, n: int, max_heavy: int, seed: int) -> list[tuple[str, str
             continue
         if not 8 <= mol.GetNumHeavyAtoms() <= max_heavy:
             continue
-        if any(
-            a.GetAtomicNum() not in ORGANIC or a.GetFormalCharge() != 0
-            for a in mol.GetAtoms()
-        ):
+        if any(a.GetAtomicNum() not in ORGANIC or a.GetFormalCharge() != 0 for a in mol.GetAtoms()):
             continue
         out.append((f[0], f[1] if len(f) > 1 else str(len(out))))
     return out
@@ -119,9 +116,7 @@ def h_key_order(mol: Chem.Mol) -> list:
 
 def part_a(cases, args) -> None:
     text = "".join(f"{s} {name}\n" for s, name in cases)
-    proc = run(
-        [str(args.zchem), "embed", "--smiles-dialect", "rdkit", "--bounds-matrix"], text
-    )
+    proc = run([str(args.zchem), "embed", "--smiles-dialect", "rdkit", "--bounds-matrix"], text)
     rows: dict[str, list] = {}
     for ln in proc.stdout.splitlines():
         t, i, j, lo, up, kind = ln.split("\t")
@@ -129,8 +124,8 @@ def part_a(cases, args) -> None:
     kinds = ["bond", "angle", "torsion", "other"]
     dl = {k: [] for k in kinds}
     du = {k: [] for k in kinds}
-    viol = {k: 0 for k in kinds}
-    viol_self = {k: 0 for k in kinds}
+    viol = dict.fromkeys(kinds, 0)
+    viol_self = dict.fromkeys(kinds, 0)
     mols_viol = mols_viol_self = triangle_bad = compared = 0
     for smi, name in cases:
         if name not in rows:
@@ -166,9 +161,7 @@ def part_a(cases, args) -> None:
             continue
         compared += 1
         # Triangle consistency of zchem's matrix.
-        if (zl > zu + 1e-9).any() or (
-            zu[:, :, None] > zu[:, None, :].transpose(0, 2, 1) + zu[None, :, :] + 1e-6
-        ).any():
+        if (zl > zu + 1e-9).any() or (zu[:, :, None] > zu[:, None, :].transpose(0, 2, 1) + zu[None, :, :] + 1e-6).any():
             triangle_bad += 1
         bm = rdDistGeom.GetMoleculeBoundsMatrix(mol)
         perm = np.array(zidx)
@@ -202,14 +195,8 @@ def part_a(cases, args) -> None:
         print(f"diff_lower_{k:8s} {quant(dl[k])}")
         print(f"diff_upper_{k:8s} {quant([v for v in du[k] if abs(v) < 500])}")
     print(f"triangle           {triangle_bad}")
-    print(
-        f"rd_conf            {mols_viol}  pairs "
-        + " ".join(f"{k}={viol[k]}" for k in kinds)
-    )
-    print(
-        f"rd_self            {mols_viol_self}  pairs "
-        + " ".join(f"{k}={viol_self[k]}" for k in kinds)
-    )
+    print(f"rd_conf            {mols_viol}  pairs " + " ".join(f"{k}={viol[k]}" for k in kinds))
+    print(f"rd_self            {mols_viol_self}  pairs " + " ".join(f"{k}={viol_self[k]}" for k in kinds))
 
 
 # ---------------------------------------------------------------------------
@@ -258,11 +245,7 @@ def murcko(mol: Chem.Mol) -> Chem.Mol | None:
         changed = False
         for a in mol.GetAtoms():
             i = a.GetIdx()
-            if (
-                i in keep
-                and not a.IsInRing()
-                and sum(n.GetIdx() in keep for n in a.GetNeighbors()) <= 1
-            ):
+            if i in keep and not a.IsInRing() and sum(n.GetIdx() in keep for n in a.GetNeighbors()) <= 1:
                 keep.discard(i)
                 changed = True
     if not keep or len(keep) == mol.GetNumAtoms():
@@ -274,9 +257,7 @@ def murcko(mol: Chem.Mol) -> Chem.Mol | None:
         lost = sum(n.GetIdx() not in keep for n in a.GetNeighbors())
         # Hydrogens where the side chain was, for atoms whose hydrogen
         # count is not implicit (bracket atoms, aromatic heteroatoms).
-        if lost and (
-            a.GetNoImplicit() or (a.GetIsAromatic() and a.GetAtomicNum() != 6)
-        ):
+        if lost and (a.GetNoImplicit() or (a.GetIsAromatic() and a.GetAtomicNum() != 6)):
             rw.GetAtomWithIdx(a.GetIdx()).SetNumExplicitHs(a.GetNumExplicitHs() + lost)
         rw.GetAtomWithIdx(a.GetIdx()).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
     for i in sorted(set(range(mol.GetNumAtoms())) - keep, reverse=True):
@@ -294,11 +275,7 @@ def murcko(mol: Chem.Mol) -> Chem.Mol | None:
 def case_b(i, smi, args):
     mol = Chem.MolFromSmiles(smi)
     core = murcko(mol)
-    if (
-        core is None
-        or core.GetNumAtoms() < 6
-        or core.GetNumAtoms() >= mol.GetNumAtoms()
-    ):
+    if core is None or core.GetNumAtoms() < 6 or core.GetNumAtoms() >= mol.GetNumAtoms():
         return None
     # The core's coordinates: those of its atoms in an RDKit conformer of
     # the molecule (ETKDGv3, UFF), so that its stereo is the molecule's.
@@ -348,34 +325,22 @@ def case_b(i, smi, args):
 def part_b(cases, args) -> None:
     (args.out / "b").mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(args.jobs) as ex:
-        results = [
-            r
-            for r in ex.map(lambda t: case_b(t[0], t[1][0], args), enumerate(cases))
-            if r
-        ]
+        results = [r for r in ex.map(lambda t: case_b(t[0], t[1][0], args), enumerate(cases)) if r]
     z_in = [r["z"][0] for r in results if "z" in r]
     z_al = [r["z"][1] for r in results if "z" in r]
     rd_in = [r["rd"][0] for r in results if "rd" in r]
     rows = []
     for r in results:
         if r["z_fail"] or r["stereo"] or ("z" in r and r["z"][0] > 0.1):
-            rows.append(
-                f"{r['smiles']}\tz_fail={r['z_fail']}\tstereo={r['stereo']}\tz={r.get('z')}\trd={r.get('rd')}"
-            )
+            rows.append(f"{r['smiles']}\tz_fail={r['z_fail']}\tstereo={r['stereo']}\tz={r.get('z')}\trd={r.get('rd')}")
     (args.out / "b_cases.tsv").write_text("\n".join(rows) + "\n")
     print(f"b_cases            {len(results)}")
-    print(
-        f"rmsd_zchem         {quant(z_in, (50, 95, 100))}  aligned {quant(z_al, (50, 95, 100))}"
-    )
+    print(f"rmsd_zchem         {quant(z_in, (50, 95, 100))}  aligned {quant(z_al, (50, 95, 100))}")
     print(f"rmsd_rdkit         {quant(rd_in, (50, 95, 100))}")
-    print(
-        f"above_0.1          {sum(v > 0.1 for v in z_in)} / rdkit {sum(v > 0.1 for v in rd_in)}"
-    )
+    print(f"above_0.1          {sum(v > 0.1 for v in z_in)} / rdkit {sum(v > 0.1 for v in rd_in)}")
     print(f"z_fail             {sum(r['z_fail'] for r in results)}")
     print(f"rd_fail            {sum(r['rd_fail'] for r in results)}")
-    print(
-        f"z_only_fail        {sum(r['z_fail'] and not r['rd_fail'] for r in results)}"
-    )
+    print(f"z_only_fail        {sum(r['z_fail'] and not r['rd_fail'] for r in results)}")
     print(f"stereo             {sum(r['stereo'] for r in results)}")
 
 
@@ -386,12 +351,7 @@ def part_b(cases, args) -> None:
 def case_d(i, smi, args):
     mol = Chem.MolFromSmiles(smi)
     dm = Chem.GetDistanceMatrix(mol)
-    pairs = [
-        (a, b)
-        for a in range(mol.GetNumAtoms())
-        for b in range(a + 1, mol.GetNumAtoms())
-        if dm[a, b] >= 5
-    ]
+    pairs = [(a, b) for a in range(mol.GetNumAtoms()) for b in range(a + 1, mol.GetNumAtoms()) if dm[a, b] >= 5]
     if not pairs:
         return None
     a, b = random.Random(i).choice(pairs)
@@ -425,23 +385,15 @@ def case_d(i, smi, args):
 
 def part_d(cases, args) -> None:
     with ThreadPoolExecutor(args.jobs) as ex:
-        results = [
-            r
-            for r in ex.map(lambda t: case_d(t[0], t[1][0], args), enumerate(cases))
-            if r
-        ]
+        results = [r for r in ex.map(lambda t: case_d(t[0], t[1][0], args), enumerate(cases)) if r]
     offs = [r["off"] for r in results if not r["fail"]]
     print(f"d_cases            {len(results)}")
     print(f"z_fail             {sum(r['fail'] for r in results)}")
-    print(
-        f"outside            {sum(o > 0.1 for o in offs)}  max {max(offs, default=0):.3f}"
-    )
+    print(f"outside            {sum(o > 0.1 for o in offs)}  max {max(offs, default=0):.3f}")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("smiles", type=Path)
     parser.add_argument("--sample", type=int, default=300)
     parser.add_argument("--max-heavy", type=int, default=40)

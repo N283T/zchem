@@ -124,9 +124,7 @@ def load_patterns(data: Path, rdkit_src: Path | None) -> list[Pattern]:
 
     if rdkit_src is not None:
         entry = re.compile(r'\{\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"')
-        for path in sorted(
-            (rdkit_src / "Code" / "GraphMol" / "FilterCatalog").glob("*.in")
-        ):
+        for path in sorted((rdkit_src / "Code" / "GraphMol" / "FilterCatalog").glob("*.in")):
             if path.stem.startswith("pains"):
                 continue  # same patterns as wehi_pains.csv
             for name, smarts in entry.findall(path.read_text()):
@@ -136,12 +134,7 @@ def load_patterns(data: Path, rdkit_src: Path | None) -> list[Pattern]:
     unique: list[Pattern] = []
     for source, name, smarts in pats:
         # zchem's pattern file is line and whitespace delimited.
-        if (
-            not smarts
-            or smarts in seen
-            or smarts.startswith("#")
-            or any(c.isspace() for c in smarts)
-        ):
+        if not smarts or smarts in seen or smarts.startswith("#") or any(c.isspace() for c in smarts):
             continue
         seen.add(smarts)
         unique.append((source, name, smarts))
@@ -198,9 +191,7 @@ _queries: list = []
 _params = None
 
 
-def _init_worker(
-    patterns: list[str], as_smiles: bool, chirality: bool, max_matches: int
-) -> None:
+def _init_worker(patterns: list[str], as_smiles: bool, chirality: bool, max_matches: int) -> None:
     global _queries, _params
     RDLogger.DisableLog("rdApp.*")
     _queries = [parse_query(p, as_smiles) for p in patterns]
@@ -221,16 +212,11 @@ def _rdkit_row(smi: str):
     mol = Chem.MolFromSmiles(smi)
     if mol is None:
         return None
-    return [
-        None if q is None else len(mol.GetSubstructMatches(q, _params))
-        for q in _queries
-    ]
+    return [None if q is None else len(mol.GetSubstructMatches(q, _params)) for q in _queries]
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument(
         "--mols",
@@ -251,8 +237,16 @@ def main() -> int:
         metavar="N",
         help="use N small molecules of FILE as queries",
     )
-    ap.add_argument("--smiles-as-smarts", type=int, default=0, metavar="N", help="read the SMILES of N small molecules of FILE as SMARTS")
-    ap.add_argument("--patterns", type=Path, default=None, help="SMARTS file, one per line, instead of the RDKit collections")
+    ap.add_argument(
+        "--smiles-as-smarts",
+        type=int,
+        default=0,
+        metavar="N",
+        help="read the SMILES of N small molecules of FILE as SMARTS",
+    )
+    ap.add_argument(
+        "--patterns", type=Path, default=None, help="SMARTS file, one per line, instead of the RDKit collections"
+    )
     ap.add_argument("--max-matches", type=int, default=1000)
     ap.add_argument("--jobs", type=int, default=multiprocessing.cpu_count())
     ap.add_argument("--rdkit-data", type=Path, default=Path(RDConfig.RDDataDir))
@@ -263,12 +257,8 @@ def main() -> int:
         help="RDKit source tree, for the filter catalogs",
     )
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
-    ap.add_argument(
-        "--out", type=Path, default=None, help="directory for mismatch tables"
-    )
-    ap.add_argument(
-        "--show", type=int, default=15, help="examples printed per category"
-    )
+    ap.add_argument("--out", type=Path, default=None, help="directory for mismatch tables")
+    ap.add_argument("--show", type=int, default=15, help="examples printed per category")
     args = ap.parse_args()
 
     rng = random.Random(args.seed)
@@ -301,9 +291,7 @@ def main() -> int:
     z_ok, z_rows = run_zchem(args.zchem, texts, smiles, extra)
 
     r_ok = [parse_query(t, as_smiles) is not None for t in texts]
-    with multiprocessing.Pool(
-        args.jobs, _init_worker, (texts, as_smiles, args.chirality, args.max_matches)
-    ) as pool:
+    with multiprocessing.Pool(args.jobs, _init_worker, (texts, as_smiles, args.chirality, args.max_matches)) as pool:
         r_rows = pool.map(_rdkit_row, smiles, chunksize=16)
 
     stats: Counter[str] = Counter()
@@ -328,11 +316,7 @@ def main() -> int:
             if zr is None and rr is None:
                 stats["molecules both reject"] += 1
             else:
-                kind = (
-                    "molecules only RDKit accepts"
-                    if zr is None
-                    else "molecules only zchem accepts"
-                )
+                kind = "molecules only RDKit accepts" if zr is None else "molecules only zchem accepts"
                 stats[kind] += 1
                 mol_parse.append((kind, smi))
             continue
@@ -364,7 +348,7 @@ def main() -> int:
 
     if pattern_parse:
         print()
-        for kind, (source, name, smarts) in pattern_parse[: args.show * 4]:
+        for kind, (source, _name, smarts) in pattern_parse[: args.show * 4]:
             print(f"{kind}: [{source}] {smarts}")
     if mol_parse:
         print()

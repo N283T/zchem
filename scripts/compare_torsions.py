@@ -115,12 +115,8 @@ def choose(path: Path, sample: int, max_heavy: int, seed: int) -> list[tuple[str
     return chosen
 
 
-def run(
-    cmd: list[str], stdin: str | None = None, timeout: int = 7200
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd, input=stdin, capture_output=True, text=True, timeout=timeout
-    )
+def run(cmd: list[str], stdin: str | None = None, timeout: int = 7200) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
 
 
 def write_rows(path: Path, header: str, rows: list[str]) -> None:
@@ -169,14 +165,8 @@ def rdkit_details(ref: Chem.Mol, probe: Chem.Mol, kw: dict):
     radius = kw.get("symmRadius", 2)
     colinear = kw.get("ignoreColinearBonds", True)
     use_weights = kw.get("useWeights", True)
-    tl, tlr = TF.CalculateTorsionLists(
-        ref, maxDev=max_dev, symmRadius=radius, ignoreColinearBonds=colinear
-    )
-    weights = (
-        TF.CalculateTorsionWeights(ref, ignoreColinearBonds=colinear)
-        if use_weights
-        else None
-    )
+    tl, tlr = TF.CalculateTorsionLists(ref, maxDev=max_dev, symmRadius=radius, ignoreColinearBonds=colinear)
+    weights = TF.CalculateTorsionWeights(ref, ignoreColinearBonds=colinear) if use_weights else None
     probe2 = TF._getSameAtomOrder(ref, probe)
     a1 = TF.CalculateTorsionAngles(ref, tl, tlr)
     a2 = TF.CalculateTorsionAngles(probe2, tl, tlr)
@@ -243,10 +233,10 @@ def compare_pair(rd, z) -> list[str]:
     # Order: zchem's index of RDKit's torsion i.
     order = list(range(len(tl))) + [len(tl) + ring_map[i] for i in range(len(tlr))]
     if rweights is not None:
-        if zweights is None or len(zweights) != len(rweights):
-            bad.append("weights")
-        elif any(
-            abs(rweights[i] - zweights[order[i]]) > 1e-4 for i in range(len(rweights))
+        if (
+            zweights is None
+            or len(zweights) != len(rweights)
+            or any(abs(rweights[i] - zweights[order[i]]) > 1e-4 for i in range(len(rweights)))
         ):
             bad.append("weights")
     # The reference's angles; the probe's depend on which match maps it
@@ -284,9 +274,7 @@ def tfd_any_match(ref: Chem.Mol, probe: Chem.Mol, kw: dict, value: float) -> boo
     probe_heavy = [a.GetIdx() for a in probe.GetAtoms() if a.GetAtomicNum() != 1]
     ref_h = Chem.RemoveHs(ref)
     probe_h = Chem.RemoveHs(probe)
-    if ref_h.GetNumAtoms() != len(ref_heavy) or probe_h.GetNumAtoms() != len(
-        probe_heavy
-    ):
+    if ref_h.GetNumAtoms() != len(ref_heavy) or probe_h.GetNumAtoms() != len(probe_heavy):
         return False
     for match in probe_h.GetSubstructMatches(ref_h, uniquify=False, maxMatches=20000):
         m = Chem.Mol(ref)
@@ -309,7 +297,7 @@ def tfd_any_match(ref: Chem.Mol, probe: Chem.Mol, kw: dict, value: float) -> boo
 
 def part_tfd(chosen, args, out: Path) -> None:
     rng = random.Random(args.seed)
-    ref_blocks, probe_blocks, rd_mols = [], [], []
+    ref_blocks, probe_blocks = [], []
     for idx, (smi, _) in enumerate(chosen):
         mol = Chem.AddHs(Chem.MolFromSmiles(smi))
         cids = list(AllChem.EmbedMultipleConfs(mol, 2, etkdg(0xF00D + idx)))
@@ -342,19 +330,7 @@ def part_tfd(chosen, args, out: Path) -> None:
             ]
         )
         lines = proc.stdout.splitlines()
-        counts = {
-            k: 0
-            for k in (
-                "pairs",
-                "rd_fail",
-                "z_fail",
-                "lists",
-                "weights",
-                "angles",
-                "tfd",
-                "mapping",
-            )
-        }
+        counts = dict.fromkeys(("pairs", "rd_fail", "z_fail", "lists", "weights", "angles", "tfd", "mapping"), 0)
         rows = []
         for i, (ref, probe) in enumerate(zip(refs, probes)):
             fields = lines[i].split("\t") if i < len(lines) else [""]
@@ -376,16 +352,9 @@ def part_tfd(chosen, args, out: Path) -> None:
                 if b == "tfd" and tfd_any_match(ref, probe, kw, z[0]):
                     b = "mapping"
                 counts[b] += 1
-                rows.append(
-                    f"{b}\t{title}\t{rd[5]:.6f}\t{z[0]:.6f}\t{Chem.MolToSmiles(Chem.RemoveHs(ref))}"
-                )
+                rows.append(f"{b}\t{title}\t{rd[5]:.6f}\t{z[0]:.6f}\t{Chem.MolToSmiles(Chem.RemoveHs(ref))}")
         write_rows(out / f"tfd_{name}.tsv", "check\tname\trdkit\tzchem\tsmiles", rows)
-        print(
-            f"{name:16s} "
-            + " ".join(
-                f"{counts[k]:>{w}d}" for k, w in zip(counts, (6, 8, 7, 6, 8, 7, 5, 8))
-            )
-        )
+        print(f"{name:16s} " + " ".join(f"{counts[k]:>{w}d}" for k, w in zip(counts, (6, 8, 7, 6, 8, 7, 5, 8))))
 
 
 def part_matrix(chosen, args, out: Path) -> None:
@@ -411,9 +380,7 @@ def part_matrix(chosen, args, out: Path) -> None:
         tested += 1
         proc = run([args.zchem, "tfd", str(path)])
         got = [float(x) for x in proc.stdout.split()]
-        if len(got) != len(expected) or any(
-            abs(a - b) > 1e-4 for a, b in zip(got, expected)
-        ):
+        if len(got) != len(expected) or any(abs(a - b) > 1e-4 for a, b in zip(got, expected)):
             differ += 1
             rows.append(f"{idx}\t{smi}\t{expected}\t{got}")
     write_rows(out / "tfd_matrix.tsv", "index\tsmiles\trdkit\tzchem", rows)
@@ -431,9 +398,7 @@ def zchem_table(path: Path) -> list[tuple[str, list[int], list[float]]]:
 
     text = path.read_text()
     tables = {}
-    for name, body in re.findall(
-        r"pub const (\w+) = \[_\]Entry\{\n(.*?)\n\};", text, flags=re.S
-    ):
+    for name, body in re.findall(r"pub const (\w+) = \[_\]Entry\{\n(.*?)\n\};", text, flags=re.S):
         rows = []
         for m in re.finditer(
             r'\.smarts = "((?:[^"\\]|\\.)*)", \.signs = \.\{ ([^}]*) \}, \.v = \.\{ ([^}]*) \}',
@@ -471,20 +436,9 @@ def part_prefs(chosen, args, out: Path, small_rings: bool) -> None:
         stdin=smi,
     )
     zlines = proc.stdout.splitlines()
-    counts = {
-        k: 0
-        for k in (
-            "molecules",
-            "terms",
-            "differ",
-            "only_rdkit",
-            "only_zchem",
-            "pattern",
-            "atoms",
-            "params",
-            "hcount",
-        )
-    }
+    counts = dict.fromkeys(
+        ("molecules", "terms", "differ", "only_rdkit", "only_zchem", "pattern", "atoms", "params", "hcount"), 0
+    )
     rows = []
     for i, (s, _) in enumerate(chosen):
         mol = Chem.AddHs(Chem.MolFromSmiles(s))
@@ -525,24 +479,15 @@ def part_prefs(chosen, args, out: Path, small_rings: bool) -> None:
             if rd[key][0] != z[key][0]:
                 counts["pattern"] += 1
                 bad = True
-                rows.append(
-                    f"pattern\t{i}\t{rd[key]}\t{z[key]}\t{table[rd[key][0]][0]}\t{table[z[key][0]][0]}\t{s}"
-                )
+                rows.append(f"pattern\t{i}\t{rd[key]}\t{z[key]}\t{table[rd[key][0]][0]}\t{table[z[key][0]][0]}\t{s}")
             elif rd[key][1] != z[key][1]:
                 # The same pattern on the same bond from another match: a
                 # torsion through other end atoms.
                 counts["atoms"] += 1
-                rows.append(
-                    f"atoms\t{i}\t{rd[key]}\t{z[key]}\t{table[rd[key][0]][0]}\t{s}"
-                )
+                rows.append(f"atoms\t{i}\t{rd[key]}\t{z[key]}\t{table[rd[key][0]][0]}\t{s}")
         counts["differ"] += bad
-    write_rows(
-        out / f"prefs_{name}.tsv", "check\tindex\trdkit\tzchem\tsmarts\tsmiles", rows
-    )
-    print(
-        f"prefs {name}: "
-        + " ".join(f"{k} {v}" for k, v in counts.items() if k != "hcount")
-    )
+    write_rows(out / f"prefs_{name}.tsv", "check\tindex\trdkit\tzchem\tsmarts\tsmiles", rows)
+    print(f"prefs {name}: " + " ".join(f"{k} {v}" for k, v in counts.items() if k != "hcount"))
 
 
 # ---------------------------------------------------------------------------
@@ -606,9 +551,7 @@ def part_quality(chosen, args, out: Path) -> None:
     seconds = {}
     for name, flags in configs:
         t0 = time.time()
-        proc = run(
-            [args.zchem, "embed", "--smiles-dialect", "rdkit", *flags], stdin=smi
-        )
+        proc = run([args.zchem, "embed", "--smiles-dialect", "rdkit", *flags], stdin=smi)
         seconds[name] = time.time() - t0
         blocks[name] = ce.read_sdf(proc.stdout)
     # RDKit's own rows: its first conformer raw and optimized-lowest.
@@ -617,9 +560,7 @@ def part_quality(chosen, args, out: Path) -> None:
     seconds["rdkit_dg"] = seconds["rdkit_best"] = rd_seconds
 
     header = f"{'config':12s} {'embedded':>8s} {'failed':>6s} {'stereo':>6s} {'bond':>5s} {'angle':>5s} {'contact':>7s} {'dE/heavy 50/95':>16s} {'TFD 50/95':>12s} {'RMSD 50/95':>12s} {'seconds':>8s}"
-    print(
-        f"quality: {len(mols)} molecules, RDKit lowest UFF energy of {args.rd_confs} ETKDGv3 conformers as reference"
-    )
+    print(f"quality: {len(mols)} molecules, RDKit lowest UFF energy of {args.rd_confs} ETKDGv3 conformers as reference")
     print(header)
     rows = []
     for name in [
@@ -647,9 +588,7 @@ def part_quality(chosen, args, out: Path) -> None:
                 rows.append(f"{name}\tatoms\t{i}\t{s}")
                 continue
             msmi, minchi = ce.masked_smiles(reference, got[i])
-            if msmi != Chem.MolToSmiles(reference) and minchi != Chem.MolToInchi(
-                reference
-            ):
+            if msmi != Chem.MolToSmiles(reference) and minchi != Chem.MolToInchi(reference):
                 stereo += 1
                 rows.append(f"{name}\tstereo\t{i}\t{s}\t{msmi}")
             b_max, _, a_max, _, c_min = ce.geometry(conf)
@@ -677,11 +616,7 @@ def part_quality(chosen, args, out: Path) -> None:
             except Exception:  # noqa: BLE001 - no central bond and the like
                 pass
             try:
-                rmsds.append(
-                    rdMolAlign.GetBestRMS(
-                        Chem.RemoveHs(conf), Chem.RemoveHs(best), maxMatches=1000
-                    )
-                )
+                rmsds.append(rdMolAlign.GetBestRMS(Chem.RemoveHs(conf), Chem.RemoveHs(best), maxMatches=1000))
             except Exception:  # noqa: BLE001
                 pass
         print(
@@ -733,9 +668,8 @@ def mmff_conformer(smi: str, seed: int) -> Chem.Mol | None:
 
 def part_o3a(chosen, args, out: Path) -> None:
     """GetO3A and GetCrippenO3A against `zchem align --table`."""
-    from rdkit.Chem import rdMolAlign
-    from rdkit.Chem import rdMolDescriptors
     from rdkit.Chem import rdForceFieldHelpers as ffh
+    from rdkit.Chem import rdMolAlign, rdMolDescriptors
 
     pairs = similar_pairs(chosen, args.o3a, args.seed)
     ref_blocks, prb_blocks, kept = [], [], []
@@ -744,9 +678,7 @@ def part_o3a(chosen, args, out: Path) -> None:
         ref = mmff_conformer(chosen[j][0], 0xABC + j)
         if prb is None or ref is None:
             continue
-        if not ffh.MMFFHasAllMoleculeParams(prb) or not ffh.MMFFHasAllMoleculeParams(
-            ref
-        ):
+        if not ffh.MMFFHasAllMoleculeParams(prb) or not ffh.MMFFHasAllMoleculeParams(ref):
             continue
         prb.SetProp("_Name", str(k))
         ref.SetProp("_Name", str(k))
@@ -757,9 +689,7 @@ def part_o3a(chosen, args, out: Path) -> None:
     (out / "o3a_probe.sdf").write_text("".join(prb_blocks))
     refs = list(Chem.SDMolSupplier(str(out / "o3a_ref.sdf"), removeHs=False))
     prbs = list(Chem.SDMolSupplier(str(out / "o3a_probe.sdf"), removeHs=False))
-    print(
-        f"o3a: {len(kept)} pairs of similar molecules (Tanimoto 0.4 to 0.95), MMFF-optimized ETKDGv3 conformers"
-    )
+    print(f"o3a: {len(kept)} pairs of similar molecules (Tanimoto 0.4 to 0.95), MMFF-optimized ETKDGv3 conformers")
     print(
         f"{'scheme':12s} {'pairs':>6s} {'z_fail':>6s} {'matches':>8s} {'score':>6s} {'rmsd':>6s} {'max_dscore':>11s} {'max_drmsd':>10s} {'worse':>6s}"
     )
@@ -783,9 +713,7 @@ def part_o3a(chosen, args, out: Path) -> None:
             ]
         )
         zl = proc.stdout.splitlines()
-        counts = dict.fromkeys(
-            ("pairs", "z_fail", "matches", "score", "rmsd", "worse"), 0
-        )
+        counts = dict.fromkeys(("pairs", "z_fail", "matches", "score", "rmsd", "worse"), 0)
         max_ds = max_dr = 0.0
         rows = []
         for k, (ref, prb) in enumerate(zip(refs, prbs)):
@@ -807,11 +735,7 @@ def part_o3a(chosen, args, out: Path) -> None:
                 rows.append(f"{scheme}\tz_fail\t{k}")
                 continue
             z_score, z_rmsd = float(f[0]), float(f[1])
-            z_matches = (
-                sorted(tuple(int(x) for x in m.split(":")) for m in f[2].split(","))
-                if f[2]
-                else []
-            )
+            z_matches = sorted(tuple(int(x) for x in m.split(":")) for m in f[2].split(",")) if f[2] else []
             ds = abs(z_score - rd_score)
             dr = abs(z_rmsd - rd_rmsd)
             bad = []
@@ -845,9 +769,7 @@ def part_o3a(chosen, args, out: Path) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("smiles", type=Path)
     parser.add_argument("--sample", type=int, default=2000)
     parser.add_argument("--max-heavy", type=int, default=50)
@@ -856,9 +778,7 @@ def main() -> int:
     parser.add_argument("--zchem", default="zig-out/bin/zchem")
     parser.add_argument("--out", type=Path, default=Path("work/compare_torsions"))
     parser.add_argument("--parts", default="tfd,matrix,prefs,quality,o3a")
-    parser.add_argument(
-        "--quality", type=int, default=2000, help="molecules of the quality part"
-    )
+    parser.add_argument("--quality", type=int, default=2000, help="molecules of the quality part")
     parser.add_argument(
         "--rd-confs",
         type=int,
@@ -866,9 +786,7 @@ def main() -> int:
         help="RDKit conformers per molecule for the reference",
     )
     parser.add_argument("--processes", type=int, default=8)
-    parser.add_argument(
-        "--o3a", type=int, default=300, help="molecule pairs of the o3a part"
-    )
+    parser.add_argument("--o3a", type=int, default=300, help="molecule pairs of the o3a part")
     args = parser.parse_args()
     RDLogger.DisableLog("rdApp.*")
     args.out.mkdir(parents=True, exist_ok=True)

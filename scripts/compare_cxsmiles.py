@@ -59,8 +59,8 @@ from __future__ import annotations
 import argparse
 import random
 import subprocess
-import zlib
 import sys
+import zlib
 from collections import Counter
 from pathlib import Path
 

@@ -48,8 +48,9 @@ import argparse
 from collections import Counter
 from pathlib import Path
 
-from compare_rdkit import lone_pair_variants, read_smiles, run_zchem
 from rdkit import Chem, RDLogger
+
+from compare_rdkit import lone_pair_variants, read_smiles, run_zchem
 
 RDLogger.DisableLog("rdApp.*")
 
