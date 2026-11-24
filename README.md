@@ -64,6 +64,10 @@ through; `zchem --help` lists them all.
   (`rdAbbreviations`, `zchem abbreviate`, `*c1ccccc1 |$OMe;...$|`) and
   tautomer-insensitive substructure search (`TautomerQuery`, `zchem match
   --tautomer`)
+- Query Mol blocks with MDL query features (generic atoms, atom lists,
+  query bonds, ring bond, substitution and hydrogen counts, unsaturation,
+  SMARTSQ) read and written (`zchem.molfile_query`, `zchem match --query-mol`,
+  `zchem smarts --from-mol`)
 - CXSMILES (`C[C@H](O)[C@@H](C)F |&1:1,3|`): coordinates, enhanced stereo
   groups (absolute, OR, AND), radicals, coordinate and zero-order bonds and
   wedges are read; coordinates, radicals and stereo groups are written, in
