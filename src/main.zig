@@ -3547,7 +3547,7 @@ fn react(cli: *Cli) !u8 {
             pos = end;
             if (smiles.len == 0 and column > 0) {
                 failures += 1;
-                try cli.stderr.print("line {d}: expected {d} SMILES, found {d}\n", .{ line_no, n_reactants, column });
+                try cli.stderr.print("line {d}: the reaction has {d} reactant templates, so the line needs {d} SMILES; found {d}\n", .{ line_no, n_reactants, n_reactants, column });
                 continue :lines;
             }
             var diag: zchem.Diagnostic = .{};

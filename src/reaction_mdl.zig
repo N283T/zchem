@@ -727,7 +727,7 @@ pub fn writeRxnBlock(gpa: Allocator, rxn: *const ChemicalReaction, options: Writ
         for (rxn.agents.items) |*t| try order.append(a, .{ .t = t, .role = .agent });
     }
     if (options.v3000) {
-        try out.appendSlice(a, "$RXN V3000\n\n      RDKit\n\n");
+        try out.appendSlice(a, "$RXN V3000\n\n      zchem\n\n");
         if (options.separate_agents) {
             try out.print(a, "M  V30 COUNTS {d} {d} {d}\n", .{ n_r, n_p, n_a });
         } else {
@@ -748,7 +748,7 @@ pub fn writeRxnBlock(gpa: Allocator, rxn: *const ChemicalReaction, options: Writ
         }
         try out.appendSlice(a, "M  END\n");
     } else {
-        try out.appendSlice(a, "$RXN\n\n      RDKit\n\n");
+        try out.appendSlice(a, "$RXN\n\n      zchem\n\n");
         if (options.separate_agents) {
             try out.print(a, "{d:>3}{d:>3}{d:>3}\n", .{ n_r, n_p, n_a });
         } else {
@@ -757,7 +757,7 @@ pub fn writeRxnBlock(gpa: Allocator, rxn: *const ChemicalReaction, options: Writ
         for (order.items) |item| {
             try out.appendSlice(a, "$MOL\n");
             if (needsV3000(item.t)) {
-                try out.print(a, "{s}\n     RDKit          2D\n\n  0  0  0  0  0  0  0  0  0  0999 V3000\n", .{item.t.name});
+                try out.print(a, "{s}\n  zchem             2D\n\n  0  0  0  0  0  0  0  0  0  0999 V3000\n", .{item.t.name});
                 try writeV3000Ctab(a, &out, item.t);
                 try out.appendSlice(a, "M  END\n");
             } else {
@@ -893,7 +893,7 @@ fn writeV2000Block(a: Allocator, out: *std.ArrayList(u8), t: *const Template) Al
     for (t.atoms) |info| {
         if (info.query != null and info.smartsq and !info.is_list) n_sgroups += 1;
     }
-    try out.print(a, "{s}\n     RDKit          2D\n\n", .{t.name});
+    try out.print(a, "{s}\n  zchem             2D\n\n", .{t.name});
     try out.print(a, "{d:>3}{d:>3}  0{d:>3}  0  0  0  0  0  0999 V2000\n", .{ n, nb, n_sgroups });
     for (0..n) |i| {
         const atom = t.mol.atoms.items[i];
