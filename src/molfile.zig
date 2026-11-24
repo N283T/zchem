@@ -1080,7 +1080,7 @@ pub fn write(allocator: Allocator, given: *Mol, options: WriteOptions) WriteErro
         // Atropisomers: a wedge next to the bond, in 3D as a marker only.
         // Chosen on the Kekule structure written, so that it sits on a
         // single bond.
-        if (atrop.hasAny(mol)) lost.undrawn_centres += coord_stereo.wedgesFromAtropisomers(&kekule, wedges, reversed, true);
+        if (atrop.hasAny(mol)) lost.undrawn_centres += coord_stereo.wedgesFromAtropisomers(&kekule, wedges, reversed, true, null);
         try markUnspecifiedDoubleBonds(arena, mol, wedges);
     } else {
         for (mol.atoms.items) |a| lost.undrawn_centres += @intFromBool(a.chiral_tag != .none);

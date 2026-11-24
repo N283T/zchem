@@ -31,6 +31,7 @@ const json = @import("json.zig");
 const xml = @import("xml.zig");
 const builder = @import("builder.zig");
 const coord_stereo = @import("coord_stereo.zig");
+const atrop = @import("atrop.zig");
 const depict = @import("depict.zig");
 const element = @import("element.zig");
 const kekulize = @import("kekulize.zig");
@@ -600,6 +601,9 @@ pub fn write(allocator: Allocator, out: *Io.Writer, given: *Mol, options: WriteO
     for (mol.atoms.items) |a| chiral = chiral or a.chiral_tag != .none;
     if (mol.coords != null) {
         if (chiral and !mol.coords_3d) _ = try coord_stereo.wedgesFromChiralTags(mol, wedges, reversed);
+        // Atropisomers: a wedge next to the bond, in 3D as a marker only,
+        // on a single bond of the Kekule structure written.
+        if (atrop.hasAny(mol)) _ = coord_stereo.wedgesFromAtropisomers(&kekule, wedges, reversed, true, null);
         try molfile.markUnspecifiedDoubleBonds(arena, mol, wedges);
     }
 
@@ -793,4 +797,26 @@ test "errors" {
     var doc = try parse(testing.allocator, "<cml><MDocument/></cml>", .{});
     defer doc.deinit();
     try testing.expectEqual(@as(u32, 0), doc.entries[0].mol.numAtoms());
+}
+
+test "atropisomers are written as wedges and read back" {
+    const root = @import("root.zig");
+    const a = testing.allocator;
+    for ([_][]const u8{ "CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|", "CC(=O)N(CC)c1c(C)cccc1Cl |wD:6.6|", "Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.7|" }) |smiles| {
+        var m = try root.parseSmiles(a, smiles, .{});
+        defer m.deinit();
+        var aw: Io.Writer.Allocating = .init(a);
+        defer aw.deinit();
+        try write(a, &aw.writer, &m, .{});
+        var doc = try parse(a, aw.written(), .{});
+        defer doc.deinit();
+        const want = try root.writeSmiles(a, &m, .{ .cx = true });
+        defer a.free(want);
+        var back = &doc.entries[0].mol;
+        // The coordinates of the drawing are not part of the comparison.
+        back.clearCoords();
+        const got = try root.writeSmiles(a, back, .{ .cx = true });
+        defer a.free(got);
+        try testing.expectEqualStrings(want, got);
+    }
 }

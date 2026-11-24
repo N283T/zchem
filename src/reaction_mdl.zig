@@ -8,12 +8,12 @@
 //! isotope, radicals and atom-map numbers of the file, generic atoms (`A`,
 //! `Q`, `*`, `R#`) and atom lists become queries, query bond types 5 to 8
 //! and ring/chain topology become bond queries, and wedges are turned into
-//! chiral tags. A V3000 SMARTSQ data S-group gives the atom its SMARTS
+//! chiral tags and atropisomer marks. A V3000 SMARTSQ data S-group gives the atom its SMARTS
 //! query; a V2000 `V` line is kept as the atom's value (RDKit does not read
 //! it as a query either).
 //!
 //! The writers produce what RDKit writes: 2D coordinates for the
-//! templates, wedges for chiral atoms, `M  CHG`, `M  ISO`, `M  RAD`,
+//! templates, wedges for chiral atoms and atropisomer bonds, `M  CHG`, `M  ISO`, `M  RAD`,
 //! `M  RGP` and `M  ALS` lines, the SMARTS of complex query atoms as `V`
 //! lines and SMARTSQ data S-groups. Agents follow the reactants unless
 //! `separate_agents` asks for an agent section.
@@ -28,6 +28,7 @@ const element = @import("element.zig");
 const valence = @import("valence.zig");
 const depict = @import("depict.zig");
 const coord_stereo = @import("coord_stereo.zig");
+const atrop = @import("atrop.zig");
 const rio = @import("reaction_io.zig");
 const generic_groups = @import("generic_groups.zig");
 
@@ -716,7 +717,10 @@ fn finish(a: Allocator, draft: *Draft) Allocator.Error!Template {
         valence.update(&mol, false, null) catch {};
         var has_wedge = false;
         for (draft.wedges.items) |w| has_wedge = has_wedge or w != .none;
-        if (has_wedge) try coord_stereo.assignChiralTagsFromWedges(a, &mol, draft.wedges.items);
+        if (has_wedge) {
+            try coord_stereo.assignChiralTagsFromWedges(a, &mol, draft.wedges.items);
+            coord_stereo.assignAtropisomers(&mol, draft.wedges.items);
+        }
         coord_stereo.assignBondStereoFromCoords(&mol, draft.wedges.items);
     }
     return .{
@@ -913,7 +917,7 @@ fn sectionName(role: rio.Role) []const u8 {
 }
 
 /// Coordinates and wedges for writing: the file's own coordinates, or a
-/// fresh 2D layout; wedges from the chiral tags.
+/// fresh 2D layout; wedges from the chiral tags and atropisomer marks.
 const Drawing = struct {
     coords: []Coord,
     wedges: []Wedge,
@@ -943,6 +947,9 @@ fn drawing(a: Allocator, t: *const Template, need_coords: bool) Allocator.Error!
         }
         _ = try coord_stereo.wedgesFromChiralTags(&mol, wedges, reversed);
     }
+    // Atropisomers: a wedge next to the marked bond. Templates keep their
+    // aromatic bonds (type 4), which the reader takes wedges on too.
+    if (have and atrop.hasAny(&mol)) _ = coord_stereo.wedgesFromAtropisomers(&mol, wedges, reversed, false, null);
     // Double bonds without a configuration that could have one are drawn
     // crossed, so that the drawing does not give them one (RDKit's
     // `shouldBeACrossedBond`).
@@ -1524,4 +1531,35 @@ test "RD file with two reactions" {
     defer rec2.deinit();
     try testing.expectEqual(@as(i8, 1), rec2.reaction.products.items[0].mol.atoms.items[0].formal_charge);
     try testing.expect((try reader.next()) == null);
+}
+
+test "atropisomer marks of templates go through RXN blocks as wedges" {
+    for ([_]mol_mod.AtropStereo{ .cw, .ccw }) |mark| {
+        var rxn = try rio.parseSmiles(testing.allocator, "Cc1cccc(Cl)c1-c1c(Br)cccc1I>>Cc1cccc(Cl)c1-c1c(Br)cccc1I", null);
+        defer rxn.deinit();
+        // The axis is the bond between atoms 7 and 8 of both templates.
+        for ([_]*Template{ &rxn.reactants.items[0], &rxn.products.items[0] }) |t| {
+            const bi = t.mol.bondBetween(7, 8).?;
+            t.mol.bonds.items[bi].atrop = mark;
+        }
+        // V2000 draws templates without coordinates (V3000, like RDKit,
+        // writes them as they are: no drawing, no wedge); the V3000 block
+        // is written from the reaction read back, which has a drawing.
+        const block = try writeRxnBlock(testing.allocator, &rxn, .{});
+        defer testing.allocator.free(block);
+        var again = try parseRxnBlock(testing.allocator, block, null);
+        defer again.deinit();
+        const v3 = try writeRxnBlock(testing.allocator, &again, .{ .v3000 = true });
+        defer testing.allocator.free(v3);
+        var again3 = try parseRxnBlock(testing.allocator, v3, null);
+        defer again3.deinit();
+        for ([_]*const ChemicalReaction{ &again, &again3 }) |r| {
+            for ([_]*const Template{ &r.reactants.items[0], &r.products.items[0] }) |t| {
+                var n: usize = 0;
+                for (t.mol.bonds.items) |b| n += @intFromBool(b.atrop != .none);
+                try testing.expectEqual(@as(usize, 1), n);
+                try testing.expectEqual(mark, t.mol.bonds.items[t.mol.bondBetween(7, 8).?].atrop);
+            }
+        }
+    }
 }
