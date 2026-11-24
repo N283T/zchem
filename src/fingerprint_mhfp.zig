@@ -199,7 +199,7 @@ pub fn secfp(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize, w
 /// The bonds of the environment of radius `radius` around `root` (RDKit
 /// `findAtomEnvironmentOfRadiusN` without hydrogens, size enforced): empty
 /// when the molecule does not reach that far from the atom.
-fn environment(arena: Allocator, mol: *const Mol, radius: u32, root: AtomIdx, in_env: []bool) Allocator.Error![]BondIdx {
+pub fn environment(arena: Allocator, mol: *const Mol, radius: u32, root: AtomIdx, in_env: []bool) Allocator.Error![]BondIdx {
     @memset(in_env, false);
     const Item = struct { start: AtomIdx, bond: BondIdx };
     var stack: std.ArrayList(Item) = .empty;
@@ -297,7 +297,7 @@ pub fn shingling(arena: Allocator, mol: *Mol, options: Options) Allocator.Error!
 
 /// "Issue 194" of RDKit's `assignStereochemistry`: a single bracket
 /// hydrogen on an uncharged, non-aromatic atom becomes implicit.
-fn unmarkHydrogen(a: *mol_mod.Atom) void {
+pub fn unmarkHydrogen(a: *mol_mod.Atom) void {
     // Elements outside the organic subset are bracketed in any SMILES, so
     // their hydrogen count does not betray a removed mark.
     const organic = switch (a.atomic_num) {
