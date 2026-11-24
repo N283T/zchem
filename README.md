@@ -241,6 +241,10 @@ instead of copying it.
   Ghose, Egan, Muegge, lead-like and the rule of three, each with the
   criteria it fails; and the synthetic accessibility score of Ertl and
   Schuffenhauer (`zchem.sascore`, `zchem sascore`)
+- Property models (`docs/property-models.md`): NP-likeness, ESOL and the
+  general solubility equation, CNS MPO, BBB score, ligand efficiencies,
+  Boettcher complexity, Pfizer 3/75 and GSK 4/400 (`zchem npscore`, `esol`,
+  `complexity`, `efficiency`, `rules --all`)
 - InChI and InChIKey, and molecules from InChI (`zchem.inchi`, `zchem
   inchi [--key] [--options "-FixedH"]`, `zchem convert --in inchi`), through
   the IUPAC InChI library compiled in with `zig build -Dinchi=PATH`

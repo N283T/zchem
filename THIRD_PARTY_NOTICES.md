@@ -57,6 +57,12 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   Institutes for BioMedical Research Inc., BSD 3-clause licence as stated in
   that file; the data file carries no notice of its own). The method is
   Ertl and Schuffenhauer, J. Cheminformatics 1:8 (2009).
+- `src/np_scores.bin` is the model `publicnp.model.gz` of RDKit's
+  `Contrib/NP_Score`, converted by `scripts/gen_np_scores.py`;
+  `src/npscore.zig` is a port of its `npscorer.py` (Peter Ertl, Novartis
+  Institutes for BioMedical Research Inc., BSD 3-clause licence as stated in
+  that file; the data file carries no notice of its own). The method is
+  Ertl, Roggo and Schuffenhauer, J. Chem. Inf. Model. 48:68 (2008).
 - `src/forcefield/uff_params.zig` is generated from `defaultParamData` of
   `Code/ForceField/UFF/Params.cpp`: the parameters of the Universal Force
   Field as published by Rappé, Casewit, Colwell, Goddard and Skiff (J. Am.
@@ -536,3 +542,18 @@ The clean-up of reconstructed structures in `src/inchi_cleanup.zig` is a
 port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
 (BSD 3-clause licence, above), and `src/inchi.zig` follows the same file's
 `MolToInchi` and `InchiToMol`.
+
+## Property models
+
+- `src/bottcher.zig` implements Boettcher's complexity (J. Chem. Inf. Model.
+  56:462 (2016)) following the definitions of
+  https://github.com/boskovicgroup/bottchercomplexity (BSD 3-clause licence,
+  Copyright (c) 2020, Boskovic Research Group); no code was copied, the test
+  values are those of the paper's tables as listed in that repository.
+- The coefficients of the BBB score in `src/property_models.zig` are those of
+  the published piecewise functions (Gupta et al., J. Med. Chem. 62:9824
+  (2019)) as implemented in https://github.com/gkxiao/BBB-score (no licence
+  stated); the code is written anew. The CNS MPO limits are Table 1 of Wager
+  et al., ACS Chem. Neurosci. 1:435 (2010); the ESOL coefficients are those of
+  Delaney, J. Chem. Inf. Comput. Sci. 44:1000 (2004).
+- The NP-likeness model data is described under RDKit above.
