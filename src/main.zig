@@ -328,6 +328,10 @@ const usage_text =
     \\                      default 1). The output, standard error and exit
     \\                      status are the same for any N.
     \\
+    \\Option for depict, embed, uff, mmff, addhs, orient, setgeom and align
+    \\(convert, conformers and the other writers of files have it too):
+    \\  -o, --output FILE   Write to FILE instead of standard output
+    \\
     \\Options for canon:
     \\  --no-isomeric   Leave out isotopes and stereochemistry
     \\  --no-canonical  Keep the input atom order
@@ -887,6 +891,7 @@ fn run(init: std.process.Init) !u8 {
         .abbreviate => abbreviateCommand(&cli),
         .inchi => inchiCommand(&cli),
     };
+    cli.closeOutput();
     return result catch |err| switch (err) {
         // Already reported; the usage error or help text is the output.
         error.Usage => 1,
@@ -913,6 +918,15 @@ const Cli = struct {
     /// `--threads` (0: one per CPU), which `nextOption` handles for the
     /// commands in `threaded_commands`.
     threads: usize = 1,
+
+    /// `-o FILE` (commands in `file_output_commands`): standard output is
+    /// redirected to FILE once the options are read.
+    output_path: ?[]const u8 = null,
+    output: ?struct { file: Io.File, writer: Io.File.Writer } = null,
+
+    /// Commands that write records (SD files, SVG documents) and take
+    /// `-o`/`--output`.
+    const file_output_commands = [_][]const u8{ "depict", "embed", "uff", "mmff", "addhs", "orient", "setgeom", "align" };
 
     /// Commands whose line handler declares `thread_safe`.
     const threaded_commands = [_][]const u8{ "canon", "desc", "mordred", "cip", "fp", "sim", "standardize", "scaffold", "molhash", "filter", "features", "rules", "sascore" };
@@ -943,6 +957,13 @@ const Cli = struct {
                 self.threads = try self.intValue(usize, "number of threads", arg);
                 continue;
             }
+            if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
+                for (file_output_commands) |c| {
+                    if (std.mem.eql(u8, self.name, c)) break;
+                } else return self.unknownOption(arg);
+                self.output_path = try self.value("a file name", arg);
+                continue;
+            }
             if (arg.len > 1 and arg[0] == '-') return arg;
             if (self.n_positional == max_positional) {
                 return self.fail("more than one input file", .{});
@@ -950,7 +971,35 @@ const Cli = struct {
             self.positional[self.n_positional] = arg;
             self.n_positional += 1;
         }
+        try self.openOutput();
         return null;
+    }
+
+    /// Creates the `-o` file and makes it standard output.
+    fn openOutput(self: *Cli) Error!void {
+        const path = self.output_path orelse return;
+        if (self.output != null) return;
+        const io = self.init.io;
+        const file = Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
+            return self.fail("cannot create '{s}': {s}", .{ path, @errorName(err) });
+        };
+        const buffer = self.init.arena.allocator().alloc(u8, 64 * 1024) catch {
+            file.close(io);
+            return self.fail("out of memory", .{});
+        };
+        self.output = .{ .file = file, .writer = .init(file, io, buffer) };
+        self.stdout = &self.output.?.writer.interface;
+    }
+
+    /// Writes out and closes the `-o` file.
+    fn closeOutput(self: *Cli) void {
+        if (self.output) |*output| {
+            output.writer.interface.flush() catch |err| {
+                self.stderr.print("zchem {s}: cannot write '{s}': {s}\n", .{ self.name, self.output_path.?, @errorName(err) }) catch {};
+            };
+            output.file.close(self.init.io);
+        }
+        self.output = null;
     }
 
     fn fail(self: *Cli, comptime fmt: []const u8, values: anytype) Error {
