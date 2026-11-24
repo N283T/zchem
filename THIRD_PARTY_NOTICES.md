@@ -588,3 +588,43 @@ The element ratio limits and multiple element count restrictions of
 "Seven Golden Rules for heuristic filtering of molecular formulas obtained by
 accurate mass spectrometry", BMC Bioinformatics 8, 105 (2007), an open access
 article (CC BY 2.0); the code is written from the paper's description.
+
+## ScaffoldGraph, scaffold trees
+
+`src/scaffold_tree.zig` follows
+[ScaffoldGraph](https://github.com/UCLCheminformatics/ScaffoldGraph) 1.1
+(`scaffoldgraph/tree.py`, `core/fragment.py`, `prioritization/original_rules.py`)
+step by step, which implements Schuffenhauer et al., J. Chem. Inf. Model.
+2007, 47, 47-58. ScaffoldGraph is distributed under the MIT License:
+
+```
+MIT License
+
+Copyright (c) 2019 OliverBScott
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Functional groups (RDKit `Contrib/IFG`) and ring puckering
+
+`src/functional_groups.zig` is a port of `Contrib/IFG/ifg.py` of RDKit
+(Richard Hall and Guillaume Godin, 2017; BSD 3-clause licence, above), which
+implements Ertl, J. Cheminform. 2017, 9:36. `src/ring_analysis.zig`
+implements the puckering coordinates of Cremer and Pople, J. Am. Chem. Soc.
+1975, 97, 1354 from the paper's formulas.

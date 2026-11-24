@@ -69,6 +69,9 @@ const usage_text =
     \\  zchem pharm3d match --features LIST [options] FILE.sdf  (see zchem pharm3d --help)
     \\  zchem featmap score|write --ref REF.sdf [options] [FILE.sdf]  (see zchem featmap --help)
     \\  zchem formula|isotopes|adducts|formula-search ...  (see zchem formula --help)
+    \\  zchem scaffold-tree [--tree] [--rule7] [FILE.smi]
+    \\  zchem rings [--pucker] [FILE]
+    \\  zchem ifg [--table] [FILE.smi]
     \\
     \\Commands:
     \\  canon    Read SMILES, one per line, and write canonical SMILES.
@@ -771,6 +774,8 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "desc3d-vec")) return @import("cli_desc3d_more.zig").vec(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "sasa")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, false);
     if (std.mem.eql(u8, name, "dclv")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, true);
+    if (std.mem.eql(u8, name, "scaffold-tree") or std.mem.eql(u8, name, "rings") or std.mem.eql(u8, name, "ifg"))
+        return @import("cli_scaffold_tree.zig").run(init, name, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {

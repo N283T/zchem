@@ -269,6 +269,11 @@ instead of copying it.
   `zchem formula`, `isotopes`, `adducts`, `formula-search`): masses, RDBE,
   isotope patterns, adducts and formulas for an accurate mass; see
   [docs/mass-spec.md](docs/mass-spec.md)
+- Scaffold trees (`zchem.scaffold_tree`, `zchem scaffold-tree`: Schuffenhauer
+  et al. 2007, ScaffoldGraph's rules), ring systems and Cremer-Pople ring
+  puckering with conformation labels (`zchem.ring_analysis`, `zchem rings
+  [--pucker]`) and Ertl's functional groups (`zchem.functional_groups`,
+  `zchem ifg`); see [docs/other-tools-differences.md](docs/other-tools-differences.md)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
