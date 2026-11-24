@@ -13,7 +13,10 @@ test {
     _ = @import("fragments_scaffolds.zig");
     _ = @import("fragments_series.zig");
     _ = @import("io_formats.zig");
+    _ = @import("models_basic.zig");
+    _ = @import("ms_formula.zig");
     _ = @import("parallel_pool.zig");
+    _ = @import("pharm_basic.zig");
     _ = @import("reactions_run.zig");
     _ = @import("search_basic.zig");
     _ = @import("search_filters.zig");
