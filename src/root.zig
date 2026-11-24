@@ -73,6 +73,8 @@ pub const reaction_enumerate = @import("reaction_enumerate.zig");
 pub const scaffold = @import("scaffold.zig");
 /// Scaffold networks (RDKit's `rdScaffoldNetwork`).
 pub const scaffold_network = @import("scaffold_network.zig");
+/// Scaffold trees (Schuffenhauer et al. 2007; ScaffoldGraph's rules).
+pub const scaffold_tree = @import("scaffold_tree.zig");
 pub const topological = @import("topological.zig");
 pub const qed = @import("qed.zig");
 pub const gasteiger = @import("gasteiger.zig");
