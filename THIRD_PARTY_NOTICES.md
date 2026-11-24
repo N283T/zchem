@@ -671,8 +671,38 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-E3FP ([keiserlab/e3fp](https://github.com/keiserlab/e3fp), LGPL-3.0) was
-cloned as a reference but nothing of it is used or ported yet.
+## E3FP, ElectroShape and 3D pharmacophore bits
+
+`src/fingerprint_e3fp.zig` is an independent implementation of E3FP (Axen
+et al., J. Med. Chem. 60, 7393, 2017). The reference package,
+[keiserlab/e3fp](https://github.com/keiserlab/e3fp), is distributed under
+the LGPL-3.0, and none of its code is copied or translated into this
+project: the module was written from the paper's description of the method
+and from the package's observable behaviour. The package was read only to
+fix what a description cannot give: the default parameters (level 5, shell
+radius multiplier 1.718, stereo indicators on, duplicate substructures
+removed, atoms without bonds left out), the atom invariants of the first
+identifiers, the codes of the unit-sphere positions of the neighbours, the
+order of the numbers hashed and the hash itself (MurmurHash3, 32 bit,
+seed 0, of the numbers as 64-bit integers). Data formats, constants and
+numbers of that kind are not copyrightable. The module has its own
+structure (flat arrays of identifiers and atom bit sets per level, not the
+package's shell and substructure objects). Its output is compatible with
+the package's: `scripts/compare_fingerprints_3d.py` compares the bit
+indices of both.
+
+`src/fingerprint_electroshape.zig` follows the descriptor of Armstrong et
+al., J. Comput. Aided Mol. Des. 24, 789, 2010, as implemented by
+`oddt.shape.electroshape` of [ODDT](https://github.com/oddt/oddt)
+(BSD-3-Clause, Copyright (c) 2014, Maciej Wojcikowski), whose results it
+reproduces. The licence text of ODDT is the standard three-clause BSD
+licence: redistributions of source must retain the copyright notice, this
+list of conditions and the disclaimer; neither the name of the copyright
+holder nor of the contributors may be used to endorse derived products.
+
+The 3D mode of `src/fingerprint_pharm2d.zig` follows RDKit's
+`Pharm2D/Generate.py` called with a 3D distance matrix (RDKit, BSD
+3-clause licence, above).
 
 `src/forcefield/constraints.zig` is a port of RDKit's `Code/ForceField`
 `DistanceConstraint.cpp`, `AngleConstraint.cpp`, `TorsionConstraint.cpp` and

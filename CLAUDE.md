@@ -445,7 +445,13 @@ and excerpts); read the diff afterwards.
   generator, line-by-line port) and `src/fingerprint_output.zig` (RDKit's
   `AdditionalOutput`, also for `atom_pair` and `torsion`);
   `scripts/compare_fingerprints_extra.py` checks them against RDKit and the
-  MAP4 reference code (E3FP and MAP4C are not implemented)
+  MAP4 reference code (MAP4C is not implemented)
+- `src/fingerprint_e3fp.zig` (E3FP, an independent implementation, not a
+  port: the package is LGPL), `src/fingerprint_electroshape.zig`, the 3D mode
+  of `fingerprint_pharm2d.zig` (`counts3d`) and `src/cli_fp3d.zig` (`zchem fp
+  --type e3fp|gobbi3d|pharm3d|electroshape` on SD files);
+  `scripts/compare_fingerprints_3d.py` checks them against e3fp, RDKit and
+  ODDT
 - `src/standardize.zig` — standardization after RDKit's `MolStandardize`:
   `fragments`, `largestFragment`, `Uncharger` (the compiled patterns, like
   `crippen.Model`), `fragmentParent`, `chargeParent`, `removeStereo`,

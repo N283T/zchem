@@ -359,6 +359,9 @@ const usage_text =
     \\                  secfp    the same SMILES hashed into bits
     \\                  mqn      42 Molecular Quantum Numbers, comma-separated
     \\                  map4     MinHashed atom pairs of circular substructures
+    \\                  e3fp, gobbi3d, pharm3d, electroshape  fingerprints of
+    \\                           the conformers of an SD file (see
+    \\                           zchem fp --type e3fp --help)
     \\                  Each follows the RDKit fingerprint of the same name.
     \\  --no-count-simulation
     \\                  For atompair and torsion bits: one bit per feature
@@ -789,6 +792,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "fp") and @import("cli_fp3d.zig").selects(args[2..])) return @import("cli_fp3d.zig").run(init, args[2..], stdout, stderr);
     for ([_][]const u8{ "formula", "isotopes", "adducts", "formula-search" }) |ms| {
         if (std.mem.eql(u8, name, ms)) return @import("cli_ms.zig").run(init, name, args[2..], stdout, stderr);
     }
