@@ -9,3 +9,4 @@ work/
 .claude/
 .pixi/
 dist/
+web/zchem.wasm

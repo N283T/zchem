@@ -187,6 +187,12 @@ instead of copying it.
   Enhanced stereo groups are carried through
 - Tautomers (`zchem.tautomer`): enumeration with RDKit's transforms and
   limits, and the canonical tautomer by RDKit's scoring
+- Beyond RDKit, ports of other open-source tools (see
+  [docs/other-tools-differences.md](docs/other-tools-differences.md)):
+  protonation states at a pH range after Dimorphite-DL
+  (`zchem.protonation`), SELFIES strings after the selfies package
+  (`zchem.selfies`: encoder, decoder, symbols and alphabets) and DeepSMILES
+  after the deepsmiles package (`zchem.deepsmiles`)
 - Structure drawings as SVG (`zchem.svg`, `zchem depict`): skeletal formula
   with wedges, charges, isotopes and an optional substructure highlight
 
@@ -245,6 +251,9 @@ instead of copying it.
   (`@>`, `<@`) and similarity search (`%`, nearest neighbours) with GiST
   indexes, descriptors and fingerprints as SQL functions; see
   [pg/README.md](pg/README.md)
+- WebAssembly for browsers and Node (`zig build wasm`), with a JavaScript
+  wrapper, TypeScript declarations and a demo page; see
+  [web/README.md](web/README.md)
 
 ## Command line
 
@@ -385,6 +394,24 @@ echo 'Oc1ccccn1' | zig-out/bin/zchem standardize --tautomer
 # O=c1cccc[nH]1
 echo 'CC(=O)C' | zig-out/bin/zchem tautomers
 # C=C(C)O CC(C)=O	completed
+```
+
+`protonate` writes the protonation states of each molecule at a pH range,
+one line per state (Dimorphite-DL's site table and method); `selfies` and
+`deepsmiles` write the two string encodings and read them back with
+`--decode`.
+
+```bash
+echo 'NCCCCC(=O)O lys' | zig-out/bin/zchem protonate --min-ph 6.4 --max-ph 8.4
+# [NH3+]CCCCC([O-])=O lys
+zig-out/bin/zchem protonate --sites molecules.smi   # sites, pKa ranges and states
+echo 'c1ccccc1O phenol' | zig-out/bin/zchem selfies
+# [O][C][=C][C][=C][C][=C][Ring1][=Branch1] phenol
+echo '[C][C][=Branch1][C][=O][O]' | zig-out/bin/zchem selfies --decode
+# CC(=O)O
+echo 'c1ccccc1O' | zig-out/bin/zchem deepsmiles        # of the canonical Oc1ccccc1
+# Occcccc6
+zig-out/bin/zchem convert --out selfies molecules.smi
 ```
 
 `react` applies a reaction SMARTS to the molecules of each line and writes
@@ -608,6 +635,8 @@ zig build test --summary all       # unit tests
 zig build pg -Dpg-config=$(which pg_config)   # PostgreSQL extension, see pg/README.md
 zig build lib                      # libzchem and zchem.h (C interface)
 zig build test-c                   # tests of the C interface
+zig build wasm                     # zig-out/wasm/zchem.wasm, see web/README.md
+zig build test-wasm                # build it and run web/test.mjs with Node
 ```
 
 InChI is opt-in: clone the IUPAC InChI repository (release 1.07.2 or later,

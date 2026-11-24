@@ -32,6 +32,7 @@ pub fn build(b: *std.Build) void {
 
     addPgExtension(b, library, target, optimize);
     addCLibrary(b, target, optimize);
+    addWasm(b, optimize);
 }
 
 /// `-Dinchi=PATH`: InChI and InChIKey (`zchem.inchi`) through the IUPAC InChI
@@ -164,4 +165,52 @@ fn addPgExtension(
     step.dependOn(&install_lib.step);
     step.dependOn(&b.addInstallFileWithDir(b.path("pg/zchem.control"), .{ .custom = "pg/share/extension" }, "zchem.control").step);
     step.dependOn(&b.addInstallFileWithDir(b.path("pg/sql/zchem--0.1.sql"), .{ .custom = "pg/share/extension" }, "zchem--0.1.sql").step);
+}
+
+/// `zig build wasm`: `zig-out/wasm/zchem.wasm`, the library for browsers and
+/// Node (`src/wasm_api.zig`, wrapped by `web/zchem.js`). Built for
+/// `wasm32-freestanding`, `ReleaseSmall` unless `-Doptimize` says otherwise.
+/// `-Dwasm-profile=small` leaves out the RDKit descriptor list,
+/// fingerprints, standardization and 3D embedding; `-Dwasm-mordred` adds
+/// mordred's 2D descriptors. `zig build test-wasm` runs `web/test.mjs` with
+/// Node against the build.
+fn addWasm(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
+    const Profile = enum { full, small };
+    const profile = b.option(Profile, "wasm-profile", "Features of the wasm build: full (default) or small") orelse .full;
+    const mordred = b.option(bool, "wasm-mordred", "Include mordred's 2D descriptors in the wasm build") orelse false;
+    const wasm_optimize: std.builtin.OptimizeMode = if (b.user_input_options.contains("optimize")) optimize else .ReleaseSmall;
+    const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+
+    const options = b.addOptions();
+    options.addOption(bool, "full", profile == .full);
+    options.addOption(bool, "mordred", mordred);
+
+    const exe = b.addExecutable(.{
+        .name = "zchem",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm_api.zig"),
+            .target = wasm_target,
+            .optimize = wasm_optimize,
+            .single_threaded = true,
+            .imports = &.{.{ .name = "wasm_options", .module = options.createModule() }},
+        }),
+    });
+    exe.entry = .disabled;
+    exe.rdynamic = true;
+    // Deep recursion (canonical ranking, ring perception) needs more than
+    // the default 1 MiB of stack.
+    exe.stack_size = 8 * 1024 * 1024;
+    const install = b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "wasm" } } });
+    const step = b.step("wasm", "Build zig-out/wasm/zchem.wasm (WebAssembly for browsers and Node)");
+    step.dependOn(&install.step);
+
+    const test_step = b.step("test-wasm", "Build the wasm module and run web/test.mjs with Node");
+    const node = b.findProgram(&.{"node"}, &.{}) catch {
+        test_step.dependOn(&b.addSystemCommand(&.{ "echo", "test-wasm: node is not on PATH, skipping the wasm tests" }).step);
+        return;
+    };
+    const run = b.addSystemCommand(&.{ node, "web/test.mjs" });
+    run.step.dependOn(&install.step);
+    run.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&run.step);
 }

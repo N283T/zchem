@@ -53,6 +53,9 @@ const usage_text =
     \\  zchem network [options] [FILE]
     \\  zchem smarts [--smarts] [--adjust PARAMS] [FILE]
     \\  zchem abbreviate [--linkers] [--label] [--max-coverage X] [FILE]
+    \\  zchem protonate [--min-ph X] [--max-ph Y] [--precision P] [--max-variants N] [FILE]
+    \\  zchem selfies [--decode] [--raw] [FILE]
+    \\  zchem deepsmiles [--decode] [--raw] [--no-rings] [--no-branches] [FILE]
     \\  zchem inchi [--key] [--aux] [--warnings] [--options "..."] [FILE]
     \\
     \\Commands:
@@ -258,6 +261,9 @@ const usage_text =
     \\  ccd      Write the SMILES of every component of a file in the wwPDB
     \\           Chemical Component Dictionary format, built from its atom
     \\           and bond tables, followed by a tab and the component id.
+    \\  protonate, selfies, deepsmiles
+    \\           Protonation states at a pH range (Dimorphite-DL), and the
+    \\           SELFIES and DeepSMILES encodings; see zchem protonate --help.
     \\  inchi    Write the InChI of each molecule (standard InChI unless
     \\           --options gives library options such as "-FixedH -RecMet");
     \\           --key adds a tab and the InChIKey, --aux a tab and the
@@ -725,6 +731,9 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "match")) return match(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "convert")) return convert(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rxn")) return @import("cli_rxn.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "protonate")) return @import("cli_encodings.zig").protonate(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "selfies")) return @import("cli_encodings.zig").selfies(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "deepsmiles")) return @import("cli_encodings.zig").deepsmiles(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "react")) {
         var react_cli: Cli = .{ .init = init, .name = name, .args = args[2..], .stdout = stdout, .stderr = stderr };
         return react(&react_cli) catch |err| switch (err) {
@@ -2187,9 +2196,12 @@ const FileFormat = enum {
     json,
     /// One InChI per line (then a name), with `zchem.inchi`.
     inchi,
+    /// One SELFIES string per line, then a name (`zchem.selfies`).
+    selfies,
 
     fn fromName(name: []const u8) ?FileFormat {
         if (std.ascii.eqlIgnoreCase(name, "inchi")) return .inchi;
+        if (std.ascii.eqlIgnoreCase(name, "selfies")) return .selfies;
         const smiles_names = [_][]const u8{ "smi", "smiles", "ism", "can" };
         const sdf_names = [_][]const u8{ "sdf", "sd", "mol" };
         for (smiles_names) |n| if (std.ascii.eqlIgnoreCase(name, n)) return .smiles;
@@ -2416,7 +2428,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     },
                 };
             },
-            .inchi => {
+            .inchi, .selfies => |line_format| {
                 const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
                     error.StreamTooLong => {
                         try stderr.print("zchem convert: line {d} is too long\n", .{number});
@@ -2429,11 +2441,17 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
                 name = try allocator.dupe(u8, std.mem.trim(u8, line[end..], " \t"));
                 var idiag: zchem.inchi.Diagnostic = .{};
-                parsed = zchem.inchi.toMol(allocator, line[0..end], .{ .remove_hs = !keep_hs, .diagnostic = &idiag }) catch |err| switch (err) {
+                var sdiag: zchem.selfies.Diagnostic = .{};
+                const attempt = if (line_format == .inchi)
+                    @as(anyerror!zchem.Mol, zchem.inchi.toMol(allocator, line[0..end], .{ .remove_hs = !keep_hs, .diagnostic = &idiag }))
+                else
+                    @as(anyerror!zchem.Mol, zchem.selfies.decode(allocator, line[0..end], .{ .smiles_dialect = parse_options.smiles_dialect }, &sdiag));
+                parsed = attempt catch |err| switch (err) {
                     error.OutOfMemory => return err,
                     else => {
                         failures += 1;
-                        try reportFailure(stderr, "line", number, err, .{ .message = idiag.message() }, line[0..end]);
+                        const message = if (line_format == .inchi) idiag.message() else sdiag.message;
+                        try reportFailure(stderr, "line", number, err, .{ .message = message }, line[0..end]);
                         continue;
                     },
                 };
@@ -2545,6 +2563,20 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                         try reportFailure(stderr, "record", number, err, .{ .message = idiag.message() }, name);
                     },
                 }
+            },
+            .selfies => {
+                var sdiag: zchem.selfies.Diagnostic = .{};
+                const text = zchem.selfies.encode(allocator, mol, &sdiag) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        failures += 1;
+                        try reportFailure(stderr, "record", number, err, .{ .message = sdiag.message }, name);
+                        continue;
+                    },
+                };
+                try out.writeAll(text);
+                if (name.len > 0) try out.print("\t{s}", .{name});
+                try out.writeByte('\n');
             },
             .json => try json_writer.add(allocator, mol, if (name.len > 0) name else null),
             .xyz => zchem.xyz.write(out, mol, name) catch |err| switch (err) {

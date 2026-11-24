@@ -431,7 +431,7 @@ const SeenBitSets = struct {
 
     /// The upper bits, which a multiplication mixes best.
     fn slotOf(self: *const SeenBitSets, hash: u64) usize {
-        return @intCast(hash >> @intCast(64 - @ctz(self.slots.len)));
+        return @intCast(hash >> @intCast(@as(u32, 64) - @ctz(self.slots.len)));
     }
 
     /// Makes room for `n` more sets, so that `claimFor` cannot fail.
