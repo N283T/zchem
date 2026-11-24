@@ -52,6 +52,14 @@ and excerpts); read the diff afterwards.
   declares `const thread_safe = true` and is listed in
   `Cli.threaded_commands` (then `--threads` works); a command that writes
   records is listed in `Cli.file_output_commands` (then `-o` works)
+- `src/cli_help.zig` — the help texts: `commands`, one entry per command
+  (`name`, `group`, `synopsis`, one-line `summary`, `text` as a multi-line
+  string literal). `zchem --help` prints the summaries grouped by topic and
+  the rules every command follows; `zchem COMMAND --help` (and `zchem help
+  COMMAND`) prints the entry, plus the common options (`--smiles-dialect`,
+  `--threads`, `-o`) that `main.zig`'s lists give the command. A command in
+  `src/cli_*.zig` that prints its own help has an entry without `text`.
+  Adding a command is an entry here plus its dispatch line in `main.zig`
 - `src/cli_common.zig` — the name-column rule every line command follows
   (stated in `zchem --help`): SMILES lines copy the rest of the input line,
   tables with a header end in a `name` column (`endRow`), other lines in a

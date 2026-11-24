@@ -63,7 +63,7 @@ input and writes one line per node (`node`, index, SMILES, count, number of
 molecules) and per edge (`edge`, begin, end, edge type), tab-separated.
 `--brics` cuts at BRICS bonds instead of ring-to-chain bonds; `--names`
 appends the molecule names; the other switches are those of RDKit's
-`ScaffoldNetworkParams` (`zchem --help`).
+`ScaffoldNetworkParams` (`zchem network --help`).
 
 ```console
 $ zchem network fragments_rings.smi | head -8

@@ -32,7 +32,8 @@ default is 1. The commands that take it are `canon`, `desc`, `mordred` (2D),
 `zchem index` (see below). Commands that need all molecules at once (`pick`,
 `cluster`, `mcs`, `rgd`, `network`) cannot take it; the remaining line
 commands (`match`, `protonate`, `npscore`, ...) do not take it yet and
-reject it as an unknown option. `zchem --help` has the list.
+reject it as an unknown option. `zchem COMMAND --help` lists it for the
+commands that take it.
 
 The output, the standard error text and the exit status are the same for any
 N. Lines come out in input order, and a line that fails is reported at the

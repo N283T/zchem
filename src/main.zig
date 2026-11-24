@@ -3,774 +3,7 @@ const Io = std.Io;
 const zchem = @import("zchem");
 const cli_embed = @import("cli_embed.zig");
 
-const usage_text =
-    \\zchem - cheminformatics toolkit
-    \\
-    \\Usage:
-    \\  zchem canon [options] [FILE]
-    \\  zchem desc [--rdkit] [FILE]
-    \\  zchem mordred [--names] [--3d] [FILE]
-    \\  zchem cip [FILE]
-    \\  zchem featurize --spec SPEC -o OUT [options] [FILE]
-    \\  zchem split --method M (-o PREFIX | --assign FILE) [options] [FILE]
-    \\  zchem dataset dedupe|filter|sort|sample|stats [options] [FILE]
-    \\  zchem sdf fields|to-table|from-table|split [options] [FILE]
-    \\  zchem fp [options] [FILE]
-    \\  zchem sim [options] QUERY_SMILES [FILE]
-    \\  zchem match [options] SMARTS [FILE]
-    \\  zchem match [options] -f PATTERNS [FILE]
-    \\  zchem convert [options] [FILE]
-    \\  zchem standardize [options] [FILE]
-    \\  zchem tautomers [options] [FILE]
-    \\  zchem react [options] REACTION_SMARTS [FILE]
-    \\  zchem rxn COMMAND [options] [FILE...]  (see zchem rxn --help)
-    \\  zchem scaffold [--generic] [FILE]
-    \\  zchem molhash [options] [FILE]
-    \\  zchem reghash [--v2] [--layers] [FILE]
-    \\  zchem depict [options] [FILE]
-    \\  zchem embed [options] [FILE]
-    \\  zchem uff [options] [FILE.sdf]
-    \\  zchem mmff [options] [FILE.sdf]
-    \\  zchem mcs [options] [FILE]
-    \\  zchem filter [--catalog NAMES] [FILE]
-    \\  zchem pick --n N [options] [FILE]
-    \\  zchem cluster --cutoff X [options] [FILE]
-    \\  zchem features [--fdef FILE] [--family NAME] [FILE]
-    \\  zchem rules [FILE]
-    \\  zchem sascore [FILE]
-    \\  zchem desc3d [--no-masses] [FILE.sdf]
-    \\  zchem desc3d-vec --type T [options] [FILE]
-    \\  zchem sasa [--probe R] [--per-atom] [FILE.sdf]
-    \\  zchem dclv [--probe R] [FILE.sdf]
-    \\  zchem rms [options] REF.sdf PROBE.sdf
-    \\  zchem tfd [options] REF.sdf [PROBE.sdf]
-    \\  zchem align --o3a|--crippen [options] REF.sdf PROBE.sdf
-    \\  zchem addhs [FILE.sdf]
-    \\  zchem brics [options] [FILE]
-    \\  zchem recap [--all] [--min-size N] [FILE]
-    \\  zchem stereoisomers [options] [FILE]
-    \\  zchem replace MODE [options] QUERY [FILE]
-    \\  zchem rgd [options] CORE [FILE]
-    \\  zchem mmpa [options] [FILE]
-    \\  zchem resonance [options] [FILE]
-    \\  zchem usr [--cat] [FILE.sdf]
-    \\  zchem usrscore A.tsv B.tsv
-    \\  zchem shape [options] REF.sdf PROBE.sdf
-    \\  zchem orient [--with-hs] [FILE.sdf]
-    \\  zchem setgeom OPTIONS [FILE.sdf]
-    \\  zchem network [options] [FILE]
-    \\  zchem smarts [--smarts] [--adjust PARAMS] [FILE]
-    \\  zchem abbreviate [--linkers] [--label] [--max-coverage X] [FILE]
-    \\  zchem protonate [--min-ph X] [--max-ph Y] [--precision P] [--max-variants N] [FILE]
-    \\  zchem selfies [--decode] [--raw] [FILE]
-    \\  zchem deepsmiles [--decode] [--raw] [--no-rings] [--no-branches] [FILE]
-    \\  zchem inchi [--key] [--aux] [--warnings] [--options "..."] [FILE]
-    \\  zchem index COMMAND [options] FILE.zfp  (see zchem index --help)
-    \\  zchem npscore [FILE]
-    \\  zchem esol [--mp-column N] [FILE]
-    \\  zchem complexity [FILE]
-    \\  zchem efficiency --pic50-column N [--header] [FILE.tsv]
-    \\  zchem rules --all [FILE]  (more rules; see zchem npscore --help)
-    \\  zchem pharm3d match --features LIST [options] FILE.sdf  (see zchem pharm3d --help)
-    \\  zchem featmap score|write --ref REF.sdf [options] [FILE.sdf]  (see zchem featmap --help)
-    \\  zchem formula|isotopes|adducts|formula-search ...  (see zchem formula --help)
-    \\  zchem scaffold-tree [--tree] [--rule7] [FILE.smi]
-    \\  zchem rings [--pucker] [FILE]
-    \\  zchem ifg [--table] [FILE.smi]
-    \\  zchem brics-build|molzip|enumerate [options] [FILE]  (see zchem brics-build --help)
-    \\  zchem rascal [options] FILE.smi  (see zchem rascal --help)
-    \\  zchem fraggle [options] FILE.smi  (see zchem fraggle --help)
-    \\  zchem sublib build|search ...  (see zchem sublib --help)
-    \\  zchem aromaticity --model M [FILE.smi]; zchem graph distances|paths|rings|symmetry|automorphisms ...  (see zchem graph --help)
-    \\
-    \\Commands:
-    \\  canon    Read SMILES, one per line, and write canonical SMILES.
-    \\  desc     Write a tab-separated table of molecular descriptors, with a
-    \\           header line: the input SMILES followed by one column per
-    \\           descriptor. With --rdkit the columns are the 217 descriptors of
-    \\           RDKit's Descriptors.CalcMolDescriptors under RDKit's names
-    \\           (a NaN is an empty cell).
-    \\  mordred  Write a tab-separated table of mordred's 2D descriptors: a
-    \\           header line (smiles and the mordred names), then the input
-    \\           SMILES and one column per descriptor. A descriptor mordred
-    \\           reports as missing (or NaN) is an empty cell. --names
-    \\           prints the names, one per line, and exits. --3d reads an
-    \\           SD file with 3D coordinates and hydrogen atoms and adds
-    \\           mordred's 213 3D descriptors (ignore_3D=False order),
-    \\           with the record name as the last column.
-    \\  cip      Write the CIP stereo descriptors of each molecule, followed by
-    \\           a tab, the input SMILES and the name: ATOM:LABEL for centres and
-    \\           BEGIN-END:LABEL for double bonds, separated by spaces, atoms
-    \\           numbered from 0 in input order. Labels are R, S, r, s, E, Z,
-    \\           e (seqTrans), z (seqCis) and ? where none could be determined.
-    \\  fp       Write a fingerprint of each molecule (Morgan by default).
-    \\  sim      Write the similarity of each molecule to QUERY_SMILES, by
-    \\           the fingerprint of --type (Morgan by default), followed by a
-    \\           tab and the input SMILES.
-    \\  match    Print the lines whose molecule contains the SMARTS pattern.
-    \\  convert  Convert between SMILES, SD/Mol, XYZ, Mol2, PDB and
-    \\           JSON (RDKit's MolInterchange) files.
-    \\  standardize
-    \\           Write the canonical SMILES of a standardized form of each
-    \\           molecule: its largest fragment, its neutral form, or both.
-    \\  tautomers
-    \\           Write the tautomers of each molecule as canonical SMILES
-    \\           separated by spaces, in the order of those SMILES, then a
-    \\           tab and how the enumeration ended: completed,
-    \\           max_tautomers_reached or max_transforms_reached.
-    \\  react    Apply a reaction to the molecules of each line and write the
-    \\           products, one line per product set.
-    \\  scaffold Write the Murcko scaffold (ring systems and the linkers
-    \\           between them, exocyclic double bonds kept) of each molecule;
-    \\           --generic makes every atom carbon and every bond single. A
-    \\           molecule without rings has an empty scaffold.
-    \\  molhash  Write molecular hashes (RDKit's rdMolHash functions) of each
-    \\           molecule as tab-separated columns after the input SMILES:
-    \\           --function NAME[,NAME...] (default all; names as in RDKit,
-    \\           e.g. HetAtomTautomer, Mesomer, ExtendedMurcko), --cx adds the
-    \\           enhanced stereo groups, --header names the columns.
-    \\  reghash  Write the registration hash (RDKit's RegistrationHash) of each
-    \\           molecule: three SHA1 columns after the input SMILES (all
-    \\           layers, stereo-insensitive, tautomer-insensitive); --layers
-    \\           writes the seven layers instead; --v2 uses the second
-    \\           version of the tautomer hash.
-    \\  depict   Draw each molecule as SVG, one <svg> element after another.
-    \\  embed    Generate a 3D conformer of each molecule, with explicit
-    \\           hydrogens, and write them as an SD file: distance geometry,
-    \\           then a UFF optimization.
-    \\  uff      Read an SD file with 3D coordinates and explicit hydrogens
-    \\           and write the UFF energy of each record in kcal/mol, in
-    \\           total and by kind of term, with the atom types (a type
-    \\           followed by "?" has no parameters), as a tab-separated
-    \\           table with a header line.
-    \\  mmff     The same with MMFF94 (or MMFF94s): energies by kind of term,
-    \\           numeric MMFF atom types (0 where there is none) and MMFF
-    \\           partial charges.
-    \\  mcs      Find the maximum common substructure of all molecules of the
-    \\           file and write it as one line: SMARTS, number of atoms and
-    \\           number of bonds, separated by tabs.
-    \\  filter   Write the names of the filter catalog entries (PAINS, BRENK,
-    \\           NIH, ZINC, ChEMBL structural alerts) each molecule matches,
-    \\           separated by vertical bars, then a tab and the input SMILES.
-    \\           --catalog takes pains, pains_a, pains_b, pains_c, brenk, nih,
-    \\           zinc, chembl (all seven sets), one ChEMBL set (chembl_glaxo,
-    \\           chembl_dundee, chembl_bms, chembl_surechembl, chembl_mlsmr,
-    \\           chembl_inpharmatica, chembl_lint) or all, several separated
-    \\           by commas; default all.
-    \\  pick     Pick N diverse molecules (MaxMin on Morgan fingerprints and
-    \\           1 - Tanimoto) and write the line number and the input line
-    \\           of each, in pick order. --seed S seeds the random first
-    \\           pick (default 0), --first L1,L2 gives the first picks as
-    \\           line numbers; --radius and --size as for fp.
-    \\  cluster  Butina clustering of the molecules by 1 - Tanimoto of
-    \\           their Morgan fingerprints: one line per cluster with the
-    \\           line numbers of its members, the centroid first.
-    \\           --cutoff X is the largest distance of neighbours,
-    \\           --reordering updates neighbour counts after each cluster.
-    \\  features Write the chemical features of each molecule (RDKit's
-    \\           BaseFeatures.fdef, or the definitions of --fdef FILE) as
-    \\           FAMILY/TYPE:ATOMS, atoms numbered from 0 and separated by
-    \\           commas, features separated by vertical bars (then
-    \\           @X,Y,Z when the molecule has coordinates), a tab and the
-    \\           input SMILES. --family keeps one family.
-    \\  rules    Write a table with a header line: the input SMILES and
-    \\           the verdict of each drug-likeness rule (lipinski, veber,
-    \\           ghose, egan, muegge, lead_like, rule_of_three), pass or
-    \\           fail followed by a colon and the failed criteria
-    \\           separated by commas, if any.
-    \\  sascore  Write a table with a header line: the input SMILES and
-    \\           the synthetic accessibility score (1 easy to 10 hard;
-    \\           Ertl and Schuffenhauer, as RDKit's sascorer).
-    \\  desc3d   Read an SD file with 3D coordinates and write RDKit's 3D
-    \\           shape descriptors of each record (PMI1-3, NPR1-2, radius of
-    \\           gyration, inertial shape factor, eccentricity, asphericity,
-    \\           spherocity index, PBF) as a tab-separated table with a
-    \\           header line. Hydrogens count when they are atoms;
-    \\           --no-masses weighs every atom 1.
-    \\  desc3d-vec, sasa, dclv  RDKit's 3D descriptor vectors, solvent
-    \\           accessible surface area and double cubic lattice volume of
-    \\           an SD file; see `zchem desc3d-vec --help`.
-    \\  tfd      Torsion fingerprint deviation (RDKit's TorsionFingerprints):
-    \\           with two SD files, the TFD between their records pair by
-    \\           pair, then a tab and the probe's name; with one, the
-    \\           records are conformers of one molecule and line i lists
-    \\           the TFD of record i + 1 to records 1 to i (GetTFDMatrix).
-    \\  rms      Read two SD files and write the RMSD between their records,
-    \\           record by record, after superposition and minimized over
-    \\           the ways the probe maps onto the reference (RDKit's
-    \\           GetBestRMS), followed by a tab and the probe's title.
-    \\  addhs    Read an SD file and write it with every hydrogen as an
-    \\           atom, placed from the coordinates of its neighbours
-    \\           (RDKit's AddHs with addCoords).
-    \\  brics    Write the BRICS fragments of each molecule (dummy atoms
-    \\           labelled with their environment, [16*]c1ccccc1) as
-    \\           canonical SMILES separated by spaces, sorted. --all-nodes
-    \\           also writes the molecule and every intermediate fragment,
-    \\           --single-pass only cuts one bond at a time, --min-size N
-    \\           skips cuts that leave fragments of fewer than N atoms.
-    \\           --break instead writes the molecule with every BRICS bond
-    \\           cut, as one SMILES.
-    \\  recap    Write the RECAP fragments of each molecule (the leaves of
-    \\           the hierarchy; --all: every fragment) as canonical SMILES
-    \\           separated by spaces, sorted; nothing when no bond is cut.
-    \\  stereoisomers
-    \\           Write the stereoisomers of each molecule (its unassigned
-    \\           centres, double bonds and OR/AND groups enumerated) as
-    \\           canonical SMILES separated by spaces, sorted.
-    \\           --all-centres also enumerates assigned ones, --not-unique
-    \\           keeps duplicates, --max-isomers N (default 1024, 0 for no
-    \\           limit) stops after N.
-    \\  replace  Replace part of each molecule (RDKit's ChemTransforms):
-    \\           MODE core removes what QUERY matches and leaves its side
-    \\           chains with numbered dummies ([1*]), sidechains keeps the
-    \\           match with dummies for the side chains, delete removes
-    \\           every match, substructs puts --with SMILES in place of
-    \\           each match (one product per match, separated by spaces).
-    \\  rgd      R-group decomposition of the molecules of the file around
-    \\           CORE (SMILES, or SMARTS with --smarts; [*:1] marks
-    \\           attachment points): a header line, then for each molecule
-    \\           its core and R groups as SMILES, tab-separated, followed by
-    \\           the name. Unmatched molecules get empty
-    \\           fields.
-    \\  mmpa     Matched molecular pair fragmentation (RDKit's FragmentMol):
-    \\           one line per way of cutting one to three acyclic single
-    \\           bonds, core and side chains with [*:n] attachment points,
-    \\           tab-separated, then the name. The core
-    \\           is empty for a single cut.
-    \\  resonance
-    \\           Write the resonance structures of each molecule (RDKit's
-    \\           ResonanceMolSupplier) as canonical SMILES separated by
-    \\           spaces, most important first.
-    \\  usr      Read an SD file with 3D coordinates and write the USR shape
-    \\           descriptor of each record (12 numbers, tab-separated, then
-    \\           the title); --cat writes USRCAT (60 numbers). Hydrogens count
-    \\           when they are atoms.
-    \\  usrscore Read two tables written by usr and write the USR similarity
-    \\           of each pair of lines.
-    \\  shape    Read two SD files and write the shape distance between
-    \\           their records as placed, pair by pair, on a 3D grid (RDKit's
-    \\           ShapeTanimotoDist): --metric tanimoto (default), tversky
-    \\           (similarity, --alpha, --beta) or protrude; --spacing,
-    \\           --bits, --vdw-scale, --step, --max-layers, --with-hs and
-    \\           --no-reorder as RDKit's arguments; --orient puts each
-    \\           molecule on its principal axes first.
-    \\  orient   Write the records of an SD file in the frame of their
-    \\           principal axes (CanonicalizeConformer), centroid at the
-    \\           origin; --with-hs counts hydrogens.
-    \\  setgeom  Set bond lengths and angles or dihedrals (degrees) of the
-    \\           records of an SD file: --length I J A, --angle I J K DEG,
-    \\           --dihedral I J K L DEG, atoms numbered from 0, repeatable.
-    \\           The far side of the bond moves, as in RDKit.
-    \\  network  Build the scaffold network of all the molecules of the input
-    \\           (RDKit's CreateScaffoldNetwork) and write a line per node
-    \\           (node, index, SMILES, count, number of molecules) and per
-    \\           edge (edge, begin, end, Fragment, Generic, GenericBond,
-    \\           RemoveAttachment or Initialize), tab-separated. --brics cuts
-    \\           at BRICS bonds; --breaker SMARTS gives other bond-breaking
-    \\           reactions; --no-generic, --generic-bonds, --no-prune,
-    \\           --no-with-attachments, --no-without-attachments,
-    \\           --all-fragments, --keep-isotopes, --keep-chirality,
-    \\           --keep-fragments, --no-mol-counts and --names switch the
-    \\           matching ScaffoldNetworkParams.
-    \\  smarts   Write each molecule as SMARTS (RDKit's MolToSmarts: element,
-    \\           charge, isotope, bond order). --adjust PARAMS writes the
-    \\           query of RDKit's AdjustQueryProperties instead: "default"
-    \\           or name=value pairs with RDKit's names separated by commas
-    \\           (adjustDegree=0,adjustRingCount=1,
-    \\           adjustRingCountFlags=IGNORERINGS|IGNOREDUMMIES). --smarts
-    \\           reads SMARTS patterns instead of SMILES and writes each
-    \\           back as zchem reads it.
-    \\  abbreviate
-    \\           Write each molecule with RDKit's default abbreviations (OMe,
-    \\           CO2H, tBu, ...; --linkers: PEG3, Hept, ...) condensed into
-    \\           labelled dummy atoms, as CXSMILES (*c1ccccc1 |$OMe;...$|).
-    \\           --label writes the groups instead, LABEL:ATOMS separated by
-    \\           vertical bars. --max-coverage X: largest fraction of the
-    \\           atoms one group may cover (default 0.4).
-    \\  ccd      Write the SMILES of every component of a file in the wwPDB
-    \\           Chemical Component Dictionary format, built from its atom
-    \\           and bond tables, followed by a tab and the component id.
-    \\  protonate, selfies, deepsmiles
-    \\           Protonation states at a pH range (Dimorphite-DL), and the
-    \\           SELFIES and DeepSMILES encodings; see zchem protonate --help.
-    \\  inchi    Write the InChI of each molecule (standard InChI unless
-    \\           --options gives library options such as "-FixedH -RecMet");
-    \\           --key adds a tab and the InChIKey, --aux a tab and the
-    \\           AuxInfo, --warnings reports the library's warnings on
-    \\           standard error. Needs zchem built with -Dinchi=PATH.
-    \\
-    \\Every command reads one SMILES per line. Text after the first whitespace
-    \\on a line (a name or other columns) is the name, except a CXSMILES
-    \\block |...| right after the whitespace, which belongs to the molecule
-    \\(coordinates, enhanced stereo groups, radicals, coordinate and
-    \\zero-order bonds, wedges). A command that writes a line per molecule
-    \\carries the name as the last column of that line:
-    \\  - a SMILES line (canon, standardize, scaffold, smarts, abbreviate,
-    \\    selfies, deepsmiles, protonate, react) copies the rest of the input
-    \\    line as it is, separating whitespace included;
-    \\  - a table with a header line has a last column "name" on every row,
-    \\    empty when the line has no name;
-    \\  - any other line ends in a tab and the name when there is one.
-    \\match and pick write input lines as they are; convert and embed write
-    \\the name as the record title.
-    \\
-    \\A line that cannot be read is reported on standard error and the exit
-    \\status is 2. Where the output has one line per input line, the line is
-    \\still written, with empty fields, so that outputs stay aligned with the
-    \\input. Writers of records (convert, embed, depict, SD output) and
-    \\commands that write any number of lines per molecule (react, mmpa,
-    \\protonate --sites, rings, ifg, ...) leave the molecule out.
-    \\
-    \\Option for every command that reads SMILES (all but ccd and uff):
-    \\  --smiles-dialect D  opensmiles (default) or rdkit. Use rdkit for
-    \\                      SMILES written by RDKit: it reads a stereocentre
-    \\                      with three neighbours, a lone pair and exactly one
-    \\                      ring-closure digit (C[S@+]1CCCC1C) with the
-    \\                      configuration RDKit means, the opposite of the
-    \\                      OpenSMILES reading.
-    \\
-    \\Option for canon, desc, mordred (2D), cip, fp, sim, standardize, scaffold,
-    \\molhash, reghash, filter, features, rules, sascore, tautomers, brics,
-    \\recap, stereoisomers, replace, resonance, mmpa and abbreviate:
-    \\  --threads N         Process lines on N threads (0: one per CPU;
-    \\                      default 1). The output, standard error and exit
-    \\                      status are the same for any N.
-    \\Commands that need all molecules at once (pick, cluster, mcs, rgd,
-    \\network) cannot split the lines over threads and have no --threads;
-    \\index build has its own. The other line commands (match, protonate,
-    \\selfies, deepsmiles, inchi, npscore, esol, complexity, rules --all,
-    \\rings, ifg, scaffold-tree, ...) run on one thread.
-    \\
-    \\Option for depict, embed, uff, mmff, addhs, orient, setgeom and align
-    \\(convert, conformers and the other writers of files have it too):
-    \\  -o, --output FILE   Write to FILE instead of standard output
-    \\
-    \\Options for canon:
-    \\  --no-isomeric   Leave out isotopes and stereochemistry
-    \\  --no-canonical  Keep the input atom order
-    \\  --no-sanitize   Skip valence, aromaticity and stereo perception
-    \\  --shuffle SEED  Write atoms in a pseudo-random order (for testing)
-    \\  --cx            Write CXSMILES: coordinates, radicals and enhanced
-    \\                  stereo groups in a |...| block after the SMILES
-    \\  --kekule        Kekule form: no aromatic atoms (kekuleSmiles)
-    \\  --all-bonds-explicit, --all-hs-explicit
-    \\                  Write every bond symbol / every hydrogen count
-    \\  --rooted-at N   Start at atom N (0-based)
-    \\  --atoms-field   Write only the atoms listed in the first field after
-    \\                  the SMILES, comma-separated (MolFragmentToSmiles)
-    \\  --atom-order    Follow the SMILES by a tab and the input index of each
-    \\                  atom written, in output order
-    \\--shuffle is RDKit's doRandom: a random traversal, the same for a seed.
-    \\
-    \\Options for fp and sim:
-    \\  --radius N      Radius of the Morgan atom environments (default 2)
-    \\  --size N        Number of bits (default 2048)
-    \\  --features      Feature Morgan (FCFP): start from donor, acceptor,
-    \\                  aromatic, halogen, basic and acidic atom features
-    \\  --chirality     Include R/S and E/Z (RDKit's includeChirality, which
-    \\                  hashes RDKit's legacy CIP labels); also for atompair
-    \\                  and torsion
-    \\
-    \\Options for fp (sim takes --type and --no-count-simulation too, for
-    \\the types with a bit vector: morgan, pattern, rdkit, maccs, atompair,
-    \\torsion, layered, secfp; with --counts morgan, rdkit, atompair and
-    \\torsion):
-    \\  --type TYPE     morgan   circular environments, ECFP-like (default)
-    \\                  pattern  substructure screening fingerprint
-    \\                  rdkit    hashed subgraphs of 1 to 7 bonds
-    \\                  maccs    MACCS keys, always 167 bits
-    \\                  atompair atom pairs with their topological distance
-    \\                  torsion  topological torsions, paths of four atoms
-    \\                  layered  subgraphs hashed in six layers of detail
-    \\                  erg      extended reduced graph: 315 numbers, written
-    \\                           comma-separated (no --size or --format)
-    \\                  gobbi    2D pharmacophores of Gobbi and Poppinger
-    \\                  pharm2d  2D pharmacophores of RDKit's BaseFeatures.fdef,
-    \\                           distance bins 0-1, 2-4, 5-7
-    \\                           The two pharmacophore types are sparse: bit ids
-    \\                           as RDKit numbers them (--format bits, the
-    \\                           default for them, or counts)
-    \\                  mhfp     MinHash of ring and atom-environment SMILES:
-    \\                           2048 numbers, written comma-separated
-    \\                  secfp    the same SMILES hashed into bits
-    \\                  mqn      42 Molecular Quantum Numbers, comma-separated
-    \\                  map4     MinHashed atom pairs of circular substructures
-    \\                  e3fp, gobbi3d, pharm3d, electroshape  fingerprints of
-    \\                           the conformers of an SD file (see
-    \\                           zchem fp --type e3fp --help)
-    \\                  Each follows the RDKit fingerprint of the same name.
-    \\  --no-count-simulation
-    \\                  For atompair and torsion bits: one bit per feature
-    \\                  instead of RDKit's default of four, set at 1, 2, 4
-    \\                  and 8 occurrences
-    \\  --no-bond-types, --no-ring-membership, --only-nonzero, --redundant,
-    \\  --from-atoms-field, --count-simulation
-    \\                  Morgan generator options of RDKit (useBondTypes=False,
-    \\                  includeRingMembership=False, onlyNonzeroInvariants,
-    \\                  includeRedundantEnvironments, fromAtoms from the first
-    \\                  field after the SMILES, countSimulation); also
-    \\                  --from-atoms-field and --ignore-atoms-field (the
-    \\                  next field) for atompair and torsion
-    \\  --additional T  Write RDKit's additional output table T (bitinfo,
-    \\                  atomtobits, atomcounts) instead of the fingerprint
-    \\  --format FMT    hex     bit vector as hexadecimal, bit 0 first (default)
-    \\                  bits    comma-separated list of the bits that are set
-    \\                  counts  unfolded count fingerprint as CODE:COUNT,...
-    \\                          (morgan, rdkit, atompair and torsion)
-    \\
-    \\Options for sim:
-    \\  --dice          Dice instead of Tanimoto similarity
-    \\  --tversky A,B   Tversky similarity with weights A for the query and B
-    \\                  for the molecule
-    \\  --metric NAME   tanimoto (default), dice, cosine, sokal, russel,
-    \\                  kulczynski, mcconnaughey or braun-blanquet (RDKit's
-    \\                  DataStructs); counts: tanimoto and dice
-    \\  --digits N      Decimals written (default 4)
-    \\  --counts        Compare unfolded count fingerprints instead of bits
-    \\                  (morgan, rdkit, atompair, torsion)
-    \\
-    \\Options for convert:
-    \\  --in FORMAT     Input format: smi, sdf (a Mol file is a one-record SD
-    \\                  file), xyz, mol2 or pdb, or inchi (one InChI per line,
-    \\                  then a name; needs -Dinchi), cdxml or mrv (documents),
-    \\                  seq, fasta or helm (peptide and nucleic acid
-    \\                  sequences). Default: from the extension of FILE, else smi
-    \\  --out FORMAT    Output format, as for --in (cdxml is read only; mrv
-    \\                  writes one document per molecule; seq, fasta and helm
-    \\                  need molecules read from those). Default: from the
-    \\                  extension of the output file, else smi
-    \\  --flavor N      Alphabet of seq and fasta: 0 protein, 1 protein with
-    \\                  lower case D amino acids, 2-5 RNA, 6-9 DNA (default 0)
-    \\  --charge N      Net charge of each XYZ molecule, for its bond orders
-    \\                  (default 0; 'auto' for as few charges as possible)
-    \\  --keep-hs       Keep hydrogen atoms as atoms (to write XYZ, Mol2 or
-    \\                  PDB files with every hydrogen)
-    \\  -o, --output F  Write to F instead of standard output
-    \\  --v3000         Write V3000 Molfiles even where V2000 would do
-    \\  --no-coords     Do not draw molecules that have no coordinates
-    \\  --no-isomeric, --no-canonical, --no-sanitize, --cx   As for canon
-    \\
-    \\SMILES lines are "SMILES NAME"; the name becomes the Molfile title and
-    \\back. SD data fields are kept from SD to SD and dropped otherwise.
-    \\Enhanced stereo groups travel both ways (CXSMILES with --cx on output,
-    \\V3000 collections in SD files, which a molecule with groups forces).
-    \\Molecules read from SMILES have no coordinates unless CXSMILES gives
-    \\them; for SD output the others are
-    \\drawn in 2D, with wedge bonds for their stereocentres. Stereo that the
-    \\drawing cannot show is reported on standard error. With --no-coords
-    \\all atoms are written at the origin, without stereo. Records that fail
-    \\are reported on standard error and left out; the exit status is 2 if
-    \\any failed.
-    \\
-    \\Options for standardize, applied in this order:
-    \\  --fragments         Write the fragments as separate molecules, in
-    \\                      input order, joined by "."; the options below
-    \\                      then apply to each fragment on its own
-    \\  --cleanup           RDKit's Cleanup: hydrogens removed, metals
-    \\                      disconnected, normalized (one place at a
-    \\                      time), reionized, stereo cleaned up
-    \\  --disconnect-metals Cut bonds between metals and N, O, F, and
-    \\                      between transition metals and other non-metals;
-    \\                      the atoms get the charges that go with it
-    \\  --split-grignards   With --disconnect-metals: also Li, Na, K, Mg to
-    \\                      carbon and the heavier non-metals
-    \\  --split-aromatic-c  With --disconnect-metals: also metal to aromatic
-    \\                      carbon
-    \\  --no-adjust-charges With --disconnect-metals: cut bonds only
-    \\  --normalize         Rewrite functional groups into a preferred form
-    \\                      with RDKit's normalization transforms: nitro
-    \\                      groups and sulfoxides charge separated, charges
-    \\                      three or five atoms apart recombined, ...
-    \\  --reionize          Move protons to the weaker acids: a carboxylic
-    \\                      acid next to a phenolate gives its proton to
-    \\                      the phenolate
-    \\  --remove-fragments  Remove salt and solvent fragments by pattern
-    \\                      (RDKit's list); the last fragments stay
-    \\  --no-leave-last     With --remove-fragments: remove them all
-    \\  --skip-if-all-match With --remove-fragments: if every fragment
-    \\                      matches, keep the molecule as it is
-    \\  --largest-fragment  Keep the largest fragment: most atoms (hydrogens
-    \\                      included), then heaviest, then first by SMILES
-    \\  --prefer-organic    With --largest-fragment or --parent: a fragment
-    \\                      with carbon beats any fragment without
-    \\  --uncharge          Neutralize charges by adding and removing
-    \\                      hydrogens where that is possible
-    \\  --force             With --uncharge: neutralize every site that can
-    \\                      be, even if a net charge remains
-    \\  --protonation-only  With --uncharge: move protons only, no hydrides
-    \\  --no-canonical-order
-    \\                      Where only some sites are changed (uncharger,
-    \\                      reionizer, charges of disconnected metals),
-    \\                      choose them by input order, as RDKit does,
-    \\                      instead of canonical rank
-    \\  --parent KIND       RDKit's parents, each after a --cleanup:
-    \\                      fragment  the largest fragment
-    \\                      charge    the largest fragment, uncharged,
-    \\                                cleaned up again
-    \\                      isotope   without isotope labels
-    \\                      stereo    without stereo
-    \\                      tautomer  the canonical tautomer, cleaned up
-    \\                      super     all of these
-    \\  --skip-standardize  With --parent: no clean-up first
-    \\  --tautomer          The canonical tautomer (RDKit's
-    \\                      TautomerEnumerator.Canonicalize)
-    \\  --max-tautomers N, --max-transforms N
-    \\                      Limits of the tautomer enumeration (1000)
-    \\  --no-isotopes       Remove isotope labels
-    \\  --no-stereo         Remove stereochemistry
-    \\  --no-atom-maps      Remove atom-map numbers
-    \\  --cx                Write CXSMILES (enhanced stereo groups, ...)
-    \\
-    \\These follow RDKit's rdMolStandardize (Cleanup, MetalDisconnector,
-    \\Normalizer, Reionizer, FragmentRemover, LargestFragmentChooser,
-    \\Uncharger, TautomerEnumerator and the parent functions).
-    \\A molecule that cannot be standardized is reported on standard error
-    \\and written with an empty SMILES.
-    \\
-    \\Options for tautomers:
-    \\  --max-tautomers N   Stop after N tautomers (default 1000)
-    \\  --max-transforms N  Stop after N matching transforms (default 1000)
-    \\  --keep-sp3-stereo   Keep the chirality of sp3 atoms that take part
-    \\  --keep-bond-stereo  Keep the cis/trans mark of a double bond that
-    \\                      stays double
-    \\  --unique-matches    Apply a transform at one mapping per set of
-    \\                      atoms, as RDKit does (the result can then
-    \\                      depend on the atom order); also for
-    \\                      standardize --tautomer and --parent
-    \\  --all-kekule        Match the transforms against every Kekule
-    \\                      structure (alternating rings flipped), not only
-    \\                      the canonical one: a diagnostic, not RDKit
-    \\
-    \\Options for react:
-    \\  --no-sanitize     Write the products as the reaction leaves them: no
-    \\                    valence check, no aromaticity or stereo perception,
-    \\                    atoms in the order they were built
-    \\  --unique          Write each distinct product set of a line once
-    \\  --max-products N  Stop after N matches per reactant and N product
-    \\                    sets per line (default 1000)
-    \\  --check           Only read the reaction: write the number of its
-    \\                    templates and of the errors and warnings RDKit's
-    \\                    Validate would count; exit status 1 on errors
-    \\
-    \\REACTION_SMARTS is "reactants>>products" or "reactants>agents>products"
-    \\with atom maps, as RDKit reads it. A reaction with N reactant templates
-    \\reads N SMILES per line, separated by blanks or tabs, in the order of
-    \\the templates; the rest of the line is copied after every product set.
-    \\Each combination of matches gives one product set, written as the
-    \\canonical SMILES of its products joined by "."; symmetric matches give
-    \\the same set more than once unless --unique is given. A line whose
-    \\molecules do not all match writes nothing. A product set with a product
-    \\that cannot be sanitized is reported on standard error and left out.
-    \\
-    \\Options for depict:
-    \\  --highlight SMARTS  Mark the atoms the pattern matches
-    \\  --bond-length N     Length of a bond in pixels (default 36)
-    \\  --background COLOR  Fill behind the drawing (default: transparent)
-    \\  --no-color          One colour, taken from the surrounding text
-    \\  --methyl            Label terminal carbon atoms
-    \\  --align-to TEMPLATE Draw molecules that contain the template (a SMILES, or
-    \\                      a SMARTS: the first match sets the layout) with it
-    \\                      in one orientation, at the same coordinates
-    \\  --straighten        Rotate drawings so bonds lie on multiples of 30 degrees
-    \\  --molfile           Write the depictions as an SD file, not as drawings
-    \\  --indices           Write atom indices (--bond-indices: bond indices)
-    \\  --stereo            Write CIP labels (R/S, E/Z) and enhanced stereo groups
-    \\  --wavy              Wavy bond on unspecified stereocentres
-    \\  --no-maps           Do not write atom map numbers
-    \\  --legend            Write the name after the SMILES under the drawing
-    \\  --size WxH          Fixed image size in pixels; the drawing is fitted to it
-    \\  --grid COLS         One image with COLS molecules per row (--cell WxH:
-    \\                      size of a cell, default 260x220)
-    \\  --weights NAME      Circles with the size of per-atom crippen (logP
-    \\                      contributions) or gasteiger (charges), red positive
-    \\  --reaction TEXT     Draw a reaction (reactants>agents>products, SMILES
-    \\                      or SMARTS whose atoms are valid SMILES); no input is
-    \\                      read. --maps writes the atom maps
-    \\
-    \\Options for embed:
-    \\  --seed N          Seed of the random numbers (default 42). The same
-    \\                    seed gives the same coordinates
-    \\  --no-optimize     Write the result of distance geometry as it is
-    \\  --conformers N    Generate N conformers and write the one with the
-    \\                    lowest UFF energy (default 1)
-    \\  --max-iters N     Iterations of the UFF optimization (default 1000)
-    \\  --force-field NAME
-    \\                    uff (default), mmff94 or mmff94s: the force field
-    \\                    of the optimization and of the energies (fields
-    \\                    MMFF_ENERGY and MMFF_CONVERGED with --all); a
-    \\                    molecule MMFF has no types for is not optimized
-    \\  --max-attempts N  Attempts per fragment (default: ten per atom,
-    \\                    between 30 and 200)
-    \\  --all             With --conformers N: write every conformer, lowest
-    \\                    UFF energy first, each with the fields CONFORMER,
-    \\                    UFF_ENERGY and UFF_CONVERGED
-    \\  --prune-rms T     With --all: leave out a conformer whose heavy-atom
-    \\                    RMSD to one of lower energy is below T Angstrom
-    \\                    (symmetry-aware)
-    \\  --verbose         Report the attempts and the final energy of every
-    \\                    molecule on standard error
-    \\  --torsions NAME   zchem (default: chairs and staggered chains),
-    \\                    etkdg_v3 or sr_etkdg_v3 (RDKit's experimental
-    \\                    torsion preferences and basic-knowledge terms)
-    \\  --exp-torsions    Write the torsions the ETKDG patterns assign
-    \\                    (BOND:PATTERN:A1-A2-A3-A4, hydrogens as atoms; the
-    \\                    etkdg_v3 tables unless --torsions says otherwise)
-    \\                    and the input SMILES instead of conformers
-    \\                    and the input line instead of conformers
-    \\  --core REF.sdf    Keep the atoms that correspond to the first record
-    \\                    of REF.sdf at its coordinates (the reference as a
-    \\                    substructure, else the largest common substructure
-    \\                    with whole rings); field CORE_RMSD
-    \\  --core-smarts P   With --core: the atoms matched by P in both
-    \\  --distance I,J,MIN,MAX
-    \\                    Keep atoms I and J (zero-based; hydrogens follow
-    \\                    the input's atoms) MIN to MAX Angstrom apart;
-    \\                    repeatable
-    \\  --bounds-matrix   Write the distance bounds (TITLE I J LOWER UPPER
-    \\                    KIND per pair, hydrogens as atoms) instead
-    \\
-    \\The record title is the text after the SMILES. A molecule for which no
-    \\conformer with the stereo of the SMILES is found is reported on standard
-    \\error and left out; the exit status is then 2.
-    \\
-    \\Options for uff:
-    \\  --optimize        Write the records with their geometry optimized as
-    \\                    an SD file, with the fields UFF_ENERGY and
-    \\                    UFF_CONVERGED, instead of the table
-    \\  --max-iters N     Iterations of the optimization (default 200)
-    \\
-    \\Options for mmff:
-    \\  --variant NAME    mmff94 (default) or mmff94s
-    \\  --dielectric-model constant|distance
-    \\                    Electrostatics with a constant (default) or a
-    \\                    distance-dependent dielectric
-    \\  --dielectric X    Dielectric constant (default 1)
-    \\  --interfragment   Non-bonded terms between fragments too
-    \\  --optimize        Write the records with their geometry optimized as
-    \\                    an SD file, with the fields MMFF_ENERGY and
-    \\                    MMFF_CONVERGED, instead of the table
-    \\  --max-iters N     Iterations of the optimization (default 200)
-    \\
-    \\Options for rms:
-    \\  --heavy           Leave hydrogens out (as RDKit after RemoveHs)
-    \\  --no-symmetry     Pair atom i with atom i instead of trying every map
-    \\  --no-align        Compare the coordinates as they are (CalcRMS)
-    \\  --max-matches N   Maps tried at most (default 1000000)
-    \\
-    \\Options for tfd:
-    \\  --no-weights      Every torsion counts alike
-    \\  --max-dev spec    Normalize each torsion by its own largest
-    \\                    deviation (default: equal, 180 degrees)
-    \\  --symm-radius N   Radius of the invariants that make neighbours
-    \\                    equivalent (default 2)
-    \\  --keep-colinear   Measure torsions across triple bonds instead of
-    \\                    leaving those bonds out
-    \\  --details         With two files: add the torsions, the weights
-    \\                    and the angles of both records (tfd.writeDetails)
-    \\
-    \\Options for align (Open3DAlign, record i of PROBE onto record i of REF;
-    \\hydrogens as atoms; the aligned probes are written as an SD file with
-    \\the fields O3A_SCORE and O3A_RMSD):
-    \\  --o3a             MMFF94 atom types and charges (RDKit's GetO3A)
-    \\  --crippen         Crippen logP contributions (GetCrippenO3A)
-    \\  --reflect         Allow the probe's mirror image
-    \\  --accuracy N      0 (default) to 3, faster and coarser
-    \\  --local           Refine the superposition the records already have
-    \\  --table           Write score, RMSD, the matched atoms (PROBE:REF,
-    \\                    0-based) and the probe's name instead
-    \\
-    \\Options for mcs (they follow RDKit's rdFMCS.FindMCS):
-    \\  --atom-compare C    elements (default), any, or isotopes
-    \\  --bond-compare C    order (default; aromatic matches single),
-    \\                      order-exact, or any
-    \\  --ring-matches-ring-only
-    \\                      Ring atoms and bonds match only ring atoms and
-    \\                      bonds, chain only chain
-    \\  --complete-rings-only
-    \\                      Ring bonds match only ring bonds, and no ring may
-    \\                      be left partly in the substructure
-    \\  --maximize-atoms    Largest means most atoms, then most bonds
-    \\                      (default: most bonds, then most atoms)
-    \\  --threshold F       Fraction of the molecules that must contain the
-    \\                      substructure (default 1)
-    \\  --max-steps N       Stop after N search steps; the result is then
-    \\                      followed by a tab and "canceled"
-    \\  --timing            Report the time spent searching on standard error
-    \\
-    \\Lines that fail to parse are reported and left out. When nothing is
-    \\shared the SMARTS is empty and both counts are 0.
-    \\
-    \\Options for replace (QUERY is SMARTS unless --smiles):
-    \\  --smiles            QUERY is SMILES, used as RDKit uses a molecule
-    \\  --chirality         Stereo written in QUERY must match
-    \\  --keep-dummies      core: atoms matched by dummies of QUERY stay
-    \\  --label-by-index    core: label dummies with the query atom index
-    \\  --require-dummy-match
-    \\                      core: no result unless every side chain hangs
-    \\                      on a dummy atom of QUERY
-    \\  --only-frags        delete: only fragments that are a whole match
-    \\  --with SMILES       substructs: the replacement
-    \\  --connection N      substructs: replacement atom that takes the
-    \\                      bonds (default 0)
-    \\  --all               substructs: replace all matches in one product
-    \\
-    \\Options for rgd:
-    \\  --smarts            CORE is SMARTS
-    \\  --only-match-at-rgroups
-    \\                      Substituents only at the labelled attachment
-    \\                      points of CORE
-    \\  --keep-hydrogen-rgroups
-    \\                      Keep user labels that are hydrogen everywhere
-    \\
-    \\Options for mmpa:
-    \\  --min-cuts N        Fewest bonds cut (default 1)
-    \\  --max-cuts N        Most bonds cut (default 3)
-    \\  --max-cut-bonds N   No fragmentation if more bonds can be cut
-    \\                      (default 20)
-    \\  --pattern SMARTS    Two-atom pattern of the bonds to cut (default
-    \\                      RDKit's [#6+0;!$(*=,#[!#6])]!@!=!#[*])
-    \\
-    \\Options for resonance (RDKit's flags of the same names):
-    \\  --allow-incomplete-octets, --allow-charge-separation,
-    \\  --unconstrained-cations, --unconstrained-anions
-    \\  --max-structs N     At most N structures (default 1000)
-    \\
-    \\Options for ccd:
-    \\  --coords SRC    Coordinates to read stereo from: ideal, model, none,
-    \\                  or best (default: ideal, else model, else none)
-    \\  --keep-invalid  Write a component that fails the valence checks as
-    \\                  its bare graph (no aromaticity, no stereo) instead
-    \\                  of an empty SMILES
-    \\  --no-isomeric, --no-canonical   As for canon
-    \\
-    \\The input is CIF text. Decompress a .gz file first:
-    \\gzip -dc components.cif.gz | zchem ccd
-    \\Components that fail are reported on standard error and written with
-    \\an empty SMILES.
-    \\
-    \\Options for match:
-    \\  -c, --count         Print every line, preceded by its number of matches
-    \\                      and a tab, instead of selecting lines
-    \\  -v, --invert-match  Print the lines that do not match
-    \\  -f, --file PATTERNS Read patterns from a file, one per line (text after
-    \\                      whitespace, blank lines and lines starting with
-    \\                      '#' are ignored). A line is selected if any pattern
-    \\                      matches; --count prints one column per pattern
-    \\  --smiles            Patterns are SMILES, used as queries the way RDKit
-    \\                      uses a molecule (element, charge and bond order)
-    \\  --tautomer          Patterns are SMILES matched with any of their
-    \\                      tautomers (RDKit's TautomerQuery)
-    \\  --chirality         Stereo written in the pattern must match
-    \\  --no-uniquify       Count every mapping, not every set of atoms
-    \\  --max-matches N     Stop counting at N matches (default 1000)
-    \\  --timing            Report the time spent matching on standard error
-    \\  -h, --help          Show this help
-    \\
-    \\FILE defaults to standard input ("-"). match skips lines that fail to
-    \\parse (with --count the count is left empty). The exit status is 2 if
-    \\any line or pattern failed.
-    \\
-;
+const cli_help = @import("cli_help.zig");
 
 pub fn main(init: std.process.Init) void {
     const code = run(init) catch |err| {
@@ -801,7 +34,7 @@ fn dialectValue(stderr: *Io.Writer, command: []const u8, text: ?[]const u8) !?Sm
 
 fn run(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(arena);
+    var args = try init.minimal.args.toSlice(arena);
 
     var stdout_buffer: [64 * 1024]u8 = undefined;
     // Streaming, not positional: standard output may be opened for appending
@@ -816,12 +49,20 @@ fn run(init: std.process.Init) !u8 {
     defer stderr.flush() catch {};
 
     if (args.len < 2) {
-        try stderr.writeAll(usage_text);
+        try cli_help.writeOverview(stderr);
         return 1;
+    }
+    if (std.mem.eql(u8, args[1], "help") and args.len > 2) {
+        // `zchem help COMMAND` is `zchem COMMAND --help`.
+        const help_args = try arena.alloc([:0]const u8, 3);
+        help_args[0] = args[0];
+        help_args[1] = args[2];
+        help_args[2] = "--help";
+        args = help_args;
     }
     const name = args[1];
     if (std.mem.eql(u8, name, "-h") or std.mem.eql(u8, name, "--help") or std.mem.eql(u8, name, "help")) {
-        try stdout.writeAll(usage_text);
+        try cli_help.writeOverview(stdout);
         return 0;
     }
     if (std.mem.eql(u8, name, "featurize")) return @import("cli_featurize.zig").run(init, args[2..], stdout, stderr);
@@ -873,8 +114,7 @@ fn run(init: std.process.Init) !u8 {
         };
     }
     const command = std.meta.stringToEnum(Command, name) orelse {
-        try stderr.print("zchem: unknown command '{s}'\n\n", .{name});
-        try stderr.writeAll(usage_text);
+        try stderr.print("zchem: unknown command '{s}' (zchem --help lists the commands; zchem COMMAND --help describes one)\n", .{name});
         return 1;
     };
     var cli: Cli = .{
@@ -939,6 +179,25 @@ fn run(init: std.process.Init) !u8 {
     };
 }
 
+/// `zchem NAME --help`: the command's entry in `cli_help.commands` with the
+/// common options it takes.
+fn writeHelp(out: *Io.Writer, name: []const u8) Io.Writer.Error!void {
+    const entry = cli_help.find(name) orelse return cli_help.writeOverview(out);
+    const no_dialect = [_][]const u8{ "ccd", "uff", "mmff" };
+    try cli_help.writeCommand(out, entry, .{
+        .dialect = !isOneOf(name, &no_dialect),
+        .threads = isOneOf(name, &Cli.threaded_commands),
+        .output = isOneOf(name, &Cli.file_output_commands),
+    });
+}
+
+fn isOneOf(name: []const u8, names: []const []const u8) bool {
+    for (names) |n| {
+        if (std.mem.eql(u8, name, n)) return true;
+    }
+    return false;
+}
+
 /// What every command needs: its arguments, the output streams and the loop
 /// over input lines.
 const Cli = struct {
@@ -979,7 +238,7 @@ const Cli = struct {
             const arg = self.args[self.next_arg];
             self.next_arg += 1;
             if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-                try self.stdout.writeAll(usage_text);
+                try writeHelp(self.stdout, self.name);
                 return error.Help;
             }
             if (std.mem.eql(u8, arg, dialect_option)) {
@@ -1047,7 +306,7 @@ const Cli = struct {
     }
 
     fn unknownOption(self: *Cli, option: []const u8) Error {
-        return self.fail("unknown option '{s}'", .{option});
+        return self.fail("unknown option '{s}' (see zchem {s} --help)", .{ option, self.name });
     }
 
     /// The value following an option, as text.
@@ -2597,10 +1856,10 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
         } else if (std.mem.eql(u8, arg, "--timing")) {
             timing = true;
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            try stdout.writeAll(usage_text);
+            try writeHelp(stdout, "match");
             return 0;
         } else if (arg.len > 1 and arg[0] == '-') {
-            try stderr.print("zchem match: unknown option '{s}'\n", .{arg});
+            try stderr.print("zchem match: unknown option '{s}' (see zchem match --help)\n", .{arg});
             return 1;
         } else if (n_positional < positional.len) {
             positional[n_positional] = arg;
@@ -2913,10 +2172,10 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             i += 1;
             parse_options.smiles_dialect = try dialectValue(stderr, "convert", if (i < args.len) args[i] else null) orelse return 1;
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            try stdout.writeAll(usage_text);
+            try writeHelp(stdout, "convert");
             return 0;
         } else if (arg.len > 1 and arg[0] == '-') {
-            try stderr.print("zchem convert: unknown option '{s}'\n", .{arg});
+            try stderr.print("zchem convert: unknown option '{s}' (see zchem convert --help)\n", .{arg});
             return 1;
         } else if (in_path == null) {
             in_path = arg;

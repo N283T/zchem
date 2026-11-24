@@ -65,9 +65,9 @@ $ zchem sim 'OC(=O)c1ccccc1O' drugs.smi | sort -rn | head -3
 0.2258	CC(=O)Nc1ccc(O)cc1	paracetamol
 ```
 
-`zchem --help` lists every command and option. `zchem rxn --help` and
-`zchem index --help` describe the two commands that have sub-commands of
-their own.
+`zchem --help` lists every command, grouped by topic, and the rules they
+share; `zchem COMMAND --help` (or `zchem help COMMAND`) gives a command's
+synopsis, description and options.
 
 The command line and the library are the same code: `zchem canon` calls
 `parseSmiles` and `writeSmiles`, nothing more. When a CLI example is enough
