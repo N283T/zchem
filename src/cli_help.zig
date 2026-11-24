@@ -220,14 +220,17 @@ const fp_type_option =
     \\                  secfp    the same SMILES hashed into bits
     \\                  mqn      42 Molecular Quantum Numbers, comma-separated
     \\                  map4     MinHashed atom pairs of circular substructures
-    \\                  e3fp, gobbi3d, pharm3d, electroshape  fingerprints of
-    \\                           the conformers of an SD file (see
+    \\                  e3fp, gobbi3d, pharm3d, electroshape, atompair3d
+    \\                           fingerprints of the conformers of an SD file (see
     \\                           zchem fp --type e3fp --help)
     \\                  Each follows the RDKit fingerprint of the same name.
     \\  --no-count-simulation
     \\                  For atompair and torsion bits: one bit per feature
     \\                  instead of RDKit's default of four, set at 1, 2, 4
     \\                  and 8 occurrences
+    \\  --bond-order    For gobbi and pharm2d: distances in sums of 1 / bond
+    \\                  order (aromatic 1.5), cut to whole numbers (RDKit's
+    \\                  includeBondOrder)
     \\
 ;
 

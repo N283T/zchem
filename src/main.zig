@@ -1234,6 +1234,8 @@ const Fp = struct {
     format: Format = .hex,
     kind: Kind = .morgan,
     count_simulation: bool = true,
+    /// gobbi, pharm2d: distances weighted by bond order.
+    bond_order: bool = false,
     /// Compiled patterns, set for the kind in use.
     pattern: zchem.fingerprint.pattern.Generator = undefined,
     maccs: zchem.fingerprint.maccs.Generator = undefined,
@@ -1578,6 +1580,8 @@ const Fp = struct {
                 return cli.fail("unknown fingerprint type '{s}'", .{text});
         } else if (std.mem.eql(u8, option, "--no-count-simulation")) {
             self.count_simulation = false;
+        } else if (std.mem.eql(u8, option, "--bond-order")) {
+            self.bond_order = true;
         } else if (std.mem.eql(u8, option, "--no-bond-types")) {
             self.ext.no_bond_types = true;
         } else if (std.mem.eql(u8, option, "--no-ring-membership")) {
@@ -1627,6 +1631,9 @@ const Fp = struct {
         if (given.format and isValueList(self.kind)) {
             return cli.fail("--format does not apply to {s} fingerprints", .{kind_name});
         }
+        if (self.bond_order and !isPharmacophore(self.kind)) {
+            return cli.fail("--bond-order applies to gobbi and pharm2d only", .{});
+        }
         if (isPharmacophore(self.kind)) {
             if (!given.format) self.format = .bits;
             if (self.format == .hex) return cli.fail("{s} fingerprints are written as bits or counts", .{kind_name});
@@ -1652,6 +1659,7 @@ const Fp = struct {
             .map4 => self.mhfp = try .init(gpa, zchem.fingerprint.map4.default_permutations, zchem.fingerprint.mhfp.default_seed),
             .morgan, .rdkit, .atompair, .torsion, .layered, .secfp, .mqn => {},
         }
+        if (isPharmacophore(self.kind)) self.sig.include_bond_order = self.bond_order;
         try self.options.prepare(gpa);
     }
 

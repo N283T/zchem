@@ -13,6 +13,9 @@
 //! - `bits`: pairs hashed and folded with count simulation
 //!   (`GetFingerprint`): a quarter of the bits for the pairs, and four bits
 //!   for each, set when the pair occurs at least 1, 2, 4 and 8 times.
+//!
+//! With `Options.coords` the distance of a pair is the distance between the
+//! atoms in space, in angstroms rounded down (`use2D=False`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -42,7 +45,8 @@ pub const max_path_len = (1 << num_path_bits) - 1;
 pub const atom_number_types = [_]u8{ 5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 51, 52, 53 };
 
 pub const Options = struct {
-    /// Pairs closer or farther apart than this, in bonds, are left out.
+    /// Pairs closer or farther apart than this, in bonds (or angstroms with
+    /// `coords`), are left out.
     min_distance: u32 = 1,
     max_distance: u32 = max_path_len - 1,
     /// Add two bits to each atom code for its legacy R/S label
@@ -61,6 +65,11 @@ pub const Options = struct {
     /// Atom codes to use instead of the computed ones, one per atom (RDKit
     /// `customAtomInvariants`).
     atom_invariants: ?[]const u32 = null,
+    /// Distances from these coordinates (one per atom, usually
+    /// `mol.coords`) instead of bonds: RDKit's `use2D=False`, which takes
+    /// `floor` of `Get3DDistanceMatrix`. Atoms of different fragments then
+    /// pair too.
+    coords: ?[]const mol_mod.Coord = null,
 };
 
 /// Data the atom codes need beyond the graph.
@@ -154,6 +163,25 @@ fn forEachPair(allocator: Allocator, mol: *Mol, options: Options, sink: anytype)
     @memset(ignore, false);
     for (options.from_atoms orelse &.{}) |a| from[a] = true;
     for (options.ignore_atoms orelse &.{}) |a| ignore[a] = true;
+
+    if (options.coords) |xyz| {
+        std.debug.assert(xyz.len == n);
+        // `AtomPairEnvGenerator::getEnvironments`: every pair i < j.
+        for (0..n) |i| {
+            if (ignore[i]) continue;
+            for (i + 1..n) |j| {
+                if (ignore[j] or !(from[i] or from[j])) continue;
+                const dx = xyz[i][0] - xyz[j][0];
+                const dy = xyz[i][1] - xyz[j][1];
+                const dz = xyz[i][2] - xyz[j][2];
+                const length = @floor(@sqrt(dx * dx + dy * dy + dz * dz));
+                if (length < @as(f64, @floatFromInt(options.min_distance)) or length > @as(f64, @floatFromInt(max_distance))) continue;
+                const d: u32 = @intFromFloat(length);
+                try sink.add(.{ .first = codes[i], .second = codes[j], .distance = d, .a = @intCast(i), .b = @intCast(j) });
+            }
+        }
+        return;
+    }
 
     // Distance from the current start, valid where `seen` holds the start.
     const distance = try allocator.alloc(u8, n);
@@ -348,6 +376,17 @@ test "unfolded atom pairs agree with RDKit" {
     try expectCounts("C", .{}, &.{});
     // Fragments are too far apart to pair.
     try expectCounts("C.C", .{}, &.{});
+}
+
+// GetAtomPairGenerator(use2D=False).GetSparseCountFingerprint of RDKit
+// 2026.09.2 with these coordinates: the C-C pair is 2.5 apart (distance 2,
+// not one bond).
+test "atom pairs over coordinates agree with RDKit" {
+    const xyz = [_]mol_mod.Coord{ .{ 0, 0, 0 }, .{ 2.5, 0, 0 }, .{ 3.2, 1.2, 0 }, .{ 3.3, -1.3, 0.1 } };
+    try expectCounts("CC(=O)N", .{ .coords = &xyz }, &.{
+        .{ .code = 705570, .count = 1 },  .{ .code = 1066019, .count = 1 }, .{ .code = 1066337, .count = 1 },
+        .{ .code = 1721379, .count = 1 }, .{ .code = 1721697, .count = 1 }, .{ .code = 1722402, .count = 1 },
+    });
 }
 
 test "atom pairs with chirality agree with RDKit" {

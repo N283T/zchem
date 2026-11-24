@@ -22,6 +22,8 @@ Per fingerprint, the number of molecules whose result differs:
   `BaseFeatures.fdef` with bins (0,2), (2,5), (5,8) (RDKit Book example)
   and `trianglePruneBins=False` (with pruning RDKit raises on many
   molecules, see `src/fingerprint_pharm2d.zig`);
+- gobbi_bo, pharm2d_bo: the same two with `--bond-order` against
+  factories with `includeBondOrder=True`;
 - mhfp: `zchem fp --type mhfp` against `MHFPEncoder().EncodeMol` (2048
   permutations, radius 3);
 - secfp: `zchem fp --type secfp` against `MHFPEncoder().EncodeSECFPMol`
@@ -60,7 +62,18 @@ RDLogger.DisableLog("rdApp.*")
 ORGANIC = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53}
 # Read the input the way RDKit does (lone-pair centres with a ring-closure digit).
 DIALECT = ["--smiles-dialect", "rdkit"]
-ALL = ["layered", "erg", "gobbi", "gobbi_counts", "pharm2d", "mhfp", "secfp", "sim"]
+ALL = [
+    "layered",
+    "erg",
+    "gobbi",
+    "gobbi_counts",
+    "pharm2d",
+    "gobbi_bo",
+    "pharm2d_bo",
+    "mhfp",
+    "secfp",
+    "sim",
+]
 
 
 def read_smiles(path: Path, limit: int | None) -> list[str]:
@@ -164,10 +177,51 @@ def rd_pharm2d(mol):
         feats = ChemicalFeatures.BuildFeatureFactory(
             os.path.join(RDConfig.RDDataDir, "BaseFeatures.fdef")
         )
-        _base = SigFactory(feats, minPointCount=2, maxPointCount=3, trianglePruneBins=False)
+        _base = SigFactory(
+            feats, minPointCount=2, maxPointCount=3, trianglePruneBins=False
+        )
         _base.SetBins([(0, 2), (2, 5), (5, 8)])
         _base.Init()
     return list(Generate.Gen2DFingerprint(mol, _base).GetOnBits())
+
+
+_gobbi_bo = None
+
+
+def rd_gobbi_bo(mol):
+    global _gobbi_bo
+    if _gobbi_bo is None:
+        f = SigFactory(
+            Gobbi_Pharm2D.factory.featFactory,
+            minPointCount=2,
+            maxPointCount=3,
+            includeBondOrder=True,
+        )
+        f.SetBins(Gobbi_Pharm2D.defaultBins)
+        f.Init()
+        _gobbi_bo = f
+    return list(Generate.Gen2DFingerprint(mol, _gobbi_bo).GetOnBits())
+
+
+_base_bo = None
+
+
+def rd_pharm2d_bo(mol):
+    global _base_bo
+    if _base_bo is None:
+        feats = ChemicalFeatures.BuildFeatureFactory(
+            os.path.join(RDConfig.RDDataDir, "BaseFeatures.fdef")
+        )
+        _base_bo = SigFactory(
+            feats,
+            minPointCount=2,
+            maxPointCount=3,
+            trianglePruneBins=False,
+            includeBondOrder=True,
+        )
+        _base_bo.SetBins([(0, 2), (2, 5), (5, 8)])
+        _base_bo.Init()
+    return list(Generate.Gen2DFingerprint(mol, _base_bo).GetOnBits())
 
 
 _encoder = None
@@ -226,6 +280,18 @@ FINGERPRINTS = {
         ["fp", "--type", "pharm2d", "--format", "bits"],
         ints,
         rd_pharm2d,
+        None,
+    ),
+    "gobbi_bo": (
+        ["fp", "--type", "gobbi", "--bond-order", "--format", "bits"],
+        ints,
+        rd_gobbi_bo,
+        None,
+    ),
+    "pharm2d_bo": (
+        ["fp", "--type", "pharm2d", "--bond-order", "--format", "bits"],
+        ints,
+        rd_pharm2d_bo,
         None,
     ),
     "mhfp": (["fp", "--type", "mhfp"], ints, rd_mhfp, None),

@@ -1,4 +1,4 @@
-//! `zchem fp --type e3fp|gobbi3d|pharm3d|electroshape`: fingerprints of
+//! `zchem fp --type e3fp|gobbi3d|pharm3d|electroshape|atompair3d`: fingerprints of
 //! the conformers in an SD file, one line per record.
 
 const std = @import("std");
@@ -8,10 +8,11 @@ const zchem = @import("zchem");
 
 const fingerprint = zchem.fingerprint;
 
-pub const Kind = enum { e3fp, gobbi3d, pharm3d, electroshape };
+pub const Kind = enum { e3fp, gobbi3d, pharm3d, electroshape, atompair3d };
 
 pub const usage_text =
-    \\Usage: zchem fp --type e3fp|gobbi3d|pharm3d|electroshape [options] FILE.sdf
+    \\Usage: zchem fp --type e3fp|gobbi3d|pharm3d|electroshape|atompair3d [options]
+    \\       FILE.sdf
     \\
     \\Fingerprints of the conformer (the coordinates) of each record of an SD
     \\file. One line per record: the fingerprint, a tab and the record name.
@@ -25,10 +26,13 @@ pub const usage_text =
     \\  pharm3d       the same for RDKit's BaseFeatures.fdef (--type pharm2d)
     \\  electroshape  15 numbers: USR with the partial charge as a fourth
     \\                dimension (Armstrong et al. 2010)
+    \\  atompair3d    atom pairs (--type atompair) with the distance between
+    \\                the atoms in whole angstroms, rounded down (RDKit's
+    \\                use2D=False), unfolded: pair codes, or code:count
     \\
     \\Options:
     \\  --format bits|counts   Bit ids (default) or id:count (e3fp, gobbi3d,
-    \\                         pharm3d)
+    \\                         pharm3d, atompair3d)
     \\  --keep-hs, --remove-hs Read the records with the hydrogens as atoms,
     \\                         or without them (default: removed for e3fp,
     \\                         which ignores them, kept for the others)
@@ -279,6 +283,12 @@ fn describe(gpa: Allocator, s: *const Settings, sig: ?*const fingerprint.pharm2d
                 error.OutOfMemory => return error.OutOfMemory,
                 error.NoCoordinates => return false,
             };
+            defer fp.deinit();
+            try writeCodes(out, fp.items, s.counts);
+        },
+        .atompair3d => {
+            const xyz = m.coords orelse return false;
+            var fp = try fingerprint.atom_pair.counts(gpa, m, .{ .coords = xyz });
             defer fp.deinit();
             try writeCodes(out, fp.items, s.counts);
         },

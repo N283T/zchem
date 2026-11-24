@@ -3539,7 +3539,12 @@ which both toolkits read from the same SMILES in the same atom order.
   symmetrized SSSR; the SSSR can miss the smallest ring through a bond only
   in cages, and none of the test set shows it. Linear paths only
   (`branchedPaths=False`), `fromAtoms`, `atomCounts`, `setOnlyBits` and query
-  molecules are not supported.
+  molecules are not supported. `branchedPaths=False` is left out on
+  purpose: without `fromAtoms`, RDKit 2026.09.2 asks
+  `findAllPathsOfLengthsMtoN` for paths with `useBonds=false`, gets paths
+  of atom indices, and hashes them as bond indices (reading past its bond
+  table for the last atom of a chain), so there is no meaningful result to
+  reproduce.
 - **ErG** (`fingerprint.erg`, `rdReducedGraphs.GetErGFingerprint`, 315
   values): identical for every molecule (within 1e-6). The ring nodes come
   from the relevant cycles, RDKit's from the symmetrized SSSR: one node per
@@ -3559,8 +3564,13 @@ which both toolkits read from the same SMILES in the same atom order.
   (5,8), fails on dopamine); zchem leaves that one pharmacophore out.
   `pharm2d.base` therefore builds the `BaseFeatures` factory without pruning,
   and the comparison uses `trianglePruneBins=False` on both sides.
-  Only shortest-path distances exist (RDKit has no other), without bond
-  orders (`includeBondOrder`).
+  Only shortest-path distances exist (RDKit has no other). With bond
+  orders (`includeBondOrder`, `zchem fp --bond-order`; a bond is `1 / bond
+  order` long, an aromatic one 2/3) both factories are identical for every
+  molecule too. The distances are cut to integers, and three aromatic bonds
+  sum to 2 or to just under 2 depending on the order of the additions, so
+  zchem computes that matrix with RDKit's Floyd-Warshall in RDKit's loop
+  order (`graph.distanceMatrix`, whose last bits can differ, is not used).
 - **MHFP and SECFP** (`fingerprint.mhfp`, `rdMHFPFingerprint.MHFPEncoder`):
   these hash SMILES strings (rings, and atom environments of radius 1 to 3
   written from their centre atom), so they agree only if every string is
@@ -3819,8 +3829,12 @@ from the same SMILES in the same atom order.
   offered. Not offered either: `confId`, custom `AtomInvariantsGenerator`
   objects other than the two RDKit ships.
 - **Atom pairs and torsions**: `fromAtoms`, `ignoreAtoms` and custom atom
-  invariants were missing and are added. Not offered: `use2D=False` (3D
-  distances), `atomInvariantsGenerator` objects other than the default, and
+  invariants were missing and are added, and so is `use2D=False`
+  (`atom_pair.Options.coords`, `zchem fp --type atompair3d` on an SD file:
+  the distance between the atoms rounded down to whole angstroms; the
+  unfolded counts agree with RDKit's for 1,000 conformers RDKit embedded,
+  half with hydrogens). Not offered: `atomInvariantsGenerator` objects
+  other than the default, and
   `fromAtoms` or `ignoreAtoms` for the RDKit-path fingerprint.
 - **Additional output** (`fingerprint.output`, `AdditionalOutput`):
   `bitInfoMap` (Morgan: atom and radius; atom pairs: the two atoms),

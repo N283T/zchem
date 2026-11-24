@@ -455,7 +455,8 @@ and excerpts); read the diff afterwards.
   round trips (InChI, coordinates)
 - `src/fingerprint_atompair.zig`, `src/fingerprint_torsion.zig` — atom-pair
   and topological-torsion fingerprints (RDKit's generators: count
-  simulation, hashed and unfolded counts), `fingerprint.atom_pair` and
+  simulation, hashed and unfolded counts; atom pairs over coordinates,
+  `Options.coords`, `zchem fp --type atompair3d`), `fingerprint.atom_pair` and
   `fingerprint.torsion`
 - `src/fingerprint_feature.zig` — feature invariants for FCFP
   (`MorganOptions.features`), `fingerprint.feature`
@@ -469,7 +470,8 @@ and excerpts); read the diff afterwards.
   fingerprint (subgraphs from `fingerprint.rdkit.forEachSubgraph`) and the
   ErG vector, `fingerprint.layered` and `fingerprint.erg`
 - `src/fingerprint_pharm2d.zig` — 2D pharmacophores (`Pharm2D`: `SigFactory`
-  over a `features.Factory`, bit ids as RDKit numbers them; `gobbi`, `base`),
+  over a `features.Factory`, bit ids as RDKit numbers them; `gobbi`, `base`;
+  `include_bond_order`, distances from RDKit's own Floyd-Warshall),
   `fingerprint.pharm2d`
 - `src/fingerprint_mhfp.zig` — MHFP and SECFP (`MHFPEncoder`),
   `fingerprint.mhfp`; the shingles are RDKit's SMILES, written by
@@ -763,7 +765,8 @@ uv run scripts/compare_fingerprints.py work/ccd_openeye.smi --zchem work/rel/bin
 Build `zchem` with `-Doptimize=ReleaseFast -p work/rel` first. Organic
 molecules only (47,892), RDKit's side on all cores but two (`--jobs`); the
 2D pharmacophores take most of the time (`--only` picks fingerprints).
-`layered`, `erg`, `gobbi`, `gobbi_counts`, `pharm2d` and every `sim_*` line
+`layered`, `erg`, `gobbi`, `gobbi_counts`, `pharm2d`, `gobbi_bo`,
+`pharm2d_bo` (`--bond-order`) and every `sim_*` line
 must stay at 0. `mhfp` is 11 and `secfp` 9: 6 corrinoid and porphyrinoid
 macrocycles whose ring shingles RDKit writes from the input's `/` and `\`
 (a double bond in a five-membered ring gains a mark in the macrocycle's

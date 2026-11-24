@@ -47,10 +47,12 @@ what Morgan hashes. The fingerprint types, chosen with `--type`:
 | `mhfp`, `secfp` | MinHash of SMILES shingles | `rdMHFPFingerprint` |
 | `mqn` | 42 molecular quantum numbers (counts of atoms, bonds, polarity, topology) | `rdMolDescriptors.MQNs_` |
 | `map4` | MinHash of atom pairs of circular substructures, 1024 numbers | none (the `map4` package) |
-| `e3fp`, `gobbi3d`, `pharm3d`, `electroshape` | fingerprints of the conformer in an SD file | none; see [Pharmacophores](pharmacophores.md#fingerprints-of-conformers) |
+| `e3fp`, `gobbi3d`, `pharm3d`, `electroshape`, `atompair3d` | fingerprints of the conformer in an SD file | none; see [Pharmacophores](pharmacophores.md#fingerprints-of-conformers) |
 
 `--no-count-simulation` gives atom pairs and torsions one bit per feature
 instead of RDKit's default of four bits for 1, 2, 4 and 8 occurrences.
+`--bond-order` makes the distances of `gobbi` and `pharm2d` sums of
+`1 / bond order` (RDKit's `includeBondOrder`).
 
 ```console
 $ zchem fp --type maccs --format bits drugs.smi | sed -n 8p
