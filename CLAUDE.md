@@ -721,6 +721,13 @@ dictionary's own names and coordinates often enough that every difference
 has to be checked by hand.
 
 ```bash
+uv run scripts/compare_stereo_extended.py
+```
+
+Allenes and even cumulenes (generated): every count except the `*_checked`
+and `allene_inputs` columns must be 0.
+
+```bash
 zig build -Doptimize=ReleaseFast
 uv run scripts/stress.py --shuffle 1,2,3
 ```

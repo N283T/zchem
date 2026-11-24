@@ -78,6 +78,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const query_mod = @import("query.zig");
+const allene = @import("allene.zig");
 const smarts = @import("smarts.zig");
 const substructure = @import("substructure.zig");
 const valence = @import("valence.zig");
@@ -973,6 +974,7 @@ const ProductBuilder = struct {
             try self.fixMatchedCenter(reactant, &mapping, r);
         }
         self.fixCarriedCenters(reactant, &mapping, chiral_to_check.items);
+        self.fixAllenes(reactant, &mapping);
         self.updateStereoBonds(reactant, &mapping);
         try self.copyStereoGroups(reactant, &mapping);
     }
@@ -1211,6 +1213,61 @@ const ProductBuilder = struct {
         }
     }
 
+    /// Deliberately not RDKit, which has no allene stereo: the mark of an
+    /// allene refers to the bond lists of its terminals, which the product
+    /// may hold in another order. It is expressed again relative to the
+    /// product's, and dropped when a substituent of a terminal is not the
+    /// reactant's any more.
+    fn fixAllenes(self: *ProductBuilder, reactant: *const Mol, mapping: *const Mapping) void {
+        for (reactant.atoms.items, 0..) |ra, ri| {
+            const r: AtomIdx = @intCast(ri);
+            if (ra.chiral_tag == .none or reactant.degree(r) != 2) continue;
+            const rx = allene.find(reactant, r) orelse continue;
+            for (mapping.react_prod[r].items, 0..) |p, copy| {
+                const change = self.stereoChange(p);
+                if (change == .create) continue;
+                const dst = &self.product.atoms.items[p];
+                dst.chiral_tag = .none;
+                if (change == .destroy) continue;
+                var tag = self.carriedAlleneTag(mapping, rx, ra.chiral_tag, p, copy) orelse continue;
+                if (change == .invert) tag = tag.flipped();
+                dst.chiral_tag = tag;
+            }
+        }
+    }
+
+    fn carriedAlleneTag(self: *const ProductBuilder, mapping: *const Mapping, rx: allene.Axis, tag: ChiralTag, p: AtomIdx, copy: usize) ?ChiralTag {
+        const px = allene.find(self.product, p) orelse return null;
+        const Map = struct {
+            mapping: *const Mapping,
+            copy: usize,
+            fn of(m: @This(), x: AtomIdx) ?AtomIdx {
+                if (x == allene.implicit) return allene.implicit;
+                const copies = m.mapping.react_prod[x].items;
+                if (m.copy < copies.len) return copies[m.copy];
+                return if (copies.len == 1) copies[0] else null;
+            }
+        };
+        const map: Map = .{ .mapping = mapping, .copy = copy };
+        var out = tag;
+        for (0..2) |e| {
+            // The reactant terminal this product terminal comes from; taking
+            // the terminals in the other order is an even permutation.
+            const f: usize = if (map.of(rx.ends[0]) == px.ends[e]) 0 else if (map.of(rx.ends[1]) == px.ends[e]) 1 else return null;
+            const m0 = map.of(rx.refs[2 * f]) orelse return null;
+            const m1 = map.of(rx.refs[2 * f + 1]) orelse return null;
+            const q0 = px.refs[2 * e];
+            const q1 = px.refs[2 * e + 1];
+            if (m0 == q0 and m1 == q1) continue;
+            if (m0 == q1 and m1 == q0) {
+                out = out.flipped();
+                continue;
+            }
+            return null;
+        }
+        return out;
+    }
+
     /// RDKit: `Chirality::getNeighboringDirectedBond`.
     fn directedBond(self: *const ProductBuilder, atom: AtomIdx) ?BondIdx {
         for (self.product.bondsOf(atom)) |bi| {
@@ -1388,6 +1445,13 @@ fn expectProducts(rxn_text: []const u8, reactants: []const []const u8, expected:
 
 fn expectInvalid(text: []const u8) !void {
     try testing.expectError(error.InvalidReaction, Reaction.parse(testing.allocator, text, null));
+}
+
+test "allene marks follow the terminals' new bond order" {
+    // The terminal next to the acid gets its bonds in another order in the
+    // product; the configuration stays.
+    try expectProducts("[C:1](=O)[OH]>>[C:1](=O)OC", &.{"C[C@H](O)C=[C@]=CC(=O)O"}, &.{"C[C@H](O)C=[C@]=CC(=O)OC"});
+    try expectProducts("[C:1](=O)[OH]>>[C:1](=O)OC", &.{"OC(=O)C(C)=[C@]=CC"}, &.{"COC(=O)C(C)=[C@]=CC"});
 }
 
 test "parse: reactants, agents and products" {

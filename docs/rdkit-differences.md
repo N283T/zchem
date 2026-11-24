@@ -132,6 +132,15 @@ shows a configuration, and zchem reads it from there. `zchem cip` gives an
 allene no label, as RDKit's labeler does not. RDKit's legacy CIP code and
 the fingerprints with chirality ignore the mark, as before.
 
+From the 3D coordinates of the CCD (`zchem ccd`, `scripts/compare_ccd.py`)
+ten components get an allene mark (A1EAB, A1EB1, A1EB4, A1L1F, A1L1G,
+A1L6D, A86, NEX, PID, UIX: carotenoid allenes and one small amide). Their
+category in `compare_ccd.py` does not change. Where the InChI library's own
+reading of the ideal coordinates could be had (seven of them, through RDKit),
+it equals zchem's; for five (A1EAB, A1EB1, A1EB4, A1L6D, UIX) that is the
+opposite of the allene configuration in the stored InChI, which the model
+coordinates of A1EAB and A1EB1 agree with instead.
+
 `scripts/compare_stereo_extended.py --parts allene` checks this on generated
 allenes and cumulenes: several hand-derived layouts of each configuration,
 zchem's shuffled output, the chiral volume of the substituents in the
@@ -2875,10 +2884,11 @@ cut-off.
 - CIP descriptors exist for tetrahedral centres and double bonds only: no
   M/P for atropisomers, no descriptors for other geometries (allenes get
   none in RDKit either).
-- Allene marks are not carried through reactions, standardization
-  transforms or fragmentation that remove a substituent of a terminal: the
-  mark is relative to the terminals' bond lists and only hydrogen removal
-  and addition keep it in step.
+- An allene mark is relative to the bond lists of its terminals. Hydrogen
+  removal and addition and reaction products (`reaction.zig`, which the
+  normalizer uses too) keep it in step; other code that cuts bonds at a
+  terminal or rebuilds its bond list (fragmentation, BRICS and RECAP,
+  scaffolds, R-group and MMP tools) does not, and can leave a wrong mark.
   The `zchem cip` command reads SMILES only.
 - Reaction SMILES are not parsed (reaction SMARTS are, see "Reactions"). Of
   the CXSMILES extensions, query features, link nodes, S-groups and hydrogen

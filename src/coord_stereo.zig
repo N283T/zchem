@@ -628,6 +628,14 @@ pub fn wedgesFromChiralTags(mol: *Mol, wedges: []Wedge, reversed: []bool) Alloca
     return failed;
 }
 
+fn isUnsaturated(mol: *const Mol, atom: AtomIdx) bool {
+    for (mol.bondsOf(atom)) |bi| {
+        const b = mol.bonds.items[bi];
+        if (b.is_aromatic or (b.order != .single and b.order != .dative and b.order != .zero)) return true;
+    }
+    return false;
+}
+
 /// Puts one wedge on a substituent bond of an allene terminal so that the
 /// drawing shows the centre's tag. Returns false when no bond works.
 fn wedgeAllene(mol: *const Mol, coords: []const Coord, info: *const @import("rings.zig").RingInfo, wedges: []Wedge, reversed: []bool, axis: allene.Axis) bool {
@@ -644,6 +652,12 @@ fn wedgeAllene(mol: *const Mol, coords: []const Coord, info: *const @import("rin
         if (mol.atoms.items[r].atomic_num == 1) cost = 0;
         if (mol.atoms.items[r].chiral_tag != .none) cost += 1000;
         if (info.isBondInRing(bi)) cost += 100;
+        // RDKit reads a wedge at an sp2 atom as marking the single bonds
+        // next to it as atropisomeric when both of their atoms are sp2:
+        // keep the wedge away from a terminal whose other substituent is
+        // unsaturated.
+        const sibling = axis.refs[k ^ 1];
+        if (sibling != allene.implicit and isUnsaturated(mol, sibling)) cost += 500;
         candidates[n] = .{ .bond = bi, .end = end, .cost = cost };
         n += 1;
     }
