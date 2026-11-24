@@ -31,6 +31,7 @@ const reaction_mdl = @import("reaction_mdl.zig");
 const rio = @import("reaction_io.zig");
 const smarts_writer = @import("smarts_writer.zig");
 const element = @import("element.zig");
+const depict = @import("depict.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -64,6 +65,10 @@ pub const QueryMol = struct {
     /// Generic-group label of each query atom (`ARY`, `ALK`, ...), null for
     /// none; owned by the query's arena. See `generic_groups.zig`.
     labels: []const ?[]const u8,
+    /// The coordinates the Mol block was read with, one per query atom;
+    /// null when it had none (every coordinate zero). Owned by the query's
+    /// arena; `write` takes them as `WriteOptions.coords`.
+    coords: ?[]const mol_mod.Coord = null,
 
     pub fn deinit(self: *QueryMol) void {
         self.query.deinit();
@@ -189,10 +194,17 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
         }
         _ = try g.addBond(&b, .{ .begin = bond.begin, .end = bond.end, .expr = expr });
     }
+    var coords: ?[]const mol_mod.Coord = null;
+    if (tmpl.mol.coords) |c| {
+        const any = for (c) |p| {
+            if (p[0] != 0 or p[1] != 0 or p[2] != 0) break true;
+        } else false;
+        if (any and c.len == mol.numAtoms()) coords = try b.allocator.dupe(mol_mod.Coord, c);
+    }
     const pattern = try g.finish(&b, false);
     var q = b.finish(pattern);
     q.uses_hybridization = usesHybridization(q.atom_exprs);
-    return .{ .query = q, .labels = labels };
+    return .{ .query = q, .labels = labels, .coords = coords };
 }
 
 fn usesHybridization(exprs: []const AtomExpr) bool {
@@ -271,6 +283,8 @@ pub const WriteOptions = struct {
     /// Generic-group labels of the atoms (`QueryMol.labels`). Not written
     /// yet; accepted so that callers can pass them through.
     labels: ?[]const ?[]const u8 = null,
+    /// Coordinates of the atoms (`QueryMol.coords`); null: a 2D layout.
+    coords: ?[]const mol_mod.Coord = null,
 };
 
 pub const WriteError = error{
@@ -601,6 +615,12 @@ pub fn write(allocator: Allocator, q: *const Query, options: WriteOptions) Write
         try describeBond(a, q, qb.expr, &mol.bonds.items[bi], info);
     }
     valence.update(&mol, false, null) catch {};
+    // The input coordinates when there are any, otherwise a 2D layout, so
+    // that V2000 and V3000 agree.
+    if (options.coords) |c| {
+        if (c.len == mol.numAtoms()) try mol.setCoords(c, false);
+    }
+    if (mol.coords == null and mol.numAtoms() > 0) _ = try depict.compute2DCoords(a, &mol, .{});
     const tmpl: Template = .{ .mol = mol, .atoms = atoms, .bonds = bonds };
     return reaction_mdl.writeQueryMolBlock(allocator, &tmpl, options.v3000);
 }
@@ -654,6 +674,45 @@ test "generic atoms, lists and query bonds" {
     try testing.expectEqual(@as(u32, 4), q.numAtoms());
     try testing.expect(try countMatches(&q, "COC=NCl") > 0);
     try testing.expectEqual(@as(usize, 0), try countMatches(&q, "CCC=NCl"));
+}
+
+test "written query keeps the input coordinates, or gets a layout" {
+    const block =
+        \\
+        \\  test
+        \\
+        \\  2  1  0  0  0  0  0  0  0  0999 V2000
+        \\    3.0000    4.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    4.5000    4.0000    0.0000 L   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  1  0
+        \\M  ALS   2  2 F N   O
+        \\M  END
+        \\
+    ;
+    var qm = try parseQueryMol(testing.allocator, block, .{});
+    defer qm.deinit();
+    try testing.expect(qm.coords != null);
+    const v2 = try write(testing.allocator, &qm.query, .{ .coords = qm.coords });
+    defer testing.allocator.free(v2);
+    try testing.expect(std.mem.indexOf(u8, v2, "    4.5000    4.0000    0.0000 L") != null);
+    const v3 = try write(testing.allocator, &qm.query, .{ .v3000 = true, .coords = qm.coords });
+    defer testing.allocator.free(v3);
+    try testing.expect(std.mem.indexOf(u8, v3, "M  V30 2 [N,O] 4.500000 4.000000 0.000000") != null);
+
+    // Without coordinates: a 2D layout in both versions, not zeros.
+    const flat = try std.mem.replaceOwned(u8, testing.allocator, block, "3.0000    4.0000", "0.0000    0.0000");
+    defer testing.allocator.free(flat);
+    const flat2 = try std.mem.replaceOwned(u8, testing.allocator, flat, "4.5000    4.0000", "0.0000    0.0000");
+    defer testing.allocator.free(flat2);
+    var none = try parseQueryMol(testing.allocator, flat2, .{});
+    defer none.deinit();
+    try testing.expect(none.coords == null);
+    const w2 = try write(testing.allocator, &none.query, .{ .coords = none.coords });
+    defer testing.allocator.free(w2);
+    const w3 = try write(testing.allocator, &none.query, .{ .v3000 = true, .coords = none.coords });
+    defer testing.allocator.free(w3);
+    try testing.expect(std.mem.indexOf(u8, w2, "    1.5000    0.0000    0.0000 C") != null);
+    try testing.expect(std.mem.indexOf(u8, w3, "M  V30 1 C 1.500000 0.000000 0.000000") != null);
 }
 
 test "ring bond count, substitution and unsaturation" {
