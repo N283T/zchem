@@ -730,7 +730,7 @@ fn atomRecords(allocator: Allocator, kekule: *Mol) Allocator.Error![]AtomRecord 
 
 /// Marks unmarked double bonds whose drawn geometry a reader would take for
 /// a definite cis or trans.
-fn markUnspecifiedDoubleBonds(allocator: Allocator, mol: *const Mol, wedges: []Wedge) Allocator.Error!void {
+pub fn markUnspecifiedDoubleBonds(allocator: Allocator, mol: *const Mol, wedges: []Wedge) Allocator.Error!void {
     var trial = try mol.clone(allocator);
     defer trial.deinit();
     valence.update(&trial, false, null) catch return;
