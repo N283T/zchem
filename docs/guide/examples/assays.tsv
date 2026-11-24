@@ -1,0 +1,6 @@
+smiles	name	pic50	target
+CC(=O)Oc1ccccc1C(=O)O	aspirin	4.9	COX1
+CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen	5.5	COX1
+CC(C)Cc1ccc(cc1)[C@@H](C)C(=O)O	dexibuprofen_mirror	5.1	COX1
+CC(=O)Nc1ccc(O)cc1	paracetamol		COX2
+Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine	3.2	ADORA2A

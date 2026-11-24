@@ -65,9 +65,33 @@ $ zchem sim 'OC(=O)c1ccccc1O' drugs.smi | sort -rn | head -3
 0.2258	CC(=O)Nc1ccc(O)cc1	paracetamol
 ```
 
+A line that cannot be read is reported on standard error and the exit status
+is 2. Where the output has one line per input line (`canon`, tables), the line
+is still written with empty fields, so the output stays aligned with the
+input; commands that write records or any number of lines per molecule
+(`convert`, `embed`, `depict`, `react`, `rings`, ...) leave the molecule out.
+`-o FILE` (`--output`) writes to a file instead of standard output in the
+commands that write files: `depict`, `embed`, `uff`, `mmff`, `addhs`, `orient`,
+`setgeom`, `align`, `convert`, `conformers`, `rotor-search` and the dataset
+commands. The line commands such as `canon` write to standard output.
+
+```console
+$ printf 'CCO a\nC1CC bad\nc1ccccc1 b\n' | zchem convert -o out.txt; echo "exit $?"
+line 2: InvalidSmiles at position 5: unclosed ring: C1CC
+exit 2
+$ cat out.txt
+CCO	a
+c1ccccc1	b
+```
+
 `zchem --help` lists every command, grouped by topic, and the rules they
 share; `zchem COMMAND --help` (or `zchem help COMMAND`) gives a command's
-synopsis, description and options.
+synopsis, description and options. Where to look for a task:
+
+- [Mass spectrometry](mass-spectrometry.md): formulas, isotope patterns, adducts
+- [Property models](property-models.md): NP score, ESOL, complexity, efficiency
+- [Pharmacophores](pharmacophores.md): 3D matching, feature maps, 3D fingerprints
+- [Datasets](datasets.md): clean, split, featurize, SD tables
 
 The command line and the library are the same code: `zchem canon` calls
 `parseSmiles` and `writeSmiles`, nothing more. When a CLI example is enough

@@ -12,14 +12,18 @@ section of the [README](../../README.md#validation) and
 | Page | What you can do |
 |---|---|
 | [Getting started](getting-started.md) | build, first commands, use zchem as a Zig dependency |
-| [Reading and writing molecules](reading-and-writing.md) | SMILES, CXSMILES, Mol/SD, XYZ, Mol2, PDB, JSON, SELFIES, DeepSMILES, InChI, `convert` |
-| [Canonical SMILES and stereo](canonical-smiles-and-stereo.md) | canonical and random SMILES, CIP labels, enhanced stereo groups, SMILES dialects |
-| [Substructure search](substructure-search.md) | SMARTS, molecules as queries, query adjustment, tautomer queries, MCS, filter catalogs, features |
-| [Descriptors](descriptors.md) | basic, RDKit's 217, mordred 2D and 3D, 3D shape descriptors, rules, QED, SA score |
-| [Fingerprints and similarity](fingerprints-and-similarity.md) | every fingerprint type, similarity metrics, the on-disk index, picking and clustering |
+| [Reading and writing molecules](reading-and-writing.md) | SMILES, CXSMILES, Mol/SD, XYZ, Mol2, PDB, JSON, CDXML, Marvin, sequences, SELFIES, DeepSMILES, InChI, `convert` |
+| [Canonical SMILES and stereo](canonical-smiles-and-stereo.md) | canonical and random SMILES, CIP labels, enhanced stereo groups, allenes and atropisomers, aromaticity models, SMILES dialects |
+| [Substructure search](substructure-search.md) | SMARTS, molecules and query Mol blocks as queries, query adjustment, tautomer queries, MCS and RASCAL, filter catalogs, features, substructure libraries, graph utilities |
+| [Descriptors](descriptors.md) | basic, RDKit's 217, mordred 2D and 3D, 3D shape descriptors and vectors, surface area and volume, rules, QED, SA score |
+| [Property models](property-models.md) | NP-likeness, ESOL solubility, complexity, ligand efficiency, Pfizer and GSK rules |
+| [Mass spectrometry](mass-spectrometry.md) | formulas, isotope patterns, adducts, formulas for an accurate mass |
+| [Fingerprints and similarity](fingerprints-and-similarity.md) | every fingerprint type, Morgan generator options, similarity metrics, Fraggle, the on-disk index, picking and clustering |
+| [Pharmacophores](pharmacophores.md) | 3D pharmacophore matching, feature maps, fingerprints of conformers |
+| [Datasets](datasets.md) | deduplicate and filter, train/validation/test splits, featurize to a matrix, SD files and tables |
 | [Standardization](standardization.md) | clean-up, parents, salts, tautomers, protonation states |
-| [Fragmentation and enumeration](fragmentation-and-enumeration.md) | Murcko, BRICS, RECAP, R-groups, MMPA, stereoisomers, resonance, reactions, libraries |
-| [3D](three-d.md) | embedding, UFF and MMFF, conformers, alignment, RMSD, TFD, O3A, shape |
+| [Fragmentation and enumeration](fragmentation-and-enumeration.md) | Murcko, scaffold trees, ring systems, functional groups, BRICS, RECAP, R-groups, MMPA, stereoisomers, resonance, reactions, libraries, building from fragments |
+| [3D](three-d.md) | embedding, constrained embedding, UFF and MMFF, conformers (clusters, weights, scans, rotor search), alignment, RMSD, TFD, O3A, shape |
 | [Drawing](drawing.md) | SVG, options, grids, reactions, aligned depictions |
 | [Parallel processing and performance](parallel-and-performance.md) | `--threads`, the worker pool, tips |
 | [WebAssembly](webassembly.md) | zchem in the browser and Node |

@@ -246,6 +246,88 @@ const d = try zchem.descriptors3d.compute(&conformer, .{});
 
 RDKit equivalent: `Descriptors3D.CalcMolDescriptors3D`.
 
+## 3D descriptor vectors, surface area and volume
+
+`zchem desc3d-vec --type T` writes RDKit's descriptor vector T for each
+record of an SD file, after a header of Dragon-style names, then the record's
+name: `autocorr3d` (80 values), `rdf` (210), `morse` (224), `whim` (114),
+`getaway` (273) and `coulomb` (the Coulomb matrix, one row per atom).
+`autocorr2d` (192) takes a SMILES file instead (`--add-hs` adds hydrogens
+first). `--threshold` is the WHIM symmetry threshold and `--precision` the
+significant digits of GETAWAY. Hydrogens of an SD file are atoms and count.
+
+`zchem sasa` is the Shrake-Rupley solvent accessible surface area: total,
+polar (N, O and their hydrogens) and apolar area per record, with `--probe R`
+(default 1.4), `--points N` (test points per atom, default 100) and
+`--per-atom` for one line per atom. `zchem dclv` is the double cubic lattice
+method: area, volume, van der Waals volume, compactness, packing density and
+the polar area and volume.
+
+The SD file here is `threed_conformers.sdf` (four conformers of ethyl
+butanoate, see [3D](three-d.md)); the examples print counts and rounded values
+because the digits of a surface area depend on the coordinates.
+
+```console
+$ zchem desc3d-vec --type rdf threed_conformers.sdf | awk -F'\t' 'NR == 1 { print NF - 1, "columns" } NR == 2 { print $NF }'
+210 columns
+ethyl_butanoate
+$ zchem desc3d-vec --type autocorr3d threed_conformers.sdf | awk -F'\t' 'NR == 2 { print NF - 1, "values for", $NF }'
+80 values for ethyl_butanoate
+$ zchem desc3d-vec --type autocorr2d drugs.smi | awk -F'\t' 'NR == 2 { print NF - 1, "values for", $NF }'
+192 values for aspirin
+$ zchem desc3d-vec --type coulomb threed_conformers.sdf | awk -F'\t' 'NR == 2 { n = split($2, a, " "); print n, "values in the row of atom", $1 }'
+20 values in the row of atom 0
+$ zchem sasa threed_conformers.sdf | awk -F'\t' 'NR > 1 { printf "%.0f %.0f %.0f\n", $1, $2, $3 }' | head -2
+326 45 281
+326 44 283
+$ zchem sasa --per-atom threed_conformers.sdf | head -3 | cut -f1-3
+name	atom	element
+ethyl_butanoate	0	C
+ethyl_butanoate	1	C
+$ zchem dclv threed_conformers.sdf | awk -F'\t' 'NR > 1 { printf "area %.0f volume %.0f\n", $1, $2 }' | head -2
+area 330 volume 473
+area 331 volume 476
+```
+
+<!-- zig: examples/zig/descriptors_3d_more.zig#vectors -->
+```zig
+const v = zchem.descriptors3d_vectors;
+
+// Each descriptor has a fixed length; the arrays are filled in place.
+var rdf: [v.rdf_len]f64 = undefined; // 210 values
+try v.rdf(allocator, &conformer, &rdf);
+var autocorr: [v.autocorr3d_len]f64 = undefined; // 80 values
+try v.autocorr3d(allocator, &conformer, &autocorr);
+
+// The Coulomb matrix: n * n values, row by row.
+const coulomb = try v.coulombMatrix(allocator, &conformer);
+defer allocator.free(coulomb);
+
+// The 2D autocorrelation needs no coordinates (192 values).
+var autocorr2d: [zchem.autocorr2d.len]f64 = undefined;
+try zchem.autocorr2d.compute(allocator, &mol, &autocorr2d);
+```
+
+<!-- zig: examples/zig/descriptors_3d_more.zig#surface -->
+```zig
+// Shrake-Rupley accessible area with the periodic-table radii.
+const radii = try zchem.sasa.vdwRadii(allocator, &conformer);
+defer allocator.free(radii);
+var area = try zchem.sasa.compute(allocator, &conformer, radii, .{});
+defer area.deinit();
+// area.total, area.polar, area.apolar, and area.atoms (one per atom).
+
+// Double cubic lattice: area, volume, van der Waals volume, ...
+const lattice = try zchem.dclv.compute(allocator, &conformer, null, .{});
+// lattice.surface_area, .volume, .vdw_volume, .compactness,
+// .packing_density, .polar_surface_area, .polar_volume
+```
+
+RDKit equivalent: `rdMolDescriptors.CalcAUTOCORR3D`, `CalcRDF`, `CalcMORSE`,
+`CalcWHIM`, `CalcGETAWAY`, `CalcCoulombMat`, `CalcAUTOCORR2D`,
+`rdFreeSASA.CalcSASA` (zchem has the Shrake-Rupley algorithm only, no
+Lee-Richards; see [docs/rdkit-differences.md](../rdkit-differences.md)) and `rdMolDescriptors.DoubleCubicLatticeVolume`.
+
 ## Many molecules at once
 
 The line commands take `--threads N` (0 for one per core); the output is

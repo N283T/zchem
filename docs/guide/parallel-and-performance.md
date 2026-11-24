@@ -31,9 +31,12 @@ default is 1. The commands that take it are `canon`, `desc`, `mordred` (2D),
 `stereoisomers`, `replace`, `resonance`, `mmpa`, `abbreviate`, `match`
 (also with `--query-mol`), `protonate`, `selfies`, `deepsmiles`, `inchi`,
 `npscore`, `esol`, `complexity` and `rules --all`, and `zchem index` (see
-below). Commands that need all molecules at once (`pick`, `cluster`, `mcs`,
-`rgd`, `network`) cannot take it; the remaining line commands
-(`efficiency`, `rings`, `ifg`, `scaffold-tree`, ...) do not take it yet and
+below). The [dataset](datasets.md) commands `featurize`, `split` and
+`dataset` take it too (default: one thread per CPU), and so do `sublib`
+(also one per CPU) and `conformers` (for the RMSD matrix). Commands that
+need all molecules at once (`pick`, `cluster`, `mcs`, `rgd`, `network`)
+cannot take it; the remaining line commands (`efficiency`, `rings`, `ifg`,
+`scaffold-tree`, `rascal`, `fraggle`, `sdf`, ...) do not take it yet and
 reject it as an unknown option. `zchem COMMAND --help` lists it for the
 commands that take it.
 

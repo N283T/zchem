@@ -585,7 +585,15 @@ and excerpts); read the diff afterwards.
 - `scripts/compare_rdkit.py` — differential test against RDKit and InChI
 - `scripts/compare_smiles_dialect.py` — zchem reading SMILES written by
   RDKit, with and without `--smiles-dialect rdkit`
-- `scripts/bench.py` — throughput against RDKit
+- `scripts/bench.py` — throughput against RDKit (canonical SMILES only)
+- `scripts/bench_all.py` — wall-clock table of zchem against RDKit for
+  parsing, descriptors, fingerprints, search, standardization, tautomers,
+  scaffolds, BRICS, depiction, embedding, force fields, MCS, `featurize`
+  (best of three, spread flagged above 20%). Rerun with `zig build
+  -Doptimize=ReleaseFast && uv run scripts/bench_all.py --smi
+  work/ccd_openeye.smi` (`--ops a,b`, `--memory`, `--index`, `--inchi-zchem
+  PATH`), then `--write-docs docs/benchmarks.md`; results accumulate in
+  `work/bench/results.json`
 - `scripts/stress.py` — time and peak memory on pathological SMILES families
   at growing sizes (worst-case scaling), with an order-independence check
 - `scripts/fuzz_dummies.py` — order independence on SMILES with atoms

@@ -180,6 +180,91 @@ defer allocator.free(cx);
 
 RDKit equivalent: `mol.GetStereoGroups()`, `Chem.MolToCXSmiles`.
 
+## Allenes and atropisomers
+
+Two kinds of axial stereo RDKit leaves out are kept by zchem.
+
+**Allenes.** `CC=[C@]=CC` and `CC=[C@@]=CC` are different molecules: the mark
+sits on the middle atom and is read as OpenSMILES describes (the four
+substituents of the two ends in the order of the string). Longer cumulenes
+with an even number of double bonds work the same way. RDKit reads both as
+`CC=C=CC`; zchem's canonical SMILES carries the mark, `embed` builds the
+configuration in 3D, Molfile wedges and 3D coordinates give it back. `zchem
+cip` writes no label for an allene, as RDKit's labeler has none, and the
+fingerprints with `--chirality` ignore the mark.
+
+```console
+$ printf 'CC=[C@]=CC a1\nCC=[C@@]=CC a2\nCC=C=CC flat\n' | zchem canon
+CC=[C@]=CC a1
+CC=[C@@]=CC a2
+CC=C=CC flat
+$ printf 'CC=[C@]=CC a1\n' | zchem canon --shuffle 3
+C(C)=[C@@]=CC a1
+$ printf 'CC=[C@]=CC a1\n' | zchem embed --seed 1 | zchem convert --in sdf
+CC=[C@]=CC	a1
+$ printf 'CC=[C@]=CC a1\nCC=[C@@]=CC a2\n' | zchem cip
+	CC=[C@]=CC	a1
+	CC=[C@@]=CC	a2
+```
+
+<!-- zig: examples/zig/stereo_axial.zig#allene -->
+```zig
+var a = try zchem.parseSmiles(allocator, "CC=[C@]=CC", .{});
+defer a.deinit();
+var b = try zchem.parseSmiles(allocator, "CC=[C@@]=CC", .{});
+defer b.deinit();
+
+// The mark sits on the middle atom as a tetrahedral tag; the two
+// configurations are different molecules with different canonical SMILES.
+const tagged = a.atoms.items[2].chiral_tag != .none;
+const text_a = try zchem.writeSmiles(allocator, &a, .{});
+defer allocator.free(text_a);
+const text_b = try zchem.writeSmiles(allocator, &b, .{});
+defer allocator.free(text_b);
+```
+
+**Atropisomers.** A single bond between two sp2 atoms whose rotation is
+hindered (an ortho-substituted biaryl, an N-aryl amide) can carry RDKit's
+`STEREOATROPCW` or `CCW` mark. As in RDKit it comes from a wedge or hash next
+to the bond (a Molfile, or CXSMILES `wU:` and `wD:`) and from coordinates,
+never from plain SMILES; a 3D structure without wedges gives none. The
+canonical CXSMILES of the two atropisomers differ, and a molecule whose ends
+are symmetric (2,6-dimethylphenyl) loses the mark, which RDKit keeps.
+
+```console
+$ printf 'Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.7| atrop_a\nCc1cccc(Cl)c1-c1c(Br)cccc1I |wD:7.7| atrop_b\nCc1cccc(Cl)c1-c1c(Br)cccc1I flat\n' | zchem canon --cx
+Cc1cccc(Cl)c1-c1c(Br)cccc1I |wD:7.6| atrop_a
+Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.6| atrop_b
+Cc1cccc(Cl)c1-c1c(Br)cccc1I flat
+$ printf 'Cc1cccc(C)c1-c1c(Br)cccc1I |wU:7.7| symmetric\n' | zchem canon --cx
+Cc1cccc(C)c1-c1c(Br)cccc1I symmetric
+```
+
+<!-- zig: examples/zig/stereo_axial.zig#atrop -->
+```zig
+// The wedge on bond 7, narrow end at atom 7, marks the hindered biaryl axis; plain SMILES
+// cannot carry the mark, CXSMILES can (wU: wedge up, wD: wedge down).
+var up = try zchem.parseSmiles(allocator, "Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.7|", .{});
+defer up.deinit();
+var down = try zchem.parseSmiles(allocator, "Cc1cccc(Cl)c1-c1c(Br)cccc1I |wD:7.7|", .{});
+defer down.deinit();
+
+// Bond.atrop is .cw or .ccw on the axis, .none elsewhere.
+var marked = false;
+for (up.bonds.items) |bond| {
+    if (bond.atrop != .none) marked = true;
+}
+
+const text_up = try zchem.writeSmiles(allocator, &up, .{ .cx = true });
+defer allocator.free(text_up);
+const text_down = try zchem.writeSmiles(allocator, &down, .{ .cx = true });
+defer allocator.free(text_down);
+```
+
+`cip` has no label for them either. What is kept, where zchem differs from
+RDKit and the checks are in the sections "Allenes" and "Atropisomers" of
+[docs/rdkit-differences.md](../rdkit-differences.md).
+
 ## SMILES dialects
 
 RDKit and OpenSMILES disagree on one thing: a stereocentre with three
@@ -216,3 +301,50 @@ On the 49,540 SMILES of the Chemical Component Dictionary the only strings
 read differently are the ones with a digit on such a centre; see
 [docs/rdkit-differences.md](../rdkit-differences.md) for how that was
 measured and for the other deliberate differences.
+
+## Aromaticity models
+
+SMILES are read with RDKit's default aromaticity model. `zchem aromaticity
+--model simple|mdl|mmff94|rdkit` re-perceives aromaticity of each molecule
+with one of RDKit's four models and writes the SMILES again; `--flags` writes
+the aromatic atoms and bonds instead (comma-separated indices, `A-B` for bonds,
+`-` for none). The models disagree on molecules such as azulene, 4-pyridone and
+tropone:
+
+```console
+$ zchem aromaticity --model rdkit aromaticity_cases.smi
+c1cc-2cccccc2c1	azulene
+O=c1cc[nH]cc1	pyridone4
+O=c1cccccc1	tropone
+$ zchem aromaticity --model mdl aromaticity_cases.smi
+c1cc-2cccccc2c1	azulene
+O=C1C=CNC=C1	pyridone4
+O=C1C=CC=CC=C1	tropone
+$ zchem aromaticity --model mmff94 aromaticity_cases.smi
+C=1C=C2C=CC=CC=C2C1	azulene
+O=C1C=CNC=C1	pyridone4
+O=c1cccccc1	tropone
+$ zchem aromaticity --model simple aromaticity_cases.smi
+C=1C=C2C=CC=CC=C2C1	azulene
+O=c1cc[nH]cc1	pyridone4
+O=C1C=CC=CC=C1	tropone
+$ zchem aromaticity --model rdkit --flags aromaticity_cases.smi | cut -f1,2
+azulene	0,1,2,3,4,5,6,7,8,9
+pyridone4	1,2,3,4,5,6
+tropone	1,2,3,4,5,6,7
+```
+
+<!-- zig: examples/zig/search_more.zig#aromaticity -->
+```zig
+// Azulene, written with alternating bonds and read without perception.
+var mol = try zchem.parseSmiles(allocator, "C1=CC=C2C=CC=C2C=C1", .{});
+defer mol.deinit();
+
+// Re-perceive with one of RDKit's models: .rdkit (the default of
+// parseSmiles), .simple, .mdl or .mmff94.
+try zchem.aromaticity_models.apply(allocator, &mol, .mdl);
+const text = try zchem.writeSmiles(allocator, &mol, .{});
+defer allocator.free(text);
+```
+
+RDKit equivalent: `Chem.SetAromaticity(mol, Chem.AromaticityModel.AROMATICITY_MDL)`.
