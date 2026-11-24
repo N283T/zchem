@@ -473,7 +473,10 @@ pub const CleanupOptions = struct {
 /// `cleanup` with options.
 pub fn cleanupWith(allocator: Allocator, mol: *Mol, options: CleanupOptions) Allocator.Error!void {
     try cleanupMarks(allocator, mol, options);
-    if (mol.stereo_groups.items.len != 0) try mol.pruneStereoGroups();
+    if (mol.stereo_groups.items.len != 0) {
+        try mol.pruneStereoGroups();
+        try mol.completeAtropStereoGroups();
+    }
 }
 
 fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Allocator.Error!void {

@@ -840,17 +840,17 @@ fn appendGroups(allocator: Allocator, block: *std.ArrayList(u8), mol: *const Mol
     for (mol.stereo_groups.items) |g| {
         if (g.kind == .absolute) {
             for (g.atoms) |a| {
-                if (mol.atoms.items[a].chiral_tag != .none) try absolute.append(allocator, pos[a]);
+                if (mol.hasGroupStereo(a)) try absolute.append(allocator, pos[a]);
             }
             continue;
         }
         var n_marked: usize = 0;
-        for (g.atoms) |a| n_marked += @intFromBool(mol.atoms.items[a].chiral_tag != .none);
+        for (g.atoms) |a| n_marked += @intFromBool(mol.hasGroupStereo(a));
         if (n_marked == 0) continue;
         const atoms = try allocator.alloc(u32, n_marked);
         var k: usize = 0;
         for (g.atoms) |a| {
-            if (mol.atoms.items[a].chiral_tag == .none) continue;
+            if (!mol.hasGroupStereo(a)) continue;
             atoms[k] = pos[a];
             k += 1;
         }

@@ -41,6 +41,7 @@ const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const canon = @import("canon.zig");
 const hydrogens = @import("hydrogens.zig");
+const atrop = @import("atrop.zig");
 const query_mod = @import("query.zig");
 const reaction = @import("reaction.zig");
 const sanitize_mod = @import("sanitize.zig");
@@ -138,8 +139,6 @@ fn copyComponents(allocator: Allocator, mol: *const Mol, of: []const u32, outs: 
         copy.end = atom_map[b.end];
         copy.stereo_atoms = if (b.stereo == .none) .{ 0, 0 } else .{ atom_map[b.stereo_atoms[0]], atom_map[b.stereo_atoms[1]] };
         out.bonds.items[nb] = copy;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        out.bonds.items[nb].atrop = .none;
         bond_map[bi] = nb;
     }
     // `addBond` appended to the bond lists in bond index order, which need
@@ -244,8 +243,6 @@ fn removeBonds(allocator: Allocator, mol: *Mol, remove: []const bool) Allocator.
         if (remove[bi]) continue;
         const nb = try out.addBond(b.begin, b.end, b.order);
         out.bonds.items[nb] = b;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        out.bonds.items[nb].atrop = .none;
         bond_map[bi] = nb;
     }
     for (0..n) |i| {
@@ -260,6 +257,9 @@ fn removeBonds(allocator: Allocator, mol: *Mol, remove: []const bool) Allocator.
         out.coords = try allocator.dupe(mol_mod.Coord, c);
         out.coords_3d = mol.coords_3d;
     }
+    // An atropisomer end that loses its reference turns to the other
+    // substituent.
+    atrop.carryMarks(mol, &out, null, &.{});
     std.mem.swap(std.ArrayList(mol_mod.StereoGroup), &out.stereo_groups, &mol.stereo_groups);
     mol.deinit();
     mol.* = out;
@@ -715,6 +715,7 @@ pub fn removeStereo(mol: *Mol) Allocator.Error!void {
         b.stereo = .none;
         b.stereo_atoms = .{ 0, 0 };
         b.dir = .none;
+        b.atrop = .none;
     }
     try hydrogens.removeHs(mol);
 }
@@ -1025,8 +1026,6 @@ fn appendMol(dst: *Mol, src: *const Mol) Allocator.Error!void {
         copy.end += atom_base;
         if (b.stereo != .none) copy.stereo_atoms = .{ atom_base + b.stereo_atoms[0], atom_base + b.stereo_atoms[1] };
         dst.bonds.items[nb] = copy;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        dst.bonds.items[nb].atrop = .none;
     }
     for (0..src.numAtoms()) |i| {
         for (src.bondsOf(@intCast(i)), dst.adjacency.items[atom_base + i].items) |old, *new| new.* = bond_base + old;
@@ -2706,4 +2705,42 @@ test "stereo groups go with their atoms" {
     var normalized = try n.normalize(a, &sulfoxide);
     defer normalized.deinit();
     try testing.expectEqual(@as(usize, 1), normalized.stereo_groups.items.len);
+}
+
+fn expectSameCx(want: []const u8, got: *Mol) !void {
+    const a = testing.allocator;
+    var w = try root.parseSmiles(a, want, .{});
+    defer w.deinit();
+    const want_text = try smiles_writer.write(a, &w, .{ .cx = true });
+    defer a.free(want_text);
+    const got_text = try smiles_writer.write(a, got, .{ .cx = true });
+    defer a.free(got_text);
+    try testing.expect(std.mem.indexOf(u8, want_text, "|w") != null);
+    try testing.expectEqualStrings(want_text, got_text);
+}
+
+test "standardization keeps atropisomer marks" {
+    const a = testing.allocator;
+    // Fragment parent: the components keep their bond lists.
+    var salt = try root.parseSmiles(a, "CC(=O)N(CC)c1c(C)cccc1Cl.Cl |wU:6.6|", .{});
+    defer salt.deinit();
+    var parent = try fragmentParent(a, &salt, .{});
+    defer parent.deinit();
+    try expectSameCx("CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|", &parent);
+    // A metal on an end of the axis: the end keeps its other substituent.
+    var md = try MetalDisconnector.init(a, .{});
+    defer md.deinit();
+    for ([_][2][]const u8{
+        .{ "CC(=O)N([Na])c1c(C)cccc1Cl |wU:5.5|", "CC(=O)[N-]c1c(C)cccc1Cl.[Na+] |wU:4.4|" },
+        .{ "CC(=O)N([Na])c1c(C)cccc1Cl |wD:5.5|", "CC(=O)[N-]c1c(C)cccc1Cl.[Na+] |wD:4.4|" },
+    }) |case| {
+        var m = try root.parseSmiles(a, case[0], .{});
+        defer m.deinit();
+        var out = try md.disconnect(a, &m);
+        defer out.deinit();
+        try expectSameCx(case[1], &out);
+    }
+    // Stereo removal takes the marks too.
+    try removeStereo(&parent);
+    try testing.expect(!@import("atrop.zig").hasAny(&parent));
 }

@@ -186,7 +186,10 @@ pub const StereoGroup = struct {
     /// had none. It names the group in its input only: writers renumber, and
     /// two molecules that differ only here are the same molecule.
     id: u32 = 0,
-    /// Member atoms, owned by the molecule's allocator.
+    /// Member atoms, owned by the molecule's allocator. An atom at either
+    /// end of a marked atropisomer bond (`Bond.atrop`) puts that bond in
+    /// the group, as RDKit reads such atoms (`cleanupAtropisomerStereoGroups`);
+    /// `stereo.cleanup` lists both ends.
     atoms: []AtomIdx,
 };
 
@@ -340,8 +343,63 @@ pub const Mol = struct {
         return self.filterStereoGroups(map, false);
     }
 
-    /// Removes atoms without a chiral tag from the stereo groups and drops
-    /// groups left empty, as RDKit's `cleanupStereoGroups` does.
+    /// Whether `atom` has a mark a stereo group can hold: a chiral tag, or
+    /// a marked atropisomer bond.
+    pub fn hasGroupStereo(self: *const Mol, atom: AtomIdx) bool {
+        if (self.atoms.items[atom].chiral_tag != .none) return true;
+        for (self.bondsOf(atom)) |bi| {
+            if (self.bonds.items[bi].atrop != .none) return true;
+        }
+        return false;
+    }
+
+    /// Inverts every mark of stereo group `k`: the chiral tags of its atoms
+    /// and the atropisomer bonds it holds (each once).
+    pub fn invertStereoGroup(self: *Mol, k: usize) void {
+        const members = self.stereo_groups.items[k].atoms;
+        for (members) |a| {
+            const atom = &self.atoms.items[a];
+            atom.chiral_tag = atom.chiral_tag.flipped();
+            for (self.bondsOf(a)) |bi| {
+                const b = &self.bonds.items[bi];
+                if (b.atrop == .none) continue;
+                const other = b.other(a);
+                if (other < a and std.mem.indexOfScalar(AtomIdx, members, other) != null) continue;
+                b.atrop = b.atrop.flipped();
+            }
+        }
+    }
+
+    /// Adds to each stereo group the other end of every atropisomer bond
+    /// it holds, unless that atom is in a group already, so that a group
+    /// lists a bond the same way whichever end it was read with.
+    pub fn completeAtropStereoGroups(self: *Mol) Allocator.Error!void {
+        var list: std.ArrayList(AtomIdx) = .empty;
+        defer list.deinit(self.allocator);
+        for (self.stereo_groups.items) |*g| {
+            list.clearRetainingCapacity();
+            try list.appendSlice(self.allocator, g.atoms);
+            for (g.atoms) |a| {
+                for (self.bondsOf(a)) |bi| {
+                    const b = self.bonds.items[bi];
+                    if (b.atrop == .none) continue;
+                    const other = b.other(a);
+                    if (self.stereoGroupOf(other) != null) continue;
+                    if (std.mem.indexOfScalar(AtomIdx, list.items, other) != null) continue;
+                    try list.append(self.allocator, other);
+                }
+            }
+            if (list.items.len == g.atoms.len) continue;
+            std.mem.sort(AtomIdx, list.items, {}, std.sort.asc(AtomIdx));
+            const copy = try self.allocator.dupe(AtomIdx, list.items);
+            self.allocator.free(g.atoms);
+            g.atoms = copy;
+        }
+    }
+
+    /// Removes atoms without a chiral tag (or atropisomer bond) from the
+    /// stereo groups and drops groups left empty, as RDKit's
+    /// `cleanupStereoGroups` does.
     pub fn pruneStereoGroups(self: *Mol) Allocator.Error!void {
         return self.filterStereoGroups(null, true);
     }
@@ -354,7 +412,7 @@ pub const Mol = struct {
             for (g.atoms) |a| {
                 const new = if (map) |m| m[a] else a;
                 if (new == removed_atom) continue;
-                if (chiral_only and self.atoms.items[new].chiral_tag == .none) continue;
+                if (chiral_only and !self.hasGroupStereo(new)) continue;
                 g.atoms[n] = new;
                 n += 1;
             }

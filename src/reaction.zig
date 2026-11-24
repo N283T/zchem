@@ -63,9 +63,12 @@
 //!   to be the reference does.
 //! - The "made unspecified" rule above applies to every reactant, not just
 //!   to the first.
+//! - An atropisomer mark of a reactant bond is expressed again relative to
+//!   the product's bond lists (RDKit copies it as it is, relative to atom
+//!   numbers the product does not share).
 //!
 //! Not covered: coordinates (products have none), enhanced stereo groups,
-//! non-tetrahedral stereo, atropisomers, reaction SMILES and RXN files,
+//! non-tetrahedral stereo, reaction SMILES and RXN files,
 //! CXSMILES extensions, protected atoms, and RDKit's in-place
 //! `RunReactantInPlace`.
 //!
@@ -79,6 +82,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const query_mod = @import("query.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 const smarts = @import("smarts.zig");
 const substructure = @import("substructure.zig");
 const valence = @import("valence.zig");
@@ -975,12 +979,14 @@ const ProductBuilder = struct {
         }
         self.fixCarriedCenters(reactant, &mapping, chiral_to_check.items);
         self.fixAllenes(reactant, &mapping);
+        self.fixAtropisomers(reactant, &mapping);
         self.updateStereoBonds(reactant, &mapping);
         try self.copyStereoGroups(reactant, &mapping);
     }
 
     /// RDKit: `copyEnhancedStereoGroups`. An enhanced stereo group of the
     /// reactant goes to the product with those of its atoms that are there
+    /// (centres, and ends of atropisomer bonds)
     /// and keep the reactant's configuration: not those that lost their
     /// mark, nor those whose configuration the template sets.
     fn copyStereoGroups(self: *ProductBuilder, reactant: *const Mol, mapping: *const Mapping) Allocator.Error!void {
@@ -989,7 +995,7 @@ const ProductBuilder = struct {
             members.clearRetainingCapacity();
             for (g.atoms) |r| {
                 for (mapping.react_prod[r].items) |p| {
-                    if (self.product.atoms.items[p].chiral_tag == .none or self.stereoChange(p) == .create) continue;
+                    if (!self.product.hasGroupStereo(p) or self.stereoChange(p) == .create) continue;
                     try members.append(self.scratch, p);
                 }
             }
@@ -1251,6 +1257,38 @@ const ProductBuilder = struct {
         };
         const map: Map = .{ .mapping = mapping, .copy = copy };
         return allene.carriedTag(rx, tag, self.product, p, map, true);
+    }
+
+    /// Deliberately not RDKit, which copies the mark of a reactant bond as
+    /// it is although it refers to the lowest-numbered neighbours, which
+    /// the product numbers differently: the mark of an atropisomer bond
+    /// whose two atoms are in the product is expressed again relative to
+    /// the product's bond lists (`atrop.carriedMark`). A substituent the
+    /// template replaces leaves its place to the new one; the mark is
+    /// dropped when an end keeps neither of the reactant's substituents.
+    fn fixAtropisomers(self: *ProductBuilder, reactant: *const Mol, mapping: *const Mapping) void {
+        if (!atrop.hasAny(reactant)) return;
+        const Map = struct {
+            mapping: *const Mapping,
+            copy: usize,
+            pub fn of(m: @This(), x: AtomIdx) ?AtomIdx {
+                const copies = m.mapping.react_prod[x].items;
+                if (m.copy < copies.len) return copies[m.copy];
+                return if (copies.len == 1) copies[0] else null;
+            }
+        };
+        for (reactant.bonds.items, 0..) |rb, rbi| {
+            if (rb.atrop == .none) continue;
+            const n_copies = @max(mapping.react_prod[rb.begin].items.len, mapping.react_prod[rb.end].items.len);
+            for (0..n_copies) |copy| {
+                const map: Map = .{ .mapping = mapping, .copy = copy };
+                const pb = map.of(rb.begin) orelse continue;
+                const pe = map.of(rb.end) orelse continue;
+                const bi = self.product.bondBetween(pb, pe) orelse continue;
+                const mark = atrop.carriedMark(reactant, @intCast(rbi), rb.atrop, self.product, map) orelse .none;
+                self.product.bonds.items[bi].atrop = mark;
+            }
+        }
     }
 
     /// RDKit: `Chirality::getNeighboringDirectedBond`.
@@ -1831,4 +1869,52 @@ test "running out of memory leaves nothing behind" {
         runOrOutOfMemory,
         .{ "[C:1](=[O:2])[O:3][C:4]>[Na+].[OH-]>[C:1](=[O:2])O.[O:3][C:4]", &m },
     );
+}
+
+/// The products of one reactant as canonical CXSMILES, sorted.
+fn runCx(arena: Allocator, rxn_text: []const u8, reactant: []const u8) ![]const []const u8 {
+    var rxn = try Reaction.parse(testing.allocator, rxn_text, null);
+    defer rxn.deinit();
+    var m = try zchem_root.parseSmiles(arena, reactant, .{});
+    var ptrs = [_]*Mol{&m};
+    var sets = try rxn.runReactants(testing.allocator, &ptrs, .{});
+    defer sets.deinit();
+    const lines = try arena.alloc([]const u8, sets.len());
+    for (lines, 0..) |*line, i| {
+        const p = &sets.get(i)[0];
+        try sanitizeProduct(arena, p);
+        line.* = try smiles_writer.write(arena, p, .{ .cx = true });
+    }
+    std.mem.sort([]const u8, lines, {}, lessThanString);
+    return lines;
+}
+
+fn expectCxProduct(rxn_text: []const u8, reactant: []const u8, expected: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w = try zchem_root.parseSmiles(a, expected, .{});
+    const want = try smiles_writer.write(a, &w, .{ .cx = true });
+    try testing.expect(std.mem.indexOf(u8, want, "|w") != null);
+    // The reactant as written, and in other atom orders.
+    var r = try zchem_root.parseSmiles(a, reactant, .{});
+    for (0..4) |seed| {
+        const text = if (seed == 0) reactant else try smiles_writer.write(a, &r, .{ .cx = true, .canonical = false, .shuffle_seed = seed });
+        const got = try runCx(a, rxn_text, text);
+        errdefer std.debug.print("reactant {s}\nwant {s}\ngot  {s}\n", .{ text, want, got[0] });
+        try testing.expectEqual(@as(usize, 1), got.len);
+        try testing.expectEqualStrings(want, got[0]);
+    }
+}
+
+test "atropisomer marks follow the ends' new bond order" {
+    // The product numbers the atoms differently; the configuration stays.
+    try expectCxProduct("[C:1](=O)[OH]>>[C:1](=O)OC", "Cc1cccc(Cl)c1-c1c(Br)cccc1C(=O)O |wU:7.7|", "Cc1cccc(Cl)c1-c1c(Br)cccc1C(=O)OC |wU:7.7|");
+    try expectCxProduct("[C:1](=O)[OH]>>[C:1](=O)OC", "Cc1cccc(Cl)c1-c1c(Br)cccc1C(=O)O |wD:7.7|", "Cc1cccc(Cl)c1-c1c(Br)cccc1C(=O)OC |wD:7.7|");
+    // In an enhanced stereo group, which goes with the bond.
+    try expectCxProduct("[C:1](=O)[OH]>>[C:1](=O)OC", "Cc1cccc(Cl)c1-c1c(Br)cccc1C(=O)O |wU:7.7,&1:7|", "Cc1cccc(Cl)c1-c1c(Br)cccc1C(=O)OC |wU:7.7,&1:8|");
+    // The axis in the template, a substituent of an end replaced: the new
+    // one takes its place.
+    try expectCxProduct("[N:1]([CH2][CH3])[c:2]>>[N:1](O)[c:2]", "CC(=O)N(CC)c1c(C)cccc1Cl |wU:6.6|", "CC(=O)N(O)c1c(C)cccc1Cl |wU:5.5|");
+    try expectCxProduct("[N:1]([CH2][CH3])[c:2]>>[N:1](O)[c:2]", "CC(=O)N(CC)c1c(C)cccc1Cl |wD:6.6|", "CC(=O)N(O)c1c(C)cccc1Cl |wD:5.5|");
 }

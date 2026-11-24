@@ -21,6 +21,7 @@ const mol_mod = @import("mol.zig");
 const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
 const allene = @import("allene.zig");
+const atrop = @import("atrop.zig");
 const hydrogens = @import("hydrogens.zig");
 
 const Mol = mol_mod.Mol;
@@ -71,12 +72,11 @@ pub fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool)
             if (copy.stereo != .none) copy.stereo_atoms = .{ map[refs[0]], map[refs[1]] };
         }
         out.bonds.items[nb] = copy;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        out.bonds.items[nb].atrop = .none;
     }
     // Allene marks refer to the terminals' substituents in bond-list
     // order; a removed one leaves its place to the hydrogen.
     allene.carryMarks(mol, &out, map, &.{});
+    atrop.carryMarks(mol, &out, map, &.{});
     if (mol.coords) |coords| {
         const kept = try allocator.alloc(mol_mod.Coord, out.numAtoms());
         for (coords, 0..) |c, i| {
@@ -332,4 +332,20 @@ test "generic scaffold" {
     try expectScaffold("C1[NH2+]C1", "C1CC1", true);
     try expectScaffold("O=C1CCCCC1C", "CC1CCCCC1", true);
     try expectScaffold("O=C(c1ccccc1)c1ccccc1", "CC(C1CCCCC1)C1CCCCC1", true);
+}
+
+test "murcko scaffold keeps atropisomer configurations" {
+    // The hydroxymethyl and the ethyl go; the ortho carbons they leave
+    // still differ from the ones with rings, so the axis stays, with the
+    // configuration the coordinates show.
+    const a = testing.allocator;
+    for ([_][]const u8{ "OCc1cccc(C2CC2)c1-c1c(C3CCC3)cccc1CC |wU:10.11|", "OCc1cccc(C2CC2)c1-c1c(C3CCC3)cccc1CC |wD:10.11|" }) |smiles| {
+        var m = try atrop.testEmbedded(a, smiles);
+        defer m.deinit();
+        try testing.expectEqual(@as(usize, 1), try atrop.expectMarksFromCoords(&m));
+        var s = try murckoScaffold(a, &m);
+        defer s.deinit();
+        try testing.expect(s.numAtoms() < m.numAtoms());
+        try testing.expectEqual(@as(usize, 1), try atrop.expectMarksFromCoords(&s));
+    }
 }

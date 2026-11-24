@@ -13,6 +13,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
+const atrop = @import("atrop.zig");
 const query_mod = @import("query.zig");
 const smarts = @import("smarts.zig");
 const substructure = @import("substructure.zig");
@@ -267,8 +268,6 @@ pub fn reduceProductToSideChains(gpa: Allocator, product: *const Mol, template: 
         copy.begin = new_index[b.begin];
         copy.end = new_index[b.end];
         out.bonds.items[bi] = copy;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        out.bonds.items[bi].atrop = .none;
     }
     const dummy_of = try gpa.alloc(u32, n_template);
     defer gpa.free(dummy_of);
@@ -322,6 +321,13 @@ pub fn reduceProductToSideChains(gpa: Allocator, product: *const Mol, template: 
         }
         for (nb, 0..) |bi, k| new_order[k] = out.bonds.items[bi].other(ni);
         if (rio.permutationOdd(old_order[0..ob.len], new_order[0..nb.len])) atom.chiral_tag = atom.chiral_tag.flipped();
+    }
+    // Atropisomer marks likewise, a dummy in its template atom's place.
+    if (atrop.hasAny(product)) {
+        const image = try gpa.alloc(AtomIdx, n);
+        defer gpa.free(image);
+        for (image, 0..) |*m, i| m.* = if (i < n_template) dummy_of[i] else new_index[i];
+        atrop.carryMarks(product, &out, image, &.{});
     }
     valence.update(&out, false, null) catch {};
     return out;

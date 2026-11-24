@@ -196,10 +196,16 @@ outside rings smaller than eight atoms (RDKit's rule), and:
 The canonical ranking takes the mark relative to the higher-ranked
 substituent of each end, as for a double bond, so the two atropisomers get
 different canonical CXSMILES and each is independent of atom order. Plain
-SMILES cannot carry the mark. Writers: Molfiles get one wedge per marked
-bond (chosen and read back on the drawing in 2D, a marker in 3D), and
-CXSMILES `wU:`/`wD:` fields, for the drawing or geometry when there are
-coordinates and by RDKit's convention without. CXSMILES bond numbers are
+SMILES cannot carry the mark. Writers: Molfiles, MRV files, the Mol
+blocks of RXN files and drawings (`zchem depict`, `svg.zig`) get one wedge
+per marked bond (chosen and read back on the drawing in 2D, a marker in
+3D), on a single bond of the Kekule structure; CXSMILES gets `wU:`/`wD:`
+fields, for the drawing or geometry when there are coordinates and by
+RDKit's convention without; MolInterchange JSON writes `atrop_cw` or
+`atrop_ccw` relative to the lowest-numbered neighbours, as RDKit does, and
+reads them back. In canonical CXSMILES ties between equally good wedge
+positions are broken by the written atom order, so the text does not
+depend on the input order. CXSMILES bond numbers are
 in parse order (a ring bond at its closing digit), which is what RDKit
 2026.09.2 writes and reads (`_cxsmilesBondIdx`), although its `Mol` numbers
 ring-closure bonds last. A wedge is kept off an end where it would also
@@ -210,8 +216,28 @@ writes, so its text means the right atropisomer only for some atom orders;
 zchem reads each text as RDKit reads it. `zchem embed` turns one side of a
 marked bond by 180 degrees when distance geometry gave the other
 atropisomer, and rejects conformers whose geometry does not show the mark.
-Serialized molecules keep the marks behind flag 64. `zchem cip` labels them
-M/P (`AtropisomerBond`), and the M/P of an atropisomer serves as an
+Serialized molecules keep the marks behind flag 64.
+
+The mark is relative to the bond lists of the bond's two atoms, so code
+that changes the substituents of an end expresses it again for the result
+(`atrop.carryMarks`, `atrop.carriedMark`), as for allenes: hydrogen
+removal, `fragmentOnBonds`, scaffolds, the R-group and MMP tools (`extract`,
+`replaceSubstructs`, `deleteSubstructs`), standardization (bond removal of
+the metal disconnector, components), abbreviations, molzip, the side
+chains of a reaction product, reaction templates split into fragments,
+and reaction products (and through them the normalizer, BRICS and RECAP).
+On each end the image of the reference substituent decides; when it is
+gone, a dummy at a cut, a hydrogen or a template atom takes its place and
+the other substituent decides. The mark is dropped only when an end keeps
+neither substituent. Deliberately not RDKit for reactions: RDKit copies the
+mark of a reactant bond to the product as it is, although it refers to the
+lowest-numbered neighbours and the product numbers the atoms differently
+(template atoms first), so its product can carry the other atropisomer.
+Molecular hashes (`molhash.zig`) still clear the mark when they edit the
+molecule; `zchem standardize --no-stereo` (`removeStereo`) clears it, as
+RDKit's `RemoveStereochemistry` does.
+
+`zchem cip` labels atropisomers M/P (`AtropisomerBond`), and the M/P of an atropisomer serves as an
 auxiliary descriptor for the other units (rules 4a to 5), as in RDKit. As
 there, the digraph of an atropisomer expands the multiple bonds of its
 root like those of any other atom (`d_atropisomerMode`): a tetrahedral
@@ -220,6 +246,18 @@ told apart by the duplicate of the focus that the Kekule double bond back
 to it gives (RP-6306, ZM374979 and `atropWedgeError.mol` of RDKit's test
 files depend on it). All CIP labels of the 116 molecules of those files
 agree with RDKit's labeler.
+
+Atropisomer bonds can be members of enhanced stereo groups, as in RDKit
+(`StereoGroup` bonds). zchem keeps groups as atom lists: an atom of a group
+at either end of a marked bond puts the bond in the group, which is how
+RDKit reads the atoms of CXSMILES groups and V3000 collections
+(`cleanupAtropisomerStereoGroups`). `stereo.cleanup` keeps such atoms in
+their group and adds the other end of the bond, so a group lists a bond
+the same way whichever end it was read with, and the writers (CXSMILES,
+Molfile V3000, MRV, JSON) list both atoms; RDKit reads either. Inverting a
+group (the canonical CXSMILES of OR and AND groups, stereoisomer
+enumeration) inverts its atropisomer bonds with its centres. RDKit's own
+writer lists only the atom at the wedge.
 
 `scripts/compare_stereo_extended.py --parts atrop` checks this on RDKit's
 atropisomer test files (`Code/GraphMol/FileParsers/test_data/atropisomers`
@@ -3284,16 +3322,10 @@ between the atoms' centroids during the optimization.
 - CIP descriptors exist for tetrahedral centres, double bonds and
   atropisomers (M/P) only: no descriptors for other geometries (allenes get
   none in RDKit either).
-- Atropisomers: a mark is relative to the bond lists of the bond's two
-  atoms (`atrop.zig`). Copying, hydrogen removal and serialization keep it;
-  code that rebuilds a molecule with atoms or bonds removed clears it
-  (scaffolds, R-groups, standardization, fragmentation, abbreviations,
-  molzip's joining, molecular hashes, reaction file reading and reaction
-  products), so the mark is lost there. Atropisomer bonds in enhanced
-  stereo groups (RDKit's `StereoGroup` bonds, `cleanupAtropisomerStereoGroups`)
-  are not supported: the bond's atoms leave the group and the mark counts
-  as absolute. 2D depictions (`zchem depict`, SVG) draw no atropisomer
-  wedges.
+- Atropisomers: the molecular hashes (`molhash.zig`) clear the mark where
+  they rebuild the molecule. No force-field restraint
+  keeps the mark during minimization (`zchem embed` rejects conformers
+  that lost it instead).
 - The `zchem cip` command reads SMILES only.
 - Reaction SMILES are not parsed (reaction SMARTS are, see "Reactions"). Of
   the CXSMILES extensions, query features, link nodes, S-groups and hydrogen
