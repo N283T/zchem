@@ -50,8 +50,17 @@ and excerpts); read the diff afterwards.
   `depict`, `mcs`; `fp --type morgan|pattern|rdkit|maccs|atompair|torsion`,
   `--features`, `--chirality`). A line command whose handler is stateless
   declares `const thread_safe = true` and is listed in
-  `Cli.threaded_commands` (then `--threads` works); a command that writes
-  records is listed in `Cli.file_output_commands` (then `-o` works)
+  `Cli.threaded_commands` (then `--threads` works; the commands in
+  `src/cli_*.zig` use the same loop through `src/cli_lines.zig`); a
+  command that writes records is listed in `Cli.file_output_commands` (then `-o` works)
+- `src/cli_help.zig` — the help texts: `commands`, one entry per command
+  (`name`, `group`, `synopsis`, one-line `summary`, `text` as a multi-line
+  string literal). `zchem --help` prints the summaries grouped by topic and
+  the rules every command follows; `zchem COMMAND --help` (and `zchem help
+  COMMAND`) prints the entry, plus the common options (`--smiles-dialect`,
+  `--threads`, `-o`) that `main.zig`'s lists give the command. A command in
+  `src/cli_*.zig` that prints its own help has an entry without `text`.
+  Adding a command is an entry here plus its dispatch line in `main.zig`
 - `src/cli_common.zig` — the name-column rule every line command follows
   (stated in `zchem --help`): SMILES lines copy the rest of the input line,
   tables with a header end in a `name` column (`endRow`), other lines in a
@@ -576,7 +585,15 @@ and excerpts); read the diff afterwards.
 - `scripts/compare_rdkit.py` — differential test against RDKit and InChI
 - `scripts/compare_smiles_dialect.py` — zchem reading SMILES written by
   RDKit, with and without `--smiles-dialect rdkit`
-- `scripts/bench.py` — throughput against RDKit
+- `scripts/bench.py` — throughput against RDKit (canonical SMILES only)
+- `scripts/bench_all.py` — wall-clock table of zchem against RDKit for
+  parsing, descriptors, fingerprints, search, standardization, tautomers,
+  scaffolds, BRICS, depiction, embedding, force fields, MCS, `featurize`
+  (best of three, spread flagged above 20%). Rerun with `zig build
+  -Doptimize=ReleaseFast && uv run scripts/bench_all.py --smi
+  work/ccd_openeye.smi` (`--ops a,b`, `--memory`, `--index`, `--inchi-zchem
+  PATH`), then `--write-docs docs/benchmarks.md`; results accumulate in
+  `work/bench/results.json`
 - `scripts/stress.py` — time and peak memory on pathological SMILES families
   at growing sizes (worst-case scaling), with an order-independence check
 - `scripts/fuzz_dummies.py` — order independence on SMILES with atoms

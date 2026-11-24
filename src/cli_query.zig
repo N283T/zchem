@@ -32,6 +32,8 @@ const usage =
     \\  --chirality        compare tetrahedral and cis/trans stereo
     \\  --no-uniquify      report every mapping, not each atom set once
     \\  --max-matches N    stop after N matches (default 1000)
+    \\  --threads N        process lines on N threads (0: one per CPU;
+    \\                     default 1); the output is the same for any N
     \\  --write-mol        print the query as a V2000 Mol block and stop
     \\  --write-v3000      the same as V3000
     \\  --write-smarts     print the query as SMARTS and stop
@@ -126,6 +128,7 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
     var keep_hs = false;
     const Write = enum { none, v2000, v3000, smarts };
     var write: Write = .none;
+    var threads: usize = 1;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -156,6 +159,12 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
                 try stderr.writeAll("zchem match: --max-matches needs a number\n");
                 return 1;
             };
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            i += 1;
+            threads = std.fmt.parseInt(usize, if (i < args.len) args[i] else "", 10) catch {
+                try stderr.writeAll("zchem match: --threads needs a number of threads\n");
+                return 1;
+            };
         } else if (std.mem.eql(u8, arg, "--write-mol")) {
             write = .v2000;
         } else if (std.mem.eql(u8, arg, "--write-v3000")) {
@@ -166,7 +175,7 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
             try stdout.writeAll(usage);
             return 0;
         } else if (arg.len > 1 and arg[0] == '-') {
-            try stderr.print("zchem match: unknown option '{s}' with {s}\n", .{ arg, if (query_path != null) "--query-mol" else "--generic" });
+            try stderr.print("zchem match: unknown option '{s}' with {s} (see zchem match --query-mol FILE --help)\n", .{ arg, if (query_path != null) "--query-mol" else "--generic" });
             return 1;
         } else if (query_path == null and pattern == null) {
             pattern = arg;
@@ -212,68 +221,55 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
         },
     }
 
-    var file: Io.File = .stdin();
-    var close_file = false;
-    if (input) |p| {
-        if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(init.io, p, .{}) catch |err| {
-                try stderr.print("zchem match: cannot open '{s}': {s}\n", .{ p, @errorName(err) });
-                return 1;
-            };
-            close_file = true;
-        }
-    }
-    defer if (close_file) file.close(init.io);
-    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
-    defer gpa.free(read_buffer);
-    var file_reader = file.readerStreaming(init.io, read_buffer);
-    const reader = &file_reader.interface;
-    var line_arena = std.heap.ArenaAllocator.init(gpa);
-    defer line_arena.deinit();
-    var failures: usize = 0;
-    var line_no: usize = 0;
-    while (true) {
-        const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
-            error.StreamTooLong => {
-                try stderr.print("zchem match: line {d} is too long\n", .{line_no + 1});
-                return 1;
-            },
-            else => return err,
-        } orelse break;
-        line_no += 1;
-        _ = line_arena.reset(.retain_capacity);
-        const allocator = line_arena.allocator();
-        const line = std.mem.trimEnd(u8, raw, "\r");
-        const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
-        var m = zchem.parseSmiles(allocator, line[0..end], .{ .remove_hs = !keep_hs }) catch |err| switch (err) {
+    const handler: QueryMatch = .{ .query = &qm.query, .options = options, .count = count, .show_matches = show_matches, .generic = generic, .groups = groups, .keep_hs = keep_hs };
+    const code = try @import("cli_lines.zig").forEachLine(init, stdout, stderr, .{ .name = "match", .path = input, .split = .blank, .threads = threads }, &handler);
+    // A line that cannot be read makes the exit status 1 here.
+    return if (code == 2) 1 else code;
+}
+
+const QueryMatch = struct {
+    pub const thread_safe = true;
+
+    query: *const zchem.Query,
+    options: zchem.substructure.Options,
+    count: bool,
+    show_matches: bool,
+    /// With `--generic`: the generic group of each query atom.
+    generic: bool = false,
+    groups: []const ?gg.Group = &.{},
+    keep_hs: bool = false,
+
+    pub fn line(self: *const QueryMatch, allocator: std.mem.Allocator, line_no: usize, smiles: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
+        // The SMILES and the rest are adjacent parts of the line.
+        const text = smiles.ptr[0 .. smiles.len + rest.len];
+        var m = zchem.parseSmiles(allocator, smiles, .{ .remove_hs = !self.keep_hs }) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
-                failures += 1;
-                try stderr.print("line {d}: {s}: {s}\n", .{ line_no, @errorName(err), line[0..end] });
-                if (count or show_matches) try stdout.print("\t{s}\n", .{line});
-                continue;
+                try log.print("line {d}: {s}: {s}\n", .{ line_no, @errorName(err), smiles });
+                if (self.count or self.show_matches) try out.print("\t{s}\n", .{text});
+                return false;
             },
         };
         var target = try zchem.substructure.Target.init(allocator, &m);
-        var found = if (generic)
-            try gg.allMatches(allocator, &target, &m, &qm.query, groups, options)
+        var found = if (self.generic)
+            try gg.allMatches(allocator, &target, &m, self.query, self.groups, self.options)
         else
-            try target.allMatches(allocator, &qm.query, options);
-        if (show_matches) {
+            try target.allMatches(allocator, self.query, self.options);
+        defer found.deinit();
+        if (self.show_matches) {
             for (0..found.len()) |k| {
-                if (k > 0) try stdout.writeByte(';');
+                if (k > 0) try out.writeByte(';');
                 for (found.get(k), 0..) |a, j| {
-                    if (j > 0) try stdout.writeByte(',');
-                    try stdout.print("{d}", .{a});
+                    if (j > 0) try out.writeByte(',');
+                    try out.print("{d}", .{a});
                 }
             }
-            try stdout.print("\t{s}\n", .{line});
-        } else if (count) {
-            try stdout.print("{d}\t{s}\n", .{ found.len(), line });
+            try out.print("\t{s}\n", .{text});
+        } else if (self.count) {
+            try out.print("{d}\t{s}\n", .{ found.len(), text });
         } else if (found.len() > 0) {
-            try stdout.print("{s}\n", .{line});
+            try out.print("{s}\n", .{text});
         }
-        found.deinit();
+        return true;
     }
-    return if (failures > 0) 1 else 0;
-}
+};

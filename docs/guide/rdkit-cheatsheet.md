@@ -33,6 +33,10 @@ make once with `init` and pass to each call.
 | `Chem.SanitizeMol` | `sanitize_mod.sanitize` (done by the readers) | `canon --no-sanitize` skips it | |
 | `Chem.AddHs`, `RemoveHs` | `hydrogens.addHs`, `hydrogens.removeHs` | `addhs` (on coordinates) | [3D](three-d.md) |
 | selfies, deepsmiles packages | `selfies.*`, `deepsmiles.*` | `selfies`, `deepsmiles` | [reading](reading-and-writing.md#selfies-and-deepsmiles) |
+| `MolFromMrvBlock`, `MolToMrvBlock` | `mrv.parse`, `mrv.write` | `convert --in mrv`, `--out mrv` | [reading](reading-and-writing.md#chemdraw-marvin-and-sequences) |
+| `MolsFromCDXMLFile` | `cdxml.parse` | `convert --in cdxml` | [reading](reading-and-writing.md#chemdraw-marvin-and-sequences) |
+| `MolFromSequence`, `MolFromFASTA`, `MolFromHELM`, `MolToSequence`, `MolToFASTA`, `MolToHELM` | `sequence.fromSequence`, `fromFasta`, `fromHelm`, `Sequence.toSequence`, `toFasta`, `toHelm` | `convert --in seq`, `fasta`, `helm` | [reading](reading-and-writing.md#chemdraw-marvin-and-sequences) |
+| `Chem.SetAromaticity` | `aromaticity_models.apply` | `aromaticity --model M` | [canonical](canonical-smiles-and-stereo.md#aromaticity-models) |
 
 ## Stereo
 
@@ -44,6 +48,8 @@ make once with `init` and pass to each call.
 | `EnumerateStereoisomers` | `stereoisomers.enumerate` | `stereoisomers` |
 | `ResonanceMolSupplier` | `resonance.enumerate` | `resonance` |
 | `MolFromSmiles` of RDKit-written SMILES | `ParseOptions.smiles_dialect = .rdkit` | `--smiles-dialect rdkit` |
+| (allene stereo; RDKit drops it) | `allene.zig`, `Atom.chiral_tag` on the middle atom | `canon` |
+| `STEREOATROPCW`, `STEREOATROPCCW` | `Bond.atrop`, `atrop.zig` | `canon --cx` |
 
 ## Search
 
@@ -59,6 +65,12 @@ make once with `init` and pass to each call.
 | `FilterCatalog` | `filter_catalog` | `filter` |
 | `ChemicalFeatures` factory | `features.Factory` | `features` |
 | `rdAbbreviations` | `abbreviations.condense` | `abbreviate` |
+| `MolFromMolBlock` of a query block, `MolToSmarts` | `molfile_query.parseQueryMol`, `writeSmarts` | `match --query-mol`, `smarts --from-mol` |
+| `rdRascalMCES.FindMCES` | `rascal.findMces` | `rascal` |
+| `FraggleSim.GetFraggleSimilarity` | `fraggle.similarity` | `fraggle` |
+| `SubstructLibrary` | `substruct_library.Library` | `sublib build`, `sublib search` |
+| `GetDistanceMatrix`, `FindAllPathsOfLengthN`, `FindAllSubgraphsOfLengthN`, `FindAtomEnvironmentOfRadiusN`, `GetShortestPath`, `CanonicalRankAtoms(breakTies=False)` | `graph.distanceMatrix`, `findAllPaths`, `findAllSubgraphs`, `atomEnvironment`, `shortestPath`, `canonicalRanks` | `graph distances`, `paths`, `symmetry` |
+| `ring_info.AtomRings()`, `GetSymmSSSR`, `FindRingFamilies` | `graph.atomRings`, `bondRings` | `graph rings` |
 
 ## Descriptors
 
@@ -72,6 +84,11 @@ make once with `init` and pass to each call.
 | `MolSurf` (Labute ASA, VSA) | `surface` | `desc` |
 | `rdMolDescriptors.BCUT2D` | `bcut.calc` | `desc --rdkit` |
 | `rdMolDescriptors.CalcSpacialScore` | `spacial_score.spacialScore` | `desc --rdkit` |
+| `CalcAUTOCORR2D`, `CalcAUTOCORR3D`, `CalcRDF`, `CalcMORSE`, `CalcWHIM`, `CalcGETAWAY`, `CalcCoulombMat` | `autocorr2d.compute`, `descriptors3d_vectors.*` | `desc3d-vec --type T` |
+| `rdFreeSASA.CalcSASA` (Shrake-Rupley only) | `sasa.compute` | `sasa` |
+| `rdMolDescriptors.DoubleCubicLatticeVolume` | `dclv.compute` | `dclv` |
+| `NP_Score` (Contrib) | `npscore.Model` | `npscore` |
+| `Pfizer` and `GSK` rules, ESOL, LE and the other property models | `rules.evaluateExtended`, `property_models` | `rules --all`, `esol`, `complexity`, `efficiency` |
 | `Descriptors3D`, `CalcPMI1`, ... | `descriptors3d.compute` | `desc3d` |
 | mordred (`mordredcommunity`) | `mordred.Calculator` | `mordred [--3d]` |
 | `sascorer.calculateScore` (Contrib) | `sascore.Model` | `sascore` |
@@ -91,6 +108,9 @@ make once with `init` and pass to each call.
 | `GetErGFingerprint` | `fingerprint.erg` | `fp --type erg` |
 | `Pharm2D` (Gobbi, `BaseFeatures`) | `fingerprint.pharm2d` | `fp --type gobbi`, `pharm2d` |
 | MHFP, SECFP | `fingerprint.mhfp` | `fp --type mhfp`, `secfp` |
+| `rdMolDescriptors.MQNs_` | `fingerprint.mqn.compute` | `fp --type mqn` |
+| Morgan generator options (`useBondTypes`, `fromAtoms`, ...) and `AdditionalOutput` | `fingerprint.morgan_generator` | `fp --no-bond-types`, `--from-atoms-field`, `--additional T` |
+| E3FP, MAP4, electroshape, 3D Gobbi (other packages) | `fingerprint.e3fp`, `map4`, `electroshape` | `fp --type e3fp`, `map4`, `electroshape`, `gobbi3d`, `pharm3d` |
 | `DataStructs.TanimotoSimilarity`, `DiceSimilarity`, ... | `BitVector.tanimoto`, `.dice`, `fingerprint.Metric` | `sim [--metric NAME]` |
 | `BulkTanimotoSimilarity`, `MaxMinPicker`, `Butina` | `diversity` | `pick`, `cluster` |
 | (chemfp-style FPS search) | `fpindex` | `index build`, `index search` |
@@ -119,6 +139,9 @@ make once with `init` and pass to each call.
 | `ReplaceCore`, `ReplaceSidechains`, `DeleteSubstructs` | `rgroup.replaceCore`, `replaceSidechains`, `deleteSubstructs` | `replace` |
 | `RGroupDecomposition` | `rgroup_decomp.decompose` | `rgd` |
 | `rdMMPA.FragmentMol` | `mmpa.fragmentMol` | `mmpa` |
+| `BRICS.BRICSBuild` | `brics_build.Builder` | `brics-build` |
+| `Chem.molzip` | `molzip.zip` | `molzip` |
+| `rdMolEnumerator.Enumerate` | `mol_enumerator.enumerate` | `enumerate` |
 | `rdMolHash.MolHash` | `molhash.hash` | `molhash` |
 | `RegistrationHash` | `reghash.getMolHash` | `reghash` |
 | `ReactionFromSmarts`, `RunReactants` | `reaction.Reaction.parse`, `runReactants` | `react` |
@@ -136,6 +159,12 @@ make once with `init` and pass to each call.
 | `TorsionFingerprints` (TFD) | `tfd.tfdBetweenMolecules` | `tfd` |
 | `GetO3A`, `GetCrippenO3A` | `o3a` | `align --o3a`, `--crippen` |
 | `ShapeTanimotoDist` | `shape.tanimotoDist` | `shape` |
+| `rdDistGeom.GetMoleculeBoundsMatrix` | `embed.boundsMatrix` | `embed --bounds-matrix` |
+| `ConstrainedEmbed`, `EmbedMolecule(coordMap=...)` | `embed.Options.coord_map`, `distance_constraints`, `torsion_constraints` | `embed --core`, `--distance` |
+| `UFFAddDistanceConstraint`, `MMFFAddTorsionConstraint`, ... | `forcefield.constraints.Set` (`addDistance`, ...) | `conformers constrain` |
+| `ConformerRmsMatrix`, Butina on conformers | `conformers.setRmsdMatrix`, `cluster` | `conformers cluster` |
+| `Chem.Pharm3D` (`Pharmacophore`, `MatchPharmacophoreToMol`) | `pharm3d` | `pharm3d match` |
+| `rdkit.Chem.FeatMaps` | `featmap` | `featmap score`, `write`, `merge` |
 | `GetUSR`, `GetUSRScore` | `usr.usr`, `usr.score` | `usr`, `usrscore` |
 | `MolTransforms` | `mol_transforms` | `orient`, `setgeom` |
 | `AllChem.Compute2DCoords` | `compute2DCoords` | (done by `convert`) |
@@ -144,10 +173,24 @@ make once with `init` and pass to each call.
 | `ReactionToImage` | `svg.writeReaction` | `depict --reaction` |
 | `GenerateDepictionMatching2DStructure` | `depict_align.generateMatchingStructure` | `depict --align-to` |
 
+## Not RDKit functions
+
+These have no RDKit counterpart (or only a contributed script); they are in
+the guide because the command line and the library have them.
+
+| Feature | zchem API | CLI | Page |
+|---|---|---|---|
+| Formulas, masses, RDBE | `formula` | `formula` | [mass spectrometry](mass-spectrometry.md) |
+| Isotope patterns, adducts, formula search | `isotope_pattern`, `adduct`, `formula_search` | `isotopes`, `adducts`, `formula-search` | [mass spectrometry](mass-spectrometry.md) |
+| ESOL, LE/LLE/BEI/SEI, Boettcher complexity, flatness | `property_models`, `bottcher` | `esol`, `efficiency`, `complexity` | [property models](property-models.md) |
+| Scaffold tree, ring systems, functional groups (Ertl) | `scaffold_tree`, `ring_analysis`, `functional_groups` | `scaffold-tree`, `rings`, `ifg` | [fragmentation](fragmentation-and-enumeration.md) |
+| Conformer clustering and weights, torsion scan, rotor search | `conformers` | `conformers`, `torsion-scan`, `rotor-search` | [3D](three-d.md) |
+| Featurize, split, deduplicate, SD tables | `featurize`, `dataset_split`, `dataset` | `featurize`, `split`, `dataset`, `sdf` | [datasets](datasets.md) |
+
 ## What is not here
 
 A row is missing where this checkout has nothing for an RDKit function: it
-is not documented as a gap anywhere else, so check `zchem --help` and
+is not documented as a gap anywhere else, so check `zchem --help` (and `zchem COMMAND --help`) and
 `src/root.zig` before concluding that. The notes at the end of each page
 list the gaps that are known, and `docs/rdkit-differences.md` lists where
 behaviour differs on purpose.

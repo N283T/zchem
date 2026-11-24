@@ -63,7 +63,7 @@ input and writes one line per node (`node`, index, SMILES, count, number of
 molecules) and per edge (`edge`, begin, end, edge type), tab-separated.
 `--brics` cuts at BRICS bonds instead of ring-to-chain bonds; `--names`
 appends the molecule names; the other switches are those of RDKit's
-`ScaffoldNetworkParams` (`zchem --help`).
+`ScaffoldNetworkParams` (`zchem network --help`).
 
 ```console
 $ zchem network fragments_rings.smi | head -8
@@ -97,6 +97,113 @@ defer net.deinit();
 RDKit equivalent: `rdScaffoldNetwork.CreateScaffoldNetwork`. The Zig API has
 `scaffold_network.Params` and a reusable `Generator` for non-default
 parameters (`Params.brics()` is `getBRICSNetworkParams`).
+
+### Scaffold tree
+
+`zchem scaffold-tree` takes each Murcko scaffold apart ring by ring, as in
+the scaffold tree of Schuffenhauer et al.: one line per molecule with a ring,
+with the name, the number of levels, the scaffolds from the molecule's own
+down to a single ring, and the rule that chose each step (`last` or the
+number of one of the rules of the paper). With `--tree` it writes the tree of
+the whole file instead: one line per scaffold with its id, the id of its
+parent (-1 for a single ring), the rings, the rule, the number of molecules
+whose chain contains it and the number whose scaffold it is. `--rule7`
+applies the paper's rule 7, which ScaffoldGraph leaves out.
+
+```console
+$ zchem scaffold-tree fragments_rings.smi
+phenethyl_pyridine	2	c1ccc(cc1)CCc1ccncc1 c1ccncc1	08
+benzyl_pyridine	2	c1ccc(cc1)Cc1ccncc1 c1ccncc1	08
+amide_cyclopropyl	2	O=C(Cc1ccccc1)NC1CC1 c1ccccc1	10
+$ zchem scaffold-tree --tree fragments_rings.smi
+id	parent	rings	rule	molecules	direct	smiles
+0	-1	1	-	2	0	c1ccncc1
+1	0	2	08	1	1	c1ccc(cc1)CCc1ccncc1
+2	0	2	08	1	1	c1ccc(cc1)Cc1ccncc1
+3	-1	1	-	1	0	c1ccccc1
+4	3	2	10	1	1	O=C(Cc1ccccc1)NC1CC1
+```
+
+<!-- zig: examples/zig/structure_more.zig#scaffold_tree -->
+```zig
+var mol = try zchem.parseSmiles(allocator, "c1ccccc1CC(=O)NC1CC1", .{});
+defer mol.deinit();
+
+// The molecule's scaffold first, then one ring fewer at each level.
+const levels = try zchem.scaffold_tree.tree(allocator, &mol);
+defer zchem.scaffold_tree.freeScaffolds(allocator, levels);
+// levels[0].smiles is "O=C(Cc1ccccc1)NC1CC1", levels[1] a single ring;
+// levels[i].rule is the rule of Schuffenhauer et al. that chose it.
+```
+
+`zchem.scaffold_tree.ScaffoldTree` collects the chains of many molecules into
+one tree (`add` per molecule). This is not RDKit functionality: RDKit has no
+scaffold tree (the `ScaffoldGraph` package does).
+
+## Ring systems and functional groups
+
+`zchem rings` lists the ring systems of each molecule: the number of rings,
+the kind (monocyclic, spiro, fused, fused-spiro, bridged), atoms, ring-fusion
+atoms and bonds, the largest ring, whether every ring is aromatic, whether an
+aromatic ring has a hetero atom, and the system as SMILES. `--pucker` reads an
+SD file with 3D coordinates and writes one line per ring instead: its size,
+the Cremer-Pople amplitude and angles, the deviation from the mean plane and
+the conformation (chair, boat, envelope, ...) with its notation.
+
+```console
+$ zchem rings fragments_rings.smi
+name	system	rings	kind	atoms	fusion_atoms	fusion_bonds	largest_ring	aromatic	heteroaromatic	hetero_atoms	smiles
+phenethyl_pyridine	0	1	monocyclic	6	0	0	6	1	0	0	c1ccccc1
+phenethyl_pyridine	1	1	monocyclic	6	0	0	6	1	1	1	c1ccncc1
+benzyl_pyridine	0	1	monocyclic	6	0	0	6	1	0	0	c1ccccc1
+benzyl_pyridine	1	1	monocyclic	6	0	0	6	1	1	1	c1ccncc1
+amide_cyclopropyl	0	1	monocyclic	6	0	0	6	1	0	0	c1ccccc1
+amide_cyclopropyl	1	1	monocyclic	3	0	0	3	0	0	0	C1CC1
+$ echo 'C1CCCCC1 cyclohexane' | zchem embed --seed 1 | zchem rings --pucker | cut -f1,3,11,12
+name	size	conformation	notation
+cyclohexane	6	chair	1C4
+```
+
+`zchem ifg` finds functional groups by the algorithm of Ertl (2017), which is
+not a list of SMARTS: heteroatoms with their attached multiple bonds and the
+carbon atoms next to them. One line per group (molecule, atom indices, atoms as
+SMILES, group with its carbon environment), or with `--table` the counts for
+the whole file, most frequent first.
+
+```console
+$ zchem ifg drugs.smi | head -4
+aspirin	1 2 3	O=CO	CC(=O)Oc
+aspirin	10 11 12	O=CO	O=C(O)c
+caffeine	1	n	Cn(c)c
+caffeine	3	n	cnc
+$ zchem ifg --table drugs.smi | head -4
+type	atoms	count	molecules
+Cn(c)c	n	3	1
+O=C(O)C	O=CO	2	2
+O=C(O)c	O=CO	2	2
+```
+
+<!-- zig: examples/zig/structure_more.zig#rings -->
+```zig
+const systems = try zchem.ring_analysis.ringSystems(allocator, &mol);
+defer zchem.ring_analysis.freeRingSystems(allocator, systems);
+// One fused system of two rings: kind, fusion atoms, hetero atoms.
+const kind = systems[0].kind; // .fused
+const hetero = systems[0].n_hetero_atoms;
+```
+
+<!-- zig: examples/zig/structure_more.zig#ifg -->
+```zig
+var finder = try zchem.functional_groups.Finder.init(allocator);
+defer finder.deinit();
+const groups = try finder.identify(allocator, &mol);
+defer zchem.functional_groups.freeGroups(allocator, groups);
+// Each group has its atoms and a SMILES of the group in its carbon
+// environment, groups[i].type.
+```
+
+`ring_analysis.pucker` and `classify` take coordinates and a ring directly.
+`zchem.functional_groups.Table` counts groups over many molecules.
 
 ## BRICS and RECAP
 
@@ -542,3 +649,78 @@ RDKit equivalent: `EnumerateLibraryFromReaction`. The `Enumerator` type in
 `zchem.reaction_enumerate` gives RDKit's `EnumerateLibrary` strategies
 (`cartesian`, `random`, `random_all_bbs`) without materializing every
 product.
+
+## Build molecules from fragments
+
+The opposite direction of BRICS and MMPA: join pieces at labelled dummy atoms.
+
+`zchem brics-build` is RDKit's `BRICSBuild` (without shuffling): the first
+field of each input line is a fragment with BRICS-labelled dummies (`[4*]CCC`),
+and the output is the molecules that can be built from them, one SMILES per
+line. `--max-depth N` says how many times an incomplete molecule is extended
+(default 3), `--limit N` stops after N molecules, `--partial` also writes
+molecules that still have dummies and `--no-uniquify` keeps duplicates.
+
+```console
+$ printf '[4*]CCC\n[8*]C(=O)c1ccccc1\n[3*]OC\n' | zchem brics-build --max-depth 1
+CCCOC
+```
+
+`zchem molzip` is `Chem.molzip`: it joins the fragments of each input line (a
+SMILES with several components) at dummies that carry the same label, by atom
+map number (`--label mapnum`, the default), isotope or the numbering of
+`fragmentOnBonds`. A line that cannot be joined is reported and written with an
+empty first field.
+
+```console
+$ printf 'c1ccccc1[*:1].[*:1]CC(=O)O phenylacetic\n' | zchem molzip
+O=C(O)Cc1ccccc1 phenylacetic
+```
+
+`zchem enumerate` is RDKit's `MolEnumerator` for the V3000 features that stand
+for several molecules: position variation bonds (`ENDPTS=` with `ATTACH=ANY`),
+link nodes and repeat units. It reads an SD file and writes one SMILES per
+molecule, then the record's name and number. `--max N` limits the number per
+operation (default 1000).
+
+```console
+$ zchem enumerate position_variation.sdf
+COc1ccncc1	methoxypyridine	1
+COc1ccccn1	methoxypyridine	1
+COc1cccnc1	methoxypyridine	1
+$ zchem enumerate --max 2 position_variation.sdf
+COc1ccncc1	methoxypyridine	1
+COc1ccccn1	methoxypyridine	1
+```
+
+<!-- zig: examples/zig/structure_more.zig#brics_build -->
+```zig
+var rules = try zchem.brics_build.Rules.init(allocator);
+defer rules.deinit();
+
+var fragments = [_]zchem.Mol{
+    try zchem.parseSmiles(allocator, "[4*]CCC", .{}),
+    try zchem.parseSmiles(allocator, "[3*]OC", .{}),
+};
+defer for (&fragments) |*f| f.deinit();
+
+var builder = try zchem.brics_build.Builder.init(allocator, &rules, &fragments, null, .{ .max_depth = 1 });
+defer builder.deinit();
+var first = (try builder.next()).?; // the caller owns each molecule
+defer first.deinit();
+```
+
+<!-- zig: examples/zig/structure_more.zig#molzip -->
+```zig
+// Join two parts at the dummies with the same atom map number.
+var left = try zchem.parseSmiles(allocator, "c1ccccc1[*:1]", .{});
+defer left.deinit();
+var right = try zchem.parseSmiles(allocator, "[*:1]CC(=O)O", .{});
+defer right.deinit();
+var joined = try zchem.molzip.zip(allocator, &.{ &left, &right }, .{});
+defer joined.deinit();
+```
+
+`mol_enumerator.enumerate` takes a parsed V3000 record (`molfile.parseRaw`) and
+returns the molecules; its result also counts those that could not be
+sanitized.

@@ -1,0 +1,9 @@
+CC(=O)Oc1ccccc1C(=O)O	aspirin	4.9
+[Na+].CC(=O)Oc1ccccc1C(=O)[O-]	aspirin_sodium	5.1
+CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen	5.5
+CC(C)Cc1ccc(cc1)C(C)C(=O)O	ibuprofen_flat	5.3
+OC(=O)c1ccccc1O	salicylic_acid	3.8
+OC(=O)c1ccccc1O	salicylic_acid_again	4.0
+this is not smiles
+CCO	ethanol	1.0
+C[Hg]Cl	methylmercury	6.0

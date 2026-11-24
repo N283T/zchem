@@ -8,6 +8,7 @@ const common = @import("cli_common.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const zchem = @import("zchem");
+const cli_lines = @import("cli_lines.zig");
 
 pub const usage_text =
     \\Usage:
@@ -46,6 +47,8 @@ pub const usage_text =
     \\             and GSK 4/400 rules (pass or fail, and which limits fail).
     \\
     \\Option for every command: --smiles-dialect D (opensmiles or rdkit).
+    \\All but efficiency also take --threads N: process lines on N threads
+    \\(0: one per CPU; default 1); the output is the same for any N.
     \\
 ;
 
@@ -61,56 +64,15 @@ const Context = struct {
     }
 };
 
-/// Calls `handler.line(allocator, number, first_field, rest, out)` for each
-/// input line.
-fn forEachLine(ctx: *const Context, path: ?[]const u8, handler: anytype) !u8 {
-    const io = ctx.init.io;
-    var file: Io.File = .stdin();
-    var close_file = false;
-    if (path) |p| {
-        if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| {
-                return ctx.usage("cannot open '{s}': {s}", .{ p, @errorName(err) });
-            };
-            close_file = true;
-        }
-    }
-    defer if (close_file) file.close(io);
-    const gpa = ctx.init.gpa;
-    const buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
-    defer gpa.free(buffer);
-    var file_reader = file.readerStreaming(io, buffer);
-    const reader = &file_reader.interface;
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-
-    var failures: usize = 0;
-    var number: usize = 0;
-    while (true) {
-        const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
-            error.StreamTooLong => return ctx.usage("line {d} is too long", .{number + 1}),
-            else => return err,
-        } orelse break;
-        number += 1;
-        const text = std.mem.trimEnd(u8, raw, "\r");
-        const parts = zchem.cxsmiles.split(text);
-        const end = if (parts.block) |b| parts.block_pos + b.len else parts.smiles.len;
-        _ = arena.reset(.retain_capacity);
-        const ok = try handler.line(arena.allocator(), number, text[0..end], text[end..], ctx.stdout);
-        if (!ok) failures += 1;
-    }
-    return if (failures > 0) 2 else 0;
-}
-
-fn parse(ctx: *const Context, allocator: Allocator, number: usize, text: []const u8, dialect: zchem.smiles_parser.Dialect) !?zchem.Mol {
+fn parse(log: *Io.Writer, allocator: Allocator, number: usize, text: []const u8, dialect: zchem.smiles_parser.Dialect) !?zchem.Mol {
     var diag: zchem.Diagnostic = .{};
     return zchem.parseSmiles(allocator, text, .{ .diagnostic = &diag, .smiles_dialect = dialect }) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => {
-            try ctx.stderr.print("line {d}: {s}", .{ number, @errorName(err) });
-            if (diag.pos) |pos| try ctx.stderr.print(" at position {d}", .{pos + 1});
-            if (diag.message.len > 0) try ctx.stderr.print(": {s}", .{diag.message});
-            try ctx.stderr.print(": {s}\n", .{text});
+            try log.print("line {d}: {s}", .{ number, @errorName(err) });
+            if (diag.pos) |pos| try log.print(" at position {d}", .{pos + 1});
+            if (diag.message.len > 0) try log.print(": {s}", .{diag.message});
+            try log.print(": {s}\n", .{text});
             return null;
         },
     };
@@ -124,6 +86,9 @@ const Args = struct {
     i: usize = 0,
     path: ?[]const u8 = null,
     dialect: zchem.smiles_parser.Dialect = .opensmiles,
+    /// Whether the command takes `--threads`.
+    threaded: bool = false,
+    threads: usize = 1,
 
     const Next = union(enum) { option: []const u8, done, failed: u8 };
 
@@ -134,6 +99,12 @@ const Args = struct {
             if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
                 try self.ctx.stdout.writeAll(usage_text);
                 return .{ .failed = 0 };
+            }
+            if (std.mem.eql(u8, arg, "--threads") and self.threaded) {
+                const v = self.value() orelse return .{ .failed = try self.ctx.usage("--threads needs a number of threads", .{}) };
+                self.threads = std.fmt.parseInt(usize, v, 10) catch
+                    return .{ .failed = try self.ctx.usage("invalid number of threads '{s}'", .{v}) };
+                continue;
             }
             if (std.mem.eql(u8, arg, "--smiles-dialect")) {
                 const v = self.value() orelse return .{ .failed = try self.ctx.usage("--smiles-dialect needs opensmiles or rdkit", .{}) };
@@ -188,12 +159,14 @@ fn printOrBlank(out: *Io.Writer, value: ?f64) !void {
 // ---------------------------------------------------------------------------
 
 const NpScore = struct {
+    pub const thread_safe = true;
+
     ctx: *const Context,
     model: *const zchem.npscore.Model,
     dialect: zchem.smiles_parser.Dialect,
 
-    fn line(self: *NpScore, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer) !bool {
-        var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
+    pub fn line(self: *const NpScore, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
+        var m = (try parse(log, allocator, number, text, self.dialect)) orelse {
             try out.print("{s}\t\t", .{text});
             try common.endRow(out, rest);
             return false;
@@ -209,31 +182,33 @@ const NpScore = struct {
 
 pub fn npscore(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     const ctx: Context = .{ .init = init, .name = "npscore", .stdout = stdout, .stderr = stderr };
-    var a: Args = .{ .ctx = &ctx, .args = args };
+    var a: Args = .{ .ctx = &ctx, .args = args, .threaded = true };
     while (true) {
         switch (try a.next()) {
             .done => break,
             .failed => |code| return code,
-            .option => |o| return ctx.usage("unknown option '{s}'", .{o}),
+            .option => |o| return ctx.usage("unknown option '{s}' (see zchem {s} --help)", .{ o, ctx.name }),
         }
     }
     var model = try zchem.npscore.Model.init(init.gpa);
     defer model.deinit();
     try stdout.writeAll("smiles\tnp_score\tnp_confidence\tname\n");
     var handler: NpScore = .{ .ctx = &ctx, .model = &model, .dialect = a.dialect };
-    return forEachLine(&ctx, a.path, &handler);
+    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads }, &handler);
 }
 
 // ---------------------------------------------------------------------------
 
 const Esol = struct {
+    pub const thread_safe = true;
+
     ctx: *const Context,
     crippen: *const zchem.crippen.Model,
     mp_column: ?usize,
     dialect: zchem.smiles_parser.Dialect,
 
-    fn line(self: *Esol, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer) !bool {
-        var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
+    pub fn line(self: *const Esol, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
+        var m = (try parse(log, allocator, number, text, self.dialect)) orelse {
             try out.writeAll(text);
             try out.writeAll(if (self.mp_column != null) "\t\t" else "\t");
             try common.endRow(out, rest);
@@ -249,7 +224,7 @@ const Esol = struct {
                 if (std.fmt.parseFloat(f64, f)) |mp| {
                     gse = zchem.property_models.generalSolubility(inputs.logp, mp);
                 } else |_| {
-                    try self.ctx.stderr.print("line {d}: invalid melting point '{s}'\n", .{ number, f });
+                    try log.print("line {d}: invalid melting point '{s}'\n", .{ number, f });
                     ok = false;
                 }
             }
@@ -262,7 +237,7 @@ const Esol = struct {
 
 pub fn esol(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     const ctx: Context = .{ .init = init, .name = "esol", .stdout = stdout, .stderr = stderr };
-    var a: Args = .{ .ctx = &ctx, .args = args };
+    var a: Args = .{ .ctx = &ctx, .args = args, .threaded = true };
     var mp_column: ?usize = null;
     while (true) {
         switch (try a.next()) {
@@ -274,7 +249,7 @@ pub fn esol(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer
                         .ok => |v| v,
                         .failed => |code| return code,
                     };
-                } else return ctx.usage("unknown option '{s}'", .{o});
+                } else return ctx.usage("unknown option '{s}' (see zchem {s} --help)", .{ o, ctx.name });
             },
         }
     }
@@ -282,19 +257,21 @@ pub fn esol(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer
     defer model.deinit();
     try stdout.writeAll(if (mp_column != null) "smiles\tesol_logs\tgse_logs\tname\n" else "smiles\tesol_logs\tname\n");
     var handler: Esol = .{ .ctx = &ctx, .crippen = &model, .mp_column = mp_column, .dialect = a.dialect };
-    return forEachLine(&ctx, a.path, &handler);
+    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads }, &handler);
 }
 
 // ---------------------------------------------------------------------------
 
 const Complexity = struct {
+    pub const thread_safe = true;
+
     ctx: *const Context,
     dialect: zchem.smiles_parser.Dialect,
 
     const n_columns = 7;
 
-    fn line(self: *Complexity, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer) !bool {
-        var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
+    pub fn line(self: *const Complexity, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
+        var m = (try parse(log, allocator, number, text, self.dialect)) orelse {
             try out.writeAll(text);
             try out.splatByteAll('\t', n_columns);
             try common.endRow(out, rest);
@@ -316,17 +293,17 @@ const Complexity = struct {
 
 pub fn complexity(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     const ctx: Context = .{ .init = init, .name = "complexity", .stdout = stdout, .stderr = stderr };
-    var a: Args = .{ .ctx = &ctx, .args = args };
+    var a: Args = .{ .ctx = &ctx, .args = args, .threaded = true };
     while (true) {
         switch (try a.next()) {
             .done => break,
             .failed => |code| return code,
-            .option => |o| return ctx.usage("unknown option '{s}'", .{o}),
+            .option => |o| return ctx.usage("unknown option '{s}' (see zchem {s} --help)", .{ o, ctx.name }),
         }
     }
     try stdout.writeAll("smiles\tbertz_ct\tbottcher\tsps\tfsp3\taromatic_rings\taromatic_proportion\tstereocenters\tname\n");
     var handler: Complexity = .{ .ctx = &ctx, .dialect = a.dialect };
-    return forEachLine(&ctx, a.path, &handler);
+    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads }, &handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -342,7 +319,7 @@ const Efficiency = struct {
     const n_columns = 9;
     const names = "heavy_atoms\tmol_weight\ttpsa\tlogp\tp_activity\tle\tlle\tbei\tsei";
 
-    fn line(self: *Efficiency, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer) !bool {
+    pub fn line(self: *Efficiency, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
         if (self.first) {
             self.first = false;
             if (self.header) {
@@ -352,7 +329,7 @@ const Efficiency = struct {
             }
             try out.print("smiles\t{s}\tname\n", .{names});
         }
-        var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
+        var m = (try parse(log, allocator, number, text, self.dialect)) orelse {
             try out.writeAll(text);
             try out.splatByteAll('\t', n_columns);
             try common.endRow(out, rest);
@@ -373,7 +350,7 @@ const Efficiency = struct {
             if (std.fmt.parseFloat(f64, f)) |v| {
                 p = v;
             } else |_| {
-                try self.ctx.stderr.print("line {d}: invalid activity '{s}'\n", .{ number, f });
+                try log.print("line {d}: invalid activity '{s}'\n", .{ number, f });
                 ok = false;
             }
         }
@@ -405,7 +382,7 @@ pub fn efficiency(init: std.process.Init, args: []const []const u8, stdout: *Io.
                     };
                 } else if (std.mem.eql(u8, o, "--header")) {
                     header = true;
-                } else return ctx.usage("unknown option '{s}'", .{o});
+                } else return ctx.usage("unknown option '{s}' (see zchem {s} --help)", .{ o, ctx.name });
             },
         }
     }
@@ -413,12 +390,14 @@ pub fn efficiency(init: std.process.Init, args: []const []const u8, stdout: *Io.
     var model = try zchem.crippen.Model.init(init.gpa);
     defer model.deinit();
     var handler: Efficiency = .{ .ctx = &ctx, .crippen = &model, .column = col, .header = header, .dialect = a.dialect };
-    return forEachLine(&ctx, a.path, &handler);
+    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads }, &handler);
 }
 
 // ---------------------------------------------------------------------------
 
 const RulesAll = struct {
+    pub const thread_safe = true;
+
     ctx: *const Context,
     crippen: *const zchem.crippen.Model,
     dialect: zchem.smiles_parser.Dialect,
@@ -437,8 +416,8 @@ const RulesAll = struct {
         }
     }
 
-    fn line(self: *RulesAll, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer) !bool {
-        var m = (try parse(self.ctx, allocator, number, text, self.dialect)) orelse {
+    pub fn line(self: *const RulesAll, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
+        var m = (try parse(log, allocator, number, text, self.dialect)) orelse {
             try out.writeAll(text);
             try out.splatByteAll('\t', rule_names.len + extended_names.len);
             try common.endRow(out, rest);
@@ -456,13 +435,13 @@ const RulesAll = struct {
 /// `zchem rules --all`; `args` are the arguments after `rules`.
 pub fn rulesAll(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     const ctx: Context = .{ .init = init, .name = "rules", .stdout = stdout, .stderr = stderr };
-    var a: Args = .{ .ctx = &ctx, .args = args };
+    var a: Args = .{ .ctx = &ctx, .args = args, .threaded = true };
     while (true) {
         switch (try a.next()) {
             .done => break,
             .failed => |code| return code,
             .option => |o| {
-                if (!std.mem.eql(u8, o, "--all")) return ctx.usage("unknown option '{s}'", .{o});
+                if (!std.mem.eql(u8, o, "--all")) return ctx.usage("unknown option '{s}' (see zchem {s} --help)", .{ o, ctx.name });
             },
         }
     }
@@ -473,5 +452,5 @@ pub fn rulesAll(init: std.process.Init, args: []const []const u8, stdout: *Io.Wr
     for (RulesAll.extended_names) |r| try stdout.print("\t{s}", .{@tagName(r)});
     try stdout.writeAll("\tname\n");
     var handler: RulesAll = .{ .ctx = &ctx, .crippen = &model, .dialect = a.dialect };
-    return forEachLine(&ctx, a.path, &handler);
+    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads }, &handler);
 }
