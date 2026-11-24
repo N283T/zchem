@@ -3256,3 +3256,63 @@ I, at most 60 heavy atoms, no explicit hydrogen atoms or radicals).
   --tautomer --count` against 2,000 molecules, give the same match counts
   as RDKit's `TautomerQuery`. The tautomers are zchem's (`tautomer.zig`),
   so its documented differences in enumeration carry over.
+
+## CDXML, Marvin and sequence formats
+
+`scripts/compare_more_formats.py` (`--only cdxml,mrv,seq`) compares
+`src/cdxml.zig`, `src/mrv.zig` and `src/sequence.zig` with RDKit 2026.09.2.
+
+- **Sequences** (`MolFromSequence` flavors 0 to 9, `MolFromFASTA`,
+  `MolFromHELM`, and the three writers): 1,840 random records (peptides of 1
+  to 30 residues with L or D residues, FASTA records, HELM with D residues,
+  caps, several chains, cyclic bonds and disulfide bridges, RNA and DNA in
+  all flavors and as HELM) give the InChI of RDKit's molecule and the input
+  string back from the writer, 0 differences. Where RDKit's writers
+  give up (D-isoleucine, D-threonine, Abu, Glp and Sar have no HELM monomer
+  name there) zchem does the same (`error.NotWritable`). Quirks kept:
+  `MolToSequence` never writes the `.` between chains (the chain it compares
+  with is never set), blanks end a chain without an `OXT`, and the residue
+  `NAL` of HELM builds nothing. The per-atom residue information that RDKit
+  keeps in `AtomPDBResidueInfo` is a side table (`sequence.AtomInfo`, one row
+  per atom of `Sequence.mol`), not part of `Mol`, so only a molecule read by
+  these readers can be written as a sequence.
+- **Marvin** (`MolToMrvBlock` for 3,000 ordinary molecules in 2D with
+  wedges and 500 in 3D; zchem reads, writes and RDKit reads that back; and
+  RDKit's own test files): 0 differences in the reading of 3,500 files, and
+  in the 3,500 written back. The exceptions are known stereo-perception
+  differences (see the cage and spiro entries above): two adamantanes read
+  from 3D coordinates (zchem marks the bridgeheads, RDKit does not), and
+  `NewChiralTestNoChiral.mrv` with its copies (RDKit keeps the marks of a
+  spiro ring pair). Of RDKit's 222 readable test files 4 differ for that
+  reason. Not read: S-groups (the files that have `role=` molecules, 122,
+  and reactions), query bonds (`queryType`, 6 files; the reader fails with
+  a message). Deliberate differences: the attribute-list form of `bondArray`
+  (`atomRef1`, `atomRef2`, `order`) is read, which RDKit does not do; `x3`,
+  `y3` and `z3` are read in the list form of `atomArray` as well (RDKit
+  reads 3D coordinates only from `<atom>` elements); a molecule with 2D and
+  3D coordinates keeps one set (2D with wedges, else 3D); hydrogen bonds
+  are zero-order bonds.
+- **CDXML**: the Python wheel used as the oracle is built with the ChemDraw
+  library (`Chem.HasChemDrawCDXSupport()`), so `MolsFromCDXMLFile` is not the
+  open `CDXMLParser.cpp` that zchem follows, and the two differ. Of the 75
+  files in RDKit's `test_data/CDXML`, 59 agree completely (every molecule,
+  by InChI), 6 have query bonds (an error in zchem), one has a different
+  number of molecules (below), and 9 differ in 51 of 388 molecules: 45 only
+  in stereo and 6 in hydrogen counts of label atoms. The ChemDraw library takes tetrahedral stereo from the atom
+  stereo labels (`AS="R"` with `Geometry="Tetrahedral"`) of drawings that
+  have no wedges (`chemdraw_template2`, `7`, `8`, parts of `1`, `4`, `5`
+  and `9`); zchem, like the open parser, reads only wedges, hashes and wavy
+  bonds. For atoms with a text label the library takes some hydrogen counts
+  from the label (a `B` with `NumHydrogens="0"` is BH3, a `D` stays
+  `[2H]`) and keeps others (radicals in `atrop1`): zchem takes the count
+  unless the atom has a label, and then drops it, except for hydrogen
+  atoms. Other differences from the ChemDraw reader: a bond order that is not
+  a number is a single bond there, as in zchem (the open parser drops the
+  fragment); `bad-cdxml.cdxml` has one `A`/`Q` fragment that RDKit leaves out
+  and zchem reads with a dummy atom. Query atoms (`A`, `Q`, `X`, `M`, `MH`,
+  element lists) become dummy atoms (the first element of an element list)
+  and query bonds (`any`, `1 2`, `Topology`, 6 files) are an error.
+  Reactions (`scheme`), and so the atom maps of reaction steps, are not
+  read. A nickname's fragment is joined as `replaceFragments` and `molzip`
+  do; the coordinates of the joined fragment are the ones in the file, as
+  in RDKit.
