@@ -852,7 +852,7 @@ const Writer = struct {
         try self.atom_order.append(self.arena, .{ .atom = idx });
         for (self.closings[idx].items) |bi| {
             try self.writeDigit(self.digit_of[bi]);
-            try self.bond_order.append(self.arena, .{ .bond = bi });
+            try self.bond_order.append(self.arena, .{ .bond = bi, .ring_closure = true });
         }
         for (self.openings[idx].items) |bi| {
             const digit = try self.allocDigit();

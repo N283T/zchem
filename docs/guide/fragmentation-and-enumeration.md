@@ -677,11 +677,12 @@ $ printf 'c1ccccc1[*:1].[*:1]CC(=O)O phenylacetic\n' | zchem molzip
 O=C(O)Cc1ccccc1 phenylacetic
 ```
 
-`zchem enumerate` is RDKit's `MolEnumerator` for the V3000 features that stand
-for several molecules: position variation bonds (`ENDPTS=` with `ATTACH=ANY`),
-link nodes and repeat units. It reads an SD file and writes one SMILES per
+`zchem enumerate` is RDKit's `MolEnumerator` for the Molfile features that
+stand for several molecules: position variation bonds (`ENDPTS=` with
+`ATTACH=ANY`), link nodes (`LINKNODE`, V2000 `M  LIN`) and repeat units (SRU
+S-groups, V3000 or V2000). It reads an SD file and writes one SMILES per
 molecule, then the record's name and number. `--max N` limits the number per
-operation (default 1000).
+operation (default 1000). The stereo of the drawing is kept.
 
 ```console
 $ zchem enumerate position_variation.sdf
@@ -691,6 +692,17 @@ COc1cccnc1	methoxypyridine	1
 $ zchem enumerate --max 2 position_variation.sdf
 COc1ccncc1	methoxypyridine	1
 COc1ccccn1	methoxypyridine	1
+```
+
+With `--smiles` the features come from a CXSMILES block (`LN:`, `m:` and
+`Sg:n`), and `zchem convert --cx` writes them back:
+
+```console
+$ printf 'C[C@@H](CN)C(=O)O |Sg:n:2:1-2:ht| amine\n' | zchem enumerate --smiles
+C[C@@H](CN)C(=O)O	amine	1
+C[C@@H](CCN)C(=O)O	amine	1
+$ printf 'C[C@@H](CN)C(=O)O |Sg:n:2:1-2:ht| amine\n' | zchem convert --cx
+C[C@@H](CN)C(=O)O |Sg:n:2:1-2:ht:1:2:|	amine
 ```
 
 <!-- zig: examples/zig/structure_more.zig#brics_build -->

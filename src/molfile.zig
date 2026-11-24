@@ -11,13 +11,15 @@
 //! `.lenient`, which reads them as RDKit's molecule reader leaves them for
 //! a SMILES: generic atoms and atom lists become dummy atoms, query bonds
 //! bonds of order zero (`~`). `molfile_query.zig` reads such files as
-//! queries. S-groups and other annotations are skipped.
+//! queries. S-groups other than repeat units, and other annotations, are
+//! skipped.
 //!
-//! Three V3000 features that describe several molecules at once are kept in
+//! Three features that describe several molecules at once are kept in
 //! `Raw.features` for `mol_enumerator`, and otherwise leave the molecule as
-//! drawn: position variation bonds (`ENDPTS=(...) ATTACH=ANY`, an ordinary
-//! bond to the attachment atom, usually a dummy), link nodes (`LINKNODE`) and
-//! repeat units (SRU S-groups).
+//! drawn: position variation bonds (V3000 `ENDPTS=(...) ATTACH=ANY`, an
+//! ordinary bond to the attachment atom, usually a dummy), link nodes
+//! (V3000 `LINKNODE`, V2000 `M  LIN`) and repeat units (SRU S-groups; in
+//! V2000 `M  STY`, `SAL`, `SBL`, `CRS`, `SCN` and `SMT`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -93,8 +95,8 @@ pub const Sru = struct {
     label: []u8,
 };
 
-/// What a V3000 file says about molecules it describes in one drawing. Empty
-/// for other files.
+/// What a file says about molecules it describes in one drawing. Empty
+/// for files without such features.
 pub const Features = struct {
     variable_bonds: []VariableBond = &.{},
     link_nodes: []LinkNode = &.{},
@@ -117,6 +119,91 @@ pub const Features = struct {
         }
         allocator.free(self.sru);
         self.* = .{};
+    }
+
+    /// The features for `after`, a molecule made from `before` by removing
+    /// atoms: `origin[i]` is the atom of `before` that atom `i` of `after`
+    /// was. Bonds are found again by their atoms. Atoms that went leave the
+    /// lists they were in; a variable bond, link node bond or crossing bond
+    /// that went takes its feature with it.
+    pub fn remap(self: Features, allocator: Allocator, before: *const Mol, after: *const Mol, origin: []const AtomIdx) Allocator.Error!Features {
+        const none = std.math.maxInt(AtomIdx);
+        const map = try allocator.alloc(AtomIdx, before.numAtoms());
+        defer allocator.free(map);
+        @memset(map, none);
+        for (origin[0..after.numAtoms()], 0..) |o, i| map[o] = @intCast(i);
+        const Bonds = struct {
+            fn get(b: *const Mol, a: *const Mol, m: []const AtomIdx, bond: BondIdx) ?BondIdx {
+                const rb = b.bonds.items[bond];
+                if (m[rb.begin] == none or m[rb.end] == none) return null;
+                return a.bondBetween(m[rb.begin], m[rb.end]);
+            }
+        };
+
+        var out: Features = .{};
+        errdefer out.deinit(allocator);
+        var vars: std.ArrayList(VariableBond) = .empty;
+        defer vars.deinit(allocator);
+        var links: std.ArrayList(LinkNode) = .empty;
+        defer links.deinit(allocator);
+        var units: std.ArrayList(Sru) = .empty;
+        defer units.deinit(allocator);
+        errdefer {
+            for (vars.items) |v| allocator.free(v.endpoints);
+            for (links.items) |l| allocator.free(l.bonds);
+            for (units.items) |u| {
+                allocator.free(u.atoms);
+                allocator.free(u.bonds);
+                allocator.free(u.xbcorr);
+                allocator.free(u.label);
+            }
+        }
+
+        var atoms: std.ArrayList(AtomIdx) = .empty;
+        defer atoms.deinit(allocator);
+        for (self.variable_bonds) |v| {
+            const bond = Bonds.get(before, after, map, v.bond) orelse continue;
+            atoms.clearRetainingCapacity();
+            for (v.endpoints) |e| if (map[e] != none) try atoms.append(allocator, map[e]);
+            const endpoints = try allocator.dupe(AtomIdx, atoms.items);
+            errdefer allocator.free(endpoints);
+            try vars.append(allocator, .{ .bond = bond, .endpoints = endpoints });
+        }
+        next_link: for (self.link_nodes) |l| {
+            const bonds = try allocator.dupe([2]AtomIdx, l.bonds);
+            errdefer allocator.free(bonds);
+            for (bonds) |*p| {
+                if (map[p[0]] == none or map[p[1]] == none) {
+                    allocator.free(bonds);
+                    continue :next_link;
+                }
+                p.* = .{ map[p[0]], map[p[1]] };
+            }
+            try links.append(allocator, .{ .min = l.min, .max = l.max, .bonds = bonds });
+        }
+        var bond_list: std.ArrayList(BondIdx) = .empty;
+        defer bond_list.deinit(allocator);
+        next_unit: for (self.sru) |u| {
+            atoms.clearRetainingCapacity();
+            for (u.atoms) |x| if (map[x] != none) try atoms.append(allocator, map[x]);
+            bond_list.clearRetainingCapacity();
+            for (u.bonds) |b| try bond_list.append(allocator, Bonds.get(before, after, map, b) orelse continue :next_unit);
+            const n_bonds = bond_list.items.len;
+            for (u.xbcorr) |b| try bond_list.append(allocator, Bonds.get(before, after, map, b) orelse continue :next_unit);
+            const unit_atoms = try allocator.dupe(AtomIdx, atoms.items);
+            errdefer allocator.free(unit_atoms);
+            const unit_bonds = try allocator.dupe(BondIdx, bond_list.items[0..n_bonds]);
+            errdefer allocator.free(unit_bonds);
+            const xbcorr = try allocator.dupe(BondIdx, bond_list.items[n_bonds..]);
+            errdefer allocator.free(xbcorr);
+            const label = try allocator.dupe(u8, u.label);
+            errdefer allocator.free(label);
+            try units.append(allocator, .{ .number = u.number, .atoms = unit_atoms, .bonds = unit_bonds, .xbcorr = xbcorr, .connect = u.connect, .label = label });
+        }
+        out.variable_bonds = try vars.toOwnedSlice(allocator);
+        out.link_nodes = try links.toOwnedSlice(allocator);
+        out.sru = try units.toOwnedSlice(allocator);
+        return out;
     }
 };
 
@@ -143,6 +230,37 @@ pub const Raw = struct {
         self.features.deinit(self.allocator);
         self.allocator.free(self.wedges);
         self.* = undefined;
+    }
+};
+
+/// The S-groups of a V2000 block while it is read.
+const V2000Sgroups = struct {
+    const Entry = struct {
+        index: i32,
+        sru: bool,
+        atoms: std.ArrayList(AtomIdx) = .empty,
+        bonds: std.ArrayList(BondIdx) = .empty,
+        xbcorr: std.ArrayList(BondIdx) = .empty,
+        connect: SruConnect = .head_to_tail,
+        label: []u8 = &.{},
+    };
+    items: std.ArrayList(Entry) = .empty,
+
+    fn find(self: *V2000Sgroups, index: i32) ?*Entry {
+        for (self.items.items) |*e| {
+            if (e.index == index) return e;
+        }
+        return null;
+    }
+
+    fn deinit(self: *V2000Sgroups, allocator: Allocator) void {
+        for (self.items.items) |*e| {
+            e.atoms.deinit(allocator);
+            e.bonds.deinit(allocator);
+            e.xbcorr.deinit(allocator);
+            allocator.free(e.label);
+        }
+        self.items.deinit(allocator);
     }
 };
 
@@ -371,9 +489,16 @@ const Parser = struct {
 
         // The first charge or radical line replaces what the atom block said.
         var atom_block_charges = true;
+        var sgroups: V2000Sgroups = .{};
+        defer sgroups.deinit(self.allocator);
         while (true) {
             const line = try self.expectLine("missing M  END");
-            if (std.mem.startsWith(u8, line, "M  END")) return;
+            if (std.mem.startsWith(u8, line, "M  END")) return self.finishV2000Sgroups(&sgroups);
+            if (std.mem.startsWith(u8, line, "M  LIN")) {
+                try self.v2000LinkNodes(line);
+                continue;
+            }
+            if (try self.v2000Sgroup(line, &sgroups)) continue;
             if (std.mem.startsWith(u8, line, "M  ALS")) {
                 if (!self.lenient) return self.unsupported("atom list");
                 const idx = try self.atomIndex(try self.intField(line, 7, 3));
@@ -596,6 +721,111 @@ const Parser = struct {
         const owned = try atoms.toOwnedSlice(self.allocator);
         errdefer self.allocator.free(owned);
         try self.variable_bonds.append(self.allocator, .{ .bond = bond, .endpoints = owned });
+    }
+
+    /// `M  LINnn3 aaaa rrrr bbbb cccc ...`: atom `a` repeated 1 to `r`
+    /// times between its neighbours `b` and `c` (RDKit's
+    /// `ParseLinkNodeLine`; without `c`, one bond).
+    fn v2000LinkNodes(self: *Parser, line: []const u8) ParseError!void {
+        const n = try self.intField(line, 6, 3);
+        if (n < 0) return self.fail("invalid M  LIN entry count");
+        for (0..@intCast(n)) |k| {
+            const at = 9 + 16 * k;
+            if (line.len < at + 8) return self.fail("M  LIN line too short");
+            const atom = try self.atomIndex(try self.intField(line, at, 4));
+            const repeats = try self.intField(line, at + 4, 4);
+            if (repeats < 2) return self.fail("M  LIN repeat count must be at least 2");
+            const b = try self.intField(line, at + 8, 4);
+            const c = try self.intField(line, at + 12, 4);
+            if (b == 0) return self.fail("M  LIN without a substituent");
+            var bonds: std.ArrayList([2]AtomIdx) = .empty;
+            errdefer bonds.deinit(self.allocator);
+            try bonds.append(self.allocator, .{ atom, try self.atomIndex(b) });
+            if (c != 0) try bonds.append(self.allocator, .{ atom, try self.atomIndex(c) });
+            const owned = try bonds.toOwnedSlice(self.allocator);
+            errdefer self.allocator.free(owned);
+            try self.link_nodes.append(self.allocator, .{ .min = 1, .max = @intCast(repeats), .bonds = owned });
+        }
+    }
+
+    /// The S-group lines of a V2000 block that describe repeat units
+    /// (`STY`, `SAL`, `SBL`, `CRS`, `SCN`, `SMT`); false for other lines.
+    fn v2000Sgroup(self: *Parser, line: []const u8, sgroups: *V2000Sgroups) ParseError!bool {
+        if (line.len < 6 or !std.mem.startsWith(u8, line, "M  ")) return false;
+        const tag = line[3..6];
+        const kinds = [_][]const u8{ "STY", "SAL", "SBL", "CRS", "SCN", "SMT" };
+        for (kinds) |k| {
+            if (std.mem.eql(u8, tag, k)) break;
+        } else return false;
+        const a = self.allocator;
+        var tokens = std.mem.tokenizeAny(u8, line[6..], " \r");
+        if (std.mem.eql(u8, tag, "STY")) {
+            const n = try self.v30Int(tokens.next());
+            for (0..@intCast(@max(n, 0))) |_| {
+                const index = try self.v30Int(tokens.next());
+                const kind = tokens.next() orelse return self.fail("M  STY line too short");
+                try sgroups.items.append(a, .{ .index = index, .sru = std.mem.eql(u8, kind, "SRU") });
+            }
+        } else if (std.mem.eql(u8, tag, "SCN")) {
+            const n = try self.v30Int(tokens.next());
+            for (0..@intCast(@max(n, 0))) |_| {
+                const index = try self.v30Int(tokens.next());
+                const value = tokens.next() orelse return self.fail("M  SCN line too short");
+                const g = sgroups.find(index) orelse continue;
+                g.connect = if (std.ascii.eqlIgnoreCase(value, "HT")) .head_to_tail else if (std.ascii.eqlIgnoreCase(value, "HH")) .head_to_head else .other;
+            }
+        } else if (std.mem.eql(u8, tag, "SMT")) {
+            const g = sgroups.find(try self.v30Int(tokens.next())) orelse return true;
+            const label = if (line.len > 11) std.mem.trimEnd(u8, line[11..], " \r") else "";
+            a.free(g.label);
+            g.label = &.{};
+            g.label = try a.dupe(u8, label);
+        } else {
+            const g = sgroups.find(try self.v30Int(tokens.next())) orelse return true;
+            const n = try self.v30Int(tokens.next());
+            for (0..@intCast(@max(n, 0))) |_| {
+                const number = try self.v30Int(tokens.next());
+                if (std.mem.eql(u8, tag, "SAL")) {
+                    try g.atoms.append(a, try self.atomIndex(number));
+                } else {
+                    if (number < 1 or number > self.mol.numBonds()) return self.fail("S-group with an unknown bond");
+                    const list = if (std.mem.eql(u8, tag, "SBL")) &g.bonds else &g.xbcorr;
+                    try list.append(a, @intCast(number - 1));
+                }
+            }
+        }
+        return true;
+    }
+
+    /// Keeps the repeat units of a V2000 block, in S-group order.
+    fn finishV2000Sgroups(self: *Parser, sgroups: *V2000Sgroups) ParseError!void {
+        const lt = struct {
+            fn f(_: void, x: V2000Sgroups.Entry, y: V2000Sgroups.Entry) bool {
+                return x.index < y.index;
+            }
+        }.f;
+        std.mem.sort(V2000Sgroups.Entry, sgroups.items.items, {}, lt);
+        const a = self.allocator;
+        for (sgroups.items.items) |*g| {
+            if (!g.sru) continue;
+            try self.sru.ensureUnusedCapacity(a, 1);
+            const atoms = try g.atoms.toOwnedSlice(a);
+            errdefer a.free(atoms);
+            const bonds = try g.bonds.toOwnedSlice(a);
+            errdefer a.free(bonds);
+            const xbcorr = try g.xbcorr.toOwnedSlice(a);
+            errdefer a.free(xbcorr);
+            const label = if (g.label.len > 0) g.label else try a.alloc(u8, 0);
+            g.label = &.{};
+            self.sru.appendAssumeCapacity(.{
+                .number = g.index,
+                .atoms = atoms,
+                .bonds = bonds,
+                .xbcorr = xbcorr,
+                .connect = g.connect,
+                .label = label,
+            });
+        }
     }
 
     /// `LINKNODE min max nbonds a1 b1 [a2 b2]` (the text after the keyword).
@@ -884,11 +1114,38 @@ pub fn perceive(allocator: Allocator, raw: *Raw, options: ParseOptions) sanitize
     };
 }
 
+/// `perceive`, with `raw.features` renumbered for the molecule it leaves
+/// (hydrogens removed; see `Features.remap`).
+pub fn perceiveWithFeatures(allocator: Allocator, raw: *Raw, options: ParseOptions) sanitize_mod.SanitizeError!void {
+    if (raw.features.isEmpty() or !options.sanitize) return perceive(allocator, raw, options);
+    var before = try raw.mol.clone(allocator);
+    defer before.deinit();
+    const origin = try allocator.alloc(AtomIdx, raw.mol.numAtoms());
+    defer allocator.free(origin);
+    for (origin, 0..) |*o, i| o.* = @intCast(i);
+    var atom: ?AtomIdx = null;
+    var message: []const u8 = "";
+    builder.perceive(allocator, &raw.mol, .{
+        .remove_hs = options.remove_hs,
+        .wedges = raw.wedges,
+        .origin = origin,
+        .atom = &atom,
+        .message = &message,
+    }) catch |err| {
+        if (options.diagnostic) |d| d.* = .{ .atom = atom, .message = message };
+        return err;
+    };
+    const features = try raw.features.remap(allocator, &before, &raw.mol, origin);
+    raw.features.deinit(allocator);
+    raw.features = features;
+}
+
 /// Parses a Molfile into a molecule owned by `allocator`.
 pub fn parse(allocator: Allocator, text: []const u8, options: ParseOptions) Error!Mol {
     var raw = try parseRawWith(allocator, text, options.diagnostic, options.query_features);
     errdefer raw.mol.deinit();
     defer allocator.free(raw.wedges);
+    defer raw.features.deinit(allocator);
     try perceive(allocator, &raw, options);
     return raw.mol;
 }

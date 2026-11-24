@@ -34,16 +34,31 @@ S, Cl, Br and I, at most `--max-atoms` heavy atoms (40).
     `zchem enumerate` against `rdMolEnumerator.Enumerate` on the Mol files
     RDKit ships in `--rdkit-src` (`Code/GraphMol/MolEnumerator/test_data`
     and the files of the same kind in `Code/GraphMol/FileParsers/test_data`)
-    and on files generated here: a ring or a chain with position variation
-    bonds, link nodes and repeat units.
+    and on files generated here, stereo included: a ring or a chain with
+    position variation bonds (on carbons, or on the nitrogens of an
+    aromatic ring: posn), link nodes and repeat units. The products are
+    compared with their stereo. `parent lacking` counts differing sets
+    where one toolkit lacks the molecule as drawn (every unit once), which
+    a correct enumeration with a count range covering 1 contains; `only
+    zchem` blocks whose RDKit products do not sanitize.
+- enumerate_v2000
+    The same on V2000 files: RDKit's test files with `M  LIN` or SRU
+    S-groups, and the generated link node and repeat unit blocks written
+    by RDKit as V2000 (`M  LIN` added from the LINKNODE lines).
 - enumerate_cx_files, enumerate_cx_gen
     `zchem enumerate --smiles` against `Enumerate(MolFromSmiles(cx))` on
     CXSMILES with `LN:`, `m:` and `Sg:` fields: the literals of RDKit's
     `enumerator_catch.cpp` and `cxsmiles_test.cpp` and RDKit's CXSMILES of
     the Mol blocks of `enumerator_catch.cpp` (files), and of the generated
     blocks above (gen). RDKit writes no `m:`; it is added from the ENDPTS
-    bonds. Atoms keep their input order (`canonical=False`). Stereo is
-    stripped on both sides.
+    bonds. Atoms keep their input order (`canonical=False`).
+- cx_roundtrip
+    The CXSMILES of both enumerate_cx items read and written by `zchem
+    convert --cx` (canonical and in input order) and read back by RDKit;
+    see `item_cx_roundtrip`. `features` and `fields` must be 0; `mol` may
+    only list inputs whose block has a wedge and RDKit drops a cis/trans
+    mark of the SMILES (see "Building, joining and enumerating" in
+    docs/rdkit-differences.md).
 
 Mismatches are written to `OUT/STEM.ITEM.tsv`.
 
@@ -79,8 +94,10 @@ ITEMS = [
     "molzip_fragment",
     "enumerate_files",
     "enumerate_gen",
+    "enumerate_v2000",
     "enumerate_cx_files",
     "enumerate_cx_gen",
+    "cx_roundtrip",
 ]
 DIALECT = ["--smiles-dialect", "rdkit"]
 ZCHEM = "zig-out/bin/zchem"
@@ -487,16 +504,18 @@ def permute_v3000(block: str, perm: list[int]) -> str:
 
 
 def generated_block(smi: str, kind: str, rng: random.Random):
-    """A V3000 block made from the molecule: kind pos, link, sru or sruhh."""
+    """A V3000 block made from the molecule: kind pos, posn, link, sru or
+    sruhh. posn puts the attachment points on the nitrogens of an aromatic
+    ring (and sometimes on its carbons too)."""
     mol = Chem.MolFromSmiles(smi)
     if mol is None or mol.GetNumHeavyAtoms() > 24:
         return None
-    # zchem leaves out stereo (see mol_enumerator.zig): enumerate molecules
-    # without.
-    Chem.RemoveStereochemistry(mol)
+    aromatic_n = {a.GetIdx() for a in mol.GetAtoms() if a.GetIsAromatic() and a.GetAtomicNum() == 7}
     Chem.Kekulize(mol, clearAromaticFlags=True)
-    if kind == "pos":
+    if kind in ("pos", "posn"):
         rings = [r for r in mol.GetRingInfo().AtomRings() if len(r) in (5, 6)]
+        if kind == "posn":
+            rings = [r for r in rings if aromatic_n & set(r)]
         if not rings:
             return None
         ring = rng.choice(rings)
@@ -504,9 +523,11 @@ def generated_block(smi: str, kind: str, rng: random.Random):
         free = [
             i for i in ring if mol.GetAtomWithIdx(i).GetAtomicNum() == 6 and mol.GetAtomWithIdx(i).GetTotalNumHs() > 0
         ]
+        if kind == "posn":
+            free = [i for i in ring if i in aromatic_n] + (free if rng.random() < 0.5 else [])
         if len(free) < 2:
             return None
-        ends = rng.sample(free, rng.randint(2, min(4, len(free))))
+        ends = free if kind == "posn" else rng.sample(free, rng.randint(2, min(4, len(free))))
         rw = Chem.RWMol(mol)
         x = rw.AddAtom(Chem.Atom(rng.choice([6, 7, 8, 9, 17])))
         d = rw.AddAtom(Chem.Atom(0))
@@ -574,6 +595,58 @@ def generated_block(smi: str, kind: str, rng: random.Random):
     return "\n".join(lines)
 
 
+def v2000_block(block: str):
+    """The V3000 block as V2000 (RDKit's writer, `M  LIN` added from the
+    LINKNODE lines), or None when V2000 cannot say it: position variation,
+    link nodes starting at more than one repeat."""
+    if "ENDPTS" in block:
+        return None
+    mol = Chem.MolFromMolBlock(block, sanitize=False, removeHs=False)
+    if mol is None:
+        return None
+    links = []
+    if mol.HasProp("molFileLinkNodes"):
+        for spec in mol.GetProp("molFileLinkNodes").split("|"):
+            f = [int(x) for x in spec.split()]
+            if f[0] != 1 or f[2] != 2 or f[3] != f[5]:
+                return None
+            links.append(f"{f[3]:>4}{f[1]:>4}{f[4]:>4}{f[6]:>4}")
+        mol.ClearProp("molFileLinkNodes")
+    text = Chem.MolToMolBlock(mol, kekulize=False)
+    if "V2000" not in text:
+        return None
+    if links:
+        lin = f"M  LIN{len(links):>3}" + "".join(links)
+        text = text.replace("M  END", lin + "\nM  END")
+    return text
+
+
+def parent_smiles(block: str):
+    """RDKit's canonical SMILES of the molecule as drawn: the product with
+    every repeat unit and link node taken once."""
+    mol = Chem.MolFromMolBlock(block)
+    return canonical(Chem.MolToSmiles(mol)) if mol is not None else None
+
+
+def v2000_files(args):
+    """RDKit's V2000 test files with M  LIN or SRU S-groups."""
+    import re  # noqa: PLC0415
+
+    blocks, names = [], []
+    data = args.rdkit_src / "Code/GraphMol/FileParsers"
+    for path in sorted((data / "sgroup_test_data").glob("*.mol")):
+        text = path.read_text()
+        if "M  LIN" in text or re.search(r"M  STY.*SRU", text):
+            blocks.append(text)
+            names.append(path.name)
+    src = (data / "file_parsers_catch.cpp").read_text()
+    for k, b in enumerate(re.findall(r'R"CTAB\((.*?)\)CTAB"', src, re.S)):
+        if "V2000" in b and ("M  LIN" in b or re.search(r"M  STY.*SRU", b)):
+            blocks.append(b)
+            names.append(f"file_parsers_catch#{k}")
+    return blocks, names
+
+
 def item_enumerate(item, args, smiles=()):
     import re  # noqa: PLC0415
 
@@ -585,9 +658,19 @@ def item_enumerate(item, args, smiles=()):
         for k, b in enumerate(re.findall(r'R"CTAB\((.*?)\)CTAB"', src.read_text(), re.S)):
             blocks.append(b)
             names.append(f"enumerator_catch#{k}")
+    elif item == "enumerate_v2000":
+        blocks, names = v2000_files(args)
+        rng = random.Random(args.seed)
+        for s in smiles:
+            kind = rng.choice(["link", "sru", "sruhh"])
+            b = generated_block(s, kind, rng)
+            b = v2000_block(b) if b else None
+            if b:
+                blocks.append(b)
+                names.append(f"{kind}:{s}")
     else:
         rng = random.Random(args.seed)
-        kinds = ["pos", "link", "sru", "sruhh"]
+        kinds = ["pos", "posn", "link", "sru", "sruhh"]
         for s in smiles:
             kind = rng.choice(kinds)
             b = generated_block(s, kind, rng)
@@ -609,7 +692,8 @@ def item_enumerate(item, args, smiles=()):
         except Exception:  # noqa: BLE001
             perm_blocks.append(b)
     got2, _ = run_enumerate(args.zchem, perm_blocks)
-    compared = differ = z_fail = rd_fail = order_dep = produced = 0
+    compared = differ = z_fail = rd_fail = order_dep = produced = z_only = 0
+    parent = {"z": 0, "rd": 0}
     kinds_seen: dict[str, int] = {}
     for i, name in enumerate(names):
         w = want[i]
@@ -617,6 +701,9 @@ def item_enumerate(item, args, smiles=()):
             rd_fail += 1
             if w == "CRASH":
                 rows.append(f"{name}\tRDKIT_CRASH")
+            elif i not in failed and got[i]:
+                z_only += 1
+                rows.append(f"{name}\tRDKIT_{w}\tzchem {len(got[i])}")
             continue
         if i in failed:
             z_fail += 1
@@ -625,7 +712,8 @@ def item_enumerate(item, args, smiles=()):
         compared += 1
         produced += len(w)
         kind = name.split(":")[0]
-        kinds_seen[kind] = kinds_seen.get(kind, 0) + 1
+        if ":" in name:
+            kinds_seen[kind] = kinds_seen.get(kind, 0) + 1
         if got2[i] != got[i]:
             order_dep += 1
             rows.append(f"{name}\tORDER")
@@ -633,10 +721,22 @@ def item_enumerate(item, args, smiles=()):
             differ += 1
             only_z = sorted(set(got[i]) - set(w))
             only_r = sorted(set(w) - set(got[i]))
-            rows.append(f"{name}\t{len(got[i])}/{len(w)}\t{' '.join(only_z)}\t{' '.join(only_r)}")
+            # The product with every unit taken once is the molecule as
+            # drawn: the toolkit that lacks it got the stereo wrong.
+            lacks = ""
+            if ":" in name and kind != "pos" and kind != "posn":
+                drawn = parent_smiles(blocks[i])
+                if drawn in w and drawn not in got[i]:
+                    parent["z"] += 1
+                    lacks = "ZCHEM_LACKS_PARENT"
+                elif drawn in got[i] and drawn not in w:
+                    parent["rd"] += 1
+                    lacks = "RDKIT_LACKS_PARENT"
+            rows.append(f"{name}\t{len(got[i])}/{len(w)}\t{lacks}\t{' '.join(only_z)}\t{' '.join(only_r)}")
     return (
         f"{compared:9d}{differ:8d}{z_fail:8d}{rd_fail:8d}{order_dep:10d}  molecules {produced}"
-        + (f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})" if item == "enumerate_gen" else ""),
+        + f", parent lacking: zchem {parent['z']} rdkit {parent['rd']}, only zchem {z_only}"
+        + (f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})" if item != "enumerate_files" else ""),
         rows,
     )
 
@@ -688,7 +788,6 @@ def rd_enumerate_cx(cx: str):
     for m in bundle:
         try:
             m = Chem.Mol(m)
-            Chem.RemoveStereochemistry(m)
             Chem.SanitizeMol(m)
             out.append(canonical(Chem.MolToSmiles(m)))
         except Exception:  # noqa: BLE001
@@ -717,7 +816,7 @@ def rd_enumerate_cx_isolated(cx: str):
 
 def run_enumerate_cx(zchem: str, lines: list[str]):
     """zchem enumerate --smiles over the CXSMILES: per line the sorted
-    canonical SMILES (stereo stripped), and the failure messages."""
+    canonical SMILES, and the failure messages."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
         for cx in lines:
             fh.write(cx + "\n")
@@ -736,10 +835,6 @@ def run_enumerate_cx(zchem: str, lines: list[str]):
     got: list[list[str]] = [[] for _ in lines]
     for ln in proc.stdout.splitlines():
         smi, _, num = ln.split("\t")
-        m = Chem.MolFromSmiles(smi)
-        if m is not None:
-            Chem.RemoveStereochemistry(m)
-            smi = Chem.MolToSmiles(m)
         got[int(num) - 1].append(canonical(smi))
     failed: dict[int, str] = {}
     for ln in proc.stderr.splitlines():
@@ -748,17 +843,15 @@ def run_enumerate_cx(zchem: str, lines: list[str]):
     return [tuple(sorted(g)) for g in got], failed
 
 
-def item_enumerate_cx(item, args, smiles=()):
-    """zchem enumerate --smiles against RDKit's Enumerate on CXSMILES with
-    LN:, m: and Sg: fields: those of RDKit's tests, RDKit's CXSMILES of the
-    test Mol blocks (enumerate_cx_files) or of generated ones
-    (enumerate_cx_gen)."""
+def cx_lines(files: bool, args, smiles=()):
+    """CXSMILES with LN:, m: and Sg: fields: those of RDKit's tests and
+    RDKit's CXSMILES of its test Mol blocks (files), or of the generated
+    blocks; and their names."""
     import re  # noqa: PLC0415
 
-    rows: list[str] = []
     lines: list[str] = []
     names: list[str] = []
-    if item == "enumerate_cx_files":
+    if files:
         for rel in (
             "Code/GraphMol/MolEnumerator/enumerator_catch.cpp",
             "Code/GraphMol/SmilesParse/cxsmiles_test.cpp",
@@ -776,7 +869,7 @@ def item_enumerate_cx(item, args, smiles=()):
                         names.append(f"enumerator_catch#{k}")
     else:
         rng = random.Random(args.seed)
-        kinds = ["pos", "link", "sru", "sruhh"]
+        kinds = ["pos", "posn", "link", "sru", "sruhh"]
         for s in smiles:
             kind = rng.choice(kinds)
             b = generated_block(s, kind, rng)
@@ -784,15 +877,28 @@ def item_enumerate_cx(item, args, smiles=()):
             if cx:
                 lines.append(cx)
                 names.append(f"{kind}:{s}")
+    return lines, names
+
+
+def item_enumerate_cx(item, args, smiles=()):
+    """zchem enumerate --smiles against RDKit's Enumerate on CXSMILES with
+    LN:, m: and Sg: fields: those of RDKit's tests, RDKit's CXSMILES of the
+    test Mol blocks (enumerate_cx_files) or of generated ones
+    (enumerate_cx_gen)."""
+    rows: list[str] = []
+    lines, names = cx_lines(item == "enumerate_cx_files", args, smiles)
     want = [rd_enumerate_cx_isolated(cx) for cx in lines]
     got, failed = run_enumerate_cx(args.zchem, lines)
-    compared = differ = z_fail = rd_fail = produced = 0
+    compared = differ = z_fail = rd_fail = produced = z_only = 0
+    parent = {"z": 0, "rd": 0}
     kinds_seen: dict[str, int] = {}
     for i, name in enumerate(names):
         w = want[i]
         if w is None or w in ("SANITIZE", "CRASH"):
             rd_fail += 1
-            rows.append(f"{name}\tRDKIT_{w}\t{lines[i]}")
+            if i not in failed and got[i]:
+                z_only += 1
+            rows.append(f"{name}\tRDKIT_{w}\t{lines[i]}\tzchem {len(got[i])}")
             continue
         if i in failed:
             z_fail += 1
@@ -806,12 +912,104 @@ def item_enumerate_cx(item, args, smiles=()):
             differ += 1
             only_z = sorted(set(got[i]) - set(w))
             only_r = sorted(set(w) - set(got[i]))
-            rows.append(f"{name}\t{len(got[i])}/{len(w)}\t{lines[i]}\t{' '.join(only_z)}\t{' '.join(only_r)}")
+            lacks = ""
+            if ":" in name and kind not in ("pos", "posn"):
+                drawn = canonical(lines[i])
+                if drawn in w and drawn not in got[i]:
+                    parent["z"] += 1
+                    lacks = "ZCHEM_LACKS_PARENT"
+                elif drawn in got[i] and drawn not in w:
+                    parent["rd"] += 1
+                    lacks = "RDKIT_LACKS_PARENT"
+            rows.append(f"{name}\t{len(got[i])}/{len(w)}\t{lacks}\t{lines[i]}\t{' '.join(only_z)}\t{' '.join(only_r)}")
     return (
         f"{compared:9d}{differ:8d}{z_fail:8d}{rd_fail:8d}{0:10d}  molecules {produced}"
+        + f", parent lacking: zchem {parent['z']} rdkit {parent['rd']}, only zchem {z_only}"
         + (f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})" if item == "enumerate_cx_gen" else ""),
         rows,
     )
+
+
+def flat(products) -> tuple[str, ...]:
+    """The products without stereo, as a sorted tuple."""
+    out = set()
+    for smi in products:
+        m = Chem.MolFromSmiles(smi)
+        if m is None:
+            out.add("ERR")
+            continue
+        Chem.RemoveStereochemistry(m)
+        out.add(canonical(Chem.MolToSmiles(m)))
+    return tuple(sorted(out))
+
+
+def item_cx_roundtrip(args, smiles=()):
+    """RDKit's CXSMILES with LN:, m: and Sg: fields (both sets of
+    enumerate_cx_*) read and written by `zchem convert --cx`, canonical and
+    in input order, then read back by RDKit. `mol`: RDKit's molecule of
+    zchem's text differs from that of the input (canonical SMILES with
+    stereo); `features`: RDKit's Enumerate of zchem's text differs from its
+    Enumerate of the input (products compared without stereo, since RDKit's
+    stereo in them depends on the atom order); `stereo`: the same with
+    stereo, informational; `fields`: zchem dropped a field kind the input
+    had."""
+    rows: list[str] = []
+    lines, names = cx_lines(True, args)
+    more, more_names = cx_lines(False, args, smiles)
+    lines += more
+    names += more_names
+    want = [rd_enumerate_cx_isolated(cx) for cx in lines]
+    out = []
+    for mode in ([], ["--no-canonical"]):
+        with tempfile.NamedTemporaryFile("w", suffix=".smi", delete=False) as fh:
+            for k, cx in enumerate(lines):
+                fh.write(f"{cx}\tL{k}\n")
+            tmp = fh.name
+        try:
+            proc = subprocess.run(
+                [args.zchem, "convert", "--cx", *mode, *DIALECT, tmp], capture_output=True, text=True, check=False
+            )
+        finally:
+            Path(tmp).unlink()
+        texts: dict[int, str] = {}
+        for ln in proc.stdout.splitlines():
+            text, _, tag = ln.rpartition("\t")
+            texts[int(tag[1:])] = text
+        out.append(texts)
+    summary = []
+    for mode, texts in zip(("canonical", "input_order"), out, strict=True):
+        compared = z_fail = rd_fail = mol = features = stereo = fields = 0
+        for i, name in enumerate(names):
+            w = want[i]
+            if w is None or w in ("SANITIZE", "CRASH"):
+                rd_fail += 1
+                continue
+            if i not in texts:
+                z_fail += 1
+                rows.append(f"{mode}\t{name}\tZFAIL\t{lines[i]}")
+                continue
+            compared += 1
+            text = texts[i]
+            if canonical(text) != canonical(lines[i]):
+                mol += 1
+                rows.append(f"{mode}\t{name}\tMOL\t{lines[i]}\t{text}")
+            for f in ("LN:", "m:", "Sg:n"):
+                if f in lines[i] and f not in text:
+                    fields += 1
+                    rows.append(f"{mode}\t{name}\tFIELDS\t{lines[i]}\t{text}")
+                    break
+            back = rd_enumerate_cx_isolated(text)
+            if not isinstance(back, tuple) or flat(back) != flat(w):
+                features += 1
+                rows.append(f"{mode}\t{name}\tFEATURES\t{lines[i]}\t{text}\t{back}\t{w}")
+            elif back != w:
+                stereo += 1
+                rows.append(f"{mode}\t{name}\tSTEREO\t{lines[i]}\t{text}")
+        summary.append(
+            f"{mode} compared {compared} z_fail {z_fail} rd_fail {rd_fail} mol {mol} features {features} "
+            f"fields {fields} stereo {stereo}"
+        )
+    return "  " + "; ".join(summary), rows
 
 
 def main() -> None:
@@ -852,6 +1050,8 @@ def main() -> None:
                 summary, rows = item_brics_build(smiles, depth, item == "brics_build_partial", args, pool)
             elif item.startswith("molzip"):
                 summary, rows = item_molzip(smiles, item.split("_")[1], args, pool)
+            elif item == "cx_roundtrip":
+                summary, rows = item_cx_roundtrip(args, smiles)
             elif item.startswith("enumerate_cx"):
                 summary, rows = item_enumerate_cx(item, args, smiles)
             else:

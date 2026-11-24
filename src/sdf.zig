@@ -20,10 +20,14 @@ pub const Record = struct {
     /// First line of the Molfile.
     name: []const u8,
     fields: []const Field,
+    /// Position variation, link nodes and repeat units of the Molfile, for
+    /// the atoms and bonds of `mol` (`molfile.Features`).
+    features: molfile.Features = .{},
     arena: std.heap.ArenaAllocator,
 
     pub fn deinit(self: *Record) void {
         self.mol.deinit();
+        self.features.deinit(self.arena.child_allocator);
         self.arena.deinit();
         self.* = undefined;
     }
@@ -168,7 +172,8 @@ pub const Reader = struct {
         };
         defer self.allocator.free(raw.wedges);
         errdefer raw.mol.deinit();
-        try molfile.perceive(self.allocator, &raw, .{
+        errdefer raw.features.deinit(self.allocator);
+        try molfile.perceiveWithFeatures(self.allocator, &raw, .{
             .sanitize = self.options.sanitize,
             .remove_hs = self.options.remove_hs,
             .diagnostic = &self.diagnostic,
@@ -178,7 +183,7 @@ pub const Reader = struct {
         errdefer arena.deinit();
         const name = try arena.allocator().dupe(u8, raw.name);
         const fields = try parseFields(arena.allocator(), text[raw.end..]);
-        return .{ .mol = raw.mol, .name = name, .fields = fields, .arena = arena };
+        return .{ .mol = raw.mol, .name = name, .fields = fields, .features = raw.features, .arena = arena };
     }
 };
 

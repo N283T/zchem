@@ -55,6 +55,9 @@ pub const Options = struct {
     dialect: Dialect = .opensmiles,
     /// Filled in when parsing fails.
     diagnostic: ?*Diagnostic = null,
+    /// Receives the ring-closure bonds, in the order they are made (the
+    /// numbering RDKit gives bonds puts them after all others).
+    ring_closures: ?*std.ArrayList(BondIdx) = null,
 };
 
 /// Neighbour sequence of an atom carrying a chiral mark.
@@ -88,6 +91,7 @@ const Parser = struct {
     mol: *Mol,
     diag: ?*Diagnostic,
     dialect: Dialect = .opensmiles,
+    ring_closures: ?*std.ArrayList(BondIdx) = null,
 
     prev: ?AtomIdx = null,
     pending_order: ?BondOrder = null,
@@ -475,6 +479,7 @@ const Parser = struct {
                 try self.mol.addBond(atom, open.atom, order)
             else
                 try self.mol.addBond(open.atom, atom, order);
+            if (self.ring_closures) |list| try list.append(self.allocator, bi);
             // A direction written at the closing atom reads closing -> opening,
             // so it is flipped for the stored opening -> closing bond.
             const closing_dir: BondDir = switch (pb.dir) {
@@ -590,6 +595,7 @@ pub fn parseRawOptions(allocator: Allocator, smiles: []const u8, options: Option
         .mol = &mol,
         .diag = options.diagnostic,
         .dialect = options.dialect,
+        .ring_closures = options.ring_closures,
     };
     defer parser.deinit();
     try parser.run();

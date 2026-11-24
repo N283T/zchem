@@ -292,6 +292,8 @@ pub const commands = [_]Entry{
         \\back. SD data fields are kept from SD to SD and dropped otherwise.
         \\Enhanced stereo groups travel both ways (CXSMILES with --cx on output,
         \\V3000 collections in SD files, which a molecule with groups forces).
+        \\So do link nodes, position variation and repeat units from SD files
+        \\and CXSMILES (LN:, m: and Sg:n fields with --cx on SMILES output).
         \\Molecules read from SMILES have no coordinates unless CXSMILES gives
         \\them; for SD output the others are
         \\drawn in 2D, with wedge bonds for their stereocentres. Stereo that the
