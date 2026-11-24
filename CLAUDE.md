@@ -554,9 +554,14 @@ and excerpts); read the diff afterwards.
   embedding as the substructure grows; molecules renumbered by canonical
   rank first, so the answer does not depend on input order
 - `src/rascal.zig`, `src/fraggle.zig`, `src/substruct_library.zig`,
-  `src/cli_rascal.zig` — RASCAL MCES (RDKit's `RascalMCES`), Fraggle
-  similarity, the substructure library, and `zchem rascal`, `fraggle`,
-  `sublib`; `scripts/compare_rascal.py` is their differential test
+  `src/cli_rascal.zig` — RASCAL MCES (RDKit's `RascalMCES`; ring SMILES
+  through `fingerprint_mhfp_smiles.zig`, `EquivalentAtoms`, equivalent
+  bond pruning, `mcesMol`), Fraggle similarity, the substructure library,
+  and `zchem rascal`, `fraggle`, `sublib`; `src/rascal_cluster.zig` —
+  `RascalCluster` and `RascalButinaCluster` (`cluster`, `butinaCluster`,
+  `proximityEdges`; `zchem rascal-cluster [--butina|--graph]`);
+  `scripts/compare_rascal.py` is their differential test (part d the
+  clusterings)
 - `scripts/compare_mcs.py` — differential test of `zchem mcs` against
   `FindMCS` on pairs and sets of CCD molecules under several options
 - `src/fragment.zig` — `fragmentOnBonds` (RDKit `FragmentOnBonds`: cut
@@ -1200,6 +1205,24 @@ molecule shares no bond). Details in `work/mcs.COMBO.tsv`. RDKit
 looks at its timeout only between seeds, so the script kills a run at
 twice `--rdkit-timeout` and counts it as `rd_cancel`; with `--rdkit-timeout
 20` the whole run takes about forty minutes, almost all of it RDKit.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_rascal.py work/ccd_openeye.smi --cluster-sets 30 --cluster-size 40
+```
+
+RASCAL MCES (part a, 300 pairs, every option set including
+`equivalent_atoms` and `equiv_bond_pruning`), Fraggle (b), the substructure
+library (c) and `RascalCluster`/`RascalButinaCluster` (d); about half an
+hour, most of it RDKit. In part a `differ` must only hold the one `default`
+pair whose tie between equal MCESs zchem breaks differently even in RDKit's
+bond order, and `bonds_dependent_without_canonical` the 6 `max_frag_sep2`
+pairs (RDKit's own order dependence); `tie choice` lines are information.
+In part d `threads_differ` must stay at 0 and `differ` at 2 or less for
+the fuzzy clusters (MCES molecules cut through an aromatic system, whose
+Kekule form is not RDKit's), 0 for Butina's; `MCES tie choice`
+and `order (info)` are explained under "RASCAL clustering" in
+`docs/rdkit-differences.md`.
 
 ```bash
 zig build -Doptimize=ReleaseSafe

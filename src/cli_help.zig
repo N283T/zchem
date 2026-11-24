@@ -156,7 +156,8 @@ const overview_rules =
     \\                      status are the same for any N.
     \\Commands that need all molecules at once (pick, cluster, mcs, rgd,
     \\network) cannot split the lines over threads and have no --threads;
-    \\index build, sublib build and the dataset commands have their own.
+    \\index build, sublib build, rascal-cluster and the dataset commands have
+    \\their own.
     \\scaffold-tree --tree and ifg --table take it and fold the molecules into
     \\their summary in input order; convert, depict, rascal, fraggle, formula
     \\and adducts take it with the limits their help gives. Commands without
@@ -494,6 +495,7 @@ pub const commands = [_]Entry{
     .{ .name = "index", .group = .search, .synopsis = "zchem index COMMAND [options] FILE.zfp", .summary = "Fingerprint index files: build, info, search, dump" },
     .{ .name = "sublib", .group = .search, .synopsis = "zchem sublib build|search ...", .summary = "Substructure library (RDKit's SubstructLibrary): build, search" },
     .{ .name = "rascal", .group = .search, .synopsis = "zchem rascal [options] FILE.smi", .summary = "Maximum common edge subgraph of pairs of molecules (RASCAL)" },
+    .{ .name = "rascal-cluster", .group = .search, .synopsis = "zchem rascal-cluster [options] FILE.smi", .summary = "Clusters by maximum common edge subgraphs (RASCAL)" },
     .{ .name = "fraggle", .group = .search, .synopsis = "zchem fraggle [options] FILE.smi", .summary = "Fraggle similarity of pairs of molecules" },
     // Descriptors, properties and filters
     .{

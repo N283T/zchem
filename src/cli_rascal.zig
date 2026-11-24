@@ -37,6 +37,9 @@ pub const rascal_usage =
     \\  --ignore-bond-orders       Any bond matches any bond
     \\  --atom-aromaticity         Aromatic and aliphatic atoms differ
     \\  --min-clique-size N        Minimum bonds, instead of the threshold
+    \\  --equivalent-atoms 'S ...' Space-separated SMARTS, each a class of
+    \\                             atoms that match each other (at most 9)
+    \\  --equiv-bond-pruning       Skip symmetry-equivalent first bond pairs
     \\  --max-pairs N              Largest modular product (default 1000)
     \\  --return-empty             A row (no matches) for pairs under threshold
     \\  --max-steps N              Stop a search after N steps (0: no limit)
@@ -164,6 +167,7 @@ fn runRascal(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writ
     var input: ?[]const u8 = null;
     var time_limit: f64 = 60;
     var threads: usize = 1;
+    var equivalent_text: ?[]const u8 = null;
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
@@ -195,6 +199,10 @@ fn runRascal(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writ
             options.min_clique_size = try a.int(u32, arg);
         } else if (std.mem.eql(u8, arg, "--max-pairs")) {
             options.max_bond_match_pairs = try a.int(u32, arg);
+        } else if (std.mem.eql(u8, arg, "--equivalent-atoms")) {
+            equivalent_text = try a.value(arg);
+        } else if (std.mem.eql(u8, arg, "--equiv-bond-pruning")) {
+            options.do_equiv_bond_pruning = true;
         } else if (std.mem.eql(u8, arg, "--return-empty")) {
             options.return_empty_mces = true;
         } else if (std.mem.eql(u8, arg, "--max-steps")) {
@@ -215,6 +223,9 @@ fn runRascal(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writ
         }
     }
     const gpa = init.gpa;
+    var equivalent = try compileEquivalent(gpa, a, equivalent_text);
+    defer if (equivalent) |*e| e.deinit();
+    if (equivalent) |*e| options.equivalent_atoms = e;
     const text = try readInput(init.io, gpa, input, a);
     defer gpa.free(text);
     const read = try readPairs(gpa, text, stderr, "rascal");
@@ -226,6 +237,15 @@ fn runRascal(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writ
     const job: RascalJob = .{ .pairs = read.pairs, .options = options, .dialect = dialect, .time_limit = time_limit, .io = init.io };
     const failed = read.bad + try runner.run(read.pairs.len, out, stderr, &job, RascalJob.body);
     return if (failed > 0) 2 else 0;
+}
+
+fn compileEquivalent(gpa: Allocator, a: *Args, text: ?[]const u8) !?rascal.EquivalentAtoms {
+    const t = text orelse return null;
+    return rascal.EquivalentAtoms.compile(gpa, t, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.TooManyClasses => return a.fail("--equivalent-atoms: at most 9 classes", .{}),
+        error.InvalidSmarts => return a.fail("--equivalent-atoms: invalid SMARTS in '{s}'", .{t}),
+    };
 }
 
 fn parsePair(allocator: Allocator, command: []const u8, pair: Pair, dialect: zchem.smiles_parser.Dialect, log: *Io.Writer) !?[2]zchem.Mol {
@@ -290,6 +310,171 @@ fn writePairs(out: *Io.Writer, pairs: []const [2]u32) !void {
         if (i > 0) try out.writeByte(',');
         try out.print("{d}-{d}", .{ p[0], p[1] });
     }
+}
+
+// ---------------------------------------------------------------------
+// rascal-cluster
+
+pub const rascal_cluster_usage =
+    \\Usage: zchem rascal-cluster [options] FILE.smi
+    \\
+    \\Clusters of molecules by their maximum common edge subgraphs: RDKit's
+    \\rdRascalMCES.RascalCluster (fuzzy clusters: a molecule can be in several)
+    \\or, with --butina, RascalButinaCluster (each molecule in one cluster).
+    \\FILE has one SMILES per line ("-" is standard input); text after it is
+    \\ignored. One line is written per cluster: the line numbers of its
+    \\members, separated by spaces, largest cluster first. Fuzzy clusters list
+    \\their members by decreasing mean similarity to the others, and the last
+    \\line lists the molecules with no neighbour (empty when there are none);
+    \\Butina clusters start with their centroid. The MCES of every pair is
+    \\searched, so the time grows with the square of the number of molecules.
+    \\Lines that do not parse are reported on standard error and left out
+    \\(exit status 2).
+    \\  --butina                   Butina clusters instead of fuzzy ones
+    \\  --graph                    Write the proximity graph both start from
+    \\                             instead: a header, then the line numbers of
+    \\                             each pair of neighbours and the similarity
+    \\                             of their MCES
+    \\  --cutoff T                 Similarity of neighbours (default 0.7)
+    \\  --a X                      Penalty per extra MCES fragment (default 0.05)
+    \\  --b X                      Weight of bonds over atoms (default 2)
+    \\  --min-frag-size N          Bonds a fragment needs to count (default 3)
+    \\  --min-intra-cluster-sim X  Sub-cluster threshold (default 0.9)
+    \\  --cluster-merge-sim X      Shared fraction to merge clusters (default 0.6)
+    \\  --max-num-frags N          Fragments kept of each MCES (default 2)
+    \\  --max-steps N              Stop a search after N steps (0: no limit)
+    \\  --time-limit S             Stop a search after S seconds (default 60, as
+    \\                             RDKit; 0: no limit)
+    \\  --canonical                Search in canonical atom order
+    \\  --smiles-dialect D         opensmiles (default) or rdkit
+    \\  --threads N                Search pairs on N threads (0: one per CPU;
+    \\                             default 1); the output is the same for any
+    \\                             N unless a search reaches --time-limit
+    \\
+;
+
+pub fn rascalClusterCommand(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
+    for (args) |arg| if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+        try stdout.writeAll(rascal_cluster_usage);
+        return 0;
+    };
+    var a: Args = .{ .args = args, .stderr = stderr, .command = "rascal-cluster" };
+    return wrap(&a, runRascalCluster(init, &a, stdout, stderr));
+}
+
+var search_time_limit: f64 = 0;
+
+/// `ClusterOptions.search_started`: the deadline of the search the thread
+/// starts.
+fn startSearchClock() void {
+    const io = clock_io orelse return;
+    deadline_ns = Io.Timestamp.now(io, .awake).nanoseconds + @as(i96, @intFromFloat(search_time_limit * 1e9));
+}
+
+fn runRascalCluster(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writer) !u8 {
+    var options: zchem.rascal_cluster.Options = .{};
+    var dialect: zchem.smiles_parser.Dialect = .opensmiles;
+    var input: ?[]const u8 = null;
+    var time_limit: f64 = 60;
+    var threads: usize = 1;
+    var butina = false;
+    var graph = false;
+    while (a.next < a.args.len) {
+        const arg = a.args[a.next];
+        a.next += 1;
+        if (std.mem.eql(u8, arg, "--butina")) {
+            butina = true;
+        } else if (std.mem.eql(u8, arg, "--graph")) {
+            graph = true;
+        } else if (std.mem.eql(u8, arg, "--cutoff")) {
+            options.similarity_cutoff = try a.float(arg);
+        } else if (std.mem.eql(u8, arg, "--a")) {
+            options.a = try a.float(arg);
+        } else if (std.mem.eql(u8, arg, "--b")) {
+            options.b = try a.float(arg);
+        } else if (std.mem.eql(u8, arg, "--min-frag-size")) {
+            options.min_frag_size = try a.int(u32, arg);
+        } else if (std.mem.eql(u8, arg, "--min-intra-cluster-sim")) {
+            options.min_intra_cluster_sim = try a.float(arg);
+        } else if (std.mem.eql(u8, arg, "--cluster-merge-sim")) {
+            options.cluster_merge_sim = try a.float(arg);
+        } else if (std.mem.eql(u8, arg, "--max-num-frags")) {
+            options.max_num_frags = try a.int(u32, arg);
+        } else if (std.mem.eql(u8, arg, "--max-steps")) {
+            options.search.max_steps = try a.int(u64, arg);
+        } else if (std.mem.eql(u8, arg, "--time-limit")) {
+            time_limit = try a.float(arg);
+        } else if (std.mem.eql(u8, arg, "--canonical")) {
+            options.search.canonical_order = true;
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            threads = try a.int(usize, arg);
+        } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
+            dialect = try a.dialect(arg);
+        } else if (arg.len > 1 and arg[0] == '-') {
+            return a.fail("unknown option '{s}'", .{arg});
+        } else {
+            if (input != null) return a.fail("more than one input file", .{});
+            input = arg;
+        }
+    }
+    const gpa = init.gpa;
+    const text = try readInput(init.io, gpa, input, a);
+    defer gpa.free(text);
+
+    var mols: std.ArrayList(zchem.Mol) = .empty;
+    defer {
+        for (mols.items) |*m| m.deinit();
+        mols.deinit(gpa);
+    }
+    var line_numbers: std.ArrayList(usize) = .empty;
+    defer line_numbers.deinit(gpa);
+    var failed: usize = 0;
+    var line_no: usize = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        line_no += 1;
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0) continue;
+        var fields = std.mem.tokenizeAny(u8, line, " \t");
+        const smiles = fields.next() orelse continue;
+        const mol = zchem.parseSmiles(gpa, smiles, .{ .smiles_dialect = dialect }) catch |err| {
+            try stderr.print("zchem rascal-cluster: line {d}: cannot parse '{s}': {t}\n", .{ line_no, smiles, err });
+            failed += 1;
+            continue;
+        };
+        try mols.append(gpa, mol);
+        try line_numbers.append(gpa, line_no);
+    }
+
+    clock_io = init.io;
+    search_time_limit = time_limit;
+    if (time_limit > 0) {
+        options.interrupt_requested = deadlinePassed;
+        options.search_started = startSearchClock;
+    }
+    var pool = try zchem.parallel.Pool.init(gpa, init.io, threads);
+    defer pool.deinit();
+    const pool_ptr: ?*zchem.parallel.Pool = if (pool.threadCount() > 1) &pool else null;
+    if (graph) {
+        const edges = try zchem.rascal_cluster.proximityEdges(gpa, mols.items, options, pool_ptr);
+        defer gpa.free(edges);
+        try out.writeAll("first\tsecond\tsimilarity\n");
+        for (edges) |e| try out.print("{d}\t{d}\t{d:.6}\n", .{ line_numbers.items[e.i], line_numbers.items[e.j], e.sim });
+        return if (failed > 0) 2 else 0;
+    }
+    var clusters = if (butina)
+        try zchem.rascal_cluster.butinaCluster(gpa, mols.items, options, pool_ptr)
+    else
+        try zchem.rascal_cluster.cluster(gpa, mols.items, options, pool_ptr);
+    defer clusters.deinit();
+    for (clusters.items) |c| {
+        for (c, 0..) |member, k| {
+            if (k > 0) try out.writeByte(' ');
+            try out.print("{d}", .{line_numbers.items[member]});
+        }
+        try out.writeByte('\n');
+    }
+    return if (failed > 0) 2 else 0;
 }
 
 // ---------------------------------------------------------------------

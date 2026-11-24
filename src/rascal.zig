@@ -32,10 +32,11 @@
 //! `ring_matches_ring_only`, `complete_smallest_rings`,
 //! `exact_connections_match`, `single_largest_frag`, `min_frag_size`,
 //! `max_frag_separation`, `all_best_mcess`, `ignore_bond_orders`,
-//! `ignore_atom_aromaticity`, `min_clique_size`. The search is bounded by
+//! `ignore_atom_aromaticity`, `min_clique_size`, `equivalent_atoms`
+//! (`EquivalentAtoms`), `do_equiv_bond_pruning`. The search is bounded by
 //! `max_steps` and `interrupt` instead of a timeout in seconds; a
-//! cut-short result says so (`Result.timed_out`). RDKit's
-//! `equivalentAtoms` and `doEquivBondPruning` are not available.
+//! cut-short result says so (`Result.timed_out`). Clustering by MCES
+//! (`RascalCluster`, `RascalButinaCluster`) is in `rascal_cluster.zig`.
 //! Differences from RDKit are in `docs/rdkit-differences.md` ("RASCAL").
 
 const std = @import("std");
@@ -43,8 +44,12 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const rings_mod = @import("rings.zig");
 const canon = @import("canon.zig");
+const graph = @import("graph.zig");
+const kekulize_mod = @import("kekulize.zig");
+const sanitize_mod = @import("sanitize.zig");
 const smarts_mod = @import("smarts.zig");
-const smiles_writer = @import("smiles_writer.zig");
+const mhfp = @import("fingerprint_mhfp.zig");
+const mhfp_smiles = @import("fingerprint_mhfp_smiles.zig");
 const substructure = @import("substructure.zig");
 
 const Mol = mol_mod.Mol;
@@ -95,6 +100,91 @@ pub const Options = struct {
     /// Renumber the atoms by canonical rank first, so the result does not
     /// depend on the order the molecules were written in.
     canonical_order: bool = false,
+    /// Classes of atoms that match each other whatever their elements
+    /// (RDKit's `equivalentAtoms`), compiled by `EquivalentAtoms.compile`.
+    equivalent_atoms: ?*const EquivalentAtoms = null,
+    /// Skip a first bond pair whose two bonds are each symmetry-equivalent
+    /// to those of a first pair already explored (RDKit's
+    /// `doEquivBondPruning`). Only the search order changes: the size of
+    /// the MCES does not, which of several equal ones is returned can.
+    do_equiv_bond_pruning: bool = false,
+};
+
+/// RDKit's `RascalOptions::equivalentAtoms`: a space-separated list of up to
+/// nine SMARTS, each a class of atoms that match each other (`[F,Cl,Br,I]`
+/// makes the halogens interchangeable). The atoms each pattern matches are
+/// given the atomic number 110 for the first class, 111 for the second and
+/// so on (`assignEquivalentAtoms`), on copies of the molecules, before
+/// anything else is computed; a later pattern does not match atoms an
+/// earlier one took. In the SMARTS of a result such an atom is written as
+/// a recursive SMARTS of its class.
+pub const EquivalentAtoms = struct {
+    allocator: Allocator,
+    classes: []Class,
+
+    pub const Class = struct {
+        smarts: []const u8,
+        query: @import("query.zig").Query,
+    };
+
+    pub const Error = error{ TooManyClasses, InvalidSmarts } || Allocator.Error;
+
+    /// `diag` receives the parse position of an invalid pattern.
+    pub fn compile(allocator: Allocator, text: []const u8, diag: ?*smarts_mod.Diagnostic) Error!EquivalentAtoms {
+        var classes: std.ArrayList(Class) = .empty;
+        errdefer {
+            for (classes.items) |*c| {
+                c.query.deinit();
+                allocator.free(c.smarts);
+            }
+            classes.deinit(allocator);
+        }
+        var it = std.mem.tokenizeScalar(u8, text, ' ');
+        while (it.next()) |smt| {
+            if (classes.items.len == 9) return error.TooManyClasses;
+            var query = smarts_mod.parse(allocator, smt, diag) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.InvalidSmarts,
+            };
+            errdefer query.deinit();
+            const copy = try allocator.dupe(u8, smt);
+            errdefer allocator.free(copy);
+            try classes.append(allocator, .{ .smarts = copy, .query = query });
+        }
+        return .{ .allocator = allocator, .classes = try classes.toOwnedSlice(allocator) };
+    }
+
+    pub fn deinit(self: *EquivalentAtoms) void {
+        for (self.classes) |*c| {
+            c.query.deinit();
+            self.allocator.free(c.smarts);
+        }
+        self.allocator.free(self.classes);
+        self.* = undefined;
+    }
+
+    /// The SMARTS of the class an atomic number stands for, or null.
+    fn classOf(self: *const EquivalentAtoms, z: u8) ?[]const u8 {
+        if (z < first_class_z or z - first_class_z >= self.classes.len) return null;
+        return self.classes[z - first_class_z].smarts;
+    }
+
+    /// `assignEquivalentAtoms` on a copy of `mol`.
+    fn apply(self: *const EquivalentAtoms, gpa: Allocator, mol: *const Mol) Allocator.Error!Mol {
+        var copy = try mol.clone(gpa);
+        errdefer copy.deinit();
+        for (self.classes, 0..) |*c, k| {
+            var matches = try substructure.allMatches(gpa, &copy, &c.query, .{});
+            defer matches.deinit();
+            const z: u8 = @intCast(first_class_z + k);
+            for (0..matches.len()) |m| {
+                for (matches.get(m)) |a| copy.atoms.items[a].atomic_num = z;
+            }
+        }
+        return copy;
+    }
+
+    const first_class_z = 110;
 };
 
 /// One MCES. `bond_matches` and `atom_matches` are pairs (index in the first
@@ -129,7 +219,7 @@ pub const Results = struct {
     }
 };
 
-const Pair = [2]u32;
+pub const Pair = [2]u32;
 
 // ---------------------------------------------------------------------
 // Linear assignment (RDKit uses scipy's; any optimal solver gives the same
@@ -225,7 +315,7 @@ const Side = struct {
     dist: ?[]u16 = null,
     /// Rings of each bond, as indices into `info.bond_rings`.
     bond_rings: [][]u32 = &.{},
-    /// Canonical SMILES of each ring's atoms (hydrogens ignored).
+    /// RDKit's SMILES of each ring (`ringSmiles`).
     ring_keys: [][]const u8 = &.{},
 
     fn init(mol: *Mol) Allocator.Error!Side {
@@ -291,115 +381,92 @@ const Side = struct {
             counts[b] += 1;
         };
         self.ring_keys = try arena.alloc([]const u8, info.atom_rings.len);
-        for (info.atom_rings, 0..) |atoms, r| {
-            self.ring_keys[r] = try ringKey(arena, self.mol, atoms);
-        }
+        for (self.ring_keys, 0..) |*key, r| key.* = try ringSmiles(arena, self.mol, r);
     }
 };
 
-/// The text of the ring made of `atoms` and the bonds between them, the way
-/// RDKit's ring SMILES works: the atoms are ranked with their hydrogen counts
-/// from the whole molecule, which decides where the text starts, and the
-/// counts are then left out of the text. A symmetric ring (benzene,
-/// cyclohexane) reads the same whatever sits on it; a ring with a hetero
-/// atom reads differently when its substituents are in other places. On
-/// neutral aromatic nitrogen and phosphorus the hydrogen is dropped before
-/// ranking, as RDKit's regex removes `[nH]`: an N-substituted pyrrole ring
-/// equals the plain one. Stereo is left out.
-fn ringKey(arena: Allocator, mol: *const Mol, atoms: []const mol_mod.AtomIdx) Allocator.Error![]const u8 {
-    var sub = Mol.init(arena);
-    defer sub.deinit();
-    const map = try arena.alloc(u32, mol.numAtoms());
-    defer arena.free(map);
-    @memset(map, std.math.maxInt(u32));
-    for (atoms) |a| {
-        const src = mol.atoms.items[a];
-        map[a] = try sub.addAtom(.{
-            .atomic_num = src.atomic_num,
-            .formal_charge = src.formal_charge,
-            .isotope = src.isotope,
-            .is_aromatic = src.is_aromatic,
-            .no_implicit = true,
-            .explicit_hs = if (src.is_aromatic and (src.atomic_num == 7 or src.atomic_num == 15) and src.formal_charge == 0) 0 else src.totalHs(),
-        });
+/// RDKit's `extractRings` and the regular expression `buildPairs` applies
+/// to its strings: the canonical SMILES of the molecule with every atom
+/// outside ring `r` that ends a bond removed (atoms without bonds stay, as
+/// fragments of their own), with `[nH]` and `[pH]` then written `n` and
+/// `p`, so that an N-substituted pyrrole ring equals the plain one.
+///
+/// RDKit removes the atoms from a copy that it does not sanitize again, and
+/// its SMILES writer recomputes the implicit hydrogens of the copy
+/// (`updatePropertyCache(false)`): an atom that lost a substituent gets a
+/// hydrogen in its place, unless it is a bracket atom (`noImplicit`), which
+/// keeps the hydrogen count it was written with. The writer's stereo
+/// clean-up drops every tetrahedral mark of the ring, and with it a lone
+/// bracket hydrogen on an uncharged, non-aromatic atom
+/// (`fingerprint_mhfp.unmarkHydrogen`). The text is RDKit's canonical
+/// SMILES (`fingerprint_mhfp_smiles`, a port of its ranking and writer), so
+/// two rings are equal exactly when RDKit finds them equal. One difference:
+/// the E/Z marks of double bonds in rings of eight or more atoms are
+/// written for every such bond (`fingerprint_mhfp.copyRingStereo`), where
+/// RDKit keeps only those whose reference atoms, taken from the `/` and `\`
+/// of the input, lie in the ring.
+fn ringSmiles(arena: Allocator, mol: *Mol, r: usize) Allocator.Error![]const u8 {
+    const info = try mol.ringInfo();
+    const n = mol.numAtoms();
+    const in_ring = try arena.alloc(bool, n);
+    @memset(in_ring, false);
+    for (info.atom_rings[r]) |a| in_ring[a] = true;
+
+    var ring = Mol.init(arena);
+    const map = try arena.alloc(?mol_mod.AtomIdx, n);
+    @memset(map, null);
+    var parts: std.ArrayList([]const u8) = .empty;
+    for (mol.atoms.items, 0..) |src, i| {
+        const lone = mol.degree(@intCast(i)) == 0;
+        if (!in_ring[i] and !lone) continue;
+        var copy = src;
+        copy.explicit_valence = -1;
+        copy.implicit_hs = -1;
+        copy.chiral_tag = .none;
+        mhfp.unmarkHydrogen(&copy);
+        if (in_ring[i]) {
+            map[i] = try ring.addAtom(copy);
+        } else {
+            var single = Mol.init(arena);
+            _ = try single.addAtom(copy);
+            var text: std.ArrayList(u8) = .empty;
+            try mhfp_smiles.write(arena, &single, null, true, &text);
+            try parts.append(arena, text.items);
+        }
     }
     for (mol.bonds.items) |b| {
-        if (map[b.begin] == std.math.maxInt(u32) or map[b.end] == std.math.maxInt(u32)) continue;
-        const bi = try sub.addBond(map[b.begin], map[b.end], b.order);
-        sub.bonds.items[bi].is_aromatic = b.is_aromatic;
+        const x = map[b.begin] orelse continue;
+        const y = map[b.end] orelse continue;
+        const bi = try ring.addBond(x, y, b.order);
+        ring.bonds.items[bi].is_aromatic = b.is_aromatic;
     }
-    const ranked = try smiles_writer.writeWithOrder(arena, &sub, .{ .isomeric = false });
-
-    // The same atoms numbered in the order they were written, no hydrogens,
-    // written as they come.
-    var again = Mol.init(arena);
-    defer again.deinit();
-    const new_index = try arena.alloc(u32, sub.numAtoms());
-    defer arena.free(new_index);
-    for (ranked.atom_order, 0..) |old, i| {
-        const src = sub.atoms.items[old];
-        new_index[old] = try again.addAtom(.{
-            .atomic_num = src.atomic_num,
-            .formal_charge = src.formal_charge,
-            .isotope = src.isotope,
-            .is_aromatic = src.is_aromatic,
-            .no_implicit = true,
-        });
-        std.debug.assert(new_index[old] == i);
-    }
-    for (sub.bonds.items) |b| {
-        const bi = try again.addBond(new_index[b.begin], new_index[b.end], b.order);
-        again.bonds.items[bi].is_aromatic = b.is_aromatic;
-    }
-    const text = try smiles_writer.write(arena, &again, .{ .isomeric = false, .canonical = false });
-    return hideHydrogens(arena, text);
-}
-
-/// The text without the hydrogen counts of bracket atoms (`[cH]` and `[c]`
-/// become `c`): the counts decided the order the atoms were written in, but
-/// RDKit's ring text does not show them, so rings of the same shape written
-/// the same way are equal whatever sits on their atoms.
-fn hideHydrogens(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    mhfp.copyRingStereo(mol, &ring, info.bond_rings[r], map);
+    var text: std.ArrayList(u8) = .empty;
+    try mhfp_smiles.write(arena, &ring, null, true, &text);
+    try parts.append(arena, text.items);
+    // Canonical SMILES list their fragments in sorted order.
+    std.mem.sort([]const u8, parts.items, {}, struct {
+        fn less(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.less);
     var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
-    while (i < text.len) {
-        if (text[i] != '[') {
-            try out.append(arena, text[i]);
-            i += 1;
-            continue;
-        }
-        const close = std.mem.indexOfScalarPos(u8, text, i, ']') orelse text.len;
-        const inner = text[i + 1 .. close];
-        var kept: std.ArrayList(u8) = .empty;
-        var k: usize = 0;
-        while (k < inner.len) : (k += 1) {
-            if (inner[k] == 'H' and k > 0 and std.ascii.isAlphabetic(inner[k - 1]) and
-                (k + 1 == inner.len or std.ascii.isDigit(inner[k + 1]) or inner[k + 1] == '+' or inner[k + 1] == '-'))
+    for (parts.items, 0..) |part, k| {
+        if (k > 0) try out.append(arena, '.');
+        var i: usize = 0;
+        while (i < part.len) {
+            if (i + 4 <= part.len and part[i] == '[' and (part[i + 1] == 'n' or part[i + 1] == 'p') and
+                part[i + 2] == 'H' and part[i + 3] == ']')
             {
-                while (k + 1 < inner.len and std.ascii.isDigit(inner[k + 1])) k += 1;
-                continue;
+                try out.append(arena, part[i + 1]);
+                i += 4;
+            } else {
+                try out.append(arena, part[i]);
+                i += 1;
             }
-            try kept.append(arena, inner[k]);
         }
-        const bare = for (kept.items) |c| {
-            if (!std.ascii.isAlphabetic(c)) break false;
-        } else true;
-        if (bare and kept.items.len > 0 and isOrganic(kept.items)) {
-            try out.appendSlice(arena, kept.items);
-        } else {
-            try out.append(arena, '[');
-            try out.appendSlice(arena, kept.items);
-            try out.append(arena, ']');
-        }
-        i = close + 1;
     }
     return out.items;
-}
-
-fn isOrganic(symbol: []const u8) bool {
-    const organic = [_][]const u8{ "B", "C", "N", "O", "P", "S", "F", "Cl", "Br", "I", "b", "c", "n", "o", "p", "s" };
-    for (organic) |o| if (std.mem.eql(u8, o, symbol)) return true;
-    return false;
 }
 
 // ---------------------------------------------------------------------
@@ -885,6 +952,10 @@ const Starter = struct {
     adj1: []u8 = &.{},
     adj2: []u8 = &.{},
     product: ?Product = null,
+    /// `findEquivalentBonds` of each molecule, for `do_equiv_bond_pruning`.
+    equiv1: []const i32 = &.{},
+    equiv2: []const i32 = &.{},
+    can_do_equivs: bool = false,
 };
 
 const Cliques = struct {
@@ -1061,6 +1132,8 @@ const Search = struct {
         }
         var clique: std.ArrayList(u32) = .empty;
         defer clique.deinit(self.gpa);
+        var root_classes: std.AutoHashMapUnmanaged([2]i32, void) = .empty;
+        defer root_classes.deinit(self.gpa);
         try parts.append(self.gpa, try PartitionSet.init(self.gpa, product, st.lower_bound));
         while (parts.items.len != 0) {
             if (self.options.max_steps != 0 or self.options.interrupt != null) {
@@ -1085,9 +1158,17 @@ const Search = struct {
                         var next = try part.clone(self.gpa);
                         errdefer next.deinit(self.gpa);
                         try clique.append(self.gpa, next.popLastVertex());
-                        next.pruneVertices(clique.items[clique.items.len - 1]);
-                        try self.updateMaxClique(clique.items, max);
-                        try parts.append(self.gpa, next);
+                        if (clique.items.len == 1 and st.can_do_equivs and
+                            try equivalentRootAlreadyDone(self.gpa, st, clique.items[0], &root_classes))
+                        {
+                            _ = clique.pop();
+                            next.deinit(self.gpa);
+                            backtrack = true;
+                        } else {
+                            next.pruneVertices(clique.items[clique.items.len - 1]);
+                            try self.updateMaxClique(clique.items, max);
+                            try parts.append(self.gpa, next);
+                        }
                     } else backtrack = true;
                 } else backtrack = true;
             }
@@ -1209,7 +1290,63 @@ fn makeStarter(gpa: Allocator, arena: Allocator, s1: *Side, s2: *Side, swapped: 
     else
         calcLowerBound(s1, s2, options.similarity_threshold);
     st.delta_y_possible = try deltaYExchangePossible(gpa, s1.mol, s2.mol);
+    if (options.do_equiv_bond_pruning) {
+        st.equiv1 = try findEquivalentBonds(arena, s1.mol);
+        st.equiv2 = try findEquivalentBonds(arena, s2.mol);
+        st.can_do_equivs = try checkEquivalentsAllowed(gpa, s1.mol) and try checkEquivalentsAllowed(gpa, s2.mol);
+    }
     return st;
+}
+
+/// RDKit's `findEquivalentBonds`: bonds whose end atoms are in the same
+/// symmetry classes (canonical ranks without tie breaking) share a class
+/// number; -1 for a bond with no equivalent. Classes are handed out in
+/// RDKit's order, pair by pair.
+fn findEquivalentBonds(arena: Allocator, mol: *Mol) Allocator.Error![]i32 {
+    const nb = mol.numBonds();
+    const equiv = try arena.alloc(i32, nb);
+    @memset(equiv, -1);
+    const ranks = try graph.canonicalRanks(arena, mol, false);
+    var next_class: i32 = 0;
+    for (mol.bonds.items, 0..) |b1, i| for (mol.bonds.items, 0..) |b2, j| {
+        if (i == j) continue;
+        const same = (ranks[b1.begin] == ranks[b2.begin] and ranks[b1.end] == ranks[b2.end]) or
+            (ranks[b1.begin] == ranks[b2.end] and ranks[b1.end] == ranks[b2.begin]);
+        if (!same) continue;
+        if (equiv[i] == -1 and equiv[j] == -1) {
+            equiv[i] = next_class;
+            equiv[j] = next_class;
+            next_class += 1;
+        } else if (equiv[i] == -1) {
+            equiv[i] = equiv[j];
+        } else if (equiv[j] == -1) {
+            equiv[j] = equiv[i];
+        }
+    };
+    return equiv;
+}
+
+/// RDKit's `checkEquivalentsAllowed`: no pruning for a molecule that is
+/// just a bond, a ring of three with a tail, a bicyclobutane or a
+/// tetrahedrane-like cage of five atoms.
+fn checkEquivalentsAllowed(gpa: Allocator, mol: *Mol) Allocator.Error!bool {
+    const not_smarts = [_][]const u8{ "*~*", "*~*1~*~*~1", "*12~*~*~2~*~1", "*14~*(~*~2~3~4)~*~2~*~3~1" };
+    const not_stats = [_][2]u32{ .{ 2, 1 }, .{ 4, 4 }, .{ 4, 5 }, .{ 5, 8 } };
+    for (not_smarts, not_stats) |smt, stats| {
+        if (mol.numAtoms() == stats[0] and mol.numBonds() == stats[1] and try hasSub(gpa, mol, smt)) return false;
+    }
+    return true;
+}
+
+/// RDKit's `equivalentRootAlreadyDone`: whether a first vertex of a clique
+/// pairs bonds of the same two classes as one tried before (`seen` holds
+/// those).
+fn equivalentRootAlreadyDone(gpa: Allocator, st: *const Starter, root_vtx: u32, seen: *std.AutoHashMapUnmanaged([2]i32, void)) Allocator.Error!bool {
+    const p = st.product.?.pairs[root_vtx];
+    const classes: [2]i32 = .{ st.equiv1[p[0]], st.equiv2[p[1]] };
+    if (classes[0] == -1) return false;
+    const gop = try seen.getOrPut(gpa, classes);
+    return gop.found_existing;
 }
 
 // ---------------------------------------------------------------------
@@ -1498,7 +1635,12 @@ fn candidateBefore(_: void, a: *const Candidate, b: *const Candidate) bool {
 // ---------------------------------------------------------------------
 // SMARTS
 
-fn elementTerm(w: *std.ArrayList(u8), arena: Allocator, z: u8) Allocator.Error!void {
+/// `#z`, or the recursive SMARTS of the equivalence class `z` stands for.
+fn elementTerm(w: *std.ArrayList(u8), arena: Allocator, z: u8, eq: ?*const EquivalentAtoms) Allocator.Error!void {
+    if (eq) |e| if (e.classOf(z)) |smt| {
+        try w.print(arena, "$({s})", .{smt});
+        return;
+    };
     try w.print(arena, "#{d}", .{z});
 }
 
@@ -1552,13 +1694,17 @@ fn writeSmarts(arena: Allocator, cand: *const Candidate, s1: *Side, s2: *Side, o
             const a1 = self.s1.mol.atoms.items[a];
             const a2 = self.s2.mol.atoms.items[@intCast(self.partner[a])];
             try w.append(self.arena, '[');
-            try elementTerm(w, self.arena, a1.atomic_num);
+            const eq = self.options.equivalent_atoms;
+            try elementTerm(w, self.arena, a1.atomic_num, eq);
             if (a1.atomic_num != a2.atomic_num) {
                 try w.append(self.arena, ',');
-                try elementTerm(w, self.arena, a2.atomic_num);
+                try elementTerm(w, self.arena, a2.atomic_num, eq);
             }
-            const both_arom = a1.is_aromatic and a2.is_aromatic;
-            const both_aliph = !a1.is_aromatic and !a2.is_aromatic;
+            // RDKit's `cleanSmarts` replaces the atom of an equivalence
+            // class, aromaticity test included, by the class's pattern.
+            const class = if (eq) |e| e.classOf(a1.atomic_num) != null else false;
+            const both_arom = !class and a1.is_aromatic and a2.is_aromatic;
+            const both_aliph = !class and !a1.is_aromatic and !a2.is_aromatic;
             const multi = a1.atomic_num != a2.atomic_num;
             const sep: []const u8 = if (multi) ";" else "&";
             if (both_arom) {
@@ -1715,6 +1861,14 @@ pub fn findMces(gpa: Allocator, mol1: *Mol, mol2: *Mol, options: Options) Alloca
         m1 = &ren[0].?.mol;
         m2 = &ren[1].?.mol;
     }
+    var eq: [2]?Mol = .{ null, null };
+    defer for (&eq) |*e| if (e.*) |*m| m.deinit();
+    if (options.equivalent_atoms) |ea| {
+        eq[0] = try ea.apply(gpa, m1);
+        eq[1] = try ea.apply(gpa, m2);
+        m1 = &eq[0].?;
+        m2 = &eq[1].?;
+    }
 
     var a = try Side.init(m1);
     var b = try Side.init(m2);
@@ -1833,6 +1987,94 @@ pub fn findMces(gpa: Allocator, mol1: *Mol, mol2: *Mol, options: Options) Alloca
     return results;
 }
 
+/// RDKit's `johnsonSimilarity` of matches between `mol1` and `mol2`.
+pub fn johnsonSimilarity(n_bonds: usize, n_atoms: usize, mol1: *const Mol, mol2: *const Mol) f64 {
+    const m: f64 = @floatFromInt(n_bonds + n_atoms);
+    const d1: f64 = @floatFromInt(mol1.numAtoms() + mol1.numBonds());
+    const d2: f64 = @floatFromInt(mol2.numAtoms() + mol2.numBonds());
+    return m * m / (d1 * d2);
+}
+
+/// `Bond::BondType` as a number, which RDKit's `getMcesMol` adds to a
+/// hydrogen count.
+fn rdkitBondType(order: BondOrder) u8 {
+    return switch (order) {
+        .zero => 21,
+        .single => 1,
+        .double => 2,
+        .triple => 3,
+        .quadruple => 4,
+        .aromatic => 12,
+        .dative => 17,
+    };
+}
+
+/// RDKit's `RascalResult::getMcesMol`: the part of `mol1` (the first
+/// molecule of the search) that `bond_matches` and `atom_matches` cover, as
+/// a molecule of its own. The bonds are those of a Kekule form of `mol1`;
+/// a bracket atom that loses a bond gets as many hydrogens as the bond's
+/// order, the others get theirs from the valence model. (RDKit also adds
+/// them to aromatic atoms other than carbon, but `KekulizeIfPossible` has
+/// cleared the aromatic flags by then.) The result is sanitized again, which finds the
+/// aromatic rings that are complete. Stereo marks are not kept (the
+/// searches that use the result ignore them). Null when `mol1` cannot be
+/// kekulized or the part cannot be sanitized, where RDKit raises.
+pub fn mcesMol(allocator: Allocator, mol1: *const Mol, bond_matches: []const Pair, atom_matches: []const Pair) Allocator.Error!?Mol {
+    var kekule = try mol1.clone(allocator);
+    defer kekule.deinit();
+    const info = try kekule.ringInfo();
+    kekulize_mod.kekulize(allocator, &kekule, info) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    const n = mol1.numAtoms();
+    const keep_atom = try allocator.alloc(bool, n);
+    defer allocator.free(keep_atom);
+    @memset(keep_atom, false);
+    for (atom_matches) |am| keep_atom[am[0]] = true;
+    const keep_bond = try allocator.alloc(bool, mol1.numBonds());
+    defer allocator.free(keep_bond);
+    @memset(keep_bond, false);
+    for (bond_matches) |bm| keep_bond[bm[0]] = true;
+
+    const atoms = try allocator.dupe(mol_mod.Atom, mol1.atoms.items);
+    defer allocator.free(atoms);
+    for (kekule.bonds.items, 0..) |b, bi| {
+        if (keep_bond[bi]) continue;
+        for ([2]u32{ b.begin, b.end }) |x| {
+            const a = &atoms[x];
+            if (a.no_implicit) {
+                a.explicit_hs +|= rdkitBondType(b.order);
+            }
+        }
+    }
+    var out = Mol.init(allocator);
+    errdefer out.deinit();
+    const map = try allocator.alloc(u32, n);
+    defer allocator.free(map);
+    for (atoms, 0..) |src, i| {
+        if (!keep_atom[i]) continue;
+        var copy = src;
+        copy.is_aromatic = false;
+        copy.chiral_tag = .none;
+        copy.explicit_valence = -1;
+        copy.implicit_hs = -1;
+        map[i] = try out.addAtom(copy);
+    }
+    for (kekule.bonds.items, 0..) |b, bi| {
+        if (!keep_bond[bi] or !keep_atom[b.begin] or !keep_atom[b.end]) continue;
+        _ = try out.addBond(map[b.begin], map[b.end], b.order);
+    }
+    sanitize_mod.sanitize(allocator, &out, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            out.deinit();
+            return null;
+        },
+    };
+    return out;
+}
+
 /// A molecule with atoms and bonds in canonical order, and the maps back
 /// to the original numbering.
 const Renumbered = struct {
@@ -1881,7 +2123,13 @@ fn renumber(gpa: Allocator, mol: *Mol) Allocator.Error!Renumbered {
     for (bond_old) |old| {
         const b = mol.bonds.items[old];
         const bi = try out.addBond(rank[b.begin], rank[b.end], b.order);
-        out.bonds.items[bi].is_aromatic = b.is_aromatic;
+        const nbond = &out.bonds.items[bi];
+        nbond.is_aromatic = b.is_aromatic;
+        // The ring SMILES write E/Z marks of large rings.
+        if (b.stereo != .none) {
+            nbond.stereo = b.stereo;
+            nbond.stereo_atoms = .{ rank[b.stereo_atoms[0]], rank[b.stereo_atoms[1]] };
+        }
     }
     return .{ .mol = out, .atom_old = atom_old, .bond_old = bond_old };
 }
@@ -2002,4 +2250,93 @@ test "an interrupted search says so" {
     var res = try findMces(testing.allocator, &a, &b, .{ .max_steps = 3 });
     defer res.deinit();
     try testing.expect(res.items.len == 1 and res.items[0].timed_out);
+}
+
+fn expectRingSmiles(smi: []const u8, want: []const []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var mol = try root.parseSmiles(arena, smi, .{});
+    const info = try mol.ringInfo();
+    try testing.expectEqual(want.len, info.atom_rings.len);
+    for (want) |w| {
+        const found = for (0..info.atom_rings.len) |r| {
+            if (std.mem.eql(u8, w, try ringSmiles(arena, &mol, r))) break true;
+        } else false;
+        if (!found) {
+            std.debug.print("{s}: no ring reads {s}\n", .{ smi, w });
+            return error.TestExpectedEqual;
+        }
+    }
+}
+
+// The strings are RDKit 2026.09.2's (`extractRings` and the regex).
+test "ring SMILES as RDKit writes them" {
+    try expectRingSmiles("O=c1[nH]cc(F)c(=O)[nH]1", &.{"c1cncnc1"});
+    try expectRingSmiles("O=c1[nH]ccc(=O)[nH]1", &.{"c1cncnc1"});
+    try expectRingSmiles("Cc1cc(Cl)ccn1", &.{"c1ccncc1"});
+    try expectRingSmiles("CN1CCCCC1", &.{"C1CCNCC1"});
+    try expectRingSmiles("C[C@H]1CCCCN1", &.{"C1CCNCC1"});
+    try expectRingSmiles("C1CC2CCC1C2.[Na+]", &.{ "C1CCCC1.[Na+]", "C1CCCC1.[Na+]" });
+    try expectRingSmiles("[O-][n+]1ccccc1", &.{"c1cc[n+]cc1"});
+    try expectRingSmiles("C[N+]1(C)CCCC1", &.{"C1CC[N+]C1"});
+    try expectRingSmiles("C[Si]1(C)CCCC1", &.{"C1CC[Si]C1"});
+    try expectRingSmiles("O=C1CC[C@@](C)(O)CC1", &.{"C1CCCCC1"});
+    try expectRingSmiles("C1CC[S@@](=O)C1", &.{"C1CCSC1"});
+    try expectRingSmiles("Cn1c(=O)c2ccccc2[nH]c1=O", &.{ "c1cncnc1", "c1ccccc1" });
+    try expectRingSmiles("c1ccc2[nH]ccc2c1", &.{ "c1ccnc1", "c1ccccc1" });
+    try expectRingSmiles("C1=C\\CCCCCCC/1", &.{"C1=C\\CCCCCCC/1"});
+}
+
+// RDKit 2026.09.2 with `equivalentAtoms` and a threshold of 0.3.
+test "equivalent atoms" {
+    const cases = [_]struct { []const u8, []const u8, []const u8, Expected }{
+        .{ "c1ccccc1CCCl", "c1ccccc1CCBr", "[F,Cl,Br,I]", .{ .bonds = 9, .atoms = 9 } },
+        .{ "Clc1ccc(Cl)cc1CC(=O)O", "Brc1ccc(F)cc1CC(=O)O", "[F,Cl,Br,I]", .{ .bonds = 12, .atoms = 12 } },
+        .{ "c1ccncc1CCO", "c1ccccc1CCS", "[O,S] [c,n]", .{ .bonds = 9, .atoms = 9 } },
+        .{ "c1ccncc1CCO", "c1ccccc1CCS", "[O,S]", .{ .bonds = 3, .atoms = 4 } },
+        .{ "c1ccoc1CCO", "c1ccsc1CCO", "[o,s]", .{ .bonds = 8, .atoms = 8 } },
+    };
+    for (cases) |c| {
+        var eq = try EquivalentAtoms.compile(testing.allocator, c[2], null);
+        defer eq.deinit();
+        try expectMces(c[0], c[1], .{ .similarity_threshold = 0.3, .equivalent_atoms = &eq }, c[3]);
+    }
+    try testing.expectError(error.TooManyClasses, EquivalentAtoms.compile(testing.allocator, "C N O F P S Cl Br I B", null));
+    try testing.expectError(error.InvalidSmarts, EquivalentAtoms.compile(testing.allocator, "[F,Cl", null));
+}
+
+test "equivalent bond pruning finds MCESs of the same size" {
+    const pairs = [_][2][]const u8{
+        .{ "CC(C)(C)c1ccccc1", "CC(C)(C)c1ccccc1C" },
+        .{ "c1ccccc1c1ccccc1", "c1ccccc1c1ccccc1C" },
+        .{ "c1ccccc1CCCCc1ccncc1", "c1ccccc1COCc1ccncc1" },
+        .{ "CC", "CCC" },
+    };
+    for (pairs) |p| {
+        const plain = try mcesCount(p[0], p[1], .{ .similarity_threshold = 0.3 });
+        const pruned = try mcesCount(p[0], p[1], .{ .similarity_threshold = 0.3, .do_equiv_bond_pruning = true });
+        try testing.expectEqual(plain.bonds, pruned.bonds);
+    }
+}
+
+test "the molecule of an MCES" {
+    var a = try root.parseSmiles(testing.allocator, "Cn1ccc2ccccc21", .{});
+    defer a.deinit();
+    var b = try root.parseSmiles(testing.allocator, "c1ccc2[nH]ccc2c1", .{});
+    defer b.deinit();
+    var res = try findMces(testing.allocator, &a, &b, .{});
+    defer res.deinit();
+    const r = res.items[0];
+    var m = (try mcesMol(testing.allocator, &a, r.bond_matches, r.atom_matches)).?;
+    defer m.deinit();
+    // The indole without its methyl: the nitrogen gets a hydrogen back.
+    const smi = try root.writeSmiles(testing.allocator, &m, .{});
+    defer testing.allocator.free(smi);
+    try testing.expectEqualStrings("c1cc2ccccc2[nH]1", smi);
+}
+
+test "a ring with and without a substituent reads the same" {
+    // RDKit: 9 bonds (the pyridine ring and a carboxylic acid).
+    try expectMces("c1cc(nc(c1)C(=O)O)C(=O)O", "c1ccc2c(c1)ccc(n2)C(=O)O", .{ .similarity_threshold = 0.5 }, .{ .bonds = 9, .atoms = 9 });
 }

@@ -313,7 +313,7 @@ pub fn shingling(arena: Allocator, mol: *Mol, options: Options) Allocator.Error!
 /// (`C/C1=C/CCCCCCC1`). zchem keeps no such directions and writes every
 /// mark, as RDKit does for a SMILES that marks the ring bonds
 /// (`C1=C\CCCCCCC/1`).
-fn copyRingStereo(mol: *const Mol, frag: *Mol, ring: []const BondIdx, map: []const ?AtomIdx) void {
+pub fn copyRingStereo(mol: *const Mol, frag: *Mol, ring: []const BondIdx, map: []const ?AtomIdx) void {
     if (ring.len < stereo.min_ring_size_for_bond_stereo) return;
     for (ring) |bi| {
         const b = mol.bonds.items[bi];

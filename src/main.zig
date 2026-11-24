@@ -101,6 +101,7 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "molzip")) return @import("cli_build.zig").molzip(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "enumerate")) return @import("cli_build.zig").enumerate(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rascal")) return @import("cli_rascal.zig").rascalCommand(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "rascal-cluster")) return @import("cli_rascal.zig").rascalClusterCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "fraggle")) return @import("cli_rascal.zig").fraggleCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "sublib")) return @import("cli_rascal.zig").sublibCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "aromaticity")) return @import("cli_graph.zig").aromaticity(init, args[2..], stdout, stderr);
