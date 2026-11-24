@@ -26,16 +26,6 @@ isomer with different marks (ring stereo, cages), and InChI tells those
 apart from real differences (`ITEM.inchi.tsv`, with the two counts). See
 "Fragmentation and stereoisomers" in `docs/rdkit-differences.md`.
 
-Cage bridgeheads: zchem drops the marks on the locked bridgeheads of an
-achiral cage that the rest of the molecule does not tell apart (a tropane
-without the 3-position, memantine; see "Cage bridgeheads" in
-`docs/rdkit-differences.md`), RDKit keeps them. Where zchem reads the input
-as the input without such marks (`compare_rdkit.cage_variants`), RDKit is
-given that molecule too; their number is printed as `cage inputs`. A
-molecule whose results differ only by such marks on the products (RDKit's
-products become zchem's once marks on locked bridgeheads are removed) is
-counted as `cage`, not `differ`.
-
 Order independence: every molecule is also written with its atoms in
 `--shuffles` random orders, and zchem's output for those must be the same
 text as for the original (`order_dependent`).
@@ -67,8 +57,6 @@ from rdkit.Chem.EnumerateStereoisomers import (
     GetStereoisomerCount,
     StereoEnumerationOptions,
 )
-
-from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -162,26 +150,6 @@ def oracle(job: tuple[str, list[str], int]) -> dict[str, tuple[str, ...] | None]
     return out
 
 
-def only_cage_marks(only_z: list[str], only_r: list[str]) -> bool:
-    """Whether RDKit's products become zchem's, one for one, once marks on
-    locked cage bridgeheads are removed from them."""
-    if not only_r or len(only_z) != len(only_r):
-        return False
-    left = set(only_z)
-    for r in only_r:
-        mol = Chem.MolFromSmiles(r)
-        if mol is None:
-            return False
-        match = next(
-            (c for v in cage_variants(mol) if (c := canonical(Chem.MolToSmiles(v))) in left),
-            None,
-        )
-        if match is None:
-            return False
-        left.remove(match)
-    return True
-
-
 def inchi_set(smiles) -> tuple[str, ...]:
     """Standard InChI of each SMILES: two isomers written with different
     marks (ring stereo, cages) have the same InChI."""
@@ -266,34 +234,18 @@ def main() -> None:
             if line != canon_in[i]:
                 changed.add(i)
 
-    # RDKit gets the molecule zchem reads where the two differ only by
-    # marks on locked cage bridgeheads.
-    oracle_input = list(smiles)
-    cage_inputs = 0
-    for i, s in enumerate(smiles):
-        if not canon_in[i] or canonical(s) == canonical(canon_in[i][0]):
-            continue
-        target = canonical(canon_in[i][0])
-        for variant in cage_variants(Chem.MolFromSmiles(s)):
-            text = Chem.MolToSmiles(variant)
-            if canonical(text) == target:
-                oracle_input[i] = text
-                cage_inputs += 1
-                break
-
     with multiprocessing.Pool(args.jobs) as pool:
-        expected = pool.map(oracle, [(s, items, args.max_stereo) for s in oracle_input], chunksize=16)
+        expected = pool.map(oracle, [(s, items, args.max_stereo) for s in smiles], chunksize=16)
 
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"file        {args.file}")
     print(f"molecules   {len(read)}  ({selected} organic, up to {args.max_atoms} heavy atoms; {len(smiles)} compared)")
     print(f"shuffles    {args.shuffles}  ({len(changed)} molecules read differently once shuffled, not order-checked)")
-    print(f"cage inputs {cage_inputs}  (marks on locked bridgeheads zchem drops; RDKit given the same molecule)")
-    print(f"{'item':14s}{'compared':>9s}{'differ':>8s}{'cage':>6s}{'z_fail':>8s}{'rd_fail':>8s}{'order_dep':>10s}")
+    print(f"{'item':14s}{'compared':>9s}{'differ':>8s}{'z_fail':>8s}{'rd_fail':>8s}{'order_dep':>10s}")
     for item in items:
         got, z_failed = run_zchem(args.zchem, ZCHEM_ARGS[item], smiles)
         others = [run_zchem(args.zchem, ZCHEM_ARGS[item], sh)[0] for sh in shuffles]
-        compared = differ = cage = rd_fail = order_dep = 0
+        compared = differ = rd_fail = order_dep = 0
         rows: list[str] = []
         dep_rows: list[str] = []
         inchi_rows: list[str] = []
@@ -312,12 +264,9 @@ def main() -> None:
             compared += 1
             mine = canonical_set(got[i]) if item != "brics_break" else (canonical(got[i][0]) if got[i] else "",)
             if mine != want:
+                differ += 1
                 only_z = sorted(set(mine) - set(want))
                 only_r = sorted(set(want) - set(mine))
-                if only_cage_marks(only_z, only_r):
-                    cage += 1
-                    continue
-                differ += 1
                 rows.append(f"{smi}\t{' '.join(only_z)}\t{' '.join(only_r)}")
                 if item.startswith("stereo"):
                     mine_i, want_i = inchi_set(mine), inchi_set(want)
@@ -325,7 +274,7 @@ def main() -> None:
                         inchi_rows.append(f"{smi}\t{len(mine)}\t{len(want)}\t{' '.join(only_z)}\t{' '.join(only_r)}")
         (args.out / f"{args.file.stem}.{item}.tsv").write_text("".join(r + "\n" for r in rows))
         (args.out / f"{args.file.stem}.{item}.order.tsv").write_text("".join(r + "\n" for r in dep_rows))
-        print(f"{item:14s}{compared:9d}{differ:8d}{cage:6d}{len(z_failed):8d}{rd_fail:8d}{order_dep:10d}")
+        print(f"{item:14s}{compared:9d}{differ:8d}{len(z_failed):8d}{rd_fail:8d}{order_dep:10d}")
         if item.startswith("stereo"):
             (args.out / f"{args.file.stem}.{item}.inchi.tsv").write_text("".join(r + "\n" for r in inchi_rows))
             print(f"{'  by InChI':14s}{compared:9d}{len(inchi_rows):8d}")
