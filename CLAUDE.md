@@ -7,9 +7,14 @@ Cheminformatics toolkit in Zig (RDKit-like), part of ZBioKit.
 ```bash
 zig build
 zig build test --summary all
+zig build test --summary all -Dinchi=$HOME/ghq/github.com/IUPAC-InChI/InChI
 zig build test-c
 zig build lib -Doptimize=ReleaseSafe && (cd python && uv run pytest)
 ```
+
+`-Dinchi=PATH` (a checkout of IUPAC-InChI/InChI, tag v1.07.5) compiles the
+InChI library into the `zchem` module; without it `zchem.inchi` returns
+`error.InchiNotAvailable`. Both test runs must pass.
 
 Zig 0.16: `std.ArrayList` is unmanaged (pass the allocator to every call),
 I/O goes through `std.Io` and `main` takes `std.process.Init`.
@@ -177,6 +182,16 @@ as relevant.
   coordinates); `perceive`, the pipeline every reader with coordinates ends in
 - `src/ccd.zig` — components in the wwPDB Chemical Component Dictionary
   format (minimal CIF reading, `Component.toMol`)
+- `src/inchi.zig` — InChI, InChIKey and InChI to molecule through the IUPAC
+  library (`fromMol`, `keyFromInchi`, `toMol`; `available` is false without
+  `-Dinchi`), after RDKit's `External/INCHI-API/inchi.cpp`: stereo as 0D
+  parities from chirality tags and cis/trans marks; `src/inchi_cleanup.zig`
+  ports RDKit's clean-up of reconstructed structures; `src/inchi_shim.c`
+  (built with the library) gives its version and struct sizes,
+  `src/inchi_compat` a header Zig's macOS cross headers lack; the CLI is
+  `zchem inchi` and `convert --in/--out inchi`
+- `scripts/compare_inchi.py` — zchem's InChI against RDKit's, the CCD's,
+  round trip and order independence
 - `src/serialize.zig` — compact binary form of a perceived molecule
   (`serialize.write`, `serialize.read`); what the PostgreSQL extension stores
 - `src/c_api.zig`, `include/zchem.h`, `capi/test.c` — C interface
@@ -849,6 +864,25 @@ family must show 0 mismatches except molecules counted as `rdkit_reread`
 values on this sample). `max_rel` should stay below 1e-11. `--families all`
 compares all 1,826 descriptors; the 2D families then show what
 `compare_mordred.py` does (InformationContent).
+
+```bash
+zig build -Doptimize=ReleaseFast -Dinchi=$HOME/ghq/github.com/IUPAC-InChI/InChI
+uv run scripts/compare_inchi.py work/ccd_openeye.smi --ccd ~/pdb/data/monomers/components.cif.gz
+```
+
+zchem's own InChI on the organic molecules (no metals, up to 70 heavy
+atoms; about a minute). `rdkit`: `stereo`, `main`, `key`, `perceive` and
+`zchem_fail` must stay at 0; `lonepair` (9 on the OpenEye set) are the
+lone-pair centres with a ring-closure digit. `roundtrip`: `differ` and
+`fail` must stay at 0; the `_rdkit_too` columns (15 and 6) are InChIs the
+library itself does not reconstruct, and RDKit's round trip gives zchem's
+result for each. `self` must stay at 0. `ccd`: `only_rdkit` must stay at 0
+(`only_zchem` are the sulfonium centres of `lonepair`); `model_same_mol`
+counts components whose built molecule differs from the stored InChI while
+RDKit's InChI of the same SMILES is zchem's; `model_main` must stay at 0,
+`model_stereo` at 6 (cyclohexylidenes RDKit cannot read, where zchem
+agrees with the InChI of the 3D coordinates) and `model_fail` at 4. See
+"InChI" in `docs/rdkit-differences.md`.
 
 ```bash
 cd pg && pixi run test

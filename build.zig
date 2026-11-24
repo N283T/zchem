@@ -9,6 +9,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    addInchi(b, library, target, optimize);
 
     const exe = b.addExecutable(.{
         .name = "zchem",
@@ -33,12 +34,68 @@ pub fn build(b: *std.Build) void {
     addCLibrary(b, target, optimize);
 }
 
+/// `-Dinchi=PATH`: InChI and InChIKey (`zchem.inchi`) through the IUPAC InChI
+/// library, compiled from its source tree at PATH (a checkout of
+/// https://github.com/IUPAC-InChI/InChI, 1.07.2 or later, the directory that
+/// holds `INCHI-1-SRC`) into a static library linked into the `zchem`
+/// module. Without the option nothing of it is built, and `zchem.inchi`
+/// returns `error.InchiNotAvailable` (`zchem.inchi.available` is false).
+fn addInchi(b: *std.Build, library: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const source = b.option([]const u8, "inchi", "Path to an IUPAC InChI source tree (1.07.x) to build zchem.inchi with");
+    const options = b.addOptions();
+    options.addOption(bool, "inchi", source != null);
+    library.addOptions("zchem_options", options);
+    const root = source orelse return;
+
+    const src = b.pathJoin(&.{ root, "INCHI-1-SRC" });
+    const base = b.pathJoin(&.{ src, "INCHI_BASE", "src" });
+    const api = b.pathJoin(&.{ src, "INCHI_API", "libinchi", "src" });
+    const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .pic = true });
+    // The library's own build (INCHI_API/libinchi/src/CMakeLists.txt) uses
+    // these defines; its code has undefined behaviour that Zig's default
+    // C sanitizer would trap on in Debug builds.
+    const flags = [_][]const u8{ "-std=gnu11", "-fno-strict-aliasing", "-fno-sanitize=undefined", "-w" };
+    module.addCMacro("TARGET_API_LIB", "");
+    module.addCMacro("COMPILE_ANSI_ONLY", "");
+    module.addIncludePath(.{ .cwd_relative = base });
+    if (target.result.os.tag.isDarwin()) module.addIncludePath(b.path("src/inchi_compat"));
+    module.addCSourceFiles(.{ .root = .{ .cwd_relative = base }, .files = &inchi_base_files, .flags = &flags });
+    module.addCSourceFiles(.{ .root = .{ .cwd_relative = api }, .files = &inchi_api_files, .flags = &flags });
+    // Version and struct sizes, so that the Zig declarations can be checked.
+    module.addCSourceFile(.{ .file = b.path("src/inchi_shim.c"), .flags = &flags });
+    const lib = b.addLibrary(.{ .name = "inchi", .linkage = .static, .root_module = module });
+    library.link_libc = true;
+    library.linkLibrary(lib);
+}
+
+/// `INCHI_BASE/src` files of the library's CMake build, without
+/// `inchi_gui.c` (the Windows GUI). The IXA interface (`libinchi/src/ixa`)
+/// is left out as well; zchem uses the classic structure API only.
+const inchi_base_files = [_][]const u8{
+    "bcf_s.c",    "ichi_bns.c",    "ichi_io.c",          "ichican2.c", "ichicano.c", "ichicans.c",
+    "ichierr.c",  "ichiisot.c",    "ichimak2.c",         "ichimake.c", "ichimap1.c", "ichimap2.c",
+    "ichimap4.c", "ichinorm.c",    "ichiparm.c",         "ichiprt1.c", "ichiprt2.c", "ichiprt3.c",
+    "ichiqueu.c", "ichiread.c",    "ichiring.c",         "ichirvr1.c", "ichirvr2.c", "ichirvr3.c",
+    "ichirvr4.c", "ichirvr5.c",    "ichirvr6.c",         "ichirvr7.c", "ichisort.c", "ichister.c",
+    "ichitaut.c", "ikey_base26.c", "ikey_dll.c",         "mol2atom.c", "mol_fmt1.c", "mol_fmt2.c",
+    "mol_fmt3.c", "mol_fmt4.c",    "permutation_util.c", "readinch.c", "runichi.c",  "runichi2.c",
+    "runichi3.c", "runichi4.c",    "sha2.c",             "strutil.c",  "util.c",
+};
+
+/// `INCHI_API/libinchi/src` files: the structure, InChI and InChIKey API.
+const inchi_api_files = [_][]const u8{
+    "ichilnct.c", "inchi_dll.c", "inchi_dll_a.c", "inchi_dll_a2.c", "inchi_dll_b.c", "inchi_dll_main.c",
+};
+
 /// `zig build lib`: `libzchem` as a static and a shared library with the C
 /// interface of `include/zchem.h`. `zig build test-c` runs `capi/test.c`
 /// against the static one.
 fn addCLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
     const step = b.step("lib", "Build libzchem (C interface) and install it with include/zchem.h");
     var static: ?*std.Build.Step.Compile = null;
+    // `c_api.zig` includes `root.zig` by path; the C interface has no InChI.
+    const options = b.addOptions();
+    options.addOption(bool, "inchi", false);
     for ([_]std.builtin.LinkMode{ .static, .dynamic }) |linkage| {
         const lib = b.addLibrary(.{
             .name = "zchem",
@@ -52,6 +109,7 @@ fn addCLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
                 .pic = true,
             }),
         });
+        lib.root_module.addOptions("zchem_options", options);
         step.dependOn(&b.addInstallArtifact(lib, .{}).step);
         if (linkage == .static) static = lib;
     }

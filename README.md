@@ -235,6 +235,9 @@ instead of copying it.
   Ghose, Egan, Muegge, lead-like and the rule of three, each with the
   criteria it fails; and the synthetic accessibility score of Ertl and
   Schuffenhauer (`zchem.sascore`, `zchem sascore`)
+- InChI and InChIKey, and molecules from InChI (`zchem.inchi`, `zchem
+  inchi [--key] [--options "-FixedH"]`, `zchem convert --in inchi`), through
+  the IUPAC InChI library compiled in with `zig build -Dinchi=PATH`
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
@@ -607,6 +610,20 @@ zig build lib                      # libzchem and zchem.h (C interface)
 zig build test-c                   # tests of the C interface
 ```
 
+InChI is opt-in: clone the IUPAC InChI repository (release 1.07.2 or later,
+tested with 1.07.5) and pass its path. The library is compiled with Zig's C
+compiler and linked statically, so it cross-compiles like the rest; without
+the option nothing of it is needed and `zchem.inchi` returns
+`error.InchiNotAvailable`.
+
+```bash
+git clone --branch v1.07.5 https://github.com/IUPAC-InChI/InChI ~/src/InChI
+zig build -Doptimize=ReleaseFast -Dinchi=$HOME/src/InChI
+echo 'C[C@H](N)C(=O)O alanine' | zig-out/bin/zchem inchi --key
+# InChI=1S/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/m0/s1	QNAYBMKLOCPYGJ-REOHCLBHSA-N alanine
+zig build test --summary all -Dinchi=$HOME/src/InChI   # unit tests with InChI
+```
+
 ## Validation
 
 `scripts/compare_rdkit.py` runs zchem and RDKit side by side on a SMILES file
@@ -625,6 +642,12 @@ uv run scripts/compare_descriptors.py molecules.smi
 `scripts/compare_ccd_inchi.py` goes one step further and compares both
 toolkits against the InChI stored in the Chemical Component Dictionary, which
 does not depend on any SMILES reader.
+
+`scripts/compare_inchi.py` checks zchem's own InChI (built with `-Dinchi`):
+against RDKit's `MolToInchi` of the same SMILES, against the InChI stored
+in the CCD, InChI to molecule and back, and atom-order independence. On the
+47,890 organic molecules of the OpenEye CCD set, InChI and InChIKey equal
+RDKit's for all but 9, the lone-pair centres RDKit reads the other way.
 
 On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 (RDKit 2026.09.2): zchem rejects nothing RDKit accepts, InChI reports no
