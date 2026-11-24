@@ -123,6 +123,9 @@ pub const resonance = @import("resonance.zig");
 pub const molhash = @import("molhash.zig");
 pub const reghash = @import("reghash.zig");
 pub const json = @import("json.zig");
+/// InChI and InChIKey through the IUPAC library (`zig build -Dinchi=PATH`;
+/// `inchi.available` is false without it).
+pub const inchi = @import("inchi.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;

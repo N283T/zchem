@@ -2714,6 +2714,102 @@ looks wrong when rendered.
   the weight); RDKit's `GetSimilarityMapFromWeights` draws a contour plot
   over the whole molecule.
 
+### InChI
+
+`zchem.inchi` (built with `-Dinchi=PATH`) does what RDKit's
+`External/INCHI-API/inchi.cpp` does: it hands the IUPAC library a Kekule
+copy of the molecule with stereo as 0D parities, and reads the library's
+reconstructed structure back. zchem builds InChI 1.07.5; the RDKit
+2026.09.2 wheel used as oracle bundles 1.07.3. Between the two releases
+the changes are bug fixes (memory, fuzzer findings, polymers); no
+difference on the test set comes from the version. Deliberate differences
+in the translation:
+
+- No coordinates: zchem's chirality tags and cis/trans marks decide, always
+  as 0D parities. RDKit also passes the coordinates of a conformer, and the
+  library then reads double-bond and some tetrahedral stereo from the
+  geometry, which can disagree with the molecule's own marks.
+- Hydrogen counts: RDKit passes -1 ("library, add hydrogens") for C, N, O
+  and the halogens and its own count for other elements and radicals;
+  zchem passes its own count for every atom. No difference on the test set.
+- Isotopes go in as mass numbers, not as RDKit's shift from its own rounded
+  average mass (which is only right where that rounding agrees with the
+  library's table). Isotopes coming back are taken relative to the library's
+  own average mass (`get_atomic_mass`); RDKit drops an isotope whose mass
+  equals the rounded average (`[12C]`).
+- An atom with more than 20 bonds to higher-numbered atoms has the bond
+  listed at the other atom instead of failing.
+- Isotopic hydrogens of the reconstructed structure become atoms for all
+  three isotopes on one atom (RDKit keeps only the first).
+- The reconstruction clean-up (`src/inchi_cleanup.zig`) ports RDKit's
+  `cleanUp` except `_Valence5NCleanUp6` to `9` (four substructure patterns
+  from PubChem); none is needed on the test set.
+- Standard InChI by default; options go through as text, with `/` and `-`
+  both accepted as the option prefix on every platform.
+
+`scripts/compare_inchi.py` on the 47,890 organic molecules (no metals, up to
+70 heavy atoms) of the OpenEye CCD set:
+
+| check | result |
+| --- | --- |
+| InChI and InChIKey equal to RDKit's `MolToInchi` of the same SMILES | 47,881 |
+| lone-pair centres with a ring-closure digit (`lonepair`) | 9 |
+| InChI to molecule to InChI unchanged | 47,869 |
+| not reconstructed by the library, RDKit's round trip gives the same | 21 |
+| different InChI for shuffled atom orders | 0 |
+
+The 9 are the SMILES reading difference of "Lone-pair stereocentres with a
+ring-closure digit": with `--smiles-dialect rdkit` zchem agrees with RDKit
+on all of them, and against the InChI stored in the CCD, zchem's default
+reading is the right one for the 8 that have one (sulfonium centres of
+thiosugars, BJ1, KTL, NR3, ...).
+
+The 21 round-trip cases are the library's: InChIs from which
+`GetStructFromINCHI` rebuilds a structure whose InChI has a different
+mobile-hydrogen layer (15: pyridoxal phosphate imines, tetrazoles and
+oximes next to a charged nitrogen, flavin dinucleotides, bromic acid, a
+boronate) or one that no valence model accepts (6: chlorate, periodate and
+four sulfonium thiosugars). RDKit's `InchiToMol` and `MolToInchi` give the
+same result for every one of them.
+
+Against the InChI stored in the CCD (45,178 of the organic components store
+a standard InChI): from the OpenEye SMILES, zchem's InChI equals the stored
+one for 42,756 and RDKit's for 42,748 (the 8 sulfonium centres above).
+From the component's own atom table and ideal coordinates (`zchem ccd`,
+then `zchem inchi`), 43,766 match. Of the 1,412 that do not, 4 are
+components `zchem ccd` does not build, and for 1,402 RDKit's InChI of the
+SMILES zchem built is zchem's InChI: the molecule differs from the stored
+descriptor, not the InChI step (protonation, stereo the descriptor does not
+have, and the cases of "Building from the CCD"). The other 6 (AFI, GVD,
+HQP, NHH, S02, VDB) are 4-substituted cyclohexylidenes and
+cyclohexadienylidenes, where a ring carbon and the exocyclic double bond
+are stereogenic only together. RDKit drops both marks when it reads
+zchem's SMILES; the stored InChI has a different `/m` or `/b` or lacks the
+centre; the InChI the library computes from the 3D coordinates (RDKit's
+`MolToInchi` of the ccd2rdmol molecule, conformer passed) is zchem's in
+all six, so zchem's 0D parities say what the geometry says.
+
+Checked the same way against the InChI the library reads from the 3D
+coordinates itself, zchem differs from both it and the stored one for
+about 120 components, in three classes:
+
+- Cage bridgeheads (adamantanes, bicyclo[1.1.1]pentanes,
+  bicyclo[2.2.2]octanes, about 100): zchem drops these marks on purpose
+  (see "Building from the CCD"), and the library, which counts them as
+  stereocentres, writes them as undefined (`/t...,21?`) or leaves out a
+  relative `/t` layer. From coordinates it reads them. Not an InChI fault.
+- Conjugated double bonds inside porphyrin-like macrocycles (8): zchem
+  keeps no cis/trans mark on them; the library treats double and
+  alternating bonds in rings of eight or more as stereogenic and writes
+  them as undefined (`/b...?`).
+- A few imines whose 3D geometry the library considers too close to linear
+  to read (I21, MCI): zchem's mark from the same coordinates goes in as a
+  0D parity and appears in the InChI.
+
+No translation fault of zchem's (atom, bond, charge, hydrogen or parity
+mapping) was found: every InChI that differs from RDKit's of the same
+molecule traces back to the molecule.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no
