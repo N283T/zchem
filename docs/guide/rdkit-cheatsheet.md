@@ -67,6 +67,7 @@ make once with `init` and pass to each call.
 | `rdAbbreviations` | `abbreviations.condense` | `abbreviate` |
 | `MolFromMolBlock` of a query block, `MolToSmarts` | `molfile_query.parseQueryMol`, `writeSmarts` | `match --query-mol`, `smarts --from-mol` |
 | `rdRascalMCES.FindMCES` | `rascal.findMces` | `rascal` |
+| `rdRascalMCES.RascalCluster`, `RascalButinaCluster` | `rascal_cluster.cluster`, `butinaCluster` | `rascal-cluster [--butina]` |
 | `FraggleSim.GetFraggleSimilarity` | `fraggle.similarity` | `fraggle` |
 | `SubstructLibrary` | `substruct_library.Library` | `sublib build`, `sublib search` |
 | `GetDistanceMatrix`, `FindAllPathsOfLengthN`, `FindAllSubgraphsOfLengthN`, `FindAtomEnvironmentOfRadiusN`, `GetShortestPath`, `CanonicalRankAtoms(breakTies=False)` | `graph.distanceMatrix`, `findAllPaths`, `findAllSubgraphs`, `atomEnvironment`, `shortestPath`, `canonicalRanks` | `graph distances`, `paths`, `symmetry` |

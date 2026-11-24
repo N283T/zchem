@@ -129,6 +129,8 @@ OTHER_INPUTS = [
         ],
         "pairs",
     ),
+    (["rascal-cluster", "--time-limit", "0", "--max-steps", "100000"], "cluster"),
+    (["rascal-cluster", "--butina", "--time-limit", "0", "--max-steps", "100000"], "cluster"),
     (["formula", "--smiles", "--composition"], "stdin"),
     (["adducts", "--smiles", "--mode", "neg"], "stdin"),
 ]
@@ -203,6 +205,10 @@ def main() -> int:
     pairs[len(pairs) // 2 : len(pairs) // 2] = ["CCO", "C1CC CCO", ""]
     inputs["pairs"] = stem.with_suffix(".pairs")
     inputs["pairs"].write_text("\n".join(pairs) + "\n")
+    # A small set for rascal-cluster (every pair is searched), with a line
+    # that does not parse.
+    inputs["cluster"] = stem.with_suffix(".cluster.smi")
+    inputs["cluster"].write_text("\n".join([*first[:30], "C1CC", *first[30:60]]) + "\n")
     # 3D records for rings (and --pucker): conformers of the first
     # molecules, and a record that cannot be read.
     sdf = run([args.zchem, "embed", "--threads", "0", "-"], "\n".join(sample[:300]).encode())[1]

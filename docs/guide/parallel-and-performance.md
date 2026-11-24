@@ -41,7 +41,9 @@ SMILES, InChI or SELFIES lines, or to JSON. `rascal` gives the same output
 for any N unless a search reaches its `--time-limit`, which depends on the
 machine's load anyway. The [dataset](datasets.md) commands `featurize`,
 `split` and `dataset` take it too (default: one thread per CPU), and so do
-`sublib` (also one per CPU) and `conformers` (for the RMSD matrix).
+`sublib` (also one per CPU), `conformers` (for the RMSD matrix) and
+`rascal-cluster` (for the MCES of every pair; the same output for any N, as
+for `rascal`).
 Commands that need all molecules at once (`pick`, `cluster`, `mcs`, `rgd`,
 `network`) cannot take it; the remaining line commands (`sdf`, `smarts`,
 `graph`, `uff`, `mmff`, ...) do not take it yet and reject it as an unknown

@@ -94,6 +94,7 @@ pub const embed = @import("embed.zig");
 pub const mordred = @import("mordred.zig");
 pub const mcs = @import("mcs.zig");
 pub const rascal = @import("rascal.zig");
+pub const rascal_cluster = @import("rascal_cluster.zig");
 pub const fraggle = @import("fraggle.zig");
 pub const substruct_library = @import("substruct_library.zig");
 pub const diversity = @import("diversity.zig");

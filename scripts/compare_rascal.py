@@ -20,10 +20,21 @@
 (c) Substructure library: hits of `zchem sublib search` against a plain
     loop of RDKit substructure matches over the SMARTS collections of
     compare_substruct.py, for one thread and for all.
+(d) Clustering: `RascalCluster` and `RascalButinaCluster` against `zchem
+    rascal-cluster` (with and without --butina) on sets of molecules (one
+    molecule, its nearest Morgan neighbours and a few unrelated ones). The
+    clusters must be the same sets (the fuzzy method's last cluster, the
+    molecules without a neighbour, compared on its own); their order and
+    the order of their members are information, since RDKit leaves ties to
+    std::sort. A set that differs is run again with the molecules in
+    zchem's bond order: a different MCES among equal ones changes a pair's
+    similarity once small fragments are dropped. `threads_differ` compares
+    zchem's output on one thread and on all.
 
 Usage:
-    uv run scripts/compare_rascal.py FILE.smi [--part a|b|c|all] [--pairs N]
-        [--seed S] [--timeout SEC] [--zchem PATH] [--show N]
+    uv run scripts/compare_rascal.py FILE.smi [--part a|b|c|d|all] [--pairs N]
+        [--cluster-sets N] [--cluster-size N] [--seed S] [--timeout SEC]
+        [--zchem PATH] [--show N]
 """
 
 from __future__ import annotations
@@ -145,6 +156,19 @@ OPTION_SETS: list[tuple[str, dict, list[str]]] = [
         {"similarityThreshold": 0.5, "ignoreAtomAromaticity": False},
         ["--threshold", "0.5", "--atom-aromaticity"],
     ),
+    (
+        "equivalent_atoms",
+        {"similarityThreshold": 0.5, "equivalentAtoms": "[F,Cl,Br,I] [N,O,S] [c,n]"},
+        ["--threshold", "0.5", "--equivalent-atoms", "[F,Cl,Br,I] [N,O,S] [c,n]"],
+    ),
+    # RDKit's Python wrapper does not expose doEquivBondPruning: the pruned
+    # search is compared with RDKit's full one, which must find MCESs of the
+    # same number of bonds (another of the equal ones may be returned).
+    (
+        "equiv_bond_pruning",
+        {"similarityThreshold": 0.5},
+        ["--threshold", "0.5", "--equiv-bond-pruning"],
+    ),
 ]
 
 
@@ -194,14 +218,16 @@ def zchem_rascal(zchem: str, pairs: list[tuple[str, str]], extra: list[str], lim
 def zchem_bond_order(mol):
     """The molecule with its bonds in the order zchem's SMILES reader numbers
     them: a ring-closure bond right after the atom that closes it, where
-    RDKit numbers all of them after the chain bonds."""
+    RDKit numbers all of them after the chain bonds, and from the opening
+    atom to the closing one, where RDKit starts it at the closing atom."""
     bonds = sorted(mol.GetBonds(), key=lambda b: max(b.GetBeginAtomIdx(), b.GetEndAtomIdx()))
     rw = Chem.RWMol()
     for a in mol.GetAtoms():
         rw.AddAtom(Chem.Atom(a))
     for b in bonds:
-        rw.AddBond(b.GetBeginAtomIdx(), b.GetEndAtomIdx(), b.GetBondType())
-        rw.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()).SetIsAromatic(b.GetIsAromatic())
+        x, y = sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))
+        rw.AddBond(x, y, b.GetBondType())
+        rw.GetBondBetweenAtoms(x, y).SetIsAromatic(b.GetIsAromatic())
     out = rw.GetMol()
     Chem.SanitizeMol(out)
     return out
@@ -276,7 +302,9 @@ def part_a(args, smiles: list[str], rng: random.Random) -> int:
                     continue
             else:
                 stats["compared"] += 1
-                if key(r[0]) != key(zr[0]) or abs(r[0]["sim"] - zr[0]["sim"]) > 2e-6:
+                if name == "equiv_bond_pruning" and key(r[0]) != key(zr[0]) and r[0]["bonds"] == zr[0]["bonds"]:
+                    stats["tie choice (pruning)"] += 1
+                elif key(r[0]) != key(zr[0]) or abs(r[0]["sim"] - zr[0]["sim"]) > 2e-6:
                     # Same MCES size, another of the equal ones: the first
                     # found depends on the order of the bonds, and RDKit's
                     # SMILES reader numbers ring-closure bonds last.
@@ -520,10 +548,113 @@ def part_c(args, smiles: list[str], rng: random.Random) -> int:
     return stats["hits differ"] + stats["search failed"]
 
 
+def make_cluster_sets(smiles: list[str], n_sets: int, size: int, rng: random.Random) -> list[list[str]]:
+    """Sets of molecules with structure to cluster: a random molecule, its
+    nearest Morgan neighbours, and a few unrelated molecules."""
+    pool = rng.sample(smiles, min(len(smiles), 30000))
+    mols, kept = [], []
+    for smi in pool:
+        m = Chem.MolFromSmiles(smi)
+        if ordinary(m, max_heavy=35):
+            mols.append(m)
+            kept.append(smi)
+        if len(mols) >= 8000:
+            break
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    fps = [gen.GetFingerprint(m) for m in mols]
+    sets = []
+    tries = 0
+    while len(sets) < n_sets and tries < 50 * n_sets:
+        tries += 1
+        i = rng.randrange(len(mols))
+        sims = DataStructs.BulkTanimotoSimilarity(fps[i], fps)
+        near = sorted((j for j, s in enumerate(sims) if j != i and s >= 0.35), key=lambda j: -sims[j])
+        near = near[: size - 1 - size // 8]
+        if len(near) < size // 3:
+            continue
+        chosen = [i, *near]
+        chosen += rng.sample(range(len(mols)), size - len(chosen))
+        rng.shuffle(chosen)
+        sets.append([kept[j] for j in chosen])
+    return sets
+
+
+def zchem_clusters(zchem: str, smis: list[str], extra: list[str], limit: float) -> list[list[int]]:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "set.smi"
+        path.write_text("".join(f"{s}\n" for s in smis))
+        proc = subprocess.run(
+            [zchem, "rascal-cluster", "--time-limit", str(limit), *extra, str(path)],
+            capture_output=True,
+            text=True,
+        )
+    if proc.returncode != 0:
+        sys.exit(f"zchem rascal-cluster failed ({proc.returncode}): {proc.stderr[:2000]}")
+    return [[int(x) - 1 for x in line.split()] for line in proc.stdout.split("\n")[:-1]]
+
+
+def same_clusters(rd: list[list[int]], z: list[list[int]], fuzzy: bool) -> bool:
+    """The same clusters as sets; the fuzzy method's last cluster (the
+    molecules without a neighbour) must be the last one."""
+    if fuzzy:
+        if not rd or not z or sorted(rd[-1]) != sorted(z[-1]):
+            return False
+        rd, z = rd[:-1], z[:-1]
+    return Counter(frozenset(c) for c in rd) == Counter(frozenset(c) for c in z)
+
+
+def part_d(args, smiles: list[str], rng: random.Random) -> int:
+    """RascalCluster and RascalButinaCluster against `zchem rascal-cluster`.
+    Clusters are compared as sets of members; the order of the clusters and
+    of their members is reported as information (RDKit's std::sort leaves
+    ties in an order of its own)."""
+    sets = make_cluster_sets(smiles, args.cluster_sets, args.cluster_size, rng)
+    print(f"(d) RascalCluster: {len(sets)} sets of {args.cluster_size} molecules", file=sys.stderr)
+    bad = 0
+    copts = rdRascalMCES.RascalClusterOptions()
+    copts.numThreads = -1
+    for name, extra in (("cluster", []), ("butina", ["--butina"])):
+        stats: Counter[str] = Counter()
+        examples: list[str] = []
+        run = rdRascalMCES.RascalCluster if name == "cluster" else rdRascalMCES.RascalButinaCluster
+        fuzzy = name == "cluster"
+        for smis in sets:
+            mols = [Chem.MolFromSmiles(s) for s in smis]
+            rd = [list(c) for c in run(mols, copts)]
+            z = zchem_clusters(args.zchem, smis, extra, args.timeout * 6)
+            zt = zchem_clusters(args.zchem, smis, [*extra, "--threads", "0"], args.timeout * 6)
+            stats["sets"] += 1
+            stats["clusters"] += len(rd)
+            if zt != z:
+                stats["threads_differ"] += 1
+            if not same_clusters(rd, z, fuzzy):
+                # The MCES of a pair, and with it its similarity once small
+                # fragments are dropped, can be another of several equal
+                # ones: RDKit's search order follows the bond order (see
+                # part a). With zchem's bond order RDKit must agree.
+                rdz = [list(c) for c in run([zchem_bond_order(m) for m in mols], copts)]
+                if same_clusters(rdz, z, fuzzy):
+                    stats["MCES tie choice (RDKit agrees with zchem's bond order)"] += 1
+                    continue
+                stats["differ"] += 1
+                examples.append(f"  {name} rd={rd} rd(zchem order)={rdz} z={z} {' '.join(smis)}")
+                continue
+            if rd != z:
+                stats["order (info)"] += 1
+        line = " ".join(f"{k}={v}" for k, v in sorted(stats.items()))
+        print(f"{name:24s} {line}")
+        for e in examples[: args.show]:
+            print(e)
+        bad += stats["differ"] + stats["threads_differ"]
+    return bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
-    ap.add_argument("--part", default="all", choices=["a", "b", "c", "all"])
+    ap.add_argument("--part", default="all", choices=["a", "b", "c", "d", "all"])
+    ap.add_argument("--cluster-sets", type=int, default=20)
+    ap.add_argument("--cluster-size", type=int, default=30)
     ap.add_argument("--pairs", type=int, default=300)
     ap.add_argument("--fraggle-pairs", type=int, default=2000)
     ap.add_argument("--library-mols", type=int, default=3000)
@@ -542,6 +673,8 @@ def main() -> int:
         bad += part_b(args, smiles, rng)
     if args.part in ("c", "all"):
         bad += part_c(args, smiles, rng)
+    if args.part in ("d", "all"):
+        bad += part_d(args, smiles, rng)
     print(f"total problems: {bad}")
     return 0 if bad == 0 else 1
 

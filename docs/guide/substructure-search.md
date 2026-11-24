@@ -334,7 +334,26 @@ A pair below `--threshold` (default 0.7) writes `-` where it has no value;
 `--complete-smallest-rings`, `--ignore-bond-orders` and the other switches are
 those of `RascalOptions`, and `--time-limit` (default 60 s, as RDKit) and
 `--max-steps` bound the search. `--canonical` makes the answer independent of
-the input atom order.
+the input atom order. `--equivalent-atoms '[F,Cl,Br,I]'` lets the atoms each
+SMARTS matches stand in for each other.
+
+`zchem rascal-cluster` clusters a whole file by these MCESs (RDKit's
+`RascalCluster`): one line per cluster with the line numbers of its members.
+A molecule can be in several clusters; the last line lists the molecules with
+no neighbour. `--butina` gives RDKit's `RascalButinaCluster` instead, where
+each molecule is in one cluster and the first member is its centroid.
+
+```console
+$ printf 'c1ccccc1CCN\nc1ccccc1CCO\nc1ccccc1CCCN\nc1ccccc1CCS\nCCCCCCCCCC\nCCCCCCCCCO\nOC(=O)C1CCCC1\n' > set.smi
+$ zchem rascal-cluster set.smi
+1 2 4 3
+5 6
+7
+$ zchem rascal-cluster --butina set.smi
+4 1 2 3
+6 5
+7
+```
 
 <!-- zig: examples/zig/structure_more.zig#rascal -->
 ```zig
