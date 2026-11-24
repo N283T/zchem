@@ -2922,6 +2922,8 @@ const Standardize = struct {
 
 fn standardize(cli: *Cli) !u8 {
     var handler: Standardize = .{ .uncharger = undefined };
+    // Set by --tautomer; the enumerator is built once the options are read.
+    var want_tautomer = false;
     var normalize = false;
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--fragments")) {
@@ -2965,7 +2967,7 @@ fn standardize(cli: *Cli) !u8 {
             handler.parent = std.meta.stringToEnum(zchem.standardize.ParentKind, kind) orelse
                 return cli.fail("unknown parent '{s}' ({s})", .{ kind, kinds });
         } else if (std.mem.eql(u8, option, "--tautomer")) {
-            handler.tautomer = undefined;
+            want_tautomer = true;
         } else if (std.mem.eql(u8, option, "--max-tautomers")) {
             handler.tautomer_options.max_tautomers = try cli.intValue(u32, "number", option);
         } else if (std.mem.eql(u8, option, "--unique-matches")) {
@@ -3004,7 +3006,7 @@ fn standardize(cli: *Cli) !u8 {
     defer if (handler.reionizer) |*r| r.deinit();
     if (handler.remove_fragments) handler.fragment_remover = try .init(gpa, handler.remover_options);
     defer if (handler.fragment_remover) |*r| r.deinit();
-    if (handler.tautomer != null) handler.tautomer = try .init(gpa, handler.tautomer_options);
+    if (want_tautomer) handler.tautomer = try .init(gpa, handler.tautomer_options);
     defer if (handler.tautomer) |*t| t.deinit();
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     return cli.forEachLine(path, .{}, &handler);
