@@ -59,6 +59,9 @@ pub const ccd = @import("ccd.zig");
 pub const serialize = @import("serialize.zig");
 pub const svg = @import("svg.zig");
 pub const standardize = @import("standardize.zig");
+pub const protonation = @import("protonation.zig");
+pub const selfies = @import("selfies.zig");
+pub const deepsmiles = @import("deepsmiles.zig");
 pub const tautomer = @import("tautomer.zig");
 pub const cxsmiles = @import("cxsmiles.zig");
 pub const reaction = @import("reaction.zig");
@@ -120,6 +123,9 @@ pub const resonance = @import("resonance.zig");
 pub const molhash = @import("molhash.zig");
 pub const reghash = @import("reghash.zig");
 pub const json = @import("json.zig");
+/// InChI and InChIKey through the IUPAC library (`zig build -Dinchi=PATH`;
+/// `inchi.available` is false without it).
+pub const inchi = @import("inchi.zig");
 /// Parallel batch processing with results in input order: a worker pool on
 /// `std.Io`, per-worker arenas and a chunked line-streaming driver.
 pub const parallel = @import("parallel.zig");

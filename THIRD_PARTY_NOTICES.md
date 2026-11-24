@@ -414,3 +414,125 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Dimorphite-DL
+
+`src/protonation_data/site_substructures.smarts` is
+`dimorphite_dl/smarts/site_substructures.smarts` of
+[Dimorphite-DL](https://github.com/durrantlab/dimorphite_dl) 2.1.0
+(Ropp et al., J. Cheminform. 2019, 11, 14), unchanged. `src/protonation.zig`
+ports its algorithm: the neutralization reactions of `neutralize.py`, the
+site detection of `protonate/detect.py`, and the charge assignment and
+variant enumeration of `protonate/change.py` and `protonate/run.py`.
+Dimorphite-DL is distributed under the Apache License, Version 2.0:
+
+```
+Copyright 2025 durrantlab
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+## selfies
+
+`src/selfies.zig` is a port of the
+[selfies](https://github.com/aspuru-guzik-group/selfies) package 2.2.0
+(Krenn et al., Mach. Learn.: Sci. Technol. 2020, 1, 045024; Lo et al.,
+Digital Discovery 2023): its grammar (`grammar_rules.py`, `decoder.py`,
+`encoder.py`), its SMILES reading and writing (`utils/smiles_utils.py`,
+`mol_graph.py`), the default semantic constraints (`bond_constraints.py`)
+and the index alphabet and element list (`constants.py`). The selfies
+package is distributed under the Apache License, Version 2.0:
+
+```
+Copyright 2019 Mario Krenn
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+## DeepSMILES
+
+`src/deepsmiles.zig` is a port of the
+[deepsmiles](https://github.com/baoilleach/deepsmiles) package 1.0
+(O'Boyle and Dalke, ChemRxiv 2018; `encode.py`, `decode.py`), distributed
+under the MIT License:
+
+```
+Copyright 2018 NextMove Software
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## IUPAC InChI
+
+With `zig build -Dinchi=PATH`, zchem compiles the IUPAC InChI library
+(<https://github.com/IUPAC-InChI/InChI>, release 1.07.5: the C sources of
+`INCHI-1-SRC/INCHI_BASE/src` and `INCHI-1-SRC/INCHI_API/libinchi/src`) and
+links it statically into its binaries; `src/inchi.zig` calls it. No InChI
+source is part of this repository, but a binary built with the option
+contains the library, which is distributed under the MIT License (the
+`LICENSE` file of release 1.07.5, unchanged):
+
+```
+MIT License
+
+Copyright (c) 2024 InChI Project
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+The clean-up of reconstructed structures in `src/inchi_cleanup.zig` is a
+port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
+(BSD 3-clause licence, above), and `src/inchi.zig` follows the same file's
+`MolToInchi` and `InchiToMol`.

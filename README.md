@@ -187,6 +187,12 @@ instead of copying it.
   Enhanced stereo groups are carried through
 - Tautomers (`zchem.tautomer`): enumeration with RDKit's transforms and
   limits, and the canonical tautomer by RDKit's scoring
+- Beyond RDKit, ports of other open-source tools (see
+  [docs/other-tools-differences.md](docs/other-tools-differences.md)):
+  protonation states at a pH range after Dimorphite-DL
+  (`zchem.protonation`), SELFIES strings after the selfies package
+  (`zchem.selfies`: encoder, decoder, symbols and alphabets) and DeepSMILES
+  after the deepsmiles package (`zchem.deepsmiles`)
 - Structure drawings as SVG (`zchem.svg`, `zchem depict`): skeletal formula
   with wedges, charges, isotopes and an optional substructure highlight
 
@@ -235,6 +241,9 @@ instead of copying it.
   Ghose, Egan, Muegge, lead-like and the rule of three, each with the
   criteria it fails; and the synthetic accessibility score of Ertl and
   Schuffenhauer (`zchem.sascore`, `zchem sascore`)
+- InChI and InChIKey, and molecules from InChI (`zchem.inchi`, `zchem
+  inchi [--key] [--options "-FixedH"]`, `zchem convert --in inchi`), through
+  the IUPAC InChI library compiled in with `zig build -Dinchi=PATH`
 - Parallel batch processing (`zchem.parallel`): a worker pool on `std.Io`
   with per-worker arenas, results in input order, and a chunked line
   driver with bounded memory; `--threads N` on the line commands (`canon`,
@@ -253,6 +262,9 @@ instead of copying it.
   (`@>`, `<@`) and similarity search (`%`, nearest neighbours) with GiST
   indexes, descriptors and fingerprints as SQL functions; see
   [pg/README.md](pg/README.md)
+- WebAssembly for browsers and Node (`zig build wasm`), with a JavaScript
+  wrapper, TypeScript declarations and a demo page; see
+  [web/README.md](web/README.md)
 
 ## Command line
 
@@ -393,6 +405,24 @@ echo 'Oc1ccccn1' | zig-out/bin/zchem standardize --tautomer
 # O=c1cccc[nH]1
 echo 'CC(=O)C' | zig-out/bin/zchem tautomers
 # C=C(C)O CC(C)=O	completed
+```
+
+`protonate` writes the protonation states of each molecule at a pH range,
+one line per state (Dimorphite-DL's site table and method); `selfies` and
+`deepsmiles` write the two string encodings and read them back with
+`--decode`.
+
+```bash
+echo 'NCCCCC(=O)O lys' | zig-out/bin/zchem protonate --min-ph 6.4 --max-ph 8.4
+# [NH3+]CCCCC([O-])=O lys
+zig-out/bin/zchem protonate --sites molecules.smi   # sites, pKa ranges and states
+echo 'c1ccccc1O phenol' | zig-out/bin/zchem selfies
+# [O][C][=C][C][=C][C][=C][Ring1][=Branch1] phenol
+echo '[C][C][=Branch1][C][=O][O]' | zig-out/bin/zchem selfies --decode
+# CC(=O)O
+echo 'c1ccccc1O' | zig-out/bin/zchem deepsmiles        # of the canonical Oc1ccccc1
+# Occcccc6
+zig-out/bin/zchem convert --out selfies molecules.smi
 ```
 
 `react` applies a reaction SMARTS to the molecules of each line and writes
@@ -627,6 +657,22 @@ zig build test --summary all       # unit tests
 zig build pg -Dpg-config=$(which pg_config)   # PostgreSQL extension, see pg/README.md
 zig build lib                      # libzchem and zchem.h (C interface)
 zig build test-c                   # tests of the C interface
+zig build wasm                     # zig-out/wasm/zchem.wasm, see web/README.md
+zig build test-wasm                # build it and run web/test.mjs with Node
+```
+
+InChI is opt-in: clone the IUPAC InChI repository (release 1.07.2 or later,
+tested with 1.07.5) and pass its path. The library is compiled with Zig's C
+compiler and linked statically, so it cross-compiles like the rest; without
+the option nothing of it is needed and `zchem.inchi` returns
+`error.InchiNotAvailable`.
+
+```bash
+git clone --branch v1.07.5 https://github.com/IUPAC-InChI/InChI ~/src/InChI
+zig build -Doptimize=ReleaseFast -Dinchi=$HOME/src/InChI
+echo 'C[C@H](N)C(=O)O alanine' | zig-out/bin/zchem inchi --key
+# InChI=1S/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/m0/s1	QNAYBMKLOCPYGJ-REOHCLBHSA-N alanine
+zig build test --summary all -Dinchi=$HOME/src/InChI   # unit tests with InChI
 ```
 
 ## Validation
@@ -647,6 +693,12 @@ uv run scripts/compare_descriptors.py molecules.smi
 `scripts/compare_ccd_inchi.py` goes one step further and compares both
 toolkits against the InChI stored in the Chemical Component Dictionary, which
 does not depend on any SMILES reader.
+
+`scripts/compare_inchi.py` checks zchem's own InChI (built with `-Dinchi`):
+against RDKit's `MolToInchi` of the same SMILES, against the InChI stored
+in the CCD, InChI to molecule and back, and atom-order independence. On the
+47,890 organic molecules of the OpenEye CCD set, InChI and InChIKey equal
+RDKit's for all but 9, the lone-pair centres RDKit reads the other way.
 
 On the 49,540 OpenEye SMILES of the wwPDB Chemical Component Dictionary
 (RDKit 2026.09.2): zchem rejects nothing RDKit accepts, InChI reports no
