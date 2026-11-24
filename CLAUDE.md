@@ -353,7 +353,19 @@ as relevant.
 - `src/sascore.zig` — SA score (`sascorer.py`), `Model` decodes
   `src/sa_scores.bin` (written by `scripts/gen_sa_scores.py` from RDKit's
   `fpscores.pkl.gz`; do not edit by hand); the CLI is `zchem sascore`
+- `src/npscore.zig` (`np_scores.bin` from `scripts/gen_np_scores.py`),
+  `src/property_models.zig`, `src/bottcher.zig`, `src/cli_models.zig`
+  (`npscore`, `esol`, `complexity`, `efficiency`, `rules --all`),
+  `rules.ExtendedRule` — see `docs/property-models.md`;
+  `scripts/compare_property_models.py` checks them (NP, ESOL and the
+  efficiencies must show 0 differences)
 - `scripts/compare_features.py` — features, rules and SA score against RDKit
+- `src/pharm3d.zig`, `src/featmap.zig`, `src/cli_pharm3d.zig` — 3D
+  pharmacophores (bounds matrix, matching on a conformer) and feature maps
+  (scoring, text format, merging); the CLI is `zchem pharm3d match` and
+  `zchem featmap score|write|merge`; `scripts/compare_pharm3d.py` checks them
+  against RDKit (`pharm_set`, `map_score`, `text_diff`, `merge_diff` must
+  stay at 0)
 - `src/crippen.zig` — Crippen logP and molar refractivity: RDKit's atom-type
   table run through the SMARTS matcher for heavy atoms, the hydrogen types
   ported by hand; `crippen.Model` holds the compiled table

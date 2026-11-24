@@ -2824,6 +2824,57 @@ rounds each operation, as `fingerprint.tversky` always has. Targets whose
 scores differ only there can swap places or fall on either side of a k
 cut-off.
 
+### 3D pharmacophores and feature maps
+
+`pharm3d.zig` ports the matching half of `Pharm3D/EmbedLib.py`
+(`MatchPharmacophoreToMol`, the `CombiEnum` order, `GetAtomMatch`,
+`Check2DBounds`, `CoarseScreenPharmacophore`). Where RDKit checks a combination
+of molecule features against the distance-geometry bounds matrix of the
+molecule (screen, then triangle smoothing), zchem checks the distances between
+the positions of the features as the molecule is placed: the test "does this
+conformer satisfy the pharmacophore". The bounds are inclusive. Generating
+conformers that satisfy a pharmacophore (`EmbedPharmacophore`) is not
+implemented: it needs the bounds matrix of `embed.zig`, which is private.
+`coarseScreen` is the screen over a bounds matrix, for a caller that has one.
+
+Features of one definition (two imidazole rings for `BasicGroup`, several
+`ZnBinder` groups) come in the order the SMARTS matcher finds them, which
+is not always RDKit's, so assignments can be listed in another order
+(`pharm_order`, 6 of 23,816 comparisons in the 1,000-molecule run) and a
+feature map built from the features has its points in another order. The
+set of assignments, and every score, is the same.
+
+The atoms of a feature are listed in the order of the SMARTS match, which
+for some patterns (the ring atoms of an imidazole in `BasicGroup`) differs
+from RDKit's; the sets are the same, and the feature map scores, which use
+positions, agree. `scripts/compare_pharm3d.py` counts them as
+`pharm_atom_order` and compares assignments as sets of atoms.
+
+`featmap.zig` follows `FeatMaps.py`, `FeatMapPoint.py`, `FeatMapParser.py`
+and `FeatMapUtils.py`, with these departures:
+
+- `ScoreFeats` in the `Closest` mode scores each probe feature against a
+  stale loop variable, `sFeat`, left over from the loops above it (the last
+  map point of the last probe feature that had a matching family) instead of
+  the closest map point it just found. zchem scores against the closest
+  point, as the code intends. For a single map point per family the two
+  agree; otherwise RDKit's total depends on the order of the probe's
+  features. The comparison script runs RDKit's function with that line
+  fixed and counts the probes for which RDKit's own differs
+  (`map_closest_rdkit`).
+- A map point without a weight is `None` in RDKit (scoring it raises); in
+  zchem the weight is 0 unless given.
+- `MergeFeatPoints` keeps RDKit's behaviour that its neighbour lists are never
+  pruned after a merge (`nbrList.remove(fi)` looks for an integer in a list of
+  tuples), so that merging is decided with the original distance matrix and
+  only the `featsInPlay` bookkeeping excludes merged points. The distance
+  metric compares squared distances against the tolerance in the list
+  construction, as RDKit does.
+- The text format writer (`featmap.write`) has no RDKit counterpart (RDKit
+  has no writer); numbers are written in the shortest form that reads back
+  exactly. The reader keeps RDKit's quirks (a backslash continuation keeps
+  the backslash, a keyword with several `=` uses the first two parts).
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no
