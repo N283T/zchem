@@ -67,7 +67,9 @@ through; `zchem --help` lists them all.
 - Query Mol blocks with MDL query features (generic atoms, atom lists,
   query bonds, ring bond, substitution and hydrogen counts, unsaturation,
   SMARTSQ) read and written (`zchem.molfile_query`, `zchem match --query-mol`,
-  `zchem smarts --from-mol`)
+  `zchem smarts --from-mol`); generic groups (`ARY`, `ALK`, `CYC`, ... as
+  atom symbols, SUP groups or CXSMILES labels) matched as RDKit's
+  `useGenericMatchers` (`zchem.generic_groups`, `zchem match --generic`)
 - CXSMILES (`C[C@H](O)[C@@H](C)F |&1:1,3|`): coordinates, enhanced stereo
   groups (absolute, OR, AND), radicals, coordinate and zero-order bonds and
   wedges are read; coordinates, radicals and stereo groups are written, in

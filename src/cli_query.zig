@@ -1,22 +1,34 @@
 //! Query Mol blocks on the command line: `zchem match --query-mol FILE`
 //! (a Mol block with query features as the pattern) and `zchem smarts
-//! --from-mol FILE` (its SMARTS).
+//! --from-mol FILE` (its SMARTS); `zchem match --generic` (generic groups,
+//! from a Mol block or a pattern with CXSMILES atom labels).
 
 const std = @import("std");
 const Io = std.Io;
 const zchem = @import("zchem");
 
 const mq = zchem.molfile_query;
+const gg = zchem.generic_groups;
 
 const usage =
     \\usage: zchem match --query-mol FILE.mol [options] [SMILES-FILE]
+    \\       zchem match --generic [--smiles] PATTERN [options] [SMILES-FILE]
     \\
     \\Reads FILE.mol (V2000 or V3000, with MDL query features) as a query
     \\and searches the molecules of SMILES-FILE (default standard input).
+    \\With --generic, an atom labelled with a generic group (RDKit's names:
+    \\ARY, ALK, CYC, ... as an atom symbol or a SUP S-group) only matches
+    \\where a group of that kind is attached. Without --query-mol the
+    \\pattern is SMARTS (with --smiles, SMILES) whose CXSMILES block labels
+    \\the atoms, as in '*C=O |$ARY_p;;$|'.
     \\Prints the lines that match, or with
     \\  -c, --count        the number of matches before each line
     \\  --matches          the matches (atom indices of the target in query
     \\                     atom order, `,` within a match, `;` between)
+    \\  --generic          check generic groups (RDKit's useGenericMatchers)
+    \\  --smiles           with --generic and a pattern: read it as SMILES
+    \\  --keep-hs          keep the explicit hydrogens of the molecules
+    \\                     (`[H]`), as RDKit's removeHs=False
     \\  --chirality        compare tetrahedral and cis/trans stereo
     \\  --no-uniquify      report every mapping, not each atom set once
     \\  --max-matches N    stop after N matches (default 1000)
@@ -44,6 +56,51 @@ fn readQuery(init: std.process.Init, path: []const u8, stderr: *Io.Writer) !?mq.
     };
 }
 
+/// A SMARTS (or SMILES) pattern with an optional CXSMILES block whose atom
+/// labels name generic groups. The labels are kept in their short form.
+fn readPattern(init: std.process.Init, text: []const u8, as_smiles: bool, stderr: *Io.Writer) !?mq.QueryMol {
+    const gpa = init.gpa;
+    const arena = init.arena.allocator();
+    const parts = zchem.cxsmiles.split(text);
+    var query: zchem.Query = undefined;
+    var groups: []?gg.Group = undefined;
+    if (as_smiles) {
+        var diag: zchem.Diagnostic = .{};
+        var m = zchem.parseSmiles(gpa, text, .{ .strict_cx = false, .diagnostic = &diag }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                try stderr.print("zchem match: pattern: {s}", .{@errorName(err)});
+                if (diag.message.len > 0) try stderr.print(": {s}", .{diag.message});
+                try stderr.print(": {s}\n", .{text});
+                return null;
+            },
+        };
+        defer m.deinit();
+        query = try zchem.queryFromMol(gpa, &m);
+        groups = try gg.fromMolLabels(arena, &m);
+    } else {
+        if (parts.rest.len != 0) {
+            try stderr.print("zchem match: text after the pattern: {s}\n", .{text});
+            return null;
+        }
+        var diag: zchem.Diagnostic = .{};
+        query = zchem.parseSmarts(gpa, parts.smiles, .{ .diagnostic = &diag }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                try stderr.print("zchem match: pattern: {s}", .{@errorName(err)});
+                if (diag.message.len > 0) try stderr.print(": {s}", .{diag.message});
+                try stderr.print(": {s}\n", .{text});
+                return null;
+            },
+        };
+        groups = try gg.fromCxBlock(arena, parts.block orelse "", query.numAtoms());
+    }
+    errdefer query.deinit();
+    const labels = try query.arena.allocator().alloc(?[]const u8, query.numAtoms());
+    for (labels, 0..) |*l, i| l.* = if (i < groups.len) if (groups[i]) |g| g.abbreviation() else null else null;
+    return .{ .query = query, .labels = labels };
+}
+
 /// `zchem smarts --from-mol FILE`: the SMARTS of a query Mol block.
 pub fn smartsFromMol(init: std.process.Init, path: []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     var qm = try readQuery(init, path, stderr) orelse return 1;
@@ -60,9 +117,13 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
     const gpa = init.gpa;
     var options: zchem.substructure.Options = .{};
     var query_path: ?[]const u8 = null;
+    var pattern: ?[]const u8 = null;
     var input: ?[]const u8 = null;
     var count = false;
     var show_matches = false;
+    var generic = false;
+    var as_smiles = false;
+    var keep_hs = false;
     const Write = enum { none, v2000, v3000, smarts };
     var write: Write = .none;
     var i: usize = 0;
@@ -79,6 +140,12 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
             count = true;
         } else if (std.mem.eql(u8, arg, "--matches")) {
             show_matches = true;
+        } else if (std.mem.eql(u8, arg, "--generic")) {
+            generic = true;
+        } else if (std.mem.eql(u8, arg, "--smiles")) {
+            as_smiles = true;
+        } else if (std.mem.eql(u8, arg, "--keep-hs")) {
+            keep_hs = true;
         } else if (std.mem.eql(u8, arg, "--chirality")) {
             options.use_chirality = true;
         } else if (std.mem.eql(u8, arg, "--no-uniquify")) {
@@ -99,8 +166,10 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
             try stdout.writeAll(usage);
             return 0;
         } else if (arg.len > 1 and arg[0] == '-') {
-            try stderr.print("zchem match: unknown option '{s}' with --query-mol\n", .{arg});
+            try stderr.print("zchem match: unknown option '{s}' with {s}\n", .{ arg, if (query_path != null) "--query-mol" else "--generic" });
             return 1;
+        } else if (query_path == null and pattern == null) {
+            pattern = arg;
         } else if (input == null) {
             input = arg;
         } else {
@@ -108,8 +177,25 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
             return 1;
         }
     }
-    var qm = try readQuery(init, query_path.?, stderr) orelse return 1;
+    // Without --query-mol the first argument is the pattern.
+    if (query_path != null and pattern != null) {
+        input = pattern;
+        pattern = null;
+    }
+    if (query_path != null and as_smiles) {
+        try stderr.writeAll("zchem match: --smiles and --query-mol cannot be combined\n");
+        return 1;
+    }
+    var qm = (if (query_path) |p| try readQuery(init, p, stderr) else try readPattern(init, pattern orelse {
+        try stderr.writeAll("zchem match: missing pattern\n");
+        return 1;
+    }, as_smiles, stderr)) orelse return 1;
     defer qm.deinit();
+    var groups: []?gg.Group = &.{};
+    if (generic) {
+        groups = try gg.fromLabels(init.arena.allocator(), qm.labels);
+        try gg.prepareQuery(&qm.query, groups);
+    }
     switch (write) {
         .none => {},
         .smarts => {
@@ -159,7 +245,7 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
         const allocator = line_arena.allocator();
         const line = std.mem.trimEnd(u8, raw, "\r");
         const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
-        var m = zchem.parseSmiles(allocator, line[0..end], .{}) catch |err| switch (err) {
+        var m = zchem.parseSmiles(allocator, line[0..end], .{ .remove_hs = !keep_hs }) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
                 failures += 1;
@@ -169,7 +255,10 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
             },
         };
         var target = try zchem.substructure.Target.init(allocator, &m);
-        var found = try target.allMatches(allocator, &qm.query, options);
+        var found = if (generic)
+            try gg.allMatches(allocator, &target, &m, &qm.query, groups, options)
+        else
+            try target.allMatches(allocator, &qm.query, options);
         if (show_matches) {
             for (0..found.len()) |k| {
                 if (k > 0) try stdout.writeByte(';');

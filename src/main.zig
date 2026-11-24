@@ -2545,7 +2545,7 @@ fn parsePattern(gpa: std.mem.Allocator, text: []const u8, as_smiles: ?SmilesDial
 
 fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     for (args) |arg| {
-        if (std.mem.eql(u8, arg, "--query-mol")) return @import("cli_query.zig").match(init, args, stdout, stderr);
+        if (std.mem.eql(u8, arg, "--query-mol") or std.mem.eql(u8, arg, "--generic")) return @import("cli_query.zig").match(init, args, stdout, stderr);
     }
     const arena = init.arena.allocator();
     var options: zchem.MatchOptions = .{};
