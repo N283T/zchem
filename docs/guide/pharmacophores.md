@@ -149,7 +149,7 @@ defer score.deinit();
 
 ## Fingerprints of conformers
 
-`zchem fp --type e3fp|gobbi3d|pharm3d|electroshape` writes one line per
+`zchem fp --type e3fp|gobbi3d|pharm3d|electroshape|atompair3d` writes one line per
 record of an SD file: the fingerprint, a tab and the record name.
 
 - `e3fp` is the 3D extended connectivity fingerprint of Axen et al.: the
@@ -160,6 +160,9 @@ record of an SD file: the fingerprint, a tab and the record name.
   with the distances taken from the conformer; `--bins` sets the distance bins.
 - `electroshape` is USR with the partial charge as a fourth dimension: 15
   numbers (`--charges gasteiger|mmff94`).
+- `atompair3d` is the atom-pair fingerprint with the distance between the
+  atoms in whole angstroms (RDKit's `use2D=False`): unfolded pair codes,
+  or `code:count` with `--format counts`.
 
 ```console
 $ zchem fp --type e3fp conf.sdf | awk -F'\t' '{ n = split($1, a, ","); print (n > 5 ? "many bits" : "few bits"), $2 }'

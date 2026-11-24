@@ -26,8 +26,12 @@
 //! inequality, and the scaffold of their bins may have been pruned. RDKit
 //! then raises an `IndexError` for the whole molecule; here that one
 //! pharmacophore is left out. Only the shortest-path variant exists in
-//! RDKit's generator, and only that is implemented; distances that take
-//! bond orders into account (`includeBondOrder`) are not supported.
+//! RDKit's generator, and only that is implemented. With
+//! `include_bond_order` the distances are those of RDKit's
+//! `GetDistanceMatrix(mol, useBO=True)` (a bond is `1 / bond order` long,
+//! an aromatic one 2/3), cut to an integer like the 3D ones. The cut makes
+//! the last bit count (three aromatic bonds sum to 2 or to just under it),
+//! so the matrix is computed with RDKit's Floyd-Warshall, in its order.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -100,6 +104,9 @@ pub const Options = struct {
     /// Leave scaffolds whose bins cannot form a triangle out of the
     /// numbering (RDKit `trianglePruneBins`).
     triangle_prune: bool = true,
+    /// Distances in sums of `1 / bond order` instead of bonds (RDKit
+    /// `includeBondOrder`).
+    include_bond_order: bool = false,
 };
 
 /// The signature factory: feature definitions, bins and the numbering of
@@ -118,6 +125,9 @@ pub const SigFactory = struct {
     starts: [4]u64,
     /// Number of bits.
     size: u64,
+    /// `Options.include_bond_order`; it does not change the numbering, so
+    /// it may be set after `init` (as on `gobbi` and `base`).
+    include_bond_order: bool,
 
     /// Takes ownership of `features`, also when it fails.
     pub fn init(allocator: Allocator, features: features_mod.Factory, options: Options) Allocator.Error!SigFactory {
@@ -144,6 +154,7 @@ pub const SigFactory = struct {
         self.families = families.items;
         self.bins = try arena.dupe(Bin, options.bins);
         self.min_points = options.min_points;
+        self.include_bond_order = options.include_bond_order;
         self.max_points = options.max_points;
 
         const n_bins = options.bins.len;
@@ -255,6 +266,9 @@ pub const SigFactory = struct {
         }
 
         var distances: Distances = try .init(arena, mol, coords);
+        if (!use_coords and self.include_bond_order) {
+            distances.bond_order = try bondOrderDistances(arena, mol);
+        }
         var codes: std.ArrayList(u64) = .empty;
         defer codes.deinit(allocator);
         var generator: Generator = .{
@@ -272,6 +286,41 @@ pub const SigFactory = struct {
     }
 };
 
+/// RDKit's `getDistanceMat(mol, useBO=true)`: bond lengths `1 / bond
+/// order` (2/3 for aromatic bonds), then `FloydWarshall` with its loop
+/// order and comparison, so that every sum is RDKit's to the bit.
+/// Unconnected atoms are 1e8 apart.
+fn bondOrderDistances(arena: Allocator, mol: *const Mol) Allocator.Error![]f64 {
+    const n: usize = mol.numAtoms();
+    const d = try arena.alloc(f64, n * n);
+    @memset(d, 1e8);
+    for (0..n) |i| d[i * n + i] = 0;
+    for (mol.bonds.items) |b| {
+        const len: f64 = if (b.is_aromatic or b.order == .aromatic) 2.0 / 3.0 else switch (b.order) {
+            .single, .dative => 1.0,
+            .double => 1.0 / 2.0,
+            .triple => 1.0 / 3.0,
+            .quadruple => 1.0 / 4.0,
+            .zero => std.math.inf(f64),
+            .aromatic => unreachable,
+        };
+        d[@as(usize, b.begin) * n + b.end] = len;
+        d[@as(usize, b.end) * n + b.begin] = len;
+    }
+    // In place: row and column k do not change while k is the pivot, so
+    // this gives the values of RDKit's two alternating buffers.
+    for (0..n) |k| {
+        for (0..n) |i| {
+            const dik = d[i * n + k];
+            for (0..n) |j| {
+                const v2 = dik + d[k * n + j];
+                if (!(d[i * n + j] <= v2)) d[i * n + j] = v2;
+            }
+        }
+    }
+    return d;
+}
+
 /// Topological distances from the atoms asked for, computed on demand.
 const Distances = struct {
     arena: Allocator,
@@ -280,6 +329,8 @@ const Distances = struct {
     queue: []AtomIdx,
     /// Set for distances in space instead of bonds.
     coords: ?[]const mol_mod.Coord,
+    /// Set for distances weighted by bond order (the whole matrix).
+    bond_order: ?[]const f64 = null,
 
     const unreached = std.math.maxInt(u32);
 
@@ -298,6 +349,7 @@ const Distances = struct {
             const dz = c[a][2] - c[b][2];
             return @sqrt(dx * dx + dy * dy + dz * dz);
         }
+        if (self.bond_order) |m| return m[@as(usize, a) * self.mol.numAtoms() + b];
         const nh = try self.hops(a, b);
         return if (nh == unreached) std.math.inf(f64) else @floatFromInt(nh);
     }
@@ -521,6 +573,17 @@ test "fingerprints agree with RDKit" {
     var b = try base(testing.allocator);
     defer b.deinit();
     try expectCounts(&b, "OCC(=O)c1ccccc1N", &.{ .{ 1, 1 }, .{ 4, 2 }, .{ 7, 2 }, .{ 8, 1 }, .{ 10, 2 }, .{ 13, 2 }, .{ 27, 1 }, .{ 28, 1 }, .{ 47, 1 }, .{ 49, 2 }, .{ 51, 1 }, .{ 52, 1 }, .{ 148, 1 }, .{ 178, 1 }, .{ 202, 1 }, .{ 229, 1 }, .{ 363, 1 }, .{ 364, 1 }, .{ 366, 1 }, .{ 527, 1 }, .{ 553, 2 }, .{ 562, 1 }, .{ 579, 1 }, .{ 580, 1 }, .{ 588, 1 }, .{ 1280, 1 }, .{ 1885, 1 }, .{ 1911, 1 } });
+}
+
+// Gen2DFingerprint of RDKit 2026.09.2 with the Gobbi definitions and
+// includeBondOrder=True, useCounts. The first has three aromatic bonds
+// between features (2/3 each), whose sum must come out as RDKit's.
+test "bond-order distances agree with RDKit" {
+    var sig = try gobbi(testing.allocator);
+    defer sig.deinit();
+    sig.include_bond_order = true;
+    try expectCounts(&sig, "OC(=O)C=CC=Cc1ccc(N)cc1", &.{ .{ 9, 1 }, .{ 11, 1 }, .{ 19, 1 }, .{ 26, 1 }, .{ 33, 1 }, .{ 56, 1 }, .{ 63, 1 }, .{ 70, 1 }, .{ 72, 1 }, .{ 74, 1 }, .{ 77, 1 }, .{ 80, 1 }, .{ 82, 1 }, .{ 117, 1 }, .{ 125, 1 }, .{ 152, 1 }, .{ 159, 1 }, .{ 160, 1 }, .{ 188, 1 }, .{ 3102, 1 }, .{ 3356, 1 }, .{ 3687, 1 }, .{ 4018, 1 }, .{ 12857, 1 }, .{ 13195, 1 }, .{ 14832, 1 }, .{ 15171, 1 }, .{ 16566, 1 }, .{ 16826, 1 }, .{ 16897, 1 }, .{ 18271, 1 } });
+    try expectCounts(&sig, "NC#CCC(=O)O", &.{ .{ 15, 1 }, .{ 22, 1 }, .{ 29, 1 }, .{ 113, 1 }, .{ 121, 1 }, .{ 148, 1 }, .{ 155, 1 }, .{ 156, 1 }, .{ 184, 1 } });
 }
 
 // Gen2DFingerprint(mol, factory, dMat=Chem.Get3DDistanceMatrix(mol)) of
