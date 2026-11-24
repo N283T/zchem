@@ -2886,7 +2886,12 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                         },
                     };
                 }
-                const entry = zchem.sequence.nextRecord(from == .fasta, seq_text.?, &seq_pos) orelse break;
+                const record_text = zchem.sequence.nextRecord(from == .fasta, seq_text.?, &seq_pos) orelse break;
+                // A sequence or HELM line may carry a name after a blank,
+                // as a SMILES line does; a FASTA record has its title line.
+                const text_end = if (from == .fasta) record_text.len else std.mem.indexOfAny(u8, record_text, " \t") orelse record_text.len;
+                const entry = record_text[0..text_end];
+                const line_name = std.mem.trim(u8, record_text[text_end..], " \t");
                 const read_options: zchem.sequence.ReadOptions = .{ .sanitize = parse_options.sanitize };
                 sequence = (switch (from) {
                     .seq => zchem.sequence.fromSequence(gpa, entry, flavor, read_options),
@@ -2901,7 +2906,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     },
                 };
                 mol = &sequence.?.mol;
-                name = sequence.?.name orelse "";
+                name = sequence.?.name orelse line_name;
             },
             .json, .cdxml, .mrv => {
                 if (json_doc == null) {
