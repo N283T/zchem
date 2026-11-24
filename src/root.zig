@@ -109,6 +109,10 @@ pub const determine_bonds = @import("determine_bonds.zig");
 pub const xyz = @import("xyz.zig");
 pub const mol2 = @import("mol2.zig");
 pub const pdb = @import("pdb.zig");
+pub const sequence = @import("sequence.zig");
+pub const xml = @import("xml.zig");
+pub const cdxml = @import("cdxml.zig");
+pub const mrv = @import("mrv.zig");
 /// Torsion fingerprints and TFD (`TorsionFingerprints.py`).
 pub const tfd = @import("tfd.zig");
 /// Conformer ensembles: RMSD and TFD matrices, clustering, Boltzmann

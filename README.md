@@ -382,7 +382,9 @@ zig-out/bin/zchem embed molecules.smi | zig-out/bin/zchem convert --in sdf --kee
 ```
 
 `zchem convert` picks the formats from the file extensions (`.smi`, `.sdf`,
-`.mol`, `.xyz`, `.mol2`, `.pdb`) or from `--in` and `--out`. Records that cannot be read are reported
+`.mol`, `.xyz`, `.mol2`, `.pdb`, `.cdxml`, `.mrv`) or from `--in` and `--out`
+(also `seq`, `fasta` and `helm` for peptide and nucleic acid sequences, with
+`--flavor`; CDXML is read only). Records that cannot be read are reported
 on standard error and skipped. Molecules read from SMILES are drawn in 2D for
 SD output, with wedge bonds for their stereocentres; stereo the drawing
 cannot show is reported on standard error, and `--no-coords` writes all atoms

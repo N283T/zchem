@@ -389,10 +389,15 @@ const usage_text =
     \\Options for convert:
     \\  --in FORMAT     Input format: smi, sdf (a Mol file is a one-record SD
     \\                  file), xyz, mol2 or pdb, or inchi (one InChI per line,
-    \\                  then a name; needs -Dinchi). Default: from the
-    \\                  extension of FILE, else smi
-    \\  --out FORMAT    Output format, as for --in. Default: from the extension
-    \\                  of the output file, else smi
+    \\                  then a name; needs -Dinchi), cdxml or mrv (documents),
+    \\                  seq, fasta or helm (peptide and nucleic acid
+    \\                  sequences). Default: from the extension of FILE, else smi
+    \\  --out FORMAT    Output format, as for --in (cdxml is read only; mrv
+    \\                  writes one document per molecule; seq, fasta and helm
+    \\                  need molecules read from those). Default: from the
+    \\                  extension of the output file, else smi
+    \\  --flavor N      Alphabet of seq and fasta: 0 protein, 1 protein with
+    \\                  lower case D amino acids, 2-5 RNA, 6-9 DNA (default 0)
     \\  --charge N      Net charge of each XYZ molecule, for its bond orders
     \\                  (default 0; 'auto' for as few charges as possible)
     \\  --keep-hs       Keep hydrogen atoms as atoms (to write XYZ, Mol2 or
@@ -2567,8 +2572,22 @@ const FileFormat = enum {
     inchi,
     /// One SELFIES string per line, then a name (`zchem.selfies`).
     selfies,
+    /// ChemDraw XML (`zchem.cdxml`, read only) and Marvin documents
+    /// (`zchem.mrv`); whole documents, like JSON.
+    cdxml,
+    mrv,
+    /// One peptide or nucleic acid sequence per line, FASTA records and
+    /// HELM strings (`zchem.sequence`; `--flavor` picks the alphabet).
+    seq,
+    fasta,
+    helm,
 
     fn fromName(name: []const u8) ?FileFormat {
+        if (std.ascii.eqlIgnoreCase(name, "cdxml")) return .cdxml;
+        if (std.ascii.eqlIgnoreCase(name, "mrv")) return .mrv;
+        if (std.ascii.eqlIgnoreCase(name, "seq")) return .seq;
+        if (std.ascii.eqlIgnoreCase(name, "fasta") or std.ascii.eqlIgnoreCase(name, "fa")) return .fasta;
+        if (std.ascii.eqlIgnoreCase(name, "helm")) return .helm;
         if (std.ascii.eqlIgnoreCase(name, "inchi")) return .inchi;
         if (std.ascii.eqlIgnoreCase(name, "selfies")) return .selfies;
         const smiles_names = [_][]const u8{ "smi", "smiles", "ism", "can" };
@@ -2627,6 +2646,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var generate_coords = true;
     var xyz_charge: ?i32 = 0;
     var keep_hs = false;
+    var flavor: u8 = 0;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -2659,6 +2679,13 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 try stderr.print("zchem convert: --charge needs a number or 'auto', not '{s}'\n", .{args[i]});
                 return 1;
             };
+        } else if (std.mem.eql(u8, arg, "--flavor")) {
+            i += 1;
+            flavor = if (i < args.len) std.fmt.parseInt(u8, args[i], 10) catch 255 else 255;
+            if (flavor > 9) {
+                try stderr.writeAll("zchem convert: --flavor needs a number from 0 to 9\n");
+                return 1;
+            }
         } else if (std.mem.eql(u8, arg, "--keep-hs")) {
             keep_hs = true;
         } else if (std.mem.eql(u8, arg, "--v3000")) {
@@ -2754,6 +2781,10 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var json_doc: ?zchem.json.Document = null;
     defer if (json_doc) |*d| d.deinit();
     var json_next: usize = 0;
+    // Sequence texts (seq, FASTA, HELM) are read whole, record by record.
+    var seq_text: ?[]u8 = null;
+    defer if (seq_text) |t| gpa.free(t);
+    var seq_pos: usize = 0;
     var json_writer: zchem.json.Writer = .{ .out = out };
     if (to == .json) try json_writer.begin();
 
@@ -2771,6 +2802,8 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         defer if (record) |*r| r.deinit();
         var other: ?OtherRecord = null;
         defer if (other) |*r| r.deinit();
+        var sequence: ?zchem.sequence.Sequence = null;
+        defer if (sequence) |*s| s.deinit();
 
         switch (from) {
             .smiles => {
@@ -2843,7 +2876,39 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 name = record.?.name;
                 fields = record.?.fields;
             },
-            .json => {
+            .seq, .fasta, .helm => {
+                if (seq_text == null) {
+                    seq_text = reader.allocRemaining(gpa, .unlimited) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => {
+                            try stderr.print("zchem convert: cannot read the input: {s}\n", .{@errorName(err)});
+                            return 1;
+                        },
+                    };
+                }
+                const record_text = zchem.sequence.nextRecord(from == .fasta, seq_text.?, &seq_pos) orelse break;
+                // A sequence or HELM line may carry a name after a blank,
+                // as a SMILES line does; a FASTA record has its title line.
+                const text_end = if (from == .fasta) record_text.len else std.mem.indexOfAny(u8, record_text, " \t") orelse record_text.len;
+                const entry = record_text[0..text_end];
+                const line_name = std.mem.trim(u8, record_text[text_end..], " \t");
+                const read_options: zchem.sequence.ReadOptions = .{ .sanitize = parse_options.sanitize };
+                sequence = (switch (from) {
+                    .seq => zchem.sequence.fromSequence(gpa, entry, flavor, read_options),
+                    .fasta => zchem.sequence.fromFasta(gpa, entry, flavor, read_options),
+                    else => zchem.sequence.fromHelm(gpa, entry, read_options),
+                }) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        failures += 1;
+                        try reportFailure(stderr, "record", number, err, .{}, entry);
+                        continue;
+                    },
+                };
+                mol = &sequence.?.mol;
+                name = sequence.?.name orelse line_name;
+            },
+            .json, .cdxml, .mrv => {
                 if (json_doc == null) {
                     const text = reader.allocRemaining(gpa, .unlimited) catch |err| switch (err) {
                         error.OutOfMemory => return err,
@@ -2854,10 +2919,14 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     };
                     defer gpa.free(text);
                     var jdiag: zchem.json.Diagnostic = .{};
-                    json_doc = zchem.json.parse(gpa, text, .{ .diagnostic = &jdiag }) catch |err| switch (err) {
+                    json_doc = (switch (from) {
+                        .cdxml => zchem.cdxml.parse(gpa, text, .{ .diagnostic = &jdiag }),
+                        .mrv => zchem.mrv.parse(gpa, text, .{ .diagnostic = &jdiag }),
+                        else => zchem.json.parse(gpa, text, .{ .diagnostic = &jdiag }),
+                    }) catch |err| switch (err) {
                         error.OutOfMemory => return err,
                         else => {
-                            try stderr.print("zchem convert: JSON: {s}", .{@errorName(err)});
+                            try stderr.print("zchem convert: {s}: {s}", .{ @tagName(from), @errorName(err) });
                             if (jdiag.molecule) |k| try stderr.print(" in molecule {d}", .{k + 1});
                             if (jdiag.message.len > 0) try stderr.print(": {s}", .{jdiag.message});
                             try stderr.writeByte('\n');
@@ -2948,6 +3017,28 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 try out.writeByte('\n');
             },
             .json => try json_writer.add(allocator, mol, if (name.len > 0) name else null),
+            .cdxml => {
+                try stderr.writeAll("zchem convert: CDXML is read only\n");
+                return 1;
+            },
+            .mrv => try zchem.mrv.write(allocator, out, mol, .{ .generate_coords = generate_coords }),
+            .seq, .fasta, .helm => {
+                const text: anyerror![]u8 = if (sequence) |*s| switch (to) {
+                    .seq => s.toSequence(allocator),
+                    .fasta => s.toFasta(allocator),
+                    else => s.toHelm(allocator),
+                } else error.NoResidues;
+                const written = text catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        failures += 1;
+                        try reportFailure(stderr, "record", number, err, .{ .message = "a sequence can only be written for a molecule read from a sequence" }, name);
+                        continue;
+                    },
+                };
+                try out.writeAll(written);
+                if (to != .fasta) try out.writeByte('\n');
+            },
             .xyz => zchem.xyz.write(out, mol, name) catch |err| switch (err) {
                 error.NoCoordinates => {
                     failures += 1;

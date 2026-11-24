@@ -249,6 +249,17 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   BioMedical Research Inc. and other RDKit contributors) and `PDBParser.cpp`
   (element and charge columns, alternate locations, bond orders from
   repeated `CONECT` entries).
+- `src/sequence.zig` follows `Code/GraphMol/FileParsers/SequenceParsers.cpp`
+  and `SequenceWriters.cpp` (Copyright (C) 2015, 2016 Greg Landrum and
+  NextMove Software): the residue templates (atoms, bonds, tetrahedral
+  marks), the HELM grammar and the writers. `src/mrv.zig` follows
+  `Code/GraphMol/MarvinParse/MarvinParser.cpp`, `MarvinDefs.cpp` and
+  `MarvinWriter.cpp` (Copyright (C) 2022-2023 Tad Hurst, Greg Landrum and
+  other RDKit contributors). `src/cdxml.zig` follows
+  `Code/GraphMol/FileParsers/CDXMLParser.cpp` (Copyright (c) 2022 Brian P
+  Kelley) and the fragment joining of
+  `Code/GraphMol/ChemTransforms/MolZip.cpp`. All are under the RDKit BSD
+  license.
 - The BRICS environments and bond types of `src/brics.zig` are those of
   `rdkit/Chem/BRICS.py` (Copyright (c) 2009, Novartis Institutes for
   BioMedical Research Inc.; after Degen et al., ChemMedChem 2008, 3,
