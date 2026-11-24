@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Generate src/element_data.zig from RDKit's Code/GraphMol/atomic_data.cpp.
 
+Origin of the isotope data: the `isotopesAtomData` table of that file lists,
+per isotope, the exact mass and the natural abundance (percent). Both come
+from NIST, "Atomic Weights and Isotopic Compositions with Relative Atomic
+Masses" (J. S. Coursey et al., physics.nist.gov/Comp), a US government work in
+the public domain; RDKit carries a copy of it under its BSD licence.
+
 Usage: python3 scripts/gen_elements.py /path/to/rdkit > src/element_data.zig
 """
 
@@ -16,18 +22,19 @@ def brace_list(items: list[str]) -> str:
     return ".{" + "".join(items) + "}"
 
 
-def read_isotopes(text: str) -> dict[int, list[tuple[int, float]]]:
-    """Mass number and exact mass of every isotope in `isotopesAtomData`."""
+def read_isotopes(text: str) -> dict[int, list[tuple[int, float, float]]]:
+    """Mass number, exact mass and abundance (percent) of every isotope in
+    `isotopesAtomData`."""
     start = text.index("const std::string isotopesAtomData")
     end = text.index('"EOS"', start)
-    isotopes: dict[int, list[tuple[int, float]]] = {}
+    isotopes: dict[int, list[tuple[int, float, float]]] = {}
     for chunk in re.findall(r'R"DAT\((.*?)\)DAT"', text[start:end], flags=re.S):
         for line in chunk.splitlines():
             f = line.split()
             # atomic number, symbol, mass number, mass, abundance
             if len(f) < 5:
                 continue
-            isotopes.setdefault(int(f[0]), []).append((int(f[2]), float(f[3])))
+            isotopes.setdefault(int(f[0]), []).append((int(f[2]), float(f[3]), float(f[4])))
     return isotopes
 
 
@@ -87,6 +94,10 @@ def main() -> None:
         "    mass_number: u16,",
         "    /// Exact mass.",
         "    mass: f64,",
+        "    /// Natural abundance in percent (0 for isotopes that do not occur",
+        "    /// naturally; the abundances of an element sum to 100 when it has",
+        "    /// stable isotopes).",
+        "    abundance: f64,",
         "};",
         "",
         f"pub const count = {n};",
@@ -110,8 +121,8 @@ def main() -> None:
     ]
     for z in range(n):
         items = [
-            f".{{ .mass_number = {a}, .mass = {mass} }}"
-            for a, mass in sorted(isotopes.get(z, []))
+            f".{{ .mass_number = {a}, .mass = {mass}, .abundance = {ab} }}"
+            for a, mass, ab in sorted(isotopes.get(z, []))
         ]
         out.append(f"    &{brace_list(items)}, // {z} {rows[z]['symbol']}")
     out.append("};")
