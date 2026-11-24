@@ -348,7 +348,9 @@ def featurize_checks(
     check(
         bad == 0, "mordred block equals `zchem mordred` exactly", f"{bad} values differ"
     )
-    check(jn[off:] == header[1:], "mordred column names equal `zchem mordred --names`")
+    # The table ends with a `name` column for the rest of the input line.
+    names = header[1:-1] if header and header[-1] == "name" else header[1:]
+    check(jn[off:] == names, "mordred column names equal `zchem mordred --names`")
 
     # Thread independence.
     digests = {}
