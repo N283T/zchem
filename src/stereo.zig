@@ -12,10 +12,7 @@
 //!   stereo such as cis/trans-1,4-dimethylcyclohexane, where two ring
 //!   neighbours are equivalent but the relative configuration is real;
 //! - a double bond needs distinguishable substituents on both ends and must
-//!   not sit in a ring smaller than eight atoms;
-//! - the bridgeheads of a small cage only invert together
-//!   (`cage_locks.zig`): their marks go when inverting the whole cage gives
-//!   the same molecule.
+//!   not sit in a ring smaller than eight atoms.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -26,7 +23,6 @@ const canon = @import("canon.zig");
 const aromaticity = @import("aromaticity.zig");
 const allene = @import("allene.zig");
 const atrop = @import("atrop.zig");
-const cage_locks = @import("cage_locks.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -505,24 +501,6 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
         if (b.stereo != .none and !referToCovalentNeighbors(mol, @intCast(i))) b.stereo = .none;
     }
 
-    // Bridgeheads of small cages are examined together: only the cage and
-    // its mirror image exist, not every combination of their marks.
-    var locks: ?cage_locks.Locks = null;
-    defer if (locks) |*l| l.deinit();
-    if (hasMarkedBridgehead(mol, info)) {
-        const conjugated = try allocator.alloc(bool, mol.numBonds());
-        defer allocator.free(conjugated);
-        if (options.conjugated) |given| @memcpy(conjugated, given) else findConjugatedBonds(mol, conjugated);
-        locks = try cage_locks.find(allocator, mol, info, conjugated);
-        if (locks.?.numComponents() == 0) {
-            locks.?.deinit();
-            locks = null;
-        }
-    }
-    var cage_listed: []bool = &.{};
-    defer allocator.free(cage_listed);
-    if (locks) |l| cage_listed = try allocator.alloc(bool, l.numComponents());
-
     var uncertain: std.ArrayList(Mark) = .empty;
     defer uncertain.deinit(allocator);
     var certifier: ?canon.Certifier = null;
@@ -538,7 +516,6 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
         defer allocator.free(class);
         var changed = false;
         uncertain.clearRetainingCapacity();
-        @memset(cage_listed, false);
 
         // Dummy atoms with three neighbours are judged by the ties of their
         // neighbours without the marks, as RDKit's ring-stereo rule does.
@@ -560,24 +537,14 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
             }
             const axis = if (mol.degree(@intCast(i)) == 2) allene.find(mol, @intCast(i)) else null;
             const ties = if (axis) |x| classifyAxisTies(info, mol, class, x) else try classifyTies(allocator, mol, info, class, @intCast(i), null);
-            if (ties == .symmetric) {
-                a.chiral_tag = .none;
-                changed = true;
-                continue;
+            switch (ties) {
+                .none => {},
+                .symmetric => {
+                    a.chiral_tag = .none;
+                    changed = true;
+                },
+                .ring => try uncertain.append(allocator, .{ .atom = @intCast(i) }),
             }
-            // A locked bridgehead goes with its cage, whatever its ties: an
-            // achiral cage says nothing through any of its marks.
-            if (locks) |*l| {
-                const c = l.component[i];
-                if (c != cage_locks.none and l.markedValue(mol, c) == .value) {
-                    if (!cage_listed[c]) {
-                        cage_listed[c] = true;
-                        try uncertain.append(allocator, .{ .cage = l.members[c] });
-                    }
-                    continue;
-                }
-            }
-            if (ties == .ring) try uncertain.append(allocator, .{ .atom = @intCast(i) });
         }
         for (mol.bonds.items, 0..) |*b, i| {
             if (b.atrop != .none and atropEndsTie(mol, class, @intCast(i))) {
@@ -622,7 +589,7 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
             var hi = lo + 1;
             while (hi < uncertain.items.len and cert.fragmentOf(uncertain.items[hi].anchor(mol)) == f) hi += 1;
             if (!settled[f]) {
-                if (try dropMeaninglessMarks(allocator, mol, cert, f, uncertain.items[lo..hi], if (locks) |*l| l else null)) {
+                if (try dropMeaninglessMarks(allocator, mol, cert, f, uncertain.items[lo..hi])) {
                     dropped = true;
                 } else {
                     settled[f] = true;
@@ -637,29 +604,7 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
 /// Examines the marks of fragment `f` that sit on atoms with equivalent
 /// ring neighbours, and removes those that turn out to say nothing. Returns
 /// whether any was removed.
-fn dropMeaninglessMarks(allocator: Allocator, mol: *Mol, certifier: *canon.Certifier, f: usize, marks: []Mark, locks: ?*const cage_locks.Locks) Allocator.Error!bool {
-    // A cage is examined with every bridgehead marked the way the marks
-    // given imply: inverting the cage inverts them all, the ones not
-    // written too. The marks added go again afterwards.
-    var filled: std.ArrayList(AtomIdx) = .empty;
-    defer {
-        for (filled.items) |a| mol.atoms.items[a].chiral_tag = .none;
-        filled.deinit(allocator);
-    }
-    if (locks) |l| for (marks) |mark| switch (mark) {
-        .cage => |members| {
-            const value = switch (l.markedValue(mol, l.component[members[0]])) {
-                .value => |v| v,
-                else => continue,
-            };
-            for (members) |a| {
-                if (mol.atoms.items[a].chiral_tag != .none) continue;
-                try filled.append(allocator, a);
-                mol.atoms.items[a].chiral_tag = l.tagFor(a, value);
-            }
-        },
-        else => {},
-    };
+fn dropMeaninglessMarks(allocator: Allocator, mol: *Mol, certifier: *canon.Certifier, f: usize, marks: []Mark) Allocator.Error!bool {
     const size = certifier.certificateSize(f);
     const reference = try allocator.alloc(u8, size);
     defer allocator.free(reference);
@@ -733,25 +678,10 @@ const max_joint_candidates = 8;
 /// test of its marks one by one.
 const max_flip_work = 1 << 22;
 
-/// Whether some marked atom has three or more ring bonds.
-fn hasMarkedBridgehead(mol: *const Mol, info: *const RingInfo) bool {
-    for (mol.atoms.items, 0..) |a, i| {
-        if (a.chiral_tag == .none) continue;
-        var n: usize = 0;
-        for (mol.bondsOf(@intCast(i))) |bi| n += @intFromBool(info.isBondInRing(bi));
-        if (n >= 3) return true;
-    }
-    return false;
-}
-
-/// A stereo mark on an atom or a double bond, or the marks of the locked
-/// bridgeheads of a cage (`cage_locks.zig`), which only invert together.
+/// A stereo mark on an atom or a double bond.
 const Mark = union(enum) {
     atom: AtomIdx,
     bond: BondIdx,
-    /// The members of a component of locked bridgeheads; the ones without
-    /// a mark are skipped.
-    cage: []const AtomIdx,
 
     fn flip(self: Mark, mol: *Mol) void {
         switch (self) {
@@ -763,10 +693,6 @@ const Mark = union(enum) {
                 const bond = &mol.bonds.items[b];
                 bond.stereo = if (bond.stereo == .cis) .trans else .cis;
             },
-            .cage => |members| for (members) |a| {
-                const atom = &mol.atoms.items[a];
-                atom.chiral_tag = atom.chiral_tag.flipped();
-            },
         }
     }
 
@@ -775,7 +701,6 @@ const Mark = union(enum) {
         return switch (self) {
             .atom => |a| a,
             .bond => |b| mol.bonds.items[b].begin,
-            .cage => |members| members[0],
         };
     }
 
@@ -783,9 +708,6 @@ const Mark = union(enum) {
         switch (self) {
             .atom => |a| mol.atoms.items[a].chiral_tag = .none,
             .bond => |b| mol.bonds.items[b].stereo = .none,
-            .cage => |members| for (members) |a| {
-                mol.atoms.items[a].chiral_tag = .none;
-            },
         }
     }
 };
@@ -891,68 +813,4 @@ test "unspecified centres" {
             return err;
         };
     }
-}
-
-fn canonicalFor(smiles: []const u8) ![]u8 {
-    const root = @import("root.zig");
-    var m = try root.parseSmiles(testing.allocator, smiles, .{});
-    defer m.deinit();
-    return root.writeSmiles(testing.allocator, &m, .{});
-}
-
-/// `smiles` and three shuffles of it give the canonical SMILES of `want`.
-fn expectCanonical(smiles: []const u8, want: []const u8) !void {
-    errdefer std.debug.print("smiles: {s}\n", .{smiles});
-    const root = @import("root.zig");
-    const expected = try canonicalFor(want);
-    defer testing.allocator.free(expected);
-    const got = try canonicalFor(smiles);
-    defer testing.allocator.free(got);
-    try testing.expectEqualStrings(expected, got);
-    for (1..4) |seed| {
-        var m = try root.parseSmiles(testing.allocator, smiles, .{});
-        defer m.deinit();
-        const shuffled = try root.writeSmiles(testing.allocator, &m, .{ .shuffle_seed = seed });
-        defer testing.allocator.free(shuffled);
-        const again = try canonicalFor(shuffled);
-        defer testing.allocator.free(again);
-        try testing.expectEqualStrings(expected, again);
-    }
-}
-
-test "cage bridgeheads go with their cage" {
-    // Marks as read from 3D coordinates. These cages are achiral, and their
-    // bridgehead marks go, as they would from the SMILES without them.
-    try expectCanonical("O=C(NCCn1ccnn1)C12[C@H]3[C@@H]4C5[C@@H]([C@@H]41)[C@@H]2[C@H]53", "O=C(NCCn1ccnn1)C12C3C4C5C3C2C5C41");
-    try expectCanonical("NC12C[C@H]3C[C@H](C[C@H](C3)C1)C2", "NC12CC3CC(CC(C3)C1)C2");
-    try expectCanonical("NC1CCC2(CC1)[C@H]1C[C@@H]3C[C@H](C1)C[C@H]2C3", "NC1CCC2(CC1)C1CC3CC(C1)CC2C3");
-    // A tropane whose 3-position is not given: the bridgeheads alone say
-    // nothing.
-    try expectCanonical("CN1[C@@H]2CCC[C@H]1CC(C2)Nc3ccccc3Br", "CN1C2CCCC1CC(C2)Nc3ccccc3Br");
-    // Given, the 3-position needs the bridgeheads (endo or exo).
-    try expectCanonical("O[C@@H]1[C@H]2C[C@H]3C[C@@H]1C[C@](F)(C3)C2", "O[C@@H]1[C@H]2C[C@H]3C[C@@H]1C[C@](F)(C3)C2");
-    // One bridgehead stands for the whole cage: without the 2-position it
-    // says nothing either.
-    try expectCanonical("OC1[C@H]2CC3CC1CC(F)(C3)C2", "OC1C2CC3CC1CC(F)(C3)C2");
-    // Marks no cage can have are left as they are.
-    try expectCanonical("O[C@@H]1[C@H]2C[C@H]3C[C@@H]1C[C@@](F)(C3)C2", "O[C@@H]1[C@H]2C[C@H]3C[C@@H]1C[C@@](F)(C3)C2");
-
-    // A chiral cage (2,6-disubstituted adamantane) keeps its marks, and its
-    // mirror image is another molecule.
-    const a = try canonicalFor("C[C@@]1(F)[C@H]2C[C@H]3C[C@@H]1C[C@@H](C2)[C@H]3O");
-    defer testing.allocator.free(a);
-    const b = try canonicalFor("C[C@]1(F)[C@@H]2C[C@@H]3C[C@H]1C[C@H](C2)[C@@H]3O");
-    defer testing.allocator.free(b);
-    try testing.expect(!std.mem.eql(u8, a, b));
-    try testing.expect(std.mem.indexOfScalar(u8, a, '@') != null);
-    try expectCanonical("C[C@@]1(F)[C@H]2C[C@H]3C[C@@H]1C[C@@H](C2)[C@H]3O", a);
-
-    // 1,7-Dioxaspiro[5.5]undecane (olean) is chiral: the spiro centre joins
-    // two identical rings, but each has its oxygen on one side of it.
-    const r = try canonicalFor("C1CC[C@]2(CCCCO2)OC1");
-    defer testing.allocator.free(r);
-    const s = try canonicalFor("C1CC[C@@]2(CCCCO2)OC1");
-    defer testing.allocator.free(s);
-    try testing.expect(!std.mem.eql(u8, r, s));
-    try testing.expect(std.mem.indexOfScalar(u8, r, '@') != null);
 }

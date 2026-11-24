@@ -18,12 +18,6 @@ For every SMILES in the input file this checks:
    lone-pair stereocentres is counted as `lonepair` instead: RDKit reads such
    a centre the other way round when it carries one ring-closure digit, and
    zchem never writes that digit (see docs/rdkit-differences.md);
-   one that goes away when the marks on locked bridgeheads of small cages
-   (adamantanes, tropanes, bicyclo[2.2.1]heptanes ...; see `cage_variants`)
-   are removed from the input, ring system by ring system, is counted as
-   `cage`: zchem drops such marks when the cage is achiral and the rest of
-   the molecule does not tell its two faces apart, RDKit and InChI keep them
-   (see "Cage bridgeheads" in docs/rdkit-differences.md);
 4. RDKit invariance  - the same with RDKit's randomized SMILES. Informational:
                        RDKit drops stereo marks it does not recognise and its
                        randomized output can invert ring stereo.
@@ -66,63 +60,6 @@ def lone_pair_variants(mol: Chem.Mol, limit: int = 6) -> list[Chem.Mol]:
             if mask >> k & 1:
                 variant.GetAtomWithIdx(idx).InvertChirality()
         out.append(variant)
-    return out
-
-
-def _bicycle_bridgeheads(ring1: tuple[int, ...], ring2: tuple[int, ...]) -> tuple[int, int] | None:
-    """The two bridgeheads if the rings (atoms in walk order) form a bicycle
-    that locks them (src/cage_locks.zig): rings sharing one path, every ring
-    of at most eight atoms, or two fused rings of at most four."""
-    shared = set(ring1) & set(ring2)
-    n1, n2 = len(ring1), len(ring2)
-    k = [i for i, a in enumerate(ring1) if a in shared and ring1[(i - 1) % n1] not in shared]
-    if len(k) != 1:
-        return None
-    s = len(shared) - 1  # bonds of the shared path
-    if s < 1 or s >= n1 or s >= n2:
-        return None
-    lens = sorted((s, n1 - s, n2 - s))
-    if lens[0] == 1 and lens[2] > 3:
-        return None
-    if lens[0] > 1 and lens[1] + lens[2] > 8:
-        return None
-    return ring1[k[0]], ring1[(k[0] + s) % n1]
-
-
-def cage_variants(mol: Chem.Mol, limit: int = 4) -> list[Chem.Mol]:
-    """The molecule without the marks on locked bridgeheads, for every subset
-    of the ring systems that have such marks."""
-    rings = [r for r in mol.GetRingInfo().AtomRings() if len(r) <= 8]
-    marked = {a.GetIdx() for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED}
-    systems: list[dict[str, set[int]]] = []
-    for i, r1 in enumerate(rings):
-        for r2 in rings[i + 1 :]:
-            ends = _bicycle_bridgeheads(r1, r2)
-            if ends is None:
-                continue
-            atoms = {a for a in ends if a in marked}
-            if not atoms:
-                continue
-            ring_atoms = set(r1) | set(r2)
-            merged = [x for x in systems if x["ring"] & ring_atoms]
-            entry = {"ring": ring_atoms, "marks": atoms}
-            for x in merged:
-                entry["ring"] |= x["ring"]
-                entry["marks"] |= x["marks"]
-                systems.remove(x)
-            systems.append(entry)
-    if not systems or len(systems) > limit:
-        return []
-    out = []
-    for mask in range(1, 1 << len(systems)):
-        variant = Chem.RWMol(mol)
-        for k, system in enumerate(systems):
-            if mask >> k & 1:
-                for idx in system["marks"]:
-                    variant.GetAtomWithIdx(idx).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
-        again = Chem.MolFromSmiles(Chem.MolToSmiles(variant))
-        if again is not None:
-            out.append(again)
     return out
 
 
@@ -187,7 +124,6 @@ def main() -> None:
         "roundtrip",
         "inchi",
         "lonepair",
-        "cage",
         "self_invariance",
         "rdkit_invariance",
     )
@@ -234,13 +170,6 @@ def main() -> None:
                     failures["lonepair"].append(f"{smi}\t{zc}\t{ref}\t{got}")
                     rt_bad = inchi_bad = False
                     break
-        if iso and (rt_bad or inchi_bad):
-            for variant in cage_variants(mol):
-                if Chem.MolToSmiles(variant) == got and (ref_inchi is None or inchi(variant) == got_inchi):
-                    stats["cage"] += 1
-                    failures["cage"].append(f"{smi}\t{zc}\t{ref}\t{got}")
-                    rt_bad = inchi_bad = False
-                    break
         if rt_bad:
             stats["roundtrip_fail"] += 1
             failures["roundtrip"].append(f"{smi}\t{zc}\t{ref}\t{got}")
@@ -280,7 +209,7 @@ def main() -> None:
         print(
             f"{args.file.name}: n={stats['total']} both={stats['both_parse']} "
             f"zrej={stats['zchem_rejects']} zacc={stats['zchem_accepts']} "
-            f"rt={stats['roundtrip_fail']} inchi={stats['inchi_fail']} lonepair={stats['lonepair']} cage={stats['cage']} "
+            f"rt={stats['roundtrip_fail']} inchi={stats['inchi_fail']} lonepair={stats['lonepair']} "
             f"self={stats['self_fail']} rdinv={stats['rdkit_inv_fail']}"
         )
         return
@@ -294,7 +223,6 @@ def main() -> None:
     print(f"round trip fail       {stats['roundtrip_fail']}  ({100 * stats['roundtrip_fail'] / n:.3f}%)")
     print(f"InChI round trip fail {stats['inchi_fail']}  ({100 * stats['inchi_fail'] / n:.3f}%)")
     print(f"lone-pair readings    {stats['lonepair']}  (RDKit reads the input differently)")
-    print(f"cage bridgeheads      {stats['cage']}  (marks zchem drops, RDKit and InChI keep)")
     print(f"self invariance fail  {stats['self_fail']}  ({100 * stats['self_fail'] / n:.3f}%)")
     print(f"RDKit invariance fail {stats['rdkit_inv_fail']}  ({100 * stats['rdkit_inv_fail'] / n:.3f}%)")
     print(f"details               {args.out}/{args.file.stem}.*.tsv")

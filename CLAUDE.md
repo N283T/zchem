@@ -101,9 +101,6 @@ and excerpts); read the diff afterwards.
   (`zchem aromaticity`, `zchem graph`)
 - `src/canon.zig` — canonical ranking, symmetry classes, stereo certificate
 - `src/stereo.zig` — stereo perception and clean-up
-- `src/cage_locks.zig` — bridgeheads of small bicycles whose configurations
-  fix each other (cages: adamantane, norbornane, cubane); `stereo.cleanup`
-  inverts a cage's marks together, `stereoisomers` sets them together
 - `src/allene.zig` — allene (even cumulene) axes: the tag on the middle
   atom, its reference order, reading it from positions
 - `src/atrop.zig` — atropisomers (`Bond.atrop`, RDKit's `STEREOATROPCW`):
@@ -669,9 +666,7 @@ uv run scripts/compare_descriptors.py work/ccd_openeye.smi
 
 `self` (order independence) and `inchi` (round trip) must stay at 0.
 `lonepair` counts inputs RDKit reads differently from zchem (lone-pair
-centres with a ring-closure digit), `cage` (136) inputs with marks on the
-bridgeheads of an achiral cage that zchem drops and RDKit and InChI keep
-("Cage bridgeheads" in `docs/rdkit-differences.md`). `rt` and `rdinv` include known RDKit
+centres with a ring-closure digit). `rt` and `rdinv` include known RDKit
 quirks; check new entries against
 `docs/rdkit-differences.md`. `work/` is git-ignored.
 
@@ -1208,8 +1203,7 @@ uv run scripts/compare_fragmentation.py work/ccd_openeye.smi --shuffles 2
 BRICS, RECAP and stereoisomers on the organic CCD molecules (up to 60
 heavy atoms; `--sample 5000` takes two minutes). `z_fail`, `rd_fail` and
 `order_dep` must stay at 0, and so must `differ` for every `brics` and
-`recap` item (`cage` counts products that differ only by cage bridgehead
-marks RDKit keeps). `stereo` and `stereo_all` (and their "by InChI" lines) may
+`recap` item. `stereo` and `stereo_all` (and their "by InChI" lines) may
 only list the cases of "Fragmentation and stereoisomers" in
 `docs/rdkit-differences.md`: cage bridgeheads RDKit enumerates,
 pseudo-asymmetric centres and ring stereo of bridged systems.
