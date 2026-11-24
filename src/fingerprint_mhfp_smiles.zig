@@ -10,12 +10,14 @@
 //! the strings are RDKit's, character for character. This module exists
 //! for that and nothing else; it is not a general SMILES writer.
 //!
-//! Not ported: stereo (chiral tags and double-bond directions are never
-//! written; MHFP writes its atom environments without them, and ring
-//! fragments lose their tetrahedral marks to RDKit's stereo clean-up),
-//! Kekule output, random output, atom and bond symbols, the special
-//! chirality functor (it changes nothing without chiral atoms) and enhanced
-//! stereo.
+//! Double-bond marks are written as `/` and `\` (`canonicalizeDoubleBonds`)
+//! for fragments whose atoms have at most two neighbours, which covers the
+//! ring fragments, the only isomeric shingles MHFP writes. Not ported:
+//! chiral tags (MHFP writes its atom environments without stereo, and ring
+//! fragments lose their tetrahedral marks to RDKit's stereo clean-up), the
+//! clean-up of conflicting and redundant bond directions around atoms with
+//! three neighbours, Kekule output, random output, atom and bond symbols
+//! and enhanced stereo.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -27,6 +29,7 @@ const fingerprint = @import("fingerprint.zig");
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
 const BondIdx = mol_mod.BondIdx;
+const BondDir = mol_mod.BondDir;
 
 /// RDKit's `Bond::BondType` number of a bond (aromatic bonds as AROMATIC).
 fn bondType(b: mol_mod.Bond) u32 {
@@ -740,6 +743,323 @@ const Traversal = struct {
 };
 
 // ---------------------------------------------------------------------------
+// Double-bond directions (`Canon::canonicalizeDoubleBonds`).
+
+fn flipDir(dir: BondDir) BondDir {
+    return switch (dir) {
+        .none => .none,
+        .up => .down,
+        .down => .up,
+    };
+}
+
+/// `isCanonicalizableStereoDoubleBond`.
+fn isStereoDouble(frag: *const Mol, st: []const mol_mod.BondStereo, bi: BondIdx) bool {
+    return bondType(frag.bonds.items[bi]) == 2 and st[bi] != .none;
+}
+
+/// `canHaveDirection` (single and aromatic bonds); `canSetDoubleBondStereo`
+/// adds dative bonds.
+fn canHaveDirection(frag: *const Mol, bi: BondIdx, dative: bool) bool {
+    const bt = bondType(frag.bonds.items[bi]);
+    return bt == 1 or bt == 12 or (dative and bt == 17);
+}
+
+/// Whether `write` writes the marks of `frag`: some double bond has one, and
+/// no atom has more than two neighbours. With three, RDKit's clean-up of
+/// conflicting and redundant directions (`removeUnwantedBondDirSpecs`,
+/// `removeRedundantBondDirSpecs`) comes into play; it is not ported. In a
+/// ring or a chain no atom carries two directions, and those passes change
+/// nothing.
+fn hasWritableStereo(frag: *const Mol) bool {
+    var any = false;
+    for (frag.bonds.items) |b| any = any or (b.order == .double and b.stereo != .none);
+    if (!any) return false;
+    for (0..frag.numAtoms()) |i| {
+        if (frag.degree(@intCast(i)) > 2) return false;
+    }
+    return true;
+}
+
+const DirState = struct {
+    frag: *const Mol,
+    /// Cis/trans of each double bond relative to its `stereo_atoms`.
+    st: []mol_mod.BondStereo,
+    atom_visit: []u32,
+    bond_visit: []u32,
+    /// `_TraversalRingClosureBond`.
+    closure: []bool,
+    dirs: []BondDir,
+    bond_counts: []i8,
+    atom_counts: []i8,
+
+    fn isStereoAtom(self: *const DirState, dbl: BondIdx, atom: AtomIdx) bool {
+        const sa = self.frag.bonds.items[dbl].stereo_atoms;
+        return sa[0] == atom or sa[1] == atom;
+    }
+
+    /// `setDirectionFromNeighboringBond`.
+    fn setFromNeighbor(self: *DirState, source: BondIdx, source_flipped: bool, target: BondIdx, target_flipped: bool) void {
+        var dir = self.dirs[source];
+        if (source_flipped == target_flipped) dir = flipDir(dir);
+        self.dirs[target] = dir;
+    }
+
+    /// `getReferenceDirection`.
+    fn referenceDirection(self: *const DirState, dbl: BondIdx, ref_atom: AtomIdx, target_atom: AtomIdx, ref_bond: BondIdx, ref_flipped: bool, target_bond: BondIdx, target_flipped: bool) BondDir {
+        const frag = self.frag;
+        var dir = self.dirs[ref_bond];
+        if (self.st[dbl] == .cis) dir = flipDir(dir);
+        std.debug.assert(dir != .none);
+        if (frag.degree(ref_atom) == 3 and !self.isStereoAtom(dbl, frag.neighbor(ref_atom, ref_bond))) dir = flipDir(dir);
+        if (frag.degree(target_atom) == 3 and !self.isStereoAtom(dbl, frag.neighbor(target_atom, target_bond))) dir = flipDir(dir);
+        if (ref_flipped != target_flipped) dir = flipDir(dir);
+        return dir;
+    }
+
+    const Ends = struct { first: ?BondIdx = null, second: ?BondIdx = null, dir_set: bool = false };
+
+    fn neighborBonds(self: *const DirState, atom: AtomIdx, dbl: BondIdx) Ends {
+        var e: Ends = .{};
+        var first_visit: u32 = undefined;
+        for (self.frag.bondsOf(atom)) |bi| {
+            if (bi == dbl or !canHaveDirection(self.frag, bi, true)) continue;
+            if (self.bond_counts[bi] > 0) e.dir_set = true;
+            if (e.first == null or self.bond_visit[bi] < first_visit) {
+                if (e.first) |f| e.second = f;
+                e.first = bi;
+                first_visit = self.bond_visit[bi];
+            } else e.second = bi;
+        }
+        return e;
+    }
+
+    /// Whether the anchor of `bi` at `atom` is written after `atom` (for the
+    /// first end of the double bond) or before it (for the second end).
+    fn flipped(self: *const DirState, atom: AtomIdx, bi: ?BondIdx, first_end: bool) bool {
+        const b = bi orelse return false;
+        const anchor = self.frag.neighbor(atom, b);
+        const after = if (first_end)
+            self.atom_visit[atom] < self.atom_visit[anchor]
+        else
+            self.atom_visit[anchor] < self.atom_visit[atom];
+        return after != self.closure[b];
+    }
+
+    fn count(self: *DirState, bi: BondIdx, atom: AtomIdx, by: i8) void {
+        self.bond_counts[bi] += 1;
+        self.atom_counts[atom] += by;
+    }
+
+    /// `canonicalizeDoubleBond`. The conflict checks of the branch where
+    /// both ends are already set only log RDKit warnings and adjust counts
+    /// for the clean-up passes; they are left out.
+    fn canonicalize(self: *DirState, dbl: BondIdx) void {
+        const frag = self.frag;
+        const b = frag.bonds.items[dbl];
+        var atom1 = b.begin;
+        var atom2 = b.end;
+        const d1 = frag.degree(atom1);
+        const d2 = frag.degree(atom2);
+        if ((d1 != 2 and d1 != 3) or (d2 != 2 and d2 != 3)) return;
+        if (self.atom_visit[b.begin] >= self.atom_visit[b.end]) std.mem.swap(AtomIdx, &atom1, &atom2);
+
+        const e1 = self.neighborBonds(atom1, dbl);
+        const e2 = self.neighborBonds(atom2, dbl);
+        const first1 = e1.first orelse return;
+        const first2 = e2.first orelse return;
+        const f1 = self.flipped(atom1, first1, true);
+        const s1 = self.flipped(atom1, e1.second, true);
+        const f2 = self.flipped(atom2, first2, false);
+        const s2 = self.flipped(atom2, e2.second, false);
+
+        if (e1.dir_set and e2.dir_set) {
+            if (e1.second) |second| {
+                if (self.bond_counts[first1] == 0) {
+                    self.setFromNeighbor(second, s1, first1, f1);
+                } else if (self.bond_counts[second] == 0) {
+                    self.setFromNeighbor(first1, f1, second, s1);
+                }
+                self.count(second, atom1, 1);
+            }
+            self.count(first1, atom1, 1);
+            if (e2.second) |second| {
+                if (self.bond_counts[first2] == 0) {
+                    self.setFromNeighbor(second, s2, first2, f2);
+                } else if (self.bond_counts[second] == 0) {
+                    self.setFromNeighbor(first2, f2, second, s2);
+                }
+                self.count(second, atom2, 1);
+            }
+            self.count(first2, atom2, 1);
+            return;
+        }
+
+        var from_atom1 = true;
+        var control1 = first1;
+        var control2 = first2;
+        if (!e1.dir_set and !e2.dir_set) {
+            // Nothing constrains the choice: the first bond goes up.
+            self.dirs[first1] = .up;
+            self.count(first1, atom1, 1);
+        } else if (!e2.dir_set) {
+            if (self.bond_counts[first1] > 0) {
+                self.count(first1, atom1, 1);
+                if (e1.second) |second| {
+                    if (self.bond_counts[second] > 0) self.count(second, atom1, 1);
+                }
+            } else {
+                const second = e1.second.?;
+                self.setFromNeighbor(second, s1, first1, f1);
+                self.bond_counts[second] += 1;
+                self.count(first1, atom1, 2);
+                control1 = second;
+            }
+        } else {
+            // A ring double bond whose far end was set first.
+            from_atom1 = false;
+            if (self.bond_counts[first2] > 0) {
+                self.count(first2, atom2, 1);
+                if (e2.second) |second| {
+                    if (self.bond_counts[second] > 0) self.count(second, atom2, 1);
+                }
+            } else {
+                const second = e2.second.?;
+                self.setFromNeighbor(second, s2, first2, f2);
+                self.bond_counts[second] += 1;
+                self.count(first2, atom2, 2);
+                control2 = second;
+            }
+        }
+
+        if (from_atom1) {
+            const cf = if (control1 == first1) f1 else s1;
+            self.dirs[first2] = self.referenceDirection(dbl, atom1, atom2, control1, cf, first2, f2);
+            self.count(first2, atom2, 1);
+        } else {
+            const cf = if (control2 == first2) f2 else s2;
+            self.dirs[first1] = self.referenceDirection(dbl, atom2, atom1, control2, cf, first1, f1);
+            self.count(first1, atom1, 1);
+        }
+
+        // The other bond at a three-connected end.
+        if (frag.degree(atom1) == 3) {
+            if (e1.second) |second| {
+                if (self.bond_counts[second] == 0) {
+                    self.setFromNeighbor(first1, f1, second, s1);
+                    self.count(second, atom1, 1);
+                }
+            }
+        }
+        if (frag.degree(atom2) == 3) {
+            if (e2.second) |second| {
+                if (self.bond_counts[second] == 0) {
+                    self.setFromNeighbor(first2, f2, second, s2);
+                    self.count(second, atom2, 1);
+                }
+            }
+        }
+    }
+};
+
+/// The directions RDKit's isomeric SMILES writer gives the single bonds
+/// next to marked double bonds: `canonicalizeDoubleBonds` over the
+/// traversal `stack` (positions in it are the visit orders), bonds handled
+/// in order of most neighbouring marked double bonds, then first written,
+/// each followed by its conjugated neighbours.
+fn stereoDirections(arena: Allocator, frag: *const Mol, stack: []const StackElem, closure_number: []const u32, dirs: []BondDir) Allocator.Error!void {
+    const nb = frag.numBonds();
+    var s: DirState = .{
+        .frag = frag,
+        .st = try arena.alloc(mol_mod.BondStereo, nb),
+        .atom_visit = try arena.alloc(u32, frag.numAtoms()),
+        .bond_visit = try arena.alloc(u32, nb),
+        .closure = try arena.alloc(bool, nb),
+        .dirs = dirs,
+        .bond_counts = try arena.alloc(i8, nb),
+        .atom_counts = try arena.alloc(i8, frag.numAtoms()),
+    };
+    for (frag.bonds.items, s.st) |b, *st| st.* = if (b.order == .double) b.stereo else .none;
+    @memset(s.atom_visit, 0);
+    @memset(s.bond_visit, 0);
+    @memset(s.bond_counts, 0);
+    @memset(s.atom_counts, 0);
+    for (closure_number, s.closure) |c, *x| x.* = c != 0;
+    for (stack, 1..) |elem, pos| switch (elem) {
+        .atom => |a| s.atom_visit[a] = @intCast(pos),
+        .bond => |b| s.bond_visit[b.bond] = @intCast(pos),
+        else => {},
+    };
+
+    const Candidate = struct { bond: BondIdx, nbrs: []BondIdx };
+    var candidates: std.ArrayList(Candidate) = .empty;
+    for (stack) |elem| {
+        if (elem != .bond) continue;
+        const bi = elem.bond.bond;
+        const b = frag.bonds.items[bi];
+        if (!isStereoDouble(frag, s.st, bi) or s.atom_visit[b.stereo_atoms[0]] == 0 or s.atom_visit[b.stereo_atoms[1]] == 0) {
+            s.st[bi] = .none;
+            continue;
+        }
+        var nbrs: std.ArrayList(BondIdx) = .empty;
+        for ([2]AtomIdx{ b.begin, b.end }) |end| {
+            for (frag.bondsOf(end)) |nbi| {
+                if (!canHaveDirection(frag, nbi, false)) continue;
+                const other = frag.neighbor(end, nbi);
+                for (frag.bondsOf(other)) |obi| {
+                    if (obi != nbi and isStereoDouble(frag, s.st, obi)) {
+                        try nbrs.append(arena, obi);
+                        break;
+                    }
+                }
+            }
+        }
+        const by_visit = struct {
+            fn lt(v: []const u32, x: BondIdx, y: BondIdx) bool {
+                return v[x] < v[y];
+            }
+        }.lt;
+        std.mem.sort(BondIdx, nbrs.items, @as([]const u32, s.bond_visit), by_visit);
+        try candidates.append(arena, .{ .bond = bi, .nbrs = nbrs.items });
+    }
+    // RDKit's priority queue: most neighbouring marked bonds first, then
+    // the bond written first. The keys do not change, so a sort will do.
+    const by_priority = struct {
+        fn lt(v: []const u32, x: Candidate, y: Candidate) bool {
+            if (x.nbrs.len != y.nbrs.len) return x.nbrs.len > y.nbrs.len;
+            return v[x.bond] < v[y.bond];
+        }
+    }.lt;
+    std.mem.sort(Candidate, candidates.items, @as([]const u32, s.bond_visit), by_priority);
+    const nbrs_of = try arena.alloc([]BondIdx, nb);
+    @memset(nbrs_of, &.{});
+    for (candidates.items) |c| nbrs_of[c.bond] = c.nbrs;
+
+    const seen = try arena.alloc(bool, nb);
+    @memset(seen, false);
+    var queue: std.ArrayList(BondIdx) = .empty;
+    for (candidates.items) |c| {
+        if (seen[c.bond]) continue;
+        queue.clearRetainingCapacity();
+        try queue.append(arena, c.bond);
+        var head: usize = 0;
+        while (head < queue.items.len) : (head += 1) {
+            const cur = queue.items[head];
+            if (seen[cur] or s.bond_visit[cur] == 0) continue;
+            seen[cur] = true;
+            if (!isStereoDouble(frag, s.st, cur)) {
+                s.st[cur] = .none;
+                continue;
+            }
+            s.canonicalize(cur);
+            for (nbrs_of[cur]) |x| {
+                if (!seen[x]) try queue.append(arena, x);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Writing.
 
 fn inOrganicSubset(z: u8) bool {
@@ -791,9 +1111,14 @@ fn writeAtom(out: *std.ArrayList(u8), arena: Allocator, a: mol_mod.Atom, isomeri
     }
 }
 
-fn writeBond(out: *std.ArrayList(u8), arena: Allocator, frag: *const Mol, bi: BondIdx, left: AtomIdx) Allocator.Error!void {
+fn writeBond(out: *std.ArrayList(u8), arena: Allocator, frag: *const Mol, bi: BondIdx, left: AtomIdx, dir: BondDir) Allocator.Error!void {
     const b = frag.bonds.items[bi];
     const bt = bondType(b);
+    // Only isomeric output has directions (`GetBondSmiles`).
+    if ((bt == 1 or bt == 12) and dir != .none) {
+        try out.append(arena, if (dir == .up) '/' else '\\');
+        return;
+    }
     var aromatic = false;
     if (bt == 1 or bt == 2 or bt == 12) {
         const a1 = frag.atoms.items[left];
@@ -816,13 +1141,31 @@ fn writeBond(out: *std.ArrayList(u8), arena: Allocator, frag: *const Mol, bi: Bo
 /// `rootedAtAtom`), which must be connected and whose atoms carry the
 /// properties RDKit's copies would: chiral tags are ignored. Valences are
 /// recomputed as RDKit's `updatePropertyCache(false)` does. `isomeric`
-/// writes isotopes and ranks by them.
+/// writes isotopes and ranks by them, and writes the cis/trans marks of
+/// the double bonds (`Bond.stereo`) as `/` and `\` when every atom has at
+/// most two neighbours (a ring or a chain; see `stereoDirections`); the
+/// marks of other fragments are ignored.
 pub fn write(arena: Allocator, frag: *Mol, root: ?AtomIdx, isomeric: bool, out: *std.ArrayList(u8)) Allocator.Error!void {
     const n = frag.numAtoms();
     if (n == 0) return;
     valence.update(frag, false, null) catch unreachable;
     const info = try frag.ringInfo();
-    const ranks = try rankAtoms(arena, frag, info.atom_ring_count, isomeric, null);
+
+    const with_stereo = isomeric and hasWritableStereo(frag);
+    var chirality: ?Chirality = null;
+    if (with_stereo) {
+        // RDKit's stereo perception on the copy labels each double bond E or
+        // Z by its legacy CIP ranks; with one heavy neighbour per end (the
+        // reference atom, ranked above any hydrogen) Z is cis.
+        const bond_stereo = try arena.alloc(u8, frag.numBonds());
+        for (frag.bonds.items, bond_stereo) |b, *st| st.* = switch (b.stereo) {
+            .none => 0,
+            .cis => 2,
+            .trans => 3,
+        };
+        chirality = .{ .bond_stereo = bond_stereo };
+    }
+    const ranks = try rankAtoms(arena, frag, info.atom_ring_count, isomeric, chirality);
 
     var start: AtomIdx = undefined;
     if (root) |r| start = r else {
@@ -853,6 +1196,10 @@ pub fn write(arena: Allocator, frag: *Mol, root: ?AtomIdx, isomeric: bool, out: 
     @memset(t.colors, .white);
     try t.buildStack(start, null);
 
+    const dirs = try arena.alloc(BondDir, frag.numBonds());
+    @memset(dirs, .none);
+    if (with_stereo) try stereoDirections(arena, frag, t.stack.items, t.closure_number, dirs);
+
     // FragmentSmilesConstruct: ring numbers to digits.
     const Digit = struct { ring: u32, digit: u32 };
     var open: std.ArrayList(Digit) = .empty;
@@ -871,7 +1218,7 @@ pub fn write(arena: Allocator, frag: *Mol, root: ?AtomIdx, isomeric: bool, out: 
                 to_erase.clearRetainingCapacity();
                 try writeAtom(out, arena, frag.atoms.items[a], isomeric);
             },
-            .bond => |b| try writeBond(out, arena, frag, b.bond, b.left),
+            .bond => |b| try writeBond(out, arena, frag, b.bond, b.left, dirs[b.bond]),
             .ring => |ring| {
                 var digit: u32 = undefined;
                 const existing = for (open.items) |d| {

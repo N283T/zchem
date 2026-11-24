@@ -764,9 +764,10 @@ Build `zchem` with `-Doptimize=ReleaseFast -p work/rel` first. Organic
 molecules only (47,892), RDKit's side on all cores but two (`--jobs`); the
 2D pharmacophores take most of the time (`--only` picks fingerprints).
 `layered`, `erg`, `gobbi`, `gobbi_counts`, `pharm2d` and every `sim_*` line
-must stay at 0. `mhfp` is 406 and `secfp` 405: 401 molecules with an E/Z
-double bond in a ring of eight or more atoms (RDKit writes `/` and `\` in
-those ring shingles), 4 triazolium penems whose stereo marks differ and one
+must stay at 0. `mhfp` is 11 and `secfp` 9: 6 corrinoid and porphyrinoid
+macrocycles whose ring shingles RDKit writes from the input's `/` and `\`
+(a double bond in a five-membered ring gains a mark in the macrocycle's
+fragment), 4 triazolium penems whose stereo marks differ and one
 cyclodextrin whose ring set differs; see "Layered, ErG, 2D pharmacophore and MinHash
 fingerprints" in `docs/rdkit-differences.md`.
 

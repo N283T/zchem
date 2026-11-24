@@ -3576,14 +3576,31 @@ which both toolkits read from the same SMILES in the same atom order.
   tie and are told apart by their position in the fragment, which is their
   position in RDKit's copy of the molecule renumbered by its own canonical
   ranks (with chirality and legacy E/Z labels). zchem reproduces that order.
-  Remaining differences, by class (MHFP: 406 of 47,892 molecules, SECFP
-  405):
-  - Ring double bonds with E/Z stereo in rings of eight or more atoms. RDKit
-    writes ring shingles isomeric and puts `/` and `\` on such rings
-    (`C1/C=C\CCCCC1`); zchem writes them without directions. Porting
-    `Canon::canonicalizeDoubleBonds` and the legacy stereo clean-up of the
-    fragment would close this. 401 molecules (natural-product macrocycles,
-    macrocyclic peptides and the like); their other shingles agree.
+  Ring shingles are isomeric: a double bond with an E/Z mark in a ring of
+  eight or more atoms is written with `/` and `\` (`C1=C\CCCCCCC/1`).
+  `fingerprint_mhfp_smiles.zig` ports `Canon::canonicalizeDoubleBonds` for
+  that (for fragments whose atoms have at most two neighbours, which every
+  ring fragment is), and ranks the fragment's atoms with the marks as RDKit
+  does. RDKit's marks in a ring fragment, however, depend on how the input
+  was written: its copy keeps the bond's mark (moving a reference atom
+  outside the ring to the ring neighbour), but the legacy stereo perception
+  that `MolToSmiles` then runs on the copy throws the marks away and reads
+  them again from the `/` and `\` the input put on the copied bonds. A mark
+  survives only if the input put directions on the ring bonds at both ends
+  (`C1=C\CCCCCCC/1` keeps it, `C/C1=C/CCCCCCC1` loses it), and a double bond
+  without a mark gains one if the input's directions for its neighbours
+  happen to surround it. zchem keeps no input directions and writes every
+  mark of the molecule, as RDKit does for a SMILES that marks the ring
+  bonds; on the CCD's OpenEye SMILES that agrees for all 401 molecules with
+  such a ring but 6. Remaining differences, by class (MHFP: 11 of 47,892
+  molecules, SECFP 9):
+  - Input directions (6 molecules: corrinoid and porphyrinoid
+    macrocycles). A C=N or C=C bond that lies in a five-membered ring of the
+    molecule has no mark, but in the fragment of the 16-membered macrocycle
+    it is in a large ring, and the input's `/` and `\` for the marked
+    methine bridges on both sides make RDKit's perception give it one. Its
+    configuration is whatever the input's arbitrary choice of directions
+    implies, so no reading of the molecule can reproduce it.
   - Atoms whose stereo marks RDKit and zchem treat differently, through the
     hydrogen convention: RDKit's clean-up makes the bracket hydrogen of a
     removed mark implicit (`C[C@H](C)C` reads as `CC(C)C`). zchem does not

@@ -18,8 +18,11 @@
 //!   symmetrized SSSR; they agree on ordinary molecules.
 //! - RDKit drops the tetrahedral marks of ring fragments in its stereo
 //!   clean-up, and with them a hydrogen written only for the mark; that is
-//!   done here without the clean-up. Double-bond directions in rings of
-//!   eight or more atoms are not written (RDKit writes them).
+//!   done here without the clean-up. The E/Z marks of double bonds in
+//!   rings of eight or more atoms are written as `/` and `\`, as RDKit
+//!   writes them, but for every such bond: RDKit keeps a mark only where
+//!   the input SMILES put directions on the ring's own bonds
+//!   (`copyRingStereo`).
 //! - A hydrogen in brackets on an atom whose stereo mark zchem removed
 //!   (`C[C@H](C)C`) is treated as implicit, as RDKit's clean-up makes it;
 //!   so is one written in brackets without a mark (`C[CH](C)C`), which
@@ -33,6 +36,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const fingerprint = @import("fingerprint.zig");
 const smiles = @import("fingerprint_mhfp_smiles.zig");
+const stereo = @import("stereo.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -273,6 +277,7 @@ pub fn shingling(arena: Allocator, mol: *Mol, options: Options) Allocator.Error!
                 a.chiral_tag = .none;
                 unmarkHydrogen(a);
             }
+            copyRingStereo(mol, &frag, ring, map);
             var text: std.ArrayList(u8) = .empty;
             try smiles.write(arena, &frag, null, true, &text);
             try out.append(arena, text.items);
@@ -293,6 +298,51 @@ pub fn shingling(arena: Allocator, mol: *Mol, options: Options) Allocator.Error!
         }
     }
     return out.items;
+}
+
+/// The cis/trans marks of the double bonds of a ring in its fragment, as
+/// RDKit's copy keeps them (`copyMolSubset` moves a reference atom outside
+/// the ring to the ring neighbour and inverts the mark, `handleBondStereo`)
+/// and its stereo perception of the copy keeps them (rings of eight or more
+/// atoms). The fragment's bonds get marks relative to their ring
+/// neighbours.
+///
+/// RDKit's legacy perception of the copy reads the marks from the `/` and
+/// `\` the input put on the ring's own bonds, so RDKit drops a mark when
+/// the input SMILES only marked a bond outside the ring at one end
+/// (`C/C1=C/CCCCCCC1`). zchem keeps no such directions and writes every
+/// mark, as RDKit does for a SMILES that marks the ring bonds
+/// (`C1=C\CCCCCCC/1`).
+fn copyRingStereo(mol: *const Mol, frag: *Mol, ring: []const BondIdx, map: []const ?AtomIdx) void {
+    if (ring.len < stereo.min_ring_size_for_bond_stereo) return;
+    for (ring) |bi| {
+        const b = mol.bonds.items[bi];
+        if (b.order != .double or b.stereo == .none) continue;
+        const begin = map[b.begin].?;
+        const end = map[b.end].?;
+        const fbi = frag.bondBetween(begin, end).?;
+        // In a ring fragment each end has exactly one other neighbour.
+        const ring_nbr = struct {
+            fn f(m: *const Mol, atom: AtomIdx, skip: BondIdx) AtomIdx {
+                for (m.bondsOf(atom)) |x| {
+                    if (x != skip) return m.neighbor(atom, x);
+                }
+                unreachable;
+            }
+        }.f;
+        const nb = ring_nbr(frag, begin, fbi);
+        const ne = ring_nbr(frag, end, fbi);
+        var flip = false;
+        if (map[b.stereo_atoms[0]] != nb) flip = !flip;
+        if (map[b.stereo_atoms[1]] != ne) flip = !flip;
+        const fb = &frag.bonds.items[fbi];
+        fb.stereo = if (!flip) b.stereo else switch (b.stereo) {
+            .cis => .trans,
+            .trans => .cis,
+            .none => unreachable,
+        };
+        fb.stereo_atoms = .{ nb, ne };
+    }
 }
 
 /// "Issue 194" of RDKit's `assignStereochemistry`: a single bracket
@@ -363,6 +413,62 @@ test "shingling agrees with RDKit" {
         "C1CCCC(C)C1C",  "C([CH])C",     "C(CC)C([CH])C",  "C1CCCC(C)C1C",  "C([CH])(C)C",
         "C(C)(CC)C(C)C", "C1(C)CCCCC1C", "C([CH])(C)C",    "C(C)(CC)C(C)C", "C1(C)CCCCC1C",
     });
+}
+
+// The same, for double bonds with a cis/trans mark in rings of eight or
+// more atoms: the ring shingles carry `/` and `\`. The inputs mark the
+// ring bonds, not substituents (see `copyRingStereo`).
+test "ring shingles with E/Z marks agree with RDKit" {
+    try expectShingling("C1CCC/C=C\\CCC1", &.{
+        "C1=C\\CCCCCCC/1", "C(=C)C",     "C(=CC)CC",   "C(=CCC)CCC", "C(=C)C",     "C(=CC)CC",   "C(=CCC)CCC",
+        "C(C)C",           "C(C=C)CC",   "C(C=CC)CCC", "C(C)C",      "C(C=C)CC",   "C(C=CC)CCC", "C(C)C",
+        "C(CC)CC",         "C(CC=C)CCC", "C(C)C",      "C(CC)CC",    "C(CC=C)CCC", "C(C)C",      "C(CC)CC",
+        "C(CCC)CCC",       "C(C)C",      "C(CC)CC",    "C(CCC)CCC",  "C(C)C",      "C(CC)CC",    "C(CCC)CCC",
+    });
+    try expectShingling("C1CC/C=C/C=C\\CC1", &.{
+        "C1=C\\CCCCC/C=C/1", "C(=C)C",     "C(C=C)=CC",   "C(C=CC)=CCC", "C(=C)C",     "C(=CC)CC",    "C(=CC=C)CCC",
+        "C(=C)C",            "C(C=C)=CC",  "C(C=CC)=CCC", "C(=C)C",      "C(=CC)CC",   "C(=CC=C)CCC", "C(C)C",
+        "C(C=C)CC",          "C(C=CC)CCC", "C(C)C",       "C(C=C)CC",    "C(C=CC)CCC", "C(C)C",       "C(CC)CC",
+        "C(CC=C)CCC",        "C(C)C",      "C(CC)CC",     "C(CC=C)CCC",  "C(C)C",      "C(CC)CC",     "C(CCC)CCC",
+    });
+    try expectShingling("O=C1CC/C=C/CCC1", &.{
+        "C1=C/CCCCCC/1",  "O=C",       "O=C(C)C",     "O=C(CC)CC",      "C(=C)C", "C(=CC)CC",
+        "C(=CCC)CCC",     "C(=C)C",    "C(=CC)CC",    "C(=CCC)CCC",     "C(C)C",  "C(C=C)CC",
+        "C(C=CC)CCC",     "C(C)C",     "C(C=C)CC",    "C(C=CC)CC(C)=O", "C(C)C",  "C(CC)CC",
+        "C(CC=C)CC(C)=O", "C(C)C",     "C(CC)C(C)=O", "C(CC=C)C(=O)CC", "C(C)C",  "C(CC)C(C)=O",
+        "C(CCC)C(=O)CC",  "C(C)(C)=O", "C(=O)(CC)CC", "C(=O)(CCC)CCC",
+    });
+    try expectShingling("C1=C/N=C\\CCSC/1", &.{
+        "C1=N\\C=C\\CSCC/1", "C(C)=N", "C(CC)=NC",  "C(CCS)=NC=C", "C(=C)C", "C(=CN)CS",
+        "C(=CN=C)CSC",       "C(=C)N", "C(=CC)N=C", "C(=CCS)N=CC", "C(C)C",  "C(C=N)CS",
+        "C(C=NC)CSC",        "C(C)S",  "C(C=C)SC",  "C(C=CN)SCC",  "C(C)S",  "C(CC)SC",
+        "C(CC=N)SCC",        "N(=C)C", "N(C=C)=CC", "N(C=CC)=CCC", "S(C)C",  "S(CC)CC",
+        "S(CC=C)CCC",
+    });
+    // A CCD macrocycle (three marked double bonds in an 11-membered ring).
+    try expectShingling("C/C/1=C\\C[C@H](/C(=C/CC(/C=C/C1)(C)C)/C)O", &.{
+        "C1=C/CC/C=C/CC/C=C/C/1",  "CC",                   "CC(=C)C",              "CC(=CC)CC",
+        "CC",                      "CC([CH])=C",           "CC(=CC)C(C)O",         "CC",
+        "CC(C)(C)C",               "CC(C)(C=C)CC",         "CC",                   "CC(C)(C)C",
+        "CC(C)(C=C)CC",            "O[CH]",                "OC(C)C",               "OC(CC)C(=C)C",
+        "C(=C)C",                  "C(=CC)CC",             "C(=CC(C)(C)C)CC(=C)C", "C(=C)C",
+        "C(=CC)C(C)(C)C",          "C(=CCC)C(C)(C)CC",     "C(=C)C",               "C(C[CH])=C(C)C",
+        "C(CC(C)O)=C(C)CC",        "C(=C)C",               "C(CC)=C([CH])C",       "C(CC(C)(C)C)=C(C)C(C)O",
+        "C(C)C",                   "C(C=C)C(=C)C",         "C(C=CC)C(C)=CC",       "C([CH])C",
+        "C(C=C)C(C)O",             "C(C=C(C)C)C(O)C(=C)C", "C(C)C",                "C(C=C)C(C)(C)C",
+        "C(C=C([CH])C)C(C)(C)C=C", "C(=C)(C)C",            "C(C)(=CC)CC",          "C(C)(=CC[CH])CC=C",
+        "C([CH])(=C)C",            "C(C)(=CC)C(C)O",       "C(C)(=CCC)C(O)CC",     "C(C)(C)O",
+        "C(O)(CC)C(=C)C",          "C(O)(CC=C)C(C)=CC",    "C(C)(C)(C)C",          "C(C)(C)(C=C)CC",
+        "C(C)(C)(C=CC)CC=C",
+    });
+    // MHFPEncoder(4, 42).EncodeMol of RDKit 2026.09.2.
+    var enc = try Encoder.init(testing.allocator, 4, 42);
+    defer enc.deinit();
+    var mh: [4]u32 = undefined;
+    var m = try parseSmiles(testing.allocator, "C1=C/N=C\\CCSC/1", .{});
+    defer m.deinit();
+    try enc.encode(testing.allocator, &m, .{}, &mh);
+    try testing.expectEqualSlices(u32, &.{ 79510618, 272106679, 12635887, 50692245 }, &mh);
 }
 
 test "encoder follows RDKit" {

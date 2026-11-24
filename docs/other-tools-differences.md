@@ -368,11 +368,12 @@ is `mapchiral` 0.0.7 (MAP4C), which MinHashes with RDKit's MHFP encoder.
 - **Not implemented**: counted shingles (`is_counted`), the folded variant
   (`is_folded`), and MAP4C (`mapchiral`: isomeric SMILES with stereo marks,
   all ordered pairs, the `$R$` labels on chiral centres), which needs the
-  stereo writer for fragments that `fingerprint_mhfp_smiles.zig` does not
-  have.
-- The MHFP limit on ring double-bond directions in rings of eight or more
-  atoms applies to the environment SMILES (see `docs/rdkit-differences.md`);
-  no molecule of the test set shows it.
+  tetrahedral marks and branched double-bond directions in fragments, which
+  `fingerprint_mhfp_smiles.zig` does not write (it writes double-bond
+  directions in rings and chains only).
+- MAP4's shingles are environment SMILES without stereo, so the ring
+  double-bond directions of MHFP (see `docs/rdkit-differences.md`) do not
+  arise in them.
 
 ## E3FP (keiserlab/e3fp)
 
