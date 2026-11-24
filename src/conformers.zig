@@ -1059,3 +1059,51 @@ test "SD files round trip with energies" {
     }
     try testing.expect((try reader.next()) == null);
 }
+
+test "embedded conformers refine with MMFF and L-BFGS" {
+    const gpa = testing.allocator;
+    var m = try root.parseSmiles(gpa, "CCCOC(=O)c1ccccc1", .{});
+    defer m.deinit();
+    var set = try embed.embedMultiple(gpa, &m, .{}, .{ .num_conformers = 4 });
+    defer set.deinit();
+    try refine(gpa, &set, .{});
+    for (set.conformers) |c| {
+        try testing.expect(c.converged);
+        try testing.expect(std.math.isFinite(c.energy.?));
+    }
+    for (set.conformers[1..], 0..) |c, i| try testing.expect(c.energy.? >= set.conformers[i].energy.?);
+    // Refined conformers are minima of the field: another BFGS run does not
+    // lower the energy of the first by more than a little.
+    try set.select(0);
+    var field = try Field.init(gpa, &set.mol, .mmff94);
+    defer field.deinit();
+    const pos = try flatten(gpa, set.conformers[0].coords);
+    defer gpa.free(pos);
+    const before = field.energy(pos);
+    _ = try field.minimize(gpa, pos, .{ .max_iterations = 500 });
+    try testing.expect(field.energy(pos) > before - 0.01);
+}
+
+test "fixed atoms and position constraints hold through minimization" {
+    const gpa = testing.allocator;
+    var m = try root.parseSmiles(gpa, "CC(C)CO", .{});
+    defer m.deinit();
+    var conf = try embed.embed(gpa, &m, .{ .optimize = false });
+    defer conf.deinit();
+    inline for (.{ ForceFieldKind.uff, ForceFieldKind.mmff94 }) |kind| {
+        var field = try Field.init(gpa, &conf, kind);
+        defer field.deinit();
+        const start = try flatten(gpa, conf.coords.?);
+        defer gpa.free(start);
+        const set = field.constraintSet();
+        try set.addFixed(gpa, @intCast(conf.numAtoms()), 0);
+        try set.addFixed(gpa, @intCast(conf.numAtoms()), 1);
+        try set.addPosition(gpa, start, 2, 0.0, 1000.0);
+        const pos = try gpa.dupe(f64, start);
+        defer gpa.free(pos);
+        _ = try field.minimize(gpa, pos, .{ .max_iterations = 2000, .method = .lbfgs });
+        try testing.expectEqualSlices(f64, start[0..6], pos[0..6]);
+        const d = [3]f64{ pos[6] - start[6], pos[7] - start[7], pos[8] - start[8] };
+        try testing.expect(@sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) < 0.02);
+    }
+}

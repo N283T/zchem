@@ -489,7 +489,7 @@ def part_scan(zchem, mols, tmp, rng, report, count):
         if m is not None:
             q = rotatable_quartets(m, rng, 1) if smi != "CCCC" else [(0, 1, 2, 3)]
             if smi == "c1ccc(cc1)c1ccccc1":
-                q = [(1, 2, 7, 8)]
+                q = [(2, 3, 6, 7)]
             if q:
                 cases.append((smi, m, q[0]))
     for m in mols:
