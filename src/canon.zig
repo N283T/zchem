@@ -62,6 +62,14 @@ pub const Options = struct {
     /// the group numbers. Off for plain SMILES, which says nothing about
     /// groups; a molecule without groups ranks the same either way.
     stereo_groups: bool = false,
+    /// Treat a formal charge on an atom of an aromatic system as belonging
+    /// to the whole system: the atoms of a charged aromatic system lose
+    /// their own charge and carry the system's charges instead. In a
+    /// triazolium or an imidazolium the charge sits on either of two
+    /// nitrogens depending on the Kekule form, so atoms that differ only in
+    /// where it was written are equivalent. Used to decide which stereo
+    /// marks are real; canonical output keeps the charges where they are.
+    aromatic_charges: bool = false,
 };
 
 const Invariant = struct {
@@ -69,6 +77,9 @@ const Invariant = struct {
     atomic_num: u8,
     isotope: u16,
     charge: i8,
+    /// Charges of the atom's aromatic system with `aromatic_charges`
+    /// (see `aromaticChargeKeys`), 0 otherwise.
+    system_charge: u16,
     total_hs: u8,
     /// Number of ring bonds at the atom. (Not the number of rings: with
     /// several equally small rings to choose from, as around a cyclodextrin
@@ -171,6 +182,9 @@ const Ranker = struct {
 
     /// Per molecule atom: stereo group description, or null without groups.
     group_key: ?[]const u64 = null,
+    /// Per molecule atom: aromatic system charge key (`aromaticChargeKeys`),
+    /// or null to use the atoms' own charges.
+    charge_key: ?[]const u16 = null,
 
     /// Marked centres (positions in `atoms`) and marked double bonds.
     stereo_atoms: []u32 = &.{},
@@ -547,7 +561,8 @@ const Ranker = struct {
                 .degree = @intCast(@min(self.mol.degree(idx), 255)),
                 .atomic_num = a.atomic_num,
                 .isotope = if (use_isotopes) a.isotope else 0,
-                .charge = a.formal_charge,
+                .charge = if (self.charge_key) |k| (if (k[idx] != 0) 0 else a.formal_charge) else a.formal_charge,
+                .system_charge = if (self.charge_key) |k| k[idx] else 0,
                 .total_hs = a.totalHs(),
                 .ring_bonds = ring_bonds: {
                     var count: u8 = 0;
@@ -1074,6 +1089,7 @@ fn rankFragment(
     f: usize,
     use_isotopes: bool,
     group_key: ?[]const u64,
+    charge_key: ?[]const u16,
     ranks_out: ?[]u32,
     cert: []u8,
 ) Allocator.Error!usize {
@@ -1082,6 +1098,7 @@ fn rankFragment(
     var ranker = try Ranker.init(allocator, mol, atoms, fragments.local_of, true);
     defer ranker.deinit();
     ranker.group_key = group_key;
+    ranker.charge_key = charge_key;
     try ranker.initialClasses(info, use_isotopes);
     ranker.refine();
     ranker.refineStereo();
@@ -1168,9 +1185,13 @@ fn rankAtomsKeyed(allocator: Allocator, mol: *const Mol, info: *const RingInfo, 
     // identity; `out` serves until the ranks are written.
     for (out, 0..) |*o, i| o.* = @intCast(i);
 
+    const charge_key = if (options.aromatic_charges) try aromaticChargeKeys(allocator, mol) else null;
+    defer if (charge_key) |k| allocator.free(k);
+
     var ranker = try Ranker.init(allocator, mol, out, out, options.stereo);
     defer ranker.deinit();
     ranker.group_key = group_key;
+    ranker.charge_key = charge_key;
     try ranker.initialClasses(info, options.isotopes);
     ranker.refine();
     if (options.stereo) ranker.refineStereo();
@@ -1183,7 +1204,7 @@ fn rankAtomsKeyed(allocator: Allocator, mol: *const Mol, info: *const RingInfo, 
                 defer allocator.free(cert);
                 for (0..fragments.count()) |f| {
                     const size = fragments.offsets[f + 1] - fragments.offsets[f];
-                    _ = try rankFragment(allocator, mol, info, &fragments, f, options.isotopes, group_key, out, cert[0 .. size + cert_tail]);
+                    _ = try rankFragment(allocator, mol, info, &fragments, f, options.isotopes, group_key, charge_key, out, cert[0 .. size + cert_tail]);
                 }
                 return out;
             }
@@ -1196,21 +1217,95 @@ fn rankAtomsKeyed(allocator: Allocator, mol: *const Mol, info: *const RingInfo, 
     return out;
 }
 
+/// Per atom, a key for the charges of its aromatic system (atoms joined by
+/// aromatic bonds) if that system holds a charged atom: one more than the
+/// number of positive charges, times 256, plus the number of negative ones,
+/// so that it is never 0. 0 for every other atom. Null if no aromatic atom
+/// is charged. The caller owns the returned slice.
+///
+/// In a charged aromatic ring the charge moves from atom to atom with the
+/// Kekule form (the two nitrogens of a 1,2,4-triazolium or an imidazolium,
+/// the nitrogens of a tetrazolide), so the atom it was written on says
+/// nothing about the molecule.
+fn aromaticChargeKeys(allocator: Allocator, mol: *const Mol) Allocator.Error!?[]u16 {
+    var any = false;
+    for (mol.atoms.items) |a| any = any or (a.is_aromatic and a.formal_charge != 0);
+    if (!any) return null;
+
+    const n = mol.numAtoms();
+    const unset = std.math.maxInt(u32);
+    const system = try allocator.alloc(u32, n);
+    defer allocator.free(system);
+    @memset(system, unset);
+    var queue: std.ArrayList(AtomIdx) = .empty;
+    defer queue.deinit(allocator);
+    // Positive and negative charges per system.
+    var pos: std.ArrayList(u32) = .empty;
+    defer pos.deinit(allocator);
+    var neg: std.ArrayList(u32) = .empty;
+    defer neg.deinit(allocator);
+
+    for (0..n) |start| {
+        if (system[start] != unset or !mol.atoms.items[start].is_aromatic) continue;
+        const id: u32 = @intCast(pos.items.len);
+        try pos.append(allocator, 0);
+        try neg.append(allocator, 0);
+        system[start] = id;
+        queue.clearRetainingCapacity();
+        try queue.append(allocator, @intCast(start));
+        var head: usize = 0;
+        while (head < queue.items.len) : (head += 1) {
+            const cur = queue.items[head];
+            const charge: i32 = mol.atoms.items[cur].formal_charge;
+            if (charge > 0) pos.items[id] += @intCast(charge);
+            if (charge < 0) neg.items[id] += @intCast(-charge);
+            for (mol.bondsOf(cur)) |bi| {
+                const b = mol.bonds.items[bi];
+                if (!(b.is_aromatic or b.order == .aromatic)) continue;
+                const nbr = mol.neighbor(cur, bi);
+                if (system[nbr] != unset or !mol.atoms.items[nbr].is_aromatic) continue;
+                system[nbr] = id;
+                try queue.append(allocator, nbr);
+            }
+        }
+    }
+
+    const key = try allocator.alloc(u16, n);
+    for (key, system) |*k, sys| {
+        k.* = 0;
+        if (sys == unset) continue;
+        const p = pos.items[sys];
+        const q = neg.items[sys];
+        if (p == 0 and q == 0) continue;
+        const high: u16 = @min(p, 254) + 1;
+        const low: u16 = @min(q, 255);
+        k.* = (high << 8) | low;
+    }
+    return key;
+}
+
 /// Stereo certificates of the fragments of one molecule. A certificate is a
 /// canonical description of the stereo marks of a fragment: equal for two
-/// settings of the marks iff they describe the same stereoisomer.
+/// settings of the marks iff they describe the same stereoisomer. Charges
+/// in aromatic systems count as the system's (`Options.aromatic_charges`):
+/// two settings that differ only through where a delocalized charge was
+/// written are the same stereoisomer.
 pub const Certifier = struct {
     mol: *const Mol,
     info: *const RingInfo,
     fragments: Fragments,
+    charge_key: ?[]u16,
     /// Working memory of one certificate, reused from call to call.
     scratch: std.heap.ArenaAllocator,
 
     pub fn init(allocator: Allocator, mol: *const Mol, info: *const RingInfo) Allocator.Error!Certifier {
+        const charge_key = try aromaticChargeKeys(allocator, mol);
+        errdefer if (charge_key) |k| allocator.free(k);
         return .{
             .mol = mol,
             .info = info,
             .fragments = try Fragments.find(allocator, mol),
+            .charge_key = charge_key,
             .scratch = .init(allocator),
         };
     }
@@ -1219,6 +1314,7 @@ pub const Certifier = struct {
         const allocator = self.scratch.child_allocator;
         self.scratch.deinit();
         self.fragments.deinit(allocator);
+        if (self.charge_key) |k| allocator.free(k);
     }
 
     pub fn numFragments(self: *const Certifier) usize {
@@ -1244,7 +1340,7 @@ pub const Certifier = struct {
     /// examined, a measure of the cost that does not depend on atom order.
     pub fn certificate(self: *Certifier, f: usize, out: []u8) Allocator.Error!usize {
         defer _ = self.scratch.reset(.retain_capacity);
-        return rankFragment(self.scratch.allocator(), self.mol, self.info, &self.fragments, f, true, null, null, out);
+        return rankFragment(self.scratch.allocator(), self.mol, self.info, &self.fragments, f, true, null, self.charge_key, null, out);
     }
 };
 

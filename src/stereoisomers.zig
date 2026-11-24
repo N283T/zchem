@@ -237,7 +237,7 @@ const Found = struct {
 fn findElements(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!Found {
     const n_atoms = mol.numAtoms();
     const info = try mol.ringInfo();
-    const class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false });
+    const class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false, .aromatic_charges = true });
     defer allocator.free(class);
     const rank = try canon.rankAtoms(allocator, mol, info, .{});
     errdefer allocator.free(rank);

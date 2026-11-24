@@ -687,7 +687,7 @@ the expected differences (metal complexes, stereo) are described in
 `fp_pattern`, `fp_rdkit` and `fp_maccs` may only list the metal complexes
 that `fp_bits` lists (9 on the CCD), plus one polyoxovanadate for `fp_rdkit`.
 `fp_feature*` must list the same 9, `fp_atompair*` and `fp_torsion` /
-`fp_torsion_counts` none. The chirality columns (`fp_chiral*` 36,
+`fp_torsion_counts` none. The chirality columns (`fp_chiral*` 32,
 `fp_atompair_chiral` 31, `fp_torsion_chiral` 32 on the CCD) may only add
 three-coordinate centres with a ring-closure digit and molecules whose stereo
 marks differ (`specified_stereocenters`); see "Fingerprints with chirality"
@@ -739,8 +739,7 @@ and Regioisomer), `dir_text` v2 hashes whose text has direction marks.
 `partition`: molecules plus variants (shuffles, tautomers, protomers,
 stereoisomers) put into classes by each toolkit's hash must give the same
 classes; `z_order` (zchem's hash changing with the atom order) must stay 0
-(one molecule, a triazolium whose canonical SMILES depends on the order, is
-known). `reghash`: the same for the registration hash with three schemes and
+(`work/compare/*.z_order.tsv` lists such molecules). `reghash`: the same for the registration hash with three schemes and
 both tautomer hashes, with enhanced stereo groups on some variants. `json`:
 `inchi_roundtrip`, `coords`, `zchem_fail` must be 0; `smiles_to_json_inchi`
 (3) and `groups_differ` (2) are macrocycle double bonds. See "Molecular
@@ -767,10 +766,10 @@ molecules only (47,892), RDKit's side on all cores but two (`--jobs`); the
 2D pharmacophores take most of the time (`--only` picks fingerprints).
 `layered`, `erg`, `gobbi`, `gobbi_counts`, `pharm2d`, `gobbi_bo`,
 `pharm2d_bo` (`--bond-order`) and every `sim_*` line
-must stay at 0. `mhfp` is 11 and `secfp` 9: 6 corrinoid and porphyrinoid
+must stay at 0. `mhfp` is 7 and `secfp` 5: 6 corrinoid and porphyrinoid
 macrocycles whose ring shingles RDKit writes from the input's `/` and `\`
 (a double bond in a five-membered ring gains a mark in the macrocycle's
-fragment), 4 triazolium penems whose stereo marks differ and one
+fragment) and one
 cyclodextrin whose ring set differs; see "Layered, ErG, 2D pharmacophore and MinHash
 fingerprints" in `docs/rdkit-differences.md`.
 
@@ -780,8 +779,8 @@ uv run scripts/compare_features.py work/ccd_openeye.smi
 
 Organic molecules only (up to 70 heavy atoms, no metals), about four minutes.
 `features` and every `self_*` line (random atom order, ids mapped back) must
-stay at 0. `sa_score` is 7 (stereocentre counts: three small phosphorus
-compounds and four triazolium penems) and `rules` 46 (all Muegge's ring
+stay at 0. `sa_score` is 3 (stereocentre counts: three small phosphorus
+compounds) and `rules` 46 (all Muegge's ring
 limit: RDKit's `CalcNumRings` is the symmetrized SSSR); see "Chemical
 features, drug-likeness rules and the SA score" in
 `docs/rdkit-differences.md`.

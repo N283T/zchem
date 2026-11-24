@@ -463,13 +463,18 @@ perception) in these cases:
 - RDKit counts four-coordinate metal atoms (the iron of a heme) as possible
   tetrahedral centres, as well as three-coordinate `[P+]`(=O) and `[PH2]`,
   `[AsH2]` groups, which have no or two equal substituents. zchem does not.
-  This is most of the 116 differences on the Chemical Component Dictionary.
+  This is most of the 112 differences on the Chemical Component Dictionary.
 - zchem counts arsenic like phosphorus, and nitrogen atoms made
   four-coordinate by a dative bond to a metal; RDKit keeps marks on such
   atoms but does not count unmarked ones.
-- An atom whose two branches differ only in where a formal charge is drawn
-  (`C1n2cnc[n+]2CC1` substituted on the middle carbon) is a centre for zchem
-  and not for RDKit. Four molecules.
+
+An atom whose two branches differ only in which atom of an aromatic ring
+carries a formal charge (`C1n2cnc[n+]2CC1` substituted on the middle carbon,
+the side chain of biapenem) is not a centre for either toolkit: the charge
+belongs to the ring, and which nitrogen it is written on depends on the
+Kekule form. zchem's stereo perception ranks the atoms of a charged aromatic
+system by the system's charges (`canon.Options.aromatic_charges`); the
+canonical ranking for output keeps each atom's own charge.
 
 Unmarked ring stereo is not counted by either toolkit.
 
@@ -651,8 +656,7 @@ counts) differs for 36: the 9 metal complexes above, 23 molecules with a
 three-coordinate N, S+, Se+ or As centre that carries a ring-closure digit,
 which RDKit reads with the opposite configuration (see "Lone-pair
 stereocentres with a ring-closure digit"; with `--smiles-dialect rdkit` all
-23 agree), and 4 molecules where the two toolkits keep different marks (the
-charged bicyclic triazolium carbon of "Stereocentre counts"). The atom pairs
+23 agree). The atom pairs
 with chirality differ for 31 (28 ring-closure readings, 3 metal complexes
 with different marks on nitrogen) and the torsions for 32 (29 and the same
 3). Without these causes the legacy labels agree everywhere. RDKit switches
@@ -2747,10 +2751,10 @@ difference for MolFormula, AtomBondCounts, DegreeVector, NetCharge, both
 small-world indices and the Arthor order. The rest differ for a handful of
 molecules, all of them with a stereocentre that the two canonical SMILES
 already disagree on (a bridgehead nitrogen of a cage, a spiro centre
-with two identical rings, a ring mark next to a triazolium): CanonicalSmiles
-4, Mesomer and RedoxPair 2, HetAtomTautomer and Protomer 3, ElementGraph 9
-(5 of them the ammonium text), AnonymousGraph 1, MurckoScaffold 5,
-Regioisomer 8, ExtendedMurcko 28 (the inositols), the v2 hashes 4 and 19 more
+with two identical rings): CanonicalSmiles
+3, Mesomer and RedoxPair 2, HetAtomTautomer and Protomer 3, ElementGraph 9
+(5 of them the ammonium text), AnonymousGraph 1, MurckoScaffold 4,
+Regioisomer 7, ExtendedMurcko 27 (the inositols), the v2 hashes 4 and 19 more
 whose text carries direction marks. In the partitions the molecules whose
 canonical SMILES differ are left out, and so are those whose RDKit hash
 depends on the atom order (for MurckoScaffold 255 of 8,000 origins, for
@@ -2758,8 +2762,7 @@ Regioisomer 349): the partitions are then identical for 14 of the 19
 functions, and differ for AnonymousGraph (10 molecules), MurckoScaffold
 (10), Regioisomer (11) and the two v2 hashes (9), cage and ring stereo
 again. zchem's hash is the same for every atom order of every molecule
-tested but one (through its canonical SMILES: a triazolium with the charge on
-either of two equivalent nitrogens). The registration hash: the partitions
+tested. The registration hash: the partitions
 by the three schemes are identical for v1 (the stereo-insensitive, the
 tautomer-insensitive and the full one, with 1,441 variants that carry
 enhanced stereo groups); for v2 they differ for 2, 2 and 7 molecules.
@@ -3517,14 +3520,11 @@ table is the unfolded Morgan radius-2 scores of `fpscores.pkl.gz` (705,292
 identifiers, 3,549 distinct scores), stored by `scripts/gen_sa_scores.py` as a
 2.9 MB file; every score has four decimals and is kept exactly. Morgan counts
 are bit-identical to RDKit's, so the fragment term is exact. On the organic
-test set 47,885 of 47,892 scores agree to 1e-4 (largest difference 5e-7); the
-remaining 7 differ only in the stereocentre count (`FindMolChiralCenters`
+test set 47,889 of 47,892 scores agree to 1e-4 (largest difference 5e-7); the
+remaining 3 differ only in the stereocentre count (`FindMolChiralCenters`
 with `includeUnassigned`, RDKit's legacy perception, as in `descriptors`):
 three small phosphorus compounds such as `[O-][PH2]=O` that RDKit counts as a
-stereocentre and zchem does not (score 0.42 lower in zchem), and four
-penem-like triazolium compounds where zchem marks one more centre (a CH whose
-two ring arms end in a neutral and a charged aromatic nitrogen, which
-RDKit's ranking apparently does not tell apart; score 0.09 to 0.11 higher).
+stereocentre and zchem does not (score 0.42 lower in zchem).
 A macrocycle is a ring of the SSSR zchem picked with more than eight atoms.
 
 ### Layered, ErG, 2D pharmacophore and MinHash fingerprints
@@ -3602,8 +3602,8 @@ which both toolkits read from the same SMILES in the same atom order.
   happen to surround it. zchem keeps no input directions and writes every
   mark of the molecule, as RDKit does for a SMILES that marks the ring
   bonds; on the CCD's OpenEye SMILES that agrees for all 401 molecules with
-  such a ring but 6. Remaining differences, by class (MHFP: 11 of 47,892
-  molecules, SECFP 9):
+  such a ring but 6. Remaining differences, by class (MHFP: 7 of 47,892
+  molecules, SECFP 5):
   - Input directions (6 molecules: corrinoid and porphyrinoid
     macrocycles). A C=N or C=C bond that lies in a five-membered ring of the
     molecule has no mark, but in the fragment of the 16-membered macrocycle
@@ -3618,9 +3618,8 @@ which both toolkits read from the same SMILES in the same atom order.
     non-aromatic atom with exactly one bracket hydrogen and no radical that
     way, which also catches a `[CH]` written without a mark (RDKit keeps
     that one in brackets). Elements outside the organic subset keep their
-    bracket hydrogens (`[SiH]`). Where the two toolkits keep different
-    marks the shingles differ: 4 molecules, the charged bicyclic
-    triazolium carbon of "Stereocentre counts".
+    bracket hydrogens (`[SiH]`). Where the two toolkits kept different
+    marks the shingles would differ; on this set they keep the same ones.
   - Rings: the ring shingles come from the relevant cycles, RDKit's from the
     symmetrized SSSR. One molecule, a cyclodextrin whose macrocycle has
     many alternative rings of the same size.
