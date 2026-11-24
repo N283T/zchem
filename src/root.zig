@@ -76,6 +76,9 @@ pub const reaction_mdl = @import("reaction_mdl.zig");
 pub const reaction_utils = @import("reaction_utils.zig");
 pub const reaction_fingerprint = @import("reaction_fingerprint.zig");
 pub const reaction_enumerate = @import("reaction_enumerate.zig");
+pub const reaction_template = @import("reaction_template.zig");
+pub const reaction_retro = @import("reaction_retro.zig");
+pub const reaction_canon = @import("reaction_canon.zig");
 pub const scaffold = @import("scaffold.zig");
 /// Scaffold networks (RDKit's `rdScaffoldNetwork`).
 pub const scaffold_network = @import("scaffold_network.zig");

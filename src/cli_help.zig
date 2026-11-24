@@ -1025,7 +1025,7 @@ pub const commands = [_]Entry{
         \\
         ,
     },
-    .{ .name = "rxn", .group = .reactions, .synopsis = "zchem rxn COMMAND [options] [FILE...]", .summary = "Reactions: convert, reacting atoms, roles, fingerprints, ..." },
+    .{ .name = "rxn", .group = .reactions, .synopsis = "zchem rxn COMMAND [options] [FILE...]", .summary = "Reactions: convert, roles, fingerprints, templates (rdchiral), ..." },
     // 3D
     .{
         .name = "embed",

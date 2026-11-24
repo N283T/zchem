@@ -193,9 +193,29 @@ pub const RunOptions = struct {
     /// Upper limit on the matches of one reactant and on the number of
     /// product sets (RDKit's `maxProducts`); 0 for none.
     max_products: usize = 1000,
+    /// When set, receives one list per product molecule (in the order of
+    /// `ProductSets.mols`, allocated with the run's allocator) saying where
+    /// each of its atoms came from: RDKit's `react_idx` and
+    /// `react_atom_idx` atom properties.
+    origins: ?*std.ArrayList([]Origin) = null,
 
     fn matchLimit(self: RunOptions) usize {
         return if (self.max_products == 0) std.math.maxInt(usize) else self.max_products;
+    }
+};
+
+/// The reactant atom a product atom stands for, or `Origin.none` for an
+/// atom the product template creates.
+pub const Origin = struct {
+    /// Index of the reactant (template) the atom comes from.
+    reactant: u32,
+    /// Atom of that reactant molecule.
+    atom: AtomIdx,
+
+    pub const none: Origin = .{ .reactant = std.math.maxInt(u32), .atom = std.math.maxInt(AtomIdx) };
+
+    pub fn isNone(self: Origin) bool {
+        return self.reactant == std.math.maxInt(u32);
     }
 };
 
@@ -350,7 +370,7 @@ pub const Reaction = struct {
             for (lists, pick, chosen) |*list, p, *c| c.* = list.get(p);
             for (self.products) |*tmpl| {
                 _ = set_arena.reset(.retain_capacity);
-                var product = try self.buildProduct(allocator, set_arena.allocator(), tmpl, mols, chosen);
+                var product = try self.buildProduct(allocator, set_arena.allocator(), tmpl, mols, chosen, options.origins);
                 errdefer product.deinit();
                 out.appendAssumeCapacity(product);
             }
@@ -401,7 +421,7 @@ pub const Reaction = struct {
             chosen[reactant_idx] = list.get(i);
             for (self.products) |*tmpl| {
                 _ = set_arena.reset(.retain_capacity);
-                var product = try self.buildProduct(allocator, set_arena.allocator(), tmpl, mols, chosen);
+                var product = try self.buildProduct(allocator, set_arena.allocator(), tmpl, mols, chosen, options.origins);
                 errdefer product.deinit();
                 out.appendAssumeCapacity(product);
             }
@@ -419,6 +439,7 @@ pub const Reaction = struct {
         tmpl: *const ProductTemplate,
         mols: []const *Mol,
         matches: []const []const AtomIdx,
+        origins: ?*std.ArrayList([]Origin),
     ) Allocator.Error!Mol {
         var product = Mol.init(allocator);
         errdefer product.deinit();
@@ -441,10 +462,16 @@ pub const Reaction = struct {
         }
 
         var b: ProductBuilder = .{ .scratch = scratch, .product = &product, .tmpl = tmpl };
+        var origin: std.ArrayList(Origin) = .empty;
 
-        for (self.reactants, mols, matches) |*q, m, match| {
+        for (self.reactants, mols, matches, 0..) |*q, m, match, k| {
             if (match.len == 0) continue;
             try b.addReactant(m, &q.pattern, match);
+            if (origins != null) try b.recordOrigins(&origin, @intCast(k));
+        }
+        if (origins) |list| {
+            try origin.appendNTimes(scratch, Origin.none, product.numAtoms() -| origin.items.len);
+            try list.append(allocator, try allocator.dupe(Origin, origin.items));
         }
 
         // The directions have been turned into cis/trans marks.
@@ -524,7 +551,7 @@ fn fail(diag: ?*Diagnostic, pos: usize, message: []const u8) ParseError {
 
 /// Removes surrounding whitespace, blanks around `>` and `.`, and anything
 /// after the first whitespace that remains (RDKit: `parseReaction`).
-fn cleanText(allocator: Allocator, text: []const u8) Allocator.Error![]const u8 {
+pub fn cleanText(allocator: Allocator, text: []const u8) Allocator.Error![]const u8 {
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     var out: std.ArrayList(u8) = .empty;
     try out.ensureTotalCapacity(allocator, trimmed.len);
@@ -554,12 +581,12 @@ fn isSeparator(c: u8, before: []const u8) bool {
     return c == '>' and !(before.len >= 2 and before[before.len - 2] == '-');
 }
 
-const Part = struct { text: []const u8, offset: usize };
+pub const Part = struct { text: []const u8, offset: usize };
 
 /// Splits at dots outside parentheses; a component that is one
 /// parenthesized group loses the parentheses (RDKit:
 /// `splitSmartsIntoComponents`).
-fn splitComponents(allocator: Allocator, text: []const u8, offset: usize) Allocator.Error![]Part {
+pub fn splitComponents(allocator: Allocator, text: []const u8, offset: usize) Allocator.Error![]Part {
     var parts: std.ArrayList(Part) = .empty;
     var start: usize = 0;
     var level: usize = 0;
@@ -925,9 +952,21 @@ const ProductBuilder = struct {
     scratch: Allocator,
     product: *Mol,
     tmpl: *const ProductTemplate,
+    /// The atom correspondence of the last reactant added.
+    last_mapping: ?Mapping = null,
 
     fn stereoChange(self: *const ProductBuilder, p: AtomIdx) StereoChange {
         return if (p < self.tmpl.atoms.len) self.tmpl.atoms[p].stereo else .unspecified;
+    }
+
+    /// Records where the product atoms of the last reactant added came
+    /// from.
+    fn recordOrigins(self: *ProductBuilder, origin: *std.ArrayList(Origin), reactant_index: u32) Allocator.Error!void {
+        const mapping = self.last_mapping orelse return;
+        try origin.appendNTimes(self.scratch, Origin.none, self.product.numAtoms() -| origin.items.len);
+        for (mapping.react_prod, 0..) |list, r| {
+            for (list.items) |p| origin.items[p] = .{ .reactant = reactant_index, .atom = @intCast(r) };
+        }
     }
 
     /// RDKit: `addReactantAtomsAndBonds`.
@@ -982,6 +1021,7 @@ const ProductBuilder = struct {
         self.fixAtropisomers(reactant, &mapping);
         self.updateStereoBonds(reactant, &mapping);
         try self.copyStereoGroups(reactant, &mapping);
+        self.last_mapping = mapping;
     }
 
     /// RDKit: `copyEnhancedStereoGroups`. An enhanced stereo group of the

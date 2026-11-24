@@ -36,10 +36,15 @@ pub const Labels = struct {
     allocator: Allocator,
     atoms: []AtomLabel,
     bonds: []BondLabel,
+    /// Per labelled bond: the substituent of higher rank on its begin and
+    /// on its end atom, which the label refers to (the `stereoAtoms` RDKit
+    /// sets with it). Unspecified for bonds without a label.
+    bond_refs: [][2]AtomIdx,
 
     pub fn deinit(self: *Labels) void {
         self.allocator.free(self.atoms);
         self.allocator.free(self.bonds);
+        self.allocator.free(self.bond_refs);
         self.* = undefined;
     }
 };
@@ -58,7 +63,9 @@ pub fn assign(allocator: Allocator, mol: *Mol) Allocator.Error!Labels {
     const bonds = try allocator.alloc(BondLabel, mol.numBonds());
     errdefer allocator.free(bonds);
     @memset(bonds, .none);
-    var labels: Labels = .{ .allocator = allocator, .atoms = atoms, .bonds = bonds };
+    const bond_refs = try allocator.alloc([2]AtomIdx, mol.numBonds());
+    errdefer allocator.free(bond_refs);
+    var labels: Labels = .{ .allocator = allocator, .atoms = atoms, .bonds = bonds, .bond_refs = bond_refs };
 
     var any = false;
     for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
@@ -87,7 +94,7 @@ pub fn assign(allocator: Allocator, mol: *Mol) Allocator.Error!Labels {
             if (b.order != .double or b.is_aromatic) continue;
             const ring_size = info.minBondRingSize(@intCast(i));
             if (ring_size != 0 and ring_size < min_ring_size_for_bond_stereo) continue;
-            const label = bondLabel(mol, ranks, @intCast(i)) orelse continue;
+            const label = bondLabel(mol, ranks, @intCast(i), &labels.bond_refs[i]) orelse continue;
             labels.bonds[i] = label;
             changed = true;
         }
@@ -385,7 +392,7 @@ fn atomLabel(mol: *const Mol, ranks: []const u32, atom: AtomIdx) ?AtomLabel {
 /// The label `assignBondStereoCodes` gives a double bond with stereo, or
 /// null while the substituents on one end share a rank. The reference
 /// substituent on each end is the one of higher rank.
-fn bondLabel(mol: *const Mol, ranks: []const u32, bi: BondIdx) ?BondLabel {
+fn bondLabel(mol: *const Mol, ranks: []const u32, bi: BondIdx, refs: *[2]AtomIdx) ?BondLabel {
     const b = mol.bonds.items[bi];
     const deg_begin = mol.degree(b.begin);
     const deg_end = mol.degree(b.end);
@@ -411,6 +418,7 @@ fn bondLabel(mol: *const Mol, ranks: []const u32, bi: BondIdx) ?BondLabel {
             if (ranks[o] > ranks[best.?]) best = o;
         }
         if (best.? != b.stereo_atoms[k]) flips += 1;
+        refs[k] = best.?;
     }
     const cis = (b.stereo == .cis) == (flips % 2 == 0);
     return if (cis) .z else .e;
