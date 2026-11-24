@@ -332,6 +332,8 @@ fn compact(allocator: Allocator, w: *Mol, doomed: []const bool) Error!Mol {
         new_bond[i] = @intCast(out.bonds.items.len);
         var nb = b;
         nb.begin = new_atom[b.begin];
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        nb.atrop = .none;
         nb.end = new_atom[b.end];
         for (&nb.stereo_atoms) |*s| {
             s.* = if (s.* < n and new_atom[s.*] != mol_mod.removed_atom) new_atom[s.*] else 0;

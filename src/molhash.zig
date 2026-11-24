@@ -576,6 +576,8 @@ fn rebuild(allocator: Allocator, src: *const Mol, remove_atom: []const bool, cut
         copy.begin = amap[b.begin];
         copy.end = amap[b.end];
         out.bonds.items[idx] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        out.bonds.items[idx].atrop = .none;
         bmap[bi] = idx;
     }
     // Stars and their bonds.

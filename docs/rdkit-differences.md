@@ -147,6 +147,72 @@ zchem's shuffled output, the chiral volume of the substituents in the
 embedded 3D structure against RDKit's reading of a tetrahedral `@`, InChI
 of that structure, and 2D and 3D Molfile round trips.
 
+### Atropisomers
+
+zchem reads, keeps and writes RDKit's atropisomer marks
+(`STEREOATROPCW` / `STEREOATROPCCW`, `Code/GraphMol/Atropisomers.cpp`) as
+`Bond.atrop` (`atrop.zig`). RDKit refers the mark to the lowest-numbered
+neighbour of each end; zchem to the first neighbour in each end's bond
+list, as for chiral tags, so that it survives renumbering. `cw` is a
+positive dihedral angle between the two references, which is RDKit's CW.
+
+Reading follows RDKit: only a single bond next to a wedge or hash whose
+narrow end is at one of its atoms is a candidate (a Molfile, or CXSMILES
+`wU:`/`wD:`); in 2D the wedged substituents are lifted out of the plane,
+in 3D the geometry decides and the wedge is only a marker, and in CXSMILES
+without coordinates RDKit's convention for wedges without a drawing
+(`getBondDirForAtropisomerNoConf`: the bond's first atom below, the
+lower-numbered substituent on the left) applies. A 3D structure without
+wedges gives no atropisomer, unlike a tetrahedral centre, whose geometry
+zchem always reads: every ortho-substituted biaryl of a 3D file would
+otherwise get a mark. `stereo.cleanup` keeps a mark on a single bond
+between two sp2 atoms (a conjugated nitrogen with a lone pair counts, as
+RDKit's hybridization makes it SP2) with one or two substituents per end,
+outside rings smaller than eight atoms (RDKit's rule), and:
+
+- Deliberately not RDKit: only when on each end the two substituents are
+  in different symmetry classes. RDKit has no such check and keeps a mark
+  on 2,6-dimethylphenyl or on a succinimide nitrogen, where turning the
+  end by 180 degrees gives the same molecule; the mark could then be read
+  either way and canonical output would depend on atom order. Ring ties
+  are not examined further (a mark that is real only relative to another
+  axis through a symmetric ring is dropped too).
+- zchem requires the narrow end of a wedge to be at the end it describes;
+  RDKit's `getBondDir` takes a wedge on a substituent bond whatever its
+  direction, so a wedge RDKit writes on a ring bond for one axis of a
+  terphenyl also changes its reading of the other.
+
+The canonical ranking takes the mark relative to the higher-ranked
+substituent of each end, as for a double bond, so the two atropisomers get
+different canonical CXSMILES and each is independent of atom order. Plain
+SMILES cannot carry the mark. Writers: Molfiles get one wedge per marked
+bond (chosen and read back on the drawing in 2D, a marker in 3D), and
+CXSMILES `wU:`/`wD:` fields, for the drawing or geometry when there are
+coordinates and by RDKit's convention without. CXSMILES bond numbers are
+in parse order (a ring bond at its closing digit), which is what RDKit
+2026.09.2 writes and reads (`_cxsmilesBondIdx`), although its `Mol` numbers
+ring-closure bonds last. A wedge is kept off an end where it would also
+make another single bond between two unsaturated atoms (the C-N bond of an
+anilide) a candidate for RDKit. RDKit's own CXSMILES without coordinates
+refers the marks to the molecule's atom numbers rather than the order it
+writes, so its text means the right atropisomer only for some atom orders;
+zchem reads each text as RDKit reads it. `zchem embed` turns one side of a
+marked bond by 180 degrees when distance geometry gave the other
+atropisomer, and rejects conformers whose geometry does not show the mark.
+Serialized molecules keep the marks behind flag 64. `zchem cip` labels them
+M/P (`AtropisomerBond`), see the known gaps.
+
+`scripts/compare_stereo_extended.py --parts atrop` checks this on RDKit's
+atropisomer test files (`Code/GraphMol/FileParsers/test_data/atropisomers`
+of Release_2026_09_2, extracted to `work/atrop_data/atropisomers`) and on
+generated biaryls, N-aryl amides and imides in both configurations: zchem's
+Mol block and CXSMILES with coordinates, and its canonical CXSMILES of
+RDKit's text without coordinates in four atom orders, read back by RDKit,
+must give the atropisomer of RDKit's reading of the input; zchem's output
+must not depend on the atom order; symmetric cases get no mark; the two
+configurations stay distinct; `zchem embed` gives a conformer RDKit reads
+as the input's atropisomer; `zchem cip` against RDKit's labeler.
+
 ### Bond directions on ring-closure digits
 
 A `/` or `\` may be written before a ring-closure digit at the opening atom,
@@ -3114,9 +3180,23 @@ come back in index order.
   `ReduceProductToSideChains` or of the enumeration tools built on
   reactions.
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
-- CIP descriptors exist for tetrahedral centres and double bonds only: no
-  M/P for atropisomers, no descriptors for other geometries (allenes get
-  none in RDKit either).
+- CIP descriptors exist for tetrahedral centres, double bonds and
+  atropisomers (M/P) only: no descriptors for other geometries (allenes get
+  none in RDKit either). An atropisomer is not used as an auxiliary
+  descriptor for other units, and on two families of RDKit's test files
+  (RP-6306, ZM374979: an end whose two ortho atoms are told apart three
+  bonds out) `zchem cip` gives the opposite M/P to RDKit's labeler; not
+  resolved.
+- Atropisomers: a mark is relative to the bond lists of the bond's two
+  atoms (`atrop.zig`). Copying, hydrogen removal and serialization keep it;
+  code that rebuilds a molecule with atoms or bonds removed clears it
+  (scaffolds, R-groups, standardization, fragmentation, abbreviations,
+  molzip's joining, molecular hashes, reaction file reading and reaction
+  products), so the mark is lost there. Atropisomer bonds in enhanced
+  stereo groups (RDKit's `StereoGroup` bonds, `cleanupAtropisomerStereoGroups`)
+  are not supported: the bond's atoms leave the group and the mark counts
+  as absolute. 2D depictions (`zchem depict`, SVG) draw no atropisomer
+  wedges.
 - An allene mark is relative to the bond lists of its terminals. Hydrogen
   removal and addition and reaction products (`reaction.zig`, which the
   normalizer uses too) keep it in step; other code that cuts bonds at a

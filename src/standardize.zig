@@ -138,6 +138,8 @@ fn copyComponents(allocator: Allocator, mol: *const Mol, of: []const u32, outs: 
         copy.end = atom_map[b.end];
         copy.stereo_atoms = if (b.stereo == .none) .{ 0, 0 } else .{ atom_map[b.stereo_atoms[0]], atom_map[b.stereo_atoms[1]] };
         out.bonds.items[nb] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        out.bonds.items[nb].atrop = .none;
         bond_map[bi] = nb;
     }
     // `addBond` appended to the bond lists in bond index order, which need
@@ -242,6 +244,8 @@ fn removeBonds(allocator: Allocator, mol: *Mol, remove: []const bool) Allocator.
         if (remove[bi]) continue;
         const nb = try out.addBond(b.begin, b.end, b.order);
         out.bonds.items[nb] = b;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        out.bonds.items[nb].atrop = .none;
         bond_map[bi] = nb;
     }
     for (0..n) |i| {
@@ -1021,6 +1025,8 @@ fn appendMol(dst: *Mol, src: *const Mol) Allocator.Error!void {
         copy.end += atom_base;
         if (b.stereo != .none) copy.stereo_atoms = .{ atom_base + b.stereo_atoms[0], atom_base + b.stereo_atoms[1] };
         dst.bonds.items[nb] = copy;
+        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
+        dst.bonds.items[nb].atrop = .none;
     }
     for (0..src.numAtoms()) |i| {
         for (src.bondsOf(@intCast(i)), dst.adjacency.items[atom_base + i].items) |old, *new| new.* = bond_base + old;

@@ -75,6 +75,8 @@ and excerpts); read the diff afterwards.
 - `src/stereo.zig` — stereo perception and clean-up
 - `src/allene.zig` — allene (even cumulene) axes: the tag on the middle
   atom, its reference order, reading it from positions
+- `src/atrop.zig` — atropisomers (`Bond.atrop`, RDKit's `STEREOATROPCW`):
+  references, RDKit's conventions, the mark from positions
 - `src/hydrogens.zig` — explicit hydrogen removal, and `addHs`, which turns
   the hydrogen counts of a molecule into atoms
 - `src/forcefield.zig`, `src/forcefield/uff.zig` — UFF as RDKit implements
@@ -796,7 +798,11 @@ uv run scripts/compare_stereo_extended.py
 ```
 
 Allenes and even cumulenes (generated): every count except the `*_checked`
-and `allene_inputs` columns must be 0.
+and `allene_inputs` columns must be 0. `--parts atrop` (atropisomers; RDKit's
+test files extracted to `work/atrop_data/atropisomers`, see "Atropisomers"
+in `docs/rdkit-differences.md`): `molfile`, `shuffle`, `real`, `distinct`
+and `embed` must be 0; `cx` and `noconf` may only list the terphenyl and
+the glutarimide described there, `cip` the two known families.
 
 ```bash
 zig build -Doptimize=ReleaseFast

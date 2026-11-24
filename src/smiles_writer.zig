@@ -112,6 +112,9 @@ const Writer = struct {
     out: std.ArrayList(u8) = .empty,
     /// Atoms in the order written, per fragment; kept for CXSMILES only.
     atom_order: std.ArrayList(cxsmiles.OutAtom) = .empty,
+    /// Bonds in the order a reader completes them (a ring bond at its
+    /// closing digit), per fragment; kept for CXSMILES only.
+    bond_order: std.ArrayList(cxsmiles.OutBond) = .empty,
 
     // Spanning forest, filled per fragment by `walk`.
     visited: []bool,
@@ -847,7 +850,10 @@ const Writer = struct {
     fn writeAtomAndRings(self: *Writer, idx: AtomIdx) Allocator.Error!void {
         try self.writeAtom(idx);
         try self.atom_order.append(self.arena, .{ .atom = idx });
-        for (self.closings[idx].items) |bi| try self.writeDigit(self.digit_of[bi]);
+        for (self.closings[idx].items) |bi| {
+            try self.writeDigit(self.digit_of[bi]);
+            try self.bond_order.append(self.arena, .{ .bond = bi });
+        }
         for (self.openings[idx].items) |bi| {
             const digit = try self.allocDigit();
             self.digit_of[bi] = digit;
@@ -863,6 +869,7 @@ const Writer = struct {
             .down => try self.out.appendSlice(self.arena, "(\\[H])"),
         }
         try self.atom_order.append(self.arena, .{ .atom = idx, .hydrogen = true });
+        try self.bond_order.append(self.arena, .{ .bond = idx, .hydrogen = true });
     }
 
     fn writeFragment(self: *Writer, root: AtomIdx) Allocator.Error!void {
@@ -884,6 +891,7 @@ const Writer = struct {
             const child = self.mol.neighbor(top.atom, bi);
             if (!last) try self.out.append(self.arena, '(');
             try self.out.appendSlice(self.arena, self.bondSymbol(bi));
+            try self.bond_order.append(self.arena, .{ .bond = bi });
             try self.writeAtomAndRings(child);
             try stack.append(self.arena, .{ .atom = child, .next = 0, .close_paren = !last });
         }
@@ -1101,7 +1109,7 @@ fn writeOnce(allocator: Allocator, original: *Mol, options: Options) Allocator.E
     }
     try roots.appendSlice(arena, by_rank);
 
-    const Fragment = struct { text: []const u8, atoms: []const cxsmiles.OutAtom };
+    const Fragment = struct { text: []const u8, atoms: []const cxsmiles.OutAtom, bonds: []const cxsmiles.OutBond };
     var fragments: std.ArrayList(Fragment) = .empty;
     var counter: u32 = 0;
     for (roots.items) |root| {
@@ -1113,8 +1121,9 @@ fn writeOnce(allocator: Allocator, original: *Mol, options: Options) Allocator.E
         if (options.isomeric) try writer.assignDirections(atoms);
         writer.out = .empty;
         writer.atom_order = .empty;
+        writer.bond_order = .empty;
         try writer.writeFragment(root);
-        try fragments.append(arena, .{ .text = writer.out.items, .atoms = writer.atom_order.items });
+        try fragments.append(arena, .{ .text = writer.out.items, .atoms = writer.atom_order.items, .bonds = writer.bond_order.items });
     }
     if (options.canonical and options.shuffle_seed == null) {
         // A requested root keeps its fragment in front.
@@ -1134,9 +1143,12 @@ fn writeOnce(allocator: Allocator, original: *Mol, options: Options) Allocator.E
     var order: std.ArrayList(cxsmiles.OutAtom) = .empty;
     for (fragments.items) |f| try order.appendSlice(arena, f.atoms);
     if (options.cx) {
+        var bond_order: std.ArrayList(cxsmiles.OutBond) = .empty;
+        for (fragments.items) |f| try bond_order.appendSlice(arena, f.bonds);
         var fields = options.cx_fields;
         fields.stereo_groups = fields.stereo_groups and options.isomeric;
-        try cxsmiles.appendBlock(allocator, &out, mol, order.items, fields);
+        fields.atropisomers = fields.atropisomers and options.isomeric;
+        try cxsmiles.appendBlock(allocator, &out, mol, order.items, bond_order.items, fields);
     }
     var atom_order: std.ArrayList(AtomIdx) = .empty;
     errdefer atom_order.deinit(allocator);
