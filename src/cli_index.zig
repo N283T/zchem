@@ -30,6 +30,8 @@ pub const usage_text =
     \\  --chirality         Include chirality (morgan, atompair, torsion)
     \\  --no-count-simulation  Atom pairs and torsions without count simulation
     \\  --no-smiles         Do not store the SMILES (no substructure search)
+    \\  --quiet             Do not report the counts and the time on standard
+    \\                      error (failed lines are still reported)
     \\
     \\info prints the header and popcount statistics; --verify also checks
     \\every fingerprint against its popcount bin.
@@ -132,6 +134,7 @@ fn build(init: std.process.Init, a: *Args, stderr: *Io.Writer) !u8 {
     var output: ?[]const u8 = null;
     var size_given = false;
     var radius_given = false;
+    var quiet = false;
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
@@ -155,6 +158,8 @@ fn build(init: std.process.Init, a: *Args, stderr: *Io.Writer) !u8 {
             options.spec.count_simulation = false;
         } else if (std.mem.eql(u8, arg, "--no-smiles")) {
             options.store_smiles = false;
+        } else if (std.mem.eql(u8, arg, "--quiet")) {
+            quiet = true;
         } else if (std.mem.eql(u8, arg, "--threads")) {
             options.threads = try a.int(usize, arg);
         } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
@@ -194,7 +199,7 @@ fn build(init: std.process.Init, a: *Args, stderr: *Io.Writer) !u8 {
         else => return a.fail("cannot build '{s}': {t}", .{ out_path, err }),
     };
     const seconds = secondsSince(io, start);
-    try stderr.print("zchem index build: {d} lines, {d} entries, {d} failed, {d} blank; {d:.2} s ({d:.0} lines/s)\n", .{
+    if (!quiet) try stderr.print("zchem index build: {d} lines, {d} entries, {d} failed, {d} blank; {d:.2} s ({d:.0} lines/s)\n", .{
         report.lines,                                                report.entries, report.failed, report.blank, seconds,
         @as(f64, @floatFromInt(report.lines)) / @max(seconds, 1e-9),
     });
