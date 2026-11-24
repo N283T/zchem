@@ -2824,6 +2824,57 @@ rounds each operation, as `fingerprint.tversky` always has. Targets whose
 scores differ only there can swap places or fall on either side of a k
 cut-off.
 
+### 3D pharmacophores and feature maps
+
+`pharm3d.zig` ports the matching half of `Pharm3D/EmbedLib.py`
+(`MatchPharmacophoreToMol`, the `CombiEnum` order, `GetAtomMatch`,
+`Check2DBounds`, `CoarseScreenPharmacophore`). Where RDKit checks a combination
+of molecule features against the distance-geometry bounds matrix of the
+molecule (screen, then triangle smoothing), zchem checks the distances between
+the positions of the features as the molecule is placed: the test "does this
+conformer satisfy the pharmacophore". The bounds are inclusive. Generating
+conformers that satisfy a pharmacophore (`EmbedPharmacophore`) is not
+implemented: it needs the bounds matrix of `embed.zig`, which is private.
+`coarseScreen` is the screen over a bounds matrix, for a caller that has one.
+
+Features of one definition (two imidazole rings for `BasicGroup`, several
+`ZnBinder` groups) come in the order the SMARTS matcher finds them, which
+is not always RDKit's, so assignments can be listed in another order
+(`pharm_order`, 6 of 23,816 comparisons in the 1,000-molecule run) and a
+feature map built from the features has its points in another order. The
+set of assignments, and every score, is the same.
+
+The atoms of a feature are listed in the order of the SMARTS match, which
+for some patterns (the ring atoms of an imidazole in `BasicGroup`) differs
+from RDKit's; the sets are the same, and the feature map scores, which use
+positions, agree. `scripts/compare_pharm3d.py` counts them as
+`pharm_atom_order` and compares assignments as sets of atoms.
+
+`featmap.zig` follows `FeatMaps.py`, `FeatMapPoint.py`, `FeatMapParser.py`
+and `FeatMapUtils.py`, with these departures:
+
+- `ScoreFeats` in the `Closest` mode scores each probe feature against a
+  stale loop variable, `sFeat`, left over from the loops above it (the last
+  map point of the last probe feature that had a matching family) instead of
+  the closest map point it just found. zchem scores against the closest
+  point, as the code intends. For a single map point per family the two
+  agree; otherwise RDKit's total depends on the order of the probe's
+  features. The comparison script runs RDKit's function with that line
+  fixed and counts the probes for which RDKit's own differs
+  (`map_closest_rdkit`).
+- A map point without a weight is `None` in RDKit (scoring it raises); in
+  zchem the weight is 0 unless given.
+- `MergeFeatPoints` keeps RDKit's behaviour that its neighbour lists are never
+  pruned after a merge (`nbrList.remove(fi)` looks for an integer in a list of
+  tuples), so that merging is decided with the original distance matrix and
+  only the `featsInPlay` bookkeeping excludes merged points. The distance
+  metric compares squared distances against the tolerance in the list
+  construction, as RDKit does.
+- The text format writer (`featmap.write`) has no RDKit counterpart (RDKit
+  has no writer); numbers are written in the shortest form that reads back
+  exactly. The reader keeps RDKit's quirks (a backslash continuation keeps
+  the backslash, a keyword with several `=` uses the first two parts).
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no
@@ -3256,6 +3307,73 @@ I, at most 60 heavy atoms, no explicit hydrogen atoms or radicals).
   --tautomer --count` against 2,000 molecules, give the same match counts
   as RDKit's `TautomerQuery`. The tautomers are zchem's (`tautomer.zig`),
   so its documented differences in enumeration carry over.
+
+### 3D descriptor vectors, accessible surface area and DCLV
+
+`scripts/compare_desc3d_vectors.py` embeds one ETKDGv3 conformer (hydrogens
+as atoms) of 1,500 organic molecules of the CCD (H, B, C, N, O, F, Si, P,
+S, Cl, Br, I; one fragment; at most 50 heavy atoms; seeds 1 and 2) and
+compares every element of `desc3d-vec` (AUTOCORR3D 80, RDF 210, MORSE 224,
+WHIM 114, GETAWAY 273, AUTOCORR2D 192 on the SMILES with and without
+hydrogen atoms, the Coulomb matrix), `sasa` (total and per atom, probe 1.4
+and 0.8) and `dclv` (area, volume, vdW volume, compactness, packing
+density, polar area and volume) with RDKit 2026.09.2 on the same Mol
+block, at 1e-5 relative or 1e-6 absolute. No element differs: the vectors
+are equal to the last of their three decimals, the areas and volumes to
+the eight decimals `zchem` prints. Twenty-five small, highly symmetric
+molecules (methane, cubane, adamantane, SF6, benzene, ...) give one
+difference, described below. Deliberate differences and limits:
+
+- **Sums on a rounding boundary.** RDKit rounds every value to three
+  decimals; a value that is exactly a boundary in exact arithmetic
+  (0.9375, 1.6875: ratios of small integers) is rounded either way
+  by the last bit of floating-point noise. AUTOCORR2D accumulates
+  `x += a * b`, which RDKit's compiler on arm64 contracts into a fused
+  multiply-add; zchem uses `@mulAdd` there and agrees on the 1,500 + 1,500
+  molecules (without it 12 molecules differ by 0.001 in one or two
+  elements). A build of RDKit without contraction (x86-64 wheels) can
+  fall on the other side of those ties. In GETAWAY the same happens for
+  hydrogen peroxide (every leverage is 0.75, so HATS1u is exactly
+  3 * 0.5625 = 1.6875; RDKit 1.687, zchem 1.688). The other families have
+  no such cases in the test sets.
+- **WHIM and GETAWAY decompositions.** RDKit takes singular values and
+  vectors from Eigen's JacobiSVD, zchem eigenvalues from a Jacobi
+  rotation solver (`small_eigen`) and, for the largest eigenvalue of the
+  GETAWAY R matrix, the Householder/QL solver of `mordred/eigen.zig`. WHIM
+  values depend on the axes only through squares and sums of opposite
+  scores, so the signs of the vectors do not matter; a degenerate pair of
+  moments (symmetric tops) could, and RDKit's own result then depends on
+  Eigen. The test molecules, symmetric tops included, show no such case.
+  GETAWAY's leverage matrix uses a pseudo-inverse that drops singular
+  values below 1e-3, which does not depend on the basis.
+- **GETAWAY clustering.** ITH and ISH come from RDKit's `clusterArray2` and
+  `IsClose2`, which compare the digits of the leverages as a C++ stream
+  writes them (six significant digits, text after the decimal point, `atoi`).
+  zchem ports them literally, including that a run of equal leverages
+  is counted more than once; `formatG` reproduces `%g`. Exact decimal ties in
+  `sprintf("%.2g")` (0.125) are rounded half away from zero by Zig and half
+  to even by glibc and Apple's libc; leverages are never that round.
+- **Custom properties.** The `customAtomPropName` variants of every vector
+  (and `CustomProp_VSA`) are not ported.
+- **Solvent accessible surface area.** RDKit's `CalcSASA` hands the
+  work to the FreeSASA library and defaults to Lee-Richards with 20
+  slices; zchem has the Shrake-Rupley algorithm (golden-spiral test points,
+  100 by default, probe 1.4) and no Lee-Richards. FreeSASA's source is
+  not part of the RDKit tree, so the test-point lattice and the
+  neighbour test are zchem's reading of the method; they agree with
+  `SASAOpts` set to Shrake-Rupley to the last printed digit on every atom.
+  Radii are `ptable.GetRvdw` (the radii a script passes for a small
+  molecule: `classifyAtoms` only classifies protein atoms and gives
+  radius 0 to everything else); atoms of radius 0 are left out. RDKit has no
+  polar/apolar class for such molecules; zchem's `polar` is N, O and the
+  hydrogens bonded to them.
+- **DCLV.** The method is RDKit's (320 dots in single precision, the area
+  and volume formulas, the 1.4 probe). RDKit finds neighbours in a 16-cell
+  grid; zchem tests all pairs, which gives the same sets, so
+  the numbers agree to rounding. The protein options (`isProtein`,
+  `includeLigand`: residue names to leave out), the surface points and
+  the partial sums over atom sets are not ported (`zchem dclv` reports the
+  polar area and volume with sulfur, phosphorus and hydrogens).
 
 ### MQN, Morgan generator options and additional output
 

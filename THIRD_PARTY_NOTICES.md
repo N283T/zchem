@@ -5,6 +5,22 @@
 zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
 
 - `src/element_data.zig` is generated from `Code/GraphMol/atomic_data.cpp`.
+  Its isotope masses and natural abundances are NIST's "Atomic Weights and
+  Isotopic Compositions with Relative Atomic Masses" (J. S. Coursey et al.,
+  physics.nist.gov/Comp, a US government work in the public domain), as
+  RDKit carries them.
+- `src/descriptors3d_data.zig` is generated (`scripts/gen_desc3d_data.py`)
+  from `Code/GraphMol/Descriptors/Data3Ddescriptors.cpp` (the relative atomic
+  property tables of the Dragon-style descriptors, Guillaume Godin) and
+  `DCLV_dots.h` (the 320 standard dots; Copyright (C) 2024 Greg Landrum and
+  other RDKit contributors, contributed by NextMove Software). The routines
+  of `src/descriptors3d_vectors.zig`, `src/autocorr2d.zig` and `src/dclv.zig`
+  follow `AUTOCORR3D.cpp`, `RDF.cpp`, `MORSE.cpp`, `WHIM.cpp`, `GETAWAY.cpp`,
+  `AUTOCORR2D.cpp`, `MolData3Ddescriptors.cpp`, `CoulombMat.cpp` and
+  `DCLV.cpp` of the same directory (BSD 3-clause licence, below).
+  `src/sasa.zig` reimplements the Shrake-Rupley method as the FreeSASA
+  library (Mitternacht, F1000Research 2016, 5, 189) applies it for RDKit's
+  `rdFreeSASA`; no FreeSASA source is included.
 - Valence, aromaticity, kekulization and ring perception follow the behaviour
   of the corresponding RDKit routines and were written with reference to their
   source.
@@ -39,6 +55,13 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   licence below; `src/features.zig` follows `MolChemicalFeatures`
   (`FeatureParser.cpp`, `MolChemicalFeatureFactory.cpp`,
   `MolChemicalFeature.cpp`).
+- `src/pharm3d.zig` follows `rdkit/Chem/Pharm3D/Pharmacophore.py` and the
+  matching functions of `EmbedLib.py` (Copyright (C) 2004-2008 Rational
+  Discovery LLC and Greg Landrum); `src/featmap.zig` follows
+  `rdkit/Chem/FeatMaps` (`FeatMaps.py`, `FeatMapPoint.py`,
+  `FeatMapParser.py`, `FeatMapUtils.py`; Copyright (C) 2006-2013 Greg
+  Landrum and Rational Discovery LLC), both under RDKit's BSD 3-clause
+  licence below.
 - `src/fragments_data/FragmentDescriptors.csv` is `Data/FragmentDescriptors.csv`
   of RDKit Release_2026_09_2, unchanged, under RDKit's BSD 3-clause licence
   below; `src/fragments.zig` follows `Chem/Fragments.py`. `src/estate.zig`
@@ -57,6 +80,12 @@ zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
   Institutes for BioMedical Research Inc., BSD 3-clause licence as stated in
   that file; the data file carries no notice of its own). The method is
   Ertl and Schuffenhauer, J. Cheminformatics 1:8 (2009).
+- `src/np_scores.bin` is the model `publicnp.model.gz` of RDKit's
+  `Contrib/NP_Score`, converted by `scripts/gen_np_scores.py`;
+  `src/npscore.zig` is a port of its `npscorer.py` (Peter Ertl, Novartis
+  Institutes for BioMedical Research Inc., BSD 3-clause licence as stated in
+  that file; the data file carries no notice of its own). The method is
+  Ertl, Roggo and Schuffenhauer, J. Chem. Inf. Model. 48:68 (2008).
 - `src/forcefield/uff_params.zig` is generated from `defaultParamData` of
   `Code/ForceField/UFF/Params.cpp`: the parameters of the Universal Force
   Field as published by Rappé, Casewit, Colwell, Goddard and Skiff (J. Am.
@@ -537,6 +566,37 @@ port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
 (BSD 3-clause licence, above), and `src/inchi.zig` follows the same file's
 `MolToInchi` and `InchiToMol`.
 
+## Property models
+
+- `src/bottcher.zig` implements Boettcher's complexity (J. Chem. Inf. Model.
+  56:462 (2016)) following the definitions of
+  https://github.com/boskovicgroup/bottchercomplexity (BSD 3-clause licence,
+  Copyright (c) 2020, Boskovic Research Group); no code was copied, the test
+  values are those of the paper's tables as listed in that repository.
+- The coefficients of the BBB score in `src/property_models.zig` are those of
+  the published piecewise functions (Gupta et al., J. Med. Chem. 62:9824
+  (2019)) as implemented in https://github.com/gkxiao/BBB-score (no licence
+  stated); the code is written anew. The CNS MPO limits are Table 1 of Wager
+  et al., ACS Chem. Neurosci. 1:435 (2010); the ESOL coefficients are those of
+  Delaney, J. Chem. Inf. Comput. Sci. 44:1000 (2004).
+- The NP-likeness model data is described under RDKit above.
+
+## Kind and Fiehn
+
+The element ratio limits and multiple element count restrictions of
+`src/formula_search.zig` are those of Tables 2 and 3 of T. Kind and O. Fiehn,
+"Seven Golden Rules for heuristic filtering of molecular formulas obtained by
+accurate mass spectrometry", BMC Bioinformatics 8, 105 (2007), an open access
+article (CC BY 2.0); the code is written from the paper's description.
+
+## ScaffoldGraph, scaffold trees
+
+`src/scaffold_tree.zig` follows
+[ScaffoldGraph](https://github.com/UCLCheminformatics/ScaffoldGraph) 1.1
+(`scaffoldgraph/tree.py`, `core/fragment.py`, `prioritization/original_rules.py`)
+step by step, which implements Schuffenhauer et al., J. Chem. Inf. Model.
+2007, 47, 47-58. ScaffoldGraph is distributed under the MIT License:
+
 ## MAP4 (reymond-group/map4)
 
 `src/fingerprint_map4.zig` follows the shingling of `map4/map4.py` of
@@ -547,6 +607,7 @@ under the MIT licence:
 ```
 MIT License
 
+Copyright (c) 2019 OliverBScott
 Copyright (c) 2017 GDB / Reymond Research Group
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -567,6 +628,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Functional groups (RDKit `Contrib/IFG`) and ring puckering
+
+`src/functional_groups.zig` is a port of `Contrib/IFG/ifg.py` of RDKit
+(Richard Hall and Guillaume Godin, 2017; BSD 3-clause licence, above), which
+implements Ertl, J. Cheminform. 2017, 9:36. `src/ring_analysis.zig`
+implements the puckering coordinates of Cremer and Pople, J. Am. Chem. Soc.
+1975, 97, 1354 from the paper's formulas.
 
 E3FP ([keiserlab/e3fp](https://github.com/keiserlab/e3fp), LGPL-3.0) was
 cloned as a reference but nothing of it is used or ported yet.

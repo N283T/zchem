@@ -202,6 +202,148 @@ text for every one, and the molecule back for every one. The decoded SMILES
 equals the input as text for 11,846: the decoder numbers ring closures in
 the order they close, so the digits often differ.
 
+## Boettcher complexity (boskovicgroup/bottchercomplexity)
+
+`zchem.bottcher` follows the definitions of Boettcher's paper as the Boskovic
+group's code and notebook state them (the README's `GetBottcherComplexity`,
+which counts a class of n symmetric atoms n/2 times), and reproduces the
+values of the paper's supplementary tables the notebook lists for alkanes,
+alkenes, alcohols, carbonyls, benzenes and pyrrole (the unit tests in
+`src/bottcher.zig`). Amino acids, sugars, small strained rings, the
+carboxylates and the series hexanoic to dodecanoic acid in the notebook's
+list disagree with any consistent reading of the formula (hexanoic acid is
+listed lower than butanoic acid), so they are not used as tests.
+
+The reference code itself (BSD 3-clause) is not a usable oracle as it is:
+
+- it reads `_CIPRank`, which RDKit 2026.09.2 sets only when the molecule has
+  a possible stereo element (`KeyError` for butane or benzene);
+- the substituents of an atom are compared as lists of element symbols in
+  atom-index order within each distance shell (so the value depends on the
+  atom order, 7 of 267 molecules change when they are renumbered, and a
+  methyl is not told from an `=CH2`), and a ring neighbour reached from two
+  sides is listed twice;
+- b adds 3 for any aromatic carbon (4 is right for a fusion atom) and 2 for
+  aromatic N and S, nothing for aromatic O, Se or P, whose log(0) raises
+  (furan, isoxazole: 151 of 3,000 molecules);
+- s counts only atoms RDKit labelled (assigned stereo), not the possible
+  stereocentres of the paper;
+- explicit hydrogen atoms that RDKit keeps next to stereo double bonds
+  count as neighbours;
+- a molecule of several fragments makes `determineAtomSubstituents` loop over
+  1e8 distance shells.
+
+zchem uses constitutional symmetry classes (so the value is atom-order
+independent), neighbour classes for d, Kekule bond orders for b, possible and
+assigned stereocentres for s, and no hydrogen atoms; the value is undefined
+(empty) for an atom without heavy neighbours or outside the main groups.
+
+```bash
+uv run scripts/compare_property_models.py work/ccd_openeye.smi
+```
+
+On 3,000 single-fragment organic molecules of at most 40 heavy atoms:
+710 equal to the reference, 2,137 differ, 153 undefined in both. The
+differences are classified by the smallest set of changes to the reference
+that removes them: b (Kekule bonds) 1,017; d (neighbour classes) 526; d and
+b 425; reference undefined for aromatic O and similar 151; explicit hydrogen
+atom 59; the others combinations with s (possible stereocentres) and rank
+(canonical classes instead of `_CIPRank`); 2 molecules (1,4-disubstituted
+cyclohexanes with a sulfonate side chain) are not explained by those changes.
+
+## Scaffold trees (ScaffoldGraph)
+
+`zchem.scaffold_tree` and `zchem scaffold-tree` follow ScaffoldGraph's
+`ScaffoldTree` (`tree_frags_from_mol`, scheme 4 of the paper, the original
+rule set) function by function; the paper's rules are read through it.
+Checked against ScaffoldGraph 1.1.2 on RDKit 2025.9.1 (2026.09.2's
+`MurckoDecompose` raises, which ScaffoldGraph calls), with
+`scripts/compare_scaffold_tree.py tree`.
+
+### Rule 13: alphabetical order of SMILES
+
+The last rule sorts the remaining candidates by canonical SMILES and takes
+the first. zchem sorts its own canonical SMILES, ScaffoldGraph RDKit's, so
+when two different scaffolds are tied up to rule 12 the two tools can take
+different ones. 7,814 of the 43,639 molecules with a ring reach rule 13
+(mostly two copies of the same scaffold, which cannot differ); the chains of
+414 of them differ (0.9 % of the molecules with a ring).
+zchem's choice does not depend on the atom order of the input.
+
+### Rule 7 is not applied
+
+ScaffoldGraph leaves rule 7 (a fully aromatic ring system must not be
+dissected so that it is no longer aromatic) out, and relies on partial
+sanitization: a candidate that does not kekulize is dropped. zchem does the
+same by default (`Options.rule7 = false`). `Options.rule7` (CLI `--rule7`)
+turns on the paper's rule as a filter between rules 6 and 8: when the ring
+system of the removed ring is fully aromatic, only candidates that lost no
+aromatic bond other than those of the removed ring survive. It has no
+counterpart in ScaffoldGraph and is not compared.
+
+### Side effect of rule 12 in ScaffoldGraph
+
+`OriginalRule12.condition` calls `collect_linker_atoms` on the child
+scaffold's own atoms, whose `correct_atom_props` sets an explicit hydrogen
+on aromatic hetero ring atoms (`n` with three neighbours becomes `[nH]`)
+and clears fixed hydrogen counts. The scaffolds ScaffoldGraph writes
+afterwards contain such atoms: 239 of the 43,639 molecules with a ring (0.5 %)
+come out with a scaffold RDKit cannot read back (`[nH]` with three
+bonds). zchem works on a copy, so its scaffolds are the ones the paper
+describes. The comparison script undoes the side effect in ScaffoldGraph
+before comparing.
+
+### Rings and ring counts
+
+The ring set is zchem's relevant cycles, ScaffoldGraph's is RDKit's
+symmetrized SSSR. They agree on molecules with only fused, spiro and simple
+bridged systems; for cages where the two differ (cubane-like systems) the
+number of rings, and with it which candidates have "one ring less" and
+rules 4 and 5, can differ. On the CCD the two chains differ for 2 molecules
+for this reason: macrocyclic natural products with many fused rings, where
+a different ring set changes rule 4 or 8.
+
+### Result
+
+On the 47,551 organic CCD molecules with 3 to 60 heavy atoms (43,639 with a
+ring): the same chain for 43,223 (99.05 %), the rule-13 tie-break for 414,
+the ring-set difference for 2; the chain does not depend on the atom order
+(5,000 randomized SMILES).
+
+## Functional groups (RDKit `Contrib/IFG`)
+
+`zchem.functional_groups` is a port of `ifg.py`. Atom sets agree with the
+script for every molecule of the comparison (`scripts/compare_scaffold_tree.py ifg`).
+The strings differ on purpose: ifg.py writes `atoms` and `type` as isomeric
+canonical SMILES of RDKit, zchem writes zchem's canonical SMILES without
+stereochemistry (so E and Z alkenes, or the two centres of a group, are one
+type in a frequency table). The script compares the strings after RDKit
+re-canonicalizes both without stereo. The groups are reported in order of
+their lowest atom, `ifg.py`'s order is that of a Python set.
+
+## Ring analysis
+
+`zchem.ring_analysis` has no counterpart in RDKit; the Cremer-Pople
+parameters are checked against an independent numpy implementation of the
+paper's formulas on RDKit-embedded conformers, and against rings built from
+given coordinates (`scripts/compare_scaffold_tree.py pucker`).
+
+- The ring is numbered in the order of the ring list (atom 1 is where the
+  list starts, the direction is that of the list). The phase phi_m depends
+  on both; theta and Q do not depend on the start. The notation of the
+  conformation (`1C4`, `1,4B`, `1S2`, `1H2`, `1E`, `1T2`) uses that number,
+  so it is not the carbohydrate convention that fixes it by the
+  substituents.
+- The 6-ring forms are the nearest of the ideal points on the (theta, phi)
+  sphere: chair theta 0 and 180; boat theta 90, phi 60 k; twist-boat theta
+  90, phi 30 + 60 k; half-chair theta 50.8 and 129.2, phi 30 + 60 k;
+  envelope theta 54.7 and 125.3, phi 60 k. The 5-ring forms are envelope
+  (phi_2 a multiple of 36) and twist (18 + 36 k). A ring with total
+  amplitude Q below 0.1 angstrom is planar. Other ring sizes get their
+  Cremer-Pople modes and no label.
+- Ring systems are classified from all relevant cycles; cages whose faces
+  meet only in edges (cubane) are "fused", not "bridged".
+
 
 ## MAP4 (reymond-group/map4)
 
