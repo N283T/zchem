@@ -433,6 +433,10 @@ as relevant.
   correspondences of the two smallest molecules, the others checked by
   embedding as the substructure grows; molecules renumbered by canonical
   rank first, so the answer does not depend on input order
+- `src/rascal.zig`, `src/fraggle.zig`, `src/substruct_library.zig`,
+  `src/cli_rascal.zig` — RASCAL MCES (RDKit's `RascalMCES`), Fraggle
+  similarity, the substructure library, and `zchem rascal`, `fraggle`,
+  `sublib`; `scripts/compare_rascal.py` is their differential test
 - `scripts/compare_mcs.py` — differential test of `zchem mcs` against
   `FindMCS` on pairs and sets of CCD molecules under several options
 - `src/fragment.zig` — `fragmentOnBonds` (RDKit `FragmentOnBonds`: cut

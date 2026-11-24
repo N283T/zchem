@@ -256,6 +256,9 @@ instead of copying it.
   and substructure screening with pattern fingerprints; see
   [docs/fpindex.md](docs/fpindex.md)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
+- RASCAL maximum common edge subgraphs (`zchem.rascal`, `zchem rascal`),
+  Fraggle similarity (`zchem.fraggle`, `zchem fraggle`) and in-memory
+  substructure libraries (`zchem.substruct_library`, `zchem sublib`)
 - A C interface (`include/zchem.h`, `libzchem`) for use from other
   languages, and Python bindings over it ([python/README.md](python/README.md))
 - A PostgreSQL extension: `mol`, `qmol` and `bfp` types, substructure search
