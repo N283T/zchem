@@ -7,6 +7,11 @@
 //! (w_i - w_j)^2, each over atom pairs at the lag and, in the last two,
 //! normalized as RDKit does. Values are rounded to three decimals.
 //!
+//! The sums use fused multiply-add (`@mulAdd`), as RDKit's compiler does for
+//! `x += a * b` on arm64: values that sit exactly on a rounding boundary
+//! (0.9375 and the like) fall on RDKit's side only that way; see
+//! `docs/rdkit-differences.md`.
+//!
 //! Hydrogens count when they are atoms of the molecule (RDKit takes the
 //! molecule as given); the custom-property variant is not ported.
 
@@ -40,7 +45,7 @@ pub fn compute(allocator: Allocator, mol: *const Mol, out: *[len]f64) Allocator.
     }
     var ssd = [_]f64{0} ** 6;
     for (0..n) |i| {
-        for (0..6) |t| ssd[t] += (w[t][i] - wmean[t]) * (w[t][i] - wmean[t]);
+        for (0..6) |t| ssd[t] = @mulAdd(f64, w[t][i] - wmean[t], w[t][i] - wmean[t], ssd[t]);
     }
 
     var plain = [_]f64{0} ** 48;
@@ -56,10 +61,10 @@ pub fn compute(allocator: Allocator, mol: *const Mol, out: *[len]f64) Allocator.
                 for (0..6) |t| {
                     const wi = w[t][i];
                     const wj = w[t][j];
-                    moran[t * 8 + k] += (wi - wmean[t]) * (wj - wmean[t]);
-                    geary[t * 8 + k] += (wi - wj) * (wi - wj);
-                    plain[t * 8 + k] += wi * wj;
-                    abs_dev[t * 8 + k] += @abs(wi - wmean[t]) * @abs(wj - wmean[t]);
+                    moran[t * 8 + k] = @mulAdd(f64, wi - wmean[t], wj - wmean[t], moran[t * 8 + k]);
+                    geary[t * 8 + k] = @mulAdd(f64, wi - wj, wi - wj, geary[t * 8 + k]);
+                    plain[t * 8 + k] = @mulAdd(f64, wi, wj, plain[t * 8 + k]);
+                    abs_dev[t * 8 + k] = @mulAdd(f64, @abs(wi - wmean[t]), @abs(wj - wmean[t]), abs_dev[t * 8 + k]);
                 }
                 pairs += 1;
             }

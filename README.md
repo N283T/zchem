@@ -370,6 +370,8 @@ zig-out/bin/zchem mmff --variant mmff94s alanine.sdf  # MMFF energy by term, ato
 zig-out/bin/zchem embed --force-field mmff94 molecules.smi  # conformers optimized with MMFF94
 zig-out/bin/zchem embed --conformers 20 --all --prune-rms 0.5 molecules.smi  # a pruned conformer set
 zig-out/bin/zchem desc3d conformers.sdf            # PMI1-3, NPR1-2, ..., PBF as TSV
+zig-out/bin/zchem desc3d-vec --type getaway conformers.sdf  # also autocorr3d, rdf, morse, whim; autocorr2d on SMILES
+zig-out/bin/zchem sasa --per-atom conformers.sdf   # Shrake-Rupley accessible area; zchem dclv for the DCLV volume
 zig-out/bin/zchem rms --heavy ref.sdf probe.sdf    # best RMSD over the symmetries, record by record
 zig-out/bin/zchem addhs heavy_atoms.sdf            # hydrogens placed on existing coordinates
 zig-out/bin/zchem usr --cat conformers.sdf         # USRCAT, 60 numbers per record
@@ -907,6 +909,12 @@ average). zchem took 50 to 60% of the time of RDKit's `EmbedMolecule` plus
 [docs/rdkit-differences.md](docs/rdkit-differences.md) for what differs by
 design: no torsion-angle preferences as in ETKDG, chairs and stretched
 chains instead.
+
+`scripts/compare_desc3d_vectors.py` checks RDKit's 3D descriptor vectors
+(AUTOCORR3D, RDF, MORSE, WHIM, GETAWAY, AUTOCORR2D, Coulomb matrix), SASA and
+DCLV element by element on 1,500 embedded molecules (see "3D descriptor
+vectors, accessible surface area and DCLV" in
+[docs/rdkit-differences.md](docs/rdkit-differences.md)).
 
 `scripts/compare_3d.py` checks the 3D descriptors, RMSD and hydrogen
 placement on conformers RDKit makes, and zchem's conformer sets for
