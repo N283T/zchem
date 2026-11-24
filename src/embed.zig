@@ -55,6 +55,7 @@ const mmff = @import("forcefield/mmff.zig");
 const bfgs = @import("forcefield/bfgs.zig");
 const alignment = @import("align.zig");
 const embed_torsions = @import("embed_torsions.zig");
+const constraints_mod = @import("forcefield/constraints.zig");
 /// ETKDG's experimental torsion preferences (`Options.torsions`).
 pub const torsion_preferences = embed_torsions;
 /// Platform-independent sin, cos, exp and log: see `detmath.zig`.
@@ -90,7 +91,47 @@ pub const Options = struct {
     /// `.sr_etkdg_v3`, made with that table set). When null they are
     /// compiled for each call; pass them when embedding many molecules.
     torsion_model: ?*const embed_torsions.Model = null,
+
+    // Constraints. With any of the following the molecule is embedded as
+    // one piece (fragments are not embedded separately), and atom indices
+    // are those of the result: the input's atoms, then its hydrogens.
+
+    /// Bounds to embed with instead of the ones built from the molecule:
+    /// `boundsMatrix` of the same molecule (with `add_hydrogens`), changed
+    /// by the caller. It is smoothed again and never loosened. Pairs set
+    /// with `BoundsMatrix.restrain` are also held during the force-field
+    /// optimization, extra points (`addCentroid`) as the centroids of their
+    /// atoms.
+    bounds: ?*const BoundsMatrix = null,
+    /// Fixed positions (RDKit's `coordMap`): the distances among these
+    /// atoms are fixed in the bounds, the conformer is superposed onto the
+    /// positions and optimized with the atoms tethered to them
+    /// (`AllChem.ConstrainedEmbed` with `useTethers`). The RMSD of the atoms
+    /// from their positions is reported in `Diagnostic.coord_rmsd` and
+    /// `Conformer.coord_rmsd`.
+    coord_map: []const CoordConstraint = &.{},
+    /// Distance ranges between atom pairs (macrocyclization, NOE-like
+    /// restraints), in the bounds and in the optimization.
+    distance_constraints: []const DistanceConstraint = &.{},
+    /// Dihedral angles to keep; in the bounds (when the four atoms are
+    /// bonded in a row), in the 3D stage and in the optimization.
+    torsion_constraints: []const TorsionConstraint = &.{},
+
+    fn constrained(self: *const Options) bool {
+        return self.bounds != null or self.coord_map.len > 0 or
+            self.distance_constraints.len > 0 or self.torsion_constraints.len > 0;
+    }
 };
+
+/// An atom held at a position (`Options.coord_map`).
+pub const CoordConstraint = struct { atom: AtomIdx, pos: Coord };
+
+/// A distance range in Angstrom (`Options.distance_constraints`).
+pub const DistanceConstraint = struct { i: AtomIdx, j: AtomIdx, min: f64, max: f64 };
+
+/// The dihedral angle `atoms[0..4]` within `tolerance` of `angle`, both in
+/// degrees (`Options.torsion_constraints`).
+pub const TorsionConstraint = struct { atoms: [4]AtomIdx, angle: f64, tolerance: f64 = 10.0 };
 
 pub const ForceFieldKind = enum { uff, mmff94, mmff94s };
 
@@ -145,6 +186,15 @@ pub const Diagnostic = struct {
     /// Energy of the result in kcal/mol (UFF or MMFF, by `force_field`),
     /// when optimized.
     energy: f64 = 0,
+    /// A conformer missed the constraints (a `coord_map` matched only by a
+    /// mirror image, a dihedral on the wrong side) and was thrown away.
+    failed_constraints: u32 = 0,
+    /// The constraints name atoms the molecule does not have, a range is
+    /// empty, or `bounds` is of another molecule.
+    invalid_constraints: bool = false,
+    /// With `coord_map`: RMSD of those atoms from their positions after
+    /// superposition, in the result.
+    coord_rmsd: f64 = 0,
 };
 
 pub const Error = Allocator.Error || error{
@@ -244,6 +294,345 @@ const Bounds = struct {
         }
     }
 };
+
+/// `Bounds.kind` of a pair restrained by the caller: held as firmly as a
+/// bond in the 3D stage, and during the optimization.
+const kind_restrained: u8 = 4;
+
+/// How two points of a `BoundsMatrix` are related.
+pub const PairKind = enum(u8) {
+    /// Further apart than a torsion, in different fragments, or an extra
+    /// point.
+    other = 0,
+    bond = 1,
+    angle = 2,
+    torsion = 3,
+    /// Set with `BoundsMatrix.restrain` or by a constraint.
+    restrained = kind_restrained,
+    _,
+};
+
+pub const BoundsOptions = struct {
+    /// Triangle smoothing (RDKit's `doTriangleSmoothing`). Without it the
+    /// bounds are those of the topology alone, and the tier is `tier`
+    /// whatever follows.
+    smooth: bool = true,
+    /// How far torsions are restricted. When smoothing finds the bounds
+    /// contradictory, the next looser tier is tried, as the embedder does.
+    tier: Tier = .chair,
+    /// Hydrogens as atoms first, as the embedder sees the molecule: the
+    /// form `Options.bounds` needs. Without it, the atoms as given.
+    add_hydrogens: bool = true,
+};
+
+/// Lower and upper bounds on the distance between every two points: the
+/// atoms of a molecule, then extra points (`addCentroid`). RDKit's bounds
+/// matrix layout: `values[i * n + j]` with i < j is the upper bound, with
+/// i > j the lower bound; the diagonal is 0.
+pub const BoundsMatrix = struct {
+    allocator: Allocator,
+    /// Points.
+    n: usize,
+    /// Atoms of the molecule the bounds are of: the first `num_atoms`
+    /// points.
+    num_atoms: usize,
+    values: []f64,
+    kinds: []u8,
+    /// The tier the bounds were built at.
+    tier: Tier,
+    /// The atoms of each extra point, point `num_atoms + k` being entry k.
+    centroids: [][]AtomIdx,
+
+    pub fn deinit(self: *BoundsMatrix) void {
+        for (self.centroids) |c| self.allocator.free(c);
+        self.allocator.free(self.centroids);
+        self.allocator.free(self.values);
+        self.allocator.free(self.kinds);
+        self.* = undefined;
+    }
+
+    pub fn clone(self: *const BoundsMatrix, allocator: Allocator) Allocator.Error!BoundsMatrix {
+        const centroids = try allocator.alloc([]AtomIdx, self.centroids.len);
+        var done: usize = 0;
+        errdefer {
+            for (centroids[0..done]) |c| allocator.free(c);
+            allocator.free(centroids);
+        }
+        for (self.centroids, centroids) |c, *d| {
+            d.* = try allocator.dupe(AtomIdx, c);
+            done += 1;
+        }
+        const values = try allocator.dupe(f64, self.values);
+        errdefer allocator.free(values);
+        return .{
+            .allocator = allocator,
+            .n = self.n,
+            .num_atoms = self.num_atoms,
+            .values = values,
+            .kinds = try allocator.dupe(u8, self.kinds),
+            .tier = self.tier,
+            .centroids = centroids,
+        };
+    }
+
+    pub fn upper(self: *const BoundsMatrix, i: usize, j: usize) f64 {
+        return self.values[@min(i, j) * self.n + @max(i, j)];
+    }
+
+    pub fn lower(self: *const BoundsMatrix, i: usize, j: usize) f64 {
+        return self.values[@max(i, j) * self.n + @min(i, j)];
+    }
+
+    pub fn setUpper(self: *BoundsMatrix, i: usize, j: usize, value: f64) void {
+        self.values[@min(i, j) * self.n + @max(i, j)] = value;
+    }
+
+    pub fn setLower(self: *BoundsMatrix, i: usize, j: usize, value: f64) void {
+        self.values[@max(i, j) * self.n + @min(i, j)] = value;
+    }
+
+    pub fn pairKind(self: *const BoundsMatrix, i: usize, j: usize) PairKind {
+        return @enumFromInt(self.kinds[i * self.n + j]);
+    }
+
+    /// Sets both bounds of a pair and marks it `restrained`: the embedder
+    /// holds it firmly in the 3D stage and, for atoms and centroids, during
+    /// the optimization.
+    pub fn restrain(self: *BoundsMatrix, i: usize, j: usize, lo: f64, hi: f64) void {
+        self.setLower(i, j, lo);
+        self.setUpper(i, j, hi);
+        self.kinds[i * self.n + j] = kind_restrained;
+        self.kinds[j * self.n + i] = kind_restrained;
+    }
+
+    /// RDKit's `triangleSmoothBounds` with tolerance `tol` (a lower bound
+    /// above its upper bound by less than this fraction raises the upper
+    /// bound). False when the bounds contradict each other.
+    pub fn smooth(self: *BoundsMatrix, tol: f64) bool {
+        var b: Bounds = .{ .n = self.n, .v = self.values, .kind = self.kinds };
+        return triangleSmooth(&b, tol);
+    }
+
+    /// RDKit's `EmbedLib.ReplaceGroup`: a point at the centre of `atoms`
+    /// (a regular polygon, listed in ring order, such as the atoms of an
+    /// aromatic ring), appended to the matrix. Its distance to each of the
+    /// atoms lies within the range of the distances between neighbouring
+    /// atoms, widened by `slop` (a fraction) and scaled to the radius of
+    /// the polygon; it is unbounded to every other point. Returns its
+    /// index.
+    pub fn addCentroid(self: *BoundsMatrix, atoms: []const AtomIdx, slop: f64) Allocator.Error!usize {
+        std.debug.assert(atoms.len > 1);
+        var max_val: f64 = -1000.0;
+        var min_val: f64 = 1e8;
+        for (atoms, 0..) |a, i| {
+            const b = atoms[(i + 1) % atoms.len];
+            min_val = @min(min_val, self.lower(a, b));
+            max_val = @max(max_val, self.upper(a, b));
+        }
+        const scale = 1.0 / (2.0 * dm.sin(pi / @as(f64, @floatFromInt(atoms.len))));
+        min_val *= (1.0 - slop) * scale;
+        max_val *= (1.0 + slop) * scale;
+
+        const old = self.n;
+        const n = old + 1;
+        const values = try self.allocator.alloc(f64, n * n);
+        errdefer self.allocator.free(values);
+        const kinds = try self.allocator.alloc(u8, n * n);
+        errdefer self.allocator.free(kinds);
+        const members = try self.allocator.dupe(AtomIdx, atoms);
+        errdefer self.allocator.free(members);
+        const centroids = try self.allocator.alloc([]AtomIdx, self.centroids.len + 1);
+        @memcpy(centroids[0..self.centroids.len], self.centroids);
+        centroids[self.centroids.len] = members;
+        for (0..n) |i| {
+            for (0..n) |j| {
+                if (i < old and j < old) {
+                    values[i * n + j] = self.values[i * old + j];
+                    kinds[i * n + j] = self.kinds[i * old + j];
+                } else {
+                    values[i * n + j] = if (i < j) max_upper else 0.0;
+                    kinds[i * n + j] = 0;
+                }
+            }
+        }
+        // Held as firmly as bonds in the 3D stage: the point has to stay at
+        // the centre for the distances given to it to mean anything.
+        for (atoms) |a| {
+            values[a * n + old] = max_val;
+            values[old * n + a] = min_val;
+            kinds[a * n + old] = kind_restrained;
+            kinds[old * n + a] = kind_restrained;
+        }
+        self.allocator.free(self.values);
+        self.allocator.free(self.kinds);
+        self.allocator.free(self.centroids);
+        self.values = values;
+        self.kinds = kinds;
+        self.centroids = centroids;
+        self.n = n;
+        return old;
+    }
+};
+
+/// The distance bounds of a molecule (RDKit's
+/// `rdDistGeom.GetMoleculeBoundsMatrix`), as the embedder builds them,
+/// over the whole molecule (fragments included; between fragments only the
+/// van der Waals lower bounds). See `docs/rdkit-differences.md` for how
+/// they differ from RDKit's. Fails with `error.EmbedFailed` when the bounds
+/// contradict each other at every tier.
+pub fn boundsMatrix(allocator: Allocator, mol: *const Mol, options: BoundsOptions) Error!BoundsMatrix {
+    var work = if (options.add_hydrogens) try withHydrogens(allocator, mol) else try mol.clone(allocator);
+    defer work.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const n = work.numAtoms();
+    const topo = try buildTopology(arena, &work);
+    const atoms = try arena.alloc(AtomIdx, n);
+    const local = try arena.alloc(u32, n);
+    for (atoms, local, 0..) |*a, *l, i| {
+        a.* = @intCast(i);
+        l.* = @intCast(i);
+    }
+    const frag: Fragment = .{ .atoms = atoms, .local = local };
+    const values = try allocator.alloc(f64, n * n);
+    errdefer allocator.free(values);
+    const kinds = try allocator.alloc(u8, n * n);
+    errdefer allocator.free(kinds);
+    var bounds: Bounds = .{ .n = n, .v = values, .kind = kinds };
+    var tier = options.tier;
+    while (!try buildBounds(arena, &topo, &frag, &bounds, tier, options.smooth)) {
+        if (tier == .relaxed) return error.EmbedFailed;
+        tier = @enumFromInt(@intFromEnum(tier) + 1);
+    }
+    return .{
+        .allocator = allocator,
+        .n = n,
+        .num_atoms = n,
+        .values = values,
+        .kinds = kinds,
+        .tier = tier,
+        .centroids = try allocator.alloc([]AtomIdx, 0),
+    };
+}
+
+/// The constraints of `Options` in the indices of the embedded molecule.
+const Extra = struct {
+    custom: ?*const BoundsMatrix,
+    coord_map: []const CoordConstraint,
+    distances: []const DistanceConstraint,
+    torsions: []const TorsionConstraint,
+
+    /// Smoothing tolerance: RDKit smooths with 0.05 when a `coordMap`
+    /// fixes distances, which rarely agree with the topology to the
+    /// last digit.
+    fn tolerance(self: *const Extra) f64 {
+        return if (self.coord_map.len > 0) 0.05 else 0.0;
+    }
+
+    /// Writes the constraints into `bounds` (one piece: fragment indices
+    /// are molecule indices).
+    fn apply(self: *const Extra, topo: *const Topology, bounds: *Bounds) void {
+        const mark = struct {
+            fn f(b: *Bounds, i: usize, j: usize, lo: f64, hi: f64) void {
+                b.lower(i, j).* = lo;
+                b.upper(i, j).* = hi;
+                b.kind[i * b.n + j] = kind_restrained;
+                b.kind[j * b.n + i] = kind_restrained;
+            }
+        }.f;
+        for (self.coord_map, 0..) |p, x| {
+            for (self.coord_map[x + 1 ..]) |q| {
+                const d = @sqrt(dot3(sub3(p.pos, q.pos), sub3(p.pos, q.pos)));
+                mark(bounds, p.atom, q.atom, d, d);
+            }
+        }
+        for (self.distances) |c| mark(bounds, c.i, c.j, @max(c.min, 0.0), @min(c.max, max_upper));
+        for (self.torsions) |t| {
+            const a = t.atoms;
+            const mol = topo.mol;
+            const b1 = mol.bondBetween(a[0], a[1]) orelse continue;
+            const b2 = mol.bondBetween(a[1], a[2]) orelse continue;
+            const b3 = mol.bondBetween(a[2], a[3]) orelse continue;
+            if (a[0] == a[3]) continue;
+            const target = angleDifference(t.angle * pi / 180.0, 0.0);
+            const tol = @min(@abs(t.tolerance) * pi / 180.0, pi);
+            const lo_t = target - tol;
+            const hi_t = target + tol;
+            const lo_abs = if (lo_t <= 0.0 and hi_t >= 0.0) 0.0 else @min(@abs(lo_t), @abs(hi_t));
+            const hi_abs = if (hi_t >= pi or lo_t <= -pi) pi else @max(@abs(lo_t), @abs(hi_t));
+            const d1 = topo.bond_length[b1];
+            const d2 = topo.bond_length[b2];
+            const d3 = topo.bond_length[b3];
+            const ang12 = topo.angle(a[1], topo.position(a[1], b1), topo.position(a[1], b2)).*;
+            const ang23 = topo.angle(a[2], topo.position(a[2], b2), topo.position(a[2], b3)).*;
+            const lb = @max(compute14(d1, d2, d3, ang12, ang23, lo_abs) - gen_dist_tol, 2.0 * dist12_delta);
+            const ub = compute14(d1, d2, d3, ang12, ang23, hi_abs) + gen_dist_tol;
+            mark(bounds, a[0], a[3], lb, ub);
+        }
+    }
+
+    /// The torsion restraints of the 3D stage.
+    fn torsionSets(self: *const Extra, arena: Allocator) Allocator.Error![]TorsionSet {
+        const sets = try arena.alloc(TorsionSet, self.torsions.len);
+        for (self.torsions, sets) |t, *s| s.* = .{
+            .idx = t.atoms,
+            .target = angleDifference(t.angle * pi / 180.0, 0.0),
+            .tolerance = @abs(t.tolerance) * pi / 180.0,
+        };
+        return sets;
+    }
+
+    /// Whether the 3D coordinates `pos` (three per point) keep the
+    /// constraints roughly: the fixed atoms superpose onto their positions
+    /// (not a mirror image of them) and the dihedrals are on the right
+    /// side. The optimization does the rest.
+    fn roughlyMet(self: *const Extra, arena: Allocator, pos: []const f64) Allocator.Error!bool {
+        if (self.coord_map.len >= 3) {
+            const ref = try arena.alloc(Coord, self.coord_map.len);
+            const probe = try arena.alloc(Coord, self.coord_map.len);
+            for (self.coord_map, ref, probe) |c, *r, *p| {
+                r.* = c.pos;
+                p.* = pos[3 * c.atom ..][0..3].*;
+            }
+            if (alignment.alignedRms(ref, probe) > coord_map_rough_rms) return false;
+        }
+        for (self.torsions) |t| {
+            const tau = torsionWithGradient(DistanceField.torsionPoints(pos, .{ .idx = t.atoms, .target = 0, .tolerance = 0 })).tau;
+            const off = @abs(angleDifference(tau, t.angle * pi / 180.0)) - @abs(t.tolerance) * pi / 180.0;
+            if (off > 30.0 * pi / 180.0) return false;
+        }
+        return true;
+    }
+
+    /// Checks the indices and ranges against a molecule of `n` atoms.
+    fn valid(self: *const Extra, n: usize) bool {
+        if (self.custom) |b| {
+            if (b.num_atoms != n) return false;
+        }
+        for (self.coord_map, 0..) |c, x| {
+            if (c.atom >= n) return false;
+            for (self.coord_map[0..x]) |o| if (o.atom == c.atom) return false;
+            for (c.pos) |v| if (!std.math.isFinite(v)) return false;
+        }
+        for (self.distances) |c| {
+            if (c.i >= n or c.j >= n or c.i == c.j or !(c.min <= c.max)) return false;
+        }
+        for (self.torsions) |t| {
+            for (t.atoms, 0..) |a, x| {
+                if (a >= n) return false;
+                for (t.atoms[0..x]) |o| if (o == a) return false;
+            }
+            if (!std.math.isFinite(t.angle) or !std.math.isFinite(t.tolerance)) return false;
+        }
+        return true;
+    }
+};
+
+/// A distance-geometry conformer whose fixed atoms superpose onto their
+/// positions with a larger RMSD than this (Angstrom) is thrown away: it is
+/// as a rule their mirror image, which the distances alone allow.
+const coord_map_rough_rms = 0.3;
 
 /// A signed-volume constraint on four points: `(p1 - p4) . ((p2 - p4) x
 /// (p3 - p4))` has to lie between `lower` and `upper`.
@@ -591,7 +980,7 @@ const Torsion = union(enum) {
 /// How much the torsions are restricted. Bounds that turn out to contradict
 /// each other, or that no attempt satisfies, are built again one step
 /// looser.
-const Tier = enum {
+pub const Tier = enum {
     /// As `standard`, and saturated six-membered rings are chairs and
     /// single bonds between sp3 atoms outside rings staggered.
     chair,
@@ -768,7 +1157,7 @@ fn set14(topo: *const Topology, frag: *const Fragment, bounds: *const Bounds, b1
 /// torsions are restricted. With `.relaxed`, only
 /// marked double bonds restrict a torsion. Returns false when the bounds
 /// contradict each other.
-fn buildBounds(arena: Allocator, topo: *const Topology, frag: *const Fragment, bounds: *Bounds, tier: Tier) Allocator.Error!bool {
+fn buildBounds(arena: Allocator, topo: *const Topology, frag: *const Fragment, bounds: *Bounds, tier: Tier, smooth: bool) Allocator.Error!bool {
     const mol = topo.mol;
     const n = frag.atoms.len;
     for (0..n) |i| {
@@ -942,6 +1331,7 @@ fn buildBounds(arena: Allocator, topo: *const Topology, frag: *const Fragment, b
             }
         }
     }
+    if (!smooth) return true;
     return triangleSmooth(bounds, 0.0);
 }
 
@@ -1177,7 +1567,7 @@ const DistanceField = struct {
 /// holds its known distances, less for torsions and the rest.
 fn harmonicWeight(kind: u8) f64 {
     return switch (kind) {
-        1, 2 => 100.0,
+        1, 2, kind_restrained => 100.0,
         3 => 30.0,
         else => 10.0,
     };
@@ -1549,7 +1939,7 @@ fn chiralVolumesOk(field: *const DistanceField, chiral: []const VolumeSet, pos: 
     return true;
 }
 
-const Stage = enum { ok, minimization, tetrahedral, chirality, planarity };
+const Stage = enum { ok, minimization, tetrahedral, chirality, planarity, constraints };
 
 /// Signed-volume constraints of a fragment, in fragment indices.
 const Constraints = struct {
@@ -1782,7 +2172,7 @@ fn referenceNeighbor(mol: *const Mol, atom: AtomIdx, other: AtomIdx) ?AtomIdx {
 
 /// One attempt at coordinates for a fragment: 3D positions in `out` (x, y,
 /// z per atom) when the result is `.ok`.
-fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, tier: Tier, rng: *Rng, out: []f64) Allocator.Error!Stage {
+fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, tier: Tier, rng: *Rng, out: []f64, extra: ?*const Extra) Allocator.Error!Stage {
     const n = bounds.n;
     const pos4 = try arena.alloc(f64, 4 * n);
     if (!try initialCoords(arena, bounds, rng, pos4)) {
@@ -1816,6 +2206,7 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
         for (cons.chiral) |set| {
             if (!centerInVolume(set, out, 3, 0.1)) return .chirality;
         }
+        if (extra) |x| if (!try x.roughlyMet(arena, out)) return .constraints;
         return .ok;
     }
     const all = try arena.alloc(VolumeSet, cons.chiral.len + cons.planar.len);
@@ -1859,7 +2250,11 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
             }
             try sets.append(arena, .{ .idx = set.idx, .target = target, .tolerance = 10.0 * pi / 180.0 });
         }
+        if (extra) |x| try sets.appendSlice(arena, try x.torsionSets(arena));
         field3.torsions = sets.items;
+        field3.torsion_weight = 20.0;
+    } else if (extra != null and extra.?.torsions.len > 0) {
+        field3.torsions = try extra.?.torsionSets(arena);
         field3.torsion_weight = 20.0;
     }
     try minimizeFully(arena, &field3, out, 300);
@@ -1868,6 +2263,7 @@ fn attempt(arena: Allocator, bounds: *const Bounds, cons: *const Constraints, ti
     for (cons.chiral) |set| {
         if (!centerInVolume(set, out, 3, 0.1)) return .chirality;
     }
+    if (extra) |x| if (!try x.roughlyMet(arena, out)) return .constraints;
     return .ok;
 }
 
@@ -2088,10 +2484,24 @@ fn findFragments(arena: Allocator, mol: *const Mol) Allocator.Error![][]AtomIdx 
 
 /// Builds the bounds at `start` or, when they contradict each other there,
 /// at the first looser tier where they do not. Null when none works.
-fn loosestNeeded(scratch: Allocator, topo: *const Topology, frag: *const Fragment, bounds: *Bounds, start: Tier) Allocator.Error!?Tier {
+///
+/// With `extra`, the constraints are written into the bounds before they
+/// are smoothed; bounds given by the caller (`Extra.custom`) are taken as
+/// they are, at their own tier, and never loosened.
+fn loosestNeeded(scratch: Allocator, topo: *const Topology, frag: *const Fragment, bounds: *Bounds, start: Tier, extra: ?*const Extra) Allocator.Error!?Tier {
     var tier = start;
     while (true) {
-        if (try buildBounds(scratch, topo, frag, bounds, tier)) return tier;
+        if (extra) |x| {
+            if (x.custom) |custom| {
+                @memcpy(bounds.v, custom.values);
+                @memcpy(bounds.kind, custom.kinds);
+                x.apply(topo, bounds);
+                return if (triangleSmooth(bounds, x.tolerance())) custom.tier else null;
+            }
+            _ = try buildBounds(scratch, topo, frag, bounds, tier, false);
+            x.apply(topo, bounds);
+            if (triangleSmooth(bounds, x.tolerance())) return tier;
+        } else if (try buildBounds(scratch, topo, frag, bounds, tier, true)) return tier;
         if (tier == .relaxed) return null;
         tier = @enumFromInt(@intFromEnum(tier) + 1);
     }
@@ -2109,25 +2519,29 @@ fn embedFragment(
     coords: []Coord,
     diag: *Diagnostic,
     etk_terms: ?*const embed_torsions.Terms,
+    extra: ?*const Extra,
 ) Allocator.Error!bool {
     const scratch = scratch_state.allocator();
     const atoms = frag.atoms;
     const m = atoms.len;
-    if (m == 1) {
-        coords[atoms[0]] = .{ 0, 0, 0 };
+    // Points: the atoms, then the extra points of bounds from the caller.
+    const np = if (extra) |x| (if (x.custom) |c| c.n else m) else m;
+    if (np == 1) {
+        coords[atoms[0]] = if (extra != null and extra.?.coord_map.len > 0) extra.?.coord_map[0].pos else .{ 0, 0, 0 };
         return true;
     }
-    var bounds: Bounds = .{ .n = m, .v = try arena.alloc(f64, m * m), .kind = try arena.alloc(u8, m * m) };
+    var bounds: Bounds = .{ .n = np, .v = try arena.alloc(f64, np * np), .kind = try arena.alloc(u8, np * np) };
     // ETKDG's torsion terms take the place of the chairs and staggered
     // chains.
-    var tier = try loosestNeeded(scratch, topo, frag, &bounds, if (etk_terms != null) .standard else .chair) orelse {
+    var tier = try loosestNeeded(scratch, topo, frag, &bounds, if (etk_terms != null) .standard else .chair, extra) orelse {
         diag.failed_bounds += 1;
         return false;
     };
     const cons = try buildConstraints(arena, topo, frag, etk_terms);
     var rng = Rng.init(seed);
     const limit: u32 = if (max_attempts != 0) max_attempts else @min(200, @max(30, 10 * @as(u32, @intCast(m))));
-    const pos = try arena.alloc(f64, 3 * m);
+    const pos = try arena.alloc(f64, 3 * np);
+    const loosen = extra == null or extra.?.custom == null;
     var tries: u32 = 0;
     while (tries < limit) : (tries += 1) {
         _ = scratch_state.reset(.retain_capacity);
@@ -2136,13 +2550,13 @@ fn embedFragment(
         // attempts the chairs go, after half of them everything but the
         // marked double bonds.
         const wanted: Tier = if (tries >= limit / 2 and tries > 0) .relaxed else if (tries >= limit / 4 and tries > 0) .standard else tier;
-        if (@intFromEnum(wanted) > @intFromEnum(tier)) {
-            tier = try loosestNeeded(scratch, topo, frag, &bounds, wanted) orelse {
+        if (loosen and @intFromEnum(wanted) > @intFromEnum(tier)) {
+            tier = try loosestNeeded(scratch, topo, frag, &bounds, wanted, extra) orelse {
                 diag.failed_bounds += 1;
                 return false;
             };
         }
-        switch (try attempt(scratch, &bounds, &cons, tier, &rng, pos)) {
+        switch (try attempt(scratch, &bounds, &cons, tier, &rng, pos, extra)) {
             .ok => {},
             .minimization => {
                 diag.failed_minimization += 1;
@@ -2158,6 +2572,10 @@ fn embedFragment(
             },
             .planarity => {
                 diag.failed_planarity += 1;
+                continue;
+            },
+            .constraints => {
+                diag.failed_constraints += 1;
                 continue;
             },
         }
@@ -2215,6 +2633,12 @@ const Run = struct {
     /// The ETKDG terms of the whole molecule, with `options.torsions` other
     /// than `.zchem`.
     etk: ?embed_torsions.Terms = null,
+    /// The constraints of `options`, if any.
+    extra: ?Extra = null,
+    /// With `coord_map`: RMSD of those atoms from their positions in the
+    /// conformer of the last round (`coords`, or `optimized` when the round
+    /// returned `.optimized`).
+    coord_rmsd: f64 = 0,
 
     /// What a round gave.
     const Outcome = union(enum) {
@@ -2242,9 +2666,23 @@ const Run = struct {
         const arena = self.arena_state.allocator();
         const n = self.out.numAtoms();
         self.topo = try buildTopology(arena, &self.out);
-        self.fragments = try findFragments(arena, &self.out);
         self.all_atoms = try arena.alloc(AtomIdx, n);
         for (self.all_atoms, 0..) |*a, i| a.* = @intCast(i);
+        self.extra = null;
+        self.coord_rmsd = 0;
+        if (options.constrained()) {
+            // Constraints may join atoms of different fragments: one piece.
+            self.extra = .{
+                .custom = options.bounds,
+                .coord_map = options.coord_map,
+                .distances = options.distance_constraints,
+                .torsions = options.torsion_constraints,
+            };
+            self.fragments = try arena.alloc([]AtomIdx, @intFromBool(n > 0));
+            if (n > 0) self.fragments[0] = self.all_atoms;
+        } else {
+            self.fragments = try findFragments(arena, &self.out);
+        }
         self.local = try arena.alloc(u32, n);
         self.coords = try arena.alloc(Coord, n);
         self.optimized = try arena.alloc(Coord, n);
@@ -2284,9 +2722,14 @@ const Run = struct {
             const frag: Fragment = .{ .atoms = atoms, .local = self.local };
             const seed = self.options.seed +% 0x9e3779b97f4a7c15 *% @as(u64, fi) +% 0x2545f4914f6cdd1d *% @as(u64, r);
             const etk: ?*const embed_torsions.Terms = if (self.etk) |*t| t else null;
-            if (!try embedFragment(arena, &self.scratch_state, &self.topo, &frag, seed, self.options.max_attempts, self.coords, self.diag, etk)) return .failed;
+            const extra: ?*const Extra = if (self.extra) |*x| x else null;
+            if (!try embedFragment(arena, &self.scratch_state, &self.topo, &frag, seed, self.options.max_attempts, self.coords, self.diag, etk, extra)) return .failed;
         }
-        placeFragments(self.fragments, self.coords);
+        if (self.extra != null and self.extra.?.coord_map.len > 0) {
+            self.coord_rmsd = alignToCoordMap(self.extra.?.coord_map, self.coords);
+        } else {
+            placeFragments(self.fragments, self.coords);
+        }
         if (!self.options.optimize) return .unoptimized;
 
         _ = self.scratch_state.reset(.retain_capacity);
@@ -2317,10 +2760,16 @@ const Run = struct {
     fn relax(self: *Run, scratch: Allocator, field: anytype) Allocator.Error!Outcome {
         const flat = try uff.flatten(scratch, self.coords);
         const twists = try alleneTwists(scratch, &self.out, flat);
-        const result = if (twists.len == 0)
+        var groups: []const GroupRestraint = &.{};
+        if (self.extra) |*x| groups = try addRestraints(scratch, x, &field.constraints);
+        const result = if (groups.len > 0)
+            try minimizeRestrained(scratch, field, twists, groups, flat, self.options.max_iterations)
+        else if (twists.len == 0)
             try field.minimize(scratch, flat, .{ .max_iterations = self.options.max_iterations })
         else
             try minimizeTwisted(scratch, field, twists, flat, self.options.max_iterations);
+        // The energy is that of the force field alone.
+        if (self.extra != null) field.constraints.clear();
         for (self.optimized, 0..) |*c, i| c.* = flat[3 * i ..][0..3].*;
         if (!geometrySane(&self.topo, self.all_atoms, self.optimized)) {
             self.diag.failed_geometry += 1;
@@ -2337,9 +2786,161 @@ const Run = struct {
             self.diag.failed_geometry += 1;
             return .spoiled;
         }
+        if (self.extra != null and self.extra.?.coord_map.len > 0) {
+            self.coord_rmsd = alignToCoordMap(self.extra.?.coord_map, self.optimized);
+        }
         return .{ .optimized = .{ .energy = energy, .converged = result.status != .max_iterations } };
     }
 };
+
+/// Superposes `coords` (every atom) onto the positions of `coord_map` by
+/// its atoms and returns their RMSD afterwards.
+fn alignToCoordMap(coord_map: []const CoordConstraint, coords: []Coord) f64 {
+    // The first 4096 pairs fix the motion; that is plenty.
+    var ref_buf: [4096]Coord = undefined;
+    var probe_buf: [4096]Coord = undefined;
+    const k = @min(coord_map.len, ref_buf.len);
+    for (coord_map[0..k], 0..) |c, i| {
+        ref_buf[i] = c.pos;
+        probe_buf[i] = coords[c.atom];
+    }
+    const s = alignment.alignPoints(ref_buf[0..k], probe_buf[0..k], .{});
+    s.transform.applyAll(coords);
+    var ssr: f64 = 0;
+    for (coord_map) |c| {
+        const d = sub3(coords[c.atom], c.pos);
+        ssr += dot3(d, d);
+    }
+    return @sqrt(ssr / @as(f64, @floatFromInt(coord_map.len)));
+}
+
+/// A distance range between the centroids of two groups of atoms (a group
+/// of one is an atom), held during the optimization: the restrained pairs
+/// of `Options.bounds` with an extra point.
+const GroupRestraint = struct { a: []const AtomIdx, b: []const AtomIdx, lo: f64, hi: f64 };
+
+/// Force constant of the restraints of the optimization (that of RDKit's
+/// `ConstrainedEmbed` tethers).
+const restraint_k = 100.0;
+/// Distance ranges of the optimization: flat-bottomed, steep enough that a
+/// strained range is missed by hundredths of an Angstrom.
+const distance_restraint_k = 1000.0;
+/// Torsion restraints of the optimization, per degree squared.
+const torsion_restraint_k = 10.0;
+
+/// The constraints of `x` as terms of the optimization: tethers to the
+/// positions of `coord_map`, distance and torsion ranges, restrained atom
+/// pairs of bounds from the caller. Restrained pairs with an extra point
+/// are returned as group restraints.
+fn addRestraints(arena: Allocator, x: *const Extra, set: *constraints_mod.Set) Allocator.Error![]const GroupRestraint {
+    for (x.coord_map) |c| {
+        try set.items.append(arena, .{ .position = .{ .i = c.atom, .origin = c.pos, .max_displacement = 0.0, .k = restraint_k } });
+    }
+    for (x.distances) |c| {
+        try set.items.append(arena, .{ .distance = .{ .i = c.i, .j = c.j, .min = c.min, .max = c.max, .k = distance_restraint_k } });
+    }
+    for (x.torsions) |t| {
+        try set.items.append(arena, .{ .torsion = .{
+            .i = t.atoms[0],
+            .j = t.atoms[1],
+            .k_atom = t.atoms[2],
+            .l = t.atoms[3],
+            .min_deg = constraints_mod.normalizeAngleDeg(t.angle - @abs(t.tolerance)),
+            .max_deg = constraints_mod.normalizeAngleDeg(t.angle + @abs(t.tolerance)),
+            .k = torsion_restraint_k,
+        } });
+    }
+    var groups: std.ArrayList(GroupRestraint) = .empty;
+    const custom = x.custom orelse return groups.items;
+    const n = custom.n;
+    for (0..n) |i| {
+        for (i + 1..n) |j| {
+            if (custom.kinds[i * n + j] != kind_restrained) continue;
+            const lo = custom.lower(i, j);
+            const hi = custom.upper(i, j);
+            if (j < custom.num_atoms) {
+                try set.items.append(arena, .{ .distance = .{ .i = @intCast(i), .j = @intCast(j), .min = lo, .max = hi, .k = distance_restraint_k } });
+                continue;
+            }
+            // A centroid and its own atoms: there only for distance
+            // geometry.
+            if (i < custom.num_atoms and std.mem.indexOfScalar(AtomIdx, custom.centroids[j - custom.num_atoms], @intCast(i)) != null) continue;
+            try groups.append(arena, .{ .a = try pointAtoms(arena, custom, i), .b = try pointAtoms(arena, custom, j), .lo = lo, .hi = hi });
+        }
+    }
+    return groups.items;
+}
+
+/// The atoms whose centroid point `i` of `bounds` is.
+fn pointAtoms(arena: Allocator, bounds: *const BoundsMatrix, i: usize) Allocator.Error![]const AtomIdx {
+    if (i < bounds.num_atoms) {
+        const one = try arena.alloc(AtomIdx, 1);
+        one[0] = @intCast(i);
+        return one;
+    }
+    return bounds.centroids[i - bounds.num_atoms];
+}
+
+fn centroidOf(pos: []const f64, atoms: []const AtomIdx) [3]f64 {
+    var c: [3]f64 = .{ 0, 0, 0 };
+    for (atoms) |a| {
+        for (0..3) |x| c[x] += pos[3 * a + x];
+    }
+    const k: f64 = @floatFromInt(atoms.len);
+    return .{ c[0] / k, c[1] / k, c[2] / k };
+}
+
+/// `field.minimize` with the allene `twists` and the group restraints
+/// added to the energy.
+fn minimizeRestrained(arena: Allocator, field: anytype, twists: []const TorsionSet, groups: []const GroupRestraint, pos: []f64, max_iterations: u32) Allocator.Error!bfgs.Result {
+    const twist_weight = 100.0;
+    const Context = struct {
+        field: @TypeOf(field),
+        twists: []const TorsionSet,
+        groups: []const GroupRestraint,
+        pub fn energy(ctx: @This(), p: []const f64) f64 {
+            var e = ctx.field.energy(p);
+            for (ctx.twists) |set| {
+                const excess = DistanceField.torsionExcess(torsionWithGradient(DistanceField.torsionPoints(p, set)).tau, set);
+                e += twist_weight * excess * excess;
+            }
+            for (ctx.groups) |g| {
+                const d = sub3(centroidOf(p, g.a), centroidOf(p, g.b));
+                const dist = @sqrt(dot3(d, d));
+                const off = if (dist < g.lo) g.lo - dist else if (dist > g.hi) dist - g.hi else continue;
+                e += 0.5 * distance_restraint_k * off * off;
+            }
+            return e;
+        }
+        pub fn gradient(ctx: @This(), p: []const f64, g: []f64) f64 {
+            ctx.field.gradient(p, g);
+            for (ctx.twists) |set| {
+                const t = torsionWithGradient(DistanceField.torsionPoints(p, set));
+                const excess = DistanceField.torsionExcess(t.tau, set);
+                if (excess == 0.0) continue;
+                for (0..4) |a| {
+                    for (0..3) |x| g[set.idx[a] * 3 + x] += 2.0 * twist_weight * excess * t.grad[a][x];
+                }
+            }
+            for (ctx.groups) |r| {
+                const d = sub3(centroidOf(p, r.a), centroidOf(p, r.b));
+                const dist = @max(@sqrt(dot3(d, d)), 1e-8);
+                const off = if (dist < r.lo) dist - r.lo else if (dist > r.hi) dist - r.hi else continue;
+                const pre = distance_restraint_k * off / dist;
+                const wa = pre / @as(f64, @floatFromInt(r.a.len));
+                const wb = pre / @as(f64, @floatFromInt(r.b.len));
+                for (r.a) |a| {
+                    for (0..3) |x| g[3 * a + x] += wa * d[x];
+                }
+                for (r.b) |b| {
+                    for (0..3) |x| g[3 * b + x] -= wb * d[x];
+                }
+            }
+            return bfgs.scaleGradient(g);
+        }
+    };
+    return bfgs.minimize(arena, Context{ .field = field, .twists = twists, .groups = groups }, pos, .{ .max_iterations = max_iterations });
+}
 
 /// Torsion restraints that keep marked allenes twisted while a force field
 /// minimizes: neither UFF nor MMFF has a term for the perpendicular ends of
@@ -2414,8 +3015,13 @@ pub fn embed(allocator: Allocator, mol: *const Mol, options: Options) Error!Mol 
     defer if (options.diagnostic) |d| {
         d.* = diag;
     };
-    const out = try withHydrogens(allocator, mol);
+    var out = try withHydrogens(allocator, mol);
     const n = out.numAtoms();
+    if (!constraintsValid(&options, n)) {
+        out.deinit();
+        diag.invalid_constraints = true;
+        return error.EmbedFailed;
+    }
     if (n == 0) return out;
     var run: Run = undefined;
     try run.init(allocator, out, options, &diag);
@@ -2426,6 +3032,7 @@ pub fn embed(allocator: Allocator, mol: *const Mol, options: Options) Error!Mol 
     // never preserves the stereo.
     const fallback = try arena.alloc(Coord, n);
     var have_fallback = false;
+    var fallback_rmsd: f64 = 0;
 
     // With `conformers` above one, embedding goes on after a success and
     // the best one is kept.
@@ -2440,6 +3047,7 @@ pub fn embed(allocator: Allocator, mol: *const Mol, options: Options) Error!Mol 
         if (!have_fallback) {
             @memcpy(fallback, run.coords);
             have_fallback = true;
+            fallback_rmsd = run.coord_rmsd;
         }
         switch (outcome) {
             .failed => unreachable,
@@ -2451,12 +3059,14 @@ pub fn embed(allocator: Allocator, mol: *const Mol, options: Options) Error!Mol 
                     diag.optimized = true;
                     diag.converged = o.converged;
                     diag.energy = o.energy;
+                    diag.coord_rmsd = run.coord_rmsd;
                 }
                 kept += 1;
             },
         }
     }
     if (kept == 0 and !have_fallback) return error.EmbedFailed;
+    if (kept == 0) diag.coord_rmsd = fallback_rmsd;
     try run.out.setCoords(if (kept > 0) best else fallback, true);
     return run.takeMol();
 }
@@ -2489,7 +3099,22 @@ pub const Conformer = struct {
     /// The round whose random numbers gave the conformer: the same seed
     /// and round give the same conformer.
     round: u32,
+    /// With `Options.coord_map`: RMSD of those atoms from their positions.
+    coord_rmsd: f64 = 0,
 };
+
+/// Whether the constraints of `options` fit a molecule of `n` atoms (with
+/// hydrogens).
+fn constraintsValid(options: *const Options, n: usize) bool {
+    if (!options.constrained()) return true;
+    const x: Extra = .{
+        .custom = options.bounds,
+        .coord_map = options.coord_map,
+        .distances = options.distance_constraints,
+        .torsions = options.torsion_constraints,
+    };
+    return x.valid(n);
+}
 
 /// Conformers of one molecule.
 pub const ConformerSet = struct {
@@ -2537,7 +3162,12 @@ pub fn embedMultiple(allocator: Allocator, mol: *const Mol, options: Options, mu
         for (list.items) |c| allocator.free(c.coords);
         list.deinit(allocator);
     }
-    const out = try withHydrogens(allocator, mol);
+    var out = try withHydrogens(allocator, mol);
+    if (!constraintsValid(&options, out.numAtoms())) {
+        out.deinit();
+        diag.invalid_constraints = true;
+        return error.EmbedFailed;
+    }
     var run: Run = undefined;
     try run.init(allocator, out, options, &diag);
     defer run.deinit();
@@ -2549,6 +3179,7 @@ pub fn embedMultiple(allocator: Allocator, mol: *const Mol, options: Options, mu
         var fallback: ?[]Coord = null;
         defer if (fallback) |f| allocator.free(f);
         var fallback_round: u32 = 0;
+        var fallback_rmsd: f64 = 0;
         var spoiled: u32 = 0;
         var r: u32 = 0;
         while (list.items.len < wanted and spoiled < max_spoiled + wanted) : (r += 1) {
@@ -2556,18 +3187,19 @@ pub fn embedMultiple(allocator: Allocator, mol: *const Mol, options: Options, mu
                 .failed => break,
                 .unoptimized => {
                     try list.ensureUnusedCapacity(allocator, 1);
-                    list.appendAssumeCapacity(.{ .coords = try allocator.dupe(Coord, run.coords), .energy = null, .converged = false, .round = r });
+                    list.appendAssumeCapacity(.{ .coords = try allocator.dupe(Coord, run.coords), .energy = null, .converged = false, .round = r, .coord_rmsd = run.coord_rmsd });
                 },
                 .spoiled => {
                     spoiled += 1;
                     if (fallback == null) {
                         fallback = try allocator.dupe(Coord, run.coords);
                         fallback_round = r;
+                        fallback_rmsd = run.coord_rmsd;
                     }
                 },
                 .optimized => |o| {
                     try list.ensureUnusedCapacity(allocator, 1);
-                    list.appendAssumeCapacity(.{ .coords = try allocator.dupe(Coord, run.optimized), .energy = o.energy, .converged = o.converged, .round = r });
+                    list.appendAssumeCapacity(.{ .coords = try allocator.dupe(Coord, run.optimized), .energy = o.energy, .converged = o.converged, .round = r, .coord_rmsd = run.coord_rmsd });
                 },
             }
         }
@@ -2575,7 +3207,7 @@ pub fn embedMultiple(allocator: Allocator, mol: *const Mol, options: Options, mu
             const f = fallback orelse return error.EmbedFailed;
             try list.ensureUnusedCapacity(allocator, 1);
             fallback = null;
-            list.appendAssumeCapacity(.{ .coords = f, .energy = null, .converged = false, .round = fallback_round });
+            list.appendAssumeCapacity(.{ .coords = f, .energy = null, .converged = false, .round = fallback_round, .coord_rmsd = fallback_rmsd });
         }
     }
     std.mem.sort(Conformer, list.items, {}, conformerLess);
@@ -2611,8 +3243,67 @@ pub fn embedMultiple(allocator: Allocator, mol: *const Mol, options: Options, mu
         diag.energy = e;
         diag.converged = list.items[0].converged;
     }
+    diag.coord_rmsd = list.items[0].coord_rmsd;
     const conformers = try list.toOwnedSlice(allocator);
     return .{ .allocator = allocator, .mol = run.takeMol(), .conformers = conformers };
+}
+
+/// An atom of a core and the atom of the molecule it stands for.
+pub const CorePair = struct { core: AtomIdx, mol: AtomIdx };
+
+/// How the atoms of a core are found in the molecule (`coordMapFromCore`).
+pub const CoreMatch = union(enum) {
+    /// The first match of the core's heavy atoms, as a substructure
+    /// (stereo ignored), in the molecule: `AllChem.ConstrainedEmbed`.
+    substructure,
+    /// Given by the caller, from an MCS or a SMARTS match for example.
+    pairs: []const CorePair,
+};
+
+pub const CoreError = Error || error{
+    /// The core has no coordinates.
+    NoCoordinates,
+    /// The core does not occur in the molecule, or a pair names an atom
+    /// either does not have.
+    NoCoreMatch,
+};
+
+/// The positions of the atoms of `core` (a molecule with coordinates, such
+/// as a scaffold cut from a reference conformer) on the atoms of `mol`
+/// they match: an `Options.coord_map`. Owned by the caller.
+pub fn coordMapFromCore(allocator: Allocator, mol: *const Mol, core: *const Mol, match: CoreMatch) CoreError![]CoordConstraint {
+    const coords = core.coords orelse return error.NoCoordinates;
+    switch (match) {
+        .substructure => {
+            var found = try alignment.findMatches(allocator, core, mol, .{ .max_matches = 1, .symmetrize_terminal_groups = false, .heavy_atoms_only = true });
+            defer found.deinit();
+            if (found.len() == 0 or found.probe_atoms.len == 0) return error.NoCoreMatch;
+            const map = try allocator.alloc(CoordConstraint, found.probe_atoms.len);
+            for (found.probe_atoms, found.get(0), map) |c, m, *out| out.* = .{ .atom = m, .pos = coords[c] };
+            return map;
+        },
+        .pairs => |pairs| {
+            if (pairs.len == 0) return error.NoCoreMatch;
+            for (pairs) |p| {
+                if (p.core >= core.numAtoms() or p.mol >= mol.numAtoms()) return error.NoCoreMatch;
+            }
+            const map = try allocator.alloc(CoordConstraint, pairs.len);
+            for (pairs, map) |p, *out| out.* = .{ .atom = p.mol, .pos = coords[p.core] };
+            return map;
+        },
+    }
+}
+
+/// RDKit's `AllChem.ConstrainedEmbed`: a conformer of `mol` whose atoms
+/// matching `core` sit at the core's coordinates (`Options.coord_map` from
+/// `coordMapFromCore`), superposed onto them; `Diagnostic.coord_rmsd`
+/// says how closely. Other constraints in `options` are kept.
+pub fn constrained(allocator: Allocator, mol: *const Mol, core: *const Mol, match: CoreMatch, options: Options) CoreError!Mol {
+    const map = try coordMapFromCore(allocator, mol, core, match);
+    defer allocator.free(map);
+    var o = options;
+    o.coord_map = map;
+    return embed(allocator, mol, o);
 }
 
 const testing = std.testing;
@@ -3044,4 +3735,135 @@ test "triangle smoothing tightens and detects contradictions" {
     };
     var bad: Bounds = .{ .n = 3, .v = &w, .kind = &kind };
     try testing.expect(!triangleSmooth(&bad, 0.0));
+}
+
+fn distanceOf(coords: []const Coord, i: u32, j: u32) f64 {
+    const d = sub3(coords[i], coords[j]);
+    return @sqrt(dot3(d, d));
+}
+
+test "the public bounds matrix is the embedder's" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "CC(=O)Nc1ccccc1", .{});
+    defer m.deinit();
+    var bm = try boundsMatrix(allocator, &m, .{});
+    defer bm.deinit();
+    try testing.expectEqual(@as(usize, 19), bm.n);
+    try testing.expectEqual(PairKind.bond, bm.pairKind(0, 1));
+    try testing.expectEqual(PairKind.angle, bm.pairKind(0, 2));
+    try testing.expectEqual(PairKind.torsion, bm.pairKind(0, 4));
+    for (0..bm.n) |i| {
+        for (i + 1..bm.n) |j| {
+            try testing.expect(bm.lower(i, j) <= bm.upper(i, j));
+            for (0..bm.n) |k| {
+                if (k == i or k == j) continue;
+                try testing.expect(bm.upper(i, j) <= bm.upper(i, k) + bm.upper(k, j) + 1e-9);
+            }
+        }
+    }
+    // Without smoothing the far pairs keep the open upper bound.
+    var raw = try boundsMatrix(allocator, &m, .{ .smooth = false });
+    defer raw.deinit();
+    try testing.expectEqual(max_upper, raw.upper(0, 8));
+    try testing.expect(bm.upper(0, 8) < max_upper);
+    var heavy = try boundsMatrix(allocator, &m, .{ .add_hydrogens = false });
+    defer heavy.deinit();
+    try testing.expectEqual(@as(usize, 10), heavy.n);
+
+    // Embedding with the matrix unchanged is embedding without it.
+    var a = try embed(allocator, &m, .{});
+    defer a.deinit();
+    var b = try embed(allocator, &m, .{ .bounds = &bm });
+    defer b.deinit();
+    for (a.coords.?, b.coords.?) |p, q| {
+        for (0..3) |x| try testing.expectApproxEqAbs(p[x], q[x], 1e-3);
+    }
+    // A matrix of another molecule is refused.
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.EmbedFailed, embed(allocator, &m, .{ .bounds = &heavy, .diagnostic = &diag }));
+    try testing.expect(diag.invalid_constraints);
+}
+
+test "distance and torsion constraints are kept" {
+    const allocator = testing.allocator;
+    // The ends of a chain brought together, as a macrocyclization would.
+    var m = try root.parseSmiles(allocator, "OCCCCCCCCCO", .{});
+    defer m.deinit();
+    const dc = [_]DistanceConstraint{.{ .i = 0, .j = 10, .min = 3.0, .max = 3.5 }};
+    for ([_]bool{ true, false }) |optimize| {
+        var c = try embed(allocator, &m, .{ .distance_constraints = &dc, .optimize = optimize });
+        defer c.deinit();
+        const d = distanceOf(c.coords.?, 0, 10);
+        try testing.expect(d > 2.9 and d < 3.6);
+    }
+    // Butane held gauche, on either side.
+    var butane = try root.parseSmiles(allocator, "CCCC", .{});
+    defer butane.deinit();
+    for ([_]f64{ 60.0, -60.0 }) |angle| {
+        const tc = [_]TorsionConstraint{.{ .atoms = .{ 0, 1, 2, 3 }, .angle = angle, .tolerance = 5.0 }};
+        var c = try embed(allocator, &butane, .{ .torsion_constraints = &tc });
+        defer c.deinit();
+        try testing.expect(@abs(torsionOf(c.coords.?, 0, 1, 2, 3) - angle) < 8.0);
+    }
+    // Atoms the molecule does not have.
+    const bad = [_]DistanceConstraint{.{ .i = 0, .j = 99, .min = 3.0, .max = 3.5 }};
+    try testing.expectError(error.EmbedFailed, embed(allocator, &m, .{ .distance_constraints = &bad }));
+}
+
+test "a core keeps the coordinates of its reference" {
+    const allocator = testing.allocator;
+    var ref_mol = try root.parseSmiles(allocator, "O=C(N[C@@H]1CCCC[C@H]1C)c1ccccc1", .{});
+    defer ref_mol.deinit();
+    var ref = try embed(allocator, &ref_mol, .{ .seed = 3 });
+    defer ref.deinit();
+    // The heavy atoms of the reference as the core of a larger molecule.
+    var mol = try root.parseSmiles(allocator, "O=C(N[C@@H]1CCCC[C@H]1C)c1ccc(OCCN)cc1", .{});
+    defer mol.deinit();
+    var core = try ref.clone(allocator);
+    defer core.deinit();
+    try hydrogens.removeHs(&core);
+    const map = try coordMapFromCore(allocator, &mol, &core, .substructure);
+    defer allocator.free(map);
+    try testing.expectEqual(@as(usize, 16), map.len);
+    for ([_]u64{ 1, 2, 3 }) |seed| {
+        var diag: Diagnostic = .{};
+        var c = try constrained(allocator, &mol, &core, .substructure, .{ .seed = seed, .diagnostic = &diag });
+        defer c.deinit();
+        try testing.expect(diag.optimized);
+        try testing.expect(diag.coord_rmsd < 0.1);
+        // The atoms are where the core has them.
+        for (map) |p| {
+            const d = sub3(c.coords.?[p.atom], p.pos);
+            try testing.expect(@sqrt(dot3(d, d)) < 0.25);
+        }
+    }
+    var other = try root.parseSmiles(allocator, "CCO", .{});
+    defer other.deinit();
+    try testing.expectError(error.NoCoreMatch, constrained(allocator, &other, &core, .substructure, .{}));
+}
+
+test "extra points of a bounds matrix" {
+    const allocator = testing.allocator;
+    var m = try root.parseSmiles(allocator, "c1ccccc1CCCO", .{});
+    defer m.deinit();
+    var bm = try boundsMatrix(allocator, &m, .{});
+    defer bm.deinit();
+    const ring = [_]AtomIdx{ 0, 1, 2, 3, 4, 5 };
+    const c = try bm.addCentroid(&ring, 0.01);
+    try testing.expectEqual(bm.num_atoms, c);
+    try testing.expect(bm.lower(c, 0) > 1.3 and bm.upper(c, 0) < 1.5);
+    // The ring centre close to the hydroxyl oxygen.
+    bm.restrain(c, 9, 3.0, 3.4);
+    try testing.expect(bm.smooth(0.0));
+    var copy = try bm.clone(allocator);
+    defer copy.deinit();
+    var conf = try embed(allocator, &m, .{ .bounds = &copy });
+    defer conf.deinit();
+    var centre: Coord = .{ 0, 0, 0 };
+    for (ring) |a| {
+        for (0..3) |x| centre[x] += conf.coords.?[a][x] / 6.0;
+    }
+    const d = sub3(centre, conf.coords.?[9]);
+    const dist = @sqrt(dot3(d, d));
+    try testing.expect(dist > 2.9 and dist < 3.5);
 }

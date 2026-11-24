@@ -3207,6 +3207,39 @@ the OpenEye CCD set.
   triazoles, where the position of the `[nH]` is not part of the match).
 - The ring accessors take a `RingSet`: `relevant` (zchem's rings, every
   smallest ring where several tie) or `sssr` (the subset chosen as the SSSR).
+**Bounds matrix and constrained embedding (`embed.boundsMatrix`,
+`Options.coord_map`, `distance_constraints`, `torsion_constraints`).** `boundsMatrix` is the matrix the embedder
+uses, not a port of RDKit's `BoundsMatrixBuilder`. Bonds (UFF rest lengths,
+±0.01) and angles (±0.035 rad, doubled at large sp2 atoms) follow RDKit's
+rules and agree with `GetMoleculeBoundsMatrix` to the printed digits on
+organic molecules. 1-4 pairs differ by design: zchem's tiers (`Tier.chair`
+holds saturated six-membered rings near chair torsions and chains between
+sp3 atoms staggered; `standard` keeps flat ring systems, small rings and
+secondary amides/esters; `relaxed` only marked double bonds) raise lower
+bounds by up to 0.3 A (95th percentile on the CCD sample) where RDKit
+allows any torsion. Further pairs: lower bounds from van der Waals radii
+(scaled for 1-5 and 1-6 pairs) and 1.8 A for N/O-H...N/O pairs, as RDKit,
+but without RDKit's 1-5 bounds through angles; after smoothing the 5 %
+quantile is 1.3 A below RDKit's lower bound. RDKit's own ETKDG conformers
+(which do not keep RDKit's bounds either: its 3D stage replaces 1-4 bounds
+by torsion terms) leave zchem's 1-4 bounds in most molecules, mostly
+because of the chair and staggering tier. A matrix passed back through
+`Options.bounds` is smoothed again and never loosened to another tier.
+
+With fixed coordinates the distances among the fixed atoms are pinned and
+smoothed with a tolerance of 0.05, as RDKit does; then, unlike RDKit's
+`EmbedMolecule(coordMap=...)`, a distance-geometry conformer whose fixed
+atoms superpose with an RMSD above 0.3 A (as a rule their mirror image,
+which pinned distances allow) is thrown away, and the conformer is
+superposed onto the positions and optimized with tethers (k = 100, as
+`ConstrainedEmbed` with `useTethers`) in one step. Distance ranges are held
+in the optimization with k = 1000, steeper than RDKit's usual 100, so that
+strained ranges are missed by hundredths of an Angstrom rather than tenths.
+Constrained molecules are embedded as one piece, fragments included (RDKit
+ignores a `coordMap` on several fragments). `BoundsMatrix.addCentroid` is
+RDKit's `EmbedLib.ReplaceGroup`; its point is held to its atoms as firmly
+as a bond in the 3D stage, and restrained pairs with such a point are held
+between the atoms' centroids during the optimization.
 
 ## Known gaps (not intended)
 

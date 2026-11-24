@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const zchem = @import("zchem");
+const cli_embed = @import("cli_embed.zig");
 
 const usage_text =
     \\zchem - cheminformatics toolkit
@@ -615,6 +616,18 @@ const usage_text =
     \\                    (BOND:PATTERN:A1-A2-A3-A4, hydrogens as atoms; the
     \\                    etkdg_v3 tables unless --torsions says otherwise)
     \\                    and the input SMILES instead of conformers
+    \\                    and the input line instead of conformers
+    \\  --core REF.sdf    Keep the atoms that correspond to the first record
+    \\                    of REF.sdf at its coordinates (the reference as a
+    \\                    substructure, else the largest common substructure
+    \\                    with whole rings); field CORE_RMSD
+    \\  --core-smarts P   With --core: the atoms matched by P in both
+    \\  --distance I,J,MIN,MAX
+    \\                    Keep atoms I and J (zero-based; hydrogens follow
+    \\                    the input's atoms) MIN to MAX Angstrom apart;
+    \\                    repeatable
+    \\  --bounds-matrix   Write the distance bounds (TITLE I J LOWER UPPER
+    \\                    KIND per pair, hydrogens as atoms) instead
     \\
     \\The record title is the text after the SMILES. A molecule for which no
     \\conformer with the stereo of the SMILES is found is reported on standard
@@ -4116,13 +4129,36 @@ const Embed = struct {
     /// `--exp-torsions`: list the pattern torsions instead of embedding.
     exp_torsions: bool = false,
     model: ?*const zchem.embed.torsion_preferences.Model = null,
+    /// `--core`, `--core-smarts`, `--bounds-matrix` (see `cli_embed.zig`).
+    core: ?*cli_embed.Core = null,
+    bounds_matrix: bool = false,
+
+    /// With `--core`: the coordinate map of `mol`, false (reported) when
+    /// the core does not correspond to it.
+    fn setCore(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, options: *zchem.embed.Options) !bool {
+        const core = self.core orelse return true;
+        options.coord_map = (try cli_embed.coordMap(core, allocator, mol)) orelse {
+            self.failures += 1;
+            try self.stderr.print("line {d}: the core does not match: {s}\n", .{ line.number, line.smiles });
+            return false;
+        };
+        return true;
+    }
 
     pub fn molecule(self: *Embed, allocator: std.mem.Allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         if (self.exp_torsions) return self.listTorsions(allocator, mol, line, out);
+        if (self.bounds_matrix) return cli_embed.writeBounds(allocator, mol, std.mem.trim(u8, line.rest, " \t"), out) catch |err| switch (err) {
+            error.EmbedFailed => {
+                self.failures += 1;
+                try self.stderr.print("line {d}: contradictory bounds: {s}\n", .{ line.number, line.smiles });
+            },
+            else => return err,
+        };
         if (self.all) return self.moleculeAll(allocator, mol, line, out);
         var diag: zchem.embed.Diagnostic = .{};
         var options = self.options;
         options.diagnostic = &diag;
+        if (!try self.setCore(allocator, mol, line, &options)) return;
         const result = zchem.embed.embed(allocator, mol, options);
         if (self.verbose) {
             try self.stderr.print("line {d}: attempts {d} (bounds {d}, minimization {d}, tetrahedral {d}, chirality {d}, geometry {d}, stereo check {d}, planarity {d}), optimized {}, converged {}, energy {d:.4}\n", .{
@@ -4144,7 +4180,8 @@ const Embed = struct {
         }
         var writer = zchem.SdfWriter.init(allocator, out);
         writer.generate_coords = false;
-        writer.write(&conformer, std.mem.trim(u8, line.rest, " \t"), &.{}) catch |err| switch (err) {
+        const rmsd = [_]zchem.SdfField{.{ .name = "CORE_RMSD", .value = try std.fmt.allocPrint(allocator, "{d:.4}", .{diag.coord_rmsd}) }};
+        writer.write(&conformer, std.mem.trim(u8, line.rest, " \t"), if (self.core != null) &rmsd else &.{}) catch |err| switch (err) {
             error.UnsupportedBondOrder => {
                 self.failures += 1;
                 try self.stderr.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
@@ -4160,6 +4197,7 @@ const Embed = struct {
         var diag: zchem.embed.Diagnostic = .{};
         var options = self.options;
         options.diagnostic = &diag;
+        if (!try self.setCore(allocator, mol, line, &options)) return;
         const result = zchem.embed.embedMultiple(allocator, mol, options, .{
             .num_conformers = self.options.conformers,
             .prune_rms_thresh = self.prune_rms,
@@ -4194,8 +4232,9 @@ const Embed = struct {
                 .{ .name = "CONFORMER", .value = number },
                 .{ .name = if (mmff) "MMFF_ENERGY" else "UFF_ENERGY", .value = energy },
                 .{ .name = if (mmff) "MMFF_CONVERGED" else "UFF_CONVERGED", .value = if (c.energy == null) "" else if (c.converged) "1" else "0" },
+                .{ .name = "CORE_RMSD", .value = try std.fmt.allocPrint(allocator, "{d:.4}", .{c.coord_rmsd}) },
             };
-            writer.write(&set.mol, std.mem.trim(u8, line.rest, " \t"), &fields) catch |err| switch (err) {
+            writer.write(&set.mol, std.mem.trim(u8, line.rest, " \t"), fields[0..if (self.core != null) 4 else 3]) catch |err| switch (err) {
                 error.UnsupportedBondOrder => {
                     self.failures += 1;
                     try self.stderr.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
@@ -4234,6 +4273,10 @@ const Embed = struct {
 /// `zchem embed`: a 3D conformer of each SMILES, as an SD file.
 fn embedCommand(cli: *Cli) !u8 {
     var handler: Embed = .{ .stderr = cli.stderr };
+    var core_path: ?[]const u8 = null;
+    var core_smarts: ?[]const u8 = null;
+    var distances: std.ArrayList(zchem.embed.DistanceConstraint) = .empty;
+    defer distances.deinit(cli.init.gpa);
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--seed")) {
             handler.options.seed = try cli.intValue(u64, "seed", option);
@@ -4262,9 +4305,29 @@ fn embedCommand(cli: *Cli) !u8 {
                 return cli.fail("unknown torsions '{s}' (zchem, etkdg_v3 or sr_etkdg_v3)", .{text});
         } else if (std.mem.eql(u8, option, "--exp-torsions")) {
             handler.exp_torsions = true;
+        } else if (std.mem.eql(u8, option, "--core")) {
+            core_path = try cli.value("an SD file", option);
+        } else if (std.mem.eql(u8, option, "--core-smarts")) {
+            core_smarts = try cli.value("a SMARTS pattern", option);
+        } else if (std.mem.eql(u8, option, "--distance")) {
+            const text = try cli.value("I,J,MIN,MAX", option);
+            try distances.append(cli.init.gpa, cli_embed.parseDistance(text) orelse return cli.fail("invalid distance '{s}' (I,J,MIN,MAX)", .{text}));
+        } else if (std.mem.eql(u8, option, "--bounds-matrix")) {
+            handler.bounds_matrix = true;
         } else return cli.unknownOption(option);
     }
     if (handler.prune_rms > 0 and !handler.all) return cli.fail("--prune-rms needs --all", .{});
+    handler.options.distance_constraints = distances.items;
+    if (core_smarts != null and core_path == null) return cli.fail("--core-smarts needs --core", .{});
+    var core: ?cli_embed.Core = null;
+    defer if (core) |*c| c.deinit(cli.init.gpa);
+    if (core_path) |path| {
+        core = cli_embed.loadCore(cli.init.gpa, cli.init.io, path, core_smarts, cli.stderr) catch |err| switch (err) {
+            error.BadCore => return 1,
+            else => return err,
+        };
+        handler.core = &core.?;
+    }
     var model: ?zchem.embed.torsion_preferences.Model = null;
     defer if (model) |*m| m.deinit();
     if (handler.options.torsions.tables() != null or handler.exp_torsions) {

@@ -190,6 +190,9 @@ through; `zchem --help` lists them all.
   `embed.Options.torsions`): RDKit's experimental torsion terms and
   basic-knowledge terms in the 3D stage of the embedder, as an alternative
   to zchem's chair and staggering terms
+- Constrained embedding (`embed.boundsMatrix`, `Options.coord_map`,
+  `embed.constrained`, `zchem embed --core|--distance`): RDKit's bounds
+  matrix API, `ConstrainedEmbed` and distance restraints
 - Open3DAlign (`zchem.o3a`, `zchem align --o3a|--crippen`): RDKit's
   alignment of molecules without a common substructure, by MMFF94 types
   and charges or Crippen logP contributions

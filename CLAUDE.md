@@ -123,6 +123,12 @@ and excerpts); read the diff afterwards.
   embedder (its own seed), each optimized, sorted by energy, pruned by
   heavy-atom RMSD over the symmetries; `zchem embed --all --prune-rms T`.
   `embed` must stay byte-identical for a given seed
+- Constrained embedding: `embed.boundsMatrix` (public bounds, `Options.bounds`
+  to embed a changed one), `Options.coord_map` / `embed.constrained`,
+  distance and torsion constraints, extra points (`addCentroid`);
+  `src/cli_embed.zig` (`zchem embed --core|--distance|--bounds-matrix`);
+  `scripts/compare_constrained_embed.py`. With no constraint the default
+  path is untouched (`Options.constrained()`)
 - `src/embed_torsions.zig` — ETKDG's experimental torsion preferences
   (`embed.torsion_preferences`; port of RDKit's `TorsionPreferences.cpp`):
   `Model` (compiled patterns of `Tables.etkdg_v3` / `.sr_etkdg_v3`),
