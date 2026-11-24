@@ -426,6 +426,14 @@ def report_partition(
             for i in diff
         ]
         (out / f"{stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
+        z_rows = [
+            f"{pool[i][2]}\torigin={pool[i][0]}\t{pool[i][1]}\t{zk[i]}"
+            for i in range(len(pool))
+            if pool[i][0] in z_bad and pool[i][1] in ("orig", "shuffle")
+        ]
+        (out / f"{stem}.{name}.z_order.tsv").write_text(
+            "".join(r + "\n" for r in z_rows)
+        )
         print(
             f"{name:28s}{len({k for k in zc if k is not None}):10d}"
             f"{len({k for k in rc if k is not None}):11d}{len(rd_bad):10d}"
