@@ -216,8 +216,9 @@ Checked against ScaffoldGraph 1.1.2 on RDKit 2025.9.1 (2026.09.2's
 The last rule sorts the remaining candidates by canonical SMILES and takes
 the first. zchem sorts its own canonical SMILES, ScaffoldGraph RDKit's, so
 when two different scaffolds are tied up to rule 12 the two tools can take
-different ones (a few per cent of the molecules that reach rule 13; most
-ties at rule 13 are two copies of the same scaffold, which cannot differ).
+different ones. 7,814 of the 43,639 molecules with a ring reach rule 13
+(mostly two copies of the same scaffold, which cannot differ); the chains of
+414 of them differ (0.9 % of the molecules with a ring).
 zchem's choice does not depend on the atom order of the input.
 
 ### Rule 7 is not applied
@@ -237,7 +238,7 @@ counterpart in ScaffoldGraph and is not compared.
 scaffold's own atoms, whose `correct_atom_props` sets an explicit hydrogen
 on aromatic hetero ring atoms (`n` with three neighbours becomes `[nH]`)
 and clears fixed hydrogen counts. The scaffolds ScaffoldGraph writes
-afterwards contain such atoms: about 0.6 % of the molecules with a ring
+afterwards contain such atoms: 239 of the 43,639 molecules with a ring (0.5 %)
 come out with a scaffold RDKit cannot read back (`[nH]` with three
 bonds). zchem works on a copy, so its scaffolds are the ones the paper
 describes. The comparison script undoes the side effect in ScaffoldGraph
@@ -249,7 +250,16 @@ The ring set is zchem's relevant cycles, ScaffoldGraph's is RDKit's
 symmetrized SSSR. They agree on molecules with only fused, spiro and simple
 bridged systems; for cages where the two differ (cubane-like systems) the
 number of rings, and with it which candidates have "one ring less" and
-rules 4 and 5, can differ. Such molecules are not in the comparison set.
+rules 4 and 5, can differ. On the CCD the two chains differ for 2 molecules
+for this reason: macrocyclic natural products with many fused rings, where
+a different ring set changes rule 4 or 8.
+
+### Result
+
+On the 47,551 organic CCD molecules with 3 to 60 heavy atoms (43,639 with a
+ring): the same chain for 43,223 (99.05 %), the rule-13 tie-break for 414,
+the ring-set difference for 2; the chain does not depend on the atom order
+(5,000 randomized SMILES).
 
 ## Functional groups (RDKit `Contrib/IFG`)
 
