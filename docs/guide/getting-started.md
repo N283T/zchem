@@ -84,11 +84,9 @@ CCO	a
 c1ccccc1	b
 ```
 
-`zchem --help` lists every command and option; the first page of the output
-is the usage of all commands, the rest the options of each. `zchem rxn --help`,
-`zchem index --help`, `zchem formula --help`, `zchem pharm3d --help`,
-`zchem conformers --help` and the other commands with sub-commands describe
-themselves. Where to look for a task:
+`zchem --help` lists every command, grouped by topic, and the rules they
+share; `zchem COMMAND --help` (or `zchem help COMMAND`) gives a command's
+synopsis, description and options. Where to look for a task:
 
 - [Mass spectrometry](mass-spectrometry.md): formulas, isotope patterns, adducts
 - [Property models](property-models.md): NP score, ESOL, complexity, efficiency

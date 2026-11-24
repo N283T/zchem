@@ -67,7 +67,7 @@ zchem match --count 'c1ccccc1' molecules.smi      # every line, preceded by its 
 zchem match --count -f patterns.txt molecules.smi # one count column per pattern
 ```
 
-See `zchem --help` for options.
+See `zchem match --help` for options.
 
 `convert` reads and writes SD/Mol files:
 
@@ -99,7 +99,7 @@ zig-out/bin/zchem embed molecules.smi | zig-out/bin/zchem convert --in sdf --kee
 on standard error and skipped. Molecules read from SMILES are drawn in 2D for
 SD output, with wedge bonds for their stereocentres; stereo the drawing
 cannot show is reported on standard error, and `--no-coords` writes all atoms
-at the origin instead. See `zchem --help` for options.
+at the origin instead. See `zchem convert --help` for options.
 
 `embed` generates a 3D conformer of each SMILES, with all hydrogens, and
 writes an SD file; `uff` reads such a file and reports UFF energies:

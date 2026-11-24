@@ -190,7 +190,7 @@ the guide because the command line and the library have them.
 ## What is not here
 
 A row is missing where this checkout has nothing for an RDKit function: it
-is not documented as a gap anywhere else, so check `zchem --help` and
+is not documented as a gap anywhere else, so check `zchem --help` (and `zchem COMMAND --help`) and
 `src/root.zig` before concluding that. The notes at the end of each page
 list the gaps that are known, and `docs/rdkit-differences.md` lists where
 behaviour differs on purpose.
