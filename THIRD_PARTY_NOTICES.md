@@ -542,3 +542,18 @@ The clean-up of reconstructed structures in `src/inchi_cleanup.zig` is a
 port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
 (BSD 3-clause licence, above), and `src/inchi.zig` follows the same file's
 `MolToInchi` and `InchiToMol`.
+
+## Property models
+
+- `src/bottcher.zig` implements Boettcher's complexity (J. Chem. Inf. Model.
+  56:462 (2016)) following the definitions of
+  https://github.com/boskovicgroup/bottchercomplexity (BSD 3-clause licence,
+  Copyright (c) 2020, Boskovic Research Group); no code was copied, the test
+  values are those of the paper's tables as listed in that repository.
+- The coefficients of the BBB score in `src/property_models.zig` are those of
+  the published piecewise functions (Gupta et al., J. Med. Chem. 62:9824
+  (2019)) as implemented in https://github.com/gkxiao/BBB-score (no licence
+  stated); the code is written anew. The CNS MPO limits are Table 1 of Wager
+  et al., ACS Chem. Neurosci. 1:435 (2010); the ESOL coefficients are those of
+  Delaney, J. Chem. Inf. Comput. Sci. 44:1000 (2004).
+- The NP-likeness model data is described under RDKit above.

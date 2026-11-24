@@ -346,6 +346,12 @@ as relevant.
 - `src/sascore.zig` — SA score (`sascorer.py`), `Model` decodes
   `src/sa_scores.bin` (written by `scripts/gen_sa_scores.py` from RDKit's
   `fpscores.pkl.gz`; do not edit by hand); the CLI is `zchem sascore`
+- `src/npscore.zig` (`np_scores.bin` from `scripts/gen_np_scores.py`),
+  `src/property_models.zig`, `src/bottcher.zig`, `src/cli_models.zig`
+  (`npscore`, `esol`, `complexity`, `efficiency`, `rules --all`),
+  `rules.ExtendedRule` — see `docs/property-models.md`;
+  `scripts/compare_property_models.py` checks them (NP, ESOL and the
+  efficiencies must show 0 differences)
 - `scripts/compare_features.py` — features, rules and SA score against RDKit
 - `src/crippen.zig` — Crippen logP and molar refractivity: RDKit's atom-type
   table run through the SMARTS matcher for heavy atoms, the hydrogen types
