@@ -38,7 +38,7 @@ Molecules: a random sample of the input file, organic elements only, 8 to
   stereo        zchem conformers whose stereo, read back by RDKit from 3D,
                 differs from the input's marks (must be 0)
 
-(c) Pharmacophore embedding: not implemented yet (prints a placeholder).
+(c) Pharmacophore embedding: see part (d) of `compare_pharm3d.py`.
 
 (d) Distance restraints: two heavy atoms at least five bonds apart, the
     range their distance has in an RDKit conformer, plus 0.5 A;
@@ -418,7 +418,7 @@ def main() -> int:
 
 
 def part_c(cases, args) -> None:
-    print("c                  not implemented")
+    print("c                  see scripts/compare_pharm3d.py (part d)")
 
 
 if __name__ == "__main__":

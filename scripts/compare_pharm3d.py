@@ -58,6 +58,26 @@ map `zchem featmap write --ref` makes must equal the one RDKit builds, and
   text_total, text_diff
   write_ref_diff
   merge_total, merge_diff
+
+(d) Embedding (`--embed-every K`: every K-th molecule). A pharmacophore of
+2 to 4 features of the first conformer, bounds = distance +- `--embed-margin`,
+is embedded onto the same molecule (atoms of the features as RDKit finds
+them) by RDKit's `EmbedLib.EmbedPharmacophore` (count 5) and by `zchem
+pharm3d embed --match` (count 5, optimized and `--no-optimize`). The
+coordinates are not compared, only whether the conformers keep the bounds:
+a conformer is `met` when no distance between the centroids of two
+features' atoms misses its bounds by more than 0.1 A. RDKit's function
+never checks this itself (its distance-geometry coordinates are returned as
+they are).
+
+  emb_total        pharmacophore / molecule pairs
+  emb_rd_smooth    RDKit cannot smooth the bounds (ValueError)
+  emb_z_smooth     zchem reports contradictory bounds
+  emb_rd_conf, emb_rd_met              RDKit conformers, of which met
+  emb_z_conf, emb_z_met                zchem conformers (UFF), of which met
+  emb_zdg_conf, emb_zdg_met            zchem without optimization
+  emb_z_worse      RDKit has a met conformer and zchem (UFF) none
+  emb_z_fail       zchem exits with an error or its output does not fit
 """
 
 import argparse
@@ -309,6 +329,114 @@ def pharmacophore_case(exe, rng, ref_mol, targets, tmp, use2d, margin=0.5):
             # (the order of the SMARTS match).
             stats["pharm_atom_order"] += 1
     return stats
+
+
+# --------------------------------------------------------------------------
+# (d) embedding.
+
+
+def centroid_violation(coords, atom_match, lo, hi):
+    """Largest amount by which a feature-centroid distance misses its bounds."""
+    import numpy as np
+
+    cents = [np.mean([coords[a] for a in atoms], axis=0) for atoms in atom_match]
+    worst = 0.0
+    for i in range(len(cents)):
+        for j in range(i + 1, len(cents)):
+            d = float(np.linalg.norm(cents[i] - cents[j]))
+            worst = max(worst, lo[(i, j)] - d, d - hi[(i, j)])
+    return worst
+
+
+def embed_case(exe, rng, ref_mol, margin, tmp, count=5, tol=0.1):
+    from rdkit import Geometry
+    from rdkit.Chem.Pharm3D import EmbedLib, Pharmacophore
+
+    feats = feats_of(ref_mol)
+    # Features that share an atom cannot both be in one pharmacophore.
+    rng.shuffle(feats)
+    picked = []
+    for f in feats:
+        if any(set(f.GetAtomIds()) & set(g.GetAtomIds()) for g in picked):
+            continue
+        picked.append(f)
+        if len(picked) == 4:
+            break
+    if len(picked) < 2:
+        return None
+    k = rng.choice(range(2, len(picked) + 1))
+    picked = picked[:k]
+    atom_match = [list(f.GetAtomIds()) for f in picked]
+    lo, hi = {}, {}
+    free = [
+        ChemicalFeatures.FreeChemicalFeature(f.GetFamily(), f.GetType(), Geometry.Point3D(*f.GetPos())) for f in picked
+    ]
+    pc = Pharmacophore.Pharmacophore(free)
+    for i in range(k):
+        for j in range(i + 1, k):
+            d = (picked[i].GetPos() - picked[j].GetPos()).Length()
+            lo[(i, j)] = float(f"{max(d - margin, 0.0):.6f}")
+            hi[(i, j)] = float(f"{d + margin:.6f}")
+            pc.setLowerBound(i, j, lo[(i, j)])
+            pc.setUpperBound(i, j, hi[(i, j)])
+    st = Counter()
+    st["emb_total"] += 1
+    mol = Chem.Mol(ref_mol)
+    mol.RemoveAllConformers()
+    rd_met = 0
+    try:
+        _bm, embeds, _nfail = EmbedLib.EmbedPharmacophore(mol, atom_match, pc, randomSeed=1, count=count, silent=True)
+    except ValueError:
+        st["emb_rd_smooth"] += 1
+        embeds = []
+    for e in embeds:
+        st["emb_rd_conf"] += 1
+        pos = e.GetConformer().GetPositions()
+        if centroid_violation(pos, atom_match, lo, hi) <= tol:
+            rd_met += 1
+    st["emb_rd_met"] += rd_met
+
+    # zchem reads a SMILES of the same molecule; the atoms in its order.
+    smi = Chem.MolToSmiles(mol, canonical=False)
+    order = list(mol.GetPropsAsDict(True, True)["_smilesAtomOutputOrder"])
+    zidx = {rd: z for z, rd in enumerate(order)}
+    zmatch = [[zidx[a] for a in atoms] for atoms in atom_match]
+    families = ",".join(f.GetFamily() for f in picked)
+    bounds = ",".join(f"{i}-{j}:{lo[(i, j)]:.6f}-{hi[(i, j)]:.6f}" for (i, j) in lo)
+    match = ";".join(",".join(str(a) for a in atoms) for atoms in zmatch)
+    z_met = 0
+    for opt in (True, False):
+        args = ["pharm3d", "embed", "--features", families, "--bounds", bounds, "--match", match]
+        args += ["--count", str(count), "--seed", "1"]
+        if not opt:
+            args.append("--no-optimize")
+        code, out, err = zchem(exe, args, stdin=f"{smi} case\n")
+        pre = "emb_z" if opt else "emb_zdg"
+        if code not in (0, 2) or (code == 2 and "contradict" not in err and "no conformer" not in err):
+            st["emb_z_fail"] += 1
+            print(f"EMBED FAIL {smi} {args}\n{err}", file=sys.stderr)
+            continue
+        if "contradict" in err:
+            if opt:
+                st["emb_z_smooth"] += 1
+                print(f"EMBED SMOOTH {smi} {families} {bounds} --match {match}", file=sys.stderr)
+            continue
+        sup = Chem.SDMolSupplier()
+        sup.SetData(out, removeHs=False, sanitize=False)
+        for m in sup:
+            if m is None:
+                st["emb_z_fail"] += 1
+                continue
+            st[pre + "_conf"] += 1
+            pos = m.GetConformer().GetPositions()
+            if centroid_violation(pos, zmatch, lo, hi) <= tol:
+                st[pre + "_met"] += 1
+                if opt:
+                    z_met += 1
+    if rd_met > 0 and z_met == 0:
+        st["emb_z_worse"] += 1
+        print(f"EMBED WORSE {smi} {families} {bounds} --match {match}", file=sys.stderr)
+    return st
 
 
 # --------------------------------------------------------------------------
@@ -723,6 +851,9 @@ def main():
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--workdir", default=str(ROOT / "work/pharm3d"))
     ap.add_argument("--reuse", action="store_true", help="reuse the SD files in the work directory")
+    ap.add_argument("--embed-every", type=int, default=3, help="embedding test on every K-th molecule (0: none)")
+    ap.add_argument("--embed-margin", type=float, default=0.5)
+    ap.add_argument("--only-embed", action="store_true", help="run part (d) only")
     args = ap.parse_args()
 
     workdir = Path(args.workdir)
@@ -765,6 +896,12 @@ def main():
         others = [o for o in others if o != idx]
         targets = [(f"m{idx}_c{k}", ms[k], tx[k]) for k in range(1, len(ms))]
         targets += [(f"m{o}_c0", mols[o][0], texts[o][0]) for o in others]
+        if args.embed_every > 0 and idx % args.embed_every == 0:
+            r = embed_case(exe, random.Random(args.seed * 7919 + idx), ref, args.embed_margin, tmp)
+            if r:
+                st.update(r)
+        if args.only_embed:
+            return st
         for use2d in (False, True):
             for margin in (0.5, 2.0):
                 r = pharmacophore_case(exe, rng, ref, targets, tmp, use2d, margin)
@@ -810,6 +947,17 @@ def main():
         "merge_total",
         "merge_merged",
         "merge_diff",
+        "emb_total",
+        "emb_rd_smooth",
+        "emb_z_smooth",
+        "emb_rd_conf",
+        "emb_rd_met",
+        "emb_z_conf",
+        "emb_z_met",
+        "emb_zdg_conf",
+        "emb_zdg_met",
+        "emb_z_worse",
+        "emb_z_fail",
     ]
     print("molecules", len(idxs))
     for c in cols:
@@ -825,6 +973,7 @@ def main():
             "text_diff",
             "write_ref_diff",
             "merge_diff",
+            "emb_z_fail",
         ]
     )
     return 1 if bad else 0

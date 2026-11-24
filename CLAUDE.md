@@ -139,8 +139,9 @@ and excerpts); read the diff afterwards.
   to embed a changed one), `Options.coord_map` / `embed.constrained`,
   distance and torsion constraints, extra points (`addCentroid`);
   `src/cli_embed.zig` (`zchem embed --core|--distance|--bounds-matrix`);
-  `scripts/compare_constrained_embed.py`. With no constraint the default
-  path is untouched (`Options.constrained()`)
+  `scripts/compare_constrained_embed.py` (`z_only_fail`, `stereo` and
+  `outside` must stay at 0). With no constraint the default path is
+  untouched (`Options.constrained()`)
 - `src/embed_torsions.zig` — ETKDG's experimental torsion preferences
   (`embed.torsion_preferences`; port of RDKit's `TorsionPreferences.cpp`):
   `Model` (compiled patterns of `Tables.etkdg_v3` / `.sr_etkdg_v3`),
@@ -434,11 +435,13 @@ and excerpts); read the diff afterwards.
   efficiencies must show 0 differences)
 - `scripts/compare_features.py` — features, rules and SA score against RDKit
 - `src/pharm3d.zig`, `src/featmap.zig`, `src/cli_pharm3d.zig` — 3D
-  pharmacophores (bounds matrix, matching on a conformer) and feature maps
-  (scoring, text format, merging); the CLI is `zchem pharm3d match` and
-  `zchem featmap score|write|merge`; `scripts/compare_pharm3d.py` checks them
-  against RDKit (`pharm_set`, `map_score`, `text_diff`, `merge_diff` must
-  stay at 0)
+  pharmacophores (bounds matrix, matching on a conformer, embedding onto
+  one: `pharmacophoreBounds`, `embedPharmacophore`) and feature maps
+  (scoring, text format, merging); the CLI is `zchem pharm3d match|embed`
+  and `zchem featmap score|write|merge`; `scripts/compare_pharm3d.py` checks
+  them against RDKit (`pharm_set`, `map_score`, `text_diff`, `merge_diff`,
+  `emb_z_fail` and `emb_z_worse` must stay at 0; part (d), the embedding,
+  compares how many conformers keep the bounds, not coordinates)
 - `src/crippen.zig` — Crippen logP and molar refractivity: RDKit's atom-type
   table run through the SMARTS matcher for heavy atoms, the hydrogen types
   ported by hand; `crippen.Model` holds the compiled table
