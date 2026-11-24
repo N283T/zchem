@@ -165,6 +165,93 @@ pub fn orderIsOdd(axis: Axis, position: anytype) bool {
     return inversions % 2 == 1;
 }
 
+/// The tag `tag` of the source axis `axis` expressed for the molecule
+/// `dst`, where `p` is the image of the centre; null when it cannot be
+/// carried (`p` is no centre of an axis, the terminals are not the
+/// images of the source's, or a terminal's substituents do not match).
+/// `map.of(atom)` gives the image of a source atom, or null when it has
+/// none; it must map `implicit` to `implicit`. A map with a `ref(end,
+/// atom)` method gives the image of the substituent `atom` of the source
+/// terminal `end` with it instead (a dummy that stands in for a cut
+/// neighbour).
+///
+/// With `pair_replaced`, a terminal that keeps one of its two source
+/// references may have the other replaced: by a new atom (a dummy at a
+/// cut), by a hydrogen (`implicit`), or the other way round. The
+/// replacement takes the place of what it replaces, since a terminal has
+/// no other place to put it. Without it, both references must map.
+pub fn carriedTag(axis: Axis, tag: ChiralTag, dst: *const Mol, p: AtomIdx, map: anytype, pair_replaced: bool) ?ChiralTag {
+    const px = find(dst, p) orelse return null;
+    var out = tag;
+    for (0..2) |e| {
+        // The source terminal this terminal comes from; taking the
+        // terminals in the other order is an even permutation.
+        const f: usize = if (map.of(axis.ends[0]) == px.ends[e]) 0 else if (map.of(axis.ends[1]) == px.ends[e]) 1 else return null;
+        // The product slot of each source reference.
+        var slot: [2]?usize = .{ null, null };
+        var taken = [2]bool{ false, false };
+        for (0..2) |k| {
+            const r = axis.refs[2 * f + k];
+            const image = if (comptime @hasDecl(@TypeOf(map), "ref")) map.ref(axis.ends[f], r) else map.of(r);
+            const m = image orelse continue;
+            for (0..2) |j| {
+                if (!taken[j] and px.refs[2 * e + j] == m) {
+                    slot[k] = j;
+                    taken[j] = true;
+                    break;
+                }
+            }
+        }
+        if (slot[0] == null and slot[1] == null) return null;
+        if (slot[0] == null or slot[1] == null) {
+            if (!pair_replaced) return null;
+            if (slot[0] == null) slot[0] = 1 - slot[1].? else slot[1] = 1 - slot[0].?;
+        }
+        if (slot[0].? != 0) out = out.flipped();
+    }
+    return out;
+}
+
+/// A new atom of a built molecule that stands in for the neighbour `nbr`
+/// of `end` (indices of the source): a dummy at a cut bond.
+pub const Replacement = struct { end: AtomIdx, nbr: AtomIdx, atom: AtomIdx };
+
+/// Re-expresses the allene marks of `src` on `dst`, a molecule built from
+/// it, whose terminals may hold their substituents in another order or
+/// have lost or gained some (fragmentation, scaffolds, R-groups). `map`
+/// gives the index in `dst` of each atom of `src` (`mol.removed_atom` for
+/// one that is gone); null means the same indices. `replacements` name the
+/// atoms that stand in for lost neighbours. Each image of a marked centre
+/// gets the carried tag (`carriedTag` with replacements paired), or no
+/// mark when it cannot be carried: a lost mark rather than a wrong one.
+/// Whether the axis is still stereogenic is left to `stereo.cleanup`.
+pub fn carryMarks(src: *const Mol, dst: *Mol, map: ?[]const AtomIdx, replacements: []const Replacement) void {
+    const Map = struct {
+        map: ?[]const AtomIdx,
+        replacements: []const Replacement,
+        n: usize,
+        pub fn of(self: @This(), x: AtomIdx) ?AtomIdx {
+            if (x == implicit) return implicit;
+            const y = if (self.map) |m| m[x] else x;
+            return if (y == mol_mod.removed_atom or y >= self.n) null else y;
+        }
+        pub fn ref(self: @This(), end: AtomIdx, x: AtomIdx) ?AtomIdx {
+            for (self.replacements) |r| {
+                if (r.end == end and r.nbr == x) return r.atom;
+            }
+            return self.of(x);
+        }
+    };
+    const m: Map = .{ .map = map, .replacements = replacements, .n = dst.numAtoms() };
+    for (src.atoms.items, 0..) |a, i| {
+        const c: AtomIdx = @intCast(i);
+        if (a.chiral_tag == .none or src.degree(c) != 2) continue;
+        const axis = find(src, c) orelse continue;
+        const p = m.of(c) orelse continue;
+        dst.atoms.items[p].chiral_tag = carriedTag(axis, a.chiral_tag, dst, p, m, true) orelse .none;
+    }
+}
+
 fn sub(a: Coord, b: Coord) Coord {
     return .{ a[0] - b[0], a[1] - b[1], a[2] - b[2] };
 }
