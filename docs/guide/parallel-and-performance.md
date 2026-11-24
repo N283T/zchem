@@ -29,10 +29,13 @@ default is 1. The commands that take it are `canon`, `desc`, `mordred` (2D),
 `cip`, `fp`, `sim`, `standardize`, `scaffold`, `molhash`, `reghash`,
 `filter`, `features`, `rules`, `sascore`, `tautomers`, `brics`, `recap`,
 `stereoisomers`, `replace`, `resonance`, `mmpa` and `abbreviate`, and
-`zchem index` (see below). Commands that need all molecules at once (`pick`,
-`cluster`, `mcs`, `rgd`, `network`) cannot take it; the remaining line
-commands (`match`, `protonate`, `npscore`, ...) do not take it yet and
-reject it as an unknown option. `zchem --help` has the list.
+`zchem index` (see below). The [dataset](datasets.md) commands `featurize`,
+`split` and `dataset` take it too (default: one thread per CPU), and so do
+`sublib` (also one per CPU) and `conformers` (for the RMSD matrix). Commands
+that need all molecules at once (`pick`, `cluster`, `mcs`, `rgd`, `network`) cannot take it;
+the remaining line commands (`match`, `protonate`, `npscore`, `esol`,
+`rings`, `ifg`, `rascal`, `fraggle`, `sdf`, ...) do not take it and reject it
+as an unknown option. `zchem --help` has the list.
 
 The output, the standard error text and the exit status are the same for any
 N. Lines come out in input order, and a line that fails is reported at the

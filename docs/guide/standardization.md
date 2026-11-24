@@ -283,6 +283,32 @@ Dimorphite-DL is not part of RDKit; see
 [docs/other-tools-differences.md](../other-tools-differences.md) for where the
 port stands.
 
+## Hashes for registration
+
+`zchem molhash` writes RDKit's `rdMolHash` functions of each molecule as
+tab-separated columns after the input SMILES: `--function NAME[,NAME...]`
+(RDKit's names such as `HetAtomTautomer`, `Mesomer` or `ExtendedMurcko`;
+default all), `--cx` adds the enhanced stereo groups and `--header` names the
+columns. `zchem reghash` writes the registration hash of RDKit's
+`RegistrationHash`: three SHA1 columns (all layers, stereo-insensitive,
+tautomer-insensitive), or the seven layers with `--layers`; `--v2` uses the
+second version of the tautomer hash.
+
+```console
+$ zchem molhash --function HetAtomTautomer,ExtendedMurcko --header drugs.smi | head -3
+smiles	HetAtomTautomer	ExtendedMurcko	name
+CC(=O)Oc1ccccc1C(=O)O	C[C]([O])O[C]1[CH][CH][CH][CH][C]1[C]([O])[O]_1_0	*c1ccccc1*	aspirin
+Cn1cnc2c1c(=O)n(C)c(=O)n2C	CN1[CH][N][C]2[C]1[C]([O])N(C)[C]([O])N2C_0_0	*=c1c2c(ncn2*)n(*)c(=*)n1*	caffeine
+$ zchem reghash drugs.smi | head -2 | cut -f1,2
+CC(=O)Oc1ccccc1C(=O)O	3cec9246e56d9047bc05940aebb1901f2487c6a4
+Cn1cnc2c1c(=O)n(C)c(=O)n2C	9be125c332e1d0e06ad058497f593ba8b51bbde9
+$ zchem reghash --layers drugs.smi | awk -F'\t' 'NR == 1 { print NF - 2, "layers" }'
+7 layers
+```
+
+RDKit equivalent: `rdMolHash.MolHash`, `RegistrationHash.GetMolHash`
+(Zig: `zchem.molhash.hash`, `zchem.reghash.getMolLayers`).
+
 ## Standardizing a whole file
 
 All of `standardize`'s options read one SMILES per line, copy the name

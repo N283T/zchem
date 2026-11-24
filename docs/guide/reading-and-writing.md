@@ -344,6 +344,90 @@ if (zchem.inchi.available) {
 RDKit equivalent: `Chem.MolToInchi`, `Chem.MolToInchiKey`,
 `Chem.MolFromInchi`.
 
+## ChemDraw, Marvin and sequences
+
+`convert` reads and writes three more kinds of file.
+
+- **CDXML** (ChemDraw) is read only: `--in cdxml` (or the extension) gives
+  the molecules of the document in document order, with their coordinates.
+- **Marvin documents** (`mrv`) are read and written; the writer makes one
+  document per molecule, and draws a molecule without coordinates.
+- **Sequences** read peptides and nucleic acids as molecules and write them
+  back: `seq` (one letter per residue), `fasta` and `helm` (simple
+  polymers only). `--flavor N` picks the alphabet: 0 protein (the default),
+  1 protein with lower case D amino acids, 2 to 5 RNA, 6 to 9 DNA. A molecule
+  can be written as a sequence only when it was read from one.
+
+```console
+$ zchem convert acetic_acid.cdxml
+CC(=O)O
+$ echo 'CC(=O)Oc1ccccc1C(=O)O aspirin' | zchem convert --out mrv -o aspirin.mrv
+$ zchem convert aspirin.mrv
+CC(=O)Oc1ccccc1C(=O)O
+$ echo 'ACDEFG hexapeptide' | zchem convert --in seq --out helm
+PEPTIDE1{A.C.D.E.F.G}$$$$
+$ echo 'ACGU rna' | zchem convert --in seq --flavor 2 --out helm
+RNA1{R(A)P.R(C)P.R(G)P.R(U)}$$$$
+$ echo 'PEPTIDE1{A.C.D}$$$$' | zchem convert --in helm
+C[C@H](N)C(=O)N[C@@H](CS)C(=O)N[C@@H](CC(=O)O)C(=O)O
+$ printf '>x a short peptide\nACD\n' | zchem convert --in fasta
+C[C@H](N)C(=O)N[C@@H](CS)C(=O)N[C@@H](CC(=O)O)C(=O)O	x a short peptide
+$ echo 'ACDEFG hexapeptide' | zchem convert --in seq --out smi | zchem convert --out seq
+record 1: NoResidues: a sequence can only be written for a molecule read from a sequence: hexapeptide
+```
+
+The last command shows the rule: SMILES carry no residues, so there is no
+sequence to write. The FASTA writer of a molecule read from a sequence writes
+an empty header (`>`), not the name.
+
+<!-- zig: examples/zig/io_more.zig#documents -->
+```zig
+const cdxml =
+    \\<?xml version="1.0"?>
+    \\<CDXML BondLength="14.4"><page><fragment id="1">
+    \\<n id="2" p="100 100"/><n id="3" p="114 108"/>
+    \\<n id="4" p="114 92" Element="8"/><n id="5" p="128 100" Element="8"/>
+    \\<b id="6" B="2" E="3"/><b id="7" B="3" E="4" Order="2"/><b id="8" B="3" E="5"/>
+    \\</fragment></page></CDXML>
+;
+// The molecules of the document, in document order, with their names.
+var doc = try zchem.cdxml.parse(allocator, cdxml, .{});
+defer doc.deinit();
+const smiles = try zchem.writeSmiles(allocator, &doc.entries[0].mol, .{});
+defer allocator.free(smiles); // "CC(=O)O"
+
+// Marvin documents: read the same way with zchem.mrv.parse, and write one
+// molecule per document (a molecule without coordinates is drawn).
+var out: std.Io.Writer.Allocating = .init(allocator);
+defer out.deinit();
+try zchem.mrv.write(allocator, &out.writer, &doc.entries[0].mol, .{});
+var again = try zchem.mrv.parse(allocator, out.written(), .{});
+defer again.deinit();
+```
+
+<!-- zig: examples/zig/io_more.zig#sequence -->
+```zig
+// Flavor 0 is protein (1: lower case for D amino acids, 2 to 5 RNA, 6 to
+// 9 DNA); the molecule has one residue row per atom.
+var seq = try zchem.sequence.fromSequence(allocator, "ACDEFG", 0, .{});
+defer seq.deinit();
+
+const letters = try seq.toSequence(allocator); // "ACDEFG"
+defer allocator.free(letters);
+const fasta = try seq.toFasta(allocator);
+defer allocator.free(fasta);
+const helm = try seq.toHelm(allocator); // "PEPTIDE1{A.C.D.E.F.G}$$$$"
+defer allocator.free(helm);
+
+// And back from HELM.
+var from_helm = try zchem.sequence.fromHelm(allocator, helm, .{});
+defer from_helm.deinit();
+```
+
+RDKit equivalent: `Chem.MolsFromCDXMLFile`, `MolFromMrvBlock`, `MolToMrvBlock`,
+`MolFromSequence`, `MolFromFASTA`, `MolFromHELM` and `MolToSequence`,
+`MolToFASTA`, `MolToHELM`.
+
 ## Formats at a glance
 
 | Format | Read | Write | Zig | `convert` name |
@@ -358,6 +442,9 @@ RDKit equivalent: `Chem.MolToInchi`, `Chem.MolToInchiKey`,
 | DeepSMILES | yes | yes | `deepsmiles.decode`, `deepsmiles.encode` | `deepsmiles` |
 | InChI (needs `-Dinchi`) | yes | yes | `inchi.toMol`, `inchi.fromMol` | `inchi` |
 | Compact binary (storage) | yes | yes | `serialize.read`, `serialize.write` | |
+| CDXML (ChemDraw) | yes | no | `cdxml.parse` | `cdxml` |
+| Marvin (MRV) | yes | yes | `mrv.parse`, `mrv.write` | `mrv` |
+| Peptide and nucleic acid sequences, FASTA, HELM | yes | yes | `sequence.fromSequence`, `fromFasta`, `fromHelm`, `toSequence`, `toFasta`, `toHelm` | `seq`, `fasta`, `helm` |
 | CCD components (wwPDB) | yes | no | `ccd` | `ccd` |
 | Reactions (RXN, RD file, reaction SMILES) | yes | yes | `reaction_io`, `reaction_mdl` | `rxn convert` |
 
