@@ -150,6 +150,30 @@ test "cage atoms are not stereocentres" {
     try expectCanon("C1C2CC3CC1CC(C2)C3", "C1[C@H]2C[C@H]3C[C@@H]1C[C@@H](C2)C3");
 }
 
+test "a charge delocalized over equivalent aromatic atoms makes no stereocentre" {
+    // The ring carbon of a pyrazolo[1,2-a][1,2,4]triazolium (biapenem's side
+    // chain, CCD 7023 of the molhash test): its two arms differ only in which
+    // nitrogen the charge was written on, which the Kekule form decides.
+    // Either mark, either charge position, any atom order: one molecule.
+    try expectSame(&.{
+        "CC(C)SC1Cn2cnc[n+]2C1",
+        "CC(C)S[C@@H]1Cn2cnc[n+]2C1",
+        "CC(C)S[C@H]1Cn2cnc[n+]2C1",
+        "CC(C)S[C@@H]1C[n+]2cncn2C1",
+        "CC(C)S[C@H]1C[n+]2cncn2C1",
+        "C1[n+]2n(cnc2)C[C@@H]1SC(C)C",
+    });
+    try expectCanon("CC(C)SC1Cn2cnc[n+]2C1", "CC(C)S[C@@H]1Cn2cnc[n+]2C1");
+    // The CCD molecule in the atom orders that gave two canonical forms.
+    try expectSame(&.{
+        "C[C@@H]1[C@@H](NC(=C1S[C@@H]2Cn3cnc[n+]3C2)C(=O)[O-])[C@H](C=O)[C@@H](C)O",
+        "[C@H](C=O)([C@H]1[C@H](C(=C(N1)C(=O)[O-])SC1C[n+]2n(cnc2)C1)C)[C@H](O)C",
+        "C1(=C(N[C@@H]([C@H](C=O)[C@H](O)C)[C@H]1C)C([O-])=O)SC1C[n+]2n(cnc2)C1",
+    });
+    // A charge in another aromatic system still tells arms apart.
+    try expectCanon("C[C@H](Cc1ccccn1)Cc1cccc[n+]1C", "C[C@@H](Cc1cccc[n+]1C)Cc1ccccn1");
+}
+
 test "shuffled output reads back as the same molecule" {
     const inputs = [_][]const u8{
         "CC(=O)Oc1ccccc1C(=O)O",

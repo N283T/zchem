@@ -512,7 +512,7 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
     // Removing one mark can make other atoms equivalent, so repeat until
     // nothing changes.
     while (true) {
-        const class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false });
+        const class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false, .aromatic_charges = true });
         defer allocator.free(class);
         var changed = false;
         uncertain.clearRetainingCapacity();
@@ -524,7 +524,7 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
         for (mol.atoms.items, 0..) |*a, i| {
             if (a.chiral_tag == .none) continue;
             if (options.dummy_centers and a.atomic_num == 0 and mol.degree(@intCast(i)) == 3) {
-                if (plain == null) plain = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false, .stereo = false });
+                if (plain == null) plain = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false, .stereo = false, .aromatic_charges = true });
                 switch (try classifyTies(allocator, mol, info, plain.?, @intCast(i), null)) {
                     // Three distinct neighbours and nothing else: no centre.
                     .none, .symmetric => {
@@ -747,7 +747,7 @@ pub fn unspecifiedCenters(allocator: Allocator, mol: *Mol, flags: []bool) Alloca
         if (a.chiral_tag != .none or a.totalHs() > 1) continue;
         if (!isSp3(mol, conjugated, atom) or !isPotentialCenter(mol, info, conjugated, atom)) continue;
         // Ranking is the expensive part; most molecules get here rarely.
-        if (class == null) class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false });
+        if (class == null) class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false, .aromatic_charges = true });
         if (try classifyTies(allocator, mol, info, class.?, atom, null) == .none) flags[i] = true;
     }
 }
