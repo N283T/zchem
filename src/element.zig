@@ -51,6 +51,15 @@ pub fn isotopeMass(atomic_num: u8, mass_number: u16) ?f64 {
     return null;
 }
 
+pub const Isotope = data.Isotope;
+
+/// Known isotopes of an element by increasing mass number, with exact mass
+/// and natural abundance (percent).
+pub fn isotopes(atomic_num: u8) []const Isotope {
+    std.debug.assert(atomic_num <= max_atomic_num);
+    return data.isotopes[atomic_num];
+}
+
 /// Looks up an element by its case-sensitive symbol ("Cl", not "CL").
 pub fn fromSymbol(sym: []const u8) ?u8 {
     if (sym.len == 0 or sym.len > 2) return null;
@@ -101,4 +110,17 @@ test "valence lists" {
     try std.testing.expectEqualSlices(i8, &.{ 2, 4, 6 }, valences(16));
     try std.testing.expectEqual(@as(i8, 3), defaultValence(7));
     try std.testing.expectEqual(@as(i8, -1), defaultValence(26));
+}
+
+test "natural abundances" {
+    // Elements with stable isotopes (and Th, Pa, U) sum to 100 percent.
+    for (1..max_atomic_num + 1) |z| {
+        var total: f64 = 0;
+        for (isotopes(@intCast(z))) |iso| total += iso.abundance;
+        if (total != 0) try std.testing.expectApproxEqAbs(100.0, total, 0.01);
+    }
+    for (isotopes(6)) |iso| {
+        if (iso.mass_number == 12) try std.testing.expectApproxEqAbs(98.93, iso.abundance, 1e-9);
+        if (iso.mass_number == 13) try std.testing.expectApproxEqAbs(1.07, iso.abundance, 1e-9);
+    }
 }
