@@ -222,6 +222,23 @@ pub const SigFactory = struct {
     /// of pharmacophores that set each (RDKit `Gen2DFingerprint` with
     /// `useCounts`; without it the bits are the ids).
     pub fn counts(self: *const SigFactory, allocator: Allocator, mol: *Mol) Allocator.Error!fingerprint.CountFingerprint64 {
+        return self.countsWith(allocator, mol, false) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NoCoordinates => unreachable,
+        };
+    }
+
+    /// The same with the distances between the atoms taken from the
+    /// coordinates of the molecule (RDKit `Gen2DFingerprint` with
+    /// `dMat=Chem.Get3DDistanceMatrix(mol)`): the shortest distance between
+    /// the atoms of two features, in angstroms, cut to an integer before it
+    /// is put in a bin. Bins are then bins of angstroms.
+    pub fn counts3d(self: *const SigFactory, allocator: Allocator, mol: *Mol) error{ OutOfMemory, NoCoordinates }!fingerprint.CountFingerprint64 {
+        return self.countsWith(allocator, mol, true);
+    }
+
+    fn countsWith(self: *const SigFactory, allocator: Allocator, mol: *Mol, use_coords: bool) error{ OutOfMemory, NoCoordinates }!fingerprint.CountFingerprint64 {
+        const coords: ?[]const mol_mod.Coord = if (use_coords) (mol.coords orelse return error.NoCoordinates) else null;
         var arena_state = std.heap.ArenaAllocator.init(allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -237,7 +254,7 @@ pub const SigFactory = struct {
             }
         }
 
-        var distances: Distances = try .init(arena, mol);
+        var distances: Distances = try .init(arena, mol, coords);
         var codes: std.ArrayList(u64) = .empty;
         defer codes.deinit(allocator);
         var generator: Generator = .{
@@ -261,16 +278,31 @@ const Distances = struct {
     mol: *const Mol,
     rows: []?[]u32,
     queue: []AtomIdx,
+    /// Set for distances in space instead of bonds.
+    coords: ?[]const mol_mod.Coord,
 
     const unreached = std.math.maxInt(u32);
 
-    fn init(arena: Allocator, mol: *const Mol) Allocator.Error!Distances {
+    fn init(arena: Allocator, mol: *const Mol, coords: ?[]const mol_mod.Coord) Allocator.Error!Distances {
         const rows = try arena.alloc(?[]u32, mol.numAtoms());
         @memset(rows, null);
-        return .{ .arena = arena, .mol = mol, .rows = rows, .queue = try arena.alloc(AtomIdx, mol.numAtoms()) };
+        return .{ .arena = arena, .mol = mol, .rows = rows, .queue = try arena.alloc(AtomIdx, mol.numAtoms()), .coords = coords };
     }
 
-    fn get(self: *Distances, a: AtomIdx, b: AtomIdx) Allocator.Error!u32 {
+    /// The distance between two atoms: bonds on the shortest path, or
+    /// angstroms. Unreachable atoms are infinitely far.
+    fn get(self: *Distances, a: AtomIdx, b: AtomIdx) Allocator.Error!f64 {
+        if (self.coords) |c| {
+            const dx = c[a][0] - c[b][0];
+            const dy = c[a][1] - c[b][1];
+            const dz = c[a][2] - c[b][2];
+            return @sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        const nh = try self.hops(a, b);
+        return if (nh == unreached) std.math.inf(f64) else @floatFromInt(nh);
+    }
+
+    fn hops(self: *Distances, a: AtomIdx, b: AtomIdx) Allocator.Error!u32 {
         if (self.rows[a]) |row| return row[b];
         const row = try self.arena.alloc(u32, self.mol.numAtoms());
         @memset(row, unreached);
@@ -337,8 +369,8 @@ const Generator = struct {
         const pairs = [_][2]usize{ .{ 0, 1 }, .{ 0, 2 }, .{ 1, 2 } };
         const n_pairs: usize = if (combo.len == 2) 1 else 3;
         const bins = self.sig.bins;
-        const min_d = bins[0].min;
-        const max_d = bins[bins.len - 1].max;
+        const min_d: f64 = @floatFromInt(bins[0].min);
+        const max_d: f64 = @floatFromInt(bins[bins.len - 1].max);
         var dists: [3]u32 = undefined;
         for (pairs[0..n_pairs], 0..) |p, k| {
             var shortest = max_d;
@@ -346,8 +378,10 @@ const Generator = struct {
                 shortest = @min(shortest, try self.distances.get(x, y));
                 if (shortest == 0 or shortest < min_d) return;
             };
-            if (shortest >= max_d) return;
-            dists[k] = shortest;
+            // RDKit cuts the distance to an integer: 2.9 is in the bin of 2.
+            const d: u32 = @intFromFloat(shortest);
+            if (d == 0 or d < bins[0].min or shortest >= max_d) return;
+            dists[k] = d;
         }
         const bit = self.sig.bitIndex(combo, dists[0..n_pairs]) orelse return;
         try self.codes.append(self.allocator, bit);
@@ -487,6 +521,35 @@ test "fingerprints agree with RDKit" {
     var b = try base(testing.allocator);
     defer b.deinit();
     try expectCounts(&b, "OCC(=O)c1ccccc1N", &.{ .{ 1, 1 }, .{ 4, 2 }, .{ 7, 2 }, .{ 8, 1 }, .{ 10, 2 }, .{ 13, 2 }, .{ 27, 1 }, .{ 28, 1 }, .{ 47, 1 }, .{ 49, 2 }, .{ 51, 1 }, .{ 52, 1 }, .{ 148, 1 }, .{ 178, 1 }, .{ 202, 1 }, .{ 229, 1 }, .{ 363, 1 }, .{ 364, 1 }, .{ 366, 1 }, .{ 527, 1 }, .{ 553, 2 }, .{ 562, 1 }, .{ 579, 1 }, .{ 580, 1 }, .{ 588, 1 }, .{ 1280, 1 }, .{ 1885, 1 }, .{ 1911, 1 } });
+}
+
+// Gen2DFingerprint(mol, factory, dMat=Chem.Get3DDistanceMatrix(mol)) of
+// RDKit 2026.09.2 on the first conformer of `testdata/conformers_3d.sdf`
+// (hydrogens kept), useCounts.
+test "3D fingerprints agree with RDKit" {
+    var input = std.Io.Reader.fixed(@embedFile("testdata/conformers_3d.sdf"));
+    var reader = @import("sdf.zig").Reader.init(testing.allocator, &input, .{ .remove_hs = false });
+    defer reader.deinit();
+    var record = (try reader.next()).?;
+    defer record.deinit();
+    var sig = try gobbi(testing.allocator);
+    defer sig.deinit();
+    var fp = try sig.counts3d(testing.allocator, &record.mol);
+    defer fp.deinit();
+    const expected = [_][2]u64{ .{ 14, 1 }, .{ 21, 1 }, .{ 28, 1 }, .{ 112, 1 }, .{ 113, 1 }, .{ 119, 1 }, .{ 147, 2 }, .{ 148, 1 }, .{ 154, 3 }, .{ 155, 1 }, .{ 182, 1 }, .{ 23465, 1 }, .{ 23796, 1 }, .{ 28430, 1 }, .{ 28723, 1 }, .{ 28761, 1 }, .{ 30085, 1 } };
+    try testing.expectEqual(expected.len, fp.items.len);
+    for (expected, fp.items) |want, got| {
+        try testing.expectEqual(want[0], got.code);
+        try testing.expectEqual(want[1], got.count);
+    }
+}
+
+test "3D fingerprints need coordinates" {
+    var sig = try gobbi(testing.allocator);
+    defer sig.deinit();
+    var m = try parseSmiles(testing.allocator, "CCO", .{});
+    defer m.deinit();
+    try testing.expectError(error.NoCoordinates, sig.counts3d(testing.allocator, &m));
 }
 
 test "orderTriangle follows RDKit" {
