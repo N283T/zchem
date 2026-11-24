@@ -51,7 +51,9 @@ and excerpts); read the diff afterwards.
   `--features`, `--chirality`). A line command whose handler is stateless
   declares `const thread_safe = true` and is listed in
   `Cli.threaded_commands` (then `--threads` works; the commands in
-  `src/cli_*.zig` use the same loop through `src/cli_lines.zig`); a
+  `src/cli_*.zig` use the same loop through `src/cli_lines.zig`; commands
+  that hold their input in memory, or fold molecules into a summary, use
+  `src/cli_batch.zig`'s `Runner`); a
   command that writes records is listed in `Cli.file_output_commands` (then `-o` works)
 - `src/cli_help.zig` — the help texts: `commands`, one entry per command
   (`name`, `group`, `synopsis`, one-line `summary`, `text` as a multi-line

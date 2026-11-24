@@ -45,8 +45,17 @@ pub const Command = struct {
     grid_weights: std.ArrayList([]const zchem.svg.AtomHighlight) = .empty,
     /// Owns what the grid keeps of weights: the highlights and their colours.
     grid_store: ?std.heap.ArenaAllocator = null,
-    aligned: usize = 0,
-    unmatched: usize = 0,
+    /// Counted for the closing message; atomic, since `moleculeShared`
+    /// runs on several threads (see `count`).
+    aligned: std.atomic.Value(usize) = .init(0),
+    unmatched: std.atomic.Value(usize) = .init(0),
+
+    fn count(self: *const Command, comptime which: enum { aligned, unmatched }) void {
+        // The counters are the only state `moleculeShared` changes: atomic,
+        // and only read by `finish` once the molecules are done.
+        const counter = @constCast(&@field(self, @tagName(which)));
+        _ = counter.fetchAdd(1, .monotonic);
+    }
 
     /// What molecules are drawn on top of.
     const Template = union(enum) {
@@ -97,6 +106,9 @@ pub const Command = struct {
             var m = parsed;
             _ = try zchem.depict.compute2DCoords(self.gpa, &m, .{});
             if (self.straighten) _ = zchem.depict_align.straighten(&m);
+            // Filled now, so that the threads of `moleculeShared` only
+            // read the template.
+            _ = try m.ringInfo();
             self.template = .{ .mol = m };
             return true;
         } else |_| {}
@@ -105,75 +117,133 @@ pub const Command = struct {
         return true;
     }
 
+    /// Sets up what the molecules share; call once the options are read
+    /// (and the template set), before the first molecule.
+    pub fn prepare(self: *Command) !void {
+        if (self.weights == .crippen and self.crippen == null) self.crippen = try zchem.crippen.Model.init(self.gpa);
+    }
+
+    /// Whether `moleculeShared` can draw the molecules, on any number of
+    /// threads: not when molecules depend on the ones before them (a grid,
+    /// a SMARTS template, which takes its layout from the first molecule
+    /// that matches).
+    pub fn threadSafe(self: *const Command) bool {
+        if (self.grid_columns != null) return false;
+        if (self.template) |t| if (t == .pattern) return false;
+        return true;
+    }
+
     /// Gives `m` coordinates: its own depiction, or one that follows the
-    /// template where the molecule contains it.
-    fn depict(self: *Command, allocator: Allocator, m: *Mol) !void {
-        if (self.template) |*template| {
-            switch (template.*) {
-                .mol => |*ref| {
-                    if (try zchem.depict_align.matchStructure(allocator, m, ref)) |pairs| {
-                        defer allocator.free(pairs);
-                        const report = try zchem.depict_align.generateMatching(allocator, m, ref, pairs, .{});
-                        // The reference may show a double bond in the core
-                        // the other way round than this molecule has it.
-                        if (report.undrawn_double_bonds == 0) {
-                            self.aligned += 1;
-                            return;
-                        }
-                    }
-                    self.unmatched += 1;
-                },
-                .pattern => |*p| {
-                    if (try zchem.depict_align.matchQuery(allocator, m, &p.query)) |pairs| {
-                        defer allocator.free(pairs);
-                        if (p.ref) |*ref| {
-                            // Pair every atom with the atom of the first
-                            // match that stands for the same pattern atom.
-                            for (pairs) |*pair| pair.ref = p.ref_atoms[pair.ref];
-                            const report = try zchem.depict_align.generateMatching(allocator, m, ref, pairs, .{});
-                            if (report.undrawn_double_bonds == 0) {
-                                self.aligned += 1;
-                                return;
-                            }
-                            self.unmatched += 1;
-                            _ = try zchem.depict.compute2DCoords(allocator, m, .{});
-                            if (self.straighten) _ = zchem.depict_align.straighten(m);
-                            return;
-                        }
-                        // The first match: draw it plainly and keep it.
-                        _ = try zchem.depict.compute2DCoords(allocator, m, .{});
-                        if (self.straighten) _ = zchem.depict_align.straighten(m);
-                        p.ref = try m.clone(self.gpa);
-                        p.ref_atoms = try self.gpa.alloc(zchem.AtomIdx, pairs.len);
-                        for (pairs, p.ref_atoms) |pair, *atom| atom.* = pair.atom;
-                        self.aligned += 1;
+    /// template (a molecule) where the molecule contains it.
+    fn depict(self: *const Command, allocator: Allocator, m: *Mol) !void {
+        if (self.template) |*template| switch (template.*) {
+            .mol => |*ref| {
+                if (try zchem.depict_align.matchStructure(allocator, m, ref)) |pairs| {
+                    defer allocator.free(pairs);
+                    const report = try zchem.depict_align.generateMatching(allocator, m, ref, pairs, .{});
+                    // The reference may show a double bond in the core
+                    // the other way round than this molecule has it.
+                    if (report.undrawn_double_bonds == 0) {
+                        self.count(.aligned);
                         return;
                     }
-                    self.unmatched += 1;
-                },
-            }
-        }
+                }
+                self.count(.unmatched);
+            },
+            .pattern => unreachable, // `depictPattern`
+        };
         _ = try zchem.depict.compute2DCoords(allocator, m, .{});
         if (self.straighten) _ = zchem.depict_align.straighten(m);
     }
 
-    /// Handles one molecule; `name` is the text after its SMILES.
-    pub fn molecule(self: *Command, allocator: Allocator, m: *Mol, name: []const u8, out: *Io.Writer) !void {
+    /// `depict` with a SMARTS template, which takes its coordinates from
+    /// the first molecule that matches it.
+    fn depictPattern(self: *Command, allocator: Allocator, m: *Mol, p: anytype) !void {
+        if (try zchem.depict_align.matchQuery(allocator, m, &p.query)) |pairs| {
+            defer allocator.free(pairs);
+            if (p.ref) |*ref| {
+                // Pair every atom with the atom of the first match that
+                // stands for the same pattern atom.
+                for (pairs) |*pair| pair.ref = p.ref_atoms[pair.ref];
+                const report = try zchem.depict_align.generateMatching(allocator, m, ref, pairs, .{});
+                if (report.undrawn_double_bonds == 0) {
+                    self.count(.aligned);
+                    return;
+                }
+                self.count(.unmatched);
+                _ = try zchem.depict.compute2DCoords(allocator, m, .{});
+                if (self.straighten) _ = zchem.depict_align.straighten(m);
+                return;
+            }
+            // The first match: draw it plainly and keep it.
+            _ = try zchem.depict.compute2DCoords(allocator, m, .{});
+            if (self.straighten) _ = zchem.depict_align.straighten(m);
+            p.ref = try m.clone(self.gpa);
+            p.ref_atoms = try self.gpa.alloc(zchem.AtomIdx, pairs.len);
+            for (pairs, p.ref_atoms) |pair, *atom| atom.* = pair.atom;
+            self.count(.aligned);
+            return;
+        }
+        self.count(.unmatched);
+        _ = try zchem.depict.compute2DCoords(allocator, m, .{});
+        if (self.straighten) _ = zchem.depict_align.straighten(m);
+    }
+
+    /// Handles one molecule; `name` is the text after its SMILES, and
+    /// messages about it go to `log`.
+    pub fn molecule(self: *Command, allocator: Allocator, m: *Mol, name: []const u8, out: *Io.Writer, log: *Io.Writer) !void {
+        if (self.threadSafe()) return self.moleculeShared(allocator, m, name, out, log);
+        if (self.reaction != null) return;
+        if (self.template) |*template| switch (template.*) {
+            .pattern => |*p| try self.depictPattern(allocator, m, p),
+            .mol => try self.depict(allocator, m),
+        } else if (self.straighten or self.molfile) try self.depict(allocator, m);
+        if (self.molfile) return writeMolfile(allocator, m, name, out, log);
+
+        const options = try self.drawOptions(allocator, m, name);
+        if (self.grid_columns == null) return out.writeAll(try zchem.svg.write(allocator, m, options));
+
+        const copy = try self.gpa.create(Mol);
+        errdefer self.gpa.destroy(copy);
+        copy.* = try m.clone(self.gpa);
+        errdefer copy.deinit();
+        const legend = try self.gpa.dupe(u8, options.legend orelse "");
+        errdefer self.gpa.free(legend);
+        const marked = try self.gpa.dupe(zchem.AtomIdx, options.highlight_atoms);
+        errdefer self.gpa.free(marked);
+        try self.grid_mols.append(self.gpa, copy);
+        try self.grid_legends.append(self.gpa, legend);
+        try self.grid_highlights.append(self.gpa, marked);
+        if (self.grid_store == null) self.grid_store = std.heap.ArenaAllocator.init(self.gpa);
+        const store = self.grid_store.?.allocator();
+        const kept = try store.alloc(zchem.svg.AtomHighlight, options.atom_highlights.len);
+        for (options.atom_highlights, kept) |h, *k| k.* = .{ .atom = h.atom, .color = if (h.color) |c| try store.dupe(u8, c) else null, .radius = h.radius };
+        try self.grid_weights.append(self.gpa, kept);
+    }
+
+    /// `molecule` for a command that is `threadSafe`: reads the command
+    /// only, so it can run on several threads at once.
+    pub fn moleculeShared(self: *const Command, allocator: Allocator, m: *Mol, name: []const u8, out: *Io.Writer, log: *Io.Writer) !void {
+        std.debug.assert(self.threadSafe());
         if (self.reaction != null) return;
         // Coordinates only when something asks for a particular layout;
         // otherwise the drawing lays the molecule out by itself.
         if (self.template != null or self.straighten or self.molfile) try self.depict(allocator, m);
+        if (self.molfile) return writeMolfile(allocator, m, name, out, log);
+        try out.writeAll(try zchem.svg.write(allocator, m, try self.drawOptions(allocator, m, name)));
+    }
 
-        if (self.molfile) {
-            var writer = zchem.SdfWriter.init(allocator, out);
-            writer.generate_coords = false;
-            writer.write(m, name, &.{}) catch |err| switch (err) {
-                error.UnsupportedBondOrder => try self.warn.print("{s}: bond order has no Molfile equivalent\n", .{name}),
-                else => return err,
-            };
-            return;
-        }
+    fn writeMolfile(allocator: Allocator, m: *Mol, name: []const u8, out: *Io.Writer, log: *Io.Writer) !void {
+        var writer = zchem.SdfWriter.init(allocator, out);
+        writer.generate_coords = false;
+        writer.write(m, name, &.{}) catch |err| switch (err) {
+            error.UnsupportedBondOrder => try log.print("{s}: bond order has no Molfile equivalent\n", .{name}),
+            else => return err,
+        };
+    }
 
+    /// The drawing options of one molecule: legend, highlights, weights.
+    fn drawOptions(self: *const Command, allocator: Allocator, m: *Mol, name: []const u8) !zchem.svg.Options {
         var options = self.options;
         if (self.legend and name.len > 0) options.legend = name;
         if (self.highlight) |*query| {
@@ -182,35 +252,14 @@ pub const Command = struct {
             options.highlight_atoms = matches.atoms;
         }
         if (self.weights) |kind| options.atom_highlights = try self.weightHighlights(allocator, m, kind);
-
-        if (self.grid_columns != null) {
-            const copy = try self.gpa.create(Mol);
-            errdefer self.gpa.destroy(copy);
-            copy.* = try m.clone(self.gpa);
-            errdefer copy.deinit();
-            const legend = try self.gpa.dupe(u8, options.legend orelse "");
-            errdefer self.gpa.free(legend);
-            const marked = try self.gpa.dupe(zchem.AtomIdx, options.highlight_atoms);
-            errdefer self.gpa.free(marked);
-            try self.grid_mols.append(self.gpa, copy);
-            try self.grid_legends.append(self.gpa, legend);
-            try self.grid_highlights.append(self.gpa, marked);
-            if (self.grid_store == null) self.grid_store = std.heap.ArenaAllocator.init(self.gpa);
-            const store = self.grid_store.?.allocator();
-            const kept = try store.alloc(zchem.svg.AtomHighlight, options.atom_highlights.len);
-            for (options.atom_highlights, kept) |h, *k| k.* = .{ .atom = h.atom, .color = if (h.color) |c| try store.dupe(u8, c) else null, .radius = h.radius };
-            try self.grid_weights.append(self.gpa, kept);
-            return;
-        }
-        try out.writeAll(try zchem.svg.write(allocator, m, options));
+        return options;
     }
 
-    fn weightHighlights(self: *Command, allocator: Allocator, m: *Mol, kind: Weights) ![]const zchem.svg.AtomHighlight {
+    fn weightHighlights(self: *const Command, allocator: Allocator, m: *Mol, kind: Weights) ![]const zchem.svg.AtomHighlight {
         const n = m.numAtoms();
         const values = try allocator.alloc(f64, n);
         switch (kind) {
             .crippen => {
-                if (self.crippen == null) self.crippen = try zchem.crippen.Model.init(self.gpa);
                 const mr = try allocator.alloc(f64, n);
                 try self.crippen.?.atomContribs(allocator, m, values, mr);
             },
@@ -240,9 +289,10 @@ pub const Command = struct {
             try out.writeAll(svg);
             self.freeGrid();
         }
-        if (self.align_to != null and self.unmatched > 0) {
+        const unmatched = self.unmatched.load(.monotonic);
+        if (self.align_to != null and unmatched > 0) {
             try self.warn.print("zchem depict: {d} of {d} molecules do not contain the template, or show a core double bond the other way round, and keep their own layout\n", .{
-                self.unmatched, self.unmatched + self.aligned,
+                unmatched, unmatched + self.aligned.load(.monotonic),
             });
         }
     }

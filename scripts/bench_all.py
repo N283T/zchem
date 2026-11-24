@@ -453,7 +453,7 @@ def operations() -> list[Op]:
             2000,
             lambda f: ["depict", f],
             rd_depict,
-            False,
+            True,
             rd_timed="parse, `MolDraw2DSVG(300,300)` draw (computes 2D coordinates), `GetDrawingText`",
         ),
         Op(
@@ -462,7 +462,7 @@ def operations() -> list[Op]:
             300,
             lambda f: ["embed", "-o", "/dev/null", f],
             rd_embed,
-            False,
+            True,
             rd_timed="parse, `AddHs`, ETKDGv3 (seed 42), `UFFOptimizeMolecule(maxIters=1000)`",
             note="zchem's default torsion preferences are its own, not ETKDG's experimental tables",
         ),

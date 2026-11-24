@@ -83,7 +83,11 @@ pub fn loadCore(gpa: Allocator, io: Io, path: []const u8, smarts: ?[]const u8, s
 /// each), else the reference as a substructure of the molecule
 /// (`AllChem.ConstrainedEmbed`), else their maximum common substructure
 /// (complete rings only). Null when nothing corresponds.
-pub fn coordMap(core: *Core, allocator: Allocator, mol: *Mol) Allocator.Error!?[]embed.CoordConstraint {
+pub fn coordMap(shared: *const Core, allocator: Allocator, mol: *Mol) Allocator.Error!?[]embed.CoordConstraint {
+    // The core is shared by the `--threads` workers, and matching fills a
+    // molecule's ring cache: work on a copy of its molecule.
+    var core: Core = .{ .mol = try shared.mol.clone(allocator), .query = shared.query, .ref_match = shared.ref_match };
+    defer core.mol.deinit();
     var pairs: std.ArrayList(embed.CorePair) = .empty;
     defer pairs.deinit(allocator);
     if (core.query) |*q| {

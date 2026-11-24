@@ -157,8 +157,10 @@ const overview_rules =
     \\Commands that need all molecules at once (pick, cluster, mcs, rgd,
     \\network) cannot split the lines over threads and have no --threads;
     \\index build, sublib build and the dataset commands have their own.
-    \\The other line commands (efficiency, rings, ifg, scaffold-tree, formula,
-    \\...) run on one thread.
+    \\scaffold-tree --tree and ifg --table take it and fold the molecules into
+    \\their summary in input order; convert, depict, rascal, fraggle, formula
+    \\and adducts take it with the limits their help gives. Commands without
+    \\--threads in their help run on one thread.
     \\
     \\Option for depict, embed, uff, mmff, addhs, orient, setgeom and align
     \\(convert, conformers and the other writers of files have it too):
@@ -281,6 +283,10 @@ pub const commands = [_]Entry{
         \\  --v3000         Write V3000 Molfiles even where V2000 would do
         \\  --no-coords     Do not draw molecules that have no coordinates
         \\  --no-isomeric, --no-canonical, --no-sanitize, --cx   As for canon
+        \\  --threads N     Process lines on N threads (0: one per CPU; default
+        \\                  1) when the input is SMILES, InChI or SELFIES and the
+        \\                  output is not JSON; other conversions run on one
+        \\                  thread. The output is the same for any N
         \\
         \\SMILES lines are "SMILES NAME"; the name becomes the Molfile title and
         \\back. SD data fields are kept from SD to SD and dropped otherwise.
@@ -1326,6 +1332,10 @@ pub const commands = [_]Entry{
         \\  --reaction TEXT     Draw a reaction (reactants>agents>products, SMILES
         \\                      or SMARTS whose atoms are valid SMILES); no input is
         \\                      read. --maps writes the atom maps
+        \\
+        \\--threads draws the molecules on several threads, except with --grid
+        \\or a SMARTS --align-to template, where a molecule depends on the ones
+        \\before it: those run on one thread.
         \\
         ,
     },

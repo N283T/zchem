@@ -30,15 +30,22 @@ default is 1. The commands that take it are `canon`, `desc`, `mordred` (2D),
 `filter`, `features`, `rules`, `sascore`, `tautomers`, `brics`, `recap`,
 `stereoisomers`, `replace`, `resonance`, `mmpa`, `abbreviate`, `match`
 (also with `--query-mol`), `protonate`, `selfies`, `deepsmiles`, `inchi`,
-`npscore`, `esol`, `complexity` and `rules --all`, and `zchem index` (see
-below). The [dataset](datasets.md) commands `featurize`, `split` and
-`dataset` take it too (default: one thread per CPU), and so do `sublib`
-(also one per CPU) and `conformers` (for the RMSD matrix). Commands that
-need all molecules at once (`pick`, `cluster`, `mcs`, `rgd`, `network`)
-cannot take it; the remaining line commands (`efficiency`, `rings`, `ifg`,
-`scaffold-tree`, `rascal`, `fraggle`, `sdf`, ...) do not take it yet and
-reject it as an unknown option. `zchem COMMAND --help` lists it for the
-commands that take it.
+`npscore`, `esol`, `complexity`, `efficiency`, `rules --all`, `embed`,
+`depict`, `scaffold-tree`, `rings`, `ifg`, `rascal`, `fraggle`, `formula`,
+`adducts` and `convert`, and `zchem index` (see below). `scaffold-tree
+--tree` and `ifg --table` work out each molecule on the threads and fold
+them into the summary in input order. Some options keep a command on one
+thread, since a molecule then depends on the ones before it: `depict
+--grid` and a SMARTS `--align-to` template, and `convert` from anything but
+SMILES, InChI or SELFIES lines, or to JSON. `rascal` gives the same output
+for any N unless a search reaches its `--time-limit`, which depends on the
+machine's load anyway. The [dataset](datasets.md) commands `featurize`,
+`split` and `dataset` take it too (default: one thread per CPU), and so do
+`sublib` (also one per CPU) and `conformers` (for the RMSD matrix).
+Commands that need all molecules at once (`pick`, `cluster`, `mcs`, `rgd`,
+`network`) cannot take it; the remaining line commands (`sdf`, `smarts`,
+`graph`, `uff`, `mmff`, ...) do not take it yet and reject it as an unknown
+option. `zchem COMMAND --help` lists it for the commands that take it.
 
 The output, the standard error text and the exit status are the same for any
 N. Lines come out in input order, and a line that fails is reported at the

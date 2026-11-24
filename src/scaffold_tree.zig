@@ -732,6 +732,12 @@ pub const ScaffoldTree = struct {
     pub fn add(self: *ScaffoldTree, mol: *Mol) Error!?u32 {
         const chain = try treeWith(self.allocator, mol, self.options);
         defer freeScaffolds(self.allocator, chain);
+        return self.addChain(chain);
+    }
+
+    /// Adds a chain computed by `treeWith` with the tree's options (for
+    /// instance on another thread); the tree copies what it keeps.
+    pub fn addChain(self: *ScaffoldTree, chain: []const Scaffold) Allocator.Error!?u32 {
         if (chain.len == 0) {
             self.n_acyclic += 1;
             return null;

@@ -7,16 +7,19 @@ const Allocator = std.mem.Allocator;
 const zchem = @import("zchem");
 
 const scaffold_tree = zchem.scaffold_tree;
+const Runner = @import("cli_batch.zig").Runner;
 
 pub const usage_text =
     \\Usage:
-    \\  zchem scaffold-tree [--tree] [--rule7] [--smiles-dialect D] [FILE.smi]
-    \\  zchem rings [--pucker] [--smiles-dialect D] [FILE]
-    \\  zchem ifg [--table] [--smiles-dialect D] [FILE.smi]
+    \\  zchem scaffold-tree [--tree] [--rule7] [--smiles-dialect D] [--threads N] [FILE.smi]
+    \\  zchem rings [--pucker] [--smiles-dialect D] [--threads N] [FILE]
+    \\  zchem ifg [--table] [--smiles-dialect D] [--threads N] [FILE.smi]
     \\
     \\Input is one SMILES per line, the text after it is the name ("-" or no
     \\file: standard input). Lines that do not parse are reported on standard
-    \\error and left out (exit status 2).
+    \\error and left out (exit status 2). --threads N processes the molecules
+    \\on N threads (0: one per CPU; default 1); the output is the same for
+    \\any N.
     \\
     \\scaffold-tree writes one line per molecule with a ring, tab-separated:
     \\name, number of levels, the scaffolds from the molecule's Murcko scaffold
@@ -66,6 +69,11 @@ const Args = struct {
         return self.args[self.next];
     }
 
+    fn threads(self: *Args, option: []const u8) Error!usize {
+        const text = try self.value(option);
+        return std.fmt.parseInt(usize, text, 10) catch self.fail("invalid number of threads '{s}'", .{text});
+    }
+
     fn dialect(self: *Args, option: []const u8) Error!zchem.smiles_parser.Dialect {
         const text = try self.value(option);
         return std.meta.stringToEnum(zchem.smiles_parser.Dialect, text) orelse
@@ -89,13 +97,36 @@ fn readInput(init: std.process.Init, path: ?[]const u8, a: *Args) ![]u8 {
     return reader.interface.allocRemaining(init.gpa, .unlimited);
 }
 
-const Line = struct { smiles: []const u8, name: []const u8 };
+/// One molecule of the input: `number` counts molecules from 1, leaving
+/// out blank lines and `#` comments.
+const Line = struct { smiles: []const u8, name: []const u8, number: usize = 0 };
 
 fn splitLine(raw: []const u8) ?Line {
     const line = std.mem.trim(u8, raw, " \t\r");
     if (line.len == 0 or line[0] == '#') return null;
     const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
     return .{ .smiles = line[0..end], .name = std.mem.trim(u8, line[end..], " \t") };
+}
+
+/// The molecules of `text`, numbered; a pre-pass, so that the numbers are
+/// known before the molecules go to the threads.
+fn collectLines(gpa: Allocator, text: []const u8) ![]Line {
+    var list: std.ArrayList(Line) = .empty;
+    errdefer list.deinit(gpa);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        var line = splitLine(raw) orelse continue;
+        line.number = list.items.len + 1;
+        try list.append(gpa, line);
+    }
+    return list.toOwnedSlice(gpa);
+}
+
+fn parseLine(allocator: Allocator, line: Line, dialect: zchem.smiles_parser.Dialect, log: *Io.Writer) !?zchem.Mol {
+    return zchem.parseSmiles(allocator, line.smiles, .{ .smiles_dialect = dialect }) catch |err| {
+        try log.print("molecule {d}: {t}: {s}\n", .{ line.number, err, line.smiles });
+        return null;
+    };
 }
 
 /// The name column: the name given, or the line number.
@@ -129,12 +160,59 @@ fn ruleCode(rule: scaffold_tree.Rule) []const u8 {
     };
 }
 
+const TreeJob = struct {
+    lines: []const Line,
+    options: scaffold_tree.Options,
+    dialect: zchem.smiles_parser.Dialect,
+    /// `--tree`: the chain of each molecule, folded into `whole` in input
+    /// order by `after`.
+    whole: ?*scaffold_tree.ScaffoldTree,
+    chains: []?[]scaffold_tree.Scaffold,
+
+    fn body(job: *const TreeJob, worker: *zchem.parallel.Worker, i: usize, out: *Io.Writer, log: *Io.Writer) !bool {
+        const line = job.lines[i];
+        var mol = (try parseLine(worker.scratch(), line, job.dialect, log)) orelse return false;
+        // A chain for the tree lives until `after` has added it.
+        const allocator = if (job.whole != null) worker.allocator() else worker.scratch();
+        const chain = scaffold_tree.treeWith(allocator, &mol, job.options) catch |err| {
+            try log.print("molecule {d}: {t}: {s}\n", .{ line.number, err, line.smiles });
+            return false;
+        };
+        if (job.whole != null) {
+            job.chains[i] = chain;
+            return true;
+        }
+        if (chain.len == 0) return true;
+        try writeName(out, line.name, line.number);
+        try out.print("\t{d}\t", .{chain.len});
+        for (chain, 0..) |s, k| {
+            if (k > 0) try out.writeByte(' ');
+            try out.writeAll(s.smiles);
+        }
+        try out.writeByte('\t');
+        if (chain.len == 1) try out.writeByte('-');
+        for (chain[1..], 0..) |s, k| {
+            if (k > 0) try out.writeByte(' ');
+            try out.writeAll(ruleCode(s.rule));
+        }
+        try out.writeByte('\n');
+        return true;
+    }
+
+    pub fn after(job: *const TreeJob, i: usize) !void {
+        const whole = job.whole orelse return;
+        if (job.chains[i]) |chain| _ = try whole.addChain(chain);
+        job.chains[i] = null;
+    }
+};
+
 fn scaffoldTreeCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
     const gpa = init.gpa;
     var path: ?[]const u8 = null;
     var tree_mode = false;
     var options: scaffold_tree.Options = .{};
     var dialect: zchem.smiles_parser.Dialect = .opensmiles;
+    var threads: usize = 1;
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
@@ -144,6 +222,8 @@ fn scaffoldTreeCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
             options.rule7 = true;
         } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
             dialect = try a.dialect(arg);
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            threads = try a.threads(arg);
         } else if (arg.len > 1 and arg[0] == '-') {
             return a.fail("unknown option '{s}'", .{arg});
         } else {
@@ -152,49 +232,24 @@ fn scaffoldTreeCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
     }
     const text = try readInput(init, path, a);
     defer gpa.free(text);
+    const lines = try collectLines(gpa, text);
+    defer gpa.free(lines);
 
-    var failures: usize = 0;
     var whole = scaffold_tree.ScaffoldTree.init(gpa, options);
     defer whole.deinit();
-    var number: usize = 0;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        const line = splitLine(raw) orelse continue;
-        number += 1;
-        var mol = zchem.parseSmiles(gpa, line.smiles, .{ .smiles_dialect = dialect }) catch |err| {
-            failures += 1;
-            try a.stderr.print("molecule {d}: {t}: {s}\n", .{ number, err, line.smiles });
-            continue;
-        };
-        defer mol.deinit();
-        if (tree_mode) {
-            _ = whole.add(&mol) catch |err| {
-                failures += 1;
-                try a.stderr.print("molecule {d}: {t}: {s}\n", .{ number, err, line.smiles });
-            };
-            continue;
-        }
-        const chain = scaffold_tree.treeWith(gpa, &mol, options) catch |err| {
-            failures += 1;
-            try a.stderr.print("molecule {d}: {t}: {s}\n", .{ number, err, line.smiles });
-            continue;
-        };
-        defer scaffold_tree.freeScaffolds(gpa, chain);
-        if (chain.len == 0) continue;
-        try writeName(out, line.name, number);
-        try out.print("\t{d}\t", .{chain.len});
-        for (chain, 0..) |s, i| {
-            if (i > 0) try out.writeByte(' ');
-            try out.writeAll(s.smiles);
-        }
-        try out.writeByte('\t');
-        if (chain.len == 1) try out.writeByte('-');
-        for (chain[1..], 0..) |s, i| {
-            if (i > 0) try out.writeByte(' ');
-            try out.writeAll(ruleCode(s.rule));
-        }
-        try out.writeByte('\n');
-    }
+    const chains = try gpa.alloc(?[]scaffold_tree.Scaffold, if (tree_mode) lines.len else 0);
+    defer gpa.free(chains);
+    @memset(chains, null);
+    var runner = try Runner.init(gpa, init.io, threads);
+    defer runner.deinit();
+    const job: TreeJob = .{
+        .lines = lines,
+        .options = options,
+        .dialect = dialect,
+        .whole = if (tree_mode) &whole else null,
+        .chains = chains,
+    };
+    const failures = try runner.run(lines.len, out, a.stderr, &job, TreeJob.body);
     if (tree_mode) {
         try out.writeAll("id\tparent\trings\trule\tmolecules\tdirect\tsmiles\n");
         for (whole.nodes.items, 0..) |n, i| {
@@ -228,11 +283,14 @@ fn ringsCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
     var path: ?[]const u8 = null;
     var with_pucker = false;
     var dialect: zchem.smiles_parser.Dialect = .opensmiles;
+    var threads: usize = 1;
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
         if (std.mem.eql(u8, arg, "--pucker")) {
             with_pucker = true;
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            threads = try a.threads(arg);
         } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
             dialect = try a.dialect(arg);
         } else if (arg.len > 1 and arg[0] == '-') {
@@ -247,6 +305,8 @@ fn ringsCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
         try out.writeAll("name\tsystem\trings\tkind\tatoms\tfusion_atoms\tfusion_bonds\tlargest_ring\taromatic\theteroaromatic\thetero_atoms\tsmiles\n");
     }
     var failures: usize = 0;
+    var runner = try Runner.init(gpa, io, threads);
+    defer runner.deinit();
 
     if (with_pucker or isSdPath(path)) {
         var file: Io.File = .stdin();
@@ -261,41 +321,96 @@ fn ringsCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
         var reader = file.readerStreaming(io, buffer);
         var sd = zchem.SdfReader.init(gpa, &reader.interface, .{});
         defer sd.deinit();
+        // Records are read ahead a chunk at a time on this thread, then
+        // analysed on the workers.
+        var records: std.ArrayList(RingRecord) = .empty;
+        defer {
+            freeRecords(&records);
+            records.deinit(gpa);
+        }
         var number: usize = 0;
-        while (true) {
-            var record = sd.next() catch |err| switch (err) {
-                error.ReadFailed, error.StreamTooLong => return a.fail("cannot read the file: {t}", .{err}),
-                else => {
-                    number += 1;
-                    failures += 1;
-                    try a.stderr.print("record {d}: {t}\n", .{ number, err });
-                    continue;
-                },
-            } orelse break;
-            defer record.deinit();
-            number += 1;
-            try ringRows(gpa, out, a.stderr, &record.mol, record.name, number, with_pucker, &failures);
+        var at_end = false;
+        while (!at_end) {
+            var read_error: ?anyerror = null;
+            fill: while (records.items.len < runner.chunkSize()) {
+                const record = sd.next() catch |err| switch (err) {
+                    error.ReadFailed, error.StreamTooLong => {
+                        read_error = err;
+                        at_end = true;
+                        break :fill;
+                    },
+                    else => {
+                        number += 1;
+                        try records.append(gpa, .{ .record = null, .err = err, .number = number });
+                        continue :fill;
+                    },
+                } orelse {
+                    at_end = true;
+                    break :fill;
+                };
+                number += 1;
+                records.append(gpa, .{ .record = record, .number = number }) catch |err| {
+                    var r = record;
+                    r.deinit();
+                    return err;
+                };
+            }
+            const job: RingsJob = .{ .records = records.items, .sd = true, .with_pucker = with_pucker, .dialect = dialect };
+            failures += try runner.run(records.items.len, out, a.stderr, &job, RingsJob.body);
+            freeRecords(&records);
+            if (read_error) |err| return a.fail("cannot read the file: {t}", .{err});
         }
         return if (failures > 0) 2 else 0;
     }
 
     const text = try readInput(init, path, a);
     defer gpa.free(text);
-    var number: usize = 0;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        const line = splitLine(raw) orelse continue;
-        number += 1;
-        var mol = zchem.parseSmiles(gpa, line.smiles, .{ .smiles_dialect = dialect }) catch |err| {
-            failures += 1;
-            try a.stderr.print("molecule {d}: {t}: {s}\n", .{ number, err, line.smiles });
-            continue;
-        };
-        defer mol.deinit();
-        try ringRows(gpa, out, a.stderr, &mol, line.name, number, false, &failures);
-    }
+    const lines = try collectLines(gpa, text);
+    defer gpa.free(lines);
+    const job: RingsJob = .{ .lines = lines, .with_pucker = false, .dialect = dialect };
+    failures += try runner.run(lines.len, out, a.stderr, &job, RingsJob.body);
     return if (failures > 0) 2 else 0;
 }
+
+const RingRecord = struct {
+    record: ?zchem.SdfRecord,
+    /// Why the record could not be read.
+    err: ?anyerror = null,
+    number: usize,
+};
+
+fn freeRecords(records: *std.ArrayList(RingRecord)) void {
+    for (records.items) |*r| if (r.record) |*rec| rec.deinit();
+    records.clearRetainingCapacity();
+}
+
+const RingsJob = struct {
+    /// SMILES input.
+    lines: []const Line = &.{},
+    /// SD input: `records` instead of `lines`.
+    sd: bool = false,
+    records: []RingRecord = &.{},
+    with_pucker: bool,
+    dialect: zchem.smiles_parser.Dialect,
+
+    fn body(job: *const RingsJob, worker: *zchem.parallel.Worker, i: usize, out: *Io.Writer, log: *Io.Writer) !bool {
+        var failures: usize = 0;
+        if (job.sd) {
+            const r = &job.records[i];
+            if (r.err) |err| {
+                try log.print("record {d}: {t}\n", .{ r.number, err });
+                return false;
+            }
+            const record = &r.record.?;
+            try ringRows(worker.scratch(), out, log, &record.mol, record.name, r.number, job.with_pucker, &failures);
+            return failures == 0;
+        }
+        const line = job.lines[i];
+        var mol = (try parseLine(worker.scratch(), line, job.dialect, log)) orelse return false;
+        try ringRows(worker.scratch(), out, log, &mol, line.name, line.number, false, &failures);
+        return failures == 0;
+    }
+};
 
 fn ringRows(gpa: Allocator, out: *Io.Writer, stderr: *Io.Writer, mol: *zchem.Mol, name: []const u8, number: usize, with_pucker: bool, failures: *usize) !void {
     const ra = zchem.ring_analysis;
@@ -355,16 +470,52 @@ fn ringRows(gpa: Allocator, out: *Io.Writer, stderr: *Io.Writer, mol: *zchem.Mol
     }
 }
 
+const IfgJob = struct {
+    lines: []const Line,
+    dialect: zchem.smiles_parser.Dialect,
+    finder: *const zchem.functional_groups.Finder,
+    /// `--table`: the groups of each molecule, counted in input order by
+    /// `after`.
+    table: ?*zchem.functional_groups.Table,
+    groups: []?[]zchem.functional_groups.Group,
+
+    fn body(job: *const IfgJob, worker: *zchem.parallel.Worker, i: usize, out: *Io.Writer, log: *Io.Writer) !bool {
+        const line = job.lines[i];
+        var mol = (try parseLine(worker.scratch(), line, job.dialect, log)) orelse return false;
+        if (job.table != null) {
+            job.groups[i] = try job.finder.identify(worker.allocator(), &mol);
+            return true;
+        }
+        const groups = try job.finder.identify(worker.scratch(), &mol);
+        for (groups) |g| {
+            try writeName(out, line.name, line.number);
+            try out.writeByte('\t');
+            try writeAtomList(out, g.atoms);
+            try out.print("\t{s}\t{s}\n", .{ g.atoms_smiles, g.type });
+        }
+        return true;
+    }
+
+    pub fn after(job: *const IfgJob, i: usize) !void {
+        const table = job.table orelse return;
+        if (job.groups[i]) |groups| try table.add(groups);
+        job.groups[i] = null;
+    }
+};
+
 fn ifgCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
     const gpa = init.gpa;
     var path: ?[]const u8 = null;
     var table_mode = false;
     var dialect: zchem.smiles_parser.Dialect = .opensmiles;
+    var threads: usize = 1;
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
         if (std.mem.eql(u8, arg, "--table")) {
             table_mode = true;
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            threads = try a.threads(arg);
         } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
             dialect = try a.dialect(arg);
         } else if (arg.len > 1 and arg[0] == '-') {
@@ -379,31 +530,21 @@ fn ifgCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
     defer finder.deinit();
     var table = zchem.functional_groups.Table.init(gpa);
     defer table.deinit();
-    var failures: usize = 0;
-    var number: usize = 0;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        const line = splitLine(raw) orelse continue;
-        number += 1;
-        var mol = zchem.parseSmiles(gpa, line.smiles, .{ .smiles_dialect = dialect }) catch |err| {
-            failures += 1;
-            try a.stderr.print("molecule {d}: {t}: {s}\n", .{ number, err, line.smiles });
-            continue;
-        };
-        defer mol.deinit();
-        const groups = try finder.identify(gpa, &mol);
-        defer zchem.functional_groups.freeGroups(gpa, groups);
-        if (table_mode) {
-            try table.add(groups);
-            continue;
-        }
-        for (groups) |g| {
-            try writeName(out, line.name, number);
-            try out.writeByte('\t');
-            try writeAtomList(out, g.atoms);
-            try out.print("\t{s}\t{s}\n", .{ g.atoms_smiles, g.type });
-        }
-    }
+    const lines = try collectLines(gpa, text);
+    defer gpa.free(lines);
+    const groups = try gpa.alloc(?[]zchem.functional_groups.Group, if (table_mode) lines.len else 0);
+    defer gpa.free(groups);
+    @memset(groups, null);
+    var runner = try Runner.init(gpa, init.io, threads);
+    defer runner.deinit();
+    const job: IfgJob = .{
+        .lines = lines,
+        .dialect = dialect,
+        .finder = &finder,
+        .table = if (table_mode) &table else null,
+        .groups = groups,
+    };
+    const failures = try runner.run(lines.len, out, a.stderr, &job, IfgJob.body);
     if (table_mode) {
         const rows = try table.sorted(gpa);
         defer gpa.free(rows);

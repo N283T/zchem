@@ -47,8 +47,8 @@ pub const usage_text =
     \\             and GSK 4/400 rules (pass or fail, and which limits fail).
     \\
     \\Option for every command: --smiles-dialect D (opensmiles or rdkit).
-    \\All but efficiency also take --threads N: process lines on N threads
-    \\(0: one per CPU; default 1); the output is the same for any N.
+    \\Every command also takes --threads N: process lines on N threads (0:
+    \\one per CPU; default 1); the output is the same for any N.
     \\
 ;
 
@@ -309,19 +309,22 @@ pub fn complexity(init: std.process.Init, args: []const []const u8, stdout: *Io.
 // ---------------------------------------------------------------------------
 
 const Efficiency = struct {
+    pub const thread_safe = true;
+
     ctx: *const Context,
     crippen: *const zchem.crippen.Model,
     column: usize,
     header: bool,
     dialect: zchem.smiles_parser.Dialect,
-    first: bool = true,
 
     const n_columns = 9;
     const names = "heavy_atoms\tmol_weight\ttpsa\tlogp\tp_activity\tle\tlle\tbei\tsei";
 
-    pub fn line(self: *Efficiency, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
-        if (self.first) {
-            self.first = false;
+    pub fn line(self: *const Efficiency, allocator: Allocator, number: usize, text: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
+        // The header goes with line 1 (the input's header line with
+        // --header), so an empty input writes nothing; the line number,
+        // unlike a flag, is the same on every thread.
+        if (number == 1) {
             if (self.header) {
                 try out.print("{s}\t{s}", .{ text, names });
                 try common.endRow(out, rest);
@@ -367,7 +370,7 @@ const Efficiency = struct {
 
 pub fn efficiency(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     const ctx: Context = .{ .init = init, .name = "efficiency", .stdout = stdout, .stderr = stderr };
-    var a: Args = .{ .ctx = &ctx, .args = args };
+    var a: Args = .{ .ctx = &ctx, .args = args, .threaded = true };
     var column: ?usize = null;
     var header = false;
     while (true) {
