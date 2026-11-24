@@ -227,7 +227,7 @@ const Cli = struct {
     const file_output_commands = [_][]const u8{ "depict", "embed", "uff", "mmff", "addhs", "orient", "setgeom", "align" };
 
     /// Commands whose line handler declares `thread_safe`.
-    const threaded_commands = [_][]const u8{ "canon", "desc", "mordred", "cip", "fp", "sim", "standardize", "scaffold", "molhash", "filter", "features", "rules", "sascore", "tautomers", "reghash", "brics", "recap", "stereoisomers", "replace", "resonance", "mmpa", "abbreviate" };
+    const threaded_commands = [_][]const u8{ "canon", "desc", "mordred", "cip", "fp", "sim", "standardize", "scaffold", "molhash", "filter", "features", "rules", "sascore", "tautomers", "reghash", "brics", "recap", "stereoisomers", "replace", "resonance", "mmpa", "abbreviate", "inchi", "match" };
 
     const Error = error{ Usage, Help } || Io.Writer.Error;
 
@@ -511,6 +511,7 @@ const Line = struct {
 };
 
 const cli_common = @import("cli_common.zig");
+const cli_lines = @import("cli_lines.zig");
 
 /// Where the molecule ends on a line: after the SMILES, or after the
 /// CXSMILES block `|...|` that follows it (as RDKit reads a line). What
@@ -571,11 +572,14 @@ const Canon = struct {
 };
 
 const Inchi = struct {
+    /// The IUPAC library is reentrant from 1.07.2 on (see `src/inchi.zig`);
+    /// `inchiCommand` keeps an older one on one thread.
+    const thread_safe = true;
+
     options: zchem.inchi.Options = .{},
     key: bool = false,
     aux: bool = false,
     warnings: bool = false,
-    stderr: *Io.Writer,
 
     fn molecule(self: *const Inchi, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         var diag: zchem.inchi.Diagnostic = .{};
@@ -584,9 +588,9 @@ const Inchi = struct {
         const result = zchem.inchi.fromMol(allocator, m, options) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
-                try self.stderr.print("line {d}: {s}", .{ line.number, @errorName(err) });
-                if (diag.len > 0) try self.stderr.print(": {s}", .{diag.message()});
-                try self.stderr.print(": {s}\n", .{line.smiles});
+                try line.log.print("line {d}: {s}", .{ line.number, @errorName(err) });
+                if (diag.len > 0) try line.log.print(": {s}", .{diag.message()});
+                try line.log.print(": {s}\n", .{line.smiles});
                 return self.failed(line, out);
             },
         };
@@ -597,7 +601,7 @@ const Inchi = struct {
         }
         if (self.aux) try out.print("\t{s}", .{result.aux_info orelse ""});
         if (self.warnings and result.warnings.len > 0) {
-            try self.stderr.print("line {d}: warning: {s}\n", .{ line.number, result.warnings });
+            try line.log.print("line {d}: warning: {s}\n", .{ line.number, result.warnings });
         }
         try line.endLine(out);
     }
@@ -610,8 +614,22 @@ const Inchi = struct {
     }
 };
 
+/// Whether the InChI library of `version` (its CURRENT_VER, "1.07.5") may
+/// be called from several threads at once: 1.07.2 and later.
+fn inchiReentrant(version: []const u8) bool {
+    const start = std.mem.indexOfAny(u8, version, "0123456789") orelse return false;
+    var parts = std.mem.splitScalar(u8, version[start..], '.');
+    var numbers: [3]u32 = .{ 0, 0, 0 };
+    for (&numbers) |*n| {
+        const part = parts.next() orelse break;
+        const digits = part[0 .. std.mem.indexOfNone(u8, part, "0123456789") orelse part.len];
+        n.* = std.fmt.parseInt(u32, digits, 10) catch return false;
+    }
+    return numbers[0] > 1 or (numbers[0] == 1 and (numbers[1] > 7 or (numbers[1] == 7 and numbers[2] >= 2)));
+}
+
 fn inchiCommand(cli: *Cli) !u8 {
-    var handler: Inchi = .{ .stderr = cli.stderr };
+    var handler: Inchi = .{};
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--key")) {
             handler.key = true;
@@ -624,6 +642,7 @@ fn inchiCommand(cli: *Cli) !u8 {
         } else return cli.unknownOption(option);
     }
     if (!zchem.inchi.available) return cli.fail("zchem was built without InChI (zig build -Dinchi=PATH)", .{});
+    if (!inchiReentrant(try zchem.inchi.libraryVersion())) cli.threads = 1;
     return cli.forEachLine(if (cli.n_positional > 0) cli.positional[0] else null, .{}, &handler);
 }
 
@@ -1814,6 +1833,7 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
     var tautomer_patterns = false;
     var dialect: SmilesDialect = .opensmiles;
     var timing = false;
+    var threads: usize = 1;
     var pattern_file: ?[]const u8 = null;
     var positional: [2]?[]const u8 = .{ null, null };
     var n_positional: usize = 0;
@@ -1855,6 +1875,16 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
             };
         } else if (std.mem.eql(u8, arg, "--timing")) {
             timing = true;
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            i += 1;
+            if (i >= args.len) {
+                try stderr.writeAll("zchem match: --threads needs a number of threads\n");
+                return 1;
+            }
+            threads = std.fmt.parseInt(usize, args[i], 10) catch {
+                try stderr.print("zchem match: invalid number of threads '{s}'\n", .{args[i]});
+                return 1;
+            };
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             try writeHelp(stdout, "match");
             return 0;
@@ -1932,102 +1962,104 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
     // A single pattern that does not parse leaves nothing to search for.
     if (pattern_file == null and failures > 0) return 1;
 
-    var file: Io.File = .stdin();
-    var close_file = false;
-    if (path) |p| {
-        if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(init.io, p, .{}) catch |err| {
-                try stderr.print("zchem match: cannot open '{s}': {s}\n", .{ p, @errorName(err) });
-                return 1;
-            };
-            close_file = true;
-        }
+    var timing_totals: MatchLines.Timing = .{};
+    const handler: MatchLines = .{
+        .patterns = patterns.items,
+        .options = options,
+        .count = count,
+        .invert = invert,
+        .dialect = dialect,
+        .io = init.io,
+        .timing = if (timing) &timing_totals else null,
+    };
+    const code = try cli_lines.forEachLine(init, stdout, stderr, .{ .name = "match", .path = path, .threads = threads }, &handler);
+    if (timing) {
+        const seconds = @as(f64, @floatFromInt(timing_totals.nanoseconds.load(.monotonic))) / 1e9;
+        const n_pairs = timing_totals.pairs.load(.monotonic);
+        const rate = if (seconds > 0) @as(f64, @floatFromInt(n_pairs)) / seconds else 0;
+        try stderr.print("matched {d} pattern-molecule pairs in {d:.3} s ({d:.0} pairs/s)\n", .{ n_pairs, seconds, rate });
     }
-    defer if (close_file) file.close(init.io);
+    return if (code == 0 and failures > 0) 2 else code;
+}
 
-    const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
-    defer gpa.free(read_buffer);
-    var file_reader = file.readerStreaming(init.io, read_buffer);
-    const reader = &file_reader.interface;
+/// The line handler of `match`: every line, or the lines that match, as
+/// they are.
+const MatchLines = struct {
+    pub const thread_safe = true;
 
-    var line_arena = std.heap.ArenaAllocator.init(gpa);
-    defer line_arena.deinit();
+    patterns: []const MatchPattern,
+    options: zchem.MatchOptions,
+    count: bool,
+    invert: bool,
+    dialect: SmilesDialect,
+    io: Io,
+    /// `--timing`: totals over all lines, added to atomically by the
+    /// workers (only what is reported on standard error depends on them).
+    timing: ?*Timing,
 
-    var match_time: Io.Duration = .{ .nanoseconds = 0 };
-    var n_pairs: usize = 0;
-    var line_no: usize = 0;
-    while (true) {
-        const raw = reader.takeDelimiter('\n') catch |err| switch (err) {
-            error.StreamTooLong => {
-                try stderr.print("zchem match: line {d} is too long\n", .{line_no + 1});
-                return 1;
-            },
-            else => return err,
-        } orelse break;
-        line_no += 1;
-        const line = std.mem.trimEnd(u8, raw, "\r");
-        const smiles_end = moleculeEnd(line);
-        const smiles = line[0..smiles_end];
+    const Timing = struct {
+        nanoseconds: std.atomic.Value(u64) = .init(0),
+        pairs: std.atomic.Value(usize) = .init(0),
+    };
 
-        _ = line_arena.reset(.retain_capacity);
-        const allocator = line_arena.allocator();
+    pub fn line(self: *const MatchLines, allocator: std.mem.Allocator, line_no: usize, smiles: []const u8, rest: []const u8, out: *Io.Writer, log: *Io.Writer) !bool {
+        // The SMILES and the rest are adjacent parts of the line.
+        const text = smiles.ptr[0 .. smiles.len + rest.len];
         var diag: zchem.Diagnostic = .{};
-        var m = zchem.parseSmiles(allocator, smiles, .{ .smiles_dialect = dialect, .diagnostic = &diag }) catch |err| switch (err) {
+        var m = zchem.parseSmiles(allocator, smiles, .{ .smiles_dialect = self.dialect, .diagnostic = &diag }) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
-                failures += 1;
-                try stderr.print("line {d}: {s}", .{ line_no, @errorName(err) });
-                if (diag.pos) |pos| try stderr.print(" at position {d}", .{pos + 1});
-                if (diag.atom) |atom| try stderr.print(" at atom {d}", .{atom + 1});
-                if (diag.message.len > 0) try stderr.print(": {s}", .{diag.message});
-                try stderr.print(": {s}\n", .{smiles});
-                if (count) {
-                    for (patterns.items) |_| try stdout.writeByte('\t');
-                    try stdout.writeAll(line);
-                    try stdout.writeByte('\n');
+                try log.print("line {d}: {s}", .{ line_no, @errorName(err) });
+                if (diag.pos) |pos| try log.print(" at position {d}", .{pos + 1});
+                if (diag.atom) |atom| try log.print(" at atom {d}", .{atom + 1});
+                if (diag.message.len > 0) try log.print(": {s}", .{diag.message});
+                try log.print(": {s}\n", .{smiles});
+                if (self.count) {
+                    for (self.patterns) |_| try out.writeByte('\t');
+                    try out.writeAll(text);
+                    try out.writeByte('\n');
                 }
-                continue;
+                return false;
             },
         };
 
-        const start: Io.Timestamp = if (timing) .now(init.io, .awake) else .zero;
+        const start: Io.Timestamp = if (self.timing != null) .now(self.io, .awake) else .zero;
+        var n_pairs: usize = 0;
         var target = try zchem.substructure.Target.init(allocator, &m);
         var any = false;
-        for (patterns.items) |*p| {
+        for (self.patterns) |*p| {
             const q = if (p.query) |*q| q else {
-                if (count) try stdout.writeByte('\t');
+                if (self.count) try out.writeByte('\t');
                 continue;
             };
             if (p.tautomer) |*t| {
-                if (!count and any) continue;
-                var once = options;
-                if (!count) {
+                if (!self.count and any) continue;
+                var once = self.options;
+                if (!self.count) {
                     once.max_matches = 1;
                     once.uniquify = false;
                 }
                 var found = try t.matchesIn(allocator, &target, once);
                 defer found.deinit();
-                if (count) try stdout.print("{d}\t", .{found.len()}) else any = found.len() != 0;
-            } else if (count) {
-                try stdout.print("{d}\t", .{try target.countMatches(q, options)});
+                if (self.count) try out.print("{d}\t", .{found.len()}) else any = found.len() != 0;
+            } else if (self.count) {
+                try out.print("{d}\t", .{try target.countMatches(q, self.options)});
             } else if (!any) {
-                any = try target.hasMatch(q, options);
+                any = try target.hasMatch(q, self.options);
             } else continue;
             n_pairs += 1;
         }
-        if (timing) match_time.nanoseconds += start.untilNow(init.io, .awake).nanoseconds;
-        if (count or any != invert) {
-            try stdout.writeAll(line);
-            try stdout.writeByte('\n');
+        if (self.timing) |t| {
+            _ = t.nanoseconds.fetchAdd(@intCast(start.untilNow(self.io, .awake).nanoseconds), .monotonic);
+            _ = t.pairs.fetchAdd(n_pairs, .monotonic);
         }
+        if (self.count or any != self.invert) {
+            try out.writeAll(text);
+            try out.writeByte('\n');
+        }
+        return true;
     }
-    if (timing) {
-        const seconds = @as(f64, @floatFromInt(match_time.nanoseconds)) / 1e9;
-        const rate = if (seconds > 0) @as(f64, @floatFromInt(n_pairs)) / seconds else 0;
-        try stderr.print("matched {d} pattern-molecule pairs in {d:.3} s ({d:.0} pairs/s)\n", .{ n_pairs, seconds, rate });
-    }
-    return if (failures > 0) 2 else 0;
-}
+};
 
 const FileFormat = enum {
     smiles,

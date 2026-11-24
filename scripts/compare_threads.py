@@ -71,6 +71,18 @@ COMMANDS = [
     ["mmpa"],
     ["abbreviate"],
     ["abbreviate", "--label"],
+    ["match", "c1ccccc1"],
+    ["match", "-v", "[#7]"],
+    ["match", "--count", "--smiles", "C(=O)O"],
+    ["match", "--count", "--tautomer", "Oc1ccccn1"],
+    ["protonate"],
+    ["protonate", "--sites"],
+    ["selfies"],
+    ["deepsmiles"],
+    ["npscore"],
+    ["esol"],
+    ["complexity"],
+    ["rules", "--all"],
 ]
 SLOW = [["mordred"], ["standardize", "--tautomer"]]
 
@@ -101,6 +113,9 @@ def main() -> int:
     ap.add_argument(
         "--slow", action="store_true", help="also mordred and standardize --tautomer"
     )
+    ap.add_argument(
+        "--inchi", action="store_true", help="also inchi (zchem built with -Dinchi)"
+    )
     args = ap.parse_args()
 
     lines = args.file.read_text().splitlines()
@@ -115,22 +130,43 @@ def main() -> int:
         f.write(text)
         path = f.name
     threads = [t for t in args.threads.split(",") if t]
+    # A query Mol block for match --query-mol, and SELFIES to decode.
+    query = Path(path).with_suffix(".mol")
+    query.write_bytes(
+        subprocess.run(
+            [args.zchem, "convert", "--out", "sdf"],
+            input=b"c1ccccc1N\n",
+            capture_output=True,
+            check=True,
+        ).stdout
+    )
+    encoded = Path(path).with_suffix(".selfies")
+    encoded.write_bytes(run([args.zchem, "selfies", path])[1])
+    extra_commands = [
+        ["match", "--query-mol", str(query)],
+        ["match", "--query-mol", str(query), "--matches"],
+    ]
+    if args.inchi:
+        extra_commands += [["inchi", "--key", "--aux", "--warnings"]]
+    decode = [["selfies", "--decode"]]
     failures = 0
-    for cmd in COMMANDS + (SLOW if args.slow else []):
+    for cmd in COMMANDS + extra_commands + decode + (SLOW if args.slow else []):
+        input_path = encoded if cmd in decode else path
         name = " ".join(cmd)
-        ref = run([args.zchem, *cmd, "--threads", "1", path])
+        ref = run([args.zchem, *cmd, "--threads", "1", input_path])
         bad = []
         for t in threads:
-            if run([args.zchem, *cmd, "--threads", t, path]) != ref:
+            if run([args.zchem, *cmd, "--threads", t, input_path]) != ref:
                 bad.append(f"--threads {t}")
-        if args.baseline and run([args.baseline, *cmd, path]) != ref:
+        if args.baseline and run([args.baseline, *cmd, input_path]) != ref:
             bad.append("baseline")
         status = "ok" if not bad else "DIFFERS: " + ", ".join(bad)
         print(
             f"{name:<55} {ref[1].count(b'\n'):>6} lines {ref[2].count(b'\n'):>4} messages  status {ref[0]}  {status}"
         )
         failures += len(bad)
-    Path(path).unlink()
+    for p in (Path(path), query, encoded):
+        p.unlink()
     print("all identical" if failures == 0 else f"{failures} differences")
     return 1 if failures else 0
 

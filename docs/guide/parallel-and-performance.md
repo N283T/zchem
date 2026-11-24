@@ -28,10 +28,12 @@ bounds and overflow checks and is what the Python bindings are tested with
 default is 1. The commands that take it are `canon`, `desc`, `mordred` (2D),
 `cip`, `fp`, `sim`, `standardize`, `scaffold`, `molhash`, `reghash`,
 `filter`, `features`, `rules`, `sascore`, `tautomers`, `brics`, `recap`,
-`stereoisomers`, `replace`, `resonance`, `mmpa` and `abbreviate`, and
-`zchem index` (see below). Commands that need all molecules at once (`pick`,
-`cluster`, `mcs`, `rgd`, `network`) cannot take it; the remaining line
-commands (`match`, `protonate`, `npscore`, ...) do not take it yet and
+`stereoisomers`, `replace`, `resonance`, `mmpa`, `abbreviate`, `match`
+(also with `--query-mol`), `protonate`, `selfies`, `deepsmiles`, `inchi`,
+`npscore`, `esol`, `complexity` and `rules --all`, and `zchem index` (see
+below). Commands that need all molecules at once (`pick`, `cluster`, `mcs`,
+`rgd`, `network`) cannot take it; the remaining line commands
+(`efficiency`, `rings`, `ifg`, `scaffold-tree`, ...) do not take it yet and
 reject it as an unknown option. `zchem COMMAND --help` lists it for the
 commands that take it.
 

@@ -157,9 +157,8 @@ const overview_rules =
     \\Commands that need all molecules at once (pick, cluster, mcs, rgd,
     \\network) cannot split the lines over threads and have no --threads;
     \\index build, sublib build and the dataset commands have their own.
-    \\The other line commands (match, protonate, selfies, deepsmiles, inchi,
-    \\npscore, esol, complexity, rules --all, rings, ifg, scaffold-tree, ...)
-    \\run on one thread.
+    \\The other line commands (efficiency, rings, ifg, scaffold-tree, formula,
+    \\...) run on one thread.
     \\
     \\Option for depict, embed, uff, mmff, addhs, orient, setgeom and align
     \\(convert, conformers and the other writers of files have it too):
