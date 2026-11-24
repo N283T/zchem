@@ -367,6 +367,44 @@ pub fn bits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usi
     try enumerate(allocator, mol, options, &sink);
 }
 
+const AtomBitSink = struct {
+    mol: *const Mol,
+    words: []u64,
+    n_bits: usize,
+    per_atom: usize,
+
+    fn set(self: *AtomBitSink, path: []const BondIdx, code: u32) void {
+        const bit = code % self.n_bits;
+        for (path) |bi| {
+            const b = self.mol.bonds.items[bi];
+            for ([2]mol_mod.AtomIdx{ b.begin, b.end }) |atom| {
+                self.words[atom * self.per_atom + bit / 64] |= @as(u64, 1) << @intCast(bit % 64);
+            }
+        }
+    }
+
+    fn subgraph(self: *AtomBitSink, walker: *Walker, path: []const BondIdx) Allocator.Error!void {
+        const seed = walker.hash(path);
+        const bits_per_feature = walker.options.bits_per_feature;
+        self.set(path, seed);
+        if (bits_per_feature == 1) return;
+        var rng = Twister.init(seed);
+        for (1..bits_per_feature) |_| self.set(path, rng.draw());
+    }
+};
+
+/// The bits each atom takes part in (RDKit `RDKFingerprint(mol, atomBits=...)`):
+/// every bit set by a subgraph that contains the atom. `words` holds
+/// `fingerprint.wordCount(n_bits)` words per atom, one atom after the other,
+/// and is overwritten.
+pub fn atomBits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize, words: []u64) Allocator.Error!void {
+    const per_atom = fingerprint.wordCount(n_bits);
+    std.debug.assert(n_bits > 0 and words.len == per_atom * mol.numAtoms());
+    @memset(words, 0);
+    var sink: AtomBitSink = .{ .mol = mol, .words = words, .n_bits = n_bits, .per_atom = per_atom };
+    try enumerate(allocator, mol, options, &sink);
+}
+
 /// Fingerprint of a size fixed at compile time.
 pub fn bitVector(comptime n_bits: usize, allocator: Allocator, mol: *const Mol, options: Options) Allocator.Error!fingerprint.BitVector(n_bits) {
     var out: fingerprint.BitVector(n_bits) = .{};

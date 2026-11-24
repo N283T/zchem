@@ -3018,6 +3018,88 @@ zchem's does not.
   already aromatic then. A link node in a ring can crash RDKit's
   `Enumerate` (segmentation fault); zchem enumerates it.
 
+### RASCAL, Fraggle and the substructure library
+
+`scripts/compare_rascal.py` runs the three against RDKit 2026.09.2.
+
+**RASCAL (`rascal.zig`, `zchem rascal`).** A port of `RascalMCES.cpp`,
+`PartitionSet.cpp` and the result handling of `RascalResult.cpp`: the
+screens, the modular product, the partition search and the choice among
+equal cliques follow RDKit step by step. The number of bonds of the MCES, the
+screening similarities and, with the same bond order, the fragment counts
+agree. Where zchem differs:
+
+- Which of several equal-sized MCESs is found first depends on the order of
+  the bonds. RDKit's SMILES reader numbers ring-closure bonds after all the
+  chain bonds; zchem's numbers them where the closing digit is written. For
+  the same SMILES the two search in different orders, and when more than one
+  MCES has the maximum size the atom count, fragment count or largest
+  fragment can differ (about 1 comparison in 90 over the option sets of
+  `compare_rascal.py`, every one of them reproduced exactly by RDKit when
+  its molecules are renumbered the way zchem numbers the bonds; the
+  similarity screens never differ). `Options.canonical_order` (`--canonical`) renumbers atoms and
+  bonds by canonical rank first, which makes the answer independent of the
+  input order, at the price of being a different one of the equal MCESs from
+  RDKit's.
+- The search is bounded by `max_steps` and an `Interrupt`, not by a timeout
+  in seconds. A cut-short result is flagged `timed_out`, as in RDKit.
+- `completeAromaticRings` and `completeSmallestRings` compare rings by their
+  structure. RDKit compares SMILES of the ring atoms after deleting every
+  other atom (its `extractRings` tests `hasProp("ORIG_INDEX)")`, with a
+  stray parenthesis, so the bonds between ring atoms that are not ring bonds
+  stay too). RDKit's ring text carries its atom order, which depends on the
+  hydrogen counts the atoms had in the whole molecule: benzene reads the
+  same whatever sits on it, but a piperidine with a substituent at another
+  place is written from another atom and does not match. zchem ranks the
+  ring atoms with those hydrogen counts, writes the ring from the atom its
+  canonical SMILES starts at and leaves the counts out of the text; neutral
+  aromatic nitrogen and phosphorus lose their hydrogen before ranking, as
+  RDKit's regex removes `[nH]` from the text. Stereo is left out. The two
+  canonical orders are not the same, so a few rings that are equal for one
+  toolkit are not for the other: about 2 pairs in 150 get another MCES size
+  (the same two in every option set of `compare_rascal.py`; zchem's is the
+  smaller when it keeps rings apart that RDKit matches, as for a pyrimidinone
+  with and without a fluorine, and the larger when it matches a piperidine
+  RDKit keeps apart).
+  Rings are the relevant cycles, a superset of RDKit's
+  symmetrized SSSR for cage molecules.
+- `maxFragSeparation` pairs fragment k of the first molecule with fragment k
+  of the second, each numbered by its lowest atom, as RDKit does; these are
+  not always the same part of the MCES.
+- The SMARTS is zchem's own (`[#6&a]:[#6&a]-[#6&A]` style, `D` for
+  `exactConnectionsMatch`, explicit bond symbols, `@` with
+  `ringMatchesRingOnly`) and matches both molecules; RDKit's text differs
+  and the final tie-break between otherwise equal results compares it.
+- A modular product with more than `maxBondMatchPairs` vertices returns no
+  result without a log message.
+- Not available: `equivalentAtoms`, `doEquivBondPruning`, `RascalCluster` and
+  `RascalButinaCluster`. The linear assignment of the tier 2 screen is a
+  Hungarian solver (RDKit uses a copy of scipy's); only the optimal total
+  enters the screen, so the values agree.
+
+**Fraggle (`fraggle.zig`, `zchem fraggle`).** A port of `FraggleSim.py`. The
+similarities equal RDKit's to 1e-6. The text of a part is zchem's canonical
+SMILES, which is not RDKit's string (see "Canonical SMILES strings differ"):
+the parts are the same molecules, and so are the best parts, except that
+when several parts have exactly the same similarity RDKit takes the first in
+the sort order of its own strings and zchem the first in the order of its
+own, so the reported part can be another of the tied ones (the script
+counts these as ties; about 1 pair in 6 of the test set, mostly pairs where no part beats the plain fingerprint similarity, which every part then ties at). The pieces of a part (`*A.*B`) are joined in sorted
+order; RDKit joins them in the order of their lowest atom, so its text
+depends on how the molecule was numbered and zchem's does not. A part that cannot be read back as SMILES makes
+RDKit raise; zchem returns `error.UnreadableFragment` (the CLI reports the
+pair and goes on). Atoms are replaced without sanitizing the result: the
+fingerprint only needs element, aromaticity and bond types, and RDKit's
+sanitization (which would fall back to the unaltered molecule if it failed)
+fails for no molecule in the test sets.
+
+**Substructure library (`substruct_library.zig`, `zchem sublib`).** Modelled
+on `rdSubstructLibrary` but with zchem's own file format and no pickling:
+molecules are stored as `serialize` bytes or canonical SMILES, with a label,
+and always screened with pattern fingerprints (RDKit's `PatternHolder`).
+Hits equal a plain loop of substructure matches for any thread count and
+come back in index order.
+
 ## Known gaps (not intended)
 
 - Standardization: no `Validate` (RDKit's validation checks), no
