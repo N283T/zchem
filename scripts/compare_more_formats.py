@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["rdkit"]
+# ///
+"""Differential test of zchem's CDXML, Marvin (MRV) and sequence (peptide,
+FASTA, HELM, DNA/RNA) readers and writers against RDKit.
+
+Sections (`--only` picks some; the default is all):
+
+  cdxml  every CDXML file of RDKit's test data (Code/GraphMol/test_data/CDXML,
+         found under --rdkit-src): zchem's molecules against
+         `MolsFromCDXMLFile`: the number of molecules, and the InChI of each,
+         in order. Files RDKit cannot read are counted apart (`rd_fail`);
+         `fail` is a file RDKit reads and zchem does not.
+  mrv    RDKit writes `MolToMrvBlock` for the molecules of the input (ordinary
+         organic molecules; 2D coordinates, and 3D for a subset); zchem reads
+         the block (`read`: InChI against RDKit's reading), writes it back
+         and RDKit reads that (`write`: InChI against RDKit's reading of the
+         original block). RDKit's own Marvin test files are read as well
+         (`files`).
+  seq    peptide sequences (all residues, length 1-30, both flavors), FASTA,
+         HELM (cyclic, disulfide bridged, D residues, caps, several chains)
+         and short DNA/RNA: zchem's molecule has the InChI of RDKit's
+         (`read`), and the writers return the input string (`write`; and
+         what RDKit's writer returns, `write_rd`).
+
+Columns count the cases that differ; the target is 0 everywhere, the
+explained classes are described in docs/rdkit-differences.md.
+
+Usage:
+    uv run scripts/compare_more_formats.py [--only cdxml,mrv,seq]
+        [--zchem PATH] [--rdkit-src DIR] [--input FILE.smi] [--sample N]
+        [--seed S] [--n-seq N] [--brief]
+"""
+
+from __future__ import annotations
+
+import argparse
+import random
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+from rdkit import Chem, RDLogger
+from rdkit.Chem import AllChem, rdDepictor
+
+RDLogger.DisableLog("rdApp.*")
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def inchi(mol: Chem.Mol | None) -> str | None:
+    if mol is None:
+        return None
+    try:
+        # The stereo of the molecule is what its marks say, not what InChI
+        # would read from a drawing.
+        mol = Chem.RWMol(mol)
+        mol.RemoveAllConformers()
+        # InChI has no dummy atoms (CDXML nicknames, R groups, queries):
+        # compare them as uranium.
+        for a in mol.GetAtoms():
+            if a.GetAtomicNum() == 0:
+                a.SetAtomicNum(92)
+                a.SetNoImplicit(True)
+                a.SetIsotope(0)
+        return Chem.MolToInchi(mol) or None
+    except Exception:  # noqa: BLE001 - InChI can fail on odd inputs
+        return None
+
+
+def strip_stereo(key: str | None) -> str | None:
+    if key is None:
+        return None
+    return "/".join(p for p in key.split("/") if p[:1] not in {"b", "t", "m", "s"})
+
+
+def inchi_of_smiles(smiles: str) -> str | None:
+    return inchi(Chem.MolFromSmiles(smiles))
+
+
+def run(
+    zchem: str, args: list[str], text: str, check: bool = False
+) -> tuple[int, str, str]:
+    p = subprocess.run([zchem, *args], input=text, capture_output=True, text=True)
+    return p.returncode, p.stdout, p.stderr
+
+
+class Report:
+    def __init__(self, title: str) -> None:
+        self.title = title
+        self.counts: Counter[str] = Counter()
+        self.examples: dict[str, list[str]] = {}
+
+    def add(self, key: str, example: str = "") -> None:
+        self.counts[key] += 1
+        if example:
+            ex = self.examples.setdefault(key, [])
+            if len(ex) < 5:
+                ex.append(example)
+
+    def show(self, brief: bool, keys: list[str]) -> None:
+        print(f"== {self.title}")
+        for k in keys:
+            print(f"  {k:<14}{self.counts[k]}")
+        for k in self.counts.keys() - set(keys):
+            print(f"  {k:<14}{self.counts[k]}")
+        if not brief:
+            for k, ex in self.examples.items():
+                for e in ex:
+                    print(f"  [{k}] {e}")
+
+
+# --------------------------------------------------------------------------
+# Sequences
+
+AA = "ACDEFGHIKLMNPQRSTVWY"
+# D forms the HELM writer can name (RDKit has none for D-Ile, D-Thr)
+HELM_D = [
+    "dA",
+    "dC",
+    "dD",
+    "dE",
+    "dF",
+    "dH",
+    "dK",
+    "dL",
+    "dM",
+    "dN",
+    "dP",
+    "dQ",
+    "dR",
+    "dS",
+    "dV",
+    "dW",
+    "dY",
+]
+HELM_D_ALL = HELM_D + ["dI", "dT"]
+HELM_EXTRA = ["Nle", "Nva", "Orn", "seC"]
+
+
+def rd_inchi(mol: Chem.Mol | None) -> str | None:
+    return inchi(mol)
+
+
+def zchem_smiles(
+    zchem: str, fmt: str, flavor: int, lines: list[str]
+) -> list[str | None]:
+    """zchem's SMILES for each record, None where it failed (one run per
+    record when the batch loses lines)."""
+    args = ["convert", "--in", fmt, "--out", "smi", "--flavor", str(flavor)]
+    text = "\n".join(lines) + "\n"
+    rc, out, _ = run(zchem, args, text)
+    got = out.splitlines()
+    if len(got) == len(lines):
+        return [g.split("\t")[0] for g in got]
+    result: list[str | None] = []
+    for line in lines:
+        rc, out, _ = run(zchem, args, line + "\n")
+        result.append(out.split("\t")[0].strip() if out.strip() else None)
+    return result
+
+
+def zchem_roundtrip(
+    zchem: str, fmt: str, flavor: int, lines: list[str]
+) -> list[str | None]:
+    args = ["convert", "--in", fmt, "--out", fmt, "--flavor", str(flavor)]
+    result: list[str | None] = []
+    for line in lines:
+        rc, out, _ = run(zchem, args, line + "\n")
+        result.append(out if rc == 0 else None)
+    return result
+
+
+def check_seq(
+    rep: Report,
+    zchem: str,
+    fmt: str,
+    flavor: int,
+    texts: list[str],
+    expect_write: bool = True,
+) -> None:
+    """texts: the inputs, one record each (FASTA records contain newlines)."""
+    tag = f"{fmt}{flavor}"
+    lines = texts if fmt != "fasta" else texts
+    if fmt == "fasta":
+        # FASTA records go through one process each: they span lines
+        smiles: list[str | None] = []
+        for t in texts:
+            rc, out, _ = run(
+                zchem,
+                ["convert", "--in", "fasta", "--out", "smi", "--flavor", str(flavor)],
+                t,
+            )
+            smiles.append(out.split("\t")[0].strip() if out.strip() else None)
+    else:
+        smiles = zchem_smiles(zchem, fmt, flavor, lines)
+    for t, s in zip(texts, smiles):
+        rd = None
+        if fmt == "seq":
+            rd = Chem.MolFromSequence(t, flavor=flavor)
+        elif fmt == "fasta":
+            rd = Chem.MolFromFASTA(t, flavor=flavor)
+        else:
+            rd = Chem.MolFromHELM(t)
+        rd_ink = rd_inchi(rd)
+        if rd is None:
+            rep.add("rd_fail")
+            if s is not None:
+                rep.add("z_accepts", f"{tag} {t!r}")
+            continue
+        if s is None:
+            rep.add("fail", f"{tag} {t!r}")
+            continue
+        if inchi_of_smiles(s) != rd_ink:
+            rep.add("read", f"{tag} {t!r}: {s}")
+        rep.add("checked")
+    if not expect_write:
+        return
+    back = zchem_roundtrip(zchem, fmt, flavor, texts)
+    for t, b in zip(texts, back):
+        if fmt == "seq":
+            rd = Chem.MolFromSequence(t, flavor=flavor)
+            rdw = Chem.MolToSequence(rd) if rd is not None else None
+        elif fmt == "fasta":
+            rd = Chem.MolFromFASTA(t, flavor=flavor)
+            rdw = Chem.MolToFASTA(rd) if rd is not None else None
+        else:
+            rd = Chem.MolFromHELM(t)
+            rdw = Chem.MolToHELM(rd) if rd is not None else None
+        if rd is None:
+            continue
+        got = None if b is None else (b if fmt == "fasta" else b.strip("\n"))
+        if rdw == "":
+            rdw = None
+        if got != rdw:
+            rep.add("write_rd", f"{tag} {t!r}: zchem {got!r} rdkit {rdw!r}")
+        if got != t.strip("\n") and got != t:
+            rep.add("write", f"{tag} {t!r}: zchem {got!r}")
+
+
+def random_helm(rng: random.Random) -> tuple[str, bool]:
+    """A HELM string and whether the writer should reproduce it."""
+    kind = rng.random()
+    n_chains = 1 if rng.random() < 0.8 else rng.randint(2, 3)
+    writable = True
+    chains = []
+    for c in range(n_chains):
+        n = rng.randint(2, 12)
+        monos = []
+        for _ in range(n):
+            r = rng.random()
+            if r < 0.12:
+                monos.append(f"[{rng.choice(HELM_D)}]")
+            elif r < 0.14:
+                monos.append(f"[{rng.choice(HELM_EXTRA)}]")
+            else:
+                monos.append(rng.choice(AA))
+        body = ".".join(monos)
+        if c == 0 and rng.random() < 0.15:
+            body = "[ac]." + body
+        if rng.random() < 0.15:
+            body = body + ".[am]"
+        chains.append(body)
+    helm = "|".join(f"PEPTIDE{i + 1}{{{c}}}" for i, c in enumerate(chains))
+    conns = []
+    if (
+        n_chains == 1
+        and kind < 0.3
+        and "[am]" not in chains[0]
+        and "[ac]" not in chains[0]
+    ):
+        # cyclic: bond from the N of the first to the C of the last
+        n = chains[0].count(".") + 1
+        conns.append(f"PEPTIDE1,PEPTIDE1,1:R1-{n}:R2")
+    if kind > 0.6:
+        # disulfide bridges between cysteines of the same peptide
+        pos = [i + 1 for i, m in enumerate(chains[0].split(".")) if m == "C"]
+        if len(pos) >= 2 and "[ac]" not in chains[0]:
+            a, b = rng.sample(pos, 2)
+            conns.append(f"PEPTIDE1,PEPTIDE1,{a}:R3-{b}:R3")
+    return f"{helm}${'|'.join(conns)}$$$", writable
+
+
+def sequences(args: argparse.Namespace, rep: Report) -> None:
+    rng = random.Random(args.seed)
+    zchem = args.zchem
+    n = args.n_seq
+    # flavor 0: upper case residues
+    peps = [
+        "".join(rng.choice(AA) for _ in range(rng.randint(1, 30))) for _ in range(n)
+    ]
+    check_seq(rep, zchem, "seq", 0, peps)
+    # flavor 1: lower case D residues ('g' reads as glycine and writes 'G')
+    mixed = []
+    for _ in range(n):
+        s = "".join(rng.choice(AA) for _ in range(rng.randint(1, 30)))
+        mixed.append(
+            "".join(c.lower() if (rng.random() < 0.3 and c != "G") else c for c in s)
+        )
+    check_seq(rep, zchem, "seq", 1, mixed)
+    # FASTA
+    fasta = [f">p{i}\n{p}\n" for i, p in enumerate(peps[: max(1, n // 4)])]
+    check_seq(rep, zchem, "fasta", 0, fasta)
+    fasta1 = [f">q{i}\n{p}\n" for i, p in enumerate(mixed[: max(1, n // 4)])]
+    check_seq(rep, zchem, "fasta", 1, fasta1)
+    # HELM
+    helms = []
+    for _ in range(n):
+        h, _ = random_helm(rng)
+        helms.append(h)
+    check_seq(rep, zchem, "helm", 0, helms)
+    # D residues the writer cannot name (D-Ile, D-Thr): reading only
+    d_only = [
+        "PEPTIDE1{"
+        + ".".join(
+            rng.choice(["A", "[dI]", "[dT]", "G", "[Abu]", "[Sar]", "[Glp]"])
+            for _ in range(rng.randint(2, 6))
+        )
+        + "}$$$$"
+        for _ in range(max(10, n // 10))
+    ]
+    check_seq(rep, zchem, "helm", 0, d_only, expect_write=False)
+    # nucleic acids: RNA 2-5, DNA 6-9
+    for flavor in range(2, 10):
+        alpha = "ACGU" if flavor < 6 else "ACGT"
+        nas = [
+            "".join(rng.choice(alpha) for _ in range(rng.randint(1, 12)))
+            for _ in range(max(10, n // 10))
+        ]
+        check_seq(rep, zchem, "seq", flavor, nas)
+    # nucleic acids in HELM
+    for dna in (False, True):
+        nas = []
+        for _ in range(max(10, n // 10)):
+            k = rng.randint(1, 8)
+            sugar = "[dR]" if dna else "R"
+            alpha = "ACGT" if dna else "ACGU"
+            units = [f"{sugar}({rng.choice(alpha)})" for _ in range(k)]
+            body = "P.".join(units) if rng.random() < 0.5 else "P".join(units)
+            body = ".".join(units[:1])
+            for u in units[1:]:
+                body += "P." + u
+            if rng.random() < 0.3:
+                body = "P." + body
+            if rng.random() < 0.3:
+                body = body + "P"
+            nas.append(f"RNA1{{{body}}}$$$$")
+        check_seq(rep, zchem, "helm", 0, nas)
+
+
+# --------------------------------------------------------------------------
+# Marvin
+
+
+def mrv_input_molecules(path: Path, sample: int, seed: int) -> list[str]:
+    allowed = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53}
+    rng = random.Random(seed)
+    lines = []
+    seen = set()
+    with path.open() as fh:
+        for line in fh:
+            parts = line.split()
+            if not parts or parts[0] in seen:
+                continue
+            seen.add(parts[0])
+            lines.append(parts[0])
+    rng.shuffle(lines)
+    out = []
+    for smi in lines:
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None or mol.GetNumAtoms() < 2 or mol.GetNumAtoms() > 50:
+            continue
+        if any(
+            a.GetAtomicNum() not in allowed or a.GetNumRadicalElectrons()
+            for a in mol.GetAtoms()
+        ):
+            continue
+        if len(Chem.GetMolFrags(mol)) > 1:
+            continue
+        out.append(smi)
+        if len(out) >= sample:
+            break
+    return out
+
+
+def split_documents(text: str) -> list[str]:
+    docs = []
+    for part in text.split("<?xml")[1:]:
+        docs.append("<?xml" + part)
+    return docs
+
+
+def mrv_section(args: argparse.Namespace, rep: Report) -> None:
+    zchem = args.zchem
+    smis = mrv_input_molecules(Path(args.input), args.sample, args.seed)
+    blocks: list[tuple[str, str, str]] = []  # (kind, smiles, block)
+    for k, smi in enumerate(smis):
+        mol = Chem.MolFromSmiles(smi)
+        for kind in ("2d", "3d"):
+            if kind == "3d":
+                if k % 6 != 0:
+                    continue
+                m3 = Chem.AddHs(mol)
+                if AllChem.EmbedMolecule(m3, randomSeed=42) != 0:
+                    continue
+                m3 = Chem.RemoveHs(m3)
+                m = m3
+            else:
+                m = Chem.Mol(mol)
+                rdDepictor.SetPreferCoordGen(False)
+                rdDepictor.Compute2DCoords(m)
+                Chem.WedgeMolBonds(m, m.GetConformer())
+            try:
+                blk = Chem.MolToMrvBlock(m)
+            except Exception:  # noqa: BLE001
+                rep.add("rd_write_fail", smi)
+                continue
+            blocks.append((kind, smi, blk))
+    with tempfile.TemporaryDirectory() as d:
+        for kind, smi, blk in blocks:
+            path = Path(d) / "m.mrv"
+            path.write_text(blk)
+            ref = Chem.MolFromMrvBlock(blk)
+            ref_ink = inchi(ref)
+            rc, out, err = run(zchem, ["convert", "--in", "mrv", "--out", "smi"], blk)
+            if rc != 0 or not out.strip():
+                rep.add(f"fail_{kind}", f"{smi}: {err.strip()[:100]}")
+                continue
+            if ref is None:
+                rep.add("rd_fail")
+                continue
+            zsmi = out.split("\t")[0].strip()
+            if inchi_of_smiles(zsmi) != ref_ink:
+                rep.add(f"read_{kind}", f"{smi}: zchem {zsmi}")
+            rc, out2, err = run(zchem, ["convert", "--in", "mrv", "--out", "mrv"], blk)
+            if rc != 0 or "<MChemicalStruct" not in out2:
+                rep.add(f"write_fail_{kind}", f"{smi}: {err.strip()[:100]}")
+                continue
+            back = Chem.MolFromMrvBlock(out2)
+            if back is None:
+                rep.add(f"rd_unreadable_{kind}", smi)
+                continue
+            if inchi(back) != ref_ink:
+                rep.add(f"write_{kind}", f"{smi}")
+            rep.add(f"checked_{kind}")
+    # RDKit's own test files
+    mdir = Path(args.rdkit_src) / "Code/GraphMol/MarvinParse/test_data"
+    for f in sorted(mdir.glob("*.mrv")):
+        text = f.read_text(errors="replace")
+        if "<reaction" in text or "role=" in text:
+            rep.add("files_skipped")
+            continue
+        try:
+            ref = Chem.MolFromMrvFile(str(f))
+        except Exception:  # noqa: BLE001
+            ref = None
+        if ref is None:
+            rep.add("files_rd_fail")
+            continue
+        rc, out, err = run(zchem, ["convert", "--in", "mrv", "--out", "smi"], text)
+        if rc == 0 and ref.GetNumAtoms() == 0:
+            rep.add("files_checked")
+            continue
+        if "query bonds are not supported" in err:
+            rep.add("files_query")
+            continue
+        if rc != 0 or not out.strip():
+            rep.add("files_fail", f"{f.name}: {err.strip()[:100]}")
+            continue
+        if inchi_of_smiles(out.split("\t")[0].strip()) != inchi(ref):
+            rep.add("files_differ", f.name)
+        rep.add("files_checked")
+
+
+# --------------------------------------------------------------------------
+# CDXML
+
+
+def cdxml_section(args: argparse.Namespace, rep: Report) -> None:
+    zchem = args.zchem
+    ddir = Path(args.rdkit_src) / "Code/GraphMol/test_data/CDXML"
+    files = sorted(ddir.rglob("*.cdxml"))
+    for f in files:
+        try:
+            ref = Chem.MolsFromCDXMLFile(str(f))
+        except Exception:  # noqa: BLE001
+            ref = None
+        if ref is None:
+            rep.add("rd_fail", f.name)
+            continue
+        ref_inchis = [inchi(m) for m in ref]
+        rc, out, err = run(
+            zchem,
+            ["convert", "--in", "cdxml", "--out", "smi"],
+            f.read_text(errors="replace"),
+        )
+        if "not supported" in err:
+            rep.add("unsupported", f"{f.name}: {err.strip()[:120]}")
+            continue
+        if "InvalidXml" in err and not ref_inchis:
+            rep.add("checked")
+            continue
+        if rc not in (0, 2) or "BadFormat" in err or "InvalidXml" in err:
+            rep.add("fail", f"{f.name}: {err.strip()[:120]}")
+            continue
+        zs = [line.split("\t")[0].strip() for line in out.splitlines() if line.strip()]
+        if len(zs) != len(ref_inchis):
+            rep.add("count", f"{f.name}: zchem {len(zs)} rdkit {len(ref_inchis)}")
+            continue
+        bad = [
+            i for i, (z, r) in enumerate(zip(zs, ref_inchis)) if inchi_of_smiles(z) != r
+        ]
+        if bad:
+            # Without the stereo layers: a difference in the graph or the
+            # hydrogens, not only in the stereo.
+            graph = [
+                i
+                for i in bad
+                if strip_stereo(inchi_of_smiles(zs[i])) != strip_stereo(ref_inchis[i])
+            ]
+            rep.add(
+                "differ_graph" if graph else "differ_stereo",
+                f"{f.name}: molecules {bad} (graph {graph})",
+            )
+            rep.counts["molecules_total"] += len(zs)
+            rep.counts["molecules_differ"] += len(bad)
+            rep.counts["molecules_stereo_only"] += len([i for i in bad if i not in graph])
+            continue
+        rep.add("checked")
+        rep.counts["molecules_total"] += len(zs)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--only", default="cdxml,mrv,seq")
+    ap.add_argument("--zchem", default=str(ROOT / "zig-out/bin/zchem"))
+    ap.add_argument(
+        "--rdkit-src", default=str(Path.home() / "ghq/github.com/rdkit/rdkit")
+    )
+    ap.add_argument("--input", default=str(ROOT / "work/ccd_openeye.smi"))
+    ap.add_argument("--sample", type=int, default=3000)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--n-seq", type=int, default=300)
+    ap.add_argument("--brief", action="store_true")
+    args = ap.parse_args()
+    only = set(args.only.split(","))
+    if "seq" in only:
+        rep = Report("sequences")
+        sequences(args, rep)
+        rep.show(
+            args.brief,
+            ["checked", "rd_fail", "z_accepts", "fail", "read", "write", "write_rd"],
+        )
+    if "mrv" in only:
+        rep = Report("mrv")
+        mrv_section(args, rep)
+        rep.show(
+            args.brief,
+            [
+                "checked_2d",
+                "checked_3d",
+                "fail_2d",
+                "fail_3d",
+                "read_2d",
+                "read_3d",
+                "write_fail_2d",
+                "write_fail_3d",
+                "write_2d",
+                "write_3d",
+                "files_checked",
+                "files_fail",
+                "files_differ",
+            ],
+        )
+    if "cdxml" in only:
+        rep = Report("cdxml")
+        cdxml_section(args, rep)
+        rep.show(args.brief, ["checked", "rd_fail", "unsupported", "fail", "count", "differ_stereo", "differ_graph"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
