@@ -460,6 +460,7 @@ fn groupCages(
     if (!any) return;
     var locks = try cage_locks.find(allocator, mol, info, conjugated);
     defer locks.deinit();
+    locks.leaveOutGrouped(mol);
     var members: std.ArrayList(AtomIdx) = .empty;
     defer members.deinit(allocator);
     for (locks.members, 0..) |all, c| {

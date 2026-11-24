@@ -87,6 +87,24 @@ pub const Locks = struct {
         return if (value) |x| .{ .value = x } else .unmarked;
     }
 
+    /// Leaves out every component when the molecule has an OR or AND stereo
+    /// group; its marks are then judged one by one, as without cages.
+    /// Such a group stands for two settings of its members, and the
+    /// canonical CXSMILES writer may write either. The test of a cage sees
+    /// only the setting written: with a member of the group in the cage,
+    /// inverting the group inverts some of the cage's bridgeheads and not
+    /// the others, which no cage can do; with the group elsewhere (the
+    /// imide hydrogens next to a norbornene cage), the cage can say nothing
+    /// in one setting and something in the other. Either way the result
+    /// would depend on the setting written, and so on the atom order.
+    pub fn leaveOutGrouped(self: *Locks, mol: *const Mol) void {
+        for (mol.stereo_groups.items) |g| {
+            if (g.kind == .absolute) continue;
+            @memset(self.sound, false);
+            return;
+        }
+    }
+
     /// The tag atom `a` of component `c` has when the component's first
     /// member has variable `root_value`.
     pub fn tagFor(self: *const Locks, a: AtomIdx, root_value: u1) mol_mod.ChiralTag {

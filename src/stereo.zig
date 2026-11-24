@@ -517,6 +517,7 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
         defer allocator.free(conjugated);
         if (options.conjugated) |given| @memcpy(conjugated, given) else findConjugatedBonds(mol, conjugated);
         locks = try cage_locks.find(allocator, mol, info, conjugated);
+        locks.?.leaveOutGrouped(mol);
         if (locks.?.numComponents() == 0) {
             locks.?.deinit();
             locks = null;
@@ -958,4 +959,34 @@ test "cage bridgeheads go with their cage" {
     defer testing.allocator.free(s);
     try testing.expect(!std.mem.eql(u8, r, s));
     try testing.expect(std.mem.indexOfScalar(u8, r, '@') != null);
+}
+
+test "cage bridgeheads with OR and AND groups" {
+    // With an OR or AND group the cages are judged mark by mark: the
+    // canonical CXSMILES may write either setting of a group, and the result
+    // must not depend on which.
+    const root = @import("root.zig");
+    const inputs = [_][]const u8{
+        "C[C@]12[C@]3(C)[C@@]4(C)CC(C(=O)NNc5c(Cl)cccc5)(C(C[C@@]14C)C2)C3 |o1:4|",
+        "O1[C@@H]2[C@H](C(=O)O)[C@H](C(O)=O)[C@H]1CC2 |a:10,o1:1,&1:2,&2:6|",
+        "C(CCCN1C(=O)[C@H]2[C@@]3(Cl)C(Cl)=C(Cl)[C@@](Cl)([C@H]2C1=O)C3(Cl)Cl)CC(=O)O |a:8,o1:16|",
+    };
+    for (inputs) |text| {
+        errdefer std.debug.print("smiles: {s}\n", .{text});
+        var m = try root.parseSmiles(testing.allocator, text, .{ .smiles_dialect = .rdkit });
+        defer m.deinit();
+        const first = try root.writeSmiles(testing.allocator, &m, .{ .cx = true });
+        defer testing.allocator.free(first);
+        for (0..4) |seed| {
+            var again = try root.parseSmiles(testing.allocator, first, .{});
+            defer again.deinit();
+            const shuffled = try root.writeSmiles(testing.allocator, &again, .{ .cx = true, .shuffle_seed = if (seed == 0) null else seed });
+            defer testing.allocator.free(shuffled);
+            var back = try root.parseSmiles(testing.allocator, shuffled, .{});
+            defer back.deinit();
+            const out = try root.writeSmiles(testing.allocator, &back, .{ .cx = true });
+            defer testing.allocator.free(out);
+            try testing.expectEqualStrings(first, out);
+        }
+    }
 }
