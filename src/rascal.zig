@@ -297,13 +297,15 @@ const Side = struct {
     }
 };
 
-/// The structure of the ring made of `atoms` and the bonds between them, as
-/// canonical SMILES. The atoms keep their hydrogen counts from the whole
-/// molecule, which is what RDKit's ring SMILES has hidden in its atom order
-/// (a ring with a substituent at another place is written from another
-/// atom), except on neutral aromatic nitrogen and phosphorus, where RDKit
-/// removes `[nH]` from the text: an N-substituted pyrrole ring equals the
-/// plain one. Stereo is left out.
+/// The text of the ring made of `atoms` and the bonds between them, the way
+/// RDKit's ring SMILES works: the atoms are ranked with their hydrogen counts
+/// from the whole molecule, which decides where the text starts, and the
+/// counts are then left out of the text. A symmetric ring (benzene,
+/// cyclohexane) reads the same whatever sits on it; a ring with a hetero
+/// atom reads differently when its substituents are in other places. On
+/// neutral aromatic nitrogen and phosphorus the hydrogen is dropped before
+/// ranking, as RDKit's regex removes `[nH]`: an N-substituted pyrrole ring
+/// equals the plain one. Stereo is left out.
 fn ringKey(arena: Allocator, mol: *const Mol, atoms: []const mol_mod.AtomIdx) Allocator.Error![]const u8 {
     var sub = Mol.init(arena);
     defer sub.deinit();
@@ -326,7 +328,78 @@ fn ringKey(arena: Allocator, mol: *const Mol, atoms: []const mol_mod.AtomIdx) Al
         const bi = try sub.addBond(map[b.begin], map[b.end], b.order);
         sub.bonds.items[bi].is_aromatic = b.is_aromatic;
     }
-    return smiles_writer.write(arena, &sub, .{ .isomeric = false });
+    const ranked = try smiles_writer.writeWithOrder(arena, &sub, .{ .isomeric = false });
+
+    // The same atoms numbered in the order they were written, no hydrogens,
+    // written as they come.
+    var again = Mol.init(arena);
+    defer again.deinit();
+    const new_index = try arena.alloc(u32, sub.numAtoms());
+    defer arena.free(new_index);
+    for (ranked.atom_order, 0..) |old, i| {
+        const src = sub.atoms.items[old];
+        new_index[old] = try again.addAtom(.{
+            .atomic_num = src.atomic_num,
+            .formal_charge = src.formal_charge,
+            .isotope = src.isotope,
+            .is_aromatic = src.is_aromatic,
+            .no_implicit = true,
+        });
+        std.debug.assert(new_index[old] == i);
+    }
+    for (sub.bonds.items) |b| {
+        const bi = try again.addBond(new_index[b.begin], new_index[b.end], b.order);
+        again.bonds.items[bi].is_aromatic = b.is_aromatic;
+    }
+    const text = try smiles_writer.write(arena, &again, .{ .isomeric = false, .canonical = false });
+    return hideHydrogens(arena, text);
+}
+
+/// The text without the hydrogen counts of bracket atoms (`[cH]` and `[c]`
+/// become `c`): the counts decided the order the atoms were written in, but
+/// RDKit's ring text does not show them, so rings of the same shape written
+/// the same way are equal whatever sits on their atoms.
+fn hideHydrogens(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] != '[') {
+            try out.append(arena, text[i]);
+            i += 1;
+            continue;
+        }
+        const close = std.mem.indexOfScalarPos(u8, text, i, ']') orelse text.len;
+        const inner = text[i + 1 .. close];
+        var kept: std.ArrayList(u8) = .empty;
+        var k: usize = 0;
+        while (k < inner.len) : (k += 1) {
+            if (inner[k] == 'H' and k > 0 and std.ascii.isAlphabetic(inner[k - 1]) and
+                (k + 1 == inner.len or std.ascii.isDigit(inner[k + 1]) or inner[k + 1] == '+' or inner[k + 1] == '-'))
+            {
+                while (k + 1 < inner.len and std.ascii.isDigit(inner[k + 1])) k += 1;
+                continue;
+            }
+            try kept.append(arena, inner[k]);
+        }
+        const bare = for (kept.items) |c| {
+            if (!std.ascii.isAlphabetic(c)) break false;
+        } else true;
+        if (bare and kept.items.len > 0 and isOrganic(kept.items)) {
+            try out.appendSlice(arena, kept.items);
+        } else {
+            try out.append(arena, '[');
+            try out.appendSlice(arena, kept.items);
+            try out.append(arena, ']');
+        }
+        i = close + 1;
+    }
+    return out.items;
+}
+
+fn isOrganic(symbol: []const u8) bool {
+    const organic = [_][]const u8{ "B", "C", "N", "O", "P", "S", "F", "Cl", "Br", "I", "b", "c", "n", "o", "p", "s" };
+    for (organic) |o| if (std.mem.eql(u8, o, symbol)) return true;
+    return false;
 }
 
 // ---------------------------------------------------------------------

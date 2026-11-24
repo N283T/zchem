@@ -2853,15 +2853,20 @@ agree. Where zchem differs:
   structure. RDKit compares SMILES of the ring atoms after deleting every
   other atom (its `extractRings` tests `hasProp("ORIG_INDEX)")`, with a
   stray parenthesis, so the bonds between ring atoms that are not ring bonds
-  stay too). zchem writes canonical SMILES of the same atoms and bonds with
-  the atoms' hydrogen counts from the whole molecule (RDKit's ring text hides
-  them in its atom order: the same ring with a substituent at another place
-  is written from another atom, and so does not match), except on neutral
-  aromatic nitrogen and phosphorus, where the hydrogen is dropped as RDKit's
-  regex drops `[nH]`: an N-substituted pyrrole ring equals the plain one.
-  Stereo is left out, and `[nH+]` and `[n+]` stay different here, as in RDKit.
-  RDKit's text is canonical only for RDKit, so rings equal for one toolkit
-  can differ for the other in rare symmetric cases.
+  stay too). RDKit's ring text carries its atom order, which depends on the
+  hydrogen counts the atoms had in the whole molecule: benzene reads the
+  same whatever sits on it, but a piperidine with a substituent at another
+  place is written from another atom and does not match. zchem ranks the
+  ring atoms with those hydrogen counts, writes the ring from the atom its
+  canonical SMILES starts at and leaves the counts out of the text; neutral
+  aromatic nitrogen and phosphorus lose their hydrogen before ranking, as
+  RDKit's regex removes `[nH]` from the text. Stereo is left out. The two
+  canonical orders are not the same, so a few rings that are equal for one
+  toolkit are not for the other: about 2 pairs in 150 get another MCES size
+  (the same two in every option set of `compare_rascal.py`; zchem's is the
+  smaller when it keeps rings apart that RDKit matches, as for a pyrimidinone
+  with and without a fluorine, and the larger when it matches a piperidine
+  RDKit keeps apart).
   Rings are the relevant cycles, a superset of RDKit's
   symmetrized SSSR for cage molecules.
 - `maxFragSeparation` pairs fragment k of the first molecule with fragment k

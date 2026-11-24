@@ -358,7 +358,7 @@ def canon_parts(text: str | None) -> tuple[str, ...]:
     for part in text.split("."):
         m = Chem.MolFromSmiles(part)
         out.append(Chem.MolToSmiles(m) if m is not None else part)
-    return tuple(out)
+    return tuple(sorted(out))
 
 
 def ties(pair, sim: float) -> set[str]:
