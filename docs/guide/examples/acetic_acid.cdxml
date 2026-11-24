@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<CDXML BondLength="14.4"><page>
+<fragment id="1">
+<n id="2" p="100 100"/>
+<n id="3" p="114 108"/>
+<n id="4" p="114 92" Element="8"/>
+<n id="5" p="128 100" Element="8"/>
+<b id="6" B="2" E="3"/>
+<b id="7" B="3" E="4" Order="2"/>
+<b id="8" B="3" E="5"/>
+</fragment>
+</page></CDXML>

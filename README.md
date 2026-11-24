@@ -27,7 +27,10 @@ search](docs/guide/substructure-search.md),
 similarity](docs/guide/fingerprints-and-similarity.md),
 [standardization](docs/guide/standardization.md), [fragmentation and
 enumeration](docs/guide/fragmentation-and-enumeration.md), [3D](docs/guide/three-d.md),
-[drawing](docs/guide/drawing.md), [parallel processing and
+[drawing](docs/guide/drawing.md), [property models](docs/guide/property-models.md),
+[mass spectrometry](docs/guide/mass-spectrometry.md),
+[pharmacophores](docs/guide/pharmacophores.md), [datasets](docs/guide/datasets.md),
+[parallel processing and
 performance](docs/guide/parallel-and-performance.md),
 [WebAssembly](docs/guide/webassembly.md), [C and Python
 bindings](docs/guide/bindings.md) and a table of [RDKit
@@ -52,6 +55,10 @@ through; `zchem --help` lists them all.
 - Valence checking and implicit hydrogens (RDKit's model)
 - Ring perception, kekulization, aromaticity (RDKit's default model)
 - Tetrahedral and cis/trans stereo, including ring and spiro stereo
+- Axial stereo that RDKit drops or lacks: allenes and cumulenes with an even
+  number of double bonds (`CC=[C@]=CC`) and atropisomers (`Bond.atrop`, from
+  wedges in Molfiles and CXSMILES `wU:`/`wD:`); see "Allenes" and
+  "Atropisomers" in [docs/rdkit-differences.md](docs/rdkit-differences.md)
 - CIP descriptors (R/S, r/s, E/Z) by the hierarchical-digraph algorithm with
   sequence rules 1a to 6, as in RDKit's new CIP labeler
 - Canonical SMILES writing, and RDKit's other writer options: Kekule form,
@@ -163,6 +170,9 @@ through; `zchem --help` lists them all.
 - XYZ, Tripos Mol2 and PDB (small molecules) reading and writing; bonds,
   bond orders and charges from 3D coordinates (`zchem.determine_bonds`,
   after RDKit's `rdDetermineBonds` and xyz2mol, independent of atom order)
+- ChemDraw CDXML reading, Marvin MRV reading and writing, and peptide and
+  nucleic acid sequences, FASTA and HELM as molecules (`zchem.cdxml`,
+  `zchem.mrv`, `zchem.sequence`; `zchem convert --in cdxml|mrv|seq|fasta|helm`)
 - 2D coordinate generation: ring systems from regular polygons, chains as a
   zigzag, cis/trans double bonds drawn as marked, a clean-up pass for
   collisions. A molecule without coordinates (read from SMILES) is drawn

@@ -45,6 +45,9 @@ what Morgan hashes. The fingerprint types, chosen with `--type`:
 | `erg` | extended reduced graph, 315 numbers | `rdReducedGraphs` |
 | `gobbi`, `pharm2d` | 2D pharmacophores, sparse bit ids | `Pharm2D` |
 | `mhfp`, `secfp` | MinHash of SMILES shingles | `rdMHFPFingerprint` |
+| `mqn` | 42 molecular quantum numbers (counts of atoms, bonds, polarity, topology) | `rdMolDescriptors.MQNs_` |
+| `map4` | MinHash of atom pairs of circular substructures, 1024 numbers | none (the `map4` package) |
+| `e3fp`, `gobbi3d`, `pharm3d`, `electroshape` | fingerprints of the conformer in an SD file | none; see [Pharmacophores](pharmacophores.md#fingerprints-of-conformers) |
 
 `--no-count-simulation` gives atom pairs and torsions one bit per feature
 instead of RDKit's default of four bits for 1, 2, 4 and 8 occurrences.
@@ -90,6 +93,98 @@ const self_similarity = counts.tanimoto(counts);
 
 RDKit equivalent: `rdFingerprintGenerator.GetMorganGenerator(radius=2,
 fpSize=2048).GetFingerprint(mol)` and the generators of the same family.
+
+`mqn` and `map4` write comma-separated numbers, as `erg` and `mhfp` do:
+
+```console
+$ zchem fp --type mqn drugs.smi | head -2 | cut -c1-40
+9,0,0,0,0,0,0,0,0,4,0,13,5,2,0,3,3,0,2,8
+8,0,0,0,0,0,0,0,4,2,0,14,3,2,0,5,5,0,0,8
+$ zchem fp --type map4 drugs.smi | awk -F'\t' 'NR == 1 { n = split($1, a, ","); print n, "numbers" }'
+1024 numbers
+```
+
+<!-- zig: examples/zig/fp_more.zig#mqn -->
+```zig
+var mol = try zchem.parseSmiles(allocator, "CC(=O)Oc1ccccc1C(=O)O", .{});
+defer mol.deinit();
+
+// 42 counts: atoms, bonds, polarity, topology.
+const mqn = try zchem.fingerprint.mqn.compute(&mol);
+```
+
+<!-- zig: examples/zig/fp_more.zig#map4 -->
+```zig
+var mol = try zchem.parseSmiles(allocator, "CC(=O)Oc1ccccc1C(=O)O", .{});
+defer mol.deinit();
+
+// MinHash of atom pairs of circular substructures: the encoder holds the
+// permutations (1024 numbers by default), built once.
+var encoder = try zchem.fingerprint.mhfp.Encoder.init(
+    allocator,
+    zchem.fingerprint.map4.default_permutations,
+    zchem.fingerprint.mhfp.default_seed,
+);
+defer encoder.deinit();
+
+const values = try allocator.alloc(u32, zchem.fingerprint.map4.default_permutations);
+defer allocator.free(values);
+try zchem.fingerprint.map4.encode(&encoder, allocator, &mol, .{ .radius = 2 }, values);
+```
+
+### Morgan generator options and what produced a bit
+
+`fp` and `sim` take the options of RDKit's Morgan generator: `--no-bond-types`
+(`useBondTypes=False`), `--no-ring-membership`, `--only-nonzero`,
+`--redundant` (`includeRedundantEnvironments`), `--count-simulation` and
+`--from-atoms-field`, which reads the atoms to start from out of the first
+field after the SMILES (comma-separated, from 0). `--from-atoms-field` and
+`--ignore-atoms-field` also work for `atompair` and `torsion`.
+
+`--additional T` writes one of RDKit's additional output tables instead of
+the fingerprint: `bitinfo` (per bit the atom and radius of every environment,
+`BIT:ATOM.RADIUS;...`), `atomtobits` (per atom the bits it is in) or
+`atomcounts` (per atom how many environments it is in). This is how a bit is
+traced back to atoms, as in `Draw.DrawMorganBit`.
+
+```console
+$ printf 'CCO 0\nCCO 2\n' | zchem fp --from-atoms-field --size 64 --format bits
+13,33,38	0
+23,30,39	2
+$ zchem fp --no-bond-types --size 64 --format bits drugs.smi | sed -n 8p
+2,16,30,33,38,39	ethanol
+$ zchem fp --additional bitinfo --size 64 drugs.smi | sed -n 8p
+2:1.1;16:1.0;30:2.1;33:0.0;38:0.1;39:2.0	ethanol
+$ zchem fp --additional atomtobits --size 64 drugs.smi | sed -n 8p
+0:33,38;1:16,2;2:30,39	ethanol
+$ zchem fp --additional atomcounts drugs.smi | sed -n 8p
+0:2;1:2;2:2	ethanol
+```
+
+<!-- zig: examples/zig/fp_more.zig#generator -->
+```zig
+var mol = try zchem.parseSmiles(allocator, "CCO", .{});
+defer mol.deinit();
+
+// RDKit's generator options: no bond types, no ring membership, only
+// the atoms in `from_atoms`, ...
+const options: zchem.fingerprint.morgan_generator.Options = .{
+    .radius = 2,
+    .use_bond_types = false,
+    .from_atoms = &.{0},
+};
+var words: [1]u64 = undefined;
+try zchem.fingerprint.morgan_generator.bits(allocator, &mol, options, 64, null, &words);
+
+// What produced each bit (RDKit's AdditionalOutput): per bit the
+// (atom, radius) pairs, and per atom the bits it is in.
+var extra = try zchem.fingerprint.morgan_generator.additionalOutput(allocator, &mol, .{}, 64, null);
+defer extra.deinit();
+const first = extra.bit_info[0]; // .bit and .items
+```
+
+RDKit equivalent: `GetMorganGenerator(useBondTypes=..., includeRingMembership=...)`,
+`GetFingerprint(mol, fromAtoms=..., additionalOutput=...)`.
 
 ## Compare molecules
 
@@ -157,6 +252,52 @@ const similarity = metric.of(&a.words, &b.words, 1024);
 
 RDKit equivalent: `DataStructs.TanimotoSimilarity`, `DiceSimilarity`,
 `TverskySimilarity`, `FingerprintSimilarity(..., metric=...)`.
+
+### Similarity with another fingerprint
+
+`sim` uses Morgan unless `--type` names another fingerprint with a bit vector
+(morgan, pattern, rdkit, maccs, atompair, torsion, layered, secfp; with
+`--counts`: morgan, rdkit, atompair, torsion). The other options (`--size`,
+`--radius`, the metric) are the same.
+
+```console
+$ zchem sim --type maccs 'OC(=O)c1ccccc1O' drugs.smi | head -3
+0.7391	CC(=O)Oc1ccccc1C(=O)O	aspirin
+0.2264	Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
+0.3600	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen
+$ zchem sim --type atompair 'OC(=O)c1ccccc1O' drugs.smi | head -3
+0.4267	CC(=O)Oc1ccccc1C(=O)O	aspirin
+0.1132	Cn1cnc2c1c(=O)n(C)c(=O)n2C	caffeine
+0.2453	CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen
+```
+
+### Fraggle similarity
+
+`zchem fraggle` is RDKit's `FraggleSim.GetFraggleSimilarity`: a similarity that
+looks for a part of the query that resembles the reference, so that two
+molecules sharing a fragment score high even when the rest differs. The input
+has the query and the reference SMILES on each line, separated by white space;
+the output is the pair, the similarity and the part of the query that gave it.
+
+```console
+$ printf 'c1ccccc1CCc1ccncc1 c1ccccc1Cc1ccncc1\nCC(=O)Oc1ccccc1C(=O)O OC(=O)c1ccccc1O\n' > pairs.smi
+$ zchem fraggle pairs.smi
+pair	similarity	fragment
+1	0.54639175	*Cc1ccccc1.*c1ccncc1
+2	0.75892857	*C(=O)O.*C(C)=O
+```
+
+`--tversky-threshold T` sets the Tversky similarity below which atoms are
+replaced (default 0.8).
+
+<!-- zig: examples/zig/structure_more.zig#fraggle -->
+```zig
+// The query a and the reference b, as above.
+var result = try zchem.fraggle.similarity(allocator, &a, &b, .{});
+defer result.deinit(allocator);
+// result.similarity, and result.fragment: the part of the query that
+// gave it (null when the similarity is 0).
+```
 
 ## Pick a diverse subset and cluster
 
