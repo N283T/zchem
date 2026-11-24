@@ -13,6 +13,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
+const allene = @import("allene.zig");
 
 const Mol = mol_mod.Mol;
 const Atom = mol_mod.Atom;
@@ -510,6 +511,19 @@ const Parser = struct {
             const n_real = slots.len - @intFromBool(has_h);
             std.debug.assert(n_real == bonds.len);
             const n_total = n_real + @intFromBool(has_h);
+            // The middle atom of an allene: the mark is read over the
+            // substituents of the two terminals, in the order they appear.
+            if (n_total == 2) {
+                if (allene.find(self.mol, idx)) |axis| {
+                    const AppearanceOrder = struct {
+                        pub fn of(_: @This(), a: AtomIdx) u64 {
+                            return a;
+                        }
+                    };
+                    if (allene.orderIsOdd(axis, AppearanceOrder{})) atom.chiral_tag = atom.chiral_tag.flipped();
+                    continue;
+                }
+            }
             // Three or four positions; a lone pair, when there is one, is
             // the implied last position.
             if (n_total < 3 or n_total > 4 or atom.explicit_hs > 1) {

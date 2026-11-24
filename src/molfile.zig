@@ -6,8 +6,14 @@
 //! coordinates into chiral tags, and atom positions into cis/trans marks.
 //!
 //! Only molecules are handled. Query features (atom lists, query atoms and
-//! bond types 5 to 8), multi-centre bonds and reactions are rejected with
+//! bond types 5 to 8) and reactions are rejected with
 //! `error.UnsupportedMolfile`; S-groups and other annotations are skipped.
+//!
+//! Three V3000 features that describe several molecules at once are kept in
+//! `Raw.features` for `mol_enumerator`, and otherwise leave the molecule as
+//! drawn: position variation bonds (`ENDPTS=(...) ATTACH=ANY`, an ordinary
+//! bond to the attachment atom, usually a dummy), link nodes (`LINKNODE`) and
+//! repeat units (SRU S-groups).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -47,6 +53,68 @@ pub const Diagnostic = struct {
     message: []const u8 = "",
 };
 
+/// A bond of a V3000 file that may attach to any of several atoms
+/// (`ENDPTS=(n a1 ... an) ATTACH=ANY`).
+pub const VariableBond = struct {
+    /// The bond as drawn, in `Raw.mol`.
+    bond: BondIdx,
+    /// The atoms it may attach to (atoms of `Raw.mol`).
+    endpoints: []AtomIdx,
+};
+
+/// `LINKNODE min max nbonds a1 b1 [a2 b2]`: atom `a1` repeated `min` to
+/// `max` times; `bonds[k]` is the bond (atom, neighbour) the repeats sit in.
+pub const LinkNode = struct {
+    min: u32,
+    max: u32,
+    bonds: [][2]AtomIdx,
+};
+
+pub const SruConnect = enum { head_to_tail, head_to_head, other };
+
+/// A structural repeat unit S-group (`SRU`).
+pub const Sru = struct {
+    /// The S-group's number in the file.
+    number: i32,
+    /// The atoms of the repeat unit (atoms of `Raw.mol`).
+    atoms: []AtomIdx,
+    /// The crossing bonds (`XBONDS`), bonds of `Raw.mol`.
+    bonds: []BondIdx,
+    /// `XBCORR`: the crossing bonds in pairs that correspond (a ladder
+    /// polymer), bonds of `Raw.mol`; empty when absent.
+    xbcorr: []BondIdx,
+    connect: SruConnect,
+    /// The `LABEL` text (the repeat count), owned.
+    label: []u8,
+};
+
+/// What a V3000 file says about molecules it describes in one drawing. Empty
+/// for other files.
+pub const Features = struct {
+    variable_bonds: []VariableBond = &.{},
+    link_nodes: []LinkNode = &.{},
+    sru: []Sru = &.{},
+
+    pub fn isEmpty(self: Features) bool {
+        return self.variable_bonds.len == 0 and self.link_nodes.len == 0 and self.sru.len == 0;
+    }
+
+    pub fn deinit(self: *Features, allocator: Allocator) void {
+        for (self.variable_bonds) |v| allocator.free(v.endpoints);
+        allocator.free(self.variable_bonds);
+        for (self.link_nodes) |l| allocator.free(l.bonds);
+        allocator.free(self.link_nodes);
+        for (self.sru) |u| {
+            allocator.free(u.atoms);
+            allocator.free(u.bonds);
+            allocator.free(u.xbcorr);
+            allocator.free(u.label);
+        }
+        allocator.free(self.sru);
+        self.* = .{};
+    }
+};
+
 /// A Molfile as written: the bare graph and what the file says besides.
 pub const Raw = struct {
     allocator: Allocator,
@@ -62,9 +130,12 @@ pub const Raw = struct {
     /// Length of the Molfile within the input, up to and including the
     /// `M  END` line. In an SD file the data fields follow.
     end: usize,
+    /// Position variation, link nodes and repeat units; see `Features`.
+    features: Features = .{},
 
     pub fn deinit(self: *Raw) void {
         self.mol.deinit();
+        self.features.deinit(self.allocator);
         self.allocator.free(self.wedges);
         self.* = undefined;
     }
@@ -97,10 +168,34 @@ const Parser = struct {
     pending: Pending = .{},
     /// Joined continuation lines of a V3000 entry.
     scratch: std.ArrayList(u8) = .empty,
+    variable_bonds: std.ArrayList(VariableBond) = .empty,
+    link_nodes: std.ArrayList(LinkNode) = .empty,
+    sru: std.ArrayList(Sru) = .empty,
 
     fn deinit(self: *Parser) void {
         self.pending.deinit(self.allocator);
         self.scratch.deinit(self.allocator);
+        for (self.variable_bonds.items) |v| self.allocator.free(v.endpoints);
+        self.variable_bonds.deinit(self.allocator);
+        for (self.link_nodes.items) |l| self.allocator.free(l.bonds);
+        self.link_nodes.deinit(self.allocator);
+        for (self.sru.items) |u| {
+            self.allocator.free(u.atoms);
+            self.allocator.free(u.bonds);
+            self.allocator.free(u.xbcorr);
+            self.allocator.free(u.label);
+        }
+        self.sru.deinit(self.allocator);
+    }
+
+    /// Hands the features over; the parser no longer owns them.
+    fn takeFeatures(self: *Parser) Allocator.Error!Features {
+        const out: Features = .{
+            .variable_bonds = try self.variable_bonds.toOwnedSlice(self.allocator),
+            .link_nodes = try self.link_nodes.toOwnedSlice(self.allocator),
+            .sru = try self.sru.toOwnedSlice(self.allocator),
+        };
+        return out;
     }
 
     fn fail(self: *Parser, message: []const u8) ParseError {
@@ -403,15 +498,19 @@ const Parser = struct {
             try self.v30Expect("END ATOM");
         }
 
+        var bond_index: std.AutoHashMapUnmanaged(i32, BondIdx) = .empty;
+        defer bond_index.deinit(self.allocator);
         if (n_bonds > 0) {
             try self.v30Expect("BEGIN BOND");
             for (0..@intCast(n_bonds)) |_| {
                 var tokens = V30Tokens{ .line = try self.v30Line() };
-                _ = try self.v30Int(tokens.next());
+                const bond_number = try self.v30Int(tokens.next());
                 const bond_type = try self.v30Int(tokens.next());
                 const a = index.get(try self.v30Int(tokens.next())) orelse return self.fail("bond to an unknown atom");
                 const b = index.get(try self.v30Int(tokens.next())) orelse return self.fail("bond to an unknown atom");
                 var wedge: Wedge = .none;
+                var endpoints: ?[]const u8 = null;
+                var attach_any = false;
                 while (tokens.next()) |token| {
                     if (std.mem.startsWith(u8, token, "CFG=")) {
                         wedge = switch (try self.v30Int(token[4..])) {
@@ -421,18 +520,26 @@ const Parser = struct {
                             3 => .down,
                             else => return self.fail("invalid bond CFG"),
                         };
-                    } else if (std.mem.startsWith(u8, token, "ENDPTS=")) {
-                        return self.unsupported("multi-centre bond");
+                    } else if (std.ascii.startsWithIgnoreCase(token, "ENDPTS=")) {
+                        endpoints = token["ENDPTS=".len..];
+                    } else if (std.ascii.startsWithIgnoreCase(token, "ATTACH=")) {
+                        attach_any = std.ascii.eqlIgnoreCase(token["ATTACH=".len..], "ANY");
                     }
                 }
                 try self.addBond(a, b, bond_type, wedge);
+                const bond_idx: BondIdx = self.mol.numBonds() - 1;
+                const entry = try bond_index.getOrPut(self.allocator, bond_number);
+                if (entry.found_existing) return self.fail("duplicate bond number");
+                entry.value_ptr.* = bond_idx;
+                if (endpoints != null and attach_any) try self.variableBond(bond_idx, endpoints.?, &index);
             }
             try self.v30Expect("END BOND");
         }
 
         // Of S-groups, collections and 3D constraints only the stereo group
-        // collections are interpreted.
+        // collections, link nodes and repeat units are interpreted.
         var in_collection = false;
+        var in_sgroup = false;
         while (true) {
             const line = try self.v30Line();
             if (std.ascii.eqlIgnoreCase(line, "END CTAB")) break;
@@ -440,14 +547,129 @@ const Parser = struct {
                 in_collection = true;
             } else if (std.ascii.eqlIgnoreCase(line, "END COLLECTION")) {
                 in_collection = false;
+            } else if (std.ascii.eqlIgnoreCase(line, "BEGIN SGROUP")) {
+                in_sgroup = true;
+            } else if (std.ascii.eqlIgnoreCase(line, "END SGROUP")) {
+                in_sgroup = false;
             } else if (in_collection) {
                 try self.stereoCollection(line, &index);
+            } else if (in_sgroup) {
+                try self.sgroup(line, &index, &bond_index);
+            } else if (std.ascii.startsWithIgnoreCase(line, "LINKNODE")) {
+                try self.linkNode(line["LINKNODE".len..], &index);
             }
         }
         while (true) {
             const line = try self.expectLine("missing M  END");
             if (std.mem.startsWith(u8, line, "M  END")) return chiral_flag;
         }
+    }
+
+    /// `ENDPTS=(n a1 ... an)` of a bond with `ATTACH=ANY`.
+    fn variableBond(self: *Parser, bond: BondIdx, text: []const u8, index: *const std.AutoHashMapUnmanaged(i32, AtomIdx)) ParseError!void {
+        if (text.len < 3 or text[0] != '(' or text[text.len - 1] != ')') return self.fail("invalid ENDPTS");
+        var list = std.mem.tokenizeScalar(u8, text[1 .. text.len - 1], ' ');
+        const count = try self.v30Int(list.next());
+        var atoms: std.ArrayList(AtomIdx) = .empty;
+        errdefer atoms.deinit(self.allocator);
+        while (list.next()) |t| {
+            const a = index.get(try self.v30Int(t)) orelse return self.fail("ENDPTS with an unknown atom");
+            try atoms.append(self.allocator, a);
+        }
+        if (count < 1 or atoms.items.len != count) return self.fail("wrong number of atoms in ENDPTS");
+        const owned = try atoms.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(owned);
+        try self.variable_bonds.append(self.allocator, .{ .bond = bond, .endpoints = owned });
+    }
+
+    /// `LINKNODE min max nbonds a1 b1 [a2 b2]` (the text after the keyword).
+    fn linkNode(self: *Parser, text: []const u8, index: *const std.AutoHashMapUnmanaged(i32, AtomIdx)) ParseError!void {
+        var tokens = std.mem.tokenizeScalar(u8, text, ' ');
+        const min = try self.v30Int(tokens.next());
+        const max = try self.v30Int(tokens.next());
+        const n_bonds = try self.v30Int(tokens.next());
+        if (min < 1 or max < min or n_bonds < 1) return self.fail("invalid LINKNODE");
+        var bonds: std.ArrayList([2]AtomIdx) = .empty;
+        errdefer bonds.deinit(self.allocator);
+        for (0..@intCast(n_bonds)) |_| {
+            const a = index.get(try self.v30Int(tokens.next())) orelse return self.fail("LINKNODE with an unknown atom");
+            const b = index.get(try self.v30Int(tokens.next())) orelse return self.fail("LINKNODE with an unknown atom");
+            try bonds.append(self.allocator, .{ a, b });
+        }
+        const owned = try bonds.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(owned);
+        try self.link_nodes.append(self.allocator, .{ .min = @intCast(min), .max = @intCast(max), .bonds = owned });
+    }
+
+    /// `index TYPE extindex ...` of the S-group block; only `SRU` is kept.
+    fn sgroup(
+        self: *Parser,
+        line: []const u8,
+        index: *const std.AutoHashMapUnmanaged(i32, AtomIdx),
+        bond_index: *const std.AutoHashMapUnmanaged(i32, BondIdx),
+    ) ParseError!void {
+        var tokens = V30Tokens{ .line = line };
+        const number = try self.v30Int(tokens.next());
+        const kind = tokens.next() orelse return self.fail("line too short");
+        if (!std.ascii.eqlIgnoreCase(kind, "SRU")) return;
+        _ = tokens.next();
+        var atoms: std.ArrayList(AtomIdx) = .empty;
+        errdefer atoms.deinit(self.allocator);
+        var bonds: std.ArrayList(BondIdx) = .empty;
+        errdefer bonds.deinit(self.allocator);
+        var xbcorr: std.ArrayList(BondIdx) = .empty;
+        errdefer xbcorr.deinit(self.allocator);
+        var connect: SruConnect = .head_to_tail;
+        var label: []const u8 = "";
+        while (tokens.next()) |token| {
+            const eq = std.mem.indexOfScalar(u8, token, '=') orelse continue;
+            const key = token[0..eq];
+            const value = token[eq + 1 ..];
+            if (std.ascii.eqlIgnoreCase(key, "ATOMS")) {
+                var it = try self.numberList(value);
+                while (it.next()) |t| {
+                    try atoms.append(self.allocator, index.get(try self.v30Int(t)) orelse return self.fail("S-group with an unknown atom"));
+                }
+            } else if (std.ascii.eqlIgnoreCase(key, "XBONDS")) {
+                var it = try self.numberList(value);
+                while (it.next()) |t| {
+                    try bonds.append(self.allocator, bond_index.get(try self.v30Int(t)) orelse return self.fail("S-group with an unknown bond"));
+                }
+            } else if (std.ascii.eqlIgnoreCase(key, "XBCORR")) {
+                var it = try self.numberList(value);
+                while (it.next()) |t| {
+                    try xbcorr.append(self.allocator, bond_index.get(try self.v30Int(t)) orelse return self.fail("S-group with an unknown bond"));
+                }
+            } else if (std.ascii.eqlIgnoreCase(key, "CONNECT")) {
+                connect = if (std.ascii.eqlIgnoreCase(value, "HT")) .head_to_tail else if (std.ascii.eqlIgnoreCase(value, "HH")) .head_to_head else .other;
+            } else if (std.ascii.eqlIgnoreCase(key, "LABEL")) {
+                label = std.mem.trim(u8, value, "\"");
+            }
+        }
+        const owned_label = try self.allocator.dupe(u8, label);
+        errdefer self.allocator.free(owned_label);
+        const owned_atoms = try atoms.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(owned_atoms);
+        const owned_bonds = try bonds.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(owned_bonds);
+        const owned_xbcorr = try xbcorr.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(owned_xbcorr);
+        try self.sru.append(self.allocator, .{
+            .number = number,
+            .atoms = owned_atoms,
+            .bonds = owned_bonds,
+            .xbcorr = owned_xbcorr,
+            .connect = connect,
+            .label = owned_label,
+        });
+    }
+
+    /// The numbers of `(n a1 ... an)`, without the count.
+    fn numberList(self: *Parser, text: []const u8) ParseError!std.mem.TokenIterator(u8, .scalar) {
+        if (text.len < 2 or text[0] != '(' or text[text.len - 1] != ')') return self.fail("invalid list");
+        var it = std.mem.tokenizeScalar(u8, text[1 .. text.len - 1], ' ');
+        _ = try self.v30Int(it.next());
+        return it;
     }
 
     /// Reads one collection entry; `MDLV30/STEABS`, `STERELn` and `STERACn`
@@ -587,13 +809,16 @@ pub fn parseRaw(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) Pars
     const marked_3d = std.mem.eql(u8, column(info, 20, 2), "3D");
     try mol.setCoords(p.pending.coords.items, nonzero_z or (marked_3d and !has_wedges));
 
+    const wedges = try p.pending.wedges.toOwnedSlice(allocator);
+    errdefer allocator.free(wedges);
     return .{
         .allocator = allocator,
         .mol = mol,
-        .wedges = try p.pending.wedges.toOwnedSlice(allocator),
+        .wedges = wedges,
         .name = name,
         .chiral_flag = chiral_flag,
         .end = p.pos,
+        .features = try p.takeFeatures(),
     };
 }
 
@@ -730,7 +955,7 @@ fn atomRecords(allocator: Allocator, kekule: *Mol) Allocator.Error![]AtomRecord 
 
 /// Marks unmarked double bonds whose drawn geometry a reader would take for
 /// a definite cis or trans.
-fn markUnspecifiedDoubleBonds(allocator: Allocator, mol: *const Mol, wedges: []Wedge) Allocator.Error!void {
+pub fn markUnspecifiedDoubleBonds(allocator: Allocator, mol: *const Mol, wedges: []Wedge) Allocator.Error!void {
     var trial = try mol.clone(allocator);
     defer trial.deinit();
     valence.update(&trial, false, null) catch return;

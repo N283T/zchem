@@ -104,6 +104,49 @@ comes back without stereo. Read from 3D coordinates, where the bridgeheads
 get their marks, zchem writes the two enantiomers as two SMILES and reads
 each back unchanged.
 
+### Allenes
+
+RDKit has no allene stereo: `CC=[C@]=CC` reads as `CC=C=CC`, from SMILES,
+Molfiles and 3D coordinates alike, and its CIP labeler has no rule for
+allenes. zchem keeps the mark on the middle atom of an allene, or of a
+longer cumulene with an even number of double bonds (`CC=C=[C@@]=C=CC`),
+reading it as OpenSMILES describes and CDK implements it: the four
+substituents of the two terminals in the order they appear in the string,
+a terminal's implicit hydrogen at the place of the terminal itself, then
+`@` or `@@` as for a tetrahedral centre with those four neighbours
+(`allene.zig`). The mark is kept when each terminal has two different
+substituents (ring substituents are judged by inverting the mark, as for
+ring stereo at a tetrahedral centre: `CC=[C@]=C1C[C@H](C)C1` keeps both
+marks, `CC=[C@]=C1CC(C)C1` neither) and no cumulated bond is in a ring of
+fewer than eight atoms. The writer, the canonical ranking, Molfiles (a wedge
+on a substituent bond of a terminal, narrow end at the terminal, as CDK and
+ChemDraw draw it; or 3D coordinates), CXSMILES coordinates and `zchem embed`
+(a chiral-volume constraint on the four substituents and, during the force
+field minimization, a torsion restraint that keeps the terminals at right
+angles, since neither UFF nor MMFF has a term for that) all handle it.
+
+So for an allene with a mark zchem's canonical SMILES carries `[C@]` or
+`[C@@]` where RDKit's has none; RDKit reads zchem's output back as the same
+graph. A 3D structure of an allene, like that of a tetrahedral centre, always
+shows a configuration, and zchem reads it from there. `zchem cip` gives an
+allene no label, as RDKit's labeler does not. RDKit's legacy CIP code and
+the fingerprints with chirality ignore the mark, as before.
+
+From the 3D coordinates of the CCD (`zchem ccd`, `scripts/compare_ccd.py`)
+ten components get an allene mark (A1EAB, A1EB1, A1EB4, A1L1F, A1L1G,
+A1L6D, A86, NEX, PID, UIX: carotenoid allenes and one small amide). Their
+category in `compare_ccd.py` does not change. Where the InChI library's own
+reading of the ideal coordinates could be had (seven of them, through RDKit),
+it equals zchem's; for five (A1EAB, A1EB1, A1EB4, A1L6D, UIX) that is the
+opposite of the allene configuration in the stored InChI, which the model
+coordinates of A1EAB and A1EB1 agree with instead.
+
+`scripts/compare_stereo_extended.py --parts allene` checks this on generated
+allenes and cumulenes: several hand-derived layouts of each configuration,
+zchem's shuffled output, the chiral volume of the substituents in the
+embedded 3D structure against RDKit's reading of a tetrahedral `@`, InChI
+of that structure, and 2D and 3D Molfile round trips.
+
 ### Bond directions on ring-closure digits
 
 A `/` or `\` may be written before a ring-closure digit at the opening atom,
@@ -2824,6 +2867,157 @@ rounds each operation, as `fingerprint.tversky` always has. Targets whose
 scores differ only there can swap places or fall on either side of a k
 cut-off.
 
+### 3D pharmacophores and feature maps
+
+`pharm3d.zig` ports the matching half of `Pharm3D/EmbedLib.py`
+(`MatchPharmacophoreToMol`, the `CombiEnum` order, `GetAtomMatch`,
+`Check2DBounds`, `CoarseScreenPharmacophore`). Where RDKit checks a combination
+of molecule features against the distance-geometry bounds matrix of the
+molecule (screen, then triangle smoothing), zchem checks the distances between
+the positions of the features as the molecule is placed: the test "does this
+conformer satisfy the pharmacophore". The bounds are inclusive. Generating
+conformers that satisfy a pharmacophore (`EmbedPharmacophore`) is not
+implemented: it needs the bounds matrix of `embed.zig`, which is private.
+`coarseScreen` is the screen over a bounds matrix, for a caller that has one.
+
+Features of one definition (two imidazole rings for `BasicGroup`, several
+`ZnBinder` groups) come in the order the SMARTS matcher finds them, which
+is not always RDKit's, so assignments can be listed in another order
+(`pharm_order`, 6 of 23,816 comparisons in the 1,000-molecule run) and a
+feature map built from the features has its points in another order. The
+set of assignments, and every score, is the same.
+
+The atoms of a feature are listed in the order of the SMARTS match, which
+for some patterns (the ring atoms of an imidazole in `BasicGroup`) differs
+from RDKit's; the sets are the same, and the feature map scores, which use
+positions, agree. `scripts/compare_pharm3d.py` counts them as
+`pharm_atom_order` and compares assignments as sets of atoms.
+
+`featmap.zig` follows `FeatMaps.py`, `FeatMapPoint.py`, `FeatMapParser.py`
+and `FeatMapUtils.py`, with these departures:
+
+- `ScoreFeats` in the `Closest` mode scores each probe feature against a
+  stale loop variable, `sFeat`, left over from the loops above it (the last
+  map point of the last probe feature that had a matching family) instead of
+  the closest map point it just found. zchem scores against the closest
+  point, as the code intends. For a single map point per family the two
+  agree; otherwise RDKit's total depends on the order of the probe's
+  features. The comparison script runs RDKit's function with that line
+  fixed and counts the probes for which RDKit's own differs
+  (`map_closest_rdkit`).
+- A map point without a weight is `None` in RDKit (scoring it raises); in
+  zchem the weight is 0 unless given.
+- `MergeFeatPoints` keeps RDKit's behaviour that its neighbour lists are never
+  pruned after a merge (`nbrList.remove(fi)` looks for an integer in a list of
+  tuples), so that merging is decided with the original distance matrix and
+  only the `featsInPlay` bookkeeping excludes merged points. The distance
+  metric compares squared distances against the tolerance in the list
+  construction, as RDKit does.
+- The text format writer (`featmap.write`) has no RDKit counterpart (RDKit
+  has no writer); numbers are written in the shortest form that reads back
+  exactly. The reader keeps RDKit's quirks (a backslash continuation keeps
+  the backslash, a keyword with several `=` uses the first two parts).
+
+### Conformer tools (constraints, L-BFGS, scans, ensembles)
+
+`scripts/compare_conformers.py` (RDKit 2026.09.2; ordinary organic molecules
+of the OpenEye CCD set with at most 40 heavy atoms, ETKDG geometries).
+
+- Constraints (`forcefield/constraints.zig`) are ports of RDKit's
+  `ForceField` distance, angle, torsion and position constraints and fixed
+  points, with RDKit's energies and gradients. On 60 molecules for each of
+  five constraint types and both force fields the energy at the input
+  coordinates agrees to 5e-7 kcal/mol and at zchem's minimized coordinates
+  (rounded to 4 decimals by the Molfile) to 1e-4 for distances, positions
+  and fixed atoms and 1e-2 for angles and torsions, except where a
+  constraint forces atoms into
+  a clash (UFF van der Waals terms of 10^3 to 10^11 kcal/mol, where 4
+  decimals of the coordinates change the energy). Constrained quantities
+  after minimization agree with RDKit's. Where the constraint asks for what
+  the molecule cannot do (a ring torsion turned by 120 degrees, a
+  bonded atom pair pulled 0.6 A) the two minimizers end in different
+  states.
+- L-BFGS (`forcefield/lbfgs.zig`, `bfgs.Options.method = .lbfgs`) is not in
+  RDKit. It is a two-loop recursion with a strong-Wolfe line search and
+  reaches a minimum of the same field as the dense BFGS port, but
+  not the same minimum from an unminimized start: of 560 molecules, 6 to
+  10% end in a lower and 4 to 8% in a higher minimum (the gradient
+  threshold is the same). It takes about three times the iterations and
+  1.2 to 1.6 times the time of dense BFGS up to 150 atoms, where the force
+  field costs more than the inverse Hessian; it is there for memory (linear
+  in the number of coordinates), and dense BFGS stays the default.
+- Torsion scans (`conformers.torsionScan`, `zchem torsion-scan`) follow
+  the scan one writes with RDKit: turn the dihedral
+  (`SetDihedralDeg`), add `MMFFAddTorsionConstraint(a, a, 100)`, minimize
+  from the previous point. 99 of 105 scans (butane, biphenyl, 1,2-dichloroethane,
+  an ester, benzamide and 100 random rotatable bonds, 37 points) agree with
+  RDKit's profile to 0.1 kcal/mol (median of the largest difference 0.0000,
+  90th percentile 0.0001); the other six land in a different basin at one
+  point (up to 12 kcal/mol) and stay there, as scans started from
+  the previous point do.
+- RMSD matrices equal `GetBestRMS` (heavy atoms, symmetry,
+  `symmetrizeConjugatedTerminalGroups`) to 2e-6 over 1,680 pairs; the
+  symmetries are limited to 100,000 maps (RDKit: 1,000,000). Butina clusters
+  of the matrix equal `rdkit.ML.Cluster.Butina` for 60 of 60 molecules. A
+  cluster's representative is its member of lowest energy (RDKit has no
+  such function). Boltzmann weights use k = 0.0019872041 kcal/(mol K) and
+  agree with numpy to 2e-16.
+- The rotor search (`conformers.rotorSearch`) has no RDKit counterpart.
+  Rotatable bonds are those of `descriptors.rotatableBondCount` (RDKit's
+  strict definition: no terminal, CH3, CF3, tert-butyl, amide-like or ring
+  bonds). Conformers are deduplicated by RMSD without reflection, so two
+  mirror-image gauche conformers of an achiral chain stay as two.
+
+### Building, joining and enumerating
+
+`zchem.brics_build`, `zchem.molzip` and `zchem.mol_enumerator`
+(`scripts/compare_build.py`). Where RDKit's result depends on atom order,
+zchem's does not.
+
+- `BRICSBuild`: the joins are RDKit's 43 reverse reactions, run in its
+  order and with its loop, quirks included: when a fragment fits both sides
+  of a bond type only the join with the fragment as second reactant is made
+  (RDKit overwrites the first), and `uniquify` remembers molecules per
+  level. Shuffling (`scrambleReagents`) is not implemented, so the order of
+  the molecules is RDKit's with it off. The generator works one seed at a
+  time. Molecules are compared as canonical SMILES of the sanitized join
+  (RDKit's are unsanitized); a join that does not sanitize is left out. The
+  double bond of BRICS type 7 is made as a double bond, as the reverse
+  reaction's product says.
+- `molzip`: a label that occurs once stays in the result with its dummy; a
+  join of two atoms that are bonded already is an error (RDKit: an
+  invariant failure). RDKit's `FragmentOnBonds` mode keeps one record per
+  label (the dummy's isotope) and dummies that share an isotope overwrite
+  each other's record, so a cut bond can stay open when its atoms have other
+  cuts (RDKit restored the molecule in 2,813 of 2,924 random multi-cut
+  cases of the CCD sample, zchem in 2,866, the rest being cut double
+  bonds); zchem pairs every dummy with the dummy on the atom it names. A
+  dummy labelled 0 (the first atom) is one RDKit does not join in one case
+  of the sample. In the
+  command line, `--label fragment` counts the atoms that are not dummies in
+  the order written (the dummies of `FragmentOnBonds` come after the atoms
+  of the molecule, which a SMILES cannot express); the library does that
+  with `real_atom_labels`. The atom type label is given `atom_symbols`,
+  the atom property label the labels of the atoms (zchem molecules have no
+  properties). Coordinates, enhanced stereo groups and atom labels are not
+  carried over.
+- `MolEnumerator`: position variation, link nodes with two bonds and
+  structural repeat units (head to tail, head to head, ladder polymers
+  through `XBCORR`), in RDKit's order, with `maxPerOperation`. The files'
+  query atoms (`A`, `Q`, ...) are not read (the Molfile reader rejects
+  them). V2000 files (`M  LIN`, `M  SAL`) are not read for link nodes or
+  repeat units; only V3000. The molecules are made from the graph of the
+  file: no coordinates, wedges or stereo marks are carried over, where
+  RDKit keeps the parent's chiral tags (and perceives double bond stereo
+  from the file's 2D coordinates). The bonds of a link node's atom to its
+  neighbours are single in every copy, as in RDKit's reaction, and every
+  copy carries a copy of the atoms hanging on it. Attaching to an
+  aromatic heteroatom that has no hydrogen to give (the pyridine-type
+  nitrogen of imidazole, RDKit github 4381) fails to sanitize in zchem,
+  which builds from the Kekule structure of the file; RDKit's molecule is
+  already aromatic then. A link node in a ring can crash RDKit's
+  `Enumerate` (segmentation fault); zchem enumerates it.
+
 ### RASCAL, Fraggle and the substructure library
 
 `scripts/compare_rascal.py` runs the three against RDKit 2026.09.2.
@@ -2921,7 +3115,13 @@ come back in index order.
   reactions.
 - Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
 - CIP descriptors exist for tetrahedral centres and double bonds only: no
-  M/P for allenes and atropisomers, no descriptors for other geometries.
+  M/P for atropisomers, no descriptors for other geometries (allenes get
+  none in RDKit either).
+- An allene mark is relative to the bond lists of its terminals. Hydrogen
+  removal and addition and reaction products (`reaction.zig`, which the
+  normalizer uses too) keep it in step; other code that cuts bonds at a
+  terminal or rebuilds its bond list (fragmentation, BRICS and RECAP,
+  scaffolds, R-group and MMP tools) does not, and can leave a wrong mark.
   The `zchem cip` command reads SMILES only.
 - Reaction SMILES are not parsed (reaction SMARTS are, see "Reactions"). Of
   the CXSMILES extensions, query features, link nodes, S-groups and hydrogen
@@ -3338,3 +3538,169 @@ I, at most 60 heavy atoms, no explicit hydrogen atoms or radicals).
   --tautomer --count` against 2,000 molecules, give the same match counts
   as RDKit's `TautomerQuery`. The tautomers are zchem's (`tautomer.zig`),
   so its documented differences in enumeration carry over.
+
+### 3D descriptor vectors, accessible surface area and DCLV
+
+`scripts/compare_desc3d_vectors.py` embeds one ETKDGv3 conformer (hydrogens
+as atoms) of 1,500 organic molecules of the CCD (H, B, C, N, O, F, Si, P,
+S, Cl, Br, I; one fragment; at most 50 heavy atoms; seeds 1 and 2) and
+compares every element of `desc3d-vec` (AUTOCORR3D 80, RDF 210, MORSE 224,
+WHIM 114, GETAWAY 273, AUTOCORR2D 192 on the SMILES with and without
+hydrogen atoms, the Coulomb matrix), `sasa` (total and per atom, probe 1.4
+and 0.8) and `dclv` (area, volume, vdW volume, compactness, packing
+density, polar area and volume) with RDKit 2026.09.2 on the same Mol
+block, at 1e-5 relative or 1e-6 absolute. No element differs: the vectors
+are equal to the last of their three decimals, the areas and volumes to
+the eight decimals `zchem` prints. Twenty-five small, highly symmetric
+molecules (methane, cubane, adamantane, SF6, benzene, ...) give one
+difference, described below. Deliberate differences and limits:
+
+- **Sums on a rounding boundary.** RDKit rounds every value to three
+  decimals; a value that is exactly a boundary in exact arithmetic
+  (0.9375, 1.6875: ratios of small integers) is rounded either way
+  by the last bit of floating-point noise. AUTOCORR2D accumulates
+  `x += a * b`, which RDKit's compiler on arm64 contracts into a fused
+  multiply-add; zchem uses `@mulAdd` there and agrees on the 1,500 + 1,500
+  molecules (without it 12 molecules differ by 0.001 in one or two
+  elements). A build of RDKit without contraction (x86-64 wheels) can
+  fall on the other side of those ties. In GETAWAY the same happens for
+  hydrogen peroxide (every leverage is 0.75, so HATS1u is exactly
+  3 * 0.5625 = 1.6875; RDKit 1.687, zchem 1.688). The other families have
+  no such cases in the test sets.
+- **WHIM and GETAWAY decompositions.** RDKit takes singular values and
+  vectors from Eigen's JacobiSVD, zchem eigenvalues from a Jacobi
+  rotation solver (`small_eigen`) and, for the largest eigenvalue of the
+  GETAWAY R matrix, the Householder/QL solver of `mordred/eigen.zig`. WHIM
+  values depend on the axes only through squares and sums of opposite
+  scores, so the signs of the vectors do not matter; a degenerate pair of
+  moments (symmetric tops) could, and RDKit's own result then depends on
+  Eigen. The test molecules, symmetric tops included, show no such case.
+  GETAWAY's leverage matrix uses a pseudo-inverse that drops singular
+  values below 1e-3, which does not depend on the basis.
+- **GETAWAY clustering.** ITH and ISH come from RDKit's `clusterArray2` and
+  `IsClose2`, which compare the digits of the leverages as a C++ stream
+  writes them (six significant digits, text after the decimal point, `atoi`).
+  zchem ports them literally, including that a run of equal leverages
+  is counted more than once; `formatG` reproduces `%g`. Exact decimal ties in
+  `sprintf("%.2g")` (0.125) are rounded half away from zero by Zig and half
+  to even by glibc and Apple's libc; leverages are never that round.
+- **Custom properties.** The `customAtomPropName` variants of every vector
+  (and `CustomProp_VSA`) are not ported.
+- **Solvent accessible surface area.** RDKit's `CalcSASA` hands the
+  work to the FreeSASA library and defaults to Lee-Richards with 20
+  slices; zchem has the Shrake-Rupley algorithm (golden-spiral test points,
+  100 by default, probe 1.4) and no Lee-Richards. FreeSASA's source is
+  not part of the RDKit tree, so the test-point lattice and the
+  neighbour test are zchem's reading of the method; they agree with
+  `SASAOpts` set to Shrake-Rupley to the last printed digit on every atom.
+  Radii are `ptable.GetRvdw` (the radii a script passes for a small
+  molecule: `classifyAtoms` only classifies protein atoms and gives
+  radius 0 to everything else); atoms of radius 0 are left out. RDKit has no
+  polar/apolar class for such molecules; zchem's `polar` is N, O and the
+  hydrogens bonded to them.
+- **DCLV.** The method is RDKit's (320 dots in single precision, the area
+  and volume formulas, the 1.4 probe). RDKit finds neighbours in a 16-cell
+  grid; zchem tests all pairs, which gives the same sets, so
+  the numbers agree to rounding. The protein options (`isProtein`,
+  `includeLigand`: residue names to leave out), the surface points and
+  the partial sums over atom sets are not ported (`zchem dclv` reports the
+  polar area and volume with sulfur, phosphorus and hydrogens).
+
+### MQN, Morgan generator options and additional output
+
+`scripts/compare_fingerprints_extra.py` compares these with RDKit 2026.09.2
+on the organic molecules of the CCD (no metals, at most 60 heavy atoms), read
+from the same SMILES in the same atom order.
+
+- **MQN** (`fingerprint.mqn`, `rdMolDescriptors.MQNs_`, 42 counts):
+  identical except for molecules where a macrocycle has a different set of
+  rings: index 39 (rings of ten or more atoms) counts zchem's relevant
+  cycles where RDKit counts its symmetrized SSSR (one molecule in the first
+  10,000, a macrocycle with several equivalent large rings: RDKit counts 8
+  where zchem finds 4). Everything else,
+  including the polarity counts RDKit defines differently from the paper,
+  is RDKit's.
+- **Morgan generator options** (`fingerprint.morgan_generator`,
+  `GetMorganGenerator`): `useBondTypes=False`, `includeRingMembership=False`
+  (the atom-invariant generator), `onlyNonzeroInvariants` (with the feature
+  invariants), `includeRedundantEnvironments`, `fromAtoms`, custom atom and
+  bond invariants, `includeChirality` together with these, and count
+  simulation. This is a line-by-line port of `MorganGenerator.cpp` with a
+  bit set per atom over the bonds, so memory grows with atoms times bonds;
+  the fast search of `fingerprint.morganBits` stays the default and is used
+  by every command that does not ask for one of these options.
+  `ignoreAtoms` does nothing in RDKit's Morgan generator and is not
+  offered. Not offered either: `confId`, custom `AtomInvariantsGenerator`
+  objects other than the two RDKit ships.
+- **Atom pairs and torsions**: `fromAtoms`, `ignoreAtoms` and custom atom
+  invariants were missing and are added. Not offered: `use2D=False` (3D
+  distances), `atomInvariantsGenerator` objects other than the default, and
+  `fromAtoms` or `ignoreAtoms` for the RDKit-path fingerprint.
+- **Additional output** (`fingerprint.output`, `AdditionalOutput`):
+  `bitInfoMap` (Morgan: atom and radius; atom pairs: the two atoms),
+  `atomToBits`, `atomCounts`, `bitPaths` and `atomsPerBit` (torsions),
+  under count simulation too (RDKit's `duplicateAdditionalOutputBit`). The
+  tables are compared as sets per bit and per atom, and the torsion paths
+  without their direction (RDKit walks a path from either end). The
+  RDKit-path generator's additional output (`bitPaths` over bond paths) is
+  not implemented.
+
+## CDXML, Marvin and sequence formats
+
+`scripts/compare_more_formats.py` (`--only cdxml,mrv,seq`) compares
+`src/cdxml.zig`, `src/mrv.zig` and `src/sequence.zig` with RDKit 2026.09.2.
+
+- **Sequences** (`MolFromSequence` flavors 0 to 9, `MolFromFASTA`,
+  `MolFromHELM`, and the three writers): 1,840 random records (peptides of 1
+  to 30 residues with L or D residues, FASTA records, HELM with D residues,
+  caps, several chains, cyclic bonds and disulfide bridges, RNA and DNA in
+  all flavors and as HELM) give the InChI of RDKit's molecule and the input
+  string back from the writer, 0 differences. Where RDKit's writers
+  give up (D-isoleucine, D-threonine, Abu, Glp and Sar have no HELM monomer
+  name there) zchem does the same (`error.NotWritable`). Quirks kept:
+  `MolToSequence` never writes the `.` between chains (the chain it compares
+  with is never set), blanks end a chain without an `OXT`, and the residue
+  `NAL` of HELM builds nothing. The per-atom residue information that RDKit
+  keeps in `AtomPDBResidueInfo` is a side table (`sequence.AtomInfo`, one row
+  per atom of `Sequence.mol`), not part of `Mol`, so only a molecule read by
+  these readers can be written as a sequence.
+- **Marvin** (`MolToMrvBlock` for 3,000 ordinary molecules in 2D with
+  wedges and 500 in 3D; zchem reads, writes and RDKit reads that back; and
+  RDKit's own test files): 0 differences in the reading of 3,500 files, and
+  in the 3,500 written back. The exceptions are known stereo-perception
+  differences (see the cage and spiro entries above): two adamantanes read
+  from 3D coordinates (zchem marks the bridgeheads, RDKit does not), and
+  `NewChiralTestNoChiral.mrv` with its copies (RDKit keeps the marks of a
+  spiro ring pair). Of RDKit's 222 readable test files 4 differ for that
+  reason. Not read: S-groups (the files that have `role=` molecules, 122,
+  and reactions), query bonds (`queryType`, 6 files; the reader fails with
+  a message). Deliberate differences: the attribute-list form of `bondArray`
+  (`atomRef1`, `atomRef2`, `order`) is read, which RDKit does not do; `x3`,
+  `y3` and `z3` are read in the list form of `atomArray` as well (RDKit
+  reads 3D coordinates only from `<atom>` elements); a molecule with 2D and
+  3D coordinates keeps one set (2D with wedges, else 3D); hydrogen bonds
+  are zero-order bonds.
+- **CDXML**: the Python wheel used as the oracle is built with the ChemDraw
+  library (`Chem.HasChemDrawCDXSupport()`), so `MolsFromCDXMLFile` is not the
+  open `CDXMLParser.cpp` that zchem follows, and the two differ. Of the 75
+  files in RDKit's `test_data/CDXML`, 59 agree completely (every molecule,
+  by InChI), 6 have query bonds (an error in zchem), one has a different
+  number of molecules (below), and 9 differ in 51 of 388 molecules: 45 only
+  in stereo and 6 in hydrogen counts of label atoms. The ChemDraw library takes tetrahedral stereo from the atom
+  stereo labels (`AS="R"` with `Geometry="Tetrahedral"`) of drawings that
+  have no wedges (`chemdraw_template2`, `7`, `8`, parts of `1`, `4`, `5`
+  and `9`); zchem, like the open parser, reads only wedges, hashes and wavy
+  bonds. For atoms with a text label the library takes some hydrogen counts
+  from the label (a `B` with `NumHydrogens="0"` is BH3, a `D` stays
+  `[2H]`) and keeps others (radicals in `atrop1`): zchem takes the count
+  unless the atom has a label, and then drops it, except for hydrogen
+  atoms. Other differences from the ChemDraw reader: a bond order that is not
+  a number is a single bond there, as in zchem (the open parser drops the
+  fragment); `bad-cdxml.cdxml` has one `A`/`Q` fragment that RDKit leaves out
+  and zchem reads with a dummy atom. Query atoms (`A`, `Q`, `X`, `M`, `MH`,
+  element lists) become dummy atoms (the first element of an element list)
+  and query bonds (`any`, `1 2`, `Topology`, 6 files) are an error.
+  Reactions (`scheme`), and so the atom maps of reaction steps, are not
+  read. A nickname's fragment is joined as `replaceFragments` and `molzip`
+  do; the coordinates of the joined fragment are the ones in the file, as
+  in RDKit.

@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
+const allene = @import("allene.zig");
 const element = @import("element.zig");
 const stereo = @import("stereo.zig");
 const topological = @import("topological.zig");
@@ -100,6 +101,14 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
             const bonds = mol.bondsOf(heavy_idx);
             const pos = std.mem.indexOfScalar(BondIdx, bonds, bi).?;
             if ((bonds.len - 1 - pos) % 2 == 1) heavy.chiral_tag = heavy.chiral_tag.flipped();
+        } else if (allene.markedAxisAt(mol, heavy_idx)) |axis| {
+            // The hydrogen on an allene terminal moves to the terminal's
+            // second reference position.
+            const e: usize = if (axis.ends[0] == heavy_idx) 0 else 1;
+            if (axis.refs[2 * e] == i and axis.refs[2 * e + 1] != allene.implicit) {
+                const c = &mol.atoms.items[axis.center];
+                c.chiral_tag = c.chiral_tag.flipped();
+            }
         }
     }
 

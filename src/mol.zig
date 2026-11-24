@@ -22,7 +22,9 @@ pub const Coord = [3]f64;
 /// neighbours run counter-clockwise (`ccw`, SMILES `@`) or clockwise (`cw`,
 /// SMILES `@@`). The neighbour order is the atom's bond list, followed by an
 /// implicit hydrogen if the atom has one, followed by a lone pair if that
-/// still leaves fewer than four positions.
+/// still leaves fewer than four positions. On the middle atom of an allene
+/// the neighbours are the substituents of its two terminals instead; see
+/// `allene.zig`.
 pub const ChiralTag = enum(u2) {
     none,
     ccw,

@@ -65,7 +65,11 @@ instead of copying it.
 - Fragmentation: BRICS (`zchem.brics`, `zchem brics`: `BRICSDecompose`,
   `FindBRICSBonds`, `BreakBRICSBonds`), RECAP (`zchem.recap`, `zchem recap`:
   the `RecapDecompose` hierarchy) and cutting chosen bonds with labelled
-  dummy atoms (`zchem.fragment.fragmentOnBonds`, RDKit's `FragmentOnBonds`)
+  dummy atoms (`zchem.fragment.fragmentOnBonds`, RDKit's `FragmentOnBonds`);
+  the other way round, `zchem.brics_build` (`zchem brics-build`, RDKit's
+  `BRICSBuild`) and `zchem.molzip` (`zchem molzip`, `Chem.molzip`), and
+  `zchem.mol_enumerator` (`zchem enumerate`: V3000 position variation, link
+  nodes and repeat units)
 - Stereoisomer enumeration (`zchem.stereoisomers`, `zchem stereoisomers`):
   RDKit's `EnumerateStereoisomers` with `onlyUnassigned`, `unique`,
   `maxIsomers` and OR/AND stereo groups, the same isomers for any atom order
@@ -108,7 +112,9 @@ instead of copying it.
 - RDKit's layered fingerprint, the ErG vector, 2D pharmacophore fingerprints
   (Gobbi-Poppinger and `BaseFeatures.fdef`, RDKit's bit numbering) and the
   MinHash fingerprints MHFP and SECFP (RDKit's shingle SMILES), each
-  identical to RDKit's on ordinary organic molecules; Russel and
+  identical to RDKit's on ordinary organic molecules; MQN, MAP4 shingles,
+  every option of RDKit's Morgan generator and its additional output tables
+  (also for atom pairs and torsions); Russel and
   Braun-Blanquet similarity on bits and Tversky on counts as well
 - SMARTS reading (RDKit's dialect, including recursive SMARTS and ranges)
 - Substructure search: has-match, first match, all or unique matches,
@@ -162,6 +168,12 @@ instead of copying it.
   aromaticity, atom types, partial charges and terms, with types, charges
   and energies that agree with RDKit's on the MMFF94 validation suite;
   `zchem embed --force-field mmff94` optimizes conformers with it
+- Conformer tools (`zchem.conformers`, `zchem conformers`, `zchem
+  torsion-scan`, `zchem rotor-search`): force-field constraints (distance,
+  angle, torsion, position, fixed atoms) and an L-BFGS minimizer next to the
+  dense BFGS one, RMSD and TFD matrices, Butina clusters with lowest-energy
+  representatives, Boltzmann weights, energy windows, multi-record SD files,
+  relaxed torsion scans and a systematic rotor search
 - Chemical reactions (`zchem.reaction`): reaction SMARTS
   (`reactants>>products`, with agents) read as RDKit reads them, and
   applied to reactant molecules. Every combination of matches gives a
@@ -237,10 +249,19 @@ instead of copying it.
   definition files, with `BaseFeatures.fdef` built in (donors, acceptors,
   ionizable groups, aromatic rings, hydrophobes), their atoms and, with
   coordinates, their positions
+- 3D pharmacophores and feature maps (`zchem.pharm3d`, `zchem.featmap`,
+  `zchem pharm3d match`, `zchem featmap score`): distance-bounded
+  pharmacophore matching on conformers after RDKit's `Pharm3D`, and scoring of
+  probe features against a weighted feature map with Gaussian, triangle or
+  box profiles, with RDKit's feature-map text format
 - Drug-likeness rules (`zchem.rules`, `zchem rules`): Lipinski, Veber,
   Ghose, Egan, Muegge, lead-like and the rule of three, each with the
   criteria it fails; and the synthetic accessibility score of Ertl and
   Schuffenhauer (`zchem.sascore`, `zchem sascore`)
+- Property models (`docs/property-models.md`): NP-likeness, ESOL and the
+  general solubility equation, CNS MPO, BBB score, ligand efficiencies,
+  Boettcher complexity, Pfizer 3/75 and GSK 4/400 (`zchem npscore`, `esol`,
+  `complexity`, `efficiency`, `rules --all`)
 - InChI and InChIKey, and molecules from InChI (`zchem.inchi`, `zchem
   inchi [--key] [--options "-FixedH"]`, `zchem convert --in inchi`), through
   the IUPAC InChI library compiled in with `zig build -Dinchi=PATH`
@@ -255,6 +276,16 @@ instead of copying it.
   Tanimoto, Dice or Tversky similarity with popcount bounds, multi-threaded,
   and substructure screening with pattern fingerprints; see
   [docs/fpindex.md](docs/fpindex.md)
+- Molecular formulas and mass spectrometry (`zchem.formula`,
+  `zchem.isotope_pattern`, `zchem.adduct`, `zchem.formula_search`;
+  `zchem formula`, `isotopes`, `adducts`, `formula-search`): masses, RDBE,
+  isotope patterns, adducts and formulas for an accurate mass; see
+  [docs/mass-spec.md](docs/mass-spec.md)
+- Scaffold trees (`zchem.scaffold_tree`, `zchem scaffold-tree`: Schuffenhauer
+  et al. 2007, ScaffoldGraph's rules), ring systems and Cremer-Pople ring
+  puckering with conformation labels (`zchem.ring_analysis`, `zchem rings
+  [--pucker]`) and Ertl's functional groups (`zchem.functional_groups`,
+  `zchem ifg`); see [docs/other-tools-differences.md](docs/other-tools-differences.md)
 - A compact binary form of a molecule for storage (`zchem.serialize`)
 - RASCAL maximum common edge subgraphs (`zchem.rascal`, `zchem rascal`),
   Fraggle similarity (`zchem.fraggle`, `zchem fraggle`) and in-memory
@@ -354,7 +385,9 @@ zig-out/bin/zchem embed molecules.smi | zig-out/bin/zchem convert --in sdf --kee
 ```
 
 `zchem convert` picks the formats from the file extensions (`.smi`, `.sdf`,
-`.mol`, `.xyz`, `.mol2`, `.pdb`) or from `--in` and `--out`. Records that cannot be read are reported
+`.mol`, `.xyz`, `.mol2`, `.pdb`, `.cdxml`, `.mrv`) or from `--in` and `--out`
+(also `seq`, `fasta` and `helm` for peptide and nucleic acid sequences, with
+`--flavor`; CDXML is read only). Records that cannot be read are reported
 on standard error and skipped. Molecules read from SMILES are drawn in 2D for
 SD output, with wedge bonds for their stereocentres; stereo the drawing
 cannot show is reported on standard error, and `--no-coords` writes all atoms
@@ -373,6 +406,8 @@ zig-out/bin/zchem mmff --variant mmff94s alanine.sdf  # MMFF energy by term, ato
 zig-out/bin/zchem embed --force-field mmff94 molecules.smi  # conformers optimized with MMFF94
 zig-out/bin/zchem embed --conformers 20 --all --prune-rms 0.5 molecules.smi  # a pruned conformer set
 zig-out/bin/zchem desc3d conformers.sdf            # PMI1-3, NPR1-2, ..., PBF as TSV
+zig-out/bin/zchem desc3d-vec --type getaway conformers.sdf  # also autocorr3d, rdf, morse, whim; autocorr2d on SMILES
+zig-out/bin/zchem sasa --per-atom conformers.sdf   # Shrake-Rupley accessible area; zchem dclv for the DCLV volume
 zig-out/bin/zchem rms --heavy ref.sdf probe.sdf    # best RMSD over the symmetries, record by record
 zig-out/bin/zchem addhs heavy_atoms.sdf            # hydrogens placed on existing coordinates
 zig-out/bin/zchem usr --cat conformers.sdf         # USRCAT, 60 numbers per record
@@ -476,6 +511,14 @@ zig-out/bin/zchem index search molecules.zfp --query 'c1ccccc1C(=O)O' --threshol
 zig-out/bin/zchem index search molecules.zfp --queries queries.smi --k 10 --threads 0
 zig-out/bin/zchem index build molecules.smi -o pattern.zfp --type pattern
 zig-out/bin/zchem index search pattern.zfp --query 'c1ccccc1[OX2H]' --substructure
+```
+
+```bash
+zig-out/bin/zchem embed --conformers 50 --all --force-field mmff94 molecules.smi > confs.sdf
+zig-out/bin/zchem conformers cluster confs.sdf --rms 0.5 -o representatives.sdf
+zig-out/bin/zchem conformers boltzmann confs.sdf --temperature 298.15 --window 5
+zig-out/bin/zchem torsion-scan --atoms 0,1,2,3 --step 10 --force-field mmff94 molecule.sdf
+zig-out/bin/zchem rotor-search --max-rotors 4 molecules.smi > rotor_conformers.sdf
 ```
 
 ## Library
@@ -760,6 +803,10 @@ pool of 20,000 (several seeds, with and without given first picks) and
 Butina clusters of 3,000 (three cutoffs, with and without `reordering`) are
 identical to RDKit's `LazyBitVectorPick` and `Butina.ClusterData`.
 
+`scripts/compare_build.py` compares `brics-build`, `molzip` and `enumerate`
+with RDKit's `BRICSBuild`, `molzip` and `rdMolEnumerator`; see
+[docs/rdkit-differences.md](docs/rdkit-differences.md).
+
 `scripts/compare_fragmentation.py` compares BRICS, RECAP and stereoisomer
 enumeration with RDKit on the 47,490 organic CCD molecules: the BRICS and
 RECAP fragments agree for all (three intermediate BRICS nodes are written
@@ -910,6 +957,12 @@ average). zchem took 50 to 60% of the time of RDKit's `EmbedMolecule` plus
 [docs/rdkit-differences.md](docs/rdkit-differences.md) for what differs by
 design: no torsion-angle preferences as in ETKDG, chairs and stretched
 chains instead.
+
+`scripts/compare_desc3d_vectors.py` checks RDKit's 3D descriptor vectors
+(AUTOCORR3D, RDF, MORSE, WHIM, GETAWAY, AUTOCORR2D, Coulomb matrix), SASA and
+DCLV element by element on 1,500 embedded molecules (see "3D descriptor
+vectors, accessible surface area and DCLV" in
+[docs/rdkit-differences.md](docs/rdkit-differences.md)).
 
 `scripts/compare_3d.py` checks the 3D descriptors, RMSD and hydrogen
 placement on conformers RDKit makes, and zchem's conformer sets for

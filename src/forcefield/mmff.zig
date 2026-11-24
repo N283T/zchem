@@ -21,6 +21,7 @@ const topological = @import("../topological.zig");
 const kekulize_mod = @import("../kekulize.zig");
 const params = @import("mmff_params.zig");
 const bfgs = @import("bfgs.zig");
+const constraints_mod = @import("constraints.zig");
 /// Platform-independent sin, cos, exp and log: see `detmath.zig`.
 const dm = @import("detmath.zig");
 
@@ -95,9 +96,11 @@ pub const Terms = struct {
     torsion: f64 = 0,
     vdw: f64 = 0,
     electrostatic: f64 = 0,
+    /// The constraints added to the field.
+    constraint: f64 = 0,
 
     pub fn total(self: Terms) f64 {
-        return self.bond + self.angle + self.stretch_bend + self.oop + self.torsion + self.vdw + self.electrostatic;
+        return self.bond + self.angle + self.stretch_bend + self.oop + self.torsion + self.vdw + self.electrostatic + self.constraint;
     }
 };
 
@@ -1816,6 +1819,9 @@ pub const ForceField = struct {
     oops: []OopTerm,
     torsions: []TorsionTerm,
     nonbonded: []NonbondedTerm,
+    /// Extra terms: distance, angle, torsion and position constraints and
+    /// fixed atoms (`constraints.Set`). Empty unless a caller adds some.
+    constraints: constraints_mod.Set = .{},
 
     /// Builds the field for `mol` at its coordinates (which choose the
     /// non-bonded pairs).
@@ -1970,6 +1976,7 @@ pub const ForceField = struct {
         self.allocator.free(self.oops);
         self.allocator.free(self.torsions);
         self.allocator.free(self.nonbonded);
+        self.constraints.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -2006,6 +2013,7 @@ pub const ForceField = struct {
             if (p.vdw) t.vdw += vdwEnergy(d, p.r_star, p.epsilon);
             if (p.ele) t.electrostatic += eleEnergy(d, p.charge_term, p.diel_model, p.is_1_4);
         }
+        t.constraint = self.constraints.energy(pos);
         return t;
     }
 
@@ -2074,6 +2082,7 @@ pub const ForceField = struct {
             addTo(grad, p.i, g);
             addTo(grad, p.j, scale(g, -1.0));
         }
+        self.constraints.addGradient(pos, grad);
     }
 
     /// Minimizes the energy from `pos`, in place.

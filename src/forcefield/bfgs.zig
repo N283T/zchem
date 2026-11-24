@@ -26,10 +26,22 @@ pub const Status = enum {
     bad_direction,
 };
 
+/// Which minimizer `minimize` runs.
+pub const Method = enum {
+    /// RDKit's dense BFGS (the default).
+    bfgs,
+    /// Limited-memory BFGS with a Wolfe line search (`lbfgs.zig`): memory
+    /// linear in the number of coordinates.
+    lbfgs,
+};
+
 pub const Options = struct {
     max_iterations: u32 = 200,
     /// Convergence threshold on the scaled gradient (RDKit's `forceTol`).
     gradient_tolerance: f64 = 1e-4,
+    method: Method = .bfgs,
+    /// Correction pairs `.lbfgs` keeps.
+    history: u32 = 20,
 };
 
 pub const Result = struct {
@@ -132,6 +144,7 @@ fn lineSearch(
 pub fn minimize(allocator: Allocator, context: anytype, pos: []f64, options: Options) Allocator.Error!Result {
     const dim = pos.len;
     if (dim == 0) return .{ .status = .converged, .iterations = 0, .value = 0 };
+    if (options.method == .lbfgs) return @import("lbfgs.zig").minimize(allocator, context, pos, options);
     const work = try allocator.alloc(f64, 5 * dim);
     defer allocator.free(work);
     const grad = work[0..dim];

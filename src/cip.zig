@@ -45,6 +45,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const kekulize = @import("kekulize.zig");
+const allene = @import("allene.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -1346,6 +1347,10 @@ fn findConfigs(allocator: Allocator, mol: *const Mol) Allocator.Error![]Config {
         const atom: AtomIdx = @intCast(i);
         const bonds = mol.bondsOf(atom);
         if (bonds.len < 2 or bonds.len > 4) continue;
+        // Deliberately not RDKit: an allene centre carries a tag here, while
+        // RDKit's readers drop the mark, so its labeler, which has no rule
+        // for allenes, never sees one. It gets no label, as in RDKit.
+        if (bonds.len == 2 and allene.find(mol, atom) != null) continue;
         var ligands: [4]u32 = undefined;
         var n: usize = 0;
         for (bonds) |bi| {
