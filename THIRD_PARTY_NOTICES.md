@@ -5,6 +5,18 @@
 zchem derives data and algorithms from [RDKit](https://github.com/rdkit/rdkit):
 
 - `src/element_data.zig` is generated from `Code/GraphMol/atomic_data.cpp`.
+- `src/descriptors3d_data.zig` is generated (`scripts/gen_desc3d_data.py`)
+  from `Code/GraphMol/Descriptors/Data3Ddescriptors.cpp` (the relative atomic
+  property tables of the Dragon-style descriptors, Guillaume Godin) and
+  `DCLV_dots.h` (the 320 standard dots; Copyright (C) 2024 Greg Landrum and
+  other RDKit contributors, contributed by NextMove Software). The routines
+  of `src/descriptors3d_vectors.zig`, `src/autocorr2d.zig` and `src/dclv.zig`
+  follow `AUTOCORR3D.cpp`, `RDF.cpp`, `MORSE.cpp`, `WHIM.cpp`, `GETAWAY.cpp`,
+  `AUTOCORR2D.cpp`, `MolData3Ddescriptors.cpp`, `CoulombMat.cpp` and
+  `DCLV.cpp` of the same directory (BSD 3-clause licence, below).
+  `src/sasa.zig` reimplements the Shrake-Rupley method as the FreeSASA
+  library (Mitternacht, F1000Research 2016, 5, 189) applies it for RDKit's
+  `rdFreeSASA`; no FreeSASA source is included.
 - Valence, aromaticity, kekulization and ring perception follow the behaviour
   of the corresponding RDKit routines and were written with reference to their
   source.
