@@ -7,7 +7,11 @@
 //!
 //! Only molecules are handled. Query features (atom lists, query atoms and
 //! bond types 5 to 8) and reactions are rejected with
-//! `error.UnsupportedMolfile`; S-groups and other annotations are skipped.
+//! `error.UnsupportedMolfile` unless `ParseOptions.query_features` is
+//! `.lenient`, which reads them as RDKit's molecule reader leaves them for
+//! a SMILES: generic atoms and atom lists become dummy atoms, query bonds
+//! bonds of order zero (`~`). `molfile_query.zig` reads such files as
+//! queries. S-groups and other annotations are skipped.
 //!
 //! Three V3000 features that describe several molecules at once are kept in
 //! `Raw.features` for `mol_enumerator`, and otherwise leave the molecule as
@@ -172,6 +176,8 @@ const Parser = struct {
     variable_bonds: std.ArrayList(VariableBond) = .empty,
     link_nodes: std.ArrayList(LinkNode) = .empty,
     sru: std.ArrayList(Sru) = .empty,
+    /// `QueryFeatures.lenient`.
+    lenient: bool = false,
 
     fn deinit(self: *Parser) void {
         self.pending.deinit(self.allocator);
@@ -255,7 +261,7 @@ const Parser = struct {
             2 => .double,
             3 => .triple,
             4 => .aromatic,
-            5...8 => return self.unsupported("query bond type"),
+            5...8 => if (self.lenient) .zero else return self.unsupported("query bond type"),
             9 => .dative,
             10 => return self.unsupported("hydrogen bond"),
             else => return self.fail("invalid bond type"),
@@ -286,9 +292,13 @@ const Parser = struct {
         }
         const queries = [_][]const u8{ "A", "AH", "Q", "QH", "X", "XH", "M", "MH", "L", "LP", "Pol", "Mod" };
         for (queries) |q| {
-            if (std.mem.eql(u8, symbol, q)) return self.unsupported("query or pseudo atom");
+            if (std.mem.eql(u8, symbol, q)) {
+                if (self.lenient) return .{ .atomic_num = 0, .no_implicit = true };
+                return self.unsupported("query or pseudo atom");
+            }
         }
         if (symbol[0] == '[' or symbol[0] == '"' or std.mem.startsWith(u8, symbol, "NOT")) {
+            if (self.lenient) return .{ .atomic_num = 0, .no_implicit = true };
             return self.unsupported("atom list");
         }
         // Files in the wild write `CL` and `BR`.
@@ -364,7 +374,12 @@ const Parser = struct {
         while (true) {
             const line = try self.expectLine("missing M  END");
             if (std.mem.startsWith(u8, line, "M  END")) return;
-            if (std.mem.startsWith(u8, line, "M  ALS")) return self.unsupported("atom list");
+            if (std.mem.startsWith(u8, line, "M  ALS")) {
+                if (!self.lenient) return self.unsupported("atom list");
+                const idx = try self.atomIndex(try self.intField(line, 7, 3));
+                self.mol.atoms.items[idx] = .{ .atomic_num = 0, .no_implicit = true };
+                continue;
+            }
             if (std.mem.startsWith(u8, line, "S  SKP")) {
                 const n = try self.intField(line, 6, 3);
                 for (0..@intCast(@max(n, 0))) |_| _ = self.nextLine();
@@ -777,9 +792,14 @@ fn parseCoord(s: []const u8) ?f64 {
 
 /// Parses a Molfile into the graph as written, without any perception.
 pub fn parseRaw(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) ParseError!Raw {
+    return parseRawWith(allocator, text, diag, .reject);
+}
+
+/// `parseRaw` with a choice of what to do with query features.
+pub fn parseRawWith(allocator: Allocator, text: []const u8, diag: ?*Diagnostic, query_features: QueryFeatures) ParseError!Raw {
     var mol = Mol.init(allocator);
     errdefer mol.deinit();
-    var p = Parser{ .allocator = allocator, .text = text, .diag = diag, .mol = &mol };
+    var p = Parser{ .allocator = allocator, .text = text, .diag = diag, .mol = &mol, .lenient = query_features == .lenient };
     defer p.deinit();
 
     const name = std.mem.trim(u8, try p.expectLine("empty input"), " ");
@@ -823,7 +843,20 @@ pub fn parseRaw(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) Pars
     };
 }
 
+/// What the molecule reader does with query features.
+pub const QueryFeatures = enum {
+    /// `error.UnsupportedMolfile`.
+    reject,
+    /// Generic atoms (`A`, `Q`, `X`, `M`, ...) and atom lists become dummy
+    /// atoms without hydrogens and query bonds (types 5 to 8) bonds of order
+    /// zero; query properties are ignored. For SD files with a few query
+    /// atoms; RDKit's molecule reader keeps them as query atoms, which its
+    /// SMILES writer also writes as `*`.
+    lenient,
+};
+
 pub const ParseOptions = struct {
+    query_features: QueryFeatures = .reject,
     /// Perceive stereo from the coordinates, check valences and perceive
     /// aromaticity. Without it the molecule is the bare graph as written,
     /// with coordinates but without any stereo.
@@ -853,7 +886,7 @@ pub fn perceive(allocator: Allocator, raw: *Raw, options: ParseOptions) sanitize
 
 /// Parses a Molfile into a molecule owned by `allocator`.
 pub fn parse(allocator: Allocator, text: []const u8, options: ParseOptions) Error!Mol {
-    var raw = try parseRaw(allocator, text, options.diagnostic);
+    var raw = try parseRawWith(allocator, text, options.diagnostic, options.query_features);
     errdefer raw.mol.deinit();
     defer allocator.free(raw.wedges);
     try perceive(allocator, &raw, options);
@@ -1548,6 +1581,12 @@ test "errors carry the line number" {
     ;
     try testing.expectError(error.UnsupportedMolfile, parse(testing.allocator, query, .{ .diagnostic = &diag }));
     try testing.expectEqual(@as(?usize, 7), diag.line);
+    {
+        // Read leniently: the query bond becomes a bond of order zero.
+        var m = try parse(testing.allocator, query, .{ .query_features = .lenient });
+        defer m.deinit();
+        try testing.expectEqual(BondOrder.zero, m.bonds.items[0].order);
+    }
 
     const truncated =
         \\

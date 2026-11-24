@@ -374,13 +374,66 @@ is `mapchiral` 0.0.7 (MAP4C), which MinHashes with RDKit's MHFP encoder.
   atoms applies to the environment SMILES (see `docs/rdkit-differences.md`);
   no molecule of the test set shows it.
 
-### E3FP (keiserlab/e3fp)
+## E3FP (keiserlab/e3fp)
 
-Not implemented. The reference was cloned (LGPL-3.0, `keiserlab/e3fp`); the
-port of its shell, stereo-quadrant and hashing code is open work.
+`src/fingerprint_e3fp.zig` is an independent implementation (see
+`THIRD_PARTY_NOTICES.md`: the package is LGPL-3.0, so its code is not
+used), compatible with e3fp 1.2.7: the same bit indices for the same
+conformer and parameters, unfolded (2^32) and folded, counts, and the
+options `level` (also -1), `radius_multiplier`, `stereo`,
+`include_disconnected`, `rdkit_invariants`, `exclude_floating`.
+
+- e3fp reads SD files with RDKit's default (hydrogens removed), and so does
+  `zchem fp --type e3fp`; hydrogens are no atoms of E3FP. RDKit keeps the
+  hydrogen of `[H]/N=C(\N)` (it fixes the double bond); e3fp then sees it as
+  a neighbour in the invariants (the atom has no hydrogen of its own and
+  one more neighbour), and zchem does the same, which is what the 51
+  amidines and guanidines of the comparison set need.
+- Comparison result (1,000 conformers of the CCD set, 10 option sets): with
+  hydrogens kept (`--keep-hs`, e3fp reading with `removeHs=False`) 0
+  differences; with the default reading 1 molecule differs in every option
+  set, a sulfoximine `[H]N=[S@@](C)(=O)...`: RDKit's `RemoveHs` keeps that
+  hydrogen because it fixes the stereo of the N=S double bond, zchem
+  does not perceive stereo on that bond and removes it (an SD-reader
+  difference, not a fingerprint one).
+- Not supported: `remove_duplicate_substructs=False`, several conformers
+  (one fingerprint per record; the first conformer of an SD record is its
+  only one), and the e3fp database and pipeline functions.
+- The neighbours of a shell are sorted by bond code and identifier only;
+  e3fp sorts them the same way but a tie keeps the order of a Python set.
+  The result does not depend on that order (the only place where it could,
+  exactly two equal neighbours, gives the same tuples either way).
+- Distances and angles use `acos` and `sqrt` of the platform; a neighbour
+  that sits within rounding error of a quadrant boundary or of the shell
+  radius may fall on the other side than in numpy.
+
+## ElectroShape (ODDT)
+
+`src/fingerprint_electroshape.zig`: the 15 numbers of `oddt.shape
+.electroshape` (4D: x, y, z and the partial charge times 25). ODDT's
+version is the only reference found; the five-dimensional variant of
+Armstrong et al. 2011 (with lipophilicity) is not implemented. ODDT stores
+coordinates and charges as float32, so values agree to about 1e-6, not
+bit for bit; ODDT sets the charge of hydrogen atoms to zero, so does zchem
+(`hydrogen_charges` keeps them). `zchem fp --type electroshape` uses
+Gasteiger charges (12 iterations, RDKit's default; ODDT's `calccharges`
+uses 50) or `--charges mmff94`; the comparison script feeds ODDT RDKit's
+12-iteration charges.
+
+## 3D pharmacophore fingerprints
+
+`SigFactory.counts3d` is `Gen2DFingerprint(mol, factory,
+dMat=Chem.Get3DDistanceMatrix(mol))`: the shortest distance in angstroms
+between the atoms of two features, cut to an integer, goes into a bin. The
+Gobbi factory, `BaseFeatures.fdef` (bins 0-2, 2-5, 5-8, no triangle
+pruning, as `pharm2d`) and custom bins and definitions
+(`zchem fp --type gobbi3d|pharm3d --bins --fdef`) are supported. Where RDKit
+raises an `IndexError` for a scaffold removed by triangle pruning, zchem
+leaves that pharmacophore out (as for 2D).
 
 ### Comparison
 
 ```bash
 uv run scripts/compare_fingerprints_extra.py work/ccd_openeye.smi --limit 10000 --only map4_shingles,map4
+uv run scripts/compare_fingerprints_3d.py work/ccd_openeye.smi --limit 1000 --only pharm3d,e3fp,electroshape
 ```

@@ -151,6 +151,7 @@ const Writer = struct {
     fn lowerRange(self: *Writer, r: AtomExpr.Range) Allocator.Error!?ExprIdx {
         const unbounded = AtomExpr.Range.unbounded;
         switch (r.prop) {
+            .unsaturated => return null,
             .degree, .heavy_degree, .total_degree, .valence, .ring_count, .min_ring_size, .ring_bond_count, .implicit_h, .hetero_neighbors, .aliphatic_hetero_neighbors => {
                 // Counts are never negative.
                 if (r.min <= 0 and r.max == unbounded) return try self.add(.any);
@@ -314,6 +315,19 @@ const Writer = struct {
                 try self.bounds(r.min, r.max);
             },
             .radical_electrons => unreachable,
+            .unsaturated => {
+                // RDKit's `AtomUnsaturated` has no SMARTS primitive: an
+                // atom with a multiple or aromatic bond.
+                if (r.min > 1 or r.max < 0) {
+                    try self.out.appendSlice(a, "!*");
+                } else if (r.min >= 1) {
+                    try self.out.appendSlice(a, "$(*=,#,:*)");
+                } else if (r.max == 0) {
+                    try self.out.appendSlice(a, "!$(*=,#,:*)");
+                } else {
+                    try self.out.append(a, '*');
+                }
+            },
             else => {
                 const letter: u8 = switch (r.prop) {
                     .degree => 'D',

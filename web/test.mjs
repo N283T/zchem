@@ -499,7 +499,7 @@ if (!corpusFile || !existsSync(cli)) {
     mols.forEach((m, i) => {
       const d = m.descriptors();
       header.forEach((name, k) => {
-        if (name === "smiles") return;
+        if (name === "smiles" || name === "name") return;
         const text = rows[i][k];
         const value = d[name];
         assert.notEqual(value, undefined, `${name} missing`);
@@ -523,12 +523,13 @@ if (!corpusFile || !existsSync(cli)) {
     if (!full) return;
     const rows = runCli(["desc", "--rdkit"], input).split("\n").slice(0, -1).map((l) => l.split("\t"));
     const header = rows.shift();
-    assert.equal(header.length, 218);
+    // smiles, the 217 descriptors and name
+    assert.equal(header.length, 219);
     let compared = 0;
     mols.forEach((m, i) => {
       const d = m.descriptorsRdkit();
       header.forEach((name, k) => {
-        if (name === "smiles") return;
+        if (name === "smiles" || name === "name") return;
         const text = rows[i][k];
         // NaN is an empty field; infinities (JSON has none) are null too.
         if (text === "" || /^-?(inf|nan)$/i.test(text)) return assert.equal(d[name], null, `${smilesList[i]} ${name}`);

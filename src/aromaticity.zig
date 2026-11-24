@@ -231,7 +231,7 @@ fn forcedDummies(allocator: Allocator, mol: *const Mol, info: *const RingInfo, f
     }
 }
 
-fn donorType(mol: *const Mol, info: *const RingInfo, forced_dummy: []const bool, atom: AtomIdx) Donor {
+fn donorType(mol: *const Mol, info: *const RingInfo, forced_dummy: []const bool, atom: AtomIdx, steal: bool) Donor {
     const a = mol.atoms.items[atom];
     // Whether a dummy has a double bond after kekulization is an accident of
     // the atom order, unless it has one in every Kekule structure.
@@ -250,7 +250,7 @@ fn donorType(mol: *const Mol, info: *const RingInfo, forced_dummy: []const bool,
         if (exo) |who| {
             // The one electron sits in the exocyclic bond; a more
             // electronegative partner keeps it.
-            return if (moreElectronegative(mol.atoms.items[who].atomic_num, a.atomic_num)) .vacant else .one;
+            return if (steal and moreElectronegative(mol.atoms.items[who].atomic_num, a.atomic_num)) .vacant else .one;
         }
         if (hasMultipleBond(mol, atom)) return .one;
         // Tropylium and cyclopropenyl cations.
@@ -258,13 +258,24 @@ fn donorType(mol: *const Mol, info: *const RingInfo, forced_dummy: []const bool,
         return .none;
     }
     if (exo) |who| {
-        if (moreElectronegative(mol.atoms.items[who].atomic_num, a.atomic_num)) nelec -= 1;
+        if (steal and moreElectronegative(mol.atoms.items[who].atomic_num, a.atomic_num)) nelec -= 1;
     }
     return if (@mod(nelec, 2) == 1) .one else .two;
 }
 
-fn isCandidate(mol: *const Mol, atom: AtomIdx, donor: Donor) bool {
+fn isCandidate(mol: *const Mol, info: *const RingInfo, atom: AtomIdx, donor: Donor, strict: bool) bool {
     const a = mol.atoms.items[atom];
+    // The MDL model: carbon and nitrogen only, one-electron donors only, no
+    // exocyclic multiple bond and no triple bond (`isAtomCandForArom` with
+    // its restrictive flags).
+    if (strict) {
+        if (a.atomic_num != 6 and a.atomic_num != 7) return false;
+        if (donor != .one) return false;
+        for (mol.bondsOf(atom)) |bi| {
+            const o = mol.bonds.items[bi].order;
+            if ((o == .double or o == .triple) and !info.isBondInRing(bi)) return false;
+        }
+    }
     // First three rows of the periodic table, plus Se and Te.
     if (a.atomic_num > 18 and a.atomic_num != 34 and a.atomic_num != 52) return false;
     if (donor == .none) return false;
@@ -286,7 +297,11 @@ fn isCandidate(mol: *const Mol, atom: AtomIdx, donor: Donor) bool {
         var n_mult: u32 = 0;
         for (mol.bondsOf(atom)) |bi| {
             switch (mol.bonds.items[bi].order) {
-                .double, .triple => n_mult += 1,
+                .double => n_mult += 1,
+                .triple => {
+                    if (strict) return false;
+                    n_mult += 1;
+                },
                 else => {},
             }
         }
@@ -295,8 +310,31 @@ fn isCandidate(mol: *const Mol, atom: AtomIdx, donor: Donor) bool {
     return true;
 }
 
+/// How the ring search of `perceiveWith` differs between RDKit's models
+/// (`Aromaticity.cpp`). The defaults are RDKit's own model.
+pub const Rules = struct {
+    /// Rings outside this size range are left out; 0 for no limit.
+    min_ring_size: u32 = 0,
+    max_ring_size: u32 = 0,
+    /// Test fused ring systems, not only single rings.
+    fused: bool = true,
+    /// A fused system or ring needs at least this many atoms in one or two of
+    /// its rings (the MDL model's `minRingSize` of `applyHuckel`).
+    min_system_atoms: u32 = 0,
+    /// The MDL model: only carbon and nitrogen that give one electron, no
+    /// exocyclic multiple bonds, and a double bond to a more electronegative
+    /// atom does not take the electron away.
+    mdl: bool = false,
+
+    /// `AROMATICITY_SIMPLE`: single five- and six-membered rings.
+    pub const simple: Rules = .{ .min_ring_size = 5, .max_ring_size = 6, .fused = false };
+    /// `AROMATICITY_MDL`.
+    pub const mdl_model: Rules = .{ .min_system_atoms = 6, .mdl = true };
+};
+
 const Search = struct {
     allocator: Allocator,
+    min_atoms: u32 = 0,
     mol: *Mol,
     /// Candidate rings (indices into the ring info).
     atom_rings: []const []const AtomIdx,
@@ -328,6 +366,7 @@ const Search = struct {
         }
         var lower: u32 = 0;
         var upper: u32 = 0;
+        var n_unon: u32 = 0;
         for (comb) |r| {
             for (self.atom_rings[r]) |a| {
                 const count = self.in_system[a];
@@ -336,6 +375,7 @@ const Search = struct {
                 // acepentalene).
                 if (count != 1 and count != 2) continue;
                 self.in_system[a] |= counted;
+                n_unon += 1;
                 switch (self.donors[a]) {
                     .any => {
                         lower += 1;
@@ -356,6 +396,7 @@ const Search = struct {
         for (comb) |r| {
             for (self.atom_rings[r]) |a| self.in_system[a] = 0;
         }
+        if (n_unon < self.min_atoms) return false;
         if (upper >= 6) {
             var e = lower;
             while (e <= upper) : (e += 1) {
@@ -473,6 +514,11 @@ const Search = struct {
 /// Sets aromatic flags and aromatic bond orders on a kekulized molecule.
 /// Returns the number of bonds that became aromatic.
 pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocator.Error!usize {
+    return perceiveWith(allocator, mol, info, .{});
+}
+
+/// `perceive` with the rules of one of RDKit's other models (see `Rules`).
+pub fn perceiveWith(allocator: Allocator, mol: *Mol, info: *const RingInfo, rules: Rules) Allocator.Error!usize {
     const n_atoms = mol.numAtoms();
     if (info.numRings() == 0) return 0;
 
@@ -495,6 +541,8 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
     var cand_bonds: std.ArrayList([]const BondIdx) = .empty;
     defer cand_bonds.deinit(allocator);
     for (info.atom_rings, info.bond_rings) |ring, bring| {
+        if (rules.min_ring_size != 0 and ring.len < rules.min_ring_size) continue;
+        if (rules.max_ring_size != 0 and ring.len > rules.max_ring_size) continue;
         var all_ok = true;
         var all_dummy = true;
         // A dative or zero-order bond is not part of a conjugated ring.
@@ -508,7 +556,7 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
             if (mol.atoms.items[a].atomic_num != 0) all_dummy = false;
             if (!seen[a]) {
                 seen[a] = true;
-                donors[a] = donorType(mol, info, forced, a);
+                donors[a] = donorType(mol, info, forced, a, !rules.mdl);
                 // In a large ring an ether oxygen or thioether sulfur does
                 // not hold the ring planar enough to share its lone pair.
                 // (RDKit applies this to the first ring it meets the atom
@@ -526,7 +574,7 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
                         if (!multiple) donors[a] = .none;
                     }
                 }
-                is_cand[a] = isCandidate(mol, a, donors[a]);
+                is_cand[a] = isCandidate(mol, info, a, donors[a], rules.mdl);
             }
             if (!is_cand[a]) all_ok = false;
         }
@@ -550,7 +598,7 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
             by_bond.deinit(allocator);
         }
         for (cand_bonds.items, 0..) |bring, r| {
-            if (bring.len > max_fused_ring_size) continue;
+            if (!rules.fused or bring.len > max_fused_ring_size) continue;
             for (bring) |b| {
                 const gop = try by_bond.getOrPut(allocator, b);
                 if (!gop.found_existing) gop.value_ptr.* = .empty;
@@ -616,6 +664,7 @@ pub fn perceive(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocato
 
     var search: Search = .{
         .allocator = allocator,
+        .min_atoms = rules.min_system_atoms,
         .mol = mol,
         .atom_rings = cand_atoms.items,
         .bond_rings = cand_bonds.items,

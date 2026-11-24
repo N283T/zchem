@@ -128,6 +128,9 @@ def main() -> None:
         )
     rows = proc.stdout.splitlines()
     header = rows[0].split("\t")
+    # The last header cell names the input's name column (empty here).
+    if header[-1] == "name":
+        header.pop()
     if header[1:] != names:
         sys.exit("zchem and RDKit disagree on the descriptor names or their order")
     rows = rows[1:]

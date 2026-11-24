@@ -310,6 +310,9 @@ def main() -> int:
         text=True,
     ) as proc:
         header = proc.stdout.readline().rstrip("\n").split("\t")[1:]
+        # The last header cell names the name (record title) column.
+        if header and header[-1] == "name":
+            header.pop()
         n = len(header)
         wanted = set(names)
         keep = [i for i, name in enumerate(header) if name in wanted]

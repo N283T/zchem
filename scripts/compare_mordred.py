@@ -142,6 +142,9 @@ def run_zchem(zchem: str, smi: Path, wanted: set[str]) -> tuple[list[str], dict[
         text=True,
     ) as proc:
         header = proc.stdout.readline().rstrip("\n").split("\t")[1:]
+        # The last header cell names the name column.
+        if header and header[-1] == "name":
+            header.pop()
         n = len(header)
         keep = [i for i, name in enumerate(header) if name in wanted]
         # SMILES, the values, then the name copied from the input line.
