@@ -284,7 +284,8 @@ and excerpts); read the diff afterwards.
   re-exports `gasteigerCharges`
 - `src/topological.zig` — `GraphDescriptors`: Balaban J, Bertz CT, Chi0 to
   Chi4 (simple, `v` and `n`), Hall-Kier alpha, Kappa1 to 3. Path counting
-  follows `findAllPathsOfLengthN`; `Ipc` is not implemented
+  follows `findAllPathsOfLengthN`; `ipc` (Ipc and AvgIpc) expands the
+  characteristic polynomial (`zchem desc --rdkit` writes both)
 - `src/qed.zig` — QED: `qed.Model` holds the compiled acceptor and
   structural-alert SMARTS (RDKit's `QED.py`)
 - `src/gasteiger.zig`, `src/surface.zig` — Gasteiger charges (12 iterations)

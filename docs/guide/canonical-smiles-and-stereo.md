@@ -116,7 +116,9 @@ This is the hierarchical-digraph algorithm with sequence rules 1a to 6 of
 RDKit's new CIP labeler (`Code/GraphMol/CIPLabeler`), ported function by
 function, including pseudo-asymmetric centres (`r`, `s`). It is not RDKit's
 legacy `_CIPCode`, which `MolFromSmiles` sets and which is a different, less
-accurate algorithm. Axial stereo (allenes, atropisomers) is not implemented.
+accurate algorithm. The labeler has no axial stereo units: allenes and even
+cumulenes keep their configuration through reading, canonical ranking and
+writing, but get no M/P label, and atropisomers are not perceived.
 
 <!-- zig: examples/zig/stereo_canonical.zig#cip -->
 ```zig
