@@ -61,6 +61,8 @@ from rdkit.Chem.EnumerateStereoisomers import (
 )
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
+from compare_rdkit import cage_variants
+
 RDLogger.DisableLog("rdApp.*")
 
 ORGANIC = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53}
@@ -202,6 +204,7 @@ def part_hashes(zchem: str, smiles: list[str], names: list[str], out: Path, stem
     rd_err: dict[str, int] = defaultdict(int)
     rd_order: dict[str, int] = defaultdict(int)
     dir_text: dict[str, int] = defaultdict(int)
+    cage: dict[str, int] = defaultdict(int)
     for smi, zrow in zip(smiles, zrows):
         mol = Chem.MolFromSmiles(smi)
         for (name, nsuf), zh in zip(funcs, zrow):
@@ -225,16 +228,24 @@ def part_hashes(zchem: str, smiles: list[str], names: list[str], out: Path, stem
                 if rdkit_order_dependent(smi, name, nsuf):
                     rd_order[name] += 1
                     continue
+                if any(normalize(rdkit_hash(v, name), nsuf) == a for v in cage_variants(mol)):
+                    # zchem dropped bridgehead marks of an achiral cage
+                    # that RDKit keeps (docs: "Cage bridgeheads").
+                    cage[name] += 1
+                    continue
                 mism[name].append(f"{smi}\t{zh}\t{rh}")
     print("\n== per-function comparison (molecules where the hashes differ)")
     print("   rd_order: differ, but RDKit's own hash depends on the atom order")
     print("   dir_text: differ, v2 text with direction marks (lossy when read back)")
-    print(f"{'function':28s}{'differ':>8s}{'rd_order':>10s}{'dir_text':>10s}{'unreadable':>12s}{'rdkit_err':>11s}")
+    print("   cage: differ, RDKit's hash of the input without the cage bridgehead marks zchem drops is zchem's")
+    print(
+        f"{'function':28s}{'differ':>8s}{'rd_order':>10s}{'dir_text':>10s}{'cage':>6s}{'unreadable':>12s}{'rdkit_err':>11s}"
+    )
     for name, _ in funcs:
         rows = mism[name]
         (out / f"{stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
         print(
-            f"{name:28s}{len(rows):8d}{rd_order[name]:10d}{dir_text[name]:10d}{unreadable[name]:12d}{rd_err[name]:11d}"
+            f"{name:28s}{len(rows):8d}{rd_order[name]:10d}{dir_text[name]:10d}{cage[name]:6d}{unreadable[name]:12d}{rd_err[name]:11d}"
         )
 
 
@@ -339,6 +350,23 @@ def unstable_origins(pool: list[tuple[int, str, str]], keys: list[str | None], k
     return bad
 
 
+def cage_items(pool: list[tuple[int, str, str]], mols: list, zcanon: list[str | None]) -> list[int]:
+    """The pool items of the origins where zchem reads the molecule or one of
+    its variants (RDKit's stereoisomers of a cage are among them) without
+    marks on the locked bridgeheads of an achiral cage that RDKit keeps: zchem's
+    canonical SMILES is not RDKit's, but RDKit's of the input without such
+    marks (see "Cage bridgeheads" in docs/rdkit-differences.md)."""
+    origins: set[int] = set()
+    for (origin, _, _), mol, zk in zip(pool, mols, zcanon):
+        if mol is None or zk is None:
+            continue
+        if normalize(rdkit_hash(mol, "CanonicalSmiles"), 0) == zk:
+            continue
+        if any(normalize(rdkit_hash(v, "CanonicalSmiles"), 0) == zk for v in cage_variants(mol)):
+            origins.add(origin)
+    return [i for i, p in enumerate(pool) if p[0] in origins]
+
+
 def report_partition(
     title: str,
     names: list[str],
@@ -349,6 +377,7 @@ def report_partition(
     stem: str,
     base: list[int] | None = None,
     extra_rd_bad: dict[str, set[int]] | None = None,
+    cage: list[int] | None = None,
 ) -> None:
     """Compares the partitions of the pool for every name. `base` lists the
     pool items whose origin is left out everywhere: the molecules whose plain
@@ -356,9 +385,11 @@ def report_partition(
     aromaticity perception, documented in rdkit-differences.md), which would
     show up in every hash."""
     origins = len({p[0] for p in pool})
-    left_base = {pool[i][0] for i in (base or [])}
+    left_cage = {pool[i][0] for i in (cage or [])}
+    left_base = {pool[i][0] for i in (base or [])} - left_cage
     print(f"\n== {title}: partition of {len(pool)} molecules ({origins} origins)")
     print(f"   {len(left_base)} origins left out: their canonical SMILES differ between the toolkits")
+    print(f"   {len(left_cage)} origins left out: cage bridgehead marks zchem drops (cage)")
     print("   rd_order: origins left out per function, RDKit's own hash depends on the atom order")
     print(f"{'function':28s}{'classes_z':>10s}{'classes_rd':>11s}{'rd_order':>10s}{'z_order':>9s}{'differ':>8s}")
     for name in names:
@@ -367,7 +398,7 @@ def report_partition(
         if extra_rd_bad and name in extra_rd_bad:
             rd_bad = rd_bad | extra_rd_bad[name]
         z_bad = unstable_origins(pool, zk, {"shuffle"})
-        left = left_base | rd_bad
+        left = left_base | left_cage | rd_bad
         keep = [i for i in range(len(pool)) if pool[i][0] not in left]
         zc = [zk[i] for i in keep]
         rc = [rk[i] for i in keep]
@@ -425,6 +456,7 @@ def part_partition(
     # RDKit's keys are RDKit's own strings; z keys are zchem's: only the
     # partitions are compared.
     base = partition_diff(zkeys["CanonicalSmiles"], rkeys["CanonicalSmiles"])
+    cage = cage_items(pool, mols, zkeys["CanonicalSmiles"])
     # Where RDKit's hash depends on the atom order, a couple of shuffles may
     # miss it: look harder at those functions.
     extra: dict[str, set[int]] = {}
@@ -448,6 +480,7 @@ def part_partition(
         stem + ".partition",
         base,
         extra,
+        cage=cage,
     )
 
 
@@ -553,6 +586,7 @@ def part_reghash(
         [normalize(r[0], 0) if m is not None else None for r, m in zip(zc, mols)],
         [normalize(rdkit_hash(m, "CanonicalSmiles"), 0) if m is not None else None for m in mols],
     )
+    cage = cage_items(pool, mols, [normalize(r[0], 0) if m is not None else None for r, m in zip(zc, mols)])
     for v2 in (False, True):
         tag = "v2" if v2 else "v1"
         zrows = run_zchem(zchem, ["reghash"] + (["--v2"] if v2 else []), texts, 3)
@@ -572,6 +606,7 @@ def part_reghash(
             out,
             f"{stem}.reg_{tag}",
             base_items,
+            cage=cage,
         )
 
 
@@ -687,7 +722,9 @@ def part_json(zchem: str, smiles: list[str], limit: int, seed: int, out: Path, s
         for t, b in zip(texts, back):
             m = Chem.MolFromSmiles(t)
             stats["smiles_to_json"] += 1
-            if inchi(m) != inchi(b):
+            if inchi(m) != inchi(b) and only_cage_marks(m, b):
+                stats["smiles_to_json_inchi_cage"] += 1
+            elif inchi(m) != inchi(b):
                 stats["smiles_to_json_inchi"] += 1
                 rows.append(f"{t}\tinchi_from_smiles\t{inchi(m)}\t{inchi(b)}")
     # Enhanced stereo groups: the CXSMILES must come back the same.
@@ -712,7 +749,11 @@ def part_json(zchem: str, smiles: list[str], limit: int, seed: int, out: Path, s
         else:
             for before, after in zip(group_mols, Chem.JSONToMols(res)):
                 stats["groups"] += 1
-                if Chem.MolToCXSmiles(before) != Chem.MolToCXSmiles(after):
+                if Chem.MolToCXSmiles(before) != Chem.MolToCXSmiles(after) and any(
+                    Chem.MolToCXSmiles(v) == Chem.MolToCXSmiles(after) for v in cage_variants(before, cx=True)
+                ):
+                    stats["groups_differ_cage"] += 1
+                elif Chem.MolToCXSmiles(before) != Chem.MolToCXSmiles(after):
                     stats["groups_differ"] += 1
                     rows.append(f"{Chem.MolToCXSmiles(before)}\tgroups\t{Chem.MolToCXSmiles(after)}")
     (out / f"{stem}.json.tsv").write_text("".join(r + "\n" for r in rows))
@@ -723,11 +764,20 @@ def part_json(zchem: str, smiles: list[str], limit: int, seed: int, out: Path, s
         print(f"  {k:26s}{v:7d}")
 
 
+def only_cage_marks(src: Chem.Mol, back: Chem.Mol) -> bool:
+    """Whether `back` is `src` without marks on locked cage bridgeheads
+    (canonical SMILES of the heavy atoms)."""
+    want = Chem.MolToSmiles(Chem.RemoveHs(back))
+    return any(Chem.MolToSmiles(v) == want for v in cage_variants(Chem.RemoveHs(src)))
+
+
 def check_json(src: Chem.Mol, kind: str, back: Chem.Mol, stats: dict[str, int], rows: list[str]) -> None:
     """InChI of the molecule before and after, and the coordinates."""
     a, b = inchi(src), inchi(back)
     smi = Chem.MolToSmiles(Chem.RemoveHs(src))
-    if a != b:
+    if a != b and only_cage_marks(src, back):
+        stats["inchi_roundtrip_cage"] += 1
+    elif a != b:
         stats["inchi_roundtrip"] += 1
         rows.append(f"{smi}\tinchi\t{a}\t{b}")
     if kind != "none":
