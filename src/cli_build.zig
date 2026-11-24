@@ -13,7 +13,7 @@ pub const usage_text =
     \\  zchem brics-build [--max-depth N] [--limit N] [--partial] [--no-uniquify]
     \\                    [--smiles-dialect D] [FRAGMENTS.smi]
     \\  zchem molzip [--label mapnum|isotope|fragment] [--smiles-dialect D] [FILE.smi]
-    \\  zchem enumerate [--max N] [--smiles-dialect D] [FILE.sdf]
+    \\  zchem enumerate [--max N] [--smiles] [--smiles-dialect D] [FILE.sdf]
     \\
     \\brics-build  Build molecules from BRICS fragments (RDKit's BRICSBuild,
     \\             without shuffling): one SMILES per line, the fragment
@@ -37,7 +37,11 @@ pub const usage_text =
     \\             line, followed by the record's name and the number of the
     \\             record, tab-separated. --max N limits the number per
     \\             operation (default 1000). Records without any of these
-    \\             features give no lines.
+    \\             features give no lines. With --smiles (or a file named
+    \\             .smi or .cxsmi) the input is one SMILES per line whose
+    \\             CXSMILES block holds the features: LN: link nodes, m:
+    \\             position variation and Sg:n repeat units; the number
+    \\             is then the line's.
     \\
     \\Exit status is 2 when an input line or record failed.
     \\
@@ -76,6 +80,8 @@ const Options = struct {
     uniquify: bool = true,
     label: zchem.molzip.Label = .atom_map,
     max: usize = 1000,
+    /// `enumerate`: the input is SMILES with CXSMILES blocks.
+    smiles: bool = false,
 };
 
 const Parsed = union(enum) { ok: Options, exit: u8 };
@@ -92,6 +98,8 @@ fn parseArgs(ctx: *const Context, args: []const []const u8) !Parsed {
             o.partial = true;
         } else if (std.mem.eql(u8, arg, "--no-uniquify")) {
             o.uniquify = false;
+        } else if (std.mem.eql(u8, arg, "--smiles") and std.mem.eql(u8, ctx.name, "enumerate")) {
+            o.smiles = true;
         } else if (std.mem.eql(u8, arg, "--smiles-dialect") or std.mem.eql(u8, arg, "--label") or
             std.mem.eql(u8, arg, "--max-depth") or std.mem.eql(u8, arg, "--limit") or std.mem.eql(u8, arg, "--max"))
         {
@@ -240,6 +248,49 @@ pub fn molzip(init: std.process.Init, args: []const []const u8, stdout: *Io.Writ
     return if (failures > 0) 2 else 0;
 }
 
+/// `zchem enumerate --smiles`: one CXSMILES per line.
+fn enumerateSmiles(gpa: std.mem.Allocator, text: []const u8, o: Options, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
+    var failures: usize = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var number: usize = 0;
+    while (lines.next()) |raw_line| {
+        number += 1;
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0) continue;
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        var diag: zchem.Diagnostic = .{};
+        var raw = zchem.mol_enumerator.rawFromCxsmiles(arena.allocator(), line, .{ .smiles_dialect = o.dialect, .diagnostic = &diag }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                try stderr.print("line {d}: {s}: {s}\n", .{ number, @errorName(err), diag.message });
+                failures += 1;
+                continue;
+            },
+        };
+        var ediag: zchem.mol_enumerator.Diagnostic = .{};
+        var result = zchem.mol_enumerator.enumerate(gpa, &raw, .{ .max_per_operation = o.max }, &ediag) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.CannotEnumerate => {
+                try stderr.print("line {d}: cannot enumerate: {s}\n", .{ number, ediag.message });
+                failures += 1;
+                continue;
+            },
+        };
+        defer result.deinit();
+        if (result.failed > 0) {
+            try stderr.print("line {d}: {d} molecules could not be sanitized\n", .{ number, result.failed });
+            failures += 1;
+        }
+        for (result.mols) |*m| {
+            const s = try zchem.writeSmiles(gpa, m, .{});
+            defer gpa.free(s);
+            try stdout.print("{s}\t{s}\t{d}\n", .{ s, raw.name, number });
+        }
+    }
+    return if (failures > 0) 2 else 0;
+}
+
 pub fn enumerate(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     const ctx: Context = .{ .init = init, .name = "enumerate", .stdout = stdout, .stderr = stderr };
     const o = switch (try parseArgs(&ctx, args)) {
@@ -249,6 +300,9 @@ pub fn enumerate(init: std.process.Init, args: []const []const u8, stdout: *Io.W
     const gpa = init.gpa;
     const text = ctx.readInput(o.path) catch |err| return ctx.usage("cannot read input: {s}", .{@errorName(err)});
     defer gpa.free(text);
+    if (o.smiles or (o.path != null and (std.mem.endsWith(u8, o.path.?, ".smi") or std.mem.endsWith(u8, o.path.?, ".cxsmi")))) {
+        return enumerateSmiles(gpa, text, o, stdout, stderr);
+    }
 
     var failures: usize = 0;
     var number: usize = 0;

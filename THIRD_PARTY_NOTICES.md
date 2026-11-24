@@ -731,7 +731,11 @@ Under the BSD 3-Clause License of RDKit above:
   (`MolEnumerator.cpp`, `PositionVariation.cpp`, `LinkNode.cpp` and
   `RepeatUnit.cpp`; Copyright (C) 2020-2021 Greg Landrum and T5
   Informatics GmbH). Where zchem deliberately differs, see
-  `docs/rdkit-differences.md`, "Building, joining and enumerating".
+  `docs/rdkit-differences.md`, "Building, joining and enumerating". Its
+  reading of CXSMILES `LN:`, `m:` and `Sg:` fields follows
+  `Code/GraphMol/SmilesParse/CXSmilesOps.cpp` (`parse_linknodes`,
+  `parse_variable_attachments`, `parse_polymer_sgroup`,
+  `finalizePolymerSGroup`; same three-clause BSD terms).
 
 ## RASCAL and Fraggle
 

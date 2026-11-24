@@ -3895,8 +3895,34 @@ and SMARTS output read back by RDKit). Differences:
   hydrogens and query bonds zero-order bonds. RDKit keeps query atoms on
   the molecule (a V2000 list keeps its first element as atomic number);
   its SMILES writer writes them as `*`, as zchem does.
-- Not read: CXSMILES link nodes and variable attachments, the query
-  features of Marvin and CDXML files, `mol_enumerator` from CXSMILES.
+- Not read: CXSMILES link nodes and variable attachments as query
+  features (they are read for enumeration, see "Enumerating from
+  CXSMILES"), the query features of Marvin and CDXML files.
+
+## Enumerating from CXSMILES
+
+`mol_enumerator.rawFromCxsmiles` reads the `LN:`, `m:` and `Sg:n` fields
+of a CXSMILES block into the side table the V3000 reader fills, so that
+`zchem enumerate --smiles` enumerates what RDKit's
+`Enumerate(MolFromSmiles(cxsmiles))` does. Compared by
+`scripts/compare_build.py --items enumerate_cx_files,enumerate_cx_gen`
+(RDKit's CXSMILES of its test Mol blocks and of generated ones, plus the
+literals of its tests): the same sets everywhere RDKit reads its own text.
+Differences and remarks:
+
+- A position-variation bond attached to an atom with a hydrogen count
+  written in the SMILES (`[nH]`) keeps that count in zchem, which makes
+  the product unsanitizable; RDKit's product comes out without the
+  hydrogen (`c1cnc[nH]1.*C |m:5:4.2|`, one case of `enumerator_catch.cpp`).
+- RDKit's canonical `MolToCXSmiles` writes the atom numbers of `LN:` and
+  the crossing bonds of `Sg:` without renumbering them to the output order,
+  so its canonical text often names other atoms than it should and RDKit
+  cannot read it back. The comparison writes with `canonical=False`.
+  RDKit's writer has no `m:` field; the script adds it.
+- Without crossing bonds in an `Sg:` field, the bonds leaving the first
+  and the last atom of the list are the head and tail (RDKit's
+  `setupUnmarkedPolymerSGroup`). Writing the fields back is not
+  implemented.
 
 ## Generic groups
 

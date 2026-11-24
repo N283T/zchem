@@ -33,7 +33,8 @@
 //! What is refused in strict mode, and in lenient mode ends reading of the
 //! block, keeping the fields before it: query features (`rb:`, `u:`, `s:`,
 //! `LN:`, `m:`), S-groups (`Sg:`, `SgD:`, `SgH:`), hydrogen bonds (`H:`),
-//! and anything unknown. Malformed fields, atom or bond numbers out of
+//! and anything unknown. `LN:`, `m:` and `Sg:n` describe several molecules
+//! at once; `mol_enumerator.rawFromCxsmiles` reads them for enumeration. Malformed fields, atom or bond numbers out of
 //! range, an atom in two stereo groups and a coordinate count that differs
 //! from the atom count are errors in strict mode; in lenient mode a
 //! malformed block is ignored as a whole and a number out of range is

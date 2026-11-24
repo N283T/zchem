@@ -105,7 +105,8 @@ through; `zchem --help` lists them all.
   the other way round, `zchem.brics_build` (`zchem brics-build`, RDKit's
   `BRICSBuild`) and `zchem.molzip` (`zchem molzip`, `Chem.molzip`), and
   `zchem.mol_enumerator` (`zchem enumerate`: V3000 position variation, link
-  nodes and repeat units)
+  nodes and repeat units, or the same as CXSMILES `m:`, `LN:` and `Sg:`
+  fields with `--smiles`)
 - Stereoisomer enumeration (`zchem.stereoisomers`, `zchem stereoisomers`):
   RDKit's `EnumerateStereoisomers` with `onlyUnassigned`, `unique`,
   `maxIsomers` and OR/AND stereo groups, the same isomers for any atom order
