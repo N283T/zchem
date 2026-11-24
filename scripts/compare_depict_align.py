@@ -87,14 +87,10 @@ def close_atoms(pos: np.ndarray, bond: float = 1.5) -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("smiles")
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
-    ap.add_argument(
-        "--limit", type=int, default=0, help="read only the first N molecules"
-    )
+    ap.add_argument("--limit", type=int, default=0, help="read only the first N molecules")
     ap.add_argument("--groups", type=int, default=150)
     ap.add_argument("--min-group", type=int, default=3)
     ap.add_argument("--max-group", type=int, default=8)
@@ -121,11 +117,7 @@ def main() -> int:
         if sc and "." not in sc and Chem.MolFromSmiles(sc) is not None:
             if Chem.MolFromSmiles(sc).GetNumAtoms() >= args.min_atoms:
                 groups[sc].append(i)
-    chosen = [
-        (sc, idx[: args.max_group])
-        for sc, idx in groups.items()
-        if len(idx) >= args.min_group
-    ]
+    chosen = [(sc, idx[: args.max_group]) for sc, idx in groups.items() if len(idx) >= args.min_group]
     chosen.sort(key=lambda t: (-len(groups[t[0]]), t[0]))
     chosen = chosen[: args.groups]
 
@@ -154,9 +146,7 @@ def main() -> int:
             straight_ok += abs(k - round(k)) < 1e-3
 
         member_lines = [f"{smiles[i]}\t{i}" for i in idx]
-        aligned = run(
-            args.zchem, ["depict", "--molfile", "--align-to", sc], member_lines
-        )
+        aligned = run(args.zchem, ["depict", "--molfile", "--align-to", sc], member_lines)
         default = run(args.zchem, ["depict", "--molfile"], member_lines)
         a_blocks = blocks(aligned.stdout)
         d_blocks = blocks(default.stdout)
@@ -186,18 +176,14 @@ def main() -> int:
                 count["rd_fail"] += 1
                 rows["rd_fail"].append(f"{i}\t{smiles[i]}")
                 continue
-            matches = mol.GetSubstructMatches(
-                ref_mol_rd, uniquify=False, maxMatches=2000, useChirality=False
-            )
+            matches = mol.GetSubstructMatches(ref_mol_rd, uniquify=False, maxMatches=2000, useChirality=False)
             if not matches:
                 count["no_match"] += 1
                 rows["no_match"].append(f"{i}\t{smiles[i]}\t{sc}")
                 continue
             ok = False
             for m in matches:
-                if all(
-                    np.abs(pos[a] - ref_pos[q]).max() < 1e-6 for q, a in enumerate(m)
-                ):
+                if all(np.abs(pos[a] - ref_pos[q]).max() < 1e-6 for q, a in enumerate(m)):
                     ok = True
                     break
             if not ok:
@@ -215,9 +201,7 @@ def main() -> int:
                 rows["inchi"].append(f"{i}\t{smiles[i]}\t{got}")
                 a = ref_inchi.split("/")
                 b = (got or "").split("/")
-                if [x for x in a if not x[:1] in "tmsb"] == [
-                    x for x in b if not x[:1] in "tmsb"
-                ]:
+                if [x for x in a if x[:1] not in "tmsb"] == [x for x in b if x[:1] not in "tmsb"]:
                     count["inchi_stereo"] += 1
 
     for k, v in rows.items():
@@ -235,9 +219,7 @@ def main() -> int:
     ):
         print(f"{k:<13} {count[k]}")
     if straight_total:
-        print(
-            f"straight      {straight_ok}/{straight_total} scaffold bonds on a multiple of 30 degrees"
-        )
+        print(f"straight      {straight_ok}/{straight_total} scaffold bonds on a multiple of 30 degrees")
     return 0
 
 

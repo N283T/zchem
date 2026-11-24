@@ -1,0 +1,18 @@
+# Ruff configuration for the development scripts (comparisons against
+# RDKit and other tools, generators, benchmarks). The Python package has its
+# own configuration in python/pyproject.toml.
+line-length = 120
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4"]
+ignore = [
+    "E501",   # long lines are left to the formatter
+    "SIM108", # ternaries are not always clearer
+    "B905",   # zip() over sequences built to the same length
+    "E741",   # l, I and O are common names for chemistry data
+    "E731",   # small lambdas as local helpers
+    "SIM102", # nested ifs that read as two separate conditions
+    "SIM105", # try/except/pass is as clear as contextlib.suppress
+    "SIM115", # long-lived handles opened outside a with block
+]

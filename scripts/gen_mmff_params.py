@@ -215,9 +215,7 @@ def main() -> None:
         "pub const bond = [_]Bond{",
     ]
     for k, f in recs:
-        out.append(
-            f"    .{{ .key = {pack(k)}, .kb = {f64(f[3])}, .r0 = {f64(f[4])} }},"
-        )
+        out.append(f"    .{{ .key = {pack(k)}, .kb = {f64(f[3])}, .r0 = {f64(f[4])} }},")
     out.append("};")
     out.append("")
 
@@ -230,26 +228,20 @@ def main() -> None:
         "pub const bndk = [_]Bndk{",
     ]
     for k, f in recs:
-        out.append(
-            f"    .{{ .key = {pack(k)}, .r0 = {f64(f[2])}, .kb = {f64(f[3])} }},"
-        )
+        out.append(f"    .{{ .key = {pack(k)}, .r0 = {f64(f[2])}, .kb = {f64(f[3])} }},")
     out.append("};")
     out.append("")
 
     # Herschbach-Laurie parameters by periodic-table rows.
     rows = data_lines(string_constant(text, "defaultMMFFHerschbachLaurie"))
-    recs = unique_sorted(
-        "herschbach_laurie", [((int(f[0]), int(f[1])), f) for f in rows]
-    )
+    recs = unique_sorted("herschbach_laurie", [((int(f[0]), int(f[1])), f) for f in rows])
     out += [
         "pub const HerschbachLaurie = struct { key: u64, a_ij: f64, d_ij: f64, dp_ij: f64 };",
         "",
         "pub const herschbach_laurie = [_]HerschbachLaurie{",
     ]
     for k, f in recs:
-        out.append(
-            f"    .{{ .key = {pack(k)}, .a_ij = {f64(f[2])}, .d_ij = {f64(f[3])}, .dp_ij = {f64(f[4])} }},"
-        )
+        out.append(f"    .{{ .key = {pack(k)}, .a_ij = {f64(f[2])}, .d_ij = {f64(f[3])}, .dp_ij = {f64(f[4])} }},")
     out.append("};")
     out.append("")
 
@@ -262,43 +254,33 @@ def main() -> None:
         "pub const cov_rad_pau_ele = [_]CovRadPauEle{",
     ]
     for k, f in recs:
-        out.append(
-            f"    .{{ .key = {pack(k)}, .r0 = {f64(f[1])}, .chi = {f64(f[2])} }},"
-        )
+        out.append(f"    .{{ .key = {pack(k)}, .r0 = {f64(f[1])}, .chi = {f64(f[2])} }},")
     out.append("};")
     out.append("")
 
     # Angle bending: lookup (j, i, k, angle type).
     rows = data_lines(angle_data(text))
-    recs = unique_sorted(
-        "angle", [((int(f[2]), int(f[1]), int(f[3]), int(f[0])), f) for f in rows]
-    )
+    recs = unique_sorted("angle", [((int(f[2]), int(f[1]), int(f[3]), int(f[0])), f) for f in rows])
     out += [
         "pub const Angle = struct { key: u64, ka: f64, theta0: f64 };",
         "",
         "pub const angle = [_]Angle{",
     ]
     for k, f in recs:
-        out.append(
-            f"    .{{ .key = {pack(k)}, .ka = {f64(f[4])}, .theta0 = {f64(f[5])} }},"
-        )
+        out.append(f"    .{{ .key = {pack(k)}, .ka = {f64(f[4])}, .theta0 = {f64(f[5])} }},")
     out.append("};")
     out.append("")
 
     # Stretch-bend: lookup (j, i, k, stretch-bend type).
     rows = data_lines(string_constant(text, "defaultMMFFStbn"))
-    recs = unique_sorted(
-        "stbn", [((int(f[2]), int(f[1]), int(f[3]), int(f[0])), f) for f in rows]
-    )
+    recs = unique_sorted("stbn", [((int(f[2]), int(f[1]), int(f[3]), int(f[0])), f) for f in rows])
     out += [
         "pub const Stbn = struct { key: u64, kba_ijk: f64, kba_kji: f64 };",
         "",
         "pub const stbn = [_]Stbn{",
     ]
     for k, f in recs:
-        out.append(
-            f"    .{{ .key = {pack(k)}, .kba_ijk = {f64(f[4])}, .kba_kji = {f64(f[5])} }},"
-        )
+        out.append(f"    .{{ .key = {pack(k)}, .kba_ijk = {f64(f[4])}, .kba_kji = {f64(f[5])} }},")
     out.append("};")
     out.append("")
 
@@ -310,9 +292,7 @@ def main() -> None:
     out += ["pub const dfsb = [_]Stbn{"]
     for k in sorted(dfsb):
         f = dfsb[k]
-        out.append(
-            f"    .{{ .key = {pack(k)}, .kba_ijk = {f64(f[3])}, .kba_kji = {f64(f[4])} }},"
-        )
+        out.append(f"    .{{ .key = {pack(k)}, .kba_ijk = {f64(f[3])}, .kba_kji = {f64(f[4])} }},")
     out.append("};")
     out.append("")
 
@@ -320,9 +300,7 @@ def main() -> None:
     out += ["pub const Oop = struct { key: u64, koop: f64 };", ""]
     for name, const in (("oop", "defaultMMFFOop"), ("oop_s", "defaultMMFFsOop")):
         rows = data_lines(string_constant(text, const))
-        recs = unique_sorted(
-            name, [((int(f[1]), int(f[0]), int(f[2]), int(f[3])), f) for f in rows]
-        )
+        recs = unique_sorted(name, [((int(f[1]), int(f[0]), int(f[2]), int(f[3])), f) for f in rows])
         out.append(f"pub const {name} = [_]Oop{{")
         for k, f in recs:
             out.append(f"    .{{ .key = {pack(k)}, .koop = {f64(f[4])} }},")
@@ -335,16 +313,11 @@ def main() -> None:
         rows = data_lines(string_constant(text, const))
         recs = unique_sorted(
             name,
-            [
-                ((int(f[2]), int(f[3]), int(f[1]), int(f[4]), int(f[0])), f)
-                for f in rows
-            ],
+            [((int(f[2]), int(f[3]), int(f[1]), int(f[4]), int(f[0])), f) for f in rows],
         )
         out.append(f"pub const {name} = [_]Tor{{")
         for k, f in recs:
-            out.append(
-                f"    .{{ .key = {pack(k)}, .v1 = {f64(f[5])}, .v2 = {f64(f[6])}, .v3 = {f64(f[7])} }},"
-            )
+            out.append(f"    .{{ .key = {pack(k)}, .v1 = {f64(f[5])}, .v2 = {f64(f[6])}, .v3 = {f64(f[7])} }},")
         out.append("};")
         out.append("")
 

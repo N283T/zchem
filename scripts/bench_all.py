@@ -610,15 +610,9 @@ def load() -> float:
 
 
 def run_zchem(binary: str, args: list[str], threads: int | None) -> float:
-    cmd = (
-        [binary, args[0]]
-        + (["--threads", str(threads)] if threads is not None else [])
-        + args[1:]
-    )
+    cmd = [binary, args[0]] + (["--threads", str(threads)] if threads is not None else []) + args[1:]
     t = time.perf_counter()
-    r = subprocess.run(
-        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
-    )
+    r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     dt = time.perf_counter() - t
     if r.returncode not in (0, 2):
         raise RuntimeError(f"{shlex.join(cmd)} exited {r.returncode}")
@@ -629,7 +623,7 @@ def measure(label: str, once: Callable[[], float]) -> dict:
     """Up to MAX_ROUNDS rounds of REPEAT runs; the first round within the
     spread limit is kept; otherwise the last one is kept and flagged."""
     rounds = []
-    for k in range(MAX_ROUNDS):
+    for _k in range(MAX_ROUNDS):
         l0 = load()
         times = [once() for _ in range(REPEAT)]
         spread = (max(times) - min(times)) / min(times)
@@ -667,9 +661,7 @@ def _mcs_child(pairs: list[tuple[str, str]], timeout: int, q) -> None:
     q.put(None)
 
 
-def rdkit_mcs_round(
-    pairs: list[tuple[str, str]], timeout: int, hard: float
-) -> dict[int, float | None]:
+def rdkit_mcs_round(pairs: list[tuple[str, str]], timeout: int, hard: float) -> dict[int, float | None]:
     """Per-pair seconds (parse + FindMCS); None for a pair that hit RDKit's
     timeout or had to be killed. The child is killed if a pair takes longer
     than `hard` seconds, and restarted after it."""
@@ -704,9 +696,7 @@ def rdkit_mcs_round(
     return out
 
 
-def zchem_mcs_round(
-    binary: str, pairs: list[tuple[str, str]], hard: float
-) -> dict[int, float | None]:
+def zchem_mcs_round(binary: str, pairs: list[tuple[str, str]], hard: float) -> dict[int, float | None]:
     out: dict[int, float | None] = {}
     for i, (a, b) in enumerate(pairs):
         f = WORK / "mcs_one.smi"
@@ -735,14 +725,8 @@ def bench_mcs(op: Op, path: Path, zchem: str) -> dict:
         rd_rounds.append(rdkit_mcs_round(pairs, timeout, hard=3 * timeout + 5))
         z_rounds.append(zchem_mcs_round(zchem, pairs, hard=60))
     # pairs both toolkits finished in every round
-    ok = [
-        i
-        for i in range(len(pairs))
-        if all(r[i] is not None for r in rd_rounds + z_rounds)
-    ]
-    rd_cancel = sum(
-        1 for i in range(len(pairs)) if any(r[i] is None for r in rd_rounds)
-    )
+    ok = [i for i in range(len(pairs)) if all(r[i] is not None for r in rd_rounds + z_rounds)]
+    rd_cancel = sum(1 for i in range(len(pairs)) if any(r[i] is None for r in rd_rounds))
     z_cancel = sum(1 for i in range(len(pairs)) if any(r[i] is None for r in z_rounds))
 
     def agg(rounds):
@@ -757,10 +741,7 @@ def bench_mcs(op: Op, path: Path, zchem: str) -> dict:
         }
 
     cut = [
-        i
-        for i in range(len(pairs))
-        if any(r[i] is None for r in rd_rounds)
-        and all(r[i] is not None for r in z_rounds)
+        i for i in range(len(pairs)) if any(r[i] is None for r in rd_rounds) and all(r[i] is not None for r in z_rounds)
     ]
     z_on_cut = sum(min(r[i] for r in z_rounds) for i in cut)
     return {
@@ -778,9 +759,7 @@ def bench_mcs(op: Op, path: Path, zchem: str) -> dict:
 # ---------------------------------------------------------------- one operation
 
 
-def bench_op(
-    op: Op, pool: list[str], zchem: str, inchi_zchem: str | None
-) -> dict | None:
+def bench_op(op: Op, pool: list[str], zchem: str, inchi_zchem: str | None) -> dict | None:
     binary = zchem
     if op.zbin == "inchi":
         if not inchi_zchem:
@@ -811,9 +790,7 @@ def bench_op(
                 "rd_cancel_z_done": m["rd_cancel_pairs_zchem_finished"],
             }
         )
-        res["z_timed"] = (
-            "one process per pair: start-up, parse two SMILES, MCS (default options), write"
-        )
+        res["z_timed"] = "one process per pair: start-up, parse two SMILES, MCS (default options), write"
         res["rd_timed"] = (
             "parse two SMILES, `FindMCS(timeout=2)` in a child process; pairs with a cancel on either side left out of both sums"
         )
@@ -825,9 +802,7 @@ def bench_op(
         print(f"  {op.key}: zchem exited {chk.returncode}: {chk.stderr[:200]!r}")
         return None
     print(f"  {op.key} (n={n})")
-    res["z1"] = measure(
-        "zchem 1T ", lambda: run_zchem(binary, args, 1 if op.threads else None)
-    )
+    res["z1"] = measure("zchem 1T ", lambda: run_zchem(binary, args, 1 if op.threads else None))
     if op.threads:
         res["zN"] = measure("zchem all", lambda: run_zchem(binary, args, 0))
     # RDKit
@@ -838,9 +813,7 @@ def bench_op(
         res["rd"] = measure("RDKit    ", lambda: timeit(lambda: fn(str(path))))
     else:
         held: list = []
-        res["rd"] = measure(
-            "RDKit    ", lambda: timeit(lambda: held.append(op.rd(items)))
-        )
+        res["rd"] = measure("RDKit    ", lambda: timeit(lambda: held.append(op.rd(items))))
         if op.key == "embed":
             res["note"] += (
                 f"; conformers produced: zchem {embed_records(binary, str(path))} of {n}, RDKit {held[-1]} of {n}"
@@ -876,9 +849,7 @@ def rdkit_scaffold(path: Path) -> dict:
     d = json.loads(r.stdout.strip().splitlines()[-1])
     times = d["times"]
     spread = (max(times) - min(times)) / min(times)
-    print(
-        f"    RDKit {d['version']}: {' '.join(f'{t:.3f}' for t in times)} spread {spread * 100:.0f}%"
-    )
+    print(f"    RDKit {d['version']}: {' '.join(f'{t:.3f}' for t in times)} spread {spread * 100:.0f}%")
     return {
         "best": min(times),
         "times": times,
@@ -899,9 +870,7 @@ def peak_rss(binary: str, args: list[str], threads: int | None) -> float:
         + (["--threads", str(threads)] if threads is not None else [])
         + args[1:]
     )
-    r = subprocess.run(
-        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False
-    )
+    r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
     m = re.search(r"(\d+)\s+maximum resident set size", r.stderr)
     return int(m.group(1)) / 2**20 if m else float("nan")
 
@@ -989,9 +958,7 @@ def bench_index(zchem: str, smi: Path) -> str:
 def environment(zchem: str) -> dict:
     def sh(*a: str) -> str:
         try:
-            return subprocess.run(
-                a, capture_output=True, text=True, check=False
-            ).stdout.strip()
+            return subprocess.run(a, capture_output=True, text=True, check=False).stdout.strip()
         except OSError:
             return "?"
 
@@ -1007,8 +974,7 @@ def environment(zchem: str) -> dict:
 
     return {
         "date": time.strftime("%Y-%m-%d %H:%M"),
-        "machine": sh("sysctl", "-n", "machdep.cpu.brand_string")
-        or platform.processor(),
+        "machine": sh("sysctl", "-n", "machdep.cpu.brand_string") or platform.processor(),
         "cores": os.cpu_count(),
         "memory_gib": round(int(sh("sysctl", "-n", "hw.memsize") or 0) / 2**30),
         "os": f"{platform.system()} {platform.release()} (macOS {platform.mac_ver()[0]})"
@@ -1047,25 +1013,15 @@ def render(
     a("")
     a("## Method")
     a("")
-    a(
-        "Input: `work/ccd_openeye.smi` (the CCD in OpenEye SMILES), restricted to ordinary organic molecules"
-    )
-    a(
-        "(elements H, B, C, N, O, F, Si, P, S, Cl, Br, I, Se; 1 to 60 heavy atoms), shuffled with a fixed seed"
-    )
-    a(
-        f"({SEED}); every operation takes the first N molecules of that shuffle, N chosen so the RDKit side runs for"
-    )
+    a("Input: `work/ccd_openeye.smi` (the CCD in OpenEye SMILES), restricted to ordinary organic molecules")
+    a("(elements H, B, C, N, O, F, Si, P, S, Cl, Br, I, Se; 1 to 60 heavy atoms), shuffled with a fixed seed")
+    a(f"({SEED}); every operation takes the first N molecules of that shuffle, N chosen so the RDKit side runs for")
     a("a few seconds.")
     a("")
     a("What is timed (also in each table row's notes):")
     a("")
-    a(
-        "- **zchem**: a whole process of the ReleaseFast command-line tool per run (`zchem COMMAND [--threads K] FILE`,"
-    )
-    a(
-        "  output to `/dev/null`). Process start-up, reading the file, parsing the SMILES, the operation and writing the"
-    )
+    a("- **zchem**: a whole process of the ReleaseFast command-line tool per run (`zchem COMMAND [--threads K] FILE`,")
+    a("  output to `/dev/null`). Process start-up, reading the file, parsing the SMILES, the operation and writing the")
     a("  result are all inside the time.")
     a(
         "- **RDKit**: one Python process, **single-threaded** (RDKit's Python API does not use threads for any of these)."
@@ -1076,60 +1032,38 @@ def render(
     a(
         "  writing results are outside. Output formatting costs RDKit nothing where it only builds objects (fingerprints) but"
     )
-    a(
-        '  costs zchem the text it writes; the table\'s "RDKit timed" column says what each side does.'
-    )
+    a('  costs zchem the text it writes; the table\'s "RDKit timed" column says what each side does.')
     a(
         "- Each measurement runs three times; the table gives the best time and the spread (max - min) / min of the three."
     )
-    a(
-        "  A round with a spread above 20% is repeated (at most twice more); if none stays within 20% the measurement is"
-    )
+    a("  A round with a spread above 20% is repeated (at most twice more); if none stays within 20% the measurement is")
     a("  flagged **unreliable** and no number is quoted.")
-    a(
-        "- Headline ratio: zchem on **one thread** against RDKit on one thread: `RDKit time / zchem time`. A value below"
-    )
-    a(
-        "  1 means zchem is slower. Scaling is zchem's own all-threads speed-up over its one-thread run (`--threads 0`,"
-    )
-    a(
-        "  all cores), for commands that have `--threads`; it is not a comparison with RDKit."
-    )
+    a("- Headline ratio: zchem on **one thread** against RDKit on one thread: `RDKit time / zchem time`. A value below")
+    a("  1 means zchem is slower. Scaling is zchem's own all-threads speed-up over its one-thread run (`--threads 0`,")
+    a("  all cores), for commands that have `--threads`; it is not a comparison with RDKit.")
     a(
         "- The machine was not idle: other jobs were running during the measurements. The load average at the start and end"
     )
     a(
         "  of each measurement is in the JSON next to the run (`work/bench/results.json`, not committed); the spread column is"
     )
-    a(
-        "  the guard against it. Re-run on a quiet machine before quoting a number elsewhere."
-    )
+    a("  the guard against it. Re-run on a quiet machine before quoting a number elsewhere.")
     a("")
     a("## Environment")
     a("")
-    a(
-        f"- Machine: {env['machine']}, {env['cores']} logical cores, {env['memory_gib']} GiB"
-    )
+    a(f"- Machine: {env['machine']}, {env['cores']} logical cores, {env['memory_gib']} GiB")
     a(f"- OS: {env['os']}")
-    a(
-        f"- zchem: commit {env['zchem_commit']}, Zig {env['zig']}, `zig build -Doptimize=ReleaseFast`"
-    )
+    a(f"- zchem: commit {env['zchem_commit']}, Zig {env['zig']}, `zig build -Doptimize=ReleaseFast`")
     a(
         f"- RDKit {env['rdkit']} (Python {env['python']}, NumPy {env['numpy']}, mordredcommunity {env['mordredcommunity']});"
     )
-    a(
-        "  the scaffold row uses RDKit 2025.9.1 because 2026.09.2's `MurckoDecompose` raises"
-    )
-    a(
-        f"- Run on {env['date']}; load average (1 min) when the run started: {env['load_start']:.1f}"
-    )
+    a("  the scaffold row uses RDKit 2025.9.1 because 2026.09.2's `MurckoDecompose` raises")
+    a(f"- Run on {env['date']}; load average (1 min) when the run started: {env['load_start']:.1f}")
     a(f"- Command: `{cmdline}`")
     a("")
     a("## Results")
     a("")
-    a(
-        "Rates are molecules (or pairs) per second, best of three. Ratio = RDKit time / zchem time, both on one thread."
-    )
+    a("Rates are molecules (or pairs) per second, best of three. Ratio = RDKit time / zchem time, both on one thread.")
     a("")
     a(
         "| Operation | N | RDKit /s | zchem 1 thread /s | ratio (1 thread) | zchem all threads /s | scaling | spreads RDKit / z1 / zN |"
@@ -1150,22 +1084,14 @@ def render(
             slower.append(f"{r['title']} ({rd['best'] / z1['best']:.2f})")
         if zn:
             zcell = fmt_rate(n, zn)
-            sc = (
-                f"{z1['best'] / zn['best']:.1f}x"
-                if z1["reliable"] and zn["reliable"]
-                else "unreliable"
-            )
+            sc = f"{z1['best'] / zn['best']:.1f}x" if z1["reliable"] and zn["reliable"] else "unreliable"
         else:
             zcell, sc = "no `--threads`", "-"
-        sp = f"{rd['spread'] * 100:.0f}% / {z1['spread'] * 100:.0f}%" + (
-            f" / {zn['spread'] * 100:.0f}%" if zn else ""
-        )
+        sp = f"{rd['spread'] * 100:.0f}% / {z1['spread'] * 100:.0f}%" + (f" / {zn['spread'] * 100:.0f}%" if zn else "")
         title = r["title"]
         if k == "mcs":
             title += f" ({r['mcs_pairs']} drawn, {r['n']} compared)"
-        a(
-            f"| {title} | {n} | {fmt_rate(n, rd)} | {fmt_rate(n, z1)} | {ratio} | {zcell} | {sc} | {sp} |"
-        )
+        a(f"| {title} | {n} | {fmt_rate(n, rd)} | {fmt_rate(n, z1)} | {ratio} | {zcell} | {sc} | {sp} |")
         notes.append(
             f"- **{r['title']}**. zchem timed: {r['z_timed']}. RDKit timed: {r['rd_timed']}."
             + (f" {r['note']}." if r["note"] else "")
@@ -1213,16 +1139,13 @@ def render(
     if memory:
         a("## Peak memory")
         a("")
-        a(
-            "Maximum resident set size of the zchem process (`/usr/bin/time -l`), same input as the rows above, one run."
-        )
+        a("Maximum resident set size of the zchem process (`/usr/bin/time -l`), same input as the rows above, one run.")
         a("")
         a("| Operation | N | 1 thread (MiB) | all threads (MiB) |")
         a("|---|---:|---:|---:|")
         for k, m in memory.items():
-            a(
-                f"| {results.get(k, {}).get('title', k)} | {m['n']} | {m['rss1']:.0f} | {'-' if m['rssN'] is None else f'{m['rssN']:.0f}'} |"
-            )
+            rss_n = "-" if m["rssN"] is None else f"{m['rssN']:.0f}"
+            a(f"| {results.get(k, {}).get('title', k)} | {m['n']} | {m['rss1']:.0f} | {rss_n} |")
         a("")
     if index_out:
         a("## Similarity search")
@@ -1230,9 +1153,7 @@ def render(
         a(
             "Output of `scripts/bench_index.py bench` on a 200,000-line corpus made by `bench_index.py corpus` (the CCD plus"
         )
-        a(
-            "RDKit-made variants), 500 queries, 10 RDKit queries, best of three. See that script for what it times."
-        )
+        a("RDKit-made variants), 500 queries, 10 RDKit queries, best of three. See that script for what it times.")
         a("")
         a("```text")
         a(index_out.rstrip().replace(str(ROOT) + "/", ""))
@@ -1288,17 +1209,11 @@ ORDER = [
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zchem", default=str(ROOT / "zig-out/bin/zchem"))
-    ap.add_argument(
-        "--inchi-zchem", help="a zchem built with -Dinchi; enables the InChI row"
-    )
+    ap.add_argument("--inchi-zchem", help="a zchem built with -Dinchi; enables the InChI row")
     ap.add_argument("--smi", type=Path, default=ROOT / "work" / "ccd_openeye.smi")
-    ap.add_argument(
-        "--ops", help="comma-separated operation keys (default: all); --list shows them"
-    )
+    ap.add_argument("--ops", help="comma-separated operation keys (default: all); --list shows them")
     ap.add_argument("--list", action="store_true")
     ap.add_argument(
         "--memory",
@@ -1316,9 +1231,7 @@ def main() -> None:
         type=Path,
         help="render this Markdown file from the results file",
     )
-    ap.add_argument(
-        "--scale", type=float, default=1.0, help="multiply every N (a quick run: 0.1)"
-    )
+    ap.add_argument("--scale", type=float, default=1.0, help="multiply every N (a quick run: 0.1)")
     args = ap.parse_args()
 
     ops = operations()
@@ -1327,14 +1240,8 @@ def main() -> None:
             print(f"{o.key:16} N={o.n:<6} {o.title}")
         return
     WORK.mkdir(parents=True, exist_ok=True)
-    state = (
-        json.loads(args.results.read_text())
-        if args.results.exists()
-        else {"results": {}}
-    )
-    cmdline = "uv run scripts/bench_all.py " + " ".join(
-        shlex.quote(a) for a in sys.argv[1:]
-    )
+    state = json.loads(args.results.read_text()) if args.results.exists() else {"results": {}}
+    cmdline = "uv run scripts/bench_all.py " + " ".join(shlex.quote(a) for a in sys.argv[1:])
 
     selected = args.ops.split(",") if args.ops else None
     ran = selected is not None or not (args.memory or args.index or args.write_docs)
@@ -1372,12 +1279,7 @@ def main() -> None:
         text = render(
             state["results"],
             state["env"],
-            " ; ".join(
-                dict.fromkeys(
-                    c.replace(str(ROOT.parent.parent.parent) + "/", "")
-                    for c in state["cmdlines"]
-                )
-            ),
+            " ; ".join(dict.fromkeys(c.replace(str(ROOT.parent.parent.parent) + "/", "") for c in state["cmdlines"])),
             state.get("memory"),
             state.get("index"),
             ORDER,

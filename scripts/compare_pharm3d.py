@@ -61,23 +61,17 @@ map `zchem featmap write --ref` makes must equal the one RDKit builds, and
 """
 
 import argparse
-import itertools
-import math
 import os
 import random
-import re
 import subprocess
 import sys
-import tempfile
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 from rdkit import Chem, RDConfig, RDLogger
 from rdkit.Chem import AllChem, ChemicalFeatures
-from rdkit.Chem.FeatMaps import FeatMaps, FeatMapParser, FeatMapUtils
-from rdkit.Chem.FeatMaps.FeatMapPoint import FeatMapPoint
-from rdkit.Geometry import Point3D
+from rdkit.Chem.FeatMaps import FeatMapParser, FeatMaps, FeatMapUtils
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -148,16 +142,11 @@ def load_set(path, sample, max_heavy, n_conf, seed, workdir, jobs):
             cands.append((smi, name))
     rng.shuffle(cands)
     todo = []
-    tried = 0
     for smi, name in cands:
         if len(todo) >= int(sample * 1.15) + 20:
             break
         mol = Chem.MolFromSmiles(smi)
-        if (
-            mol is None
-            or mol.GetNumHeavyAtoms() > max_heavy
-            or mol.GetNumHeavyAtoms() < 4
-        ):
+        if mol is None or mol.GetNumHeavyAtoms() > max_heavy or mol.GetNumHeavyAtoms() < 4:
             continue
         if any(a.GetAtomicNum() not in ALLOWED for a in mol.GetAtoms()):
             continue
@@ -182,7 +171,7 @@ def load_set(path, sample, max_heavy, n_conf, seed, workdir, jobs):
 
 def read_sd(path):
     sup = Chem.SDMolSupplier(str(path), removeHs=False)
-    return [m for m in sup]
+    return list(sup)
 
 
 # --------------------------------------------------------------------------
@@ -249,11 +238,7 @@ def parse_zchem_matches(line_assign):
         return []
     out = []
     for m in line_assign.split("|"):
-        out.append(
-            tuple(
-                tuple(int(x) for x in f.split("@")[1].split(",")) for f in m.split(" ")
-            )
-        )
+        out.append(tuple(tuple(int(x) for x in f.split("@")[1].split(",")) for f in m.split(" ")))
     return out
 
 
@@ -276,9 +261,7 @@ def pharmacophore_case(exe, rng, ref_mol, targets, tmp, use2d, margin=0.5):
             d = (picked[i].GetPos() - picked[j].GetPos()).Length()
             lo[(i, j)] = float(f"{max(d - margin, 0.0):.6f}")
             hi[(i, j)] = float(f"{d + margin:.6f}")
-            t = min(
-                dm[a, b] for a in picked[i].GetAtomIds() for b in picked[j].GetAtomIds()
-            )
+            t = min(dm[a, b] for a in picked[i].GetAtomIds() for b in picked[j].GetAtomIds())
             lo2[(i, j)] = max(int(t) - 1, 0)
             hi2[(i, j)] = int(t) + 1
     bounds = ",".join(f"{i}-{j}:{lo[(i, j)]:.6f}-{hi[(i, j)]:.6f}" for (i, j) in lo)
@@ -388,9 +371,7 @@ def map_case(exe, rng, ref_mol, targets, tmp, tol, mode, profile):
     points = []
     for f in feats:
         p = f.GetPos()
-        points.append(
-            (f.GetFamily(), (p.x, p.y, p.z), round(rng.uniform(0.2, 2.0), 3), [])
-        )
+        points.append((f.GetFamily(), (p.x, p.y, p.z), round(rng.uniform(0.2, 2.0), 3), []))
     text = fm_text(mode, "Ignore", params, points)
     mp = tmp / f"map_{rng.randrange(1 << 60)}.fm"
     mp.write_text(text)
@@ -421,11 +402,7 @@ def map_case(exe, rng, ref_mol, targets, tmp, tol, mode, profile):
                     file=sys.stderr,
                 )
         if mode == "Closest":
-            raw = (
-                rd_score(text, probe, False)
-                if probe_ok_closest(text, probe)
-                else expected
-            )
+            raw = rd_score(text, probe, False) if probe_ok_closest(text, probe) else expected
             if abs(raw - expected) > 1e-9:
                 stats["map_closest_rdkit"] += 1
     return stats
@@ -478,7 +455,7 @@ def map_ref_case(exe, rng, ref_path, ref_mol, targets, tmp, tol):
     for m in read_sd(ref_path):
         ref_feats.extend(feats_of(m))
     pname = {"gaussian": "Gaussian", "triangle": "Triangle", "box": "Box"}[profile]
-    params = {fam: (radius, width, pname) for fam in FAMILIES}
+    params = dict.fromkeys(FAMILIES, (radius, width, pname))
     points = [(f.GetFamily(), tuple(f.GetPos()), weight, []) for f in ref_feats]
     text = fm_text(mode.capitalize(), "Ignore", params, points)
     rows = [l.split("\t") for l in out.splitlines()[1:]]
@@ -528,8 +505,7 @@ def random_text(rng, with_dirs=True):
         + "  # trailing"
     )
     lines.append(
-        rng.choice(["DirScoreMode=", "dirscoremode ="])
-        + rng.choice(["Ignore", "DotFullRange", "DotPosRange"])
+        rng.choice(["DirScoreMode=", "dirscoremode ="]) + rng.choice(["Ignore", "DotFullRange", "DotPosRange"])
     )
     lines.append(rng.choice(["BeginParams", "beginparams"]))
     for fam in fams:
@@ -550,9 +526,7 @@ def random_text(rng, with_dirs=True):
         bits = [f"family={fam}", f"pos={pos}", f"weight={rng.uniform(0.1, 2):.3f}"]
         if with_dirs:
             for _ in range(rng.choice([0, 0, 1, 2])):
-                bits.append(
-                    f"dir=({rng.randint(-1, 1)}, {rng.randint(-1, 1)}, {rng.randint(0, 1)})"
-                )
+                bits.append(f"dir=({rng.randint(-1, 1)}, {rng.randint(-1, 1)}, {rng.randint(0, 1)})")
         lines.append("  " + " ".join(bits))
     lines.append("EndPoints")
     return "\n".join(lines) + "\n"
@@ -606,11 +580,7 @@ def merge_case(exe, rng, tmp):
 
     t1, t2 = one(), one()
     metric = rng.choice(["distance", "overlap"])
-    tol = (
-        round(rng.uniform(0.8, 2.0), 2)
-        if metric == "distance"
-        else round(rng.uniform(0.05, 0.5), 3)
-    )
+    tol = round(rng.uniform(0.8, 2.0), 2) if metric == "distance" else round(rng.uniform(0.05, 0.5), 3)
     method = rng.choice(["weighted_average", "average", "use_larger"])
     two = rng.random() < 0.5
     p1, p2 = (
@@ -668,16 +638,10 @@ def merge_case(exe, rng, tmp):
     if ok:
         for x, y in zip(a, b):
             if isinstance(x, tuple) and len(x) >= 5 and isinstance(y, tuple):
-                if x[0] != y[0] or any(
-                    abs(u - v) > 1e-9 for u, v in zip(x[1:5], y[1:5])
-                ):
+                if x[0] != y[0] or any(abs(u - v) > 1e-9 for u, v in zip(x[1:5], y[1:5])):
                     ok = False
             elif isinstance(x, tuple) and len(x) == 4:
-                if (
-                    x[0] != y[0]
-                    or any(abs(u - v) > 1e-12 for u, v in zip(x[1:3], y[1:3]))
-                    or x[3] != y[3]
-                ):
+                if x[0] != y[0] or any(abs(u - v) > 1e-12 for u, v in zip(x[1:3], y[1:3])) or x[3] != y[3]:
                     ok = False
     if not ok:
         stats["merge_diff"] += 1
@@ -730,16 +694,11 @@ def write_ref_case(exe, ref_path, tmp, weight=1.25):
     exp.sort(key=key)
     got.sort(key=key)
     ok = len(exp) == len(got) and all(
-        a[0] == b[0]
-        and a[2] == b[2]
-        and all(abs(u - v) < 1e-9 for u, v in zip(a[1], b[1]))
-        for a, b in zip(exp, got)
+        a[0] == b[0] and a[2] == b[2] and all(abs(u - v) < 1e-9 for u, v in zip(a[1], b[1])) for a, b in zip(exp, got)
     )
     ok = ok and fm.scoreMode == FeatMaps.FeatMapScoreMode.Best
     ok = ok and all(
-        p.radius == 2.0
-        and p.width == 1.5
-        and p.featProfile == FeatMaps.FeatMapParams.FeatProfile.Triangle
+        p.radius == 2.0 and p.width == 1.5 and p.featProfile == FeatMaps.FeatMapParams.FeatProfile.Triangle
         for p in fm.params.values()
     )
     stats["write_ref_total"] += 1
@@ -752,24 +711,18 @@ def write_ref_case(exe, ref_path, tmp, weight=1.25):
 
 
 def main():
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", nargs="?", default=DEFAULT_INPUT)
     ap.add_argument("--zchem", default=str(ROOT / "zig-out/bin/zchem"))
     ap.add_argument("--sample", type=int, default=1000)
     ap.add_argument("--max-heavy", type=int, default=40)
     ap.add_argument("--conformers", type=int, default=3)
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument(
-        "--others", type=int, default=4, help="other molecules per pharmacophore"
-    )
+    ap.add_argument("--others", type=int, default=4, help="other molecules per pharmacophore")
     ap.add_argument("--tol", type=float, default=1e-6)
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--workdir", default=str(ROOT / "work/pharm3d"))
-    ap.add_argument(
-        "--reuse", action="store_true", help="reuse the SD files in the work directory"
-    )
+    ap.add_argument("--reuse", action="store_true", help="reuse the SD files in the work directory")
     args = ap.parse_args()
 
     workdir = Path(args.workdir)
@@ -778,10 +731,7 @@ def main():
     tmp.mkdir(exist_ok=True)
     exe = args.zchem
     if args.reuse and (workdir / "sd").exists():
-        files = [
-            (int(p.stem[1:]), p.stem, p)
-            for p in sorted((workdir / "sd").glob("m*.sdf"))
-        ][: args.sample]
+        files = [(int(p.stem[1:]), p.stem, p) for p in sorted((workdir / "sd").glob("m*.sdf"))][: args.sample]
     else:
         files = load_set(
             args.input,
@@ -795,7 +745,7 @@ def main():
     print(f"molecules: {len(files)}", file=sys.stderr)
     mols = {}
     texts = {}
-    for idx, name, p in files:
+    for idx, _name, p in files:
         ms = read_sd(p)
         if any(m is None for m in ms):
             continue

@@ -113,36 +113,149 @@ COUNTER_IONS = {
 }
 
 # Hand-written cases: the uncharger's rules one by one, and fragment ties.
-EDGE_CASES = """
-CC(=O)[O-] C[NH3+] [NH3+]CC(=O)[O-] C[N+](C)(C)CC(=O)[O-]
-C[N+](C)(C)CC(C(=O)[O-])CCC(=O)[O-] C[N+](C)(C)CC(C(=O)[O-])C[N+](C)(C)C
-C[N+](C)(C)C(C(=O)[O-])CCC(=O)[O-].[Na+] [O-][N+](=O)[O-] C[N+](=O)[O-] C[N+](C)(C)[O-]
-c1cc[nH+]cc1 c1cc[n-]c1 c1ccc[cH-]1 c1ccc[cH+]cc1 [BH4-] F[B-](F)(F)F [Na+].[Cl-] [Cl-] [O-2]
-[S-2] [OH-] [OH3+] C[CH+]C C[O+](C)C [O-]S(=O)(=O)[O-] OP(=O)([O-])[O-] [O-]Cl(=O)(=O)=O
-[O-][Cl+3]([O-])([O-])[O-] c1nn[n-]n1 C[S+](C)[O-] [NH3+]CC[O-] CC[O-].[NH4+] C[N@H+](CC)C(C)C
-[Fe+2] [Fe+3].[O-]C(=O)C C[C-]=O [CH3-] [NH2-] C[n+]1ccccc1.[O-]C(=O)CC(=O)[O-]
-[O-]c1ccccc1[N+](C)(C)C [NH4+].[NH4+].[O-]C(=O)CCC(=O)[O-] [Ca+2].CC(=O)[O-].CC(=O)[O-] [H+] [H-]
-[2H+] C[N-]C C[Si-](C)(C)(C)C C[P+](C)(C)C C[PH+](C)C [AlH4-] C[Al-](C)(C)C C[NH2+][O-]
-C[NH+]([O-])[O-] F[P-](F)(F)(F)(F)F Cl[I-]Cl F[Sb-](F)(F)(F)(F)F F[As-](F)(F)(F)(F)F [I-]
-I[I-]I [N-]=[N+]=[N-] C[N+]#[C-] [C-]#[O+] Cl[Pt-2](Cl)(Cl)Cl N#[C-] C[P@H+](CC)c1ccccc1
-[NH3+][C@@H](C)C(=O)[O-] [O-]C(=O)/C=C/C(=O)[O-] [O-]C(=O)/C=C\\C[NH+]1CCC[C@H]1C C[C@H-]CC
-OC(=O)C(F)(F)F.CCN [O-]P(=O)(O)OP(=O)(O)O.C[NH3+] CCO.COC COC.CCO [Fe+2].[Fe+3]
-C[C@H](N)O.C[C@@H](N)O C[C@@H](N)O.C[C@H](N)O [Br-].[NH4+] [Cl-].[Br-] C.[13CH4] CCCC.[Pt]
-O=S(=O)(O)O.C O.O=S(=O)(O)O [Na+].CC(=O)[O-].O.[13CH4].[NH4+:7] Cl.F/C=C/C[C@@H]1CCCN1
-[C@@H]12CCCN1.O1CC1.C2/C=C/F F/C=C\\C[C@]1(C)CC[C@@H](O)C1.OC(=O)C(F)(F)F
-[2H][C@](F)(Cl)Br.[2H]O[2H] [Cl-].C[N@+]1(CC)CC[C@H](F)C1 [13CH3][C@H](N)C(=O)O
-[2H][C@H](C)F C[C@H]([13CH3])O [CH3:1][C@H](N)C(=O)[OH:2] [H:3]C [CH3:4][C@H]([CH3:5])O
-[H]/C(C)=C/F C[S@+]([O-])CC [O-][n+]1ccccc1 C[N+](C)(C)CCOP(=O)([O-])OCC
-[NH3+]CCOP(=O)([O-])OCC [O-]S(=O)(=O)c1ccccc1[N+](C)(C)C [O-]C(=O)c1cc[n+](C)cc1
-[Na+].[Na+].[O-]C(=O)CCC(=O)[O-] [Mg+2].[O-]C(=O)CCC(=O)[O-] [K+].[O-]c1ccccc1
-CC(=O)[O-].CC(=O)[O-].[Cu+2] Cl[Cu-](Cl)Cl [Co+3] N.N.N.N.N.N.[Co+3].[Cl-].[Cl-].[Cl-]
-C[Hg+] C[Hg+].[Cl-] [NH3+]O [NH3+]N [O-]O C[S-] [SH-] C[Se-] CC#[C-] [O-]B(O)O
-O=C1NS(=O)(=O)c2ccccc12.[Na+] O=C1[N-]S(=O)(=O)c2ccccc12.[Na+] [O-]c1nc[nH]c(=O)c1
-C[n+]1ccn(C)c1 C[n+]1cc[nH]c1 c1c[nH+]c[nH]1 NC(=[NH2+])N NC(N)=[NH2+].[Cl-] [NH2+]=C(N)c1ccccc1
-C[N+](C)=CC C[N+](C)=C[O-] [O-]c1cccc[n+]1C CC(=O)[N-]S(C)(=O)=O c1ccc2[n-]ccc2c1
-[O-]C(=O)C[N+]1(C)CCCC1 [O-]C(=O)CC[S+](C)C C[S+](C)C [I-].C[S+](C)C [O-][Br+2]([O-])[O-]
-[O-][I+2]([O-])[O-] [O-][Cl+][O-] O=[Cl+2]([O-])[O-] [O-][Cl+2]([O-])O
-""".split()
+EDGE_CASES = [
+    "CC(=O)[O-]",
+    "C[NH3+]",
+    "[NH3+]CC(=O)[O-]",
+    "C[N+](C)(C)CC(=O)[O-]",
+    "C[N+](C)(C)CC(C(=O)[O-])CCC(=O)[O-]",
+    "C[N+](C)(C)CC(C(=O)[O-])C[N+](C)(C)C",
+    "C[N+](C)(C)C(C(=O)[O-])CCC(=O)[O-].[Na+]",
+    "[O-][N+](=O)[O-]",
+    "C[N+](=O)[O-]",
+    "C[N+](C)(C)[O-]",
+    "c1cc[nH+]cc1",
+    "c1cc[n-]c1",
+    "c1ccc[cH-]1",
+    "c1ccc[cH+]cc1",
+    "[BH4-]",
+    "F[B-](F)(F)F",
+    "[Na+].[Cl-]",
+    "[Cl-]",
+    "[O-2]",
+    "[S-2]",
+    "[OH-]",
+    "[OH3+]",
+    "C[CH+]C",
+    "C[O+](C)C",
+    "[O-]S(=O)(=O)[O-]",
+    "OP(=O)([O-])[O-]",
+    "[O-]Cl(=O)(=O)=O",
+    "[O-][Cl+3]([O-])([O-])[O-]",
+    "c1nn[n-]n1",
+    "C[S+](C)[O-]",
+    "[NH3+]CC[O-]",
+    "CC[O-].[NH4+]",
+    "C[N@H+](CC)C(C)C",
+    "[Fe+2]",
+    "[Fe+3].[O-]C(=O)C",
+    "C[C-]=O",
+    "[CH3-]",
+    "[NH2-]",
+    "C[n+]1ccccc1.[O-]C(=O)CC(=O)[O-]",
+    "[O-]c1ccccc1[N+](C)(C)C",
+    "[NH4+].[NH4+].[O-]C(=O)CCC(=O)[O-]",
+    "[Ca+2].CC(=O)[O-].CC(=O)[O-]",
+    "[H+]",
+    "[H-]",
+    "[2H+]",
+    "C[N-]C",
+    "C[Si-](C)(C)(C)C",
+    "C[P+](C)(C)C",
+    "C[PH+](C)C",
+    "[AlH4-]",
+    "C[Al-](C)(C)C",
+    "C[NH2+][O-]",
+    "C[NH+]([O-])[O-]",
+    "F[P-](F)(F)(F)(F)F",
+    "Cl[I-]Cl",
+    "F[Sb-](F)(F)(F)(F)F",
+    "F[As-](F)(F)(F)(F)F",
+    "[I-]",
+    "I[I-]I",
+    "[N-]=[N+]=[N-]",
+    "C[N+]#[C-]",
+    "[C-]#[O+]",
+    "Cl[Pt-2](Cl)(Cl)Cl",
+    "N#[C-]",
+    "C[P@H+](CC)c1ccccc1",
+    "[NH3+][C@@H](C)C(=O)[O-]",
+    "[O-]C(=O)/C=C/C(=O)[O-]",
+    "[O-]C(=O)/C=C\\C[NH+]1CCC[C@H]1C",
+    "C[C@H-]CC",
+    "OC(=O)C(F)(F)F.CCN",
+    "[O-]P(=O)(O)OP(=O)(O)O.C[NH3+]",
+    "CCO.COC",
+    "COC.CCO",
+    "[Fe+2].[Fe+3]",
+    "C[C@H](N)O.C[C@@H](N)O",
+    "C[C@@H](N)O.C[C@H](N)O",
+    "[Br-].[NH4+]",
+    "[Cl-].[Br-]",
+    "C.[13CH4]",
+    "CCCC.[Pt]",
+    "O=S(=O)(O)O.C",
+    "O.O=S(=O)(O)O",
+    "[Na+].CC(=O)[O-].O.[13CH4].[NH4+:7]",
+    "Cl.F/C=C/C[C@@H]1CCCN1",
+    "[C@@H]12CCCN1.O1CC1.C2/C=C/F",
+    "F/C=C\\C[C@]1(C)CC[C@@H](O)C1.OC(=O)C(F)(F)F",
+    "[2H][C@](F)(Cl)Br.[2H]O[2H]",
+    "[Cl-].C[N@+]1(CC)CC[C@H](F)C1",
+    "[13CH3][C@H](N)C(=O)O",
+    "[2H][C@H](C)F",
+    "C[C@H]([13CH3])O",
+    "[CH3:1][C@H](N)C(=O)[OH:2]",
+    "[H:3]C",
+    "[CH3:4][C@H]([CH3:5])O",
+    "[H]/C(C)=C/F",
+    "C[S@+]([O-])CC",
+    "[O-][n+]1ccccc1",
+    "C[N+](C)(C)CCOP(=O)([O-])OCC",
+    "[NH3+]CCOP(=O)([O-])OCC",
+    "[O-]S(=O)(=O)c1ccccc1[N+](C)(C)C",
+    "[O-]C(=O)c1cc[n+](C)cc1",
+    "[Na+].[Na+].[O-]C(=O)CCC(=O)[O-]",
+    "[Mg+2].[O-]C(=O)CCC(=O)[O-]",
+    "[K+].[O-]c1ccccc1",
+    "CC(=O)[O-].CC(=O)[O-].[Cu+2]",
+    "Cl[Cu-](Cl)Cl",
+    "[Co+3]",
+    "N.N.N.N.N.N.[Co+3].[Cl-].[Cl-].[Cl-]",
+    "C[Hg+]",
+    "C[Hg+].[Cl-]",
+    "[NH3+]O",
+    "[NH3+]N",
+    "[O-]O",
+    "C[S-]",
+    "[SH-]",
+    "C[Se-]",
+    "CC#[C-]",
+    "[O-]B(O)O",
+    "O=C1NS(=O)(=O)c2ccccc12.[Na+]",
+    "O=C1[N-]S(=O)(=O)c2ccccc12.[Na+]",
+    "[O-]c1nc[nH]c(=O)c1",
+    "C[n+]1ccn(C)c1",
+    "C[n+]1cc[nH]c1",
+    "c1c[nH+]c[nH]1",
+    "NC(=[NH2+])N",
+    "NC(N)=[NH2+].[Cl-]",
+    "[NH2+]=C(N)c1ccccc1",
+    "C[N+](C)=CC",
+    "C[N+](C)=C[O-]",
+    "[O-]c1cccc[n+]1C",
+    "CC(=O)[N-]S(C)(=O)=O",
+    "c1ccc2[n-]ccc2c1",
+    "[O-]C(=O)C[N+]1(C)CCCC1",
+    "[O-]C(=O)CC[S+](C)C",
+    "C[S+](C)C",
+    "[I-].C[S+](C)C",
+    "[O-][Br+2]([O-])[O-]",
+    "[O-][I+2]([O-])[O-]",
+    "[O-][Cl+][O-]",
+    "O=[Cl+2]([O-])[O-]",
+    "[O-][Cl+2]([O-])O",
+]
 
 ACIDS = [
     ("[CX3](=O)[OX2H1]", 2),

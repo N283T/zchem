@@ -52,15 +52,15 @@ from itertools import combinations
 from pathlib import Path
 
 from rdkit import Chem, RDLogger
-from rdkit.Chem import Descriptors, rdMolDescriptors, RDConfig
+from rdkit.Chem import Descriptors, RDConfig, rdMolDescriptors
 
 RDLogger.DisableLog("rdApp.*")
 Chem.SetUseLegacyStereoPerception(True)  # the reference reads _CIPCode and _CIPRank
 sys.path.append(os.path.join(RDConfig.RDContribDir, "NP_Score"))
 sys.path.append(os.path.join(RDConfig.RDContribDir, "ChiralPairs"))
 sys.modules.setdefault("seaborn", types.ModuleType("seaborn"))
-import npscorer  # noqa: E402
 import ChiralDescriptors  # noqa: E402
+import npscorer  # noqa: E402
 
 ORGANIC = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53}
 ROOT = Path(__file__).resolve().parent.parent
@@ -88,11 +88,7 @@ def num(x: str) -> float:
 def close(a: float, b: float, tol: float) -> bool:
     if math.isnan(a) and math.isnan(b):
         return True
-    return (
-        abs(a - b) <= tol * max(1.0, abs(b))
-        if not (math.isnan(a) or math.isnan(b))
-        else False
-    )
+    return abs(a - b) <= tol * max(1.0, abs(b)) if not (math.isnan(a) or math.isnan(b)) else False
 
 
 def load(path: Path, limit: int, seed: int, max_heavy: int, single: bool = False):
@@ -151,34 +147,22 @@ def bond_ref(atom) -> int:
 
 
 def bond_kek(kmol, idx: int) -> int:
-    return sum(
-        int(b.GetBondTypeAsDouble()) for b in kmol.GetAtomWithIdx(idx).GetBonds()
-    )
+    return sum(int(b.GetBondTypeAsDouble()) for b in kmol.GetAtomWithIdx(idx).GetBonds())
 
 
 def reference(mol, d="ref", b="ref", s="cip", rank="cip") -> float | None:
     """GetBottcherComplexity of the README; `None` when log(0) raises."""
     m = Chem.Mol(mol)
-    Chem.AssignStereochemistry(
-        m, cleanIt=True, force=True, flagPossibleStereoCenters=True
-    )
+    Chem.AssignStereochemistry(m, cleanIt=True, force=True, flagPossibleStereoCenters=True)
     if rank == "cip" and all(a.HasProp("_CIPRank") for a in m.GetAtoms()):
         ranks = [a.GetProp("_CIPRank") for a in m.GetAtoms()]
     else:
-        ranks = [
-            str(r)
-            for r in Chem.CanonicalRankAtoms(m, breakTies=False, includeChirality=False)
-        ]
+        ranks = [str(r) for r in Chem.CanonicalRankAtoms(m, breakTies=False, includeChirality=False)]
     dm = Chem.GetDistanceMatrix(m)
     kmol = Chem.Mol(m)
     Chem.Kekulize(kmol, clearAromaticFlags=True)
     if s == "pot":
-        pot = {
-            i
-            for i, _ in Chem.FindMolChiralCenters(
-                m, includeUnassigned=True, useLegacyImplementation=False
-            )
-        }
+        pot = {i for i, _ in Chem.FindMolChiralCenters(m, includeUnassigned=True, useLegacyImplementation=False)}
     cnt = Counter(ranks)
     seen = set()
     total = 0.0
@@ -195,7 +179,7 @@ def reference(mol, d="ref", b="ref", s="cip", rank="cip") -> float | None:
             for item, key in enumerate(subs):
                 for a in subs[key]:
                     labels[item].append(m.GetAtomWithIdx(a).GetSymbol())
-            dd = len(set(tuple(tuple(x) for x in labels if x)))
+            dd = len({tuple(x) for x in labels if x})
         else:
             dd = len({ranks[x.GetIdx()] for x in atom.GetNeighbors()})
         nb = {x.GetSymbol() for x in atom.GetNeighbors()}
@@ -247,9 +231,7 @@ def main() -> int:
     smis = [s for s, _ in mols]
 
     # ---- NP score
-    fscore = npscorer.readNPModel(
-        os.path.join(RDConfig.RDContribDir, "NP_Score", "publicnp.model.gz")
-    )
+    fscore = npscorer.readNPModel(os.path.join(RDConfig.RDContribDir, "NP_Score", "publicnp.model.gz"))
     rows = run(z, ["npscore"], smis)
     bad = 0
     maxdiff = 0.0
@@ -266,7 +248,7 @@ def main() -> int:
     # ---- ESOL, GSE, efficiency, flatness
     lines = []
     mps, acts = [], []
-    for i, s in enumerate(smis):
+    for _i, s in enumerate(smis):
         mp, act = round(rng.uniform(-50, 300), 2), round(rng.uniform(4, 10), 4)
         mps.append(mp)
         acts.append(act)
@@ -325,7 +307,7 @@ def main() -> int:
         zv = num(r[2])
         try:
             rv = reference(m)
-        except Exception as ex:  # the reference itself fails
+        except Exception:  # the reference itself fails
             rv = None
             cause["reference raises"] += 1
             continue
@@ -352,16 +334,14 @@ def main() -> int:
     (a.out / "bottcher_diff.tsv").write_text(
         "\n".join(f"{s}\t{zv:.4f}\t{rv:.4f}\t{w}" for s, zv, rv, w in diffs) + "\n"
     )
-    print(
-        f"bottcher: {len(bm)} molecules, {same} equal, {len(diffs)} differ, {ref_none} undefined in both"
-    )
+    print(f"bottcher: {len(bm)} molecules, {same} equal, {len(diffs)} differ, {ref_none} undefined in both")
     for k, v in cause.most_common():
         print(f"    {k}: {v}")
 
     # ---- order independence
     sub = mols[: a.shuffle]
     shuffled = []
-    for smi, m in sub:
+    for _smi, m in sub:
         shuffled.append(Chem.MolToSmiles(m, doRandom=True, canonical=False))
     base = [smi for smi, _ in sub]
     cols = {
@@ -371,16 +351,12 @@ def main() -> int:
     }
     for name, (args, lo, hi) in cols.items():
         r1, r2 = run(z, args, base), run(z, args, shuffled)
-        n = sum(
-            1
-            for x, y in zip(r1, r2)
-            if not all(close(num(p), num(q), 1e-9) for p, q in zip(x[lo:hi], y[lo:hi]))
-        )
+        n = sum(1 for x, y in zip(r1, r2) if not all(close(num(p), num(q), 1e-9) for p, q in zip(x[lo:hi], y[lo:hi])))
         print(f"order {name}: {n} differ of {len(sub)}")
     # the reference on renumbered molecules
     odd = 0
     tested = 0
-    for smi, m in sub[:300]:
+    for _smi, m in sub[:300]:
         if len(Chem.GetMolFrags(m)) != 1 or m.GetNumAtoms() > 40:
             continue
         perm = list(range(m.GetNumAtoms()))
@@ -391,9 +367,7 @@ def main() -> int:
             continue
         tested += 1
         odd += abs(v1 - v2) > 1e-6
-    print(
-        f"order reference Boettcher: {odd} of {tested} change when atoms are renumbered"
-    )
+    print(f"order reference Boettcher: {odd} of {tested} change when atoms are renumbered")
     return 0
 
 

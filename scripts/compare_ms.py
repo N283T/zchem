@@ -31,7 +31,6 @@ Exit status is 1 when a check fails.
 
 import argparse
 import itertools
-import math
 import random
 import re
 import subprocess
@@ -87,9 +86,7 @@ def read_tables():
             r"\.mass_number = (\d+), \.mass = ([\d.e+-]+), \.abundance = ([\d.e+-]+)",
             m.group(1),
         )
-        iso[m.group(3)] = [
-            (int(a), float(ms), float(ab)) for a, ms, ab in rows if float(ab) > 0
-        ]
+        iso[m.group(3)] = [(int(a), float(ms), float(ab)) for a, ms, ab in rows if float(ab) > 0]
     return symbols, common, iso
 
 
@@ -138,9 +135,7 @@ def section_masses(args) -> None:
         rows.append((smi, mol))
         if args.masses and len(rows) >= args.masses:
             break
-    out = zchem(
-        ["formula", "--smiles"], args.zchem, "\n".join(s for s, _ in rows) + "\n"
-    )
+    out = zchem(["formula", "--smiles"], args.zchem, "\n".join(s for s, _ in rows) + "\n")
     lines = out.splitlines()[1:]
     got = {}
     for line in lines:
@@ -177,9 +172,7 @@ def section_masses(args) -> None:
             samples.append(("avg", smi, f[3], Descriptors.MolWt(mol)))
     print(f"  {n} molecules compared")
     check("formula (counts and charge)", bad_formula == 0, f"{bad_formula} differ")
-    check(
-        "formula (Hill string, carbon present)", bad_string == 0, f"{bad_string} differ"
-    )
+    check("formula (Hill string, carbon present)", bad_string == 0, f"{bad_string} differ")
     check(
         "monoisotopic mass 1e-6",
         bad_mono == 0,
@@ -288,11 +281,7 @@ def data_differences() -> None:
             ):
                 if d > worst.get(key, (0, ""))[0]:
                     worst[key] = (d, f"{a}{sym}")
-    odd = [
-        sym
-        for sym, rows in ISOTOPES.items()
-        if rows and abs(COMMON[sym] - max(rows, key=lambda r: r[2])[1]) > 1e-9
-    ]
+    odd = [sym for sym, rows in ISOTOPES.items() if rows and abs(COMMON[sym] - max(rows, key=lambda r: r[2])[1]) > 1e-9]
     check(
         "common isotope is the most abundant one (every element with abundances)",
         not odd,
@@ -310,18 +299,16 @@ def section_patterns(args) -> None:
     rng = random.Random(args.seed)
     formulas = [random_formula(rng) for _ in range(args.patterns)]
     thr = 1e-9
-    own = dict(dm=0.0, di=0.0, missing=0)
-    cent = dict(dm=0.0, di=0.0, missing=0)
-    mm = dict(dm=0.0, di=0.0, n=0)
+    own = {"dm": 0.0, "di": 0.0, "missing": 0}
+    cent = {"dm": 0.0, "di": 0.0, "missing": 0}
+    mm = {"dm": 0.0, "di": 0.0, "n": 0}
     peaks_total = 0
     for f in formulas:
         counts, charge = parse_formula(f)
         zc = zchem_pattern(args.zchem, f, ["--min-probability", str(thr)])
         peaks_total += len(zc)
         a, ms, ps = isotope_arrays(counts)
-        iso = IsoThreshold(
-            thr, absolute=True, atomCounts=a, isotopeMasses=ms, isotopeProbabilities=ps
-        )
+        iso = IsoThreshold(thr, absolute=True, atomCounts=a, isotopeMasses=ms, isotopeProbabilities=ps)
         masses = np.array(iso.np_masses())
         probs = np.array(iso.np_probs())
         if charge:
@@ -348,7 +335,7 @@ def section_patterns(args) -> None:
             ],
         )
 
-        def aggregate(pm, pp):
+        def aggregate(pm, pp, zb=zb):
             sums = np.zeros(len(zb))
             mean = np.zeros(len(zb))
             for m, p in zip(pm, pp):
@@ -451,10 +438,7 @@ SMILES_FOR_ADDUCTS = [
 def section_adducts(args) -> None:
     print("adducts: zchem adducts against hand computation and molmass")
     pt = Chem.GetPeriodicTable()
-    mass = {
-        s: pt.GetMostCommonIsotopeMass(s)
-        for s in ["H", "C", "N", "O", "F", "Na", "K", "Cl", "Br"]
-    }
+    mass = {s: pt.GetMostCommonIsotopeMass(s) for s in ["H", "C", "N", "O", "F", "Na", "K", "Cl", "Br"]}
     n = bad_hand = bad_mm = 0
     worst_hand = worst_mm = 0.0
     for smi in SMILES_FOR_ADDUCTS:
@@ -479,9 +463,7 @@ def section_adducts(args) -> None:
                     print("   hand", smi, name, mz, hand)
                 counts, q = parse_formula(ion_formula)
                 text = "".join(f"{e}{c}" for e, c in counts.items())
-                mmf = MMFormula(
-                    f"[{text}]{abs(q)}{'+' if q > 0 else '-'}" if q else text
-                )
+                mmf = MMFormula(f"[{text}]{abs(q)}{'+' if q > 0 else '-'}" if q else text)
                 d = abs(float(mz) - mmf.monoisotopic_mass / abs(q))
                 worst_mm = max(worst_mm, d)
                 if d > 1e-5:
@@ -501,15 +483,9 @@ def section_adducts(args) -> None:
 
 def hill_text(counts: dict[str, int]) -> str:
     def key(e):
-        return (
-            (0, "") if e == "C" else (1, "") if e == "H" and "C" in counts else (2, e)
-        )
+        return (0, "") if e == "C" else (1, "") if e == "H" and "C" in counts else (2, e)
 
-    return "".join(
-        f"{e}{n if n > 1 else ''}"
-        for e, n in sorted(counts.items(), key=lambda kv: key(kv[0]))
-        if n
-    )
+    return "".join(f"{e}{n if n > 1 else ''}" for e, n in sorted(counts.items(), key=lambda kv: key(kv[0])) if n)
 
 
 def formula_mass(counts: dict[str, int]) -> float:
@@ -521,7 +497,6 @@ def section_search(args) -> None:
     rng = random.Random(args.seed + 1)
     ranges = "C0-60H0-120N0-12O0-25P0-4S0-4"
     found = total_results = 0
-    max_time_counts = []
     n_adduct = found_adduct = 0
     adduct_names = [
         "[M+H]+",
@@ -663,9 +638,7 @@ def section_search(args) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("smiles", nargs="?", default=str(ROOT / "work" / "ccd_openeye.smi"))
     ap.add_argument("--zchem", default=str(ROOT / "zig-out" / "bin" / "zchem"))
     ap.add_argument(

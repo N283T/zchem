@@ -58,10 +58,28 @@ FLOAT_TOLERANCE = {
     "heavy_atom_mol_weight": 1.1e-3,
 }
 # The other float columns are printed with four decimals.
-for _name in (
-    "balaban_j bertz_ct chi0 chi1 chi0v chi1v chi2v chi3v chi4v chi0n chi1n chi2n chi3n chi4n "
-    "kappa1 kappa2 kappa3 hall_kier_alpha qed labute_asa"
-).split():
+for _name in [
+    "balaban_j",
+    "bertz_ct",
+    "chi0",
+    "chi1",
+    "chi0v",
+    "chi1v",
+    "chi2v",
+    "chi3v",
+    "chi4v",
+    "chi0n",
+    "chi1n",
+    "chi2n",
+    "chi3n",
+    "chi4n",
+    "kappa1",
+    "kappa2",
+    "kappa3",
+    "hall_kier_alpha",
+    "qed",
+    "labute_asa",
+]:
     FLOAT_TOLERANCE[_name] = 1.1e-4
 for _family, _count in (("peoe_vsa", 14), ("smr_vsa", 10), ("slogp_vsa", 12)):
     for _i in range(1, _count + 1):
@@ -77,9 +95,7 @@ def sssr_count(mol: Chem.Mol) -> int:
 
 
 def specified_centers(mol: Chem.Mol) -> int:
-    return sum(
-        a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED for a in mol.GetAtoms()
-    )
+    return sum(a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED for a in mol.GetAtoms())
 
 
 RDKIT_DESCRIPTORS = {
@@ -139,9 +155,7 @@ RDKIT_DESCRIPTORS = {
     "labute_asa": Descriptors.LabuteASA,
 }
 for _family, _count in (("peoe_vsa", 14), ("smr_vsa", 10), ("slogp_vsa", 12)):
-    _rd_name = {"peoe_vsa": "PEOE_VSA", "smr_vsa": "SMR_VSA", "slogp_vsa": "SlogP_VSA"}[
-        _family
-    ]
+    _rd_name = {"peoe_vsa": "PEOE_VSA", "smr_vsa": "SMR_VSA", "slogp_vsa": "SlogP_VSA"}[_family]
     for _i in range(1, _count + 1):
         RDKIT_DESCRIPTORS[f"{_family}{_i}"] = getattr(Descriptors, f"{_rd_name}{_i}")
 
@@ -174,9 +188,7 @@ def read_smiles(path: Path, limit: int | None) -> list[str]:
     return out
 
 
-def run_zchem(
-    zchem: str, args: list[str], smiles: list[str]
-) -> tuple[list[str], set[int]]:
+def run_zchem(zchem: str, args: list[str], smiles: list[str]) -> tuple[list[str], set[int]]:
     """Runs a zchem command on a batch. Returns the output lines, without the
     marker column, and the indices of the lines zchem could not parse."""
     with tempfile.NamedTemporaryFile("w", suffix=".smi", delete=False) as fh:
@@ -184,23 +196,15 @@ def run_zchem(
         fh.write("".join(f"{s}\tx\n" for s in smiles))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *args, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *args, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     lines = proc.stdout.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
-    failed = {
-        int(e.split(":")[0][5:]) - 1
-        for e in proc.stderr.splitlines()
-        if e.startswith("line ")
-    }
+    failed = {int(e.split(":")[0][5:]) - 1 for e in proc.stderr.splitlines() if e.startswith("line ")}
     # The header line of `desc` ends in a `name` cell, not the marker.
     return [ln.removesuffix("\tx") for ln in lines], failed
 
@@ -212,9 +216,7 @@ def same(name: str, zchem_value: str, rdkit_value: object) -> bool:
             return math.isnan(got) and math.isnan(want)
         if math.isinf(want):
             return got == want
-        return abs(got - want) <= max(
-            FLOAT_TOLERANCE[name], RELATIVE_TOLERANCE * abs(want)
-        )
+        return abs(got - want) <= max(FLOAT_TOLERANCE[name], RELATIVE_TOLERANCE * abs(want))
     if isinstance(rdkit_value, str):
         return zchem_value == rdkit_value
     return int(zchem_value) == int(rdkit_value)
@@ -229,9 +231,7 @@ def sparse_counts(fp) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--radius", type=int, default=2)
@@ -251,14 +251,10 @@ def main() -> None:
         header.pop()
     outputs = {"desc": desc_lines}
     for fmt in ("bits", "hex", "counts"):
-        outputs[fmt], _ = run_zchem(
-            args.zchem, ["fp", *fp_args, "--format", fmt], smiles
-        )
+        outputs[fmt], _ = run_zchem(args.zchem, ["fp", *fp_args, "--format", fmt], smiles)
     for name, lines in outputs.items():
         if len(lines) != len(smiles):
-            sys.exit(
-                f"zchem {name} returned {len(lines)} lines for {len(smiles)} inputs"
-            )
+            sys.exit(f"zchem {name} returned {len(lines)} lines for {len(smiles)} inputs")
 
     both = [i for i, m in enumerate(mols) if m is not None and i not in failed]
     mismatches: dict[str, list[str]] = {name: [] for name in [*header[1:], *DERIVED]}
@@ -280,9 +276,7 @@ def main() -> None:
             if got != expected:
                 mismatches[name].append(f"{smiles[i]}\t{got}\t{expected}")
 
-    generator = rdFingerprintGenerator.GetMorganGenerator(
-        radius=args.radius, fpSize=args.size
-    )
+    generator = rdFingerprintGenerator.GetMorganGenerator(radius=args.radius, fpSize=args.size)
     fp_names = ("fp_bits", "fp_hex", "fp_counts")
     mismatches.update({name: [] for name in fp_names})
     bit_fps: dict[int, DataStructs.ExplicitBitVect] = {}
@@ -293,19 +287,13 @@ def main() -> None:
         bit_fps[i], count_fps[i] = bits, counts
         expected = ",".join(str(b) for b in bits.GetOnBits())
         if outputs["bits"][i] != expected:
-            mismatches["fp_bits"].append(
-                f"{smiles[i]}\t{outputs['bits'][i]}\t{expected}"
-            )
+            mismatches["fp_bits"].append(f"{smiles[i]}\t{outputs['bits'][i]}\t{expected}")
         expected = DataStructs.BitVectToFPSText(bits)
         if outputs["hex"][i] != expected:
             mismatches["fp_hex"].append(f"{smiles[i]}\t{outputs['hex'][i]}\t{expected}")
-        expected = ",".join(
-            f"{k}:{v}" for k, v in sorted(counts.GetNonzeroElements().items())
-        )
+        expected = ",".join(f"{k}:{v}" for k, v in sorted(counts.GetNonzeroElements().items()))
         if outputs["counts"][i] != expected:
-            mismatches["fp_counts"].append(
-                f"{smiles[i]}\t{outputs['counts'][i]}\t{expected}"
-            )
+            mismatches["fp_counts"].append(f"{smiles[i]}\t{outputs['counts'][i]}\t{expected}")
 
     # The other fingerprint types, with RDKit's default parameters apart from
     # the size.
@@ -319,15 +307,9 @@ def main() -> None:
         radius=args.radius, fpSize=args.size, includeChirality=True
     )
     atompair_generator = rdFingerprintGenerator.GetAtomPairGenerator(fpSize=args.size)
-    chiral_atompair_generator = rdFingerprintGenerator.GetAtomPairGenerator(
-        includeChirality=True
-    )
-    torsion_generator = rdFingerprintGenerator.GetTopologicalTorsionGenerator(
-        fpSize=args.size
-    )
-    chiral_torsion_generator = rdFingerprintGenerator.GetTopologicalTorsionGenerator(
-        includeChirality=True
-    )
+    chiral_atompair_generator = rdFingerprintGenerator.GetAtomPairGenerator(includeChirality=True)
+    torsion_generator = rdFingerprintGenerator.GetTopologicalTorsionGenerator(fpSize=args.size)
+    chiral_torsion_generator = rdFingerprintGenerator.GetTopologicalTorsionGenerator(includeChirality=True)
     size_args = ["--size", str(args.size)]
     other_fps = {
         "fp_pattern": (
@@ -341,12 +323,7 @@ def main() -> None:
         "fp_rdkit_counts": (
             ["--type", "rdkit", "--format", "counts"],
             lambda m: ",".join(
-                f"{k}:{v}"
-                for k, v in sorted(
-                    rdkit_generator.GetSparseCountFingerprint(m)
-                    .GetNonzeroElements()
-                    .items()
-                )
+                f"{k}:{v}" for k, v in sorted(rdkit_generator.GetSparseCountFingerprint(m).GetNonzeroElements().items())
             ),
         ),
         "fp_maccs": (
@@ -379,9 +356,7 @@ def main() -> None:
         ),
         "fp_atompair_chiral": (
             ["--type", "atompair", "--chirality", "--format", "counts"],
-            lambda m: sparse_counts(
-                chiral_atompair_generator.GetSparseCountFingerprint(m)
-            ),
+            lambda m: sparse_counts(chiral_atompair_generator.GetSparseCountFingerprint(m)),
         ),
         "fp_torsion": (
             ["--type", "torsion", *size_args, "--format", "bits"],
@@ -393,18 +368,14 @@ def main() -> None:
         ),
         "fp_torsion_chiral": (
             ["--type", "torsion", "--chirality", "--format", "counts"],
-            lambda m: sparse_counts(
-                chiral_torsion_generator.GetSparseCountFingerprint(m)
-            ),
+            lambda m: sparse_counts(chiral_torsion_generator.GetSparseCountFingerprint(m)),
         ),
     }
     for name, (zchem_args, from_mol) in other_fps.items():
         mismatches[name] = []
         lines, _ = run_zchem(args.zchem, ["fp", *zchem_args], smiles)
         if len(lines) != len(smiles):
-            sys.exit(
-                f"zchem {name} returned {len(lines)} lines for {len(smiles)} inputs"
-            )
+            sys.exit(f"zchem {name} returned {len(lines)} lines for {len(smiles)} inputs")
         for i in both:
             expected = from_mol(mols[i])
             if lines[i] != expected:
@@ -430,9 +401,7 @@ def main() -> None:
         }
         for name, (extra, fps, measure) in variants.items():
             mismatches[name] = []
-            lines, _ = run_zchem(
-                args.zchem, ["sim", *fp_args, *extra, smiles[q]], smiles
-            )
+            lines, _ = run_zchem(args.zchem, ["sim", *fp_args, *extra, smiles[q]], smiles)
             for i in both:
                 got = lines[i].split("\t", 1)[0]
                 expected = measure(fps[q], fps[i])
@@ -442,14 +411,10 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"file       {args.file}")
     print(f"molecules  {len(smiles)}")
-    print(
-        f"compared   {len(both)}  (parsed by both; radius {args.radius}, {args.size} bits)"
-    )
+    print(f"compared   {len(both)}  (parsed by both; radius {args.radius}, {args.size} bits)")
     print("mismatches")
     for name, rows in mismatches.items():
-        (args.out / f"{args.file.stem}.{name}.tsv").write_text(
-            "".join(r + "\n" for r in rows)
-        )
+        (args.out / f"{args.file.stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
         print(f"  {name:28s}{len(rows):7d}")
     for name, count in rdkit_errors.items():
         print(f"  (RDKit raised for {count} molecules in {name}; not compared)")

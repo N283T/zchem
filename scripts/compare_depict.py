@@ -123,9 +123,7 @@ def geometry_defects(block: str, on_bond: float) -> Counter[str]:
         return found
     xy = mol.GetConformer().GetPositions()[:, :2] / BOND_LENGTH
     n = len(xy)
-    bonds = np.array(
-        [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()], dtype=int
-    ).reshape(-1, 2)
+    bonds = np.array([(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()], dtype=int).reshape(-1, 2)
     delta = xy[:, None, :] - xy[None, :, :]
     dist = np.sqrt((delta**2).sum(-1))
     upper = np.triu(np.ones((n, n), dtype=bool), 1)
@@ -180,9 +178,7 @@ CHECKS = (
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
@@ -204,13 +200,9 @@ def main() -> None:
     t0 = time.perf_counter()
     z_canon = titled_smiles(run([args.zchem, "canon", str(src)]).stdout)
     t1 = time.perf_counter()
-    drawn = run(
-        [args.zchem, "convert", "--in", "smi", "--out", "sdf", "-o", str(sdf), str(src)]
-    )
+    drawn = run([args.zchem, "convert", "--in", "smi", "--out", "sdf", "-o", str(sdf), str(src)])
     t2 = time.perf_counter()
-    z_back = titled_smiles(
-        run([args.zchem, "convert", "--in", "sdf", "--out", "smi", str(sdf)]).stdout
-    )
+    z_back = titled_smiles(run([args.zchem, "convert", "--in", "sdf", "--out", "smi", str(sdf)]).stdout)
     blocks = split_sdf(sdf.read_text())
 
     flagged: dict[int, str] = {}
@@ -280,19 +272,10 @@ def main() -> None:
     # SMILES survive in RDKit, and does zchem read that drawing as the
     # molecule it reads from the SMILES?
     control = args.out / "rdkit_control.sdf"
-    control.write_text(
-        "".join(
-            f"{i}{b[b.index(chr(10)) :]}$$$$\n" for i, _, _, _, b in mismatches if b
-        )
-    )
-    z_control = titled_smiles(
-        run([args.zchem, "convert", "--in", "sdf", "--out", "smi", str(control)]).stdout
-    )
+    control.write_text("".join(f"{i}{b[b.index(chr(10)) :]}$$$$\n" for i, _, _, _, b in mismatches if b))
+    z_control = titled_smiles(run([args.zchem, "convert", "--in", "sdf", "--out", "smi", str(control)]).stdout)
     for i, ref_inchi, got, stereo_only, own_block in mismatches:
-        rdkit_too = (
-            own_block is not None
-            and inchi(Chem.MolFromMolBlock(own_block)) != ref_inchi
-        )
+        rdkit_too = own_block is not None and inchi(Chem.MolFromMolBlock(own_block)) != ref_inchi
         reader = own_block is not None and z_control.get(i) != z_canon[i]
         why = [
             name
@@ -307,8 +290,7 @@ def main() -> None:
         unexplained = not (i in flagged or rdkit_too or reader)
         fail(
             "rdkit_inchi",
-            f"{i}\t{smiles[i]}\t{ref_inchi}\t{got}\t{','.join(why)}"
-            f"\t{'other' if unexplained else ''}",
+            f"{i}\t{smiles[i]}\t{ref_inchi}\t{got}\t{','.join(why)}\t{'other' if unexplained else ''}",
         )
         stats["rdkit_inchi_stereo"] += stereo_only
         stats["rdkit_inchi_flagged"] += i in flagged

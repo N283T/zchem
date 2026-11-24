@@ -141,9 +141,7 @@ def close(a: float, b: float, tol: float) -> bool:
 
 
 def run_zchem(zchem: str, args: list[str], stdin: str | None = None) -> str:
-    res = subprocess.run(
-        [zchem, *args], check=False, capture_output=True, text=True, input=stdin
-    )
+    res = subprocess.run([zchem, *args], check=False, capture_output=True, text=True, input=stdin)
     if res.returncode not in (0, 2):
         sys.exit(f"zchem {' '.join(args)} failed: {res.stderr}")
     return res.stdout
@@ -244,10 +242,7 @@ def hypervalent_s(smi: str) -> bool:
     SP3 (so `S^3` matches); zchem reads it from the cleaned-up molecule,
     where it is SP3D."""
     m = Chem.AddHs(Chem.MolFromSmiles(smi))
-    return any(
-        a.GetAtomicNum() == 16 and a.GetDegree() == 4 and a.GetTotalValence() == 4
-        for a in m.GetAtoms()
-    )
+    return any(a.GetAtomicNum() == 16 and a.GetDegree() == 4 and a.GetTotalValence() == 4 for a in m.GetAtoms())
 
 
 def shape_checks(rep, zchem, out, ids, smiles, blocks, tol):
@@ -263,9 +258,7 @@ def shape_checks(rep, zchem, out, ids, smiles, blocks, tol):
     z_usr = table(run_zchem(zchem, ["usr", paths["a"]]))
     z_cat = table(run_zchem(zchem, ["usr", "--cat", paths["a"]]))
     compare_columns(rep, "usr", ids, smiles, rd_usr, z_usr, tol, skew=True)
-    compare_columns(
-        rep, "usrcat", ids, smiles, rd_cat, z_cat, tol, skew=True, quirk=hypervalent_s
-    )
+    compare_columns(rep, "usrcat", ids, smiles, rd_cat, z_cat, tol, skew=True, quirk=hypervalent_s)
 
     # USR scores of a against b.
     for kind, flag in (("usr", []), ("usrcat", ["--cat"])):
@@ -276,22 +269,16 @@ def shape_checks(rep, zchem, out, ids, smiles, blocks, tol):
         fn = rdMolDescriptors.GetUSR if kind == "usr" else rdMolDescriptors.GetUSRCAT
         rd = [[rdMolDescriptors.GetUSRScore(fn(x), fn(y))] for x, y in zip(ma, mb)]
         z = table(run_zchem(zchem, ["usrscore", str(tab_a), str(tab_b)]))
-        compare_columns(
-            rep, f"{kind}_score", ids, smiles, rd, z, tol, quirk=hypervalent_s
-        )
+        compare_columns(rep, f"{kind}_score", ids, smiles, rd, z, tol, quirk=hypervalent_s)
 
     # Shape distances.
     def z_shape(first, second, extra):
         return table(run_zchem(zchem, ["shape", *extra, paths[first], paths[second]]))
 
     rd_tc = [[rdShapeHelpers.ShapeTanimotoDist(x, y)] for x, y in zip(ma, mb)]
-    compare_columns(
-        rep, "tanimoto_conf", ids, smiles, rd_tc, z_shape("a", "b", []), tol
-    )
+    compare_columns(rep, "tanimoto_conf", ids, smiles, rd_tc, z_shape("a", "b", []), tol)
     rd_tm = [[rdShapeHelpers.ShapeTanimotoDist(x, y)] for x, y in zip(ma, mc)]
-    compare_columns(
-        rep, "tanimoto_mols", ids, smiles, rd_tm, z_shape("a", "c", []), tol
-    )
+    compare_columns(rep, "tanimoto_mols", ids, smiles, rd_tm, z_shape("a", "c", []), tol)
     rd_tv = [[rdShapeHelpers.ShapeTverskyIndex(x, y, 0.7, 0.3)] for x, y in zip(ma, mb)]
     z_tv = z_shape("a", "b", ["--metric", "tversky", "--alpha", "0.7", "--beta", "0.3"])
     compare_columns(rep, "tversky", ids, smiles, rd_tv, z_tv, tol)
@@ -299,33 +286,24 @@ def shape_checks(rep, zchem, out, ids, smiles, blocks, tol):
     z_pr = z_shape("a", "c", ["--metric", "protrude"])
     compare_columns(rep, "protrude", ids, smiles, rd_pr, z_pr, tol)
 
-    kw = dict(
-        gridSpacing=0.4,
-        bitsPerPoint=BITS[4],
-        vdwScale=1.0,
-        stepSize=0.3,
-        maxLayers=2,
-        ignoreHs=False,
-    )
+    kw = {
+        "gridSpacing": 0.4,
+        "bitsPerPoint": BITS[4],
+        "vdwScale": 1.0,
+        "stepSize": 0.3,
+        "maxLayers": 2,
+        "ignoreHs": False,
+    }
     zopt = [
         "--spacing", "0.4", "--bits", "4", "--vdw-scale", "1.0", "--step", "0.3",
         "--max-layers", "2", "--with-hs",
     ]  # fmt: skip
     rd = [[rdShapeHelpers.ShapeTanimotoDist(x, y, **kw)] for x, y in zip(ma, mb)]
-    compare_columns(
-        rep, "shape_options_tanimoto", ids, smiles, rd, z_shape("a", "b", zopt), tol
-    )
-    rd = [
-        [rdShapeHelpers.ShapeTverskyIndex(x, y, 0.5, 0.5, **kw)] for x, y in zip(ma, mc)
-    ]
-    z = z_shape(
-        "a", "c", [*zopt, "--metric", "tversky", "--alpha", "0.5", "--beta", "0.5"]
-    )
+    compare_columns(rep, "shape_options_tanimoto", ids, smiles, rd, z_shape("a", "b", zopt), tol)
+    rd = [[rdShapeHelpers.ShapeTverskyIndex(x, y, 0.5, 0.5, **kw)] for x, y in zip(ma, mc)]
+    z = z_shape("a", "c", [*zopt, "--metric", "tversky", "--alpha", "0.5", "--beta", "0.5"])
     compare_columns(rep, "shape_options_tversky", ids, smiles, rd, z, tol)
-    rd = [
-        [rdShapeHelpers.ShapeProtrudeDist(x, y, allowReordering=False, **kw)]
-        for x, y in zip(ma, mc)
-    ]
+    rd = [[rdShapeHelpers.ShapeProtrudeDist(x, y, allowReordering=False, **kw)] for x, y in zip(ma, mc)]
     z = z_shape("a", "c", [*zopt, "--metric", "protrude", "--no-reorder"])
     compare_columns(rep, "shape_options_protrude", ids, smiles, rd, z, tol)
 
@@ -380,9 +358,7 @@ def transform_checks(rep, zchem, out, ids, smiles, blocks_a, tol, n_setters, see
         bonds = [
             b
             for b in m.GetBonds()
-            if not ring.NumBondRings(b.GetIdx())
-            and b.GetBeginAtom().GetDegree() > 1
-            and b.GetEndAtom().GetDegree() > 1
+            if not ring.NumBondRings(b.GetIdx()) and b.GetBeginAtom().GetDegree() > 1 and b.GetEndAtom().GetDegree() > 1
         ]
         if not bonds:
             continue
@@ -390,34 +366,22 @@ def transform_checks(rep, zchem, out, ids, smiles, blocks_a, tol, n_setters, see
         a1, a2 = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
         if rng.random() < 0.5:
             a1, a2 = a2, a1
-        n1 = rng.choice(
-            [
-                n.GetIdx()
-                for n in m.GetAtomWithIdx(a1).GetNeighbors()
-                if n.GetIdx() != a2
-            ]
-        )
-        n2 = rng.choice(
-            [
-                n.GetIdx()
-                for n in m.GetAtomWithIdx(a2).GetNeighbors()
-                if n.GetIdx() != a1
-            ]
-        )
+        n1 = rng.choice([n.GetIdx() for n in m.GetAtomWithIdx(a1).GetNeighbors() if n.GetIdx() != a2])
+        n2 = rng.choice([n.GetIdx() for n in m.GetAtomWithIdx(a2).GetNeighbors() if n.GetIdx() != a1])
         single_path = out / "one.sdf"
         single_path.write_text(blocks_a[j] + "$$$$\n")
         cases = {
             "set_length": (
                 ["--length", str(a1), str(a2), "1.7"],
-                lambda c: rdMolTransforms.SetBondLength(c, a1, a2, 1.7),
+                lambda c, a1=a1, a2=a2: rdMolTransforms.SetBondLength(c, a1, a2, 1.7),
             ),
             "set_angle": (
                 ["--angle", str(n1), str(a1), str(a2), "117.5"],
-                lambda c: rdMolTransforms.SetAngleDeg(c, n1, a1, a2, 117.5),
+                lambda c, n1=n1, a1=a1, a2=a2: rdMolTransforms.SetAngleDeg(c, n1, a1, a2, 117.5),
             ),
             "set_dihedral": (
                 ["--dihedral", str(n1), str(a1), str(a2), str(n2), "-73.0"],
-                lambda c: rdMolTransforms.SetDihedralDeg(c, n1, a1, a2, n2, -73.0),
+                lambda c, n1=n1, a1=a1, a2=a2, n2=n2: rdMolTransforms.SetDihedralDeg(c, n1, a1, a2, n2, -73.0),
             ),
         }
         for name, (zargs, setter) in cases.items():
@@ -462,9 +426,7 @@ def rd_network(smiles: list[str], params: dict) -> dict:
         "nodes": list(net.nodes),
         "counts": list(net.counts),
         "molCounts": list(net.molCounts),
-        "edges": [
-            (e.beginIdx, e.endIdx, str(e.type).split(".")[-1]) for e in net.edges
-        ],
+        "edges": [(e.beginIdx, e.endIdx, str(e.type).split(".")[-1]) for e in net.edges],
     }
 
 
@@ -594,9 +556,7 @@ def main() -> None:
     if len(sys.argv) == 4 and sys.argv[1] == "--network-helper":
         network_helper(Path(sys.argv[2]), Path(sys.argv[3]))
         return
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("smiles", type=Path)
     ap.add_argument("--sample", type=int, default=1500)
     ap.add_argument("--max-heavy", type=int, default=40)
@@ -620,9 +580,7 @@ def main() -> None:
     blocks_a: list[str] = []
     if sections & {"shape", "transforms"}:
         ids, blocks_a, blocks_b, blocks_c = make_conformers(smiles, args.out)
-        print(
-            f"molecules {len(smiles)}  embedded {len(ids)}  ({time.time() - t0:.0f} s)"
-        )
+        print(f"molecules {len(smiles)}  embedded {len(ids)}  ({time.time() - t0:.0f} s)")
     if "shape" in sections:
         shape_checks(
             rep,

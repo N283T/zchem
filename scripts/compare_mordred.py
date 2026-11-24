@@ -216,7 +216,7 @@ def main() -> int:
     sample_path = args.out / f"{tag}.smi"
     sample_path.write_text("".join(f"{s}\t{n}\n" for s, n in entries))
     names, ref, ref_time = mordred_reference(entries, families, args.nproc, args.out / f"{tag}.ref.tsv")
-    family_of = dict((n, f) for f, n in descriptor_table(None))
+    family_of = {n: f for f, n in descriptor_table(None)}
 
     z_names, z_rows, z_time = run_zchem(args.zchem, sample_path, set(names))
     z_col = {n: i for i, n in enumerate(z_names)}

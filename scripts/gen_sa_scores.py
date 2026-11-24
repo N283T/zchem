@@ -48,11 +48,7 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 1
     src = Path(sys.argv[1]).expanduser() / "Contrib/SA_Score/fpscores.pkl.gz"
-    out = (
-        Path(sys.argv[2])
-        if len(sys.argv) == 3
-        else Path(__file__).resolve().parent.parent / "src/sa_scores.bin"
-    )
+    out = Path(sys.argv[2]) if len(sys.argv) == 3 else Path(__file__).resolve().parent.parent / "src/sa_scores.bin"
     with gzip.open(src) as fh:
         data = pickle.load(fh)  # noqa: S301 (trusted RDKit data)
 

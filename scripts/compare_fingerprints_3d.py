@@ -92,9 +92,7 @@ def embed(smi: str, max_heavy: int) -> str | None:
     return Chem.MolToMolBlock(mh)
 
 
-def make_sdf(
-    smiles: list[str], limit: int, max_heavy: int, jobs: int, path: Path
-) -> int:
+def make_sdf(smiles: list[str], limit: int, max_heavy: int, jobs: int, path: Path) -> int:
     """Embeds molecules until `limit` conformers exist; returns the count."""
     count = 0
     start = 0
@@ -102,9 +100,7 @@ def make_sdf(
         while count < limit and start < len(smiles):
             batch = smiles[start : start + max(2 * (limit - count), 64)]
             start += len(batch)
-            blocks = pool.map(
-                functools.partial(embed, max_heavy=max_heavy), batch, chunksize=8
-            )
+            blocks = pool.map(functools.partial(embed, max_heavy=max_heavy), batch, chunksize=8)
             for block in blocks:
                 if block is None or count >= limit:
                     continue
@@ -114,9 +110,7 @@ def make_sdf(
 
 
 def run_zchem(zchem: str, args: list[str], sdf: Path) -> list[str]:
-    proc = subprocess.run(
-        [zchem, "fp", *args, str(sdf)], capture_output=True, text=True
-    )
+    proc = subprocess.run([zchem, "fp", *args, str(sdf)], capture_output=True, text=True)
     if proc.returncode not in (0, 2):
         sys.exit(f"zchem fp {' '.join(args)} failed: {proc.stderr[:500]}")
     lines = proc.stdout.split("\n")
@@ -213,11 +207,7 @@ def test_pharm3d(args, sdf: Path, n: int, pool) -> int:
         ),
     ]
     for name, zargs, which, bins in cases:
-        ref = [
-            x
-            for part in pool.map(pharm_reference, [(sdf, c, which, bins) for c in chunks])
-            for x in part
-        ]
+        ref = [x for part in pool.map(pharm_reference, [(sdf, c, which, bins) for c in chunks]) for x in part]
         z = run_zchem(args.zchem, [*zargs, "--format", "counts"], sdf)
         bad = []
         skipped = 0
@@ -232,9 +222,7 @@ def test_pharm3d(args, sdf: Path, n: int, pool) -> int:
         for i, (a, r) in enumerate(zip(zbits, ref)):
             if r is not None and a != ",".join(str(k) for k, _ in r):
                 bad.append((i, "bits:" + a[:200], ""))
-        total_bad += report(
-            name, n - skipped, bad, args.out, args.stem, f"   rd_error {skipped}"
-        )
+        total_bad += report(name, n - skipped, bad, args.out, args.stem, f"   rd_error {skipped}")
     return total_bad
 
 
@@ -296,13 +284,7 @@ def test_e3fp(args, sdf: Path, n: int, pool) -> int:
             if counts and name not in ("e3fp_unfolded", "e3fp_4096"):
                 continue
             label = name + ("_counts" if counts else "")
-            ref = [
-                x
-                for part in pool.map(
-                    e3fp_reference, [(sdf, c, params, counts) for c in chunks]
-                )
-                for x in part
-            ]
+            ref = [x for part in pool.map(e3fp_reference, [(sdf, c, params, counts) for c in chunks]) for x in part]
             z = run_zchem(
                 args.zchem,
                 ["--type", "e3fp", *zargs, *(["--format", "counts"] if counts else [])],
@@ -314,16 +296,10 @@ def test_e3fp(args, sdf: Path, n: int, pool) -> int:
                 if isinstance(r, tuple):
                     errors += 1
                     continue
-                want = (
-                    ",".join(f"{k}:{v}" for k, v in r)
-                    if counts
-                    else ",".join(str(k) for k in sorted(r))
-                )
+                want = ",".join(f"{k}:{v}" for k, v in r) if counts else ",".join(str(k) for k in sorted(r))
                 if a != want:
                     bad.append((i, a[:300], want[:300]))
-            total_bad += report(
-                label, n - errors, bad, args.out, args.stem, f"   ref_error {errors}"
-            )
+            total_bad += report(label, n - errors, bad, args.out, args.stem, f"   ref_error {errors}")
     return total_bad
 
 
@@ -336,15 +312,11 @@ def load_oddt_shape(path: str | None, cache: Path):
 
     target = Path(path) if path else cache / "oddt_shape.py"
     if not target.exists():
-        meta = __import__("json").load(
-            urllib.request.urlopen("https://pypi.org/pypi/oddt/0.7/json")
-        )
+        meta = __import__("json").load(urllib.request.urlopen("https://pypi.org/pypi/oddt/0.7/json"))
         url = next(f["url"] for f in meta["urls"] if f["packagetype"] == "sdist")
         data = urllib.request.urlopen(url).read()
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            member = next(
-                m for m in tar.getmembers() if m.name.endswith("oddt/shape.py")
-            )
+            member = next(m for m in tar.getmembers() if m.name.endswith("oddt/shape.py"))
             target.write_bytes(tar.extractfile(member).read())
     spec = importlib.util.spec_from_file_location("oddt_shape", target)
     module = importlib.util.module_from_spec(spec)
@@ -372,10 +344,7 @@ def test_electroshape(args, sdf: Path, n: int) -> int:
         rdPartialCharges.ComputeGasteigerCharges(mol, 12)
         coords = np.array(mol.GetConformer().GetPositions(), dtype=np.float32)
         charge = np.array(
-            [
-                a.GetDoubleProp("_GasteigerCharge") if a.GetAtomicNum() > 1 else 0.0
-                for a in mol.GetAtoms()
-            ],
+            [a.GetDoubleProp("_GasteigerCharge") if a.GetAtomicNum() > 1 else 0.0 for a in mol.GetAtoms()],
             dtype=np.float32,
         )
         with np.errstate(all="ignore"):
@@ -415,23 +384,14 @@ def map4c_reference(args):
     for smi in smiles:
         mol = Chem.MolFromSmiles(smi)
         try:
-            out.append(
-                ",".join(
-                    str(int(x))
-                    for x in mc.encode(
-                        mol, max_radius=2, n_permutations=1024, mapping=False
-                    )
-                )
-            )
+            out.append(",".join(str(int(x)) for x in mc.encode(mol, max_radius=2, n_permutations=1024, mapping=False)))
         except Exception:  # noqa: BLE001
             out.append(None)
     return out
 
 
 def test_map4c(args, smiles: list[str], pool) -> int:
-    ref = pool.map(
-        map4c_reference, [(smiles[i : i + 50],) for i in range(0, len(smiles), 50)]
-    )
+    ref = pool.map(map4c_reference, [(smiles[i : i + 50],) for i in range(0, len(smiles), 50)])
     ref = [x for part in ref for x in part]
     smi_path = args.out / f"{args.stem}.map4c.smi"
     smi_path.write_text("\n".join(f"{s} m{i}" for i, s in enumerate(smiles)) + "\n")
@@ -448,15 +408,8 @@ def test_map4c(args, smiles: list[str], pool) -> int:
         capture_output=True,
         text=True,
     )
-    z = [
-        line.split("\t")[0].split(" ")[0]
-        for line in proc.stdout.split("\n")[: len(smiles)]
-    ]
-    bad = [
-        (i, a[:100], (r or "")[:100])
-        for i, (a, r) in enumerate(zip(z, ref))
-        if r is not None and a != r
-    ]
+    z = [line.split("\t")[0].split(" ")[0] for line in proc.stdout.split("\n")[: len(smiles)]]
+    bad = [(i, a[:100], (r or "")[:100]) for i, (a, r) in enumerate(zip(z, ref)) if r is not None and a != r]
     skipped = sum(r is None for r in ref)
     return report(
         "map4c",
@@ -472,20 +425,14 @@ def test_map4c(args, smiles: list[str], pool) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
-    ap.add_argument(
-        "--limit", type=int, default=1000, help="molecules (conformers) to compare"
-    )
+    ap.add_argument("--limit", type=int, default=1000, help="molecules (conformers) to compare")
     ap.add_argument("--max-heavy", type=int, default=40)
     ap.add_argument("--only", default="pharm3d,e3fp,electroshape,map4c")
     ap.add_argument(
         "--zchem",
-        default=str(
-            Path(__file__).resolve().parent.parent / "zig-out" / "bin" / "zchem"
-        ),
+        default=str(Path(__file__).resolve().parent.parent / "zig-out" / "bin" / "zchem"),
     )
     ap.add_argument("--out", type=Path, default=Path("work/fp3d"))
     ap.add_argument("--reuse", action="store_true", help="use the conformers file of an earlier run")

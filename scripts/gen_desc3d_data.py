@@ -17,9 +17,7 @@ def numbers(body: str) -> list[str]:
 
 
 def table(text: str, name: str) -> list[str]:
-    m = re.search(
-        rf"double Data3Ddescriptors::{name}\[\d+\] = \{{(.*?)\}};", text, re.S
-    )
+    m = re.search(rf"double Data3Ddescriptors::{name}\[\d+\] = \{{(.*?)\}};", text, re.S)
     assert m, name
     return numbers(m.group(1))
 

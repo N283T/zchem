@@ -40,14 +40,12 @@ import math
 import random
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 import numpy as np
 from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import (
-    AllChem,
     Descriptors,
     MACCSkeys,
     rdFingerprintGenerator,
@@ -72,16 +70,10 @@ def note(what: str, value) -> None:
     print(f"  ..   {what}: {value}")
 
 
-def run(
-    zchem: str, args: list[str], ok_codes=(0,), **kw
-) -> subprocess.CompletedProcess:
-    proc = subprocess.run(
-        [zchem, *map(str, args)], capture_output=True, text=True, **kw
-    )
+def run(zchem: str, args: list[str], ok_codes=(0,), **kw) -> subprocess.CompletedProcess:
+    proc = subprocess.run([zchem, *map(str, args)], capture_output=True, text=True, **kw)
     if proc.returncode not in ok_codes:
-        sys.exit(
-            f"zchem {' '.join(map(str, args))} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(map(str, args))} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     return proc
 
 
@@ -151,7 +143,9 @@ def rdkit_blocks(smiles: str) -> dict[str, np.ndarray]:
     out["mqn"] = np.array(rdMolDescriptors.MQNs_(fresh()), dtype=np.float64)
     out["erg"] = np.array(rdReducedGraphs.GetErGFingerprint(fresh()), dtype=np.float64)
     desc = Descriptors.CalcMolDescriptors(fresh())
-    out["rdkit217"] = np.array([np.nan if desc[n] is None else desc[n] for n, _ in Descriptors._descList], dtype=np.float64)
+    out["rdkit217"] = np.array(
+        [np.nan if desc[n] is None else desc[n] for n, _ in Descriptors._descList], dtype=np.float64
+    )
     return out
 
 
@@ -178,9 +172,7 @@ def read_cli_table(text: str) -> tuple[list[str], list[list[str]]]:
     return header, [ln.split("\t") for ln in lines[1:]]
 
 
-def featurize_checks(
-    zchem: str, organic: Path, work: Path, sample: int, throughput: bool
-) -> None:
+def featurize_checks(zchem: str, organic: Path, work: Path, sample: int, throughput: bool) -> None:
     print("featurize")
     fdir = work / "featurize"
     fdir.mkdir(exist_ok=True)
@@ -232,7 +224,14 @@ def featurize_checks(
                         bad_cols[names[a + j]] += 1
             # zchem counts relevant cycles where RDKit counts its symmetrized
             # SSSR (docs/rdkit-differences.md): the ring-count columns may differ.
-            ring_columns = {"RingCount", "SPS", "NumAliphaticRings", "NumSaturatedRings", "NumAromaticRings", "NumHeterocycles"}
+            ring_columns = {
+                "RingCount",
+                "SPS",
+                "NumAliphaticRings",
+                "NumSaturatedRings",
+                "NumAromaticRings",
+                "NumHeterocycles",
+            }
             check(
                 set(bad_cols) <= ring_columns,
                 f"{key} equals RDKit except ring-perception columns",
@@ -253,9 +252,7 @@ def featurize_checks(
     cli_sample.write_text("".join(f"{ln}\n" for ln in lines[:500]))
     m500 = 500
     a, b = offsets["morgan_bits"]
-    bits = run(
-        zchem, ["fp", "--type", "morgan", "--format", "bits", cli_sample]
-    ).stdout.splitlines()
+    bits = run(zchem, ["fp", "--type", "morgan", "--format", "bits", cli_sample]).stdout.splitlines()
     bad = 0
     for i, ln in enumerate(bits):
         idx = [int(t) for t in ln.split("\t")[0].split(",") if t]
@@ -264,9 +261,7 @@ def featurize_checks(
         bad += int((row != x[i, a : a + 2048]).any())
     check(bad == 0, "morgan bits equal `zchem fp`", f"{bad} rows differ of {m500}")
     a, b = offsets["maccs"]
-    bits = run(
-        zchem, ["fp", "--type", "maccs", "--format", "bits", cli_sample]
-    ).stdout.splitlines()
+    bits = run(zchem, ["fp", "--type", "maccs", "--format", "bits", cli_sample]).stdout.splitlines()
     bad = 0
     for i, ln in enumerate(bits):
         idx = [int(t) for t in ln.split("\t")[0].split(",") if t]
@@ -274,9 +269,7 @@ def featurize_checks(
         row[idx] = 1
         bad += int((row != x[i, a:b]).any())
     check(bad == 0, "maccs equals `zchem fp --type maccs`", f"{bad} rows differ")
-    counts = run(
-        zchem, ["fp", "--type", "morgan", "--format", "counts", cli_sample]
-    ).stdout.splitlines()
+    counts = run(zchem, ["fp", "--type", "morgan", "--format", "counts", cli_sample]).stdout.splitlines()
     a, b = offsets["morgan_counts"]
     bad = 0
     for i, ln in enumerate(counts):
@@ -297,13 +290,9 @@ def featurize_checks(
     for i, r in enumerate(rows):
         for j, v in enumerate(r[1 : 1 + b - a]):
             z = float(v) if v != "" else float("nan")
-            if differ(x[i, a + j], z, 0.0, 0.0) and not (
-                math.isnan(z) and math.isnan(x[i, a + j])
-            ):
+            if differ(x[i, a + j], z, 0.0, 0.0) and not (math.isnan(z) and math.isnan(x[i, a + j])):
                 bad += 1
-    check(
-        bad == 0, "rdkit217 equals `zchem desc --rdkit` exactly", f"{bad} values differ"
-    )
+    check(bad == 0, "rdkit217 equals `zchem desc --rdkit` exactly", f"{bad} values differ")
 
     # desc and mordred blocks (not in the matrix above for time): their own files.
     out2 = fdir / "desc_mordred.npy"
@@ -328,9 +317,7 @@ def featurize_checks(
     for i, r in enumerate(rows):
         for j, name in enumerate(jn[: len(jn) - 1613]):
             z = float(r[col[name]])
-            if abs(y[i, j] - z) > 1.1e-3 + 1e-4 * abs(z) and not (
-                abs(z) > 0 and abs(y[i, j] - z) <= 6e-4 * abs(z)
-            ):
+            if abs(y[i, j] - z) > 1.1e-3 + 1e-4 * abs(z) and not (abs(z) > 0 and abs(y[i, j] - z) <= 6e-4 * abs(z)):
                 bad += 1
     check(
         bad == 0,
@@ -345,9 +332,7 @@ def featurize_checks(
             z = float(r[1 + j]) if r[1 + j] != "" else float("nan")
             if differ(y[i, off + j], z, 0.0, 0.0):
                 bad += 1
-    check(
-        bad == 0, "mordred block equals `zchem mordred` exactly", f"{bad} values differ"
-    )
+    check(bad == 0, "mordred block equals `zchem mordred` exactly", f"{bad} values differ")
     # The table ends with a `name` column for the rest of the input line.
     names = header[1:-1] if header and header[-1] == "name" else header[1:]
     check(jn[off:] == names, "mordred column names equal `zchem mordred --names`")
@@ -398,8 +383,7 @@ def featurize_checks(
         str(list(valid)),
     )
     check(
-        all(np.isnan(xb[i]).all() for i in (1, 2, 4))
-        and not np.isnan(xb[[0, 3]]).any(),
+        all(np.isnan(xb[i]).all() for i in (1, 2, 4)) and not np.isnan(xb[[0, 3]]).any(),
         "failed rows are NaN, others are not",
     )
     check(
@@ -495,9 +479,7 @@ def featurize_checks(
             cli_sample,
         ],
     )
-    csv = np.genfromtxt(
-        fdir / "t.csv", delimiter=",", skip_header=1, usecols=range(1, 42 + 167 + 1)
-    )
+    csv = np.genfromtxt(fdir / "t.csv", delimiter=",", skip_header=1, usecols=range(1, 42 + 167 + 1))
     check(np.array_equal(csv, np.load(fdir / "t.npy")), "csv equals npy")
     run(
         zchem,
@@ -515,8 +497,7 @@ def featurize_checks(
     sc = json.loads((fdir / "t.json").read_text())
     raw = np.fromfile(fdir / "t.bin", dtype="<f4").reshape(sc["shape"])
     check(
-        np.array_equal(raw, np.load(fdir / "t.npy").astype(np.float32))
-        and sc["dtype"] == "float32",
+        np.array_equal(raw, np.load(fdir / "t.npy").astype(np.float32)) and sc["dtype"] == "float32",
         "raw binary and its sidecar read back",
     )
     names_file = fdir / "names.txt"
@@ -630,9 +611,7 @@ def murcko_oracle(smiles: list[str], work: Path) -> tuple[list[str], list[str]]:
     return [r[0] for r in rows], [r[1] for r in rows]
 
 
-def deepchem_split(
-    labels: list[str], fractions: tuple[float, float, float]
-) -> list[int]:
+def deepchem_split(labels: list[str], fractions: tuple[float, float, float]) -> list[int]:
     """DeepChem's ScaffoldSplitter rule over groups ordered by (size desc,
     label), with the tiny offset docs/dataset-tools.md describes."""
     n = len(labels)
@@ -686,11 +665,7 @@ def run_split(
         cmd[1:1] = ["--groups", fdir / f"{tag}.groups.tsv"]
     run(zchem, cmd, ok_codes=(0, 2))
     sets = [r[-1] for r in read_tsv(assign)]
-    labels = (
-        [r[1] if len(r) > 1 else "" for r in read_tsv(fdir / f"{tag}.groups.tsv")]
-        if groups
-        else None
-    )
+    labels = [r[1] if len(r) > 1 else "" for r in read_tsv(fdir / f"{tag}.groups.tsv")] if groups else None
     return sets, labels
 
 
@@ -702,9 +677,7 @@ def shuffled_copy(src: Path, dst: Path, seed: int) -> list[str]:
     with dst.open("w") as fh:
         for r in rows:
             m = Chem.MolFromSmiles(r[0])
-            fh.write(
-                Chem.MolToSmiles(m, doRandom=True) + "\t" + "\t".join(r[1:]) + "\n"
-            )
+            fh.write(Chem.MolToSmiles(m, doRandom=True) + "\t" + "\t".join(r[1:]) + "\n")
     return [r[1] for r in rows]
 
 
@@ -741,9 +714,7 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
 
     # --- scaffold split
     murcko, generic = murcko_oracle(smiles, work)
-    sets, labels = run_split(
-        zchem, organic, "scaffold", fdir, ["--method", "scaffold"], groups=True
-    )
+    sets, labels = run_split(zchem, organic, "scaffold", fdir, ["--method", "scaffold"], groups=True)
     check(len(sets) == n, "assign file has a line per input line")
     bad = partition_errors(labels, murcko)
     check(
@@ -780,9 +751,7 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
         groups=True,
     )
     ok_rows = [i for i in range(n) if generic[i] != "ERR"]
-    bad = partition_errors(
-        [labels_g[i] for i in ok_rows], [generic[i] for i in ok_rows]
-    )
+    bad = partition_errors([labels_g[i] for i in ok_rows], [generic[i] for i in ok_rows])
     check(
         bad == 0,
         "generic scaffold groups equal RDKit MakeScaffoldGeneric groups",
@@ -797,9 +766,7 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
     # --- order independence: shuffled lines, random atom orders
     shuf = fdir / "shuffled.smi"
     shuf_names = shuffled_copy(organic, shuf, 5)
-    sets_s, _ = run_split(
-        zchem, shuf, "scaffold_shuffled", fdir, ["--method", "scaffold", *RD]
-    )
+    sets_s, _ = run_split(zchem, shuf, "scaffold_shuffled", fdir, ["--method", "scaffold", *RD])
     by_name = dict(zip(names, sets))
     diff = sum(by_name[nm] != s for nm, s in zip(shuf_names, sets_s))
     check(
@@ -861,20 +828,12 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
     )
 
     # --- random
-    sets_r, _ = run_split(
-        zchem, organic, "random", fdir, ["--method", "random", "--seed", "11"]
-    )
-    sets_r2, _ = run_split(
-        zchem, organic, "random2", fdir, ["--method", "random", "--seed", "11"]
-    )
-    sets_r3, _ = run_split(
-        zchem, organic, "random3", fdir, ["--method", "random", "--seed", "12"]
-    )
+    sets_r, _ = run_split(zchem, organic, "random", fdir, ["--method", "random", "--seed", "11"])
+    sets_r2, _ = run_split(zchem, organic, "random2", fdir, ["--method", "random", "--seed", "11"])
+    sets_r3, _ = run_split(zchem, organic, "random3", fdir, ["--method", "random", "--seed", "12"])
     cr = collections.Counter(sets_r)
     check(
-        abs(cr["train"] - 0.8 * n) <= 1
-        and abs(cr["valid"] - 0.1 * n) <= 1
-        and abs(cr["test"] - 0.1 * n) <= 1,
+        abs(cr["train"] - 0.8 * n) <= 1 and abs(cr["valid"] - 0.1 * n) <= 1 and abs(cr["test"] - 0.1 * n) <= 1,
         "random fractions exact to one molecule",
         str(dict(cr)),
     )
@@ -882,9 +841,7 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
         sets_r == sets_r2 and sets_r != sets_r3,
         "random: same seed same split, other seed another",
     )
-    heavy = np.array(
-        [Chem.MolFromSmiles(s).GetNumHeavyAtoms() for s in smiles], dtype=float
-    )
+    heavy = np.array([Chem.MolFromSmiles(s).GetNumHeavyAtoms() for s in smiles], dtype=float)
     z_max = 0.0
     for k in ("train", "valid", "test"):
         idx = np.array([s == k for s in sets_r])
@@ -920,9 +877,7 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
         "random split independent of line and atom order (except among identical molecules)",
         f"{diff} differ",
     )
-    sets_2, _ = run_split(
-        zchem, organic, "random2way", fdir, ["--method", "random", "--frac", "0.7,0.3"]
-    )
+    sets_2, _ = run_split(zchem, organic, "random2way", fdir, ["--method", "random", "--frac", "0.7,0.3"])
     c2 = collections.Counter(sets_2)
     check(
         set(c2) == {"train", "test"} and abs(c2["train"] - 0.7 * n) <= 1,
@@ -935,15 +890,9 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
     mw = [Descriptors.MolWt(Chem.MolFromSmiles(s)) for s in smiles]
     labelled = fdir / "labelled.smi"
     positives = [1 if rng.random() < 0.05 else 0 for _ in range(n)]
-    dates = [
-        f"{rng.randint(2000, 2020)}-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}"
-        for _ in range(n)
-    ]
+    dates = [f"{rng.randint(2000, 2020)}-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}" for _ in range(n)]
     labelled.write_text(
-        "".join(
-            f"{s}\t{nm}\t{p}\t{w:.4f}\t{d}\n"
-            for s, nm, p, w, d in zip(smiles, names, positives, mw, dates)
-        )
+        "".join(f"{s}\t{nm}\t{p}\t{w:.4f}\t{d}\n" for s, nm, p, w, d in zip(smiles, names, positives, mw, dates))
     )
     sets_c, _ = run_split(
         zchem,
@@ -994,16 +943,10 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
     note("stratified (numeric) sizes", dict(cn))
 
     # --- time
-    sets_t, _ = run_split(
-        zchem, labelled, "time", fdir, ["--method", "time", "--column", "5"]
-    )
-    got_t = {
-        k: [d for s, d in zip(sets_t, dates) if s == k]
-        for k in ("train", "valid", "test")
-    }
+    sets_t, _ = run_split(zchem, labelled, "time", fdir, ["--method", "time", "--column", "5"])
+    got_t = {k: [d for s, d in zip(sets_t, dates) if s == k] for k in ("train", "valid", "test")}
     check(
-        max(got_t["train"]) <= min(got_t["valid"])
-        and max(got_t["valid"]) <= min(got_t["test"]),
+        max(got_t["train"]) <= min(got_t["valid"]) and max(got_t["valid"]) <= min(got_t["test"]),
         "time split: train before valid before test",
         f"{max(got_t['train'])} / {min(got_t['valid'])} .. {max(got_t['valid'])} / {min(got_t['test'])}",
     )
@@ -1031,9 +974,7 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
     fps = [gen.GetFingerprint(Chem.MolFromSmiles(sub[i][0])) for i in order]
     dists = []
     for i in range(1, len(fps)):
-        dists.extend(
-            1.0 - x for x in DataStructs.BulkTanimotoSimilarity(fps[i], fps[:i])
-        )
+        dists.extend(1.0 - x for x in DataStructs.BulkTanimotoSimilarity(fps[i], fps[:i]))
     from rdkit.ML.Cluster import Butina
 
     rd_clusters = Butina.ClusterData(dists, len(fps), 0.4, isDistData=True)
@@ -1074,13 +1015,10 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
     )
 
     # --- k-fold
-    folds_r, _ = run_split(
-        zchem, organic, "kfold_random", fdir, ["--method", "random", "--folds", "5"]
-    )
+    folds_r, _ = run_split(zchem, organic, "kfold_random", fdir, ["--method", "random", "--folds", "5"])
     cf = collections.Counter(folds_r)
     check(
-        set(cf) == {"0", "1", "2", "3", "4"}
-        and max(cf.values()) - min(cf.values()) <= 1,
+        set(cf) == {"0", "1", "2", "3", "4"} and max(cf.values()) - min(cf.values()) <= 1,
         "random 5-fold: balanced folds",
         str(sorted(cf.items())),
     )
@@ -1128,20 +1066,17 @@ def split_checks(zchem: str, organic: Path, work: Path) -> None:
     run(zchem, ["split", "--method", "scaffold", "-o", fdir / "files", organic])
     files = {k: read_lines(fdir / f"files.{k}.smi") for k in ("train", "valid", "test")}
     check(
-        sum(len(v) for v in files.values()) == n
-        and set(files["train"]).isdisjoint(files["test"]),
+        sum(len(v) for v in files.values()) == n and set(files["train"]).isdisjoint(files["test"]),
         "-o PREFIX writes train, valid and test files",
     )
-    check(
-        len(files["train"]) == counts[0], "-o PREFIX sizes equal --assign", str(counts)
-    )
+    check(len(files["train"]) == counts[0], "-o PREFIX sizes equal --assign", str(counts))
+
+
 # ---------------------------------------------------------------------------
 # dedupe, filter, sort, sample, stats
 
 
-def rdkit_variants(
-    rows: list[list[str]], seed: int
-) -> tuple[list[list[str]], dict[str, str], dict[str, str]]:
+def rdkit_variants(rows: list[list[str]], seed: int) -> tuple[list[list[str]], dict[str, str], dict[str, str]]:
     """The rows plus duplicates added on purpose: atom-order variants, salts,
     deprotonated acids with a counter-ion, tautomers and flipped stereo.
     Returns the new rows (name, SMILES, value) and, for each added row, the
@@ -1164,18 +1099,12 @@ def rdkit_variants(
         which = None
         if counters["order"] < 250 and rng.random() < 0.4:
             variant, which = Chem.MolToSmiles(m, doRandom=True), "order"
-        elif (
-            counters["salt"] < 120 and m.GetNumHeavyAtoms() >= 6 and rng.random() < 0.3
-        ):
+        elif counters["salt"] < 120 and m.GetNumHeavyAtoms() >= 6 and rng.random() < 0.3:
             variant, which = (
                 smi + rng.choice([".O", ".Cl", ".[Na+].[Cl-]", ".CC(=O)O"]),
                 "salt",
             )
-        elif (
-            counters["acid"] < 100
-            and m.HasSubstructMatch(acid)
-            and m.GetNumHeavyAtoms() >= 6
-        ):
+        elif counters["acid"] < 100 and m.HasSubstructMatch(acid) and m.GetNumHeavyAtoms() >= 6:
             ms = m.GetSubstructMatch(acid)
             rw = Chem.RWMol(m)
             o = rw.GetAtomWithIdx(ms[2])
@@ -1188,11 +1117,7 @@ def rdkit_variants(
             except Exception:
                 continue
             variant, which = Chem.MolToSmiles(combined), "acid"
-        elif (
-            counters["tautomer"] < 100
-            and m.GetNumHeavyAtoms() <= 30
-            and rng.random() < 0.3
-        ):
+        elif counters["tautomer"] < 100 and m.GetNumHeavyAtoms() <= 30 and rng.random() < 0.3:
             try:
                 tauts = [Chem.MolToSmiles(t) for t in enumerator.Enumerate(m)]
             except Exception:
@@ -1201,9 +1126,7 @@ def rdkit_variants(
             if others:
                 variant, which = rng.choice(sorted(others)), "tautomer"
         elif counters["stereo"] < 100:
-            centers = Chem.FindMolChiralCenters(
-                m, includeUnassigned=False, useLegacyImplementation=False
-            )
+            centers = Chem.FindMolChiralCenters(m, includeUnassigned=False, useLegacyImplementation=False)
             if centers:
                 rw = Chem.RWMol(m)
                 a = rw.GetAtomWithIdx(centers[0][0])
@@ -1255,9 +1178,7 @@ def run_dedupe(
     return read_tsv(out)
 
 
-def dedupe_checks(
-    zchem: str, organic: Path, work: Path, zchem_inchi: str | None = None
-) -> None:
+def dedupe_checks(zchem: str, organic: Path, work: Path, zchem_inchi: str | None = None) -> None:
     print("dedupe")
     from rdkit import rdBase  # noqa: F401
     from rdkit.Chem import rdMolHash
@@ -1311,9 +1232,7 @@ def dedupe_checks(
         "nostereo": [Chem.MolToSmiles(m, isomericSmiles=False) for m in mols],
         "fragment": [Chem.MolToSmiles(chooser.choose(m)) for m in mols],
         "parent": [Chem.MolToSmiles(uparent.uncharge(chooser.choose(m))) for m in mols],
-        "tautomer": [
-            rdMolHash.MolHash(m, rdMolHash.HashFunction.HetAtomTautomerv2) for m in mols
-        ],
+        "tautomer": [rdMolHash.MolHash(m, rdMolHash.HashFunction.HetAtomTautomerv2) for m in mols],
     }
     results = {}
     for key, expected in keys.items():
@@ -1339,10 +1258,7 @@ def dedupe_checks(
     for which, key_list in expect.items():
         for key in key_list:
             members = [nm for nm, k in kind.items() if k == which]
-            same = sum(
-                results[key][line_of[nm]] == results[key][line_of[origin[nm]]]
-                for nm in members
-            )
+            same = sum(results[key][line_of[nm]] == results[key][line_of[origin[nm]]] for nm in members)
             check(
                 same >= 0.97 * len(members),
                 f"{which} variants share their original's {key} group",
@@ -1355,10 +1271,7 @@ def dedupe_checks(
     note("tautomer variants in their original's tautomer group", f"{same} of {len(members)}")
     # Stereo flips are different molecules for the plain key.
     stereo = [nm for nm, k in kind.items() if k == "stereo"]
-    apart = sum(
-        results["smiles"][line_of[nm]] != results["smiles"][line_of[origin[nm]]]
-        for nm in stereo
-    )
+    apart = sum(results["smiles"][line_of[nm]] != results["smiles"][line_of[origin[nm]]] for nm in stereo)
     check(
         apart >= 0.97 * len(stereo),
         "stereo variants stay apart under --key smiles",
@@ -1381,7 +1294,6 @@ def dedupe_checks(
     )
 
     # aggregate: values get noise per member; a few groups get an outlier.
-    values = {r[1]: float(r[2]) for r in full}
     agg_src = fdir / "agg.smi"
     lines = []
     outliers = set()
@@ -1426,20 +1338,11 @@ def dedupe_checks(
             ok_codes=(0, 2),
         )
         got = {r[1]: float(r[2]) for r in read_tsv(out)}
-        want_groups = {
-            g: m
-            for g, m in groups.items()
-            if max(vals[x] for x in m) - min(vals[x] for x in m) <= 1.0
-        }
-        want_vals = {
-            names[g - 1]: float(fn([vals[x] for x in m]))
-            for g, m in want_groups.items()
-        }
+        want_groups = {g: m for g, m in groups.items() if max(vals[x] for x in m) - min(vals[x] for x in m) <= 1.0}
+        want_vals = {names[g - 1]: float(fn([vals[x] for x in m])) for g, m in want_groups.items()}
         # The line kept is the group's first.
         same_set = set(got) == set(want_vals)
-        worst = max(
-            (abs(got[k] - want_vals[k]) for k in got if k in want_vals), default=0.0
-        )
+        worst = max((abs(got[k] - want_vals[k]) for k in got if k in want_vals), default=0.0)
         check(
             same_set and worst < 1e-3,
             f"aggregate {how} with --tol 1: groups kept and values equal Python's",
@@ -1470,8 +1373,7 @@ def dedupe_checks(
     want = {
         names[g - 1]
         for g, m in groups.items()
-        if (max(vals[x] for x in m) - min(vals[x] for x in m))
-        <= 0.05 * np.mean([abs(vals[x]) for x in m])
+        if (max(vals[x] for x in m) - min(vals[x] for x in m)) <= 0.05 * np.mean([abs(vals[x]) for x in m])
     }
     check(
         got == want,
@@ -1491,21 +1393,17 @@ def dedupe_checks(
             f"{bad} lines differ",
         )
     else:
-        proc = run(
-            zchem, ["dataset", "dedupe", "--key", "inchikey", src], ok_codes=(1, 0, 2)
-        )
+        proc = run(zchem, ["dataset", "dedupe", "--key", "inchikey", src], ok_codes=(1, 0, 2))
         check(
             proc.returncode in (0, 1),
-            "--key inchikey without InChI says so"
-            if proc.returncode == 1
-            else "--key inchikey (this build has InChI)",
+            "--key inchikey without InChI says so" if proc.returncode == 1 else "--key inchikey (this build has InChI)",
         )
         note("inchikey", "not compared: no --zchem-inchi given")
 
 
 def filter_checks(zchem: str, organic: Path, work: Path) -> None:
     print("filter, sort, sample, stats")
-    from rdkit.Chem import FilterCatalog, QED, rdMolDescriptors
+    from rdkit.Chem import QED, FilterCatalog, rdMolDescriptors
     from rdkit.SimDivFilters import rdSimDivPickers
 
     fdir = work / "dataset"
@@ -1595,12 +1493,8 @@ def filter_checks(zchem: str, organic: Path, work: Path) -> None:
         {ln.split("\t")[1] for ln in read_lines(out)} == set(names) - clean,
         "--catalog-match keeps the matches",
     )
-    proc = run(
-        zchem, ["dataset", "filter", "--desc", "NoSuchThing=1:2", src], ok_codes=(1,)
-    )
-    check(
-        "unknown descriptor" in proc.stderr, "filter: an unknown descriptor is refused"
-    )
+    proc = run(zchem, ["dataset", "filter", "--desc", "NoSuchThing=1:2", src], ok_codes=(1,))
+    check("unknown descriptor" in proc.stderr, "filter: an unknown descriptor is refused")
 
     # sort
     out = fdir / "sorted_mw.smi"
@@ -1609,8 +1503,7 @@ def filter_checks(zchem: str, organic: Path, work: Path) -> None:
     mw_by = dict(zip(names, mw))
     seq = [mw_by[x] for x in got]
     check(
-        sorted(got) == sorted(names)
-        and all(a <= b + 1e-9 for a, b in zip(seq, seq[1:])),
+        sorted(got) == sorted(names) and all(a <= b + 1e-9 for a, b in zip(seq, seq[1:])),
         "sort --by MolWt is a non-decreasing permutation of the input",
     )
     out = fdir / "sorted_col.smi"
@@ -1651,12 +1544,7 @@ def filter_checks(zchem: str, organic: Path, work: Path) -> None:
     )
     run(zchem, ["dataset", "sample", "--frac", "0.1", "-o", out1, src])
     check(len(read_lines(out1)) == 500, "sample --frac 0.1")
-    fps = [
-        rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048).GetFingerprint(
-            m
-        )
-        for m in mols
-    ]
+    fps = [rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048).GetFingerprint(m) for m in mols]
     out = fdir / "diverse.smi"
     run(
         zchem,
@@ -1707,9 +1595,7 @@ def filter_checks(zchem: str, organic: Path, work: Path) -> None:
     keys = [Chem.MolToSmiles(m) for m in mols]
     c = collections.Counter(keys)
     check(
-        int(counts["molecules"]) == n
-        and int(counts["parsed"]) == n
-        and int(counts["failed"]) == 0,
+        int(counts["molecules"]) == n and int(counts["parsed"]) == n and int(counts["failed"]) == 0,
         "stats: molecule counts",
     )
     check(
@@ -1758,10 +1644,7 @@ def filter_checks(zchem: str, organic: Path, work: Path) -> None:
         got_q = [float(x) for x in desc_rows[name][3:10]]
         worst = max(
             worst,
-            max(
-                abs(a - b) / (1e-9 + abs(b)) if abs(b) > 1e-9 else abs(a - b)
-                for a, b in zip(got_q, want_q)
-            ),
+            max(abs(a - b) / (1e-9 + abs(b)) if abs(b) > 1e-9 else abs(a - b) for a, b in zip(got_q, want_q)),
         )
     check(
         worst < 1e-6,
@@ -1788,6 +1671,8 @@ def filter_checks(zchem: str, organic: Path, work: Path) -> None:
         proc.returncode == 2 and "failed\t1" in proc.stdout,
         "stats: unreadable lines are counted, exit status 2",
     )
+
+
 # ---------------------------------------------------------------------------
 # sdf
 
@@ -1828,9 +1713,7 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
     got = {ln.split("\t")[0]: int(ln.split("\t")[1]) for ln in proc.stdout.splitlines()}
     want = collections.Counter(k for e in expected for k in e["props"])
     want["records"] = n
-    check(
-        got == dict(want), "sdf fields: counts equal the records' properties", str(got)
-    )
+    check(got == dict(want), "sdf fields: counts equal the records' properties", str(got))
     order = [ln.split("\t")[0] for ln in proc.stdout.splitlines()]
     check(
         order[-1] == "records" and set(order[:-1]) == {"ACTIVITY", "NOTE", "SOURCE"},
@@ -1843,17 +1726,14 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
     lines = read_tsv(table)
     header = lines[0]
     check(
-        header[:2] == ["smiles", "name"]
-        and set(header[2:]) == {"ACTIVITY", "NOTE", "SOURCE"},
+        header[:2] == ["smiles", "name"] and set(header[2:]) == {"ACTIVITY", "NOTE", "SOURCE"},
         "sdf to-table: header",
         str(header),
     )
     bad = 0
     for e, row in zip(expected, lines[1:]):
         cells = dict(zip(header, row + [""] * (len(header) - len(row))))
-        if Chem.MolToInchi(Chem.MolFromSmiles(cells["smiles"])) != Chem.MolToInchi(
-            Chem.MolFromSmiles(e["smiles"])
-        ):
+        if Chem.MolToInchi(Chem.MolFromSmiles(cells["smiles"])) != Chem.MolToInchi(Chem.MolFromSmiles(e["smiles"])):
             bad += 1
         if cells["name"] != e["name"]:
             bad += 1
@@ -1909,7 +1789,7 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
         ],
     )
     supplier = Chem.SDMolSupplier(str(back))
-    got_mols = [m for m in supplier]
+    got_mols = list(supplier)
     check(
         len(got_mols) == n and all(m is not None for m in got_mols),
         "sdf from-table: every record reads in RDKit",
@@ -1929,10 +1809,7 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
         if (
             conf.Is3D()
             or m.GetNumAtoms() > 1
-            and all(
-                conf.GetAtomPosition(i).x == 0 and conf.GetAtomPosition(i).y == 0
-                for i in range(m.GetNumAtoms())
-            )
+            and all(conf.GetAtomPosition(i).x == 0 and conf.GetAtomPosition(i).y == 0 for i in range(m.GetNumAtoms()))
         ):
             flat += 1
     check(
@@ -1945,18 +1822,18 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
     again = fdir / "again.tsv"
     run(zchem, ["sdf", "to-table", "-o", again, back])
     t1, t2 = read_tsv(table), read_tsv(again)
-    same = t1[0] == t2[0] and len(t1) == len(t2) and all(
-        a[1:] == b[1:]
-        and Chem.MolToInchi(Chem.MolFromSmiles(a[0]))
-        == Chem.MolToInchi(Chem.MolFromSmiles(b[0]))
-        for a, b in zip(t1[1:], t2[1:])
+    same = (
+        t1[0] == t2[0]
+        and len(t1) == len(t2)
+        and all(
+            a[1:] == b[1:] and Chem.MolToInchi(Chem.MolFromSmiles(a[0])) == Chem.MolToInchi(Chem.MolFromSmiles(b[0]))
+            for a, b in zip(t1[1:], t2[1:])
+        )
     )
     check(same, "sdf round trip: to-table, from-table, to-table gives the same table")
     # 3D, on a few rows
     small = fdir / "small.tsv"
-    small.write_text(
-        "\n".join(["\t".join(t1[0]), *("\t".join(r) for r in t1[1:21])]) + "\n"
-    )
+    small.write_text("\n".join(["\t".join(t1[0]), *("\t".join(r) for r in t1[1:21])]) + "\n")
     out3 = fdir / "three_d.sdf"
     proc = run(
         zchem,
@@ -1975,7 +1852,7 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
         ],
         ok_codes=(0, 2),
     )
-    mols3 = [m for m in Chem.SDMolSupplier(str(out3), removeHs=False)]
+    mols3 = list(Chem.SDMolSupplier(str(out3), removeHs=False))
     ok3 = [m for m in mols3 if m is not None and m.GetConformer().Is3D()]
     check(
         len(ok3) >= 18,
@@ -2009,8 +1886,7 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
         ok_codes=(2,),
     )
     check(
-        proc.returncode == 2
-        and len([m for m in Chem.SDMolSupplier(str(fdir / "bad.sdf"))]) == 2,
+        proc.returncode == 2 and len(list(Chem.SDMolSupplier(str(fdir / "bad.sdf")))) == 2,
         "sdf from-table: a bad row is reported, the others are written",
     )
 
@@ -2040,6 +1916,8 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
     )
     for p in parts:
         p.unlink()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="featurize,split,dedupe,sdf")

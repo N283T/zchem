@@ -224,9 +224,7 @@ CHECKS = (
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--limit", type=int)
     ap.add_argument(
@@ -235,9 +233,7 @@ def main() -> None:
         default=2000,
         help="number of molecules to embed in 3D (0: none)",
     )
-    ap.add_argument(
-        "--max-atoms", type=int, default=60, help="heavy-atom limit for 3D embedding"
-    )
+    ap.add_argument("--max-atoms", type=int, default=60, help="heavy-atom limit for 3D embedding")
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--out", type=Path, default=Path("work/compare_molfile"))
     ap.add_argument("--seed", type=int, default=42)
@@ -274,8 +270,7 @@ def main() -> None:
         candidates = [
             i
             for i, m in enumerate(mols)
-            if m.GetNumHeavyAtoms() <= args.max_atoms
-            and ("@" in r_smi[i] or "/" in r_smi[i] or "\\" in r_smi[i])
+            if m.GetNumHeavyAtoms() <= args.max_atoms and ("@" in r_smi[i] or "/" in r_smi[i] or "\\" in r_smi[i])
         ]
         step = max(1, len(candidates) // args.embed)
         for i in candidates[::step][: args.embed]:
@@ -285,9 +280,7 @@ def main() -> None:
         compare("3d", items_3d, smiles, z_smi, r_smi, args, stats, failures)
 
     for name, rows in failures.items():
-        (args.out / f"{args.file.stem}.{name}.tsv").write_text(
-            "".join(r + "\n" for r in rows)
-        )
+        (args.out / f"{args.file.stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
 
     for kind in ("2d", "3d"):
         if not stats[f"{kind}_total"]:

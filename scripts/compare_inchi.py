@@ -88,21 +88,15 @@ def run(zchem: str, args: list[str], lines: list[str]) -> tuple[list[str], str]:
         fh.write("".join(f"{s}\n" for s in lines))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *args, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *args, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     return proc.stdout.split("\n"), proc.stderr
 
 
-def zchem_inchi(
-    zchem: str, smiles: list[str], extra: list[str] | None = None
-) -> list[tuple[str | None, str | None]]:
+def zchem_inchi(zchem: str, smiles: list[str], extra: list[str] | None = None) -> list[tuple[str | None, str | None]]:
     """(InChI, key) per SMILES; None where zchem failed."""
     out, _ = run(zchem, ["inchi", "--key", *(extra or [])], [f"{s}\tx" for s in smiles])
     res: list[tuple[str | None, str | None]] = []
@@ -114,13 +108,8 @@ def zchem_inchi(
 
 def zchem_canon(zchem: str, smiles: list[str], extra: list[str]) -> list[str | None]:
     out, err = run(zchem, ["canon", *extra], [f"{s}\tx" for s in smiles])
-    failed = {
-        int(e.split(":")[0][5:]) - 1 for e in err.splitlines() if e.startswith("line ")
-    }
-    return [
-        None if i in failed else ln.rsplit("\t", 1)[0]
-        for i, ln in enumerate(out[: len(smiles)])
-    ]
+    failed = {int(e.split(":")[0][5:]) - 1 for e in err.splitlines() if e.startswith("line ")}
+    return [None if i in failed else ln.rsplit("\t", 1)[0] for i, ln in enumerate(out[: len(smiles)])]
 
 
 def first_difference(a: str, b: str) -> str:
@@ -160,9 +149,7 @@ def zchem_ccd_smiles(zchem: str, path: Path) -> dict[str, str]:
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rb") as fh:
         data = fh.read()
-    proc = subprocess.run(
-        [zchem, "ccd", "-"], input=data, capture_output=True, check=False
-    )
+    proc = subprocess.run([zchem, "ccd", "-"], input=data, capture_output=True, check=False)
     stdout = proc.stdout.decode("utf-8", errors="replace")
     res = {}
     for line in stdout.splitlines():
@@ -173,9 +160,7 @@ def zchem_ccd_smiles(zchem: str, path: Path) -> dict[str, str]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("smiles", type=Path)
     ap.add_argument("--ccd", type=Path, help="components.cif(.gz) for the stored InChI")
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
@@ -245,9 +230,7 @@ def main() -> None:
         )
     )
     for kind, lines in details.items():
-        (args.out / f"inchi_rdkit.{kind}.tsv").write_text(
-            "".join(f"{x}\n" for x in lines)
-        )
+        (args.out / f"inchi_rdkit.{kind}.tsv").write_text("".join(f"{x}\n" for x in lines))
 
     # (c) round trip
     ok = [(cid, zi) for (_, cid, _), (zi, _) in zip(rows, z) if zi]
@@ -275,10 +258,7 @@ def main() -> None:
         rt_lines.append(f"{cid}\t{zi}\t{b}\t{rdk}")
     print(
         "roundtrip  "
-        + " ".join(
-            f"{k}={rt[k]}"
-            for k in ("same", "differ", "differ_rdkit_too", "fail", "fail_rdkit_too")
-        )
+        + " ".join(f"{k}={rt[k]}" for k in ("same", "differ", "differ_rdkit_too", "fail", "fail_rdkit_too"))
     )
     (args.out / "inchi_roundtrip.tsv").write_text("".join(f"{x}\n" for x in rt_lines))
 
@@ -290,9 +270,7 @@ def main() -> None:
         zs = zchem_inchi(args.zchem, [shuffled[i] for i in idx])
         for i, (si, _) in zip(idx, zs):
             if si != z[i][0]:
-                self_bad.append(
-                    f"{rows[i][1]}\t{seed}\t{rows[i][0]}\t{shuffled[i]}\t{z[i][0]}\t{si}"
-                )
+                self_bad.append(f"{rows[i][1]}\t{seed}\t{rows[i][0]}\t{shuffled[i]}\t{z[i][0]}\t{si}")
     print(f"self       order_dependent={len(self_bad)}")
     (args.out / "inchi_self.tsv").write_text("".join(f"{x}\n" for x in self_bad))
 
@@ -322,9 +300,7 @@ def main() -> None:
             if zs_ok != rd_ok:
                 key = "only_zchem" if zs_ok else "only_rdkit"
                 cs[key] += 1
-                ccd_lines.setdefault(key, []).append(
-                    f"{cid}\t{smi}\t{truth}\t{z[i][0]}\t{rd_inchis[i]}"
-                )
+                ccd_lines.setdefault(key, []).append(f"{cid}\t{smi}\t{truth}\t{z[i][0]}\t{rd_inchis[i]}")
             if not zb_ok:
                 # RDKit's InChI of the same SMILES equal to zchem's: the InChI
                 # step agrees, the molecule built from the model is what
@@ -336,9 +312,7 @@ def main() -> None:
                 else:
                     kind = "model_" + layer_kind(zb_i, truth)
                 cs[kind] += 1
-                ccd_lines.setdefault(kind, []).append(
-                    f"{cid}\t{built_list[i]}\t{truth}\t{zb_i}"
-                )
+                ccd_lines.setdefault(kind, []).append(f"{cid}\t{built_list[i]}\t{truth}\t{zb_i}")
         print(
             "ccd        "
             + " ".join(
@@ -358,9 +332,7 @@ def main() -> None:
             )
         )
         for kind, lines in ccd_lines.items():
-            (args.out / f"inchi_ccd.{kind}.tsv").write_text(
-                "".join(f"{x}\n" for x in lines)
-            )
+            (args.out / f"inchi_ccd.{kind}.tsv").write_text("".join(f"{x}\n" for x in lines))
     print(f"details    {args.out}/inchi_*.tsv")
 
 

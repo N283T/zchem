@@ -96,12 +96,7 @@ class Allene:
 
 def tetra_parity(order: list[int]) -> int:
     """Parity of a permutation given as a list."""
-    inv = sum(
-        1
-        for i in range(len(order))
-        for j in range(i + 1, len(order))
-        if order[i] > order[j]
-    )
+    inv = sum(1 for i in range(len(order)) for j in range(i + 1, len(order)) if order[i] > order[j])
     return inv % 2
 
 
@@ -227,9 +222,7 @@ RING_CASES = [
 ]
 
 
-def check_allenes(
-    zchem: str, rng: random.Random, n: int, out: list[str], counts: dict[str, int]
-) -> None:
+def check_allenes(zchem: str, rng: random.Random, n: int, out: list[str], counts: dict[str, int]) -> None:
     lines = []  # (key, config, layout index, smiles)
     for ci, al in enumerate(allene_cases(rng, n)):
         for config in (0, 1):
@@ -251,11 +244,7 @@ def check_allenes(
         by_key.setdefault(key, set()).add(zc)
         rd_in = Chem.MolFromSmiles(smi)
         rd_out = Chem.MolFromSmiles(zc)
-        if (
-            rd_in is None
-            or rd_out is None
-            or Chem.MolToSmiles(rd_in) != Chem.MolToSmiles(rd_out)
-        ):
+        if rd_in is None or rd_out is None or Chem.MolToSmiles(rd_in) != Chem.MolToSmiles(rd_out):
             counts["rdkit"] += 1
             out.append(f"rdkit\t{smi}\t{zc}")
         kept = "@" in zc
@@ -284,11 +273,9 @@ def check_allenes(
             out.append(f"real\t{smi}\t{zc}\texpected {keep}")
 
     # Shuffled output read back.
-    uniq = sorted({zc for zc in canon} | {zc for zc in ring_out})
+    uniq = sorted(set(canon) | set(ring_out))
     for seed in (1, 2, 3):
-        shuffled = run(
-            zchem, ["canon", "--shuffle", str(seed)], "".join(f"{s}\n" for s in uniq)
-        )
+        shuffled = run(zchem, ["canon", "--shuffle", str(seed)], "".join(f"{s}\n" for s in uniq))
         again = run(zchem, ["canon"], "".join(f"{s}\n" for s in shuffled))
         for a, s, b in zip(uniq, shuffled, again):
             if a != b:
@@ -313,16 +300,10 @@ def signed_volume(p) -> float:
     a = [p[1][k] - p[0][k] for k in range(3)]
     b = [p[2][k] - p[0][k] for k in range(3)]
     c = [p[3][k] - p[0][k] for k in range(3)]
-    return (
-        a[0] * (b[1] * c[2] - b[2] * c[1])
-        - a[1] * (b[0] * c[2] - b[2] * c[0])
-        + a[2] * (b[0] * c[1] - b[1] * c[0])
-    )
+    return a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])
 
 
-def allene_refs_in_appearance(
-    mol: Chem.Mol, center: int, n_written: int
-) -> list[int] | None:
+def allene_refs_in_appearance(mol: Chem.Mol, center: int, n_written: int) -> list[int] | None:
     """The four substituents of the terminals of the cumulene through
     `center`, in the order the input SMILES lists them: by atom index, a
     hydrogen added after the `n_written` atoms of the input at the place of
@@ -343,22 +324,18 @@ def allene_refs_in_appearance(
     for end, chain in ends:
         for x in mol.GetAtomWithIdx(end).GetNeighbors():
             if x.GetIdx() != chain:
-                keyed.append(
-                    (x.GetIdx() if x.GetIdx() < n_written else end, x.GetIdx())
-                )
+                keyed.append((x.GetIdx() if x.GetIdx() < n_written else end, x.GetIdx()))
     if len(keyed) != 4:
         return None
     return [i for _, i in sorted(keyed)]
 
 
-def check_allene_geometry(
-    zchem: str, lines, out: list[str], counts: dict[str, int]
-) -> None:
+def check_allene_geometry(zchem: str, lines, out: list[str], counts: dict[str, int]) -> None:
     sign_ccw = rdkit_tetrahedral_sign()
     # One layout per configuration, with implicit hydrogens: zchem keeps the
     # atoms of the input in their order and adds the hydrogens after them.
     picked = {}
-    for key, li, smi, al in lines:
+    for key, _li, smi, al in lines:
         if "[H]" not in smi and key not in picked:
             picked[key] = (smi, al)
     keys = sorted(picked)
@@ -367,11 +344,7 @@ def check_allene_geometry(
         sdf = Path(tmp) / "e.sdf"
         p = subprocess.run([zchem, "embed"], input=text, capture_output=True, text=True)
         sdf.write_text(p.stdout)
-        mols = {
-            m.GetProp("_Name"): m
-            for m in Chem.SDMolSupplier(str(sdf), removeHs=False)
-            if m is not None
-        }
+        mols = {m.GetProp("_Name"): m for m in Chem.SDMolSupplier(str(sdf), removeHs=False) if m is not None}
     inchis: dict[tuple[int, int], str] = {}
     for k in keys:
         smi, al = picked[k]
@@ -393,11 +366,7 @@ def check_allene_geometry(
         # The input SMILES lists atoms in the same order as the embedded
         # molecule (hydrogens of the input are atoms there too).
         raw = Chem.MolFromSmiles(smi, sanitize=False)
-        center = [
-            a.GetIdx()
-            for a in raw.GetAtoms()
-            if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
-        ][0]
+        center = [a.GetIdx() for a in raw.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED][0]
         is_ccw = "[C@]" in smi
         refs = allene_refs_in_appearance(m, center, raw.GetNumAtoms())
         if refs is None:
@@ -410,26 +379,17 @@ def check_allene_geometry(
             counts["geometry"] += 1
             out.append(f"geometry\t{smi}\tvolume {vol:.2f} disagrees with the mark")
     for (ci, config), inchi in inchis.items():
-        if (
-            config == 0
-            and (ci, 1) in inchis
-            and "/t" in inchi
-            and inchis[(ci, 1)] == inchi
-        ):
+        if config == 0 and (ci, 1) in inchis and "/t" in inchi and inchis[(ci, 1)] == inchi:
             counts["geometry"] += 1
             out.append(f"geometry\tcase {ci}: both configurations give {inchi}")
 
 
-def check_allene_molfile(
-    zchem: str, smiles: list[str], out: list[str], counts: dict[str, int]
-) -> None:
+def check_allene_molfile(zchem: str, smiles: list[str], out: list[str], counts: dict[str, int]) -> None:
     text = "".join(f"{s} m{i}\n" for i, s in enumerate(smiles))
     with tempfile.TemporaryDirectory() as tmp:
         for kind in ("2d", "3d"):
             sdf = Path(tmp) / f"{kind}.sdf"
-            cmd = (
-                [zchem, "convert", "--out", "sdf"] if kind == "2d" else [zchem, "embed"]
-            )
+            cmd = [zchem, "convert", "--out", "sdf"] if kind == "2d" else [zchem, "embed"]
             p = subprocess.run(cmd, input=text, capture_output=True, text=True)
             sdf.write_text(p.stdout)
             back = {}
@@ -534,9 +494,7 @@ def zchem_blocks(zchem: str, args: list[str], text: str) -> list[str]:
     return [b + "$$$$\n" for b in p.stdout.split("$$$$\n") if b.strip()]
 
 
-def zchem_cip_bonds(
-    zchem: str, smiles: list[str]
-) -> list[dict[tuple[int, int], str] | None]:
+def zchem_cip_bonds(zchem: str, smiles: list[str]) -> list[dict[tuple[int, int], str] | None]:
     """`zchem cip` bond labels (`i-j:X`, atoms numbered as in the input)."""
     out = []
     for line in run(zchem, ["cip"], "".join(f"{s}\n" for s in smiles)):
@@ -585,9 +543,7 @@ def check_atrop_roundtrip(
     rd_in_key = atrop_key(rd_in, drop_symmetric=True) if rd_in is not None else None
     if not same(rd_in_key, key):
         counts["atrop_rdkit_self"] += 1
-        out.append(
-            f"atrop_rdkit_self\t{name}\t{key[1]}\t{rd_in_key[1] if rd_in_key else None}"
-        )
+        out.append(f"atrop_rdkit_self\t{name}\t{key[1]}\t{rd_in_key[1] if rd_in_key else None}")
     else:
         rd_in_key = key
     for kind, args in (
@@ -607,9 +563,7 @@ def check_atrop_roundtrip(
         got = atrop_key(back)
         if not same(got, rd_in_key):
             counts[f"atrop_{kind}"] += 1
-            out.append(
-                f"atrop_{kind}\t{name}\t{key[1]}\t{got[1]}\t{res[0][:200] if kind == 'cx' else ''}"
-            )
+            out.append(f"atrop_{kind}\t{name}\t{key[1]}\t{got[1]}\t{res[0][:200] if kind == 'cx' else ''}")
     # CXSMILES without coordinates, RDKit to zchem to RDKit, in several atom
     # orders: zchem's canonical output must be the same for each.
     plain = no_conf(ref)
@@ -638,9 +592,7 @@ def check_atrop_roundtrip(
         got = atrop_key(back) if back is not None else None
         if not same(got, rd_key):
             counts["atrop_noconf"] += 1
-            out.append(
-                f"atrop_noconf\t{name}\t{t}\t{z}\t{rd_key[1] if rd_key else None}\t{got[1] if got else None}"
-            )
+            out.append(f"atrop_noconf\t{name}\t{t}\t{z}\t{rd_key[1] if rd_key else None}\t{got[1] if got else None}")
             break
     if len(seen) > 1 or len(zc) != len(texts):
         counts["atrop_shuffle"] += 1
@@ -657,17 +609,11 @@ def check_atrop_roundtrip(
                 rdCIPLabeler.AssignCIPLabels(zmol)
                 for b in zmol.GetBonds():
                     if b.GetStereo() in ATROP and b.HasProp("_CIPCode"):
-                        rd[tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx())))] = (
-                            b.GetProp("_CIPCode")
-                        )
+                        rd[tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx())))] = b.GetProp("_CIPCode")
             except Exception:
                 rd = None
             zl = zchem_cip_bonds(zchem, [zc[0]])
-            zd = {
-                k: v
-                for k, v in (zl[0] if zl else {}).items()
-                if v in ("M", "P", "m", "p")
-            }
+            zd = {k: v for k, v in (zl[0] if zl else {}).items() if v in ("M", "P", "m", "p")}
             if rd is not None:
                 counts["atrop_cip_checked"] += 1
                 if zd != rd:
@@ -676,14 +622,8 @@ def check_atrop_roundtrip(
     return key
 
 
-def check_atrop_files(
-    zchem: str, data: Path, rng: random.Random, out: list[str], counts: dict[str, int]
-) -> None:
-    files = sorted(
-        p
-        for p in data.iterdir()
-        if p.suffix in (".sdf", ".mol") and ".expected" not in p.name
-    )
+def check_atrop_files(zchem: str, data: Path, rng: random.Random, out: list[str], counts: dict[str, int]) -> None:
+    files = sorted(p for p in data.iterdir() if p.suffix in (".sdf", ".mol") and ".expected" not in p.name)
     for path in files:
         supplier = Chem.SDMolSupplier(str(path), removeHs=True)
         for k, ref in enumerate(supplier):
@@ -749,9 +689,7 @@ def marked_conformer(smiles: str, seed: int) -> tuple[Chem.Mol, bool] | None:
         d = rdMolTransforms.GetDihedralDeg(conf, r0, a0.GetIdx(), a1.GetIdx(), r1)
         if abs(abs(d) - 90) > 80:
             return None
-        b.SetStereo(
-            Chem.BondStereo.STEREOATROPCW if d > 0 else Chem.BondStereo.STEREOATROPCCW
-        )
+        b.SetStereo(Chem.BondStereo.STEREOATROPCW if d > 0 else Chem.BondStereo.STEREOATROPCCW)
     return m, True
 
 
@@ -791,9 +729,7 @@ def check_atrop_generated(
             for b, ob in zip(m2.GetBonds(), m.GetBonds()):
                 b.SetStereo(ob.GetStereo())
             check_atrop_roundtrip(zchem, name + " 2d", m2, out, counts, rng)
-            z = zchem_lines(
-                zchem, ["canon", "--cx"], Chem.MolToCXSmiles(no_conf(m)) + "\n"
-            )
+            z = zchem_lines(zchem, ["canon", "--cx"], Chem.MolToCXSmiles(no_conf(m)) + "\n")
             zc = z[0] if z else ""
             outs.append(zc)
             has_mark = "wU:" in zc or "wD:" in zc
@@ -837,9 +773,7 @@ def check_atrop_embed(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--allenes", type=int, default=200, help="generated allenes")
@@ -852,9 +786,8 @@ def main() -> None:
     )
     args = ap.parse_args()
     rng = random.Random(args.seed)
-    counts: dict[str, int] = {
-        k: 0
-        for k in (
+    counts: dict[str, int] = dict.fromkeys(
+        (
             "allene_inputs",
             "rdkit",
             "real",
@@ -864,15 +797,15 @@ def main() -> None:
             "geometry",
             "molfile_checked",
             "molfile",
-        )
-    }
+        ),
+        0,
+    )
     out: list[str] = []
     parts = args.parts.split(",")
     if "allene" in parts:
         check_allenes(args.zchem, rng, args.allenes, out, counts)
-    atrop_counts: dict[str, int] = {
-        k: 0
-        for k in (
+    atrop_counts: dict[str, int] = dict.fromkeys(
+        (
             "atrop_inputs",
             "atrop_marked",
             "atrop_symmetric",
@@ -890,8 +823,9 @@ def main() -> None:
             "atrop_distinct",
             "atrop_embed_checked",
             "atrop_embed",
-        )
-    }
+        ),
+        0,
+    )
     if "atrop" in parts:
         check_atrop_files(args.zchem, args.atrop_data, rng, out, atrop_counts)
         marked = check_atrop_generated(args.zchem, rng, out, atrop_counts)
@@ -901,12 +835,7 @@ def main() -> None:
     if "allene" in parts:
         print("allene: " + " ".join(f"{k}={v}" for k, v in counts.items()))
     if "atrop" in parts:
-        print(
-            "atrop: "
-            + " ".join(
-                f"{k.removeprefix('atrop_')}={v}" for k, v in atrop_counts.items()
-            )
-        )
+        print("atrop: " + " ".join(f"{k.removeprefix('atrop_')}={v}" for k, v in atrop_counts.items()))
     sys.exit(0)
 
 

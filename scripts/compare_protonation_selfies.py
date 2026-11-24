@@ -124,9 +124,7 @@ def _dimorphite(job):
     from dimorphite_dl import protonate_smiles
 
     try:
-        return protonate_smiles(
-            smiles, ph_min=lo, ph_max=hi, precision=1.0, max_variants=10000
-        )
+        return protonate_smiles(smiles, ph_min=lo, ph_max=hi, precision=1.0, max_variants=10000)
     except Exception as e:  # pragma: no cover - reported as a class
         return ["ERROR " + type(e).__name__]
 
@@ -162,9 +160,7 @@ def classify(smiles, z, d):
         return "zchem_empty"
     if any(s.startswith("UNREADABLE") for s in d):
         return "dimorphite_unreadable"
-    if {without_stereo_hydrogens(s) for s in z} == {
-        without_stereo_hydrogens(s) for s in d
-    }:
+    if {without_stereo_hydrogens(s) for s in z} == {without_stereo_hydrogens(s) for s in d}:
         return "rdkit_stereo_hydrogen"
     if len(z) == len(d):
         return "same_count"
@@ -222,9 +218,7 @@ def compare_protonation(args, mols):
             for c, n in classes.most_common():
                 print(f"    {c}: {n}")
                 for s, a, b in examples[c]:
-                    print(
-                        f"      {s}\n        zchem only: {' '.join(a)}\n        dimorphite only: {' '.join(b)}"
-                    )
+                    print(f"      {s}\n        zchem only: {' '.join(a)}\n        dimorphite only: {' '.join(b)}")
 
     # Order independence: random atom orders read by zchem.
     lo, hi = WINDOWS[0]
@@ -274,9 +268,7 @@ def compare_protonation(args, mols):
                 changed += 1
                 if len(bad) < args.examples:
                     bad.append((smiles[i], shuffled[i]))
-    print(
-        f"  order: {changed} of {len(smiles) * args.shuffles} shuffled inputs changed zchem's variants"
-    )
+    print(f"  order: {changed} of {len(smiles) * args.shuffles} shuffled inputs changed zchem's variants")
     for s, t in bad:
         print(f"    {s}  vs  {t}")
 
@@ -390,9 +382,7 @@ def compare_selfies(args, mols, pool):
         print("     ", *e)
 
     # (c) identical tokens for the same atom order.
-    zkek = run_zchem(
-        args.zchem, ["canon", "--smiles-dialect", "rdkit", "--kekule"], smiles
-    )
+    zkek = run_zchem(args.zchem, ["canon", "--smiles-dialect", "rdkit", "--kekule"], smiles)
     kek = [zkek.get(i, [""])[0] for i in range(len(smiles))]
     pkg_kek = pool.map(_sf_encode, kek, chunksize=200)
     zarom = run_zchem(args.zchem, ["canon", "--smiles-dialect", "rdkit"], smiles)
@@ -460,11 +450,7 @@ def compare_deepsmiles(args, mols):
     # zchem refuses rings that open in a branch closed before them
     # (RingOutsidePath); the package writes a ring size anyway.
     refused = [i for i, z in enumerate(ztext) if not z]
-    refused_pkg_wrong = sum(
-        1
-        for i in refused
-        if (d := pkg_decode(pkg[i])) is None or not same_molecule(zs[i], d)
-    )
+    refused_pkg_wrong = sum(1 for i in refused if (d := pkg_decode(pkg[i])) is None or not same_molecule(zs[i], d))
     kept = [i for i in range(len(smiles)) if ztext[i]]
     diff = [(zs[i], ztext[i], pkg[i]) for i in kept if ztext[i] != pkg[i]]
     print(
@@ -475,16 +461,12 @@ def compare_deepsmiles(args, mols):
         print("     ", *e)
     for i in refused[: args.examples]:
         print("      refused:", zs[i], pkg[i], pkg_decode(pkg[i]))
-    zdec = run_zchem(
-        args.zchem, ["deepsmiles", "--decode", "--raw"], [ztext[i] for i in kept]
-    )
+    zdec = run_zchem(args.zchem, ["deepsmiles", "--decode", "--raw"], [ztext[i] for i in kept])
     dec = [zdec.get(k, [""])[0] for k in range(len(kept))]
     pkg_dec = [pkg_decode(pkg[i]) for i in kept]
     text_diff = sum(1 for a, b in zip(dec, pkg_dec) if a != b)
     same_text = sum(1 for k, i in enumerate(kept) if dec[k] == zs[i])
-    mol_diff = [
-        (zs[i], dec[k]) for k, i in enumerate(kept) if not same_molecule(zs[i], dec[k])
-    ]
+    mol_diff = [(zs[i], dec[k]) for k, i in enumerate(kept) if not same_molecule(zs[i], dec[k])]
     print(
         f"  decode: text differs from the package's for {text_diff}; decode(encode(s)) == s as text for {same_text} of {len(kept)}, as a molecule for {len(kept) - len(mol_diff)}"
     )
@@ -493,15 +475,11 @@ def compare_deepsmiles(args, mols):
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("smiles")
     parser.add_argument(
         "--zchem",
-        default=os.path.join(
-            os.path.dirname(__file__), "..", "zig-out", "bin", "zchem"
-        ),
+        default=os.path.join(os.path.dirname(__file__), "..", "zig-out", "bin", "zchem"),
     )
     parser.add_argument("--parts", default="protonation,selfies,deepsmiles")
     parser.add_argument("--max-heavy", type=int, default=60)

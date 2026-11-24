@@ -21,11 +21,7 @@ PATH = "Code/GraphMol/MolAlign/O3AAlignMolecules.cpp"
 
 
 def main() -> int:
-    src = (
-        Path(sys.argv[1])
-        if len(sys.argv) > 1
-        else Path.home() / "ghq/github.com/rdkit/rdkit"
-    )
+    src = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "ghq/github.com/rdkit/rdkit"
     release = sys.argv[2] if len(sys.argv) > 2 else "Release_2026_09_2"
     text = subprocess.run(
         ["git", "-C", str(src), "show", f"{release}:{PATH}"],
@@ -37,9 +33,7 @@ def main() -> int:
     if body is None:
         raise SystemExit("mmffSimMatrix not found")
     rows = re.findall(r"\{([^{}]*)\}", body.group(1))
-    matrix = [
-        [int(x) for x in r.replace("\n", " ").split(",") if x.strip()] for r in rows
-    ]
+    matrix = [[int(x) for x in r.replace("\n", " ").split(",") if x.strip()] for r in rows]
     if len(matrix) != 99 or any(len(r) != 99 for r in matrix):
         raise SystemExit("unexpected matrix shape")
     print("//! The MMFF atom-type similarity matrix of RDKit's Open3DAlign")

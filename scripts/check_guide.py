@@ -142,9 +142,7 @@ def region_lines(path, region):
 
 
 def inchi_available(env):
-    p = subprocess.run(
-        "echo C | zchem inchi", shell=True, env=env, capture_output=True, text=True
-    )
+    p = subprocess.run("echo C | zchem inchi", shell=True, env=env, capture_output=True, text=True)
     return p.returncode == 0
 
 
@@ -309,11 +307,7 @@ def write_all_zig():
 def check_zig_files(stats):
     errors = []
     all_zig = ZIG_DIR / "all.zig"
-    imported = (
-        set(re.findall(r'@import\("([^"]+\.zig)"\)', all_zig.read_text()))
-        if all_zig.exists()
-        else set()
-    )
+    imported = set(re.findall(r'@import\("([^"]+\.zig)"\)', all_zig.read_text())) if all_zig.exists() else set()
     for f in sorted(ZIG_DIR.glob("*.zig")):
         if f.name == "all.zig":
             continue
@@ -331,9 +325,7 @@ def check_zig_files(stats):
 
 
 def main():
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument(
         "--bin",
         default=str(ROOT / "zig-out" / "bin"),
@@ -344,9 +336,7 @@ def main():
         action="store_true",
         help="rewrite expected output and excerpts in place",
     )
-    ap.add_argument(
-        "files", nargs="*", help="Markdown files (default: every page of docs/guide)"
-    )
+    ap.add_argument("files", nargs="*", help="Markdown files (default: every page of docs/guide)")
     args = ap.parse_args()
 
     env = dict(os.environ)

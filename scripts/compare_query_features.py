@@ -92,9 +92,7 @@ def rd_matches(q: Chem.Mol, mols) -> list[frozenset]:
     return res
 
 
-def z_run(
-    zchem: str, args: list[str], stdin_path: Path | None = None
-) -> tuple[int, str]:
+def z_run(zchem: str, args: list[str], stdin_path: Path | None = None) -> tuple[int, str]:
     proc = subprocess.run(
         [zchem, *args] + ([str(stdin_path)] if stdin_path else []),
         capture_output=True,
@@ -103,12 +101,8 @@ def z_run(
     return proc.returncode, proc.stdout
 
 
-def z_matches(
-    zchem: str, block_path: Path, smi_path: Path, n: int
-) -> list[frozenset] | None:
-    code, out = z_run(
-        zchem, ["match", "--query-mol", str(block_path), "--matches"], smi_path
-    )
+def z_matches(zchem: str, block_path: Path, smi_path: Path, n: int) -> list[frozenset] | None:
+    code, out = z_run(zchem, ["match", "--query-mol", str(block_path), "--matches"], smi_path)
     lines = out.splitlines()
     if len(lines) != n:
         return None
@@ -124,9 +118,7 @@ def z_matches(
 
 
 def has_query(m: Chem.Mol) -> bool:
-    return any(a.HasQuery() for a in m.GetAtoms()) or any(
-        b.HasQuery() for b in m.GetBonds()
-    )
+    return any(a.HasQuery() for a in m.GetAtoms()) or any(b.HasQuery() for b in m.GetBonds())
 
 
 GENERIC = {"A", "AH", "Q", "QH", "X", "XH", "M", "MH"}
@@ -289,11 +281,7 @@ def compare_block(
         if code != 0 or not out.strip():
             write_tally.add(wk, "w_fail", example=label)
             continue
-        back = (
-            Chem.MolFromSmarts(out.strip())
-            if mode == "smarts"
-            else Chem.MolFromMolBlock(out)
-        )
+        back = Chem.MolFromSmarts(out.strip()) if mode == "smarts" else Chem.MolFromMolBlock(out)
         if back is None:
             write_tally.add(wk, "rd_fail", example=label)
             continue
@@ -345,10 +333,7 @@ def make_query(m: Chem.Mol, feature: str, rng: random.Random) -> str | None:
         set_symbol("L")
         elems = rng.sample(["C", "N", "O", "S", "Cl", "F", "P"], rng.randint(2, 4))
         flag = "T" if feature == "not_list" else "F"
-        props.append(
-            f"M  ALS {ai + 1:>3}{len(elems):>3} {flag} "
-            + "".join(f"{e:<4}" for e in elems)
-        )
+        props.append(f"M  ALS {ai + 1:>3}{len(elems):>3} {flag} " + "".join(f"{e:<4}" for e in elems))
     elif feature.startswith("bond_"):
         if not set_bond(t=int(feature[5:])):
             return None
@@ -442,9 +427,7 @@ def generic_block(core: str, labels: list[str | None], symbols: bool) -> str:
     end = lines.index("M  END")
     extra = []
     if sup:
-        extra.append(
-            f"M  STY  {len(sup)}" + "".join(f" {k + 1:3d} SUP" for k in range(len(sup)))
-        )
+        extra.append(f"M  STY  {len(sup)}" + "".join(f" {k + 1:3d} SUP" for k in range(len(sup))))
         for k, (atom, label) in enumerate(sup):
             extra.append(f"M  SAL {k + 1:3d}  1 {atom:3d}")
             extra.append(f"M  SMT {k + 1:3d} {label}")
@@ -456,9 +439,7 @@ def rd_generic_matches(q: Chem.Mol, mols) -> list[frozenset]:
     ps.useGenericMatchers = True
     ps.maxMatches = MAX_MATCHES
     ps.uniquify = True
-    return [
-        frozenset(frozenset(t) for t in m.GetSubstructMatches(q, ps)) for _, m in mols
-    ]
+    return [frozenset(frozenset(t) for t in m.GetSubstructMatches(q, ps)) for _, m in mols]
 
 
 def z_generic(zchem: str, args: list[str], smi_path: Path, n: int):
@@ -504,10 +485,7 @@ def ring_order_dependent(m: Chem.Mol) -> bool:
                 break
         return seen
 
-    for a in range(m.GetNumAtoms()):
-        if any(a in r for r in rings) and collect(a, True) != collect(a, False):
-            return True
-    return False
+    return any(any(a in r for r in rings) and collect(a, True) != collect(a, False) for a in range(m.GetNumAtoms()))
 
 
 def rdkit_release_file(rdkit_src: Path, rel: str) -> str:
@@ -524,9 +502,7 @@ def rdkit_release_file(rdkit_src: Path, rel: str) -> str:
 def run_generic(args, tmp: Path, mols, smi_path: Path) -> None:
     # RDKit's own cases: `*C=O` with the label, targets read with
     # removeHs=False, expected counts from generic_tests.cpp.
-    src = rdkit_release_file(
-        args.rdkit_src, "Code/GraphMol/GenericGroups/generic_tests.cpp"
-    )
+    src = rdkit_release_file(args.rdkit_src, "Code/GraphMol/GenericGroups/generic_tests.cpp")
     by_label: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for chunk in src.split("TEST_CASE(")[1:]:
         labels = re.findall(r'runTest\("([^"]+)", tests\)', chunk)
@@ -617,11 +593,7 @@ def run_generic(args, tmp: Path, mols, smi_path: Path) -> None:
                     continue
                 tally.add([label], "differ")
                 for i in bad:
-                    kind = (
-                        "ring_order"
-                        if label in RING_GROUPS and misses[i]
-                        else "pair_differ"
-                    )
+                    kind = "ring_order" if label in RING_GROUPS and misses[i] else "pair_differ"
                     tally.add(
                         [label],
                         kind,
@@ -635,13 +607,9 @@ def run_generic(args, tmp: Path, mols, smi_path: Path) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
-    ap.add_argument(
-        "--rdkit-src", type=Path, default=Path.home() / "ghq/github.com/rdkit/rdkit"
-    )
+    ap.add_argument("--rdkit-src", type=Path, default=Path.home() / "ghq/github.com/rdkit/rdkit")
     ap.add_argument("--molecules", type=int, default=3000)
     ap.add_argument(
         "--per-feature",

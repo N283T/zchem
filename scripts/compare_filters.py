@@ -87,16 +87,9 @@ def select_molecules(path: Path, limit: int | None, max_heavy: int):
             if smi.lower() in {"smiles", "smi"}:
                 continue
             mol = Chem.MolFromSmiles(smi)
-            if (
-                mol is None
-                or mol.GetNumHeavyAtoms() > max_heavy
-                or mol.GetNumHeavyAtoms() == 0
-            ):
+            if mol is None or mol.GetNumHeavyAtoms() > max_heavy or mol.GetNumHeavyAtoms() == 0:
                 continue
-            if any(
-                a.GetAtomicNum() not in ALLOWED or a.GetIsotope()
-                for a in mol.GetAtoms()
-            ):
+            if any(a.GetAtomicNum() not in ALLOWED or a.GetIsotope() for a in mol.GetAtoms()):
                 continue
             kept.append((smi, mol))
             if limit and len(kept) >= limit:
@@ -113,9 +106,7 @@ def run_zchem(zchem: str, args: list[str], path: Path) -> list[str]:
 
 
 def table_names(src: Path, key: str) -> list[str]:
-    return [
-        l.split("\t")[0] for l in (src / f"{key}.tsv").read_text().splitlines() if l
-    ]
+    return [l.split("\t")[0] for l in (src / f"{key}.tsv").read_text().splitlines() if l]
 
 
 def compare_filters(args, mols, scratch: Path, out: Path) -> None:
@@ -126,22 +117,14 @@ def compare_filters(args, mols, scratch: Path, out: Path) -> None:
         params = FilterCatalog.FilterCatalogParams()
         params.AddCatalog(flag)
         cat = FilterCatalog.FilterCatalog(params)
-        names = [
-            cat.GetEntryWithIdx(i).GetDescription() for i in range(cat.GetNumEntries())
-        ]
+        names = [cat.GetEntryWithIdx(i).GetDescription() for i in range(cat.GetNumEntries())]
         ours = table_names(data_dir, key)
-        status = (
-            "ok"
-            if names == ours
-            else f"TABLE DIFFERS (rdkit {len(names)}, zchem {len(ours)})"
-        )
+        status = "ok" if names == ours else f"TABLE DIFFERS (rdkit {len(names)}, zchem {len(ours)})"
         print(f"  table {key}: {len(ours)} entries {status}")
         catalogs[key] = cat
     rd_matches: dict[str, list[set[str]]] = {}
     for key, cat in catalogs.items():
-        rd_matches[key] = [
-            {e.GetDescription() for e in cat.GetMatches(m)} for _, m in mols
-        ]
+        rd_matches[key] = [{e.GetDescription() for e in cat.GetMatches(m)} for _, m in mols]
     z_by_set: dict[str, list[set[str]]] = {}
     for key in list(SETS) + list(GROUPS):
         lines = run_zchem(args.zchem, ["filter", "--catalog", key], scratch)
@@ -153,10 +136,7 @@ def compare_filters(args, mols, scratch: Path, out: Path) -> None:
         if key in SETS:
             rd = rd_matches[key]
         else:
-            rd = [
-                set().union(*(rd_matches[k][i] for k in GROUPS[key]))
-                for i in range(len(mols))
-            ]
+            rd = [set().union(*(rd_matches[k][i] for k in GROUPS[key])) for i in range(len(mols))]
         diff = [i for i in range(len(mols)) if rd[i] != z_by_set[key][i]]
         hit = sum(1 for s in rd if s)
         print(f"  {key}: molecules with a match {hit}, differ {len(diff)}")
@@ -166,9 +146,7 @@ def compare_filters(args, mols, scratch: Path, out: Path) -> None:
                 for i in diff:
                     only_rd = sorted(rd[i] - z_by_set[key][i])
                     only_z = sorted(z_by_set[key][i] - rd[i])
-                    fh.write(
-                        f"{mols[i][0]}\tonly_rdkit={';'.join(only_rd)}\tonly_zchem={';'.join(only_z)}\n"
-                    )
+                    fh.write(f"{mols[i][0]}\tonly_rdkit={';'.join(only_rd)}\tonly_zchem={';'.join(only_z)}\n")
     print(f"  total differing (molecule, set) pairs: {total_bad}")
 
 
@@ -202,9 +180,7 @@ def compare_pick(args, mols, fps, scratch: Path, out: Path) -> None:
             if rd != z:
                 bad += 1
                 with (out / "pick.tsv").open("a") as fh:
-                    fh.write(
-                        f"n={k} seed={seed} first={first}\nrdkit {rd}\nzchem {z}\n"
-                    )
+                    fh.write(f"n={k} seed={seed} first={first}\nrdkit {rd}\nzchem {z}\n")
         print(f"  pool {n_pool}, n={k}: {len(cases)} cases, differ {bad}")
     # invariant
     k = min(100, n_pool)
@@ -233,9 +209,7 @@ def compare_cluster(args, mols, fps, scratch: Path, out: Path) -> None:
         dists.extend(1.0 - s for s in sims)
     for cutoff in (0.2, 0.4, 0.6):
         for reorder in (False, True):
-            rd = Butina.ClusterData(
-                dists, n, cutoff, isDistData=True, reordering=reorder
-            )
+            rd = Butina.ClusterData(dists, n, cutoff, isDistData=True, reordering=reorder)
             lines = run_zchem(
                 args.zchem,
                 [
@@ -261,34 +235,22 @@ def compare_cluster(args, mols, fps, scratch: Path, out: Path) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
-    ap.add_argument(
-        "--limit", type=int, default=0, help="keep at most this many molecules"
-    )
+    ap.add_argument("--limit", type=int, default=0, help="keep at most this many molecules")
     ap.add_argument("--max-heavy", type=int, default=70)
-    ap.add_argument(
-        "--pick-pool", type=int, default=5000, help="molecules in the MaxMin pool"
-    )
-    ap.add_argument(
-        "--cluster-pool", type=int, default=2000, help="molecules to cluster"
-    )
+    ap.add_argument("--pick-pool", type=int, default=5000, help="molecules in the MaxMin pool")
+    ap.add_argument("--cluster-pool", type=int, default=2000, help="molecules to cluster")
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--out", type=Path, default=Path("work/compare_filters"))
-    ap.add_argument(
-        "--skip", nargs="*", default=[], choices=["filter", "pick", "cluster"]
-    )
+    ap.add_argument("--skip", nargs="*", default=[], choices=["filter", "pick", "cluster"])
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     for stale in args.out.glob("*.tsv"):
         stale.unlink()
 
     mols = select_molecules(args.file, args.limit or None, args.max_heavy)
-    print(
-        f"{len(mols)} molecules after restriction (organic, <= {args.max_heavy} heavy atoms)"
-    )
+    print(f"{len(mols)} molecules after restriction (organic, <= {args.max_heavy} heavy atoms)")
     scratch = args.out / "molecules.smi"
     scratch.write_text("".join(f"{smi}\n" for smi, _ in mols))
 

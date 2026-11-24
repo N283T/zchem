@@ -50,9 +50,7 @@ ORGANIC = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 34, 35, 53}
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def read_smiles(
-    path: Path, limit: int | None, sample: int | None, seed: int
-) -> list[str]:
+def read_smiles(path: Path, limit: int | None, sample: int | None, seed: int) -> list[str]:
     """Ordinary organic molecules RDKit reads, as SMILES strings."""
     out: list[str] = []
     with path.open() as fh:
@@ -110,10 +108,7 @@ def patch_rule12() -> None:
     orig = _ORIG12.setdefault("condition", original_rules.OriginalRule12.condition)
 
     def condition(self, child, parent):
-        atoms = [
-            (a.GetNumExplicitHs(), a.GetNoImplicit(), a.GetChiralTag())
-            for a in child.mol.GetAtoms()
-        ]
+        atoms = [(a.GetNumExplicitHs(), a.GetNoImplicit(), a.GetChiralTag()) for a in child.mol.GetAtoms()]
         try:
             return orig(self, child, parent)
         finally:
@@ -152,14 +147,8 @@ def sg_chain(smiles: str, patch: bool = True):
             continue
         chain.append(s)
         if i > 0:
-            r = (
-                x.GetProp("prioritization_rule")
-                if x.HasProp("prioritization_rule")
-                else "?"
-            )
-            rules.append(
-                r.replace("original rule ", "").replace("last remaining", "last")
-            )
+            r = x.GetProp("prioritization_rule") if x.HasProp("prioritization_rule") else "?"
+            rules.append(r.replace("original rule ", "").replace("last remaining", "last"))
     return (chain, rules), None
 
 
@@ -197,20 +186,16 @@ def classify(z, s):
 def tree_test(args, smiles: list[str]) -> int:
     text = "".join(f"{s}\t{i}\n" for i, s in enumerate(smiles))
     zchem = args.zchem
-    zout = parse_chains(
-        run_zchem(zchem, ["scaffold-tree", "--smiles-dialect", "rdkit"], text)
-    )
+    zout = parse_chains(run_zchem(zchem, ["scaffold-tree", "--smiles-dialect", "rdkit"], text))
     with Pool() as pool:
         sres = pool.map(sg_chain, smiles, chunksize=50)
         raw = pool.starmap(sg_chain, [(x, False) for x in smiles], chunksize=50)
-    artifacts = sum(
-        1 for res, _ in raw if res and any(canon(x) is None for x in res[0])
-    )
+    artifacts = sum(1 for res, _ in raw if res and any(canon(x) is None for x in res[0]))
     classes = Counter()
     examples: dict[str, list] = {}
     n_cyclic = 0
     n_with_13 = sum(1 for v in zout.values() if "13" in v[1])
-    for i, (res, err) in enumerate(sres):
+    for i, (res, _err) in enumerate(sres):
         if res is None:
             classes["sg_error"] += 1
             continue
@@ -226,18 +211,14 @@ def tree_test(args, smiles: list[str]) -> int:
         k, level = classify(zout[i], (chain, rules))
         classes[k] += 1
         if k != "same":
-            examples.setdefault(k, []).append(
-                (smiles[i], zout[i], (chain, rules), level)
-            )
+            examples.setdefault(k, []).append((smiles[i], zout[i], (chain, rules), level))
     print(f"tree: {len(smiles)} molecules, {n_cyclic} with a ring")
     print(
         f"  (ScaffoldGraph as shipped writes an unreadable scaffold for {artifacts}: rule 12 side effect, undone below)"
     )
     for k, v in sorted(classes.items(), key=lambda kv: -kv[1]):
         print(f"  {k:28s} {v}")
-    print(
-        f"  molecules where zchem's chain used rule 13 (tie on SMILES order): {n_with_13}"
-    )
+    print(f"  molecules where zchem's chain used rule 13 (tie on SMILES order): {n_with_13}")
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     with (out_dir / "scaffold_tree_differences.tsv").open("w") as fh:
@@ -248,17 +229,11 @@ def tree_test(args, smiles: list[str]) -> int:
     # canonical-order input.
     rnd = random.Random(args.seed)
     shuffled = []
-    for i, s in enumerate(smiles[: args.shuffle]):
+    for _i, s in enumerate(smiles[: args.shuffle]):
         m = Chem.MolFromSmiles(s)
-        shuffled.append(
-            Chem.MolToSmiles(m, canonical=False, doRandom=True)
-            if rnd.random() < 2
-            else s
-        )
+        shuffled.append(Chem.MolToSmiles(m, canonical=False, doRandom=True) if rnd.random() < 2 else s)
     stext = "".join(f"{s}\t{i}\n" for i, s in enumerate(shuffled))
-    sz = parse_chains(
-        run_zchem(zchem, ["scaffold-tree", "--smiles-dialect", "rdkit"], stext)
-    )
+    sz = parse_chains(run_zchem(zchem, ["scaffold-tree", "--smiles-dialect", "rdkit"], stext))
     dep = 0
     for i in range(len(shuffled)):
         if (i in zout) != (i in sz) or (i in zout and zout[i][0] != sz[i][0]):
@@ -278,10 +253,7 @@ def ifg_rdkit(smiles: str):
     from ifg import identify_functional_groups
 
     m = Chem.MolFromSmiles(smiles)
-    return [
-        (tuple(sorted(g.atomIds)), g.atoms, g.type)
-        for g in identify_functional_groups(m)
-    ]
+    return [(tuple(sorted(g.atomIds)), g.atoms, g.type) for g in identify_functional_groups(m)]
 
 
 def norm_fragment(s: str) -> str:
@@ -319,9 +291,7 @@ def ifg_test(args, smiles: list[str]) -> int:
     z: dict[int, list] = {}
     for line in out.splitlines():
         c = line.split("\t")
-        z.setdefault(int(c[0]), []).append(
-            (tuple(sorted(int(x) for x in c[1].split())), c[2], c[3])
-        )
+        z.setdefault(int(c[0]), []).append((tuple(sorted(int(x) for x in c[1].split())), c[2], c[3]))
     classes = Counter()
     ex: dict[str, list] = {}
     for i, s in enumerate(smiles):
@@ -332,9 +302,7 @@ def ifg_test(args, smiles: list[str]) -> int:
         else:
             k = "same"
             for a, b in zip(r, zz):
-                if norm_fragment(a[1]) != norm_fragment(b[1]) or norm_fragment(
-                    a[2]
-                ) != norm_fragment(b[2]):
+                if norm_fragment(a[1]) != norm_fragment(b[1]) or norm_fragment(a[2]) != norm_fragment(b[2]):
                     k = "strings"
         classes[k] += 1
         if k != "same":
@@ -451,9 +419,7 @@ def zchem_rings(zchem: str, sdf_text: str):
         fh.write(sdf_text)
         name = fh.name
     try:
-        p = subprocess.run(
-            [zchem, "rings", "--pucker", name], capture_output=True, text=True
-        )
+        p = subprocess.run([zchem, "rings", "--pucker", name], capture_output=True, text=True)
     finally:
         Path(name).unlink()
     return p.stdout
@@ -489,19 +455,14 @@ def angle_close(a: float, b: float, tol: float) -> bool:
     return min(d, 360.0 - d) <= tol
 
 
-def ideal_ring(
-    n: int, radius: float, q: list[tuple[int, float, float]], extra: float | None = None
-) -> np.ndarray:
+def ideal_ring(n: int, radius: float, q: list[tuple[int, float, float]], extra: float | None = None) -> np.ndarray:
     """A ring built from Cremer-Pople coordinates: atoms on a circle run clockwise (the normal of the paper then points up), z from
     the paper's inverse formula z_j = sqrt(2/N) sum q_m cos(phi_m + 2 pi m (j-1)/N)
     (+ sqrt(1/N) q_{N/2} (-1)^(j-1))."""
     pts = []
     for j in range(n):
         ang = 2 * math.pi * j / n
-        z = sum(
-            math.sqrt(2.0 / n) * qm * math.cos(math.radians(pm) + m * ang)
-            for m, qm, pm in q
-        )
+        z = sum(math.sqrt(2.0 / n) * qm * math.cos(math.radians(pm) + m * ang) for m, qm, pm in q)
         if extra is not None:
             z += math.sqrt(1.0 / n) * extra * (-1) ** j
         pts.append((radius * math.cos(ang), -radius * math.sin(ang), z))
@@ -512,9 +473,7 @@ def ring_molblock(coords: np.ndarray, name: str) -> str:
     n = len(coords)
     lines = [name, "  zchem", "", f"{n:3d}{n:3d}  0  0  0  0  0  0  0  0999 V2000"]
     for x, y, z in coords:
-        lines.append(
-            f"{x:10.4f}{y:10.4f}{z:10.4f} C   0  0  0  0  0  0  0  0  0  0  0  0"
-        )
+        lines.append(f"{x:10.4f}{y:10.4f}{z:10.4f} C   0  0  0  0  0  0  0  0  0  0  0  0")
     for i in range(n):
         lines.append(f"{i + 1:3d}{(i + 1) % n + 1:3d}  1  0")
     lines.append("M  END")
@@ -586,10 +545,7 @@ def pucker_test(args, smiles: list[str]) -> int:
             checks.append(
                 (
                     "phi",
-                    angle_close(phi, float(row["phi"]), 0.05)
-                    or q_tot < 1e-3
-                    or theta < 0.5
-                    or theta > 179.5,
+                    angle_close(phi, float(row["phi"]), 0.05) or q_tot < 1e-3 or theta < 0.5 or theta > 179.5,
                     0,
                 )
             )
@@ -597,26 +553,20 @@ def pucker_test(args, smiles: list[str]) -> int:
             q2 = float(row["q2"])
             checks.append(("q2", close(modes[0][1], q2, 2e-4), abs(modes[0][1] - q2)))
             if modes[0][1] > 1e-3:
-                checks.append(
-                    ("phi2", angle_close(modes[0][2], float(row["phi2"]), 0.05), 0)
-                )
+                checks.append(("phi2", angle_close(modes[0][2], float(row["phi2"]), 0.05), 0))
         labels[(n, row["conformation"])] += 1
         if n == 6 and row["conformation"] == "chair":
             # Independent check of the label: the six ring torsions of a
             # chair alternate in sign.
             t = ring_torsions(coords)
-            checks.append(
-                ("chair_torsions", all(t[i] * t[(i + 1) % 6] < 0 for i in range(6)), 0)
-            )
+            checks.append(("chair_torsions", all(t[i] * t[(i + 1) % 6] < 0 for i in range(6)), 0))
         for k, ok, d in checks:
             worst[k] = max(worst[k], d)
             if not ok:
                 bad[k] += 1
                 if bad[k] <= 3:
                     print(f"  mismatch {k}: {row}")
-    print(
-        f"pucker: {len(names)} embedded molecules, {checked} rings checked against the numpy implementation"
-    )
+    print(f"pucker: {len(names)} embedded molecules, {checked} rings checked against the numpy implementation")
     for k in ["Q", "rms", "theta", "phi", "q2", "phi2", "chair_torsions"]:
         print(f"  {k:6s} mismatches {bad[k]}   max abs diff {worst[k]:.2e}")
     print(
@@ -630,7 +580,7 @@ def pucker_test(args, smiles: list[str]) -> int:
     rows = parse_pucker(zchem_rings(args.zchem, blocks))
     by = {r["name"]: r for r in rows}
     fails = 0
-    for name, n, modes, qex, want, want_theta in SANITY:
+    for name, n, modes, _qex, want, want_theta in SANITY:
         r = by.get(name)
         got = r["conformation"] if r else None
         ok = got == want
@@ -638,15 +588,9 @@ def pucker_test(args, smiles: list[str]) -> int:
             ok = ok and abs(float(r["theta"]) - want_theta) < 0.01
         # The parameters put in come back.
         if r and n == 5:
-            ok = (
-                ok
-                and abs(float(r["q2"]) - modes[0][1]) < 1e-3
-                and abs(float(r["phi2"]) - modes[0][2]) < 0.01
-            )
+            ok = ok and abs(float(r["q2"]) - modes[0][1]) < 1e-3 and abs(float(r["phi2"]) - modes[0][2]) < 0.01
         fails += not ok
-        print(
-            f"  sanity {name:15s} want {want:10s} got {got} {r['notation'] if r else ''} {'ok' if ok else 'FAIL'}"
-        )
+        print(f"  sanity {name:15s} want {want:10s} got {got} {r['notation'] if r else ''} {'ok' if ok else 'FAIL'}")
     print(f"  sanity failures: {fails}")
     return 0
 

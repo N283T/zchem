@@ -52,8 +52,7 @@ import tempfile
 from pathlib import Path
 
 from rdkit import Chem, DataStructs, RDConfig, RDLogger
-from rdkit.Chem import ChemicalFeatures, rdFingerprintGenerator, rdMHFPFingerprint
-from rdkit.Chem import rdReducedGraphs
+from rdkit.Chem import ChemicalFeatures, rdFingerprintGenerator, rdMHFPFingerprint, rdReducedGraphs
 from rdkit.Chem.Pharm2D import Generate, Gobbi_Pharm2D
 from rdkit.Chem.Pharm2D.SigFactory import SigFactory
 
@@ -90,9 +89,7 @@ def read_smiles(path: Path, limit: int | None) -> list[str]:
 
 
 def is_ordinary(mol: Chem.Mol, max_heavy: int) -> bool:
-    return mol.GetNumHeavyAtoms() <= max_heavy and all(
-        a.GetAtomicNum() in ORGANIC for a in mol.GetAtoms()
-    )
+    return mol.GetNumHeavyAtoms() <= max_heavy and all(a.GetAtomicNum() in ORGANIC for a in mol.GetAtoms())
 
 
 def run_zchem(zchem: str, args: list[str], smiles: list[str]) -> list[str]:
@@ -101,22 +98,16 @@ def run_zchem(zchem: str, args: list[str], smiles: list[str]) -> list[str]:
         fh.write("".join(f"{s}\tx\n" for s in smiles))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     lines = proc.stdout.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     if len(lines) != len(smiles):
-        sys.exit(
-            f"zchem {' '.join(args)}: {len(lines)} lines for {len(smiles)} molecules"
-        )
+        sys.exit(f"zchem {' '.join(args)}: {len(lines)} lines for {len(smiles)} molecules")
     return [ln.split("\t")[0] for ln in lines]
 
 
@@ -174,12 +165,8 @@ _base = None
 def rd_pharm2d(mol):
     global _base
     if _base is None:
-        feats = ChemicalFeatures.BuildFeatureFactory(
-            os.path.join(RDConfig.RDDataDir, "BaseFeatures.fdef")
-        )
-        _base = SigFactory(
-            feats, minPointCount=2, maxPointCount=3, trianglePruneBins=False
-        )
+        feats = ChemicalFeatures.BuildFeatureFactory(os.path.join(RDConfig.RDDataDir, "BaseFeatures.fdef"))
+        _base = SigFactory(feats, minPointCount=2, maxPointCount=3, trianglePruneBins=False)
         _base.SetBins([(0, 2), (2, 5), (5, 8)])
         _base.Init()
     return list(Generate.Gen2DFingerprint(mol, _base).GetOnBits())
@@ -209,9 +196,7 @@ _base_bo = None
 def rd_pharm2d_bo(mol):
     global _base_bo
     if _base_bo is None:
-        feats = ChemicalFeatures.BuildFeatureFactory(
-            os.path.join(RDConfig.RDDataDir, "BaseFeatures.fdef")
-        )
+        feats = ChemicalFeatures.BuildFeatureFactory(os.path.join(RDConfig.RDDataDir, "BaseFeatures.fdef"))
         _base_bo = SigFactory(
             feats,
             minPointCount=2,
@@ -367,11 +352,7 @@ def main() -> None:
     mols: list[Chem.Mol] = []
     for smi in read_smiles(args.file, args.limit):
         mol = Chem.MolFromSmiles(smi)
-        if (
-            mol is None
-            or mol.GetNumAtoms() == 0
-            or not is_ordinary(mol, args.max_heavy)
-        ):
+        if mol is None or mol.GetNumAtoms() == 0 or not is_ordinary(mol, args.max_heavy):
             continue
         smiles.append(smi)
         mols.append(mol)
@@ -399,26 +380,18 @@ def main() -> None:
             for begin in range(0, len(smiles), step):
                 chunk = smiles[begin : begin + step]
                 out = run_zchem(args.zchem, zargs, chunk)
-                results = pool.map(
-                    functools.partial(rdkit_value, name), chunk, chunksize=32
-                )
+                results = pool.map(functools.partial(rdkit_value, name), chunk, chunksize=32)
                 for smi, expected, text in zip(chunk, results, out):
                     if expected is None:
                         # Counted, not compared.
                         rd_errors += 1
                         continue
                     got = parse(text) if text or name != "erg" else None
-                    ok = got is not None and (
-                        equal(got, expected) if equal else got == expected
-                    )
+                    ok = got is not None and (equal(got, expected) if equal else got == expected)
                     if not ok:
                         if name == "mhfp":
                             # The positions that differ, not 2048 numbers.
-                            text = ",".join(
-                                str(i)
-                                for i, (x, y) in enumerate(zip(got or [], expected))
-                                if x != y
-                            )
+                            text = ",".join(str(i) for i, (x, y) in enumerate(zip(got or [], expected)) if x != y)
                         bad.append((smi, text, "" if name == "mhfp" else expected))
         report(name, len(smiles) - rd_errors, bad)
         if rd_errors:

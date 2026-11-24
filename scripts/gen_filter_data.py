@@ -30,15 +30,11 @@ CATALOGS = {
     "chembl_lint": ("chembl_lint.in", "CHEMBL_LINT"),
 }
 
-TOKEN = re.compile(
-    r'\s*(?:(?P<str>"(?:[^"\\]|\\.)*")|(?P<num>\d+)|(?P<punct>[{},])|//[^\n]*)'
-)
+TOKEN = re.compile(r'\s*(?:(?P<str>"(?:[^"\\]|\\.)*")|(?P<num>\d+)|(?P<punct>[{},])|//[^\n]*)')
 
 
 def unescape(s: str) -> str:
-    return re.sub(
-        r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), s[1:-1]
-    )
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), s[1:-1])
 
 
 def parse_table(text: str):
@@ -93,11 +89,9 @@ def main():
         if infile:
             text = (src / infile).read_text(encoding="latin-1")
         else:
-            m = re.search(r"const FilterData_t %s\[\] = \{(.*?)\};\s*const unsigned" % var, cpp, re.S)
+            m = re.search(rf"const FilterData_t {var}\[\] = \{{(.*?)\}};\s*const unsigned", cpp, re.S)
             text = m.group(1)
-        rows = parse_table(
-            re.sub(r"^const FilterData_t \w+\[\] = \{", "", text.strip())
-        )
+        rows = parse_table(re.sub(r"^const FilterData_t \w+\[\] = \{", "", text.strip()))
         with open(out / f"{key}.tsv", "w") as f:
             for name, smarts, mx, _comment in rows:
                 assert "\t" not in name + smarts and "\n" not in name + smarts, (

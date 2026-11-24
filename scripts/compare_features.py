@@ -77,9 +77,7 @@ def read_smiles(path: Path, limit: int | None) -> list[str]:
 
 
 def is_ordinary(mol: Chem.Mol, max_heavy: int) -> bool:
-    return mol.GetNumHeavyAtoms() <= max_heavy and all(
-        a.GetAtomicNum() in ORGANIC for a in mol.GetAtoms()
-    )
+    return mol.GetNumHeavyAtoms() <= max_heavy and all(a.GetAtomicNum() in ORGANIC for a in mol.GetAtoms())
 
 
 def run_zchem(zchem: str, args: list[str], smiles: list[str]) -> list[str]:
@@ -88,15 +86,11 @@ def run_zchem(zchem: str, args: list[str], smiles: list[str]) -> list[str]:
         fh.write("".join(f"{s}\tx\n" for s in smiles))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *args, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *args, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     lines = proc.stdout.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
@@ -109,9 +103,7 @@ def run_zchem(zchem: str, args: list[str], smiles: list[str]) -> list[str]:
 Feature = tuple[str, str, tuple[int, ...]]
 
 
-def parse_features(
-    text: str, relabel: list[int] | None = None
-) -> collections.Counter[Feature]:
+def parse_features(text: str, relabel: list[int] | None = None) -> collections.Counter[Feature]:
     """Reads `FAMILY/TYPE:IDS|...` (the part before the first tab)."""
     out: collections.Counter[Feature] = collections.Counter()
     head = text.split("\t", 1)[0]
@@ -136,9 +128,7 @@ def rdkit_features(factory, mol: Chem.Mol) -> collections.Counter[Feature]:
 
 def fmt_features(c: collections.Counter[Feature]) -> str:
     return "|".join(
-        f"{fam}/{typ}:{','.join(map(str, ids))}"
-        for (fam, typ, ids), n in sorted(c.items())
-        for _ in range(n)
+        f"{fam}/{typ}:{','.join(map(str, ids))}" for (fam, typ, ids), n in sorted(c.items()) for _ in range(n)
     )
 
 
@@ -236,19 +226,14 @@ def parse_rules(cells: list[str]) -> dict[str, tuple[bool, frozenset[str]]]:
 
 
 def fmt_rules(r: dict[str, tuple[bool, frozenset[str]]], names: list[str]) -> str:
-    return " ".join(
-        f"{n}={'pass' if r[n][0] else 'fail'}:{','.join(sorted(r[n][1]))}"
-        for n in names
-    )
+    return " ".join(f"{n}={'pass' if r[n][0] else 'fail'}:{','.join(sorted(r[n][1]))}" for n in names)
 
 
 # ---------------------------------------------------------------------------
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--max-heavy", type=int, default=70)
@@ -258,9 +243,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("work/compare"))
     args = ap.parse_args()
 
-    factory = ChemicalFeatures.BuildFeatureFactory(
-        str(Path(RDConfig.RDDataDir) / "BaseFeatures.fdef")
-    )
+    factory = ChemicalFeatures.BuildFeatureFactory(str(Path(RDConfig.RDDataDir) / "BaseFeatures.fdef"))
 
     smiles: list[str] = []
     mols: list[Chem.Mol] = []
@@ -317,14 +300,10 @@ def main() -> None:
             only_r = want - got
             for fam, _, _ in list(only_z) + list(only_r):
                 by_family[fam] += 1
-            rows["features"].append(
-                f"{smi}\tzchem+ {fmt_features(only_z)}\tRDKit+ {fmt_features(only_r)}"
-            )
+            rows["features"].append(f"{smi}\tzchem+ {fmt_features(only_z)}\tRDKit+ {fmt_features(only_r)}")
         got_shuf = parse_features(z_feat_shuf[i], relabel=orders[i])
         if got_shuf != got:
-            rows["self_features"].append(
-                f"{shuffled[i]}\t{fmt_features(got_shuf)}\t{fmt_features(got)}"
-            )
+            rows["self_features"].append(f"{shuffled[i]}\t{fmt_features(got_shuf)}\t{fmt_features(got)}")
 
         cells = z_rules[i].split("\t")[1:]
         if len(cells) < len(RULES) or not cells[0]:
@@ -336,9 +315,7 @@ def main() -> None:
         if bad:
             for r in bad:
                 by_rule[r] += 1
-            rows["rules"].append(
-                f"{smi}\tzchem {fmt_rules(got_rules, bad)}\tRDKit {fmt_rules(want_rules, bad)}"
-            )
+            rows["rules"].append(f"{smi}\tzchem {fmt_rules(got_rules, bad)}\tRDKit {fmt_rules(want_rules, bad)}")
         shuf_cells = z_rules_shuf[i].split("\t")[1:]
         if parse_rules(shuf_cells) != got_rules:
             rows["self_rules"].append(f"{shuffled[i]}\t{smi}")
@@ -347,26 +324,18 @@ def main() -> None:
         got_sa = float(z_sa[i].split("\t")[1])
         sa_max = max(sa_max, abs(got_sa - want_sa))
         if abs(got_sa - want_sa) > args.tol:
-            rows["sa_score"].append(
-                f"{smi}\t{got_sa:.6f}\t{want_sa:.6f}\t{got_sa - want_sa:+.6f}"
-            )
+            rows["sa_score"].append(f"{smi}\t{got_sa:.6f}\t{want_sa:.6f}\t{got_sa - want_sa:+.6f}")
         got_sa_shuf = float(z_sa_shuf[i].split("\t")[1])
         if abs(got_sa_shuf - got_sa) > 1e-9:
-            rows["self_sa_score"].append(
-                f"{shuffled[i]}\t{got_sa_shuf:.6f}\t{got_sa:.6f}"
-            )
+            rows["self_sa_score"].append(f"{shuffled[i]}\t{got_sa_shuf:.6f}\t{got_sa:.6f}")
 
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"file       {args.file}")
-    print(
-        f"compared   {len(smiles)}  ({skipped} skipped: not read by RDKit, other elements or too large)"
-    )
+    print(f"compared   {len(smiles)}  ({skipped} skipped: not read by RDKit, other elements or too large)")
     print(f"features   {n_features} in RDKit's results")
     print("mismatches")
     for name, items in rows.items():
-        (args.out / f"{args.file.stem}.{name}.tsv").write_text(
-            "".join(r + "\n" for r in items)
-        )
+        (args.out / f"{args.file.stem}.{name}.tsv").write_text("".join(r + "\n" for r in items))
         print(f"  {name:16s}{len(items):7d}")
     print(f"feature mismatches by family  {dict(by_family)}")
     print(f"rule mismatches by rule       {dict(by_rule)}")

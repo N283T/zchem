@@ -109,8 +109,8 @@ def main() -> None:
         vals = brace_list([str(v) for v in r["valences"]])
         out.append(
             f'    .{{ .symbol = "{r["symbol"]}", .rcov = {r["rcov"]}, .rb0 = {r["rb0"]}, '
-            f'.rvdw = {r["rvdw"]}, .mass = {r["mass"]}, .n_outer = {r["nouter"]}, '
-            f'.common_isotope = {r["iso"]}, .common_isotope_mass = {r["iso_mass"]}, '
+            f".rvdw = {r['rvdw']}, .mass = {r['mass']}, .n_outer = {r['nouter']}, "
+            f".common_isotope = {r['iso']}, .common_isotope_mass = {r['iso_mass']}, "
             f".valences = &{vals} }}, // {z}"
         )
     out.append("};")

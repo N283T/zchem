@@ -104,10 +104,7 @@ def read_smiles(path: Path, limit: int | None, max_heavy: int, seed: int) -> lis
         m = Chem.MolFromSmiles(smi)
         if m is None or m.GetNumHeavyAtoms() > max_heavy:
             continue
-        if any(
-            a.GetAtomicNum() not in ORGANIC and a.GetAtomicNum() != 0
-            for a in m.GetAtoms()
-        ):
+        if any(a.GetAtomicNum() not in ORGANIC and a.GetAtomicNum() != 0 for a in m.GetAtoms()):
             continue
         if any(a.GetAtomicNum() == 0 for a in m.GetAtoms()):
             continue
@@ -118,30 +115,22 @@ def read_smiles(path: Path, limit: int | None, max_heavy: int, seed: int) -> lis
     return keep
 
 
-def run_zchem(
-    zchem: str, args: list[str], smiles: list[str], columns: int
-) -> list[list[str]]:
+def run_zchem(zchem: str, args: list[str], smiles: list[str], columns: int) -> list[list[str]]:
     """Runs a zchem command over SMILES, one per line, and splits the lines."""
     with tempfile.NamedTemporaryFile("w", suffix=".smi", delete=False) as fh:
         fh.write("".join(f"{s}\n" for s in smiles))
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, *args, *DIALECT, tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
-        sys.exit(
-            f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
+        sys.exit(f"zchem {' '.join(args)} failed ({proc.returncode}):\n{proc.stderr[-2000:]}")
     lines = proc.stdout.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     if len(lines) != len(smiles):
-        sys.exit(
-            f"zchem {' '.join(args)} returned {len(lines)} lines for {len(smiles)} inputs"
-        )
+        sys.exit(f"zchem {' '.join(args)} returned {len(lines)} lines for {len(smiles)} inputs")
     rows = []
     for ln in lines:
         cols = ln.split("\t")
@@ -187,9 +176,7 @@ def rdkit_hash(mol: Chem.Mol, name: str) -> str:
 # -- part: hashes -----------------------------------------------------------
 
 
-def rdkit_order_dependent(
-    smi: str, name: str, nsuf: int | None, tries: int = 24
-) -> bool:
+def rdkit_order_dependent(smi: str, name: str, nsuf: int | None, tries: int = 24) -> bool:
     """Whether RDKit's own hash of the molecule changes when its SMILES is
     written in other atom orders (it does where a chirality tag outlives the
     replacement of a neighbour)."""
@@ -202,9 +189,7 @@ def rdkit_order_dependent(
     return False
 
 
-def part_hashes(
-    zchem: str, smiles: list[str], names: list[str], out: Path, stem: str
-) -> None:
+def part_hashes(zchem: str, smiles: list[str], names: list[str], out: Path, stem: str) -> None:
     funcs = [f for f in FUNCTIONS if f[0] in names]
     zrows = run_zchem(
         zchem,
@@ -244,16 +229,12 @@ def part_hashes(
     print("\n== per-function comparison (molecules where the hashes differ)")
     print("   rd_order: differ, but RDKit's own hash depends on the atom order")
     print("   dir_text: differ, v2 text with direction marks (lossy when read back)")
-    print(
-        f"{'function':28s}{'differ':>8s}{'rd_order':>10s}{'dir_text':>10s}"
-        f"{'unreadable':>12s}{'rdkit_err':>11s}"
-    )
+    print(f"{'function':28s}{'differ':>8s}{'rd_order':>10s}{'dir_text':>10s}{'unreadable':>12s}{'rdkit_err':>11s}")
     for name, _ in funcs:
         rows = mism[name]
         (out / f"{stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
         print(
-            f"{name:28s}{len(rows):8d}{rd_order[name]:10d}{dir_text[name]:10d}"
-            f"{unreadable[name]:12d}{rd_err[name]:11d}"
+            f"{name:28s}{len(rows):8d}{rd_order[name]:10d}{dir_text[name]:10d}{unreadable[name]:12d}{rd_err[name]:11d}"
         )
 
 
@@ -276,24 +257,17 @@ def protomers(mol: Chem.Mol) -> list[Chem.Mol]:
         for match in mol.GetSubstructMatches(q):
             rw = Chem.RWMol(mol)
             atom = rw.GetAtomWithIdx(match[-1] if kind == "deprotonate" else match[0])
-            atom.SetFormalCharge(
-                atom.GetFormalCharge() + (-1 if kind == "deprotonate" else 1)
-            )
+            atom.SetFormalCharge(atom.GetFormalCharge() + (-1 if kind == "deprotonate" else 1))
             atom.SetNoImplicit(False)
             atom.SetNumExplicitHs(0)
-            if (
-                Chem.SanitizeMol(rw, catchErrors=True)
-                != Chem.SanitizeFlags.SANITIZE_NONE
-            ):
+            if Chem.SanitizeMol(rw, catchErrors=True) != Chem.SanitizeFlags.SANITIZE_NONE:
                 continue
             out.append(rw.GetMol())
             break
     return out
 
 
-def make_variants(
-    smi: str, rng: random.Random, tautomers: bool
-) -> list[tuple[str, str]]:
+def make_variants(smi: str, rng: random.Random, tautomers: bool) -> list[tuple[str, str]]:
     """(kind, SMILES) variants of a molecule: other atom orders, other
     tautomers and protomers, other stereoisomers."""
     mol = Chem.MolFromSmiles(smi)
@@ -316,17 +290,13 @@ def make_variants(
         # And a tautomer of the protomer written another way round.
         out.append(("protomer_shuffle", Chem.MolToSmiles(p, doRandom=True)))
     with contextlib.suppress(Exception):
-        opts = StereoEnumerationOptions(
-            onlyUnassigned=False, maxIsomers=4, rand=rng.randint(0, 2**31), unique=True
-        )
+        opts = StereoEnumerationOptions(onlyUnassigned=False, maxIsomers=4, rand=rng.randint(0, 2**31), unique=True)
         for iso in EnumerateStereoisomers(mol, options=opts):
             out.append(("stereo", Chem.MolToSmiles(iso)))
     return out
 
 
-def build_pool(
-    smiles: list[str], n_variants: int, seed: int
-) -> list[tuple[int, str, str]]:
+def build_pool(smiles: list[str], n_variants: int, seed: int) -> list[tuple[int, str, str]]:
     """(origin index, kind, SMILES); kind 'orig' for the molecule itself."""
     rng = random.Random(seed)
     pool = [(i, "orig", s) for i, s in enumerate(smiles)]
@@ -342,9 +312,7 @@ def partition_diff(zkeys: list[str | None], rkeys: list[str | None]) -> list[int
     """Indices of the items whose class (set of items with the same key) is
     not the same set in the two partitions. Items with a None key in either
     are left out."""
-    idx = [
-        i for i in range(len(zkeys)) if zkeys[i] is not None and rkeys[i] is not None
-    ]
+    idx = [i for i in range(len(zkeys)) if zkeys[i] is not None and rkeys[i] is not None]
     zsize: dict[str, int] = defaultdict(int)
     rsize: dict[str, int] = defaultdict(int)
     both: dict[tuple[str, str], int] = defaultdict(int)
@@ -353,16 +321,11 @@ def partition_diff(zkeys: list[str | None], rkeys: list[str | None]) -> list[int
         rsize[rkeys[i]] += 1
         both[(zkeys[i], rkeys[i])] += 1
     return [
-        i
-        for i in idx
-        if both[(zkeys[i], rkeys[i])] != zsize[zkeys[i]]
-        or both[(zkeys[i], rkeys[i])] != rsize[rkeys[i]]
+        i for i in idx if both[(zkeys[i], rkeys[i])] != zsize[zkeys[i]] or both[(zkeys[i], rkeys[i])] != rsize[rkeys[i]]
     ]
 
 
-def unstable_origins(
-    pool: list[tuple[int, str, str]], keys: list[str | None], kinds: set[str]
-) -> set[int]:
+def unstable_origins(pool: list[tuple[int, str, str]], keys: list[str | None], kinds: set[str]) -> set[int]:
     """Origins whose variants of the given kinds (atom order only) do not
     all have the same key as the original."""
     first: dict[int, str | None] = {}
@@ -371,12 +334,7 @@ def unstable_origins(
         if kind == "orig":
             first[origin] = key
     for (origin, kind, _), key in zip(pool, keys):
-        if (
-            kind in kinds
-            and key is not None
-            and first.get(origin) is not None
-            and key != first[origin]
-        ):
+        if kind in kinds and key is not None and first.get(origin) is not None and key != first[origin]:
             bad.add(origin)
     return bad
 
@@ -400,16 +358,9 @@ def report_partition(
     origins = len({p[0] for p in pool})
     left_base = {pool[i][0] for i in (base or [])}
     print(f"\n== {title}: partition of {len(pool)} molecules ({origins} origins)")
-    print(
-        f"   {len(left_base)} origins left out: their canonical SMILES differ between the toolkits"
-    )
-    print(
-        "   rd_order: origins left out per function, RDKit's own hash depends on the atom order"
-    )
-    print(
-        f"{'function':28s}{'classes_z':>10s}{'classes_rd':>11s}{'rd_order':>10s}"
-        f"{'z_order':>9s}{'differ':>8s}"
-    )
+    print(f"   {len(left_base)} origins left out: their canonical SMILES differ between the toolkits")
+    print("   rd_order: origins left out per function, RDKit's own hash depends on the atom order")
+    print(f"{'function':28s}{'classes_z':>10s}{'classes_rd':>11s}{'rd_order':>10s}{'z_order':>9s}{'differ':>8s}")
     for name in names:
         zk, rk = zkeys[name], rkeys[name]
         rd_bad = unstable_origins(pool, rk, {"shuffle"})
@@ -421,19 +372,14 @@ def report_partition(
         zc = [zk[i] for i in keep]
         rc = [rk[i] for i in keep]
         diff = [keep[j] for j in partition_diff(zc, rc)]
-        rows = [
-            f"{pool[i][2]}\torigin={pool[i][0]}\t{pool[i][1]}\t{zk[i]}\t{rk[i]}"
-            for i in diff
-        ]
+        rows = [f"{pool[i][2]}\torigin={pool[i][0]}\t{pool[i][1]}\t{zk[i]}\t{rk[i]}" for i in diff]
         (out / f"{stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
         z_rows = [
             f"{pool[i][2]}\torigin={pool[i][0]}\t{pool[i][1]}\t{zk[i]}"
             for i in range(len(pool))
             if pool[i][0] in z_bad and pool[i][1] in ("orig", "shuffle")
         ]
-        (out / f"{stem}.{name}.z_order.tsv").write_text(
-            "".join(r + "\n" for r in z_rows)
-        )
+        (out / f"{stem}.{name}.z_order.tsv").write_text("".join(r + "\n" for r in z_rows))
         print(
             f"{name:28s}{len({k for k in zc if k is not None}):10d}"
             f"{len({k for k in rc if k is not None}):11d}{len(rd_bad):10d}"
@@ -529,18 +475,11 @@ def make_groups(mol: Chem.Mol, rng: random.Random) -> list[tuple[str, str]]:
     enhanced stereo groups: random groups of every kind, the same with the
     marks of the first AND/OR group inverted (the same registration), and in
     another atom order. The groups are written as a CXSMILES block."""
-    centers = [
-        c
-        for c, _ in Chem.FindMolChiralCenters(
-            mol, includeUnassigned=False, useLegacyImplementation=False
-        )
-    ]
+    centers = [c for c, _ in Chem.FindMolChiralCenters(mol, includeUnassigned=False, useLegacyImplementation=False)]
     if len(centers) < 2:
         return []
     smi = Chem.MolToSmiles(mol)
-    order = [
-        int(x) for x in mol.GetProp("_smilesAtomOutputOrder")[1:-1].split(",") if x
-    ]
+    order = [int(x) for x in mol.GetProp("_smilesAtomOutputOrder")[1:-1].split(",") if x]
     pos = {atom: i for i, atom in enumerate(order)}
     rng.shuffle(centers)
     rest, fields, k = list(centers), [], 0
@@ -564,11 +503,7 @@ def make_groups(mol: Chem.Mol, rng: random.Random) -> list[tuple[str, str]]:
         return []
     ps = Chem.SmilesWriteParams()
     out = [("groups", Chem.MolToCXSmiles(m, ps, CX))]
-    first = [
-        g
-        for g in m.GetStereoGroups()
-        if g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE
-    ]
+    first = [g for g in m.GetStereoGroups() if g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE]
     if first:
         inv = Chem.RWMol(m)
         for a in first[0].GetAtoms():
@@ -616,10 +551,7 @@ def part_reghash(
     zc = run_zchem(zchem, ["molhash", "--function", "CanonicalSmiles"], texts, 1)
     base_items = partition_diff(
         [normalize(r[0], 0) if m is not None else None for r, m in zip(zc, mols)],
-        [
-            normalize(rdkit_hash(m, "CanonicalSmiles"), 0) if m is not None else None
-            for m in mols
-        ],
+        [normalize(rdkit_hash(m, "CanonicalSmiles"), 0) if m is not None else None for m in mols],
     )
     for v2 in (False, True):
         tag = "v2" if v2 else "v1"
@@ -678,9 +610,7 @@ def zchem_json(zchem: str, args: list[str], text: str, suffix: str) -> str | Non
     return proc.stdout
 
 
-def part_json(
-    zchem: str, smiles: list[str], limit: int, seed: int, out: Path, stem: str
-) -> None:
+def part_json(zchem: str, smiles: list[str], limit: int, seed: int, out: Path, stem: str) -> None:
     """Both directions: RDKit's JSON through zchem and back to RDKit, and
     zchem's JSON (from SMILES, with and without coordinates) read by RDKit."""
     from rdkit.Chem import AllChem
@@ -784,9 +714,7 @@ def part_json(
                 stats["groups"] += 1
                 if Chem.MolToCXSmiles(before) != Chem.MolToCXSmiles(after):
                     stats["groups_differ"] += 1
-                    rows.append(
-                        f"{Chem.MolToCXSmiles(before)}\tgroups\t{Chem.MolToCXSmiles(after)}"
-                    )
+                    rows.append(f"{Chem.MolToCXSmiles(before)}\tgroups\t{Chem.MolToCXSmiles(after)}")
     (out / f"{stem}.json.tsv").write_text("".join(r + "\n" for r in rows))
     print(
         f"\n== json interchange ({len(mols)} molecules: {kinds.count('2d')} with 2D, {kinds.count('3d')} with 3D coordinates)"
@@ -795,9 +723,7 @@ def part_json(
         print(f"  {k:26s}{v:7d}")
 
 
-def check_json(
-    src: Chem.Mol, kind: str, back: Chem.Mol, stats: dict[str, int], rows: list[str]
-) -> None:
+def check_json(src: Chem.Mol, kind: str, back: Chem.Mol, stats: dict[str, int], rows: list[str]) -> None:
     """InChI of the molecule before and after, and the coordinates."""
     a, b = inchi(src), inchi(back)
     smi = Chem.MolToSmiles(Chem.RemoveHs(src))
@@ -824,15 +750,11 @@ def check_json(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--parts", default="hashes,partition,reghash,json")
     ap.add_argument("--limit", type=int, help="random subset of this many molecules")
-    ap.add_argument(
-        "--variants", type=int, default=3000, help="molecules that get variants"
-    )
+    ap.add_argument("--variants", type=int, default=3000, help="molecules that get variants")
     ap.add_argument("--json-limit", type=int, default=1500)
     ap.add_argument("--max-heavy", type=int, default=60)
     ap.add_argument("--functions", default="all")
@@ -842,11 +764,7 @@ def main() -> None:
     args = ap.parse_args()
 
     parts = set(args.parts.split(","))
-    names = (
-        [f[0] for f in FUNCTIONS]
-        if args.functions == "all"
-        else args.functions.split(",")
-    )
+    names = [f[0] for f in FUNCTIONS] if args.functions == "all" else args.functions.split(",")
     smiles = read_smiles(args.file, args.limit, args.max_heavy, args.seed)
     args.out.mkdir(parents=True, exist_ok=True)
     stem = args.file.stem

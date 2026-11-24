@@ -113,11 +113,7 @@ def rdkit_test_rxn_files(rdkit_src: Path | None) -> list[tuple[str, str]]:
         text=True,
         check=False,
     )
-    names = (
-        [n for n in res.stdout.split() if n.endswith(".rxn")]
-        if res.returncode == 0
-        else []
-    )
+    names = [n for n in res.stdout.split() if n.endswith(".rxn")] if res.returncode == 0 else []
     out = []
     for n in names:
         text = cr.read_source(rdkit_src, f"{TEST_DATA}/{n}")
@@ -142,7 +138,7 @@ def mapped_reaction_smiles(reactions, mols, per_reaction: int, seed: int) -> lis
             if not sets:
                 continue
             numbered = []
-            for k, m in enumerate(reactants):
+            for _k, m in enumerate(reactants):
                 m = Chem.Mol(m)
                 for a in m.GetAtoms():
                     a.SetAtomMapNum(0)
@@ -168,9 +164,7 @@ def mapped_reaction_smiles(reactions, mols, per_reaction: int, seed: int) -> lis
             if not ok:
                 continue
             text = (
-                ".".join(Chem.MolToSmiles(m) for m in numbered)
-                + ">>"
-                + ".".join(Chem.MolToSmiles(p) for p in products)
+                ".".join(Chem.MolToSmiles(m) for m in numbered) + ">>" + ".".join(Chem.MolToSmiles(p) for p in products)
             )
             out.append(text)
     return out
@@ -202,12 +196,9 @@ def template_key(mol) -> tuple:
         nbrs[j].append((bl, i))
     for _ in range(4):
         labels = [
-            str(hash((labels[i], tuple(sorted((bl, labels[j]) for bl, j in nbrs[i])))))
-            for i in range(len(labels))
+            str(hash((labels[i], tuple(sorted((bl, labels[j]) for bl, j in nbrs[i]))))) for i in range(len(labels))
         ]
-    chiral = sum(
-        1 for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
-    )
+    chiral = sum(1 for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED)
     return (tuple(sorted(labels)), mol.GetNumBonds(), chiral)
 
 
@@ -287,9 +278,7 @@ class Equivalence:
         if key not in self.cache:
             picks = []
             try:
-                picks = cr.choose_tuples(rxn, self.mols, self.per, self.seed)[
-                    : self.per
-                ]
+                picks = cr.choose_tuples(rxn, self.mols, self.per, self.seed)[: self.per]
             except Exception:
                 pass
             self.cache[key] = [[Chem.Mol(self.mols[i].mol) for i in p] for p in picks]
@@ -314,14 +303,10 @@ class Equivalence:
 # zchem
 
 
-def zchem_rxn(
-    zchem: str, args: list[str], text: str, tmp: Path
-) -> subprocess.CompletedProcess:
+def zchem_rxn(zchem: str, args: list[str], text: str, tmp: Path) -> subprocess.CompletedProcess:
     path = tmp / "input.txt"
     path.write_text(text)
-    return subprocess.run(
-        [zchem, "rxn", *args, str(path)], capture_output=True, text=True, check=False
-    )
+    return subprocess.run([zchem, "rxn", *args, str(path)], capture_output=True, text=True, check=False)
 
 
 def split_rdf(text: str) -> dict[int, str]:
@@ -354,11 +339,7 @@ class Tally:
 
     def add(self, column: str, example: str | None = None):
         self.c[column] += 1
-        if (
-            example is not None
-            and column not in ("same", "text")
-            and self.shown[column] < 3
-        ):
+        if example is not None and column not in ("same", "text") and self.shown[column] < 3:
             self.shown[column] += 1
             self.examples.append(f"{column}: {example}")
 
@@ -371,28 +352,18 @@ class Tally:
 IO_COLUMNS = ["same", "differ", "z_fail", "rd_fail", "rd_loss"]
 
 
-def io_text(
-    args, eq: Equivalence, reactions: list[str], use_smiles: bool, tmp: Path
-) -> Tally:
+def io_text(args, eq: Equivalence, reactions: list[str], use_smiles: bool, tmp: Path) -> Tally:
     tally = Tally("smiles" if use_smiles else "smarts")
     refs = []
     texts = []
     for sma in reactions:
-        rxn = (
-            R.ReactionFromSmarts(sma, useSmiles=use_smiles)
-            if use_smiles
-            else R.ReactionFromSmarts(sma)
-        )
+        rxn = R.ReactionFromSmarts(sma, useSmiles=use_smiles) if use_smiles else R.ReactionFromSmarts(sma)
         refs.append(rxn)
         texts.append(R.ReactionToSmiles(rxn) if use_smiles else R.ReactionToSmarts(rxn))
-    flag = (
-        ["convert", "--from", "smiles", "--to", "smiles"]
-        if use_smiles
-        else ["convert", "--to", "smarts"]
-    )
+    flag = ["convert", "--from", "smiles", "--to", "smiles"] if use_smiles else ["convert", "--to", "smarts"]
     res = zchem_rxn(args.zchem, flag, "".join(t + "\n" for t in texts), tmp)
     outs = res.stdout.split("\n")
-    for i, (ref, text) in enumerate(zip(refs, texts)):
+    for i, (_ref, text) in enumerate(zip(refs, texts)):
         out = outs[i] if i < len(outs) else ""
         if not out:
             tally.add("z_fail", text)
@@ -400,27 +371,17 @@ def io_text(
         if use_smiles and out == text:
             tally.add("text")
         try:
-            back = (
-                R.ReactionFromSmarts(out, useSmiles=use_smiles)
-                if use_smiles
-                else R.ReactionFromSmarts(out)
-            )
+            back = R.ReactionFromSmarts(out, useSmiles=use_smiles) if use_smiles else R.ReactionFromSmarts(out)
         except Exception:
             back = None
         if back is None:
             tally.add("rd_fail", f"{text} -> {out}")
             continue
-        ref2 = (
-            R.ReactionFromSmarts(text, useSmiles=use_smiles)
-            if use_smiles
-            else R.ReactionFromSmarts(text)
-        )
+        ref2 = R.ReactionFromSmarts(text, useSmiles=use_smiles) if use_smiles else R.ReactionFromSmarts(text)
         # The same canonical text is the same reaction; otherwise compare
         # templates and products (RDKit's stereo results can depend on
         # the atom order of the templates, which the text changes).
-        if (
-            use_smiles and R.ReactionToSmiles(back) == R.ReactionToSmiles(ref2)
-        ) or eq.same(ref2, back):
+        if (use_smiles and R.ReactionToSmiles(back) == R.ReactionToSmiles(ref2)) or eq.same(ref2, back):
             tally.add("same")
         else:
             tally.add("differ", f"{text} -> {out}")
@@ -510,10 +471,10 @@ def part_io(
         rxns.append(R.ReactionFromSmarts(smi, useSmiles=True))
         labels.append(smi)
     variants = [
-        ("rxn", "rdf", dict(separateAgents=False, forceV3000=False)),
-        ("rxn3000", "rdf3000", dict(separateAgents=False, forceV3000=True)),
-        ("rxn_sep", "rdf", dict(separateAgents=True, forceV3000=False)),
-        ("rxn3000_sep", "rdf3000", dict(separateAgents=True, forceV3000=True)),
+        ("rxn", "rdf", {"separateAgents": False, "forceV3000": False}),
+        ("rxn3000", "rdf3000", {"separateAgents": False, "forceV3000": True}),
+        ("rxn_sep", "rdf", {"separateAgents": True, "forceV3000": False}),
+        ("rxn3000_sep", "rdf3000", {"separateAgents": True, "forceV3000": True}),
     ]
     for name, to, kw in variants:
         extra = ["--separate-agents"] if kw["separateAgents"] else []
@@ -541,7 +502,7 @@ def part_io(
         blocks = [text for _, text in files]
         names = [n for n, _ in files]
         for to in ("rdf", "rdf3000"):
-            rewrite = dict(separateAgents=True, forceV3000=to == "rdf3000")
+            rewrite = {"separateAgents": True, "forceV3000": to == "rdf3000"}
             t = io_blocks(
                 args,
                 eq,
@@ -612,9 +573,7 @@ def aromatized_by_rdkit(sma: str, sanitized) -> bool:
     return False
 
 
-def util_ops(
-    args, eq: Equivalence, smarts_list: list[str], files, tmp: Path
-) -> list[Tally]:
+def util_ops(args, eq: Equivalence, smarts_list: list[str], files, tmp: Path) -> list[Tally]:
     tallies = []
     ops = [
         ("remove_unmapped", ["--remove-unmapped", "0.2"]),
@@ -624,9 +583,7 @@ def util_ops(
     ]
     for op, flags in ops:
         tally = Tally(op)
-        outs = zchem_lines(
-            args, ["convert", "--to", "smarts", *flags], smarts_list, tmp
-        )
+        outs = zchem_lines(args, ["convert", "--to", "smarts", *flags], smarts_list, tmp)
         for sma, out in zip(smarts_list, outs):
             try:
                 ref = modified(sma, op)
@@ -672,9 +629,7 @@ def util_ops(
             try:
                 rxn = R.ReactionFromRxnBlock(block)
                 R.SanitizeRxn(rxn)
-                ref = R.ReactionFromRxnBlock(
-                    R.ReactionToRxnBlock(rxn, separateAgents=True, forceV3000=True)
-                )
+                ref = R.ReactionFromRxnBlock(R.ReactionToRxnBlock(rxn, separateAgents=True, forceV3000=True))
             except Exception:
                 tally.add("rd_error", name)
                 continue
@@ -842,11 +797,7 @@ def util_side_chains(args, eq: Equivalence, reactions, tmp: Path) -> Tally:
                     side = R.ReduceProductToSideChains(p, True)
                     try:
                         Chem.SanitizeMol(side)
-                        parts.append(
-                            canon_any(Chem.MolToSmiles(side))
-                            if side.GetNumAtoms()
-                            else ""
-                        )
+                        parts.append(canon_any(Chem.MolToSmiles(side)) if side.GetNumAtoms() else "")
                     except Exception:
                         ok = False
                 items.append(tuple(parts))
@@ -857,9 +808,7 @@ def util_side_chains(args, eq: Equivalence, reactions, tmp: Path) -> Tally:
     outs = zchem_lines(args, ["side-chains", "--smiles-dialect", "rdkit"], lines, tmp)
     for line, exp, out in zip(lines, expected, outs):
         sets = re.findall(r"\{([^}]*)\}", out)
-        got = sorted(
-            tuple(canon_any(x) if x else "" for x in st.split("|")) for st in sets
-        )
+        got = sorted(tuple(canon_any(x) if x else "" for x in st.split("|")) for st in sets)
         if not sets and exp:
             tally.add("z_fail", line)
         elif got == exp:
@@ -927,9 +876,7 @@ def rdkit_fp(rxn, structural: bool, fp_type: str | None):
         )
     else:
         base = (True, 0.2, 1, 1, 4096) if structural else (True, 0.0, 10, 1, 2048)
-        params = R.ReactionFingerprintParams(
-            *base, getattr(R.FingerprintType, FP_TYPES[fp_type])
-        )
+        params = R.ReactionFingerprintParams(*base, getattr(R.FingerprintType, FP_TYPES[fp_type]))
         fp = (
             R.CreateStructuralFingerprintForReaction(rxn, params)
             if structural
@@ -940,9 +887,7 @@ def rdkit_fp(rxn, structural: bool, fp_type: str | None):
     return " ".join(f"{k}:{v}" for k, v in sorted(fp.GetNonzeroElements().items()))
 
 
-def part_fp(
-    args, reactions: list[str], smiles_list: list[str], files, tmp: Path
-) -> list[Tally]:
+def part_fp(args, reactions: list[str], smiles_list: list[str], files, tmp: Path) -> list[Tally]:
     variants = [
         ("difference", False, None),
         ("structural", True, None),
@@ -957,11 +902,7 @@ def part_fp(
     tallies = []
     for name, structural, fp_type in variants:
         tally = Tally("fp_" + name)
-        flags = (
-            ["fp"]
-            + (["--structural"] if structural else [])
-            + (["--fp-type", fp_type] if fp_type else [])
-        )
+        flags = ["fp"] + (["--structural"] if structural else []) + (["--fp-type", fp_type] if fp_type else [])
         for kind, texts in inputs:
             outs = zchem_lines(
                 args,
@@ -982,9 +923,7 @@ def part_fp(
                     tally.add("differ", f"{kind} {text}")
         if files:
             blocks = [t for _, t in files]
-            res = zchem_rxn(
-                args.zchem, flags + ["--from", "rdf"], make_rdf(blocks), tmp
-            )
+            res = zchem_rxn(args.zchem, flags + ["--from", "rdf"], make_rdf(blocks), tmp)
             outs = res.stdout.split("\n")
             for i, (fname, block) in enumerate(files):
                 try:
@@ -1032,11 +971,7 @@ def product_text(ps) -> str:
 
 
 def zchem_products(text: str) -> str:
-    return (
-        ".".join(x if x == "!" else (canonical_or(x)) for x in text.split("."))
-        if text
-        else ""
-    )
+    return ".".join(x if x == "!" else (canonical_or(x)) for x in text.split(".")) if text else ""
 
 
 def canonical_or(smi: str) -> str:
@@ -1076,9 +1011,7 @@ def write_list(tmp: Path, name: str, lst) -> Path:
     return path
 
 
-def zchem_enumerate(
-    args, sma: str, paths: list[Path], extra: list[str]
-) -> list[tuple[int, tuple, str]]:
+def zchem_enumerate(args, sma: str, paths: list[Path], extra: list[str]) -> list[tuple[int, tuple, str]]:
     res = subprocess.run(
         [
             args.zchem,
@@ -1130,11 +1063,7 @@ def part_enum(args, mols: list[cr.Molecule], tmp: Path) -> list[Tally]:
         rxn.Initialize()
         lists = building_blocks(rxn, mols, args.enum_size, args.seed, 3)
         kept = [
-            [
-                i
-                for i, m in enumerate(lst)
-                if m.HasSubstructMatch(templ, useChirality=True)
-            ]
+            [i for i, m in enumerate(lst) if m.HasSubstructMatch(templ, useChirality=True)]
             for lst, templ in zip(lists, rxn.GetReactants())
         ]
         # RDKit's random strategies crash on an empty list.
@@ -1143,21 +1072,12 @@ def part_enum(args, mols: list[cr.Molecule], tmp: Path) -> list[Tally]:
         paths = [write_list(tmp, f"bb{i}.smi", lst) for i, lst in enumerate(lists)]
         # Every combination (EnumerateLibraryFromReaction).
         rd_items = []
-        for prods, reactants in AC.EnumerateLibraryFromReaction(
-            rxn, lists, returnReactants=True
-        ):
-            picks = tuple(
-                next(i for i, m in enumerate(lst) if m is r)
-                for lst, r in zip(lists, reactants)
-            )
+        for prods, reactants in AC.EnumerateLibraryFromReaction(rxn, lists, returnReactants=True):
+            picks = tuple(next(i for i, m in enumerate(lst) if m is r) for lst, r in zip(lists, reactants))
             rd_items.append((picks, product_text(prods)))
-        expected = Counter(
-            zip([p for p, _ in rd_items], zc.run([t for _, t in rd_items], True))
-        )
+        expected = Counter(zip([p for p, _ in rd_items], zc.run([t for _, t in rd_items], True)))
         z_items = [(p, t) for _, p, t in zchem_enumerate(args, sma, paths, [])]
-        got = Counter(
-            zip([p for p, _ in z_items], zc.run([t for _, t in z_items], False))
-        )
+        got = Counter(zip([p for p, _ in z_items], zc.run([t for _, t in z_items], False)))
         if got == expected:
             t_all.add("same")
         else:
@@ -1179,9 +1099,7 @@ def part_enum(args, mols: list[cr.Molecule], tmp: Path) -> list[Tally]:
                 sets = lib.next()
                 pos = lib.GetPosition()
                 picks = tuple(k[p] for k, p in zip(kept, pos))
-                expected_steps.append(
-                    (picks, sorted(zc.run([product_text(ps) for ps in sets], True)))
-                )
+                expected_steps.append((picks, sorted(zc.run([product_text(ps) for ps in sets], True))))
             flag = strategy.replace("_", "-")
             out = zchem_enumerate(
                 args,
@@ -1230,9 +1148,7 @@ def part_run(
     for sma in smarts_list:
         try:
             r = R.ReactionFromSmarts(sma)
-            cases.append(
-                ("rxn", R.ReactionToRxnBlock(r), lambda b: R.ReactionFromRxnBlock(b))
-            )
+            cases.append(("rxn", R.ReactionToRxnBlock(r), lambda b: R.ReactionFromRxnBlock(b)))
         except Exception:
             pass
     for smi in smiles_list:
@@ -1309,9 +1225,7 @@ def part_run(
                 tally.add("rd_unspecified")
             elif g == exp:
                 tally.add("same")
-            elif g == sorted(exp_ok) or (
-                len(exp_ok) < len(exp) and set(exp_ok) <= set(g)
-            ):
+            elif g == sorted(exp_ok) or (len(exp_ok) < len(exp) and set(exp_ok) <= set(g)):
                 tally.add("rd_unsanitizable")
             elif sorted(map(strip_stereo, g)) == sorted(map(strip_stereo, exp)):
                 tally.add("stereo", f"{engine} | {line}")
@@ -1332,18 +1246,12 @@ def strip_stereo(smi: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("smiles", type=Path)
     parser.add_argument("--brief", action="store_true", help="only print the counts")
-    parser.add_argument(
-        "--limit", type=int, default=0, help="read at most N organic molecules"
-    )
+    parser.add_argument("--limit", type=int, default=0, help="read at most N organic molecules")
     parser.add_argument("--max-heavy", type=int, default=40)
-    parser.add_argument(
-        "--per-reaction", type=int, default=3, help="reactant tuples per reaction"
-    )
+    parser.add_argument("--per-reaction", type=int, default=3, help="reactant tuples per reaction")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--rdkit-src", type=Path, default=None)
     parser.add_argument(
@@ -1351,9 +1259,7 @@ def main() -> int:
         default="io,utils,fp,enum,run",
         help="comma-separated: io, utils, fp, enum, run",
     )
-    parser.add_argument(
-        "--enum-size", type=int, default=12, help="building blocks per list"
-    )
+    parser.add_argument("--enum-size", type=int, default=12, help="building blocks per list")
     parser.add_argument(
         "--enum-steps",
         type=int,
@@ -1386,20 +1292,13 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         if "io" in parts:
-            for t in part_io(
-                args, eq, [s for _, s in reactions], smiles_list, files, tmp
-            ):
+            for t in part_io(args, eq, [s for _, s in reactions], smiles_list, files, tmp):
                 cols = IO_COLUMNS + (["text"] if t.name == "smiles" else [])
                 print(t.line(cols))
                 if not args.brief:
                     for e in t.examples:
                         print("   ", e)
-                ok = (
-                    ok
-                    and t.c["differ"] == 0
-                    and t.c["z_fail"] == 0
-                    and t.c["rd_fail"] == 0
-                )
+                ok = ok and t.c["differ"] == 0 and t.c["z_fail"] == 0 and t.c["rd_fail"] == 0
         if "fp" in parts:
             for t in part_fp(args, [s for _, s in reactions], smiles_list, files, tmp):
                 print(t.line(["same", "differ", "rd_error"]))
@@ -1409,9 +1308,7 @@ def main() -> int:
                 if t.name in ("fp_difference", "fp_structural"):
                     ok = ok and t.c["differ"] == 0
         if "run" in parts:
-            for t in part_run(
-                args, eq, [s for _, s in reactions], smiles_list, files, tmp
-            ):
+            for t in part_run(args, eq, [s for _, s in reactions], smiles_list, files, tmp):
                 print(t.line(["same", "differ", "stereo"]))
                 if not args.brief:
                     for e in t.examples:
@@ -1425,20 +1322,11 @@ def main() -> int:
                 ok = ok and t.c["differ"] == 0 and t.c["order"] == 0
         if "utils" in parts:
             for t in part_utils(args, eq, reactions, files, tmp):
-                print(
-                    t.line(
-                        ["same", "differ", "z_fail", "rd_fail", "rd_error", "rd_loss"]
-                    )
-                )
+                print(t.line(["same", "differ", "z_fail", "rd_fail", "rd_error", "rd_loss"]))
                 if not args.brief:
                     for e in t.examples:
                         print("   ", e)
-                ok = (
-                    ok
-                    and t.c["differ"] == 0
-                    and t.c["z_fail"] == 0
-                    and t.c["rd_fail"] == 0
-                )
+                ok = ok and t.c["differ"] == 0 and t.c["z_fail"] == 0 and t.c["rd_fail"] == 0
     return 0 if ok else 1
 
 

@@ -82,9 +82,7 @@ def inchi_of_smiles(smiles: str) -> str | None:
     return inchi(Chem.MolFromSmiles(smiles))
 
 
-def run(
-    zchem: str, args: list[str], text: str, check: bool = False
-) -> tuple[int, str, str]:
+def run(zchem: str, args: list[str], text: str, check: bool = False) -> tuple[int, str, str]:
     p = subprocess.run([zchem, *args], input=text, capture_output=True, text=True)
     return p.returncode, p.stdout, p.stderr
 
@@ -146,9 +144,7 @@ def rd_inchi(mol: Chem.Mol | None) -> str | None:
     return inchi(mol)
 
 
-def zchem_smiles(
-    zchem: str, fmt: str, flavor: int, lines: list[str]
-) -> list[str | None]:
+def zchem_smiles(zchem: str, fmt: str, flavor: int, lines: list[str]) -> list[str | None]:
     """zchem's SMILES for each record, None where it failed (one run per
     record when the batch loses lines)."""
     args = ["convert", "--in", fmt, "--out", "smi", "--flavor", str(flavor)]
@@ -164,9 +160,7 @@ def zchem_smiles(
     return result
 
 
-def zchem_roundtrip(
-    zchem: str, fmt: str, flavor: int, lines: list[str]
-) -> list[str | None]:
+def zchem_roundtrip(zchem: str, fmt: str, flavor: int, lines: list[str]) -> list[str | None]:
     args = ["convert", "--in", fmt, "--out", fmt, "--flavor", str(flavor)]
     result: list[str | None] = []
     for line in lines:
@@ -267,12 +261,7 @@ def random_helm(rng: random.Random) -> tuple[str, bool]:
         chains.append(body)
     helm = "|".join(f"PEPTIDE{i + 1}{{{c}}}" for i, c in enumerate(chains))
     conns = []
-    if (
-        n_chains == 1
-        and kind < 0.3
-        and "[am]" not in chains[0]
-        and "[ac]" not in chains[0]
-    ):
+    if n_chains == 1 and kind < 0.3 and "[am]" not in chains[0] and "[ac]" not in chains[0]:
         # cyclic: bond from the N of the first to the C of the last
         n = chains[0].count(".") + 1
         conns.append(f"PEPTIDE1,PEPTIDE1,1:R1-{n}:R2")
@@ -290,17 +279,13 @@ def sequences(args: argparse.Namespace, rep: Report) -> None:
     zchem = args.zchem
     n = args.n_seq
     # flavor 0: upper case residues
-    peps = [
-        "".join(rng.choice(AA) for _ in range(rng.randint(1, 30))) for _ in range(n)
-    ]
+    peps = ["".join(rng.choice(AA) for _ in range(rng.randint(1, 30))) for _ in range(n)]
     check_seq(rep, zchem, "seq", 0, peps)
     # flavor 1: lower case D residues ('g' reads as glycine and writes 'G')
     mixed = []
     for _ in range(n):
         s = "".join(rng.choice(AA) for _ in range(rng.randint(1, 30)))
-        mixed.append(
-            "".join(c.lower() if (rng.random() < 0.3 and c != "G") else c for c in s)
-        )
+        mixed.append("".join(c.lower() if (rng.random() < 0.3 and c != "G") else c for c in s))
     check_seq(rep, zchem, "seq", 1, mixed)
     # FASTA
     fasta = [f">p{i}\n{p}\n" for i, p in enumerate(peps[: max(1, n // 4)])]
@@ -316,10 +301,7 @@ def sequences(args: argparse.Namespace, rep: Report) -> None:
     # D residues the writer cannot name (D-Ile, D-Thr): reading only
     d_only = [
         "PEPTIDE1{"
-        + ".".join(
-            rng.choice(["A", "[dI]", "[dT]", "G", "[Abu]", "[Sar]", "[Glp]"])
-            for _ in range(rng.randint(2, 6))
-        )
+        + ".".join(rng.choice(["A", "[dI]", "[dT]", "G", "[Abu]", "[Sar]", "[Glp]"]) for _ in range(rng.randint(2, 6)))
         + "}$$$$"
         for _ in range(max(10, n // 10))
     ]
@@ -327,10 +309,7 @@ def sequences(args: argparse.Namespace, rep: Report) -> None:
     # nucleic acids: RNA 2-5, DNA 6-9
     for flavor in range(2, 10):
         alpha = "ACGU" if flavor < 6 else "ACGT"
-        nas = [
-            "".join(rng.choice(alpha) for _ in range(rng.randint(1, 12)))
-            for _ in range(max(10, n // 10))
-        ]
+        nas = ["".join(rng.choice(alpha) for _ in range(rng.randint(1, 12))) for _ in range(max(10, n // 10))]
         check_seq(rep, zchem, "seq", flavor, nas)
     # nucleic acids in HELM
     for dna in (False, True):
@@ -374,10 +353,7 @@ def mrv_input_molecules(path: Path, sample: int, seed: int) -> list[str]:
         mol = Chem.MolFromSmiles(smi)
         if mol is None or mol.GetNumAtoms() < 2 or mol.GetNumAtoms() > 50:
             continue
-        if any(
-            a.GetAtomicNum() not in allowed or a.GetNumRadicalElectrons()
-            for a in mol.GetAtoms()
-        ):
+        if any(a.GetAtomicNum() not in allowed or a.GetNumRadicalElectrons() for a in mol.GetAtoms()):
             continue
         if len(Chem.GetMolFrags(mol)) > 1:
             continue
@@ -511,17 +487,11 @@ def cdxml_section(args: argparse.Namespace, rep: Report) -> None:
         if len(zs) != len(ref_inchis):
             rep.add("count", f"{f.name}: zchem {len(zs)} rdkit {len(ref_inchis)}")
             continue
-        bad = [
-            i for i, (z, r) in enumerate(zip(zs, ref_inchis)) if inchi_of_smiles(z) != r
-        ]
+        bad = [i for i, (z, r) in enumerate(zip(zs, ref_inchis)) if inchi_of_smiles(z) != r]
         if bad:
             # Without the stereo layers: a difference in the graph or the
             # hydrogens, not only in the stereo.
-            graph = [
-                i
-                for i in bad
-                if strip_stereo(inchi_of_smiles(zs[i])) != strip_stereo(ref_inchis[i])
-            ]
+            graph = [i for i in bad if strip_stereo(inchi_of_smiles(zs[i])) != strip_stereo(ref_inchis[i])]
             rep.add(
                 "differ_graph" if graph else "differ_stereo",
                 f"{f.name}: molecules {bad} (graph {graph})",
@@ -535,14 +505,10 @@ def cdxml_section(args: argparse.Namespace, rep: Report) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="cdxml,mrv,seq")
     ap.add_argument("--zchem", default=str(ROOT / "zig-out/bin/zchem"))
-    ap.add_argument(
-        "--rdkit-src", default=str(Path.home() / "ghq/github.com/rdkit/rdkit")
-    )
+    ap.add_argument("--rdkit-src", default=str(Path.home() / "ghq/github.com/rdkit/rdkit"))
     ap.add_argument("--input", default=str(ROOT / "work/ccd_openeye.smi"))
     ap.add_argument("--sample", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=1)

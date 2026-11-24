@@ -130,9 +130,7 @@ def embed(smiles: str, seed: int) -> str | None:
     return Chem.MolToMolBlock(mol)
 
 
-def reread_energy(
-    smiles: str, block: str, variant: str, interfrag: bool
-) -> float | None:
+def reread_energy(smiles: str, block: str, variant: str, interfrag: bool) -> float | None:
     """RDKit's MMFF energy of the molecule as read from SMILES (hydrogens
     added, so in the atom order of the block) at the block's coordinates."""
     mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
@@ -144,9 +142,7 @@ def reread_energy(
     props = ffh.MMFFGetMoleculeProperties(mol, mmffVariant=VARIANT_NAMES[variant])
     if props is None:
         return None
-    ff = ffh.MMFFGetMoleculeForceField(
-        mol, props, ignoreInterfragInteractions=not interfrag
-    )
+    ff = ffh.MMFFGetMoleculeForceField(mol, props, ignoreInterfragInteractions=not interfrag)
     return ff.CalcEnergy()
 
 
@@ -202,24 +198,18 @@ def reference(block: str, variant: str, interfrag: bool, opt_iters: int) -> dict
         "types": [props.GetMMFFAtomType(i) for i in range(mol.GetNumAtoms())],
         "charges": [props.GetMMFFPartialCharge(i) for i in range(mol.GetNumAtoms())],
     }
-    ff = ffh.MMFFGetMoleculeForceField(
-        mol, props, ignoreInterfragInteractions=not interfrag
-    )
+    ff = ffh.MMFFGetMoleculeForceField(mol, props, ignoreInterfragInteractions=not interfrag)
     out["total"] = ff.CalcEnergy()
     for term in TERMS:
         p = ffh.MMFFGetMoleculeProperties(mol, mmffVariant=VARIANT_NAMES[variant])
         for other in TERMS:
             getattr(p, SETTERS[other])(other == term)
-        f = ffh.MMFFGetMoleculeForceField(
-            mol, p, ignoreInterfragInteractions=not interfrag
-        )
+        f = ffh.MMFFGetMoleculeForceField(mol, p, ignoreInterfragInteractions=not interfrag)
         out[term] = f.CalcEnergy()
     if opt_iters > 0:
         m = Chem.Mol(mol)
         p = ffh.MMFFGetMoleculeProperties(m, mmffVariant=VARIANT_NAMES[variant])
-        f = ffh.MMFFGetMoleculeForceField(
-            m, p, ignoreInterfragInteractions=not interfrag
-        )
+        f = ffh.MMFFGetMoleculeForceField(m, p, ignoreInterfragInteractions=not interfrag)
         status = f.Minimize(maxIts=opt_iters)
         out["optimized"] = f.CalcEnergy()
         out["opt_converged"] = status == 0
@@ -227,9 +217,7 @@ def reference(block: str, variant: str, interfrag: bool, opt_iters: int) -> dict
 
 
 def run(cmd: list[str], stdin: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd, input=stdin, capture_output=True, text=True, timeout=7200
-    )
+    return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=7200)
 
 
 def parse_table(text: str) -> list[dict | None]:
@@ -274,7 +262,7 @@ def parse_log(path: Path) -> dict[str, dict]:
     }
     out: dict[str, dict] = {}
     for record in path.read_text().split("****"):
-        lines = [ln for ln in record.splitlines()]
+        lines = list(record.splitlines())
         stripped = [ln.strip() for ln in lines if ln.strip()]
         if not stripped:
             continue
@@ -303,12 +291,8 @@ def differs(a: float, b: float, tol: float) -> bool:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("smi", nargs="?", type=Path)
-    ap.add_argument(
-        "--sdf", type=Path, help="compare the records of this SD file as they are"
-    )
-    ap.add_argument(
-        "--log", type=Path, help="reference log of the MMFF94 validation suite"
-    )
+    ap.add_argument("--sdf", type=Path, help="compare the records of this SD file as they are")
+    ap.add_argument("--log", type=Path, help="reference log of the MMFF94 validation suite")
     ap.add_argument("--sample", type=int, default=3000)
     ap.add_argument("--max-heavy", type=int, default=50)
     ap.add_argument("--seed", type=int, default=20261124)
@@ -345,9 +329,7 @@ def main() -> None:
             names.append(block.split("\n", 1)[0].strip())
             blocks.append(block)
     elif args.smi:
-        for n, (smiles, name) in enumerate(
-            choose(args.smi, args.sample, args.max_heavy, args.seed)
-        ):
+        for n, (smiles, _name) in enumerate(choose(args.smi, args.sample, args.max_heavy, args.seed)):
             block = embed(smiles, args.seed)
             if block is None:
                 continue
@@ -370,14 +352,10 @@ def main() -> None:
         res = run(cmd, sdf_text)
         rows = parse_table(res.stdout)
         if len(rows) != len(blocks):
-            sys.exit(
-                f"zchem mmff: {len(rows)} rows for {len(blocks)} records\n{res.stderr[-2000:]}"
-            )
+            sys.exit(f"zchem mmff: {len(rows)} rows for {len(blocks)} records\n{res.stderr[-2000:]}")
         opt_rows: list = [None] * len(blocks)
         if args.optimize > 0:
-            ores = run(
-                [*cmd, "--optimize", "--max-iters", str(args.optimize)], sdf_text
-            )
+            ores = run([*cmd, "--optimize", "--max-iters", str(args.optimize)], sdf_text)
             parsed = parse_optimized(ores.stdout)
             # Records zchem cannot optimize are left out of its output.
             k = 0
@@ -409,9 +387,7 @@ def main() -> None:
             e = reread_energy(smiles_of[name], block, variant, interfrag)
             if e is not None and differs(e, ref["total"], 1e-3):
                 reread.add(name)
-        counts["rdkit_reread"] = sorted(
-            reread, key=lambda x: int(x) if x.isdigit() else 0
-        )
+        counts["rdkit_reread"] = sorted(reread, key=lambda x: int(x) if x.isdigit() else 0)
         kekule: dict[str, bool] = {}
         for name, ref, row in zip(names, refs, rows):
             if log is not None and name in log and row is not None:
@@ -427,11 +403,7 @@ def main() -> None:
                 continue
             n_compared += 1
             if row["types"] != ref["types"]:
-                diff = [
-                    f"{i}:{a}/{b}"
-                    for i, (a, b) in enumerate(zip(row["types"], ref["types"]))
-                    if a != b
-                ]
+                diff = [f"{i}:{a}/{b}" for i, (a, b) in enumerate(zip(row["types"], ref["types"])) if a != b]
                 counts["types"].append(f"{name}\t{' '.join(diff)}")
             if len(row["charges"]) == len(ref["charges"]):
                 worst = max(
@@ -449,14 +421,10 @@ def main() -> None:
                     continue
                 energy, converged = opt
                 if not converged or not ref["opt_converged"]:
-                    counts["not_converged"].append(
-                        f"{name}\t{int(converged)}\t{int(ref['opt_converged'])}"
-                    )
+                    counts["not_converged"].append(f"{name}\t{int(converged)}\t{int(ref['opt_converged'])}")
                     continue
                 if differs(energy, ref["optimized"], args.opt_tol):
-                    counts["optimized"].append(
-                        f"{name}\t{energy:.6f}\t{ref['optimized']:.6f}"
-                    )
+                    counts["optimized"].append(f"{name}\t{energy:.6f}\t{ref['optimized']:.6f}")
 
         block_of = dict(zip(names, blocks))
         print(f"{variant}: {len(blocks)} molecules, {n_compared} compared")

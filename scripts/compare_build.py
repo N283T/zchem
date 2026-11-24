@@ -131,14 +131,10 @@ def shuffled(smiles: str, rng: random.Random) -> str:
 
 
 def run(zchem: str, args: list[str], path: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [zchem, *args, *DIALECT, path], capture_output=True, text=True, check=False
-    )
+    return subprocess.run([zchem, *args, *DIALECT, path], capture_output=True, text=True, check=False)
 
 
-def run_text(
-    zchem: str, args: list[str], lines: list[str]
-) -> subprocess.CompletedProcess:
+def run_text(zchem: str, args: list[str], lines: list[str]) -> subprocess.CompletedProcess:
     with tempfile.NamedTemporaryFile("w", suffix=".smi", delete=False) as fh:
         fh.write("".join(f"{s}\n" for s in lines))
         tmp = fh.name
@@ -165,9 +161,7 @@ def build_group(job):
     mols = [Chem.MolFromSmiles(f) for f in frags]
     if any(m is None for m in mols):
         return ("skip", ".".join(smiles), None, None, None)
-    gen = BRICS.BRICSBuild(
-        mols, onlyCompleteMols=not partial, scrambleReagents=False, maxDepth=depth
-    )
+    gen = BRICS.BRICSBuild(mols, onlyCompleteMols=not partial, scrambleReagents=False, maxDepth=depth)
     try:
         rd = list(itertools.islice(gen, CAP + 1))
     except Exception:  # noqa: BLE001
@@ -199,7 +193,7 @@ def item_brics_build(smiles, depth, partial, args, pool):
     jobs = []
     pool_smiles = list(smiles)
     n_groups = max(1, len(pool_smiles) // 3)
-    for k in range(n_groups):
+    for _k in range(n_groups):
         size = rng.choice([2, 3, 4])
         group = rng.sample(pool_smiles, size)
         jobs.append((group, depth, partial, rng.randrange(1 << 30), args.zchem))
@@ -226,9 +220,7 @@ def item_brics_build(smiles, depth, partial, args, pool):
                 differ += 1
                 only_z = sorted(set(got) - set(want))
                 only_r = sorted(set(want) - set(got))
-                rows.append(
-                    f"{key}\t{' '.join(only_z)}\t{' '.join(only_r)}\t{' '.join(frags)}"
-                )
+                rows.append(f"{key}\t{' '.join(only_z)}\t{' '.join(only_r)}\t{' '.join(frags)}")
     return (
         f"{compared:9d}{differ:8d}{z_fail:8d}{rd_fail:8d}{order_dep:10d}  capped {capped} skipped {skipped}",
         rows,
@@ -424,9 +416,7 @@ def run_enumerate(zchem: str, blocks: list[str]):
             fh.write("$$$$\n")
         tmp = fh.name
     try:
-        proc = subprocess.run(
-            [zchem, "enumerate", tmp], capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run([zchem, "enumerate", tmp], capture_output=True, text=True, check=False)
     finally:
         Path(tmp).unlink()
     if proc.returncode not in (0, 2):
@@ -512,10 +502,7 @@ def generated_block(smi: str, kind: str, rng: random.Random):
         ring = rng.choice(rings)
         # Carbons with a hydrogen to give up.
         free = [
-            i
-            for i in ring
-            if mol.GetAtomWithIdx(i).GetAtomicNum() == 6
-            and mol.GetAtomWithIdx(i).GetTotalNumHs() > 0
+            i for i in ring if mol.GetAtomWithIdx(i).GetAtomicNum() == 6 and mol.GetAtomWithIdx(i).GetTotalNumHs() > 0
         ]
         if len(free) < 2:
             return None
@@ -528,9 +515,7 @@ def generated_block(smi: str, kind: str, rng: random.Random):
         want = f"M  V30 {rw.GetNumBonds()} 1 {x + 1} {d + 1}"
         for i, ln in enumerate(lines):
             if ln.startswith(want):
-                lines[i] += (
-                    f" ENDPTS=({len(ends)} {' '.join(str(e + 1) for e in ends)}) ATTACH=ANY"
-                )
+                lines[i] += f" ENDPTS=({len(ends)} {' '.join(str(e + 1) for e in ends)}) ATTACH=ANY"
                 return "\n".join(lines)
         return None
     ring_ok = kind == "link"
@@ -574,9 +559,7 @@ def generated_block(smi: str, kind: str, rng: random.Random):
     if len(cross) != 2:
         return None
     bonds = cross
-    label = rng.choice(
-        ["", " LABEL=2", " LABEL=3", ' LABEL="1-3"', " LABEL=n", " LABEL=2-4"]
-    )
+    label = rng.choice(["", " LABEL=2", " LABEL=3", ' LABEL="1-3"', " LABEL=n", " LABEL=2-4"])
     connect = "HH" if kind == "sruhh" else "HT"
     counts = next(i for i, ln in enumerate(lines) if ln.startswith("M  V30 COUNTS"))
     p = lines[counts].split(" ")
@@ -599,9 +582,7 @@ def item_enumerate(item, args, smiles=()):
     names: list[str] = []
     if item == "enumerate_files":
         src = args.rdkit_src / "Code/GraphMol/MolEnumerator/enumerator_catch.cpp"
-        for k, b in enumerate(
-            re.findall(r'R"CTAB\((.*?)\)CTAB"', src.read_text(), re.S)
-        ):
+        for k, b in enumerate(re.findall(r'R"CTAB\((.*?)\)CTAB"', src.read_text(), re.S)):
             blocks.append(b)
             names.append(f"enumerator_catch#{k}")
     else:
@@ -652,16 +633,10 @@ def item_enumerate(item, args, smiles=()):
             differ += 1
             only_z = sorted(set(got[i]) - set(w))
             only_r = sorted(set(w) - set(got[i]))
-            rows.append(
-                f"{name}\t{len(got[i])}/{len(w)}\t{' '.join(only_z)}\t{' '.join(only_r)}"
-            )
+            rows.append(f"{name}\t{len(got[i])}/{len(w)}\t{' '.join(only_z)}\t{' '.join(only_r)}")
     return (
         f"{compared:9d}{differ:8d}{z_fail:8d}{rd_fail:8d}{order_dep:10d}  molecules {produced}"
-        + (
-            f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})"
-            if item == "enumerate_gen"
-            else ""
-        ),
+        + (f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})" if item == "enumerate_gen" else ""),
         rows,
     )
 
@@ -675,11 +650,7 @@ def cx_from_block(block: str):
     if mol is None:
         return None
     Chem.MolToSmiles(mol, canonical=False)  # sets _smilesAtomOutputOrder
-    order = [
-        int(x)
-        for x in mol.GetProp("_smilesAtomOutputOrder").strip("[]").split(",")
-        if x
-    ]
+    order = [int(x) for x in mol.GetProp("_smilesAtomOutputOrder").strip("[]").split(",") if x]
     cx = Chem.MolToCXSmiles(mol, canonical=False)
     pos = {a: i for i, a in enumerate(order)}
     extra = []
@@ -687,14 +658,10 @@ def cx_from_block(block: str):
         if not b.HasProp("_MolFileBondEndPts"):
             continue
         ends = b.GetProp("_MolFileBondEndPts").strip("()").split()[1:]
-        dummy = (
-            b.GetBeginAtom() if b.GetBeginAtom().GetAtomicNum() == 0 else b.GetEndAtom()
-        )
+        dummy = b.GetBeginAtom() if b.GetBeginAtom().GetAtomicNum() == 0 else b.GetEndAtom()
         if dummy.GetDegree() != 1:
             return None
-        extra.append(
-            f"{pos[dummy.GetIdx()]}:" + ".".join(str(pos[int(e) - 1]) for e in ends)
-        )
+        extra.append(f"{pos[dummy.GetIdx()]}:" + ".".join(str(pos[int(e) - 1]) for e in ends))
     if extra:
         field = "m:" + ",".join(extra)
         if cx.endswith("|"):
@@ -839,24 +806,16 @@ def item_enumerate_cx(item, args, smiles=()):
             differ += 1
             only_z = sorted(set(got[i]) - set(w))
             only_r = sorted(set(w) - set(got[i]))
-            rows.append(
-                f"{name}\t{len(got[i])}/{len(w)}\t{lines[i]}\t{' '.join(only_z)}\t{' '.join(only_r)}"
-            )
+            rows.append(f"{name}\t{len(got[i])}/{len(w)}\t{lines[i]}\t{' '.join(only_z)}\t{' '.join(only_r)}")
     return (
         f"{compared:9d}{differ:8d}{z_fail:8d}{rd_fail:8d}{0:10d}  molecules {produced}"
-        + (
-            f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})"
-            if item == "enumerate_cx_gen"
-            else ""
-        ),
+        + (f" ({', '.join(f'{k} {v}' for k, v in sorted(kinds_seen.items()))})" if item == "enumerate_cx_gen" else ""),
         rows,
     )
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--sample", type=int, default=300)
     ap.add_argument("--seed", type=int, default=1)
@@ -864,9 +823,7 @@ def main() -> None:
     ap.add_argument("--max-atoms", type=int, default=40)
     ap.add_argument("--jobs", type=int, default=max(1, multiprocessing.cpu_count() - 2))
     ap.add_argument("--zchem", default=ZCHEM)
-    ap.add_argument(
-        "--rdkit-src", type=Path, default=Path.home() / "ghq/github.com/rdkit/rdkit"
-    )
+    ap.add_argument("--rdkit-src", type=Path, default=Path.home() / "ghq/github.com/rdkit/rdkit")
     ap.add_argument("--out", type=Path, default=Path("work/compare"))
     args = ap.parse_args()
     items = [i for i in args.items.split(",") if i]
@@ -886,28 +843,20 @@ def main() -> None:
 
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"file        {args.file}")
-    print(
-        f"molecules   {len(read)}  ({selected} organic, up to {args.max_atoms} heavy atoms; {len(smiles)} sampled)"
-    )
-    print(
-        f"{'item':20s}{'compared':>9s}{'differ':>8s}{'z_fail':>8s}{'rd_fail':>8s}{'order_dep':>10s}"
-    )
+    print(f"molecules   {len(read)}  ({selected} organic, up to {args.max_atoms} heavy atoms; {len(smiles)} sampled)")
+    print(f"{'item':20s}{'compared':>9s}{'differ':>8s}{'z_fail':>8s}{'rd_fail':>8s}{'order_dep':>10s}")
     with multiprocessing.Pool(args.jobs) as pool:
         for item in items:
             if item.startswith("brics_build"):
                 depth = 2 if item == "brics_build2" else 1
-                summary, rows = item_brics_build(
-                    smiles, depth, item == "brics_build_partial", args, pool
-                )
+                summary, rows = item_brics_build(smiles, depth, item == "brics_build_partial", args, pool)
             elif item.startswith("molzip"):
                 summary, rows = item_molzip(smiles, item.split("_")[1], args, pool)
             elif item.startswith("enumerate_cx"):
                 summary, rows = item_enumerate_cx(item, args, smiles)
             else:
                 summary, rows = item_enumerate(item, args, smiles)
-            (args.out / f"{args.file.stem}.{item}.tsv").write_text(
-                "".join(r + "\n" for r in rows)
-            )
+            (args.out / f"{args.file.stem}.{item}.tsv").write_text("".join(r + "\n" for r in rows))
             print(f"{item:20s}{summary}")
     print(f"details     {args.out}/{args.file.stem}.ITEM.tsv")
 

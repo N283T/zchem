@@ -1086,7 +1086,7 @@ def compare_normalizer(args, mols, tmp: Path, out_dir: Path, stem: str) -> bool:
             pending.append((smi, z, zc or "?" + z, rd))
     if pending:
         differently = reads_differently(args.zchem, [p[1] for p in pending], tmp)
-        for (smi, z, zc, rd), dialect in zip(pending, differently):
+        for (smi, _z, zc, rd), dialect in zip(pending, differently):
             if dialect:
                 kind = "dialect"
             elif without_stereo(zc) == without_stereo(rd):
