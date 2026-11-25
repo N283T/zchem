@@ -378,9 +378,16 @@ pub const TautomerEnumerator = struct {
         @memset(state.modified_bonds, false);
         var status: Status = .completed;
 
+        // The matches of a transform are applied in the canonical order of
+        // their atoms: each product loses its stereo at the atoms modified
+        // so far, which decides its key, so the order of the table and the
+        // point where a truncated enumeration stops.
+        var canonical_rank: []u32 = &.{};
+        defer allocator.free(canonical_rank);
         {
             var first = try mol.clone(allocator);
             errdefer first.deinit();
+            canonical_rank = try canon.rankAtoms(allocator, &first, try first.ringInfo(), .{});
             const smiles = try keyOf(allocator, &first);
             errdefer allocator.free(smiles);
             try state.entries.append(allocator, .{ .smiles = smiles, .mol = first, .modified_atoms = 0, .modified_bonds = 0 });
@@ -425,7 +432,10 @@ pub const TautomerEnumerator = struct {
                         if (matches.len() == 0) continue;
                         if (!matched) n_transforms += 1;
                         matched = true;
-                        for (0..matches.len()) |m| {
+                        const order = try scratch.alloc(usize, matches.len());
+                        for (order, 0..) |*o, k| o.* = k;
+                        std.mem.sort(usize, order, MatchOrder{ .matches = &matches, .rank = canonical_rank }, MatchOrder.lessThan);
+                        for (order) |m| {
                             if (n_transforms >= self.options.max_transforms) {
                                 status = .max_transforms_reached;
                                 bail_out = true;
@@ -506,6 +516,19 @@ pub const TautomerEnumerator = struct {
             .modified_bonds = modified_bonds,
         };
     }
+
+    const MatchOrder = struct {
+        matches: *const substructure.MatchList,
+        rank: []const u32,
+        fn lessThan(ctx: MatchOrder, a: usize, b: usize) bool {
+            const ma = ctx.matches.get(a);
+            const mb = ctx.matches.get(b);
+            for (ma, mb) |x, y| {
+                if (ctx.rank[x] != ctx.rank[y]) return ctx.rank[x] < ctx.rank[y];
+            }
+            return false;
+        }
+    };
 
     /// One transform at one match of the tautomer at `index`; the product
     /// goes into the table if it is new. The product is made in `scratch`
@@ -1102,6 +1125,32 @@ test "tautomer enumeration" {
     try expectSet(&te, "N=C(O)C", &.{ "C=C(N)O", "CC(=N)O", "CC(N)=O" });
     try expectSet(&te, "Oc1ccccn1", &.{ "O=c1cccc[nH]1", "Oc1ccccn1", "O=C1CC=CC=N1" });
     try expectSet(&te, "CCO", &.{"CCO"});
+}
+
+test "a truncated enumeration does not depend on atom order" {
+    // GG4: with stereo marks, the products made first decide which atoms
+    // count as modified for the next ones, hence their keys and the order
+    // of the table; the matches are applied in canonical order.
+    const a = testing.allocator;
+    var te = try TautomerEnumerator.init(a, .{ .max_transforms = 4 });
+    defer te.deinit();
+    const smiles = "CCC[C@H](NC(=O)[C@@H]1C[C@@H]2CCCC[C@@H]2N1C(=O)[C@@H](NC(=O)[C@@H](NC(=O)C1C=C([N+](=O)[O-])C=N1)C1CCCCC1)C(C)(C)C)[C@@H](O)C(=O)NC1CC1";
+    var m = try root.parseSmiles(a, smiles, .{});
+    defer m.deinit();
+    var first: ?Result = null;
+    defer if (first) |*f| f.deinit();
+    for (0..6) |seed| {
+        const shuffled = try smiles_writer.write(a, &m, .{ .shuffle_seed = seed + 1 });
+        defer a.free(shuffled);
+        var input = try root.parseSmiles(a, shuffled, .{});
+        defer input.deinit();
+        var result = try te.enumerate(a, &input);
+        if (first) |f| {
+            defer result.deinit();
+            try testing.expectEqual(f.len(), result.len());
+            for (f.smiles, result.smiles) |x, y| try testing.expectEqualStrings(x, y);
+        } else first = result;
+    }
 }
 
 test "canonical tautomer" {

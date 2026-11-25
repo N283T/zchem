@@ -1557,7 +1557,7 @@ pub const Reionizer = struct {
     ///
     /// Of several places, the one in the lowest symmetry class is taken.
     /// Among equivalent atoms the one that took part in the latest move is
-    /// preferred: RDKit remembers moves by atom, and when a proton goes back
+    /// preferred, then the one with the lowest canonical rank: RDKit remembers moves by atom, and when a proton goes back
     /// and forth between two groups, whether it stops depends on which of
     /// two equivalent oxygens it is put on (RDKit's result for a carboxylate
     /// next to dihydrogen phosphate depends on the atom order).
@@ -1577,12 +1577,29 @@ pub const Reionizer = struct {
             if (matches.len() == 0) continue;
             var atom = matches.get(0)[q.numAtoms() - 1];
             var classes: ?[]u32 = null;
+            var ranks: ?[]u32 = null;
             for (1..matches.len()) |i| {
                 const other = matches.get(i)[q.numAtoms() - 1];
                 if (other == atom) continue;
                 if (classes == null) classes = try canon.rankAtoms(scratch, mol, try mol.ringInfo(), .{ .break_ties = false });
                 const c = classes.?;
-                if (c[other] < c[atom] or (c[other] == c[atom] and lastMoved(moved, other) > lastMoved(moved, atom))) atom = other;
+                if (c[other] != c[atom]) {
+                    if (c[other] < c[atom]) atom = other;
+                    continue;
+                }
+                const lo = lastMoved(moved, other);
+                const la = lastMoved(moved, atom);
+                if (lo != la) {
+                    if (lo > la) atom = other;
+                    continue;
+                }
+                // Equivalent atoms: the lowest canonical rank. The acid and
+                // the base are picked from one canonical numbering, so
+                // which acid gives its proton to which base (the same
+                // group or another of several equal ones) does not depend
+                // on the atom order either.
+                if (ranks == null) ranks = try canon.rankAtoms(scratch, mol, try mol.ringInfo(), .{});
+                if (ranks.?[other] < ranks.?[atom]) atom = other;
             }
             return .{ .pos = pos, .atom = atom };
         }
@@ -2569,6 +2586,33 @@ test "reionizer: the acid that gives up its proton does not depend on atom order
         var out = try reionizer.reionize(a, &m, .{});
         defer out.deinit();
         try expectOp(smiles, "O=C([O-])CCCC(=O)O.Oc1ccccc1", &out);
+        const got = try smiles_writer.write(a, &out, .{});
+        if (first) |f| {
+            defer a.free(got);
+            try testing.expectEqualStrings(f, got);
+        } else first = got;
+    }
+}
+
+test "clean-up of three equal chelates does not depend on atom order" {
+    // UW8, titanium tris(citrate): after disconnection three equal citrates
+    // swap protons; which acid gives to which base is decided on one
+    // canonical numbering.
+    const a = testing.allocator;
+    var s = try Standardizer.init(a, .{});
+    defer s.deinit();
+    const smiles = "C(C(=O)O)C1(C(=O)O[Ti]23(O1)(OC(=O)C(O2)(CC(=O)O)CC(=O)O)OC(=O)C(O3)(CC(=O)O)CC(=O)O)CC(=O)O";
+    var m = try root.parseSmiles(a, smiles, .{});
+    defer m.deinit();
+    var first: ?[]u8 = null;
+    defer if (first) |f| a.free(f);
+    for (0..6) |seed| {
+        const shuffled = try smiles_writer.write(a, &m, .{ .shuffle_seed = seed + 1 });
+        defer a.free(shuffled);
+        var input = try root.parseSmiles(a, shuffled, .{});
+        defer input.deinit();
+        var out = try s.cleanup(a, &input);
+        defer out.deinit();
         const got = try smiles_writer.write(a, &out, .{});
         if (first) |f| {
             defer a.free(got);
