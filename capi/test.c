@@ -541,6 +541,252 @@ static void test_mmff_and_alignment(void) {
     zchem_mol_free(flat);
 }
 
+static void test_names_and_fields(void) {
+    zchem_mol *m = mol("CCO");
+    CHECK(strcmp(zchem_mol_name(m), "") == 0 && zchem_mol_num_props(m) == 0);
+    CHECK(zchem_mol_set_name(m, "ethanol", 7) == 0);
+    CHECK(zchem_mol_set_prop(m, "ID", 2, "E-1", 3) == 0);
+    CHECK(zchem_mol_set_prop(m, "NOTE", 4, "first\nsecond", 12) == 0);
+    CHECK(zchem_mol_set_prop(m, "ID", 2, "E-2", 3) == 0); /* replaces */
+    CHECK(zchem_mol_num_props(m) == 2);
+    CHECK(strcmp(zchem_mol_prop_name(m, 0), "ID") == 0 && strcmp(zchem_mol_prop_value(m, 0), "E-2") == 0);
+    CHECK(zchem_mol_prop_name(m, 2) == NULL && zchem_mol_prop_value(m, 2) == NULL);
+    CHECK(zchem_mol_set_name(m, "a\nb", 3) == -1 && strstr(zchem_last_error(), "line break"));
+    CHECK(zchem_mol_set_prop(m, "a>b", 3, "x", 1) == -1 && strstr(zchem_last_error(), "line break"));
+    CHECK(zchem_mol_set_prop(m, "", 0, "x", 1) == -1);
+    CHECK(strcmp(zchem_mol_name(m), "ethanol") == 0 && zchem_mol_num_props(m) == 2);
+
+    zchem_mol *copy = zchem_mol_clone(m);
+    CHECK(copy && strcmp(zchem_mol_name(copy), "ethanol") == 0 && zchem_mol_num_props(copy) == 2);
+    zchem_mol *plain = mol("c1ccccc1");
+    zchem_mol *both[2] = {m, plain};
+    char *sdf = zchem_mols_to_sdf(both, 2);
+    CHECK(sdf && strncmp(sdf, "ethanol\n", 8) == 0 && strstr(sdf, "<ID>") && strstr(sdf, "E-2"));
+    zchem_mol **read = NULL;
+    long n = sdf ? zchem_mols_from_sdf(sdf, strlen(sdf), 0, &read, NULL) : -1;
+    CHECK(n == 2);
+    if (n == 2) {
+        CHECK(strcmp(zchem_mol_name(read[0]), "ethanol") == 0 && strcmp(zchem_mol_name(read[1]), "") == 0);
+        CHECK(zchem_mol_num_props(read[0]) == 2 && zchem_mol_num_props(read[1]) == 0);
+        CHECK(strcmp(zchem_mol_prop_name(read[0], 1), "NOTE") == 0 && strcmp(zchem_mol_prop_value(read[0], 1), "first\nsecond") == 0);
+    }
+    for (long i = 0; i < n; i++) zchem_mol_free(read[i]);
+    zchem_free(read);
+    zchem_free(sdf);
+    zchem_mol_clear_props(copy);
+    CHECK(zchem_mol_num_props(copy) == 0 && strcmp(zchem_mol_name(copy), "ethanol") == 0);
+    zchem_mol_free(copy);
+    zchem_mol_free(plain);
+    zchem_mol_free(m);
+}
+
+static void test_documents(void) {
+    const char *cdxml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<CDXML BondLength=\"14.4\"><page>"
+        "<fragment id=\"1\"><n id=\"2\" p=\"100 100\"/><n id=\"3\" p=\"114 108\"/><n id=\"4\" p=\"128 100\" Element=\"8\"/>"
+        "<b id=\"5\" B=\"2\" E=\"3\"/><b id=\"6\" B=\"3\" E=\"4\"/></fragment>"
+        "</page></CDXML>";
+    zchem_mol **read = NULL;
+    long n = zchem_mols_from_document(cdxml, strlen(cdxml), ZCHEM_DOC_CDXML, &read);
+    CHECK(n == 1 && read);
+    if (n == 1) {
+        char *smi = smiles_of(read[0]);
+        CHECK(smi && strcmp(smi, "CCO") == 0);
+        zchem_free(smi);
+        zchem_mol_free(read[0]);
+    }
+    zchem_free(read);
+    read = NULL;
+    CHECK(zchem_mols_from_document("not xml", 7, ZCHEM_DOC_CDXML, &read) == -1 && strstr(zchem_last_error(), "CDXML"));
+    CHECK(zchem_mols_from_document("x", 1, 9, &read) == -1 && strstr(zchem_last_error(), "format"));
+
+    zchem_mol *a = mol("CCO");
+    char *one = zchem_mol_to_text(a, ZCHEM_FORMAT_MRV);
+    CHECK(one != NULL);
+    n = one ? zchem_mols_from_document(one, strlen(one), ZCHEM_DOC_MRV, &read) : -1;
+    CHECK(n == 1);
+    for (long i = 0; i < n; i++) zchem_mol_free(read[i]);
+    zchem_free(read);
+    zchem_free(one);
+    zchem_mol_free(a);
+}
+
+static void test_inchi(void) {
+    zchem_mol *ethanol = mol("CCO");
+    if (!zchem_inchi_available()) {
+        CHECK(zchem_mol_to_inchi(ethanol, NULL) == NULL && strstr(zchem_last_error(), "without InChI"));
+        CHECK(zchem_mol_to_inchikey(ethanol, NULL) == NULL);
+        CHECK(zchem_inchi_to_key("InChI=1S/CH4/h1H4", 17) == NULL);
+        CHECK(zchem_mol_from_inchi("InChI=1S/CH4/h1H4", 17) == NULL && strstr(zchem_last_error(), "without InChI"));
+        CHECK(zchem_inchi_version() == NULL);
+        zchem_mol_free(ethanol);
+        return;
+    }
+    char *inchi = zchem_mol_to_inchi(ethanol, NULL);
+    CHECK(inchi && strcmp(inchi, "InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3") == 0);
+    char *key = zchem_mol_to_inchikey(ethanol, NULL);
+    CHECK(key && strcmp(key, "LFQSCWFLJHTTHZ-UHFFFAOYSA-N") == 0);
+    char *again = inchi ? zchem_inchi_to_key(inchi, strlen(inchi)) : NULL;
+    CHECK(again && key && strcmp(again, key) == 0);
+    zchem_mol *back = inchi ? zchem_mol_from_inchi(inchi, strlen(inchi)) : NULL;
+    CHECK(back && zchem_mol_equals(back, ethanol) == 1);
+    char *version = zchem_inchi_version();
+    CHECK(version && strlen(version) > 0);
+    char *fixed = zchem_mol_to_inchi(ethanol, "-FixedH");
+    CHECK(fixed && strncmp(fixed, "InChI=1/", 8) == 0);
+    CHECK(zchem_mol_from_inchi("nonsense", 8) == NULL && strlen(zchem_last_error()) > 0);
+    zchem_free(fixed);
+    zchem_free(version);
+    zchem_mol_free(back);
+    zchem_free(again);
+    zchem_free(key);
+    zchem_free(inchi);
+    zchem_mol_free(ethanol);
+}
+
+static void test_hashes(void) {
+    zchem_mol *a = mol("OCC"), *b = mol("CCO"), *c = mol("CCN");
+    char *ha = zchem_mol_molhash(a, ZCHEM_MOLHASH_CANONICAL_SMILES, 0);
+    char *hb = zchem_mol_molhash(b, ZCHEM_MOLHASH_CANONICAL_SMILES, 0);
+    CHECK(ha && hb && strcmp(ha, hb) == 0 && strcmp(ha, "CCO") == 0);
+    char *formula = zchem_mol_molhash(c, ZCHEM_MOLHASH_MOL_FORMULA, 0);
+    CHECK(formula && strcmp(formula, "C2H7N") == 0);
+    CHECK(zchem_mol_molhash(a, 99, 0) == NULL && strstr(zchem_last_error(), "hash function"));
+    zchem_free(ha);
+    zchem_free(hb);
+    zchem_free(formula);
+
+    zchem_mol *amide = mol("O=C1NC=CC=C1"), *pyridone = mol("Oc1ccccn1");
+    char *t1 = zchem_mol_molhash(amide, ZCHEM_MOLHASH_HET_ATOM_TAUTOMER_V2, 0);
+    char *t2 = zchem_mol_molhash(pyridone, ZCHEM_MOLHASH_HET_ATOM_TAUTOMER_V2, 0);
+    CHECK(t1 && t2 && strcmp(t1, t2) == 0);
+    zchem_free(t1);
+    zchem_free(t2);
+
+    char *r1 = zchem_mol_reghash(amide, ZCHEM_REGHASH_TAUTOMER_INSENSITIVE_LAYERS, 0, NULL);
+    char *r2 = zchem_mol_reghash(pyridone, ZCHEM_REGHASH_TAUTOMER_INSENSITIVE_LAYERS, 0, NULL);
+    CHECK(r1 && r2 && strlen(r1) == 40 && strcmp(r1, r2) == 0);
+    char *f1 = zchem_mol_reghash(amide, ZCHEM_REGHASH_ALL_LAYERS, 0, NULL);
+    char *f2 = zchem_mol_reghash(pyridone, ZCHEM_REGHASH_ALL_LAYERS, 0, NULL);
+    CHECK(f1 && f2 && strcmp(f1, f2) != 0);
+    char *e1 = zchem_mol_reghash(amide, ZCHEM_REGHASH_ALL_LAYERS, 0, "batch 7");
+    CHECK(e1 && f1 && strcmp(e1, f1) != 0);
+    CHECK(zchem_mol_reghash(amide, 7, 0, NULL) == NULL && zchem_mol_reghash(amide, 0, 0, "a\nb") == NULL);
+    char *layers = zchem_mol_reghash_layers(a, 0, "x");
+    CHECK(layers && strstr(layers, "canonical_smiles\tCCO\n") && strstr(layers, "formula\tC2H6O") && strstr(layers, "escape\tx\n"));
+    zchem_free(layers);
+    zchem_free(r1);
+    zchem_free(r2);
+    zchem_free(f1);
+    zchem_free(f2);
+    zchem_free(e1);
+    zchem_mol_free(amide);
+    zchem_mol_free(pyridone);
+    zchem_mol_free(a);
+    zchem_mol_free(b);
+    zchem_mol_free(c);
+}
+
+static void test_enumerations(void) {
+    zchem_mol *m = mol("CC(O)C(N)C");
+    uint64_t count = 0;
+    CHECK(zchem_mol_stereoisomer_count(m, 0, &count) == 0 && count == 4);
+    zchem_mol **isomers = NULL;
+    long n = zchem_mol_stereoisomers(m, 0, 0, &isomers);
+    CHECK(n == 4 && isomers);
+    char *first = n > 0 ? smiles_of(isomers[0]) : NULL;
+    CHECK(first && strchr(first, '@'));
+    zchem_free(first);
+    for (long i = 0; i < n; i++) zchem_mol_free(isomers[i]);
+    zchem_free(isomers);
+    isomers = NULL;
+    n = zchem_mol_stereoisomers(m, 0, 2, &isomers);
+    CHECK(n == 2);
+    for (long i = 0; i < n; i++) zchem_mol_free(isomers[i]);
+    zchem_free(isomers);
+    zchem_mol *flat = mol("CC");
+    isomers = NULL;
+    n = zchem_mol_stereoisomers(flat, 0, 0, &isomers);
+    CHECK(n == 1);
+    for (long i = 0; i < n; i++) zchem_mol_free(isomers[i]);
+    zchem_free(isomers);
+    zchem_mol_free(flat);
+    zchem_mol_free(m);
+
+    zchem_mol *acid = mol("CC(=O)O");
+    int status = -1;
+    char *states = zchem_mol_protonation_states(acid, 6.4, 8.4, 1.0, 128, &status);
+    CHECK(states && strstr(states, "[O-]") && status == 0);
+    zchem_free(states);
+    states = zchem_mol_protonation_states(acid, 1.0, 2.0, 1.0, 128, NULL);
+    CHECK(states && strcmp(states, "CC(=O)O") == 0);
+    zchem_free(states);
+    CHECK(zchem_mol_protonation_states(acid, 9.0, 3.0, 1.0, 128, NULL) == NULL && strstr(zchem_last_error(), "invalid options"));
+    zchem_mol_free(acid);
+
+    zchem_mol *acetate = mol("[O-]c1ccccc1");
+    zchem_mol **structures = NULL;
+    n = zchem_mol_resonance_structures(acetate, 0, 0, &structures);
+    CHECK(n == 3);
+    for (long i = 0; i < n; i++) zchem_mol_free(structures[i]);
+    zchem_free(structures);
+    zchem_mol_free(acetate);
+}
+
+static void test_encodings(void) {
+    zchem_mol *m = mol("CCO");
+    char *selfies = zchem_mol_to_selfies(m);
+    CHECK(selfies && strcmp(selfies, "[C][C][O]") == 0);
+    zchem_mol *back = selfies ? zchem_mol_from_selfies(selfies, strlen(selfies)) : NULL;
+    CHECK(back && zchem_mol_equals(back, m) == 1);
+    CHECK(zchem_mol_from_selfies("[Nope]", 6) == NULL && strstr(zchem_last_error(), "SELFIES"));
+    zchem_free(selfies);
+    zchem_mol_free(back);
+    zchem_mol_free(m);
+
+    char *deep = zchem_smiles_to_deepsmiles("c1ccccc1", 8, 0);
+    CHECK(deep && strcmp(deep, "cccccc6") == 0);
+    char *smi = deep ? zchem_deepsmiles_to_smiles(deep, strlen(deep), 0) : NULL;
+    CHECK(smi && strcmp(smi, "c1ccccc1") == 0);
+    zchem_free(smi);
+    zchem_free(deep);
+    deep = zchem_smiles_to_deepsmiles("CC(C)C(=O)O", 11, ZCHEM_DEEPSMILES_NO_BRANCHES);
+    CHECK(deep && strchr(deep, '(') != NULL);
+    zchem_free(deep);
+    CHECK(zchem_deepsmiles_to_smiles("C%", 2, 0) == NULL && strstr(zchem_last_error(), "DeepSMILES"));
+}
+
+static void test_rgroups_and_mmpa(void) {
+    zchem_mol *mols[3] = {mol("Cc1ccccc1"), mol("CCc1ccccc1"), mol("CCO")};
+    char *table = NULL;
+    uint32_t *unmatched = NULL;
+    long missed = zchem_rgroup_decompose("c1ccccc1[*:1]", 13, 0, mols, 3, &table, &unmatched);
+    CHECK(missed == 1 && unmatched && unmatched[0] == 2);
+    CHECK(table && strncmp(table, "index\tCore\tR1\n", 14) == 0 && strstr(table, "\n0\t") && strstr(table, "\n1\t") && !strstr(table, "\n2\t"));
+    zchem_free(table);
+    zchem_free(unmatched);
+    missed = zchem_rgroup_decompose("c1ccccc1", 8, ZCHEM_RGD_CORE_SMARTS, mols, 3, &table, &unmatched);
+    CHECK(missed == 1 && table && unmatched);
+    zchem_free(table);
+    zchem_free(unmatched);
+    table = NULL;
+    unmatched = NULL;
+    CHECK(zchem_rgroup_decompose("c1ccccc1((", 10, 0, mols, 3, &table, &unmatched) == -1 && table == NULL && unmatched == NULL);
+    CHECK(strstr(zchem_last_error(), "core"));
+    for (int i = 0; i < 3; i++) zchem_mol_free(mols[i]);
+
+    zchem_mol *ether = mol("CCOc1ccccc1");
+    char *pairs = zchem_mol_mmpa(ether, 1, 3, 20, NULL);
+    CHECK(pairs && strlen(pairs) > 0 && strstr(pairs, "[*:1]") && strchr(pairs, '\t'));
+    zchem_free(pairs);
+    pairs = zchem_mol_mmpa(ether, 1, 1, 20, "[#6]-[#8]");
+    CHECK(pairs && strlen(pairs) > 0);
+    zchem_free(pairs);
+    CHECK(zchem_mol_mmpa(ether, 0, 3, 20, NULL) == NULL && strstr(zchem_last_error(), "min_cuts"));
+    CHECK(zchem_mol_mmpa(ether, 1, 3, 20, "[#6]") == NULL && strstr(zchem_last_error(), "two atoms"));
+    zchem_mol_free(ether);
+}
+
 int main(void) {
     CHECK(strlen(zchem_version()) > 0);
     test_conversion();
@@ -556,6 +802,13 @@ int main(void) {
     test_fragmentation_and_filters();
     test_picking();
     test_mmff_and_alignment();
+    test_names_and_fields();
+    test_documents();
+    test_inchi();
+    test_hashes();
+    test_enumerations();
+    test_encodings();
+    test_rgroups_and_mmpa();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

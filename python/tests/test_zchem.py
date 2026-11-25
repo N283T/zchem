@@ -371,3 +371,156 @@ def test_mmff_and_alignment() -> None:
         mol.best_rms(conformer)
     ring = Mol.from_smiles("c1ccccc1").embed(seed=1)
     assert ring.best_rms(conformer, heavy_atoms_only=True) >= 0
+
+
+def test_names_and_data_fields() -> None:
+    mol = Mol.from_smiles("CCO")
+    assert mol.name == "" and mol.props == {}
+    mol.name = "ethanol"
+    mol.props = {"ID": "E-1", "NOTE": "first\nsecond"}
+    mol.set_prop("ID", "E-2")
+    assert mol.props == {"ID": "E-2", "NOTE": "first\nsecond"}
+    with pytest.raises(ZchemError, match="line break"):
+        mol.name = "a\nb"
+    with pytest.raises(ZchemError, match="line break"):
+        mol.props = {"ok": "1", "bad>name": "2"}
+    assert mol.props == {
+        "ID": "E-2",
+        "NOTE": "first\nsecond",
+    }  # a failed assignment changes nothing
+    assert mol.copy().name == "ethanol" and mol.copy().props == mol.props
+
+    text = zchem.write_sdf([mol, Mol.from_smiles("c1ccccc1")])
+    assert text.startswith("ethanol\n") and "<ID>" in text
+    mols, skipped = zchem.read_sdf(text)
+    assert skipped == 0 and [m.name for m in mols] == ["ethanol", ""]
+    assert mols[0].props == mol.props and mols[1].props == {}
+    # Names and fields survive pickling; equality ignores them.
+    clone = pickle.loads(pickle.dumps(mol))
+    assert clone == mol and clone.name == "ethanol" and clone.props == mol.props
+
+
+def test_documents() -> None:
+    cdxml = (
+        '<?xml version="1.0" encoding="UTF-8" ?>\n<CDXML BondLength="14.4"><page>'
+        '<fragment id="1"><n id="2" p="100 100"/><n id="3" p="114 108"/><n id="4" p="128 100" Element="8"/>'
+        '<b id="5" B="2" E="3"/><b id="6" B="3" E="4"/></fragment></page></CDXML>'
+    )
+    mols = zchem.read_cdxml(cdxml)
+    assert [m.to_smiles() for m in mols] == ["CCO"]
+    with pytest.raises(ZchemError, match="CDXML"):
+        zchem.read_cdxml("not xml")
+    assert [m.to_smiles() for m in zchem.read_mrv(Mol.from_smiles("CCN").to_mrv())] == ["CCN"]
+
+
+requires_inchi = pytest.mark.skipif(not zchem.inchi_available(), reason="libzchem was built without -Dinchi")
+
+
+@requires_inchi
+def test_inchi() -> None:
+    mol = Mol.from_smiles("CCO")
+    assert mol.to_inchi() == "InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3"
+    assert mol.to_inchikey() == "LFQSCWFLJHTTHZ-UHFFFAOYSA-N"
+    assert zchem.inchi_key(mol.to_inchi()) == mol.to_inchikey()
+    assert Mol.from_inchi(mol.to_inchi()) == mol
+    assert mol.to_inchi("-FixedH").startswith("InChI=1/")
+    assert zchem.inchi_version()
+    alanine = Mol.from_smiles("C[C@H](N)C(=O)O")
+    assert Mol.from_inchi(alanine.to_inchi()) == alanine
+    with pytest.raises(ZchemError):
+        Mol.from_inchi("nonsense")
+
+
+@pytest.mark.skipif(zchem.inchi_available(), reason="libzchem was built with InChI")
+def test_inchi_not_available() -> None:
+    mol = Mol.from_smiles("CCO")
+    for call in (
+        mol.to_inchi,
+        mol.to_inchikey,
+        zchem.inchi_version,
+        lambda: Mol.from_inchi("InChI=1S/CH4/h1H4"),
+    ):
+        with pytest.raises(ZchemError, match="without InChI"):
+            call()
+    with pytest.raises(ZchemError, match="without InChI"):
+        zchem.inchi_key("InChI=1S/CH4/h1H4")
+
+
+def test_molecular_hashes() -> None:
+    a, b = Mol.from_smiles("OCC"), Mol.from_smiles("CCO")
+    assert a.mol_hash() == b.mol_hash() == "CCO"
+    assert Mol.from_smiles("CCN").mol_hash(zchem.MolHash.MOL_FORMULA) == "C2H7N"
+    lactam, lactim = Mol.from_smiles("O=C1NC=CC=C1"), Mol.from_smiles("Oc1ccccn1")
+    assert lactam.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2) == lactim.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2)
+    tautomer_blind = zchem.RegHashScheme.TAUTOMER_INSENSITIVE_LAYERS
+    assert lactam.registration_hash(tautomer_blind) == lactim.registration_hash(tautomer_blind)
+    assert len(lactam.registration_hash()) == 40
+    assert lactam.registration_hash() != lactim.registration_hash()
+    assert lactam.registration_hash(escape="batch 7") != lactam.registration_hash()
+    layers = a.registration_layers(escape="x")
+    assert layers["canonical_smiles"] == "CCO" and layers["formula"] == "C2H6O" and layers["escape"] == "x"
+    assert len(layers) == 7
+    with pytest.raises(ZchemError, match="line break"):
+        a.registration_hash(escape="a\nb")
+    with pytest.raises(ZchemError, match="hash function"):
+        a.mol_hash(99)  # ty: ignore[invalid-argument-type]
+
+
+def test_stereoisomers_protonation_resonance() -> None:
+    mol = Mol.from_smiles("CC(O)C(N)C")
+    assert mol.stereoisomer_count() == 4
+    isomers = mol.stereoisomers()
+    assert len(isomers) == 4 and all("@" in m.to_smiles() for m in isomers)
+    assert len(mol.stereoisomers(max_isomers=2)) == 2
+    assert [m.to_smiles() for m in Mol.from_smiles("CC").stereoisomers()] == ["CC"]
+    assert len(Mol.from_smiles("C[C@H](O)C(N)C").stereoisomers(only_unassigned=False)) == 4
+
+    acid = Mol.from_smiles("CC(=O)O")
+    states = acid.protonation_states()
+    assert any("[O-]" in s for s in states.smiles) and not states.truncated and not states.fallback
+    assert acid.protonation_states(1.0, 2.0).smiles == ["CC(=O)O"]
+    with pytest.raises(ZchemError, match="invalid options"):
+        acid.protonation_states(9.0, 3.0)
+
+    assert len(Mol.from_smiles("[O-]c1ccccc1").resonance_structures()) == 3
+    assert [m.to_smiles() for m in Mol.from_smiles("CC").resonance_structures()] == ["CC"]
+
+
+def test_selfies_and_deepsmiles() -> None:
+    mol = Mol.from_smiles("CCO")
+    assert mol.to_selfies() == "[C][C][O]"
+    assert Mol.from_selfies("[C][C][O]") == mol
+    with pytest.raises(ZchemError, match="SELFIES"):
+        Mol.from_selfies("[Nope]")
+    benzene = Mol.from_smiles("c1ccccc1")
+    assert benzene.to_deepsmiles() == "cccccc6"
+    assert Mol.from_deepsmiles("cccccc6") == benzene
+    assert zchem.smiles_to_deepsmiles("c1ccccc1") == "cccccc6"
+    assert zchem.deepsmiles_to_smiles("cccccc6") == "c1ccccc1"
+    assert "(" in zchem.smiles_to_deepsmiles("CC(C)C(=O)O", branches=False)
+    with pytest.raises(ZchemError, match="DeepSMILES"):
+        zchem.deepsmiles_to_smiles("C%")
+
+
+def test_rgroups_and_mmpa() -> None:
+    mols = [Mol.from_smiles(s) for s in ("Cc1ccccc1", "CCc1ccccc1", "CCO")]
+    result = zchem.rgroup_decompose("c1ccccc1[*:1]", mols)
+    assert result.unmatched == [2] and result.labels == ["R1"]
+    assert [r.index for r in result.rows] == [0, 1]
+    assert {r.groups["R1"] for r in result.rows} == {"[*:1]C", "[*:1]CC"}
+    assert all("[*:1]" in r.core for r in result.rows)
+    by_smarts = zchem.rgroup_decompose("c1ccccc1", mols, core_is_smarts=True)
+    assert by_smarts.unmatched == [2] and len(by_smarts.rows) == 2
+    with pytest.raises(ZchemError, match="core"):
+        zchem.rgroup_decompose("c1ccccc1((", mols)
+    assert zchem.rgroup_decompose("c1ccccc1", []).rows == []
+
+    ether = Mol.from_smiles("CCOc1ccccc1")
+    pairs = ether.mmpa()
+    assert pairs and all("[*:1]" in chains for _, chains in pairs)
+    assert any(core is None for core, _ in pairs)
+    assert ether.mmpa(max_cuts=1, pattern="[#6]-[#8]")
+    with pytest.raises(ZchemError, match="min_cuts"):
+        ether.mmpa(min_cuts=0)
+    with pytest.raises(ZchemError, match="two atoms"):
+        ether.mmpa(pattern="[#6]")

@@ -372,16 +372,48 @@ zchem_mol *zchem_mol_from_text(const char *text, size_t len, int format);
  * 2D; PDB and XYZ need coordinates (NULL otherwise). Hydrogens that are only
  * counts have no position and are not written to PDB or XYZ: embed first. */
 char *zchem_mol_to_text(zchem_mol *mol, int format);
-/* Every record of an SD file as a molecule (data fields and names are not
- * returned). Returns their number, or -1 with the first bad record in the
- * message. With ZCHEM_SDF_SKIP_BAD a record that cannot be read is skipped
+/* Every record of an SD file as a molecule, with its name (first line) and
+ * data fields (see "names and data fields" below). Returns their number, or
+ * -1 with the first bad record in the message. With ZCHEM_SDF_SKIP_BAD a record that cannot be read is skipped
  * instead and counted in *skipped (may be NULL). *out receives a malloc'ed
  * array of handles as zchem_mol_fragments gives. */
 #define ZCHEM_SDF_SKIP_BAD 1
 long zchem_mols_from_sdf(const char *text, size_t len, int flags, zchem_mol ***out, size_t *skipped);
-/* The molecules as SD file records (a molecule without coordinates is drawn
- * in 2D). */
+/* The molecules as SD file records, with their names and data fields (a
+ * molecule without coordinates is drawn in 2D). */
 char *zchem_mols_to_sdf(zchem_mol *const *mols, size_t n);
+
+enum {
+    ZCHEM_DOC_CDXML = 0, /* ChemDraw XML */
+    ZCHEM_DOC_MRV = 1    /* Marvin document */
+};
+/* Every molecule of a ChemDraw or Marvin document (a molecule with a name in
+ * the document gets it). Returns their number (0 for an empty document), or
+ * -1. *out receives a malloc'ed array of handles as for zchem_mols_from_sdf. */
+long zchem_mols_from_document(const char *text, size_t len, int format, zchem_mol ***out);
+
+/* --- names and data fields ------------------------------------------------- */
+
+/* A molecule can carry a name and data fields, which is what the records of
+ * an SD file have: zchem_mols_from_sdf and zchem_mols_from_document fill
+ * them, zchem_mols_to_sdf writes them, zchem_mol_clone copies them. Other
+ * functions that make a molecule do not carry them over. Texts are
+ * NUL-terminated copies and cannot hold a NUL; a name or field name cannot
+ * hold a line break, a field name not '>' either (-1). Empty lines of a
+ * field value are lost in an SD file. */
+int zchem_mol_set_name(zchem_mol *mol, const char *name, size_t len);
+/* "" when there is no name. Valid until the name is set again or the molecule
+ * is freed. */
+const char *zchem_mol_name(const zchem_mol *mol);
+/* Sets the field called key (replacing its value) or adds it after the
+ * others. 0 on success. */
+int zchem_mol_set_prop(zchem_mol *mol, const char *key, size_t key_len, const char *value, size_t value_len);
+size_t zchem_mol_num_props(const zchem_mol *mol);
+/* Name and value of field `index` (in the order the fields were added), NULL
+ * when out of range. Valid until the fields change or the molecule is freed. */
+const char *zchem_mol_prop_name(const zchem_mol *mol, size_t index);
+const char *zchem_mol_prop_value(const zchem_mol *mol, size_t index);
+void zchem_mol_clear_props(zchem_mol *mol);
 
 /* --- fragmentation -------------------------------------------------------- */
 
@@ -427,6 +459,145 @@ enum {
  * "SET<TAB>entry name" (RDKit's names, e.g. "PAINS_A\tene_five_het_A(201)"),
  * in the order of the sets and of their tables; empty when none matches. */
 char *zchem_mol_filter_matches(zchem_mol *mol, int sets);
+
+/* --- InChI -------------------------------------------------------------------- */
+
+/* InChI needs a build with the IUPAC library (zig build -Dinchi=PATH); the
+ * functions of this section return NULL (-1) with the message "zchem was
+ * built without InChI" otherwise. */
+/* 1 when this build has InChI, else 0. */
+int zchem_inchi_available(void);
+/* The library's version, e.g. "1.07.5". */
+char *zchem_inchi_version(void);
+/* InChI of the molecule. options (may be NULL) are the library's options
+ * separated by blanks ("-FixedH -RecMet"); none gives the standard InChI. */
+char *zchem_mol_to_inchi(const zchem_mol *mol, const char *options);
+/* InChIKey of the molecule (27 characters). */
+char *zchem_mol_to_inchikey(const zchem_mol *mol, const char *options);
+/* InChIKey of an InChI string. */
+char *zchem_inchi_to_key(const char *inchi, size_t len);
+/* The molecule an InChI string describes, as RDKit's InchiToMol builds it. */
+zchem_mol *zchem_mol_from_inchi(const char *inchi, size_t len);
+
+/* --- molecular hashes --------------------------------------------------------- */
+
+/* RDKit's rdMolHash.HashFunction. */
+typedef enum zchem_molhash_function {
+    ZCHEM_MOLHASH_ANONYMOUS_GRAPH = 0,
+    ZCHEM_MOLHASH_ELEMENT_GRAPH = 1,
+    ZCHEM_MOLHASH_CANONICAL_SMILES = 2,
+    ZCHEM_MOLHASH_MURCKO_SCAFFOLD = 3,
+    ZCHEM_MOLHASH_EXTENDED_MURCKO = 4,
+    ZCHEM_MOLHASH_MOL_FORMULA = 5,
+    ZCHEM_MOLHASH_ATOM_BOND_COUNTS = 6,
+    ZCHEM_MOLHASH_DEGREE_VECTOR = 7,
+    ZCHEM_MOLHASH_MESOMER = 8,
+    ZCHEM_MOLHASH_HET_ATOM_TAUTOMER = 9,
+    ZCHEM_MOLHASH_HET_ATOM_PROTOMER = 10,
+    ZCHEM_MOLHASH_REDOX_PAIR = 11,
+    ZCHEM_MOLHASH_REGIOISOMER = 12,
+    ZCHEM_MOLHASH_NET_CHARGE = 13,
+    ZCHEM_MOLHASH_SMALL_WORLD_INDEX_BR = 14,
+    ZCHEM_MOLHASH_SMALL_WORLD_INDEX_BRL = 15,
+    ZCHEM_MOLHASH_ARTHOR_SUBSTRUCTURE_ORDER = 16,
+    ZCHEM_MOLHASH_HET_ATOM_TAUTOMER_V2 = 17,
+    ZCHEM_MOLHASH_HET_ATOM_PROTOMER_V2 = 18
+} zchem_molhash_function;
+/* The hash as a string, as RDKit's MolHash writes it. With
+ * ZCHEM_MOLHASH_CX_STEREO_GROUPS the functions that write a SMILES append the
+ * enhanced stereo groups. */
+#define ZCHEM_MOLHASH_CX_STEREO_GROUPS 1
+char *zchem_mol_molhash(const zchem_mol *mol, int function, int flags);
+
+/* RDKit's RegistrationHash. */
+enum {
+    ZCHEM_REGHASH_ALL_LAYERS = 0,
+    ZCHEM_REGHASH_STEREO_INSENSITIVE_LAYERS = 1,
+    ZCHEM_REGHASH_TAUTOMER_INSENSITIVE_LAYERS = 2
+};
+/* ... with the second version of the tautomer hash (HetAtomTautomerv2). */
+#define ZCHEM_REGHASH_TAUTOMER_V2 1
+/* The SHA1 of the layers of a scheme, 40 hexadecimal digits. escape (may be
+ * NULL) is free text for the escape layer; no line breaks. */
+char *zchem_mol_reghash(const zchem_mol *mol, int scheme, int flags, const char *escape);
+/* The layers, one per line as "name<TAB>text" in the order canonical_smiles,
+ * escape, formula, no_stereo_smiles, no_stereo_tautomer_hash, sgroup_data,
+ * tautomer_hash. */
+char *zchem_mol_reghash_layers(const zchem_mol *mol, int flags, const char *escape);
+
+/* --- stereoisomers, protonation states, resonance --------------------------------- */
+
+enum {
+    ZCHEM_STEREO_ALL_ELEMENTS = 1, /* enumerate marked centres too (onlyUnassigned off) */
+    ZCHEM_STEREO_NOT_UNIQUE = 2    /* keep isomers with the same SMILES */
+};
+/* The stereoisomers (RDKit's EnumerateStereoisomers) sorted by canonical
+ * SMILES: their number, or -1. *out receives a malloc'ed array of handles as
+ * for zchem_mol_fragments. max_isomers 0 is no limit; more than 62 stereo
+ * elements need one. A molecule without stereo elements gives a copy. */
+long zchem_mol_stereoisomers(const zchem_mol *mol, int flags, uint32_t max_isomers, zchem_mol ***out);
+/* 2 to the number of stereo elements (GetStereoisomerCount). 0 on success. */
+int zchem_mol_stereoisomer_count(const zchem_mol *mol, int flags, uint64_t *out);
+
+enum {
+    ZCHEM_PROTONATION_TRUNCATED = 1, /* more states than max_variants: the most probable were kept */
+    ZCHEM_PROTONATION_FALLBACK = 2   /* the molecule could not be neutralized: returned as it was */
+};
+/* Protonation states between two pH values (Dimorphite-DL 2.1.0): canonical
+ * SMILES, one per line. Defaults of Dimorphite: 6.4, 8.4, precision 1.0
+ * (standard deviations around each pKa), 128 variants. *status (may be
+ * NULL) receives ZCHEM_PROTONATION_* bits. */
+char *zchem_mol_protonation_states(const zchem_mol *mol, double min_ph, double max_ph, double precision,
+                                   uint32_t max_variants, int *status);
+
+enum {
+    ZCHEM_RESONANCE_INCOMPLETE_OCTETS = 1,
+    ZCHEM_RESONANCE_CHARGE_SEPARATION = 2,
+    ZCHEM_RESONANCE_UNCONSTRAINED_CATIONS = 4,
+    ZCHEM_RESONANCE_UNCONSTRAINED_ANIONS = 8
+};
+/* Resonance structures (RDKit's ResonanceMolSupplier), most important first:
+ * their number, or -1; *out as for zchem_mol_fragments. max_structs 0 is
+ * RDKit's 1000. */
+long zchem_mol_resonance_structures(zchem_mol *mol, int flags, uint32_t max_structs, zchem_mol ***out);
+
+/* --- SELFIES and DeepSMILES --------------------------------------------------------- */
+
+/* SELFIES (selfies 2.2.0) of the molecule, and the molecule of a SELFIES
+ * string. */
+char *zchem_mol_to_selfies(zchem_mol *mol);
+zchem_mol *zchem_mol_from_selfies(const char *selfies, size_t len);
+enum {
+    ZCHEM_DEEPSMILES_NO_RINGS = 1,    /* keep ring closure digits */
+    ZCHEM_DEEPSMILES_NO_BRANCHES = 2  /* keep branch parentheses */
+};
+/* DeepSMILES of a SMILES string and back (text level: the SMILES is not
+ * read as a molecule; write it with zchem_mol_to_smiles first). */
+char *zchem_smiles_to_deepsmiles(const char *smiles, size_t len, int flags);
+char *zchem_deepsmiles_to_smiles(const char *deepsmiles, size_t len, int flags);
+
+/* --- R groups and matched molecular pairs ------------------------------------------- */
+
+enum {
+    ZCHEM_RGD_CORE_SMARTS = 1,         /* the core is SMARTS, else SMILES */
+    ZCHEM_RGD_ONLY_MATCH_AT_RGROUPS = 2, /* only attachment points written in the core may have substituents */
+    ZCHEM_RGD_KEEP_HYDROGEN_RGROUPS = 4  /* keep R groups that are hydrogen in every molecule */
+};
+/* R-group decomposition around a core (RDKit's RGroupDecomposition, greedy).
+ * The core's attachment points are dummy atoms, "[*:1]" (an atom map is the
+ * label). *table receives a malloc'ed string: a header "index<TAB>Core<TAB>R1
+ * <TAB>R2..." and a line per matched molecule with its index in mols, the core
+ * as found in it and its R groups as SMILES ("" for none). Returns the number
+ * of molecules the core does not match, whose indices are in *unmatched
+ * (malloc'ed; NULL when there are none), or -1. */
+long zchem_rgroup_decompose(const char *core, size_t core_len, int flags, zchem_mol *const *mols,
+                            size_t n, char **table, uint32_t **unmatched);
+/* Matched molecular pair fragmentation (RDKit's rdMMPA.FragmentMol): one
+ * line per fragmentation, "core<TAB>side chains" (the core empty for a single
+ * cut), attachment points as [*:n]. RDKit's defaults: 1, 3, 20. pattern (may
+ * be NULL) is a SMARTS for two atoms and the bond between them. */
+char *zchem_mol_mmpa(zchem_mol *mol, uint32_t min_cuts, uint32_t max_cuts, uint32_t max_cut_bonds,
+                     const char *pattern);
 
 /* --- picking and clustering ------------------------------------------------ */
 
