@@ -27,7 +27,8 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run.addArgs(args);
     b.step("run", "Run zchem").dependOn(&run.step);
 
-    const tests = b.addTest(.{ .root_module = library });
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this text") orelse &.{};
+    const tests = b.addTest(.{ .root_module = library, .filters = test_filters });
     b.step("test", "Run library tests").dependOn(&b.addRunArtifact(tests).step);
     // The test executable as a file, to run on another machine: with
     // `-Dtarget=aarch64-linux-musl` it runs in a Linux container
