@@ -145,13 +145,17 @@ pub fn minimize(allocator: Allocator, context: anytype, pos: []f64, options: Opt
     const dim = pos.len;
     if (dim == 0) return .{ .status = .converged, .iterations = 0, .value = 0 };
     if (options.method == .lbfgs) return @import("lbfgs.zig").minimize(allocator, context, pos, options);
-    const work = try allocator.alloc(f64, 5 * dim);
+    const work = try allocator.alloc(f64, 8 * dim);
     defer allocator.free(work);
     const grad = work[0..dim];
     const d_grad = work[dim .. 2 * dim];
     const hess_d_grad = work[2 * dim .. 3 * dim];
     const xi = work[3 * dim .. 4 * dim];
     const new_pos = work[4 * dim .. 5 * dim];
+    // Per-row factors of the Hessian update.
+    const pxi = work[5 * dim .. 6 * dim];
+    const hdgi = work[6 * dim .. 7 * dim];
+    const dgi = work[7 * dim .. 8 * dim];
     const inv_hessian = try allocator.alloc(f64, dim * dim);
     defer allocator.free(inv_hessian);
     @memset(inv_hessian, 0);
@@ -199,13 +203,10 @@ pub fn minimize(allocator: Allocator, context: anytype, pos: []f64, options: Opt
         var fae: f64 = 0;
         var sum_d_grad: f64 = 0;
         var sum_xi: f64 = 0;
+        symmetricProduct(inv_hessian, d_grad, hess_d_grad, .add);
         for (0..dim) |i| {
-            const row = inv_hessian[i * dim ..][0..dim];
-            var acc: f64 = 0;
-            for (row, d_grad) |h, g| acc += h * g;
-            hess_d_grad[i] = acc;
             fac += d_grad[i] * xi[i];
-            fae += d_grad[i] * acc;
+            fae += d_grad[i] * hess_d_grad[i];
             sum_d_grad += d_grad[i] * d_grad[i];
             sum_xi += xi[i] * xi[i];
         }
@@ -214,24 +215,77 @@ pub fn minimize(allocator: Allocator, context: anytype, pos: []f64, options: Opt
             const fad = 1.0 / fae;
             for (0..dim) |i| d_grad[i] = fac * xi[i] - fad * hess_d_grad[i];
             for (0..dim) |i| {
-                const pxi = fac * xi[i];
-                const hdgi = fad * hess_d_grad[i];
-                const dgi = fae * d_grad[i];
-                for (i..dim) |j| {
-                    const v = inv_hessian[i * dim + j] + pxi * xi[j] - hdgi * hess_d_grad[j] + dgi * d_grad[j];
-                    inv_hessian[i * dim + j] = v;
-                    inv_hessian[j * dim + i] = v;
-                }
+                pxi[i] = fac * xi[i];
+                hdgi[i] = fad * hess_d_grad[i];
+                dgi[i] = fae * d_grad[i];
+            }
+            // RDKit computes element (i, j), j >= i, as
+            // h + pxi[i] * xi[j] - hdgi[i] * hess_d_grad[j] + dgi[i] * d_grad[j]
+            // and copies it to (j, i). Row by row, the part left of the
+            // diagonal is that expression with i and j swapped: the same
+            // bits, without writing down columns.
+            for (0..dim) |i| {
+                const row = inv_hessian[i * dim ..][0..dim];
+                updateRow(row[0..i], pxi[0..i], hdgi[0..i], dgi[0..i], xi[i], hess_d_grad[i], d_grad[i]);
+                updateRow(row[i..], xi[i..], hess_d_grad[i..], d_grad[i..], pxi[i], hdgi[i], dgi[i]);
             }
         }
-        for (0..dim) |i| {
-            const row = inv_hessian[i * dim ..][0..dim];
-            var acc: f64 = 0;
-            for (row, grad) |h, g| acc -= h * g;
-            xi[i] = acc;
-        }
+        symmetricProduct(inv_hessian, grad, xi, .subtract);
     }
     return .{ .status = .max_iterations, .iterations = options.max_iterations, .value = fp };
+}
+
+/// `row[j] = row[j] + a[j] * x - b[j] * y + c[j] * z`, evaluated in that
+/// order.
+fn updateRow(row: []f64, a: []const f64, b: []const f64, c: []const f64, x: f64, y: f64, z: f64) void {
+    const V = @Vector(4, f64);
+    const xv: V = @splat(x);
+    const yv: V = @splat(y);
+    const zv: V = @splat(z);
+    var j: usize = 0;
+    while (j + 4 <= row.len) : (j += 4) {
+        const h: V = row[j..][0..4].*;
+        const av: V = a[j..][0..4].*;
+        const bv: V = b[j..][0..4].*;
+        const cv: V = c[j..][0..4].*;
+        row[j..][0..4].* = h + av * xv - bv * yv + cv * zv;
+    }
+    while (j < row.len) : (j += 1) row[j] = row[j] + a[j] * x - b[j] * y + c[j] * z;
+}
+
+/// `out[i]` = the sum over j of `m[i][j] * v[j]` (or its negative, as
+/// `0 - m[i][0] * v[0] - ...`), accumulated in order of j, for a symmetric
+/// `m` whose two halves hold the same bits. Several rows are accumulated at
+/// once, read as neighbouring entries of row j (`m[j][i..]`); each sum
+/// still goes through j in order, so the result is that of one row at a
+/// time.
+fn symmetricProduct(m: []const f64, v: []const f64, out: []f64, comptime op: enum { add, subtract }) void {
+    const dim = v.len;
+    var i: usize = 0;
+    inline for (.{ 16, 4 }) |width| {
+        const V = @Vector(width, f64);
+        while (i + width <= dim) : (i += width) {
+            var acc: V = @splat(0);
+            for (v, 0..) |x, j| {
+                const col: V = m[j * dim + i ..][0..width].*;
+                const xv: V = @splat(x);
+                acc = switch (op) {
+                    .add => acc + col * xv,
+                    .subtract => acc - col * xv,
+                };
+            }
+            out[i..][0..width].* = acc;
+        }
+    }
+    while (i < dim) : (i += 1) {
+        const row = m[i * dim ..][0..dim];
+        var acc: f64 = 0;
+        for (row, v) |h, x| acc = switch (op) {
+            .add => acc + h * x,
+            .subtract => acc - h * x,
+        };
+        out[i] = acc;
+    }
 }
 
 const testing = std.testing;

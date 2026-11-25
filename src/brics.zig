@@ -362,9 +362,15 @@ pub const Brics = struct {
     /// canonical SMILES, sorted, owned by the caller (free with
     /// `freeSmiles`). A molecule without BRICS bonds gives itself.
     pub fn decompose(self: *const Brics, allocator: Allocator, mol: *const Mol, options: DecomposeOptions) Error![][]u8 {
+        // `a` holds the nodes (names and molecules); `scratch` what one
+        // node's reactions make, dropped before the next node. Products
+        // that become nodes are copied to `a`.
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const a = arena.allocator();
+        var scratch_arena = std.heap.ArenaAllocator.init(allocator);
+        defer scratch_arena.deinit();
+        const scratch = scratch_arena.allocator();
 
         var all_nodes: std.StringHashMapUnmanaged(void) = .empty;
         var found: std.ArrayList([]const u8) = .empty;
@@ -382,10 +388,11 @@ pub const Brics = struct {
                 const node_smiles = active.keys()[0];
                 var node = active.values()[0];
                 active.orderedRemoveAt(0);
+                _ = scratch_arena.reset(.retain_capacity);
                 var matched = false;
                 for (bond_types, 0..) |t, ti| {
                     if (t.group != group) continue;
-                    var sets = try self.reactions[ti].runReactant(a, &node, 0, .{});
+                    var sets = try self.reactions[ti].runReactant(scratch, &node, 0, .{});
                     for (0..sets.len()) |si| {
                         const products = sets.get(si);
                         std.debug.assert(products.len == 2);
@@ -394,7 +401,7 @@ pub const Brics = struct {
                         for (products, 0..) |*p, k| {
                             // RDKit skips a product it cannot sanitize (and
                             // then fails on it); zchem leaves it out.
-                            fragment.sanitizeKeepingStereo(a, p) catch |err| switch (err) {
+                            fragment.sanitizeKeepingStereo(scratch, p) catch |err| switch (err) {
                                 error.OutOfMemory => return error.OutOfMemory,
                                 else => continue,
                             };
@@ -402,16 +409,17 @@ pub const Brics = struct {
                                 seq_ok = false;
                                 break;
                             }
-                            names[k] = try fragment.canonicalSmiles(a, p);
+                            names[k] = try fragment.canonicalSmiles(scratch, p);
                         }
                         if (!seq_ok) continue;
                         matched = true;
-                        for (products, names) |p, name| {
+                        for (products, names) |*p, name| {
                             const n = name orelse continue;
                             const gop = try all_nodes.getOrPut(a, n);
                             if (gop.found_existing) continue;
-                            try found.append(a, n);
-                            if (!options.single_pass) try active.put(a, n, p);
+                            gop.key_ptr.* = try a.dupe(u8, n);
+                            try found.append(a, gop.key_ptr.*);
+                            if (!options.single_pass) try active.put(a, gop.key_ptr.*, try p.clone(a));
                         }
                     }
                 }
