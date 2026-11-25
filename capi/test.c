@@ -379,6 +379,168 @@ static void test_reactions_and_cx(void) {
     zchem_mol_free(racemate);
 }
 
+static char *smiles_of(zchem_mol *m) { return zchem_mol_to_smiles(m, 0); }
+
+static void test_equality_and_formats(void) {
+    zchem_mol *a = mol("OCC"), *b = mol("CCO"), *c = mol("CCN");
+    CHECK(zchem_mol_equals(a, b) == 1 && zchem_mol_equals(a, c) == 0 && zchem_mol_equals(a, a) == 1);
+    zchem_mol_free(b);
+    zchem_mol_free(c);
+    zchem_mol_free(a);
+
+    /* A 3D molecule through every format. */
+    zchem_mol *alanine = mol("C[C@H](N)C(=O)O");
+    zchem_mol *conformer = zchem_mol_embed(alanine, 42, 1, 0, NULL);
+    CHECK(conformer != NULL);
+    const char *expected = "C[C@H](N)C(=O)O";
+    int formats[] = {ZCHEM_FORMAT_MOLFILE, ZCHEM_FORMAT_MRV, ZCHEM_FORMAT_PDB, ZCHEM_FORMAT_XYZ, ZCHEM_FORMAT_MOL2};
+    for (size_t i = 0; i < sizeof formats / sizeof formats[0]; i++) {
+        char *text = zchem_mol_to_text(conformer, formats[i]);
+        zchem_mol *back = text ? zchem_mol_from_text(text, strlen(text), formats[i]) : NULL;
+        char *smi = back ? smiles_of(back) : NULL;
+        CHECK(text && back && smi);
+        /* The stereo of XYZ and PDB comes from the coordinates. */
+        if (smi) CHECK(strcmp(smi, expected) == 0);
+        zchem_free(smi);
+        zchem_free(text);
+        zchem_mol_free(back);
+    }
+    CHECK(zchem_mol_to_text(alanine, ZCHEM_FORMAT_XYZ) == NULL && strstr(zchem_last_error(), "coordinates"));
+    char *mrv = zchem_mol_to_text(alanine, ZCHEM_FORMAT_MRV);
+    CHECK(mrv && strstr(mrv, "<cml"));
+    zchem_free(mrv);
+    CHECK(zchem_mol_to_text(alanine, 99) == NULL && strstr(zchem_last_error(), "format"));
+    CHECK(zchem_mol_from_text("not xml", 7, ZCHEM_FORMAT_MRV) == NULL && strstr(zchem_last_error(), "MRV"));
+
+    /* SD files: two records and a broken one. */
+    zchem_mol *two[2] = {mol("CCO"), mol("c1ccccc1")};
+    char *sdf = zchem_mols_to_sdf(two, 2);
+    CHECK(sdf && strstr(sdf, "$$$$"));
+    zchem_mol **read = NULL;
+    size_t skipped = 99;
+    long n = sdf ? zchem_mols_from_sdf(sdf, strlen(sdf), 0, &read, &skipped) : -1;
+    CHECK(n == 2 && read && skipped == 0);
+    for (long i = 0; i < n; i++) {
+        CHECK(zchem_mol_equals(read[i], two[i]) == 1);
+        zchem_mol_free(read[i]);
+    }
+    zchem_free(read);
+    const char *broken = "broken\n\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n$$$$\n";
+    size_t sdf_len = strlen(sdf) + strlen(broken);
+    char *mixed = malloc(sdf_len + 1);
+    strcpy(mixed, sdf);
+    strcat(mixed, broken);
+    read = NULL;
+    CHECK(zchem_mols_from_sdf(mixed, sdf_len, 0, &read, NULL) == -1 && strstr(zchem_last_error(), "record 3"));
+    n = zchem_mols_from_sdf(mixed, sdf_len, ZCHEM_SDF_SKIP_BAD, &read, &skipped);
+    CHECK(n == 2 && skipped == 1);
+    for (long i = 0; i < n; i++) zchem_mol_free(read[i]);
+    zchem_free(read);
+    read = NULL;
+    CHECK(zchem_mols_from_sdf("", 0, 0, &read, NULL) == 0 && read == NULL);
+    free(mixed);
+    zchem_free(sdf);
+    zchem_mol_free(two[0]);
+    zchem_mol_free(two[1]);
+    zchem_mol_free(conformer);
+    zchem_mol_free(alanine);
+}
+
+static void test_fragmentation_and_filters(void) {
+    zchem_mol *m = mol("CCOc1ccc(CC(=O)NC)cc1");
+    char *leaves = zchem_mol_brics(m, 0, 1);
+    CHECK(leaves && strstr(leaves, "[") && strchr(leaves, '\n'));
+    char *all = zchem_mol_brics(m, ZCHEM_BRICS_ALL_NODES, 1);
+    CHECK(leaves && all && strlen(all) > strlen(leaves));
+    zchem_free(leaves);
+    zchem_free(all);
+    zchem_mol *none = mol("CC");
+    leaves = zchem_mol_brics(none, 0, 1);
+    CHECK(leaves && strcmp(leaves, "CC") == 0);
+    zchem_free(leaves);
+
+    zchem_mol *amide = mol("CCC(=O)NCC");
+    char *recap = zchem_mol_recap(amide, 0, 0);
+    CHECK(recap && strlen(recap) > 0 && strstr(recap, "*"));
+    zchem_free(recap);
+    recap = zchem_mol_recap(none, 0, 0);
+    CHECK(recap && strlen(recap) == 0);
+    zchem_free(recap);
+    zchem_mol_free(none);
+    zchem_mol_free(amide);
+    zchem_mol_free(m);
+
+    zchem_mol *rhodanine = mol("O=C1C(=Cc2ccccc2)SC(=S)N1");
+    char *hits = zchem_mol_filter_matches(rhodanine, ZCHEM_FILTER_PAINS);
+    CHECK(hits && strstr(hits, "PAINS_A\t"));
+    zchem_free(hits);
+    zchem_mol *ethanol = mol("CCO");
+    hits = zchem_mol_filter_matches(ethanol, ZCHEM_FILTER_ALL);
+    CHECK(hits != NULL);
+    zchem_free(hits);
+    hits = zchem_mol_filter_matches(rhodanine, 0);
+    CHECK(hits && strlen(hits) == 0);
+    zchem_free(hits);
+    zchem_mol_free(ethanol);
+    zchem_mol_free(rhodanine);
+}
+
+static void test_picking(void) {
+    const char *smiles[6] = {"CCCCCC", "CCCCCCC", "CCCCCCCC", "c1ccccc1", "c1ccccc1C", "c1ccccc1CC"};
+    enum { N = 6, BITS = 1024, BYTES = BITS / 8 };
+    uint8_t fps[N * BYTES];
+    for (int i = 0; i < N; i++) {
+        zchem_mol *m = mol(smiles[i]);
+        CHECK(zchem_mol_fingerprint(m, ZCHEM_FP_MORGAN, 2, BITS, fps + i * BYTES) == 0);
+        zchem_mol_free(m);
+    }
+    uint32_t picks[3] = {0};
+    CHECK(zchem_max_min_pick(fps, N, BYTES, 3, 7, picks) == 3);
+    CHECK(picks[0] != picks[1] && picks[0] != picks[2] && picks[1] != picks[2]);
+    CHECK((picks[0] < 3) != (picks[1] < 3)); /* the second pick is from the other family */
+    uint32_t again[3];
+    CHECK(zchem_max_min_pick(fps, N, BYTES, 3, 7, again) == 3 && memcmp(picks, again, sizeof picks) == 0);
+    CHECK(zchem_max_min_pick(fps, N, BYTES, 7, 7, picks) == -1 && strlen(zchem_last_error()) > 0);
+
+    uint32_t cluster_of[N], centroids[N];
+    long clusters = zchem_butina_cluster(fps, N, BYTES, 0.8, 0, cluster_of, centroids);
+    CHECK(clusters == 2);
+    CHECK(cluster_of[0] == cluster_of[1] && cluster_of[1] == cluster_of[2]);
+    CHECK(cluster_of[3] == cluster_of[4] && cluster_of[4] == cluster_of[5] && cluster_of[0] != cluster_of[3]);
+    CHECK(clusters == 2 && centroids[cluster_of[0]] < 3 && centroids[cluster_of[3]] >= 3);
+    CHECK(zchem_butina_cluster(fps, N, BYTES, 0.0, ZCHEM_BUTINA_REORDERING, cluster_of, NULL) == N - 1); /* heptane and octane share a fingerprint */
+    CHECK(zchem_butina_cluster(fps, 0, BYTES, 0.5, 0, cluster_of, NULL) == 0);
+}
+
+static void test_mmff_and_alignment(void) {
+    zchem_mol *flat = mol("OCCc1ccccc1");
+    zchem_mol *conformer = zchem_mol_embed(flat, 42, 1, 0, NULL);
+    CHECK(conformer != NULL);
+    double e94 = 0, e94s = 0, final = 0;
+    CHECK(zchem_mol_mmff_energy(conformer, ZCHEM_MMFF94, &e94) == 0 && e94 == e94);
+    CHECK(zchem_mol_mmff_energy(conformer, ZCHEM_MMFF94S, &e94s) == 0 && e94s == e94s);
+    CHECK(zchem_mol_mmff_optimize(conformer, ZCHEM_MMFF94, 500, &final) == 0 && final <= e94 + 1e-6);
+    CHECK(zchem_mol_mmff_energy(conformer, 5, &e94) == -1 && strstr(zchem_last_error(), "variant"));
+    CHECK(zchem_mol_mmff_energy(flat, ZCHEM_MMFF94, &e94) == -1 && strstr(zchem_last_error(), "3D"));
+
+    /* The same molecule from another seed, and a ring inside it. */
+    zchem_mol *other = zchem_mol_embed(flat, 7, 1, 0, NULL);
+    CHECK(other != NULL);
+    double rms = -1, moved = -1, same = -1;
+    CHECK(zchem_mol_best_rms(other, conformer, 0, &rms) == 0 && rms >= 0 && rms < 3);
+    CHECK(zchem_mol_best_rms(conformer, conformer, 0, &same) == 0 && same < 1e-6);
+    CHECK(zchem_mol_align(other, conformer, 0, &moved) == 0 && fabs(moved - rms) < 1e-9);
+    CHECK(zchem_mol_best_rms(flat, conformer, 0, &rms) == -1 && strstr(zchem_last_error(), "coordinates"));
+    zchem_mol *benzene = mol("c1ccccc1");
+    zchem_mol *ring = zchem_mol_embed(benzene, 1, 1, 0, NULL);
+    CHECK(ring && zchem_mol_best_rms(ring, conformer, ZCHEM_RMS_HEAVY_ATOMS, &rms) == 0);
+    zchem_mol_free(ring);
+    zchem_mol_free(benzene);
+    zchem_mol_free(other);
+    zchem_mol_free(conformer);
+    zchem_mol_free(flat);
+}
+
 int main(void) {
     CHECK(strlen(zchem_version()) > 0);
     test_conversion();
@@ -390,6 +552,10 @@ int main(void) {
     test_embed();
     test_mcs();
     test_reactions_and_cx();
+    test_equality_and_formats();
+    test_fragmentation_and_filters();
+    test_picking();
+    test_mmff_and_alignment();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

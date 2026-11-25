@@ -1114,3 +1114,473 @@ export fn zchem_bits_subset(sub: [*]const u8, super: [*]const u8, len: usize) c_
     }
     return 1;
 }
+
+// ---------------------------------------------------------------------------
+// Equality.
+
+/// 1 when both molecules have the same canonical CXSMILES, 0 if not, -1 on
+/// failure.
+export fn zchem_mol_equals(a: *MolHandle, b: *MolHandle) c_int {
+    clearError();
+    if (a == b) return 1;
+    const options: zchem.WriteOptions = .{ .cx = true, .cx_fields = .{ .coords = false, .radicals = false } };
+    const sa = zchem.writeSmiles(gpa, &a.mol, options) catch return failOom();
+    defer gpa.free(sa);
+    const sb = zchem.writeSmiles(gpa, &b.mol, options) catch return failOom();
+    defer gpa.free(sb);
+    return @intFromBool(std.mem.eql(u8, sa, sb));
+}
+
+// ---------------------------------------------------------------------------
+// File formats.
+
+const Format = enum(c_int) { molfile = 0, mrv = 1, pdb = 2, xyz = 3, mol2 = 4 };
+
+fn formatOf(value: c_int) ?Format {
+    const format = std.enums.fromInt(Format, value);
+    if (format == null) setError("unknown format {d}", .{value});
+    return format;
+}
+
+fn formatName(format: Format) []const u8 {
+    return switch (format) {
+        .molfile => "Molfile",
+        .mrv => "MRV",
+        .pdb => "PDB",
+        .xyz => "XYZ",
+        .mol2 => "Mol2",
+    };
+}
+
+/// A diagnostic of any of the readers as the common one.
+fn commonDiagnostic(d: anytype) zchem.Diagnostic {
+    return .{ .line = d.line, .atom = d.atom, .message = d.message };
+}
+
+export fn zchem_mol_from_text(text: [*]const u8, len: usize, format: c_int) ?*MolHandle {
+    clearError();
+    const kind = formatOf(format) orelse return null;
+    const input = text[0..len];
+    var diag: zchem.Diagnostic = .{};
+    const mol = switch (kind) {
+        .molfile => zchem.parseMolfile(gpa, input, .{ .diagnostic = &diag }),
+        .mrv => blk: {
+            var jdiag: zchem.json.Diagnostic = .{};
+            var doc = zchem.mrv.parse(gpa, input, .{ .diagnostic = &jdiag }) catch |err| {
+                diag.message = jdiag.message;
+                break :blk err;
+            };
+            defer doc.deinit();
+            break :blk doc.entries[0].mol.clone(gpa);
+        },
+        .pdb => blk: {
+            var d: zchem.pdb.Diagnostic = .{};
+            const m = zchem.pdb.parse(gpa, input, .{}, &d);
+            diag = commonDiagnostic(d);
+            break :blk m;
+        },
+        .xyz => blk: {
+            var d: zchem.xyz.Diagnostic = .{};
+            const m = zchem.xyz.parse(gpa, input, .{}, &d);
+            diag = commonDiagnostic(d);
+            break :blk m;
+        },
+        .mol2 => blk: {
+            var d: zchem.mol2.Diagnostic = .{};
+            const m = zchem.mol2.parse(gpa, input, .{}, &d);
+            diag = commonDiagnostic(d);
+            break :blk m;
+        },
+    } catch |err| {
+        inputError(err, formatName(kind), diag);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+/// Writes `handle` in `kind`; the text is owned by `allocator`.
+fn writeFormat(allocator: Allocator, handle: *MolHandle, kind: Format) ![]u8 {
+    return switch (kind) {
+        .molfile => zchem.writeMolfile(allocator, &handle.mol, .{}),
+        .mrv => blk: {
+            var aw: std.Io.Writer.Allocating = .init(allocator);
+            defer aw.deinit();
+            zchem.mrv.write(allocator, &aw.writer, &handle.mol, .{}) catch |err| switch (err) {
+                error.WriteFailed => return error.OutOfMemory,
+                else => |e| return e,
+            };
+            break :blk try aw.toOwnedSlice();
+        },
+        .pdb => zchem.pdb.writeAlloc(allocator, &handle.mol, ""),
+        .xyz => zchem.xyz.writeAlloc(allocator, &handle.mol, ""),
+        .mol2 => zchem.mol2.writeAlloc(allocator, &handle.mol, .{}),
+    };
+}
+
+export fn zchem_mol_to_text(handle: *MolHandle, format: c_int) ?[*:0]u8 {
+    clearError();
+    const kind = formatOf(format) orelse return null;
+    const text = writeFormat(gpa, handle, kind) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.NoCoordinates => setError("a {s} file needs coordinates: the molecule has none", .{formatName(kind)}),
+            else => setError("molecule cannot be written as {s}: {s}", .{ formatName(kind), @errorName(err) }),
+        }
+        return null;
+    };
+    defer gpa.free(text);
+    return dupeString(text);
+}
+
+fn freeHandles(list: []const ?*MolHandle) void {
+    for (list) |h| zchem_mol_free(h);
+}
+
+/// Every record of an SD file as a molecule.
+export fn zchem_mols_from_sdf(text: [*]const u8, len: usize, flags: c_int, out: *?[*]?*MolHandle, skipped: ?*usize) c_long {
+    clearError();
+    out.* = null;
+    if (skipped) |s| s.* = 0;
+    var input: std.Io.Reader = .fixed(text[0..len]);
+    var reader = zchem.SdfReader.init(gpa, &input, .{});
+    defer reader.deinit();
+    var handles: std.ArrayList(?*MolHandle) = .empty;
+    defer handles.deinit(gpa);
+    var bad: usize = 0;
+    while (true) {
+        var record = reader.next() catch |err| switch (err) {
+            error.OutOfMemory => {
+                freeHandles(handles.items);
+                oom();
+                return -1;
+            },
+            error.ReadFailed, error.StreamTooLong => {
+                freeHandles(handles.items);
+                setError("a line of the SD file is too long", .{});
+                return -1;
+            },
+            else => {
+                if (flags & 1 != 0) {
+                    bad += 1;
+                    continue;
+                }
+                freeHandles(handles.items);
+                const record_no = reader.record_no;
+                inputError(err, "SD file record", commonDiagnostic(reader.diagnostic));
+                // The record number goes first so that the caller can find it.
+                var buf: [480]u8 = undefined;
+                const message = std.fmt.bufPrint(&buf, "record {d}: {s}", .{ record_no, std.mem.sliceTo(&error_buf, 0) }) catch return -1;
+                setError("{s}", .{message});
+                return -1;
+            },
+        } orelse break;
+        defer record.deinit();
+        const copy = record.mol.clone(gpa) catch {
+            freeHandles(handles.items);
+            oom();
+            return -1;
+        };
+        const wrapped = wrapMol(copy) orelse {
+            freeHandles(handles.items);
+            return -1;
+        };
+        handles.append(gpa, wrapped) catch {
+            zchem_mol_free(wrapped);
+            freeHandles(handles.items);
+            oom();
+            return -1;
+        };
+    }
+    if (skipped) |s| s.* = bad;
+    if (handles.items.len == 0) return 0;
+    const array = gpa.alloc(?*MolHandle, handles.items.len) catch {
+        freeHandles(handles.items);
+        oom();
+        return -1;
+    };
+    @memcpy(array, handles.items);
+    out.* = array.ptr;
+    return @intCast(array.len);
+}
+
+export fn zchem_mols_to_sdf(mols: [*]const *MolHandle, n: usize) ?[*:0]u8 {
+    clearError();
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    var writer = zchem.SdfWriter.init(gpa, &aw.writer);
+    for (mols[0..n]) |handle| {
+        writer.write(&handle.mol, "", &.{}) catch |err| {
+            switch (err) {
+                error.OutOfMemory, error.WriteFailed => oom(),
+                else => setError("molecule cannot be written as an SD file record: {s}", .{@errorName(err)}),
+            }
+            return null;
+        };
+    }
+    return dupeString(aw.written());
+}
+
+// ---------------------------------------------------------------------------
+// Fragmentation: BRICS and RECAP.
+
+/// A model whose patterns are built in: only running out of memory can make
+/// `init` fail.
+fn Builtin(comptime T: type) type {
+    return struct {
+        model: T,
+
+        fn init(allocator: Allocator) Allocator.Error!@This() {
+            return .{ .model = T.init(allocator) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => unreachable,
+            } };
+        }
+    };
+}
+
+var brics_model: Shared(Builtin(zchem.brics.Brics)) = .{};
+var recap_model: Shared(Builtin(zchem.recap.Recap)) = .{};
+
+/// The strings of a list, one per line, in a string the caller frees.
+fn joinLines(list: []const []const u8) ?[*:0]u8 {
+    var size: usize = 0;
+    for (list) |s| size += s.len + 1;
+    const out = gpa.allocSentinel(u8, if (size == 0) 0 else size - 1, 0) catch {
+        oom();
+        return null;
+    };
+    var pos: usize = 0;
+    for (list, 0..) |s, i| {
+        if (i > 0) {
+            out[pos] = '\n';
+            pos += 1;
+        }
+        @memcpy(out[pos..][0..s.len], s);
+        pos += s.len;
+    }
+    return out.ptr;
+}
+
+fn joinSmiles(list: [][]u8) ?[*:0]u8 {
+    defer zchem.brics.freeSmiles(gpa, list);
+    const view: []const []const u8 = @ptrCast(list);
+    return joinLines(view);
+}
+
+export fn zchem_mol_brics(handle: *const MolHandle, flags: c_int, min_fragment_size: u32) ?[*:0]u8 {
+    clearError();
+    const model = &(brics_model.get() catch {
+        oom();
+        return null;
+    }).model;
+    const list = model.decompose(gpa, &handle.mol, .{
+        .min_fragment_size = min_fragment_size,
+        .keep_non_leaf_nodes = flags & 1 != 0,
+        .single_pass = flags & 2 != 0,
+    }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("BRICS decomposition failed: {s}", .{@errorName(err)});
+        return null;
+    };
+    return joinSmiles(list);
+}
+
+export fn zchem_mol_recap(handle: *const MolHandle, flags: c_int, min_fragment_size: u32) ?[*:0]u8 {
+    clearError();
+    const model = &(recap_model.get() catch {
+        oom();
+        return null;
+    }).model;
+    var hierarchy = model.decompose(gpa, &handle.mol, .{ .min_fragment_size = min_fragment_size }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("RECAP decomposition failed: {s}", .{@errorName(err)});
+        return null;
+    };
+    defer hierarchy.deinit();
+    const list = (if (flags & 1 != 0) hierarchy.allChildren(gpa) else hierarchy.leaves(gpa)) catch {
+        oom();
+        return null;
+    };
+    return joinSmiles(list);
+}
+
+// ---------------------------------------------------------------------------
+// Filter catalogs.
+
+/// The compiled patterns of one set, built on first use.
+fn FilterSet(comptime id: zchem.filter_catalog.Id) type {
+    return struct {
+        catalog: zchem.filter_catalog.Catalog,
+
+        fn init(allocator: Allocator) Allocator.Error!@This() {
+            return .{ .catalog = zchem.filter_catalog.Catalog.init(allocator, &.{id}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidSmarts => unreachable, // the tables are built in
+            } };
+        }
+
+        var shared: Shared(@This()) = .{};
+    };
+}
+
+export fn zchem_mol_filter_matches(handle: *MolHandle, sets: c_int) ?[*:0]u8 {
+    clearError();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var lines: std.ArrayList([]const u8) = .empty;
+    inline for (comptime std.enums.values(zchem.filter_catalog.Id)) |id| {
+        if (sets & (@as(c_int, 1) << @intFromEnum(id)) != 0) {
+            const set = FilterSet(id).shared.get() catch {
+                oom();
+                return null;
+            };
+            var found = set.catalog.matches(gpa, &handle.mol) catch {
+                oom();
+                return null;
+            };
+            defer found.deinit();
+            for (found.items) |m| {
+                const line = std.fmt.allocPrint(arena, "{s}\t{s}", .{ id.setName(), m.entry.name }) catch {
+                    oom();
+                    return null;
+                };
+                lines.append(arena, line) catch {
+                    oom();
+                    return null;
+                };
+            }
+        }
+    }
+    return joinLines(lines.items);
+}
+
+// ---------------------------------------------------------------------------
+// Picking and clustering.
+
+/// `n` fingerprints of `bytes` bytes each as 64-bit words (little endian,
+/// zero padded).
+fn fingerprintWords(arena: Allocator, fps: [*]const u8, n: usize, bytes: usize) Allocator.Error!zchem.diversity.BitVectors {
+    const n_words = (bytes + 7) / 8;
+    const words = try arena.alloc(u64, n * n_words);
+    @memset(words, 0);
+    for (0..n) |i| {
+        const row = std.mem.sliceAsBytes(words[i * n_words ..][0..n_words]);
+        @memcpy(row[0..bytes], fps[i * bytes ..][0..bytes]);
+    }
+    if (@import("builtin").cpu.arch.endian() == .big) {
+        for (words) |*w| w.* = @byteSwap(w.*);
+    }
+    return .{ .n_words = n_words, .words = words };
+}
+
+export fn zchem_max_min_pick(fps: [*]const u8, n: usize, bytes: usize, n_pick: usize, seed: u32, out: [*]u32) c_long {
+    clearError();
+    if (n == 0 or bytes == 0 or n_pick > n) {
+        setError("cannot pick {d} of {d} fingerprints", .{ n_pick, n });
+        return -1;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const set = fingerprintWords(arena_state.allocator(), fps, n, bytes) catch return failOom();
+    const picks = zchem.diversity.maxMinPick(gpa, zchem.diversity.Distance.tanimoto(&set), @intCast(n), @intCast(n_pick), .{ .seed = seed }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("picking failed: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer gpa.free(picks);
+    @memcpy(out[0..picks.len], picks);
+    return @intCast(picks.len);
+}
+
+/// Butina clustering; flags: 1 updates the neighbour counts after each
+/// cluster (RDKit's `reordering`).
+export fn zchem_butina_cluster(fps: [*]const u8, n: usize, bytes: usize, cutoff: f64, flags: c_int, cluster_of: [*]u32, centroids: ?[*]u32) c_long {
+    clearError();
+    if (n == 0) return 0;
+    if (bytes == 0) {
+        setError("empty fingerprints", .{});
+        return -1;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const set = fingerprintWords(arena_state.allocator(), fps, n, bytes) catch return failOom();
+    var clusters = zchem.diversity.butina(gpa, n, zchem.diversity.Distance.tanimoto(&set), cutoff, .{ .reordering = flags & 1 != 0 }) catch return failOom();
+    defer clusters.deinit();
+    for (0..clusters.len()) |c| {
+        const members = clusters.get(c);
+        if (centroids) |cs| cs[c] = members[0];
+        for (members) |m| cluster_of[m] = @intCast(c);
+    }
+    return @intCast(clusters.len());
+}
+
+// ---------------------------------------------------------------------------
+// MMFF and superposition.
+
+fn mmffVariant(value: c_int) ?zchem.forcefield.mmff.Variant {
+    return switch (value) {
+        0 => .mmff94,
+        1 => .mmff94s,
+        else => {
+            setError("unknown MMFF variant {d}", .{value});
+            return null;
+        },
+    };
+}
+
+fn mmffError(err: zchem.forcefield.mmff.Error) c_int {
+    switch (err) {
+        error.OutOfMemory => oom(),
+        else => setError("MMFF cannot be applied: {s}", .{@errorName(err)}),
+    }
+    return -1;
+}
+
+export fn zchem_mol_mmff_energy(handle: *MolHandle, variant: c_int, out: *f64) c_int {
+    clearError();
+    const v = mmffVariant(variant) orelse return -1;
+    if (!handle.mol.coords_3d) {
+        setError("the molecule has no 3D coordinates", .{});
+        return -1;
+    }
+    out.* = zchem.forcefield.mmff.energy(gpa, &handle.mol, .{ .variant = v }) catch |err| return mmffError(err);
+    return 0;
+}
+
+export fn zchem_mol_mmff_optimize(handle: *MolHandle, variant: c_int, max_iterations: u32, energy: ?*f64) c_int {
+    clearError();
+    const v = mmffVariant(variant) orelse return -1;
+    if (!handle.mol.coords_3d) {
+        setError("the molecule has no 3D coordinates", .{});
+        return -1;
+    }
+    const done = zchem.forcefield.mmff.optimize(gpa, &handle.mol, .{ .max_iterations = max_iterations, .field = .{ .variant = v } }) catch |err| return mmffError(err);
+    if (energy) |e| e.* = done.energy;
+    return if (done.converged) 0 else 1;
+}
+
+fn alignError(err: zchem.alignment.Error) c_int {
+    switch (err) {
+        error.OutOfMemory => oom(),
+        error.NoCoordinates => setError("both molecules need coordinates", .{}),
+        error.NoMatch => setError("the probe is not a substructure of the reference", .{}),
+        error.SizeMismatch => setError("the molecules differ in size", .{}),
+    }
+    return -1;
+}
+
+/// Moves the probe onto the reference over the best mapping of its atoms
+/// (RDKit's `GetBestRMS`); *rms receives the RMSD in Angstrom.
+export fn zchem_mol_align(probe: *MolHandle, ref: *const MolHandle, flags: c_int, rms: ?*f64) c_int {
+    clearError();
+    const value = zchem.alignment.bestRms(gpa, &probe.mol, &ref.mol, .{ .heavy_atoms_only = flags & 1 != 0 }) catch |err| return alignError(err);
+    if (rms) |r| r.* = value;
+    return 0;
+}
+
+/// The RMSD of `zchem_mol_align`, leaving the probe where it is.
+export fn zchem_mol_best_rms(probe: *const MolHandle, ref: *const MolHandle, flags: c_int, rms: *f64) c_int {
+    clearError();
+    var copy = probe.mol.clone(gpa) catch return failOom();
+    defer copy.deinit();
+    rms.* = zchem.alignment.bestRms(gpa, &copy, &ref.mol, .{ .heavy_atoms_only = flags & 1 != 0 }) catch |err| return alignError(err);
+    return 0;
+}
