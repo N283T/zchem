@@ -418,7 +418,10 @@ options `level` (also -1), `radius_multiplier`, `stereo`,
   gives, `Fingerprint.__add__`), not an e3fp function; the same options
   work for gobbi3d, pharm3d and atompair3d. The graph of each record is its
   own (e3fp takes that of the first record). A conformer that cannot be
-  described is reported and left out of the union.
+  described is reported and left out of the union. Comparison (250
+  molecules with up to four ETKDG conformers, six option sets): 0
+  differences except the one sulfoximine (`[S@@](C)(=N)=O`) of the
+  single-conformer test, whose four conformers differ for the same reason.
 - Not supported: `remove_duplicate_substructs=False` and the e3fp database
   and pipeline functions.
 - The neighbours of a shell are sorted by bond code and identifier only;
