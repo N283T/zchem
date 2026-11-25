@@ -202,6 +202,19 @@ const fp_sim_options =
     \\
 ;
 
+const rdkit_path_options =
+    \\  --min-path N, --max-path N
+    \\                  rdkit: smallest and largest subgraph, in bonds (RDKit's
+    \\                  minPath and maxPath; default 1 and 7, at most 16)
+    \\  --bits-per-feature N
+    \\                  rdkit: bits set per subgraph (numBitsPerFeature,
+    \\                  default 2)
+    \\  --no-hs         rdkit: leave out bonds to hydrogen atoms of the
+    \\                  graph (useHs=False)
+    \\  --no-bond-types rdkit: hash connectivity only (useBondOrder=False)
+    \\
+;
+
 const fp_type_option =
     \\  --type TYPE     morgan   circular environments, ECFP-like (default)
     \\                  pattern  substructure screening fingerprint
@@ -629,6 +642,8 @@ pub const commands = [_]Entry{
             \\                  --from-atoms-field, --ignore-atoms-field and
             \\                  --count-simulation for rdkit (subgraphs with a
             \\                  bond at a listed atom, once per listed atom)
+            \\
+        ++ rdkit_path_options ++
             \\  --additional T  Write RDKit's additional output table T (bitinfo,
             \\                  atomtobits, atomcounts; bitpaths and atomsperbit
             \\                  for torsion and rdkit) instead of the fingerprint
@@ -658,7 +673,7 @@ pub const commands = [_]Entry{
             \\vector: morgan, pattern, rdkit, maccs, atompair, torsion, layered,
             \\secfp; with --counts morgan, rdkit, atompair and torsion:
             \\
-        ++ fp_type_option ++
+        ++ fp_type_option ++ rdkit_path_options ++
             \\  --dice          Dice instead of Tanimoto similarity
             \\  --tversky A,B   Tversky similarity with weights A for the query and B
             \\                  for the molecule

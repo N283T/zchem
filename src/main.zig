@@ -1278,6 +1278,12 @@ const Fp = struct {
         shingles: bool = false,
         /// map4: TMAP's MinHash (the reference's numbers) instead of MHFP's.
         tmap_minhash: bool = false,
+        /// rdkit: RDKitFPGenerator's minPath, maxPath, numBitsPerFeature
+        /// and useHs=False (null: the default).
+        min_path: ?u32 = null,
+        max_path: ?u32 = null,
+        bits_per_feature: ?u32 = null,
+        no_hs: bool = false,
 
         fn active(self: Ext) bool {
             const plain: Ext = .{ .shingles = self.shingles, .tmap_minhash = self.tmap_minhash };
@@ -1397,14 +1403,26 @@ const Fp = struct {
         }
     }
 
-    /// The RDKit fingerprint with `fromAtoms`, `ignoreAtoms`, count
-    /// simulation and the additional output.
+    /// The subgraph options of the RDKit fingerprint (`--min-path`,
+    /// `--max-path`, `--bits-per-feature`, `--no-hs`, `--no-bond-types`).
+    fn rdkitOptions(self: *const Fp) zchem.fingerprint.rdkit.Options {
+        const defaults: zchem.fingerprint.rdkit.Options = .{};
+        return .{
+            .min_path = self.ext.min_path orelse defaults.min_path,
+            .max_path = self.ext.max_path orelse defaults.max_path,
+            .bits_per_feature = self.ext.bits_per_feature orelse defaults.bits_per_feature,
+            .use_hs = !self.ext.no_hs,
+            .use_bond_order = !self.ext.no_bond_types,
+        };
+    }
+
+    /// The RDKit fingerprint with its subgraph options, `fromAtoms`,
+    /// `ignoreAtoms`, count simulation and the additional output.
     fn rdkitGenerator(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const fingerprint = zchem.fingerprint;
         var field: usize = 0;
-        var options: fingerprint.rdkit.Options = .{
-            .count_bounds = if (self.ext.count_simulation) &fingerprint.default_count_bounds else null,
-        };
+        var options = self.rdkitOptions();
+        options.count_bounds = if (self.ext.count_simulation) &fingerprint.default_count_bounds else null;
         if (self.ext.from_atoms_field) {
             options.from_atoms = try atomField(allocator, m, line, field);
             field += 1;
@@ -1592,7 +1610,7 @@ const Fp = struct {
         switch (self.kind) {
             .morgan => try fingerprint.morganBits(allocator, m, self.options.morgan, size, words),
             .pattern => try self.pattern.bits(allocator, m, size, words),
-            .rdkit => try fingerprint.rdkit.bits(allocator, m, .{}, size, words),
+            .rdkit => try fingerprint.rdkit.bits(allocator, m, self.rdkitOptions(), size, words),
             .maccs => @memcpy(words, &(try self.maccs.bits(allocator, m)).words),
             .atompair => try fingerprint.atom_pair.bits(allocator, m, self.atomPairOptions(), size, words),
             .torsion => try fingerprint.torsion.bits(allocator, m, self.torsionOptions(), size, words),
@@ -1608,7 +1626,7 @@ const Fp = struct {
         const fingerprint = zchem.fingerprint;
         const narrow = switch (self.kind) {
             .morgan => try fingerprint.morganCounts(allocator, m, self.options.morgan),
-            .rdkit => try fingerprint.rdkit.counts(allocator, m, .{}),
+            .rdkit => try fingerprint.rdkit.counts(allocator, m, self.rdkitOptions()),
             .atompair => return fingerprint.atom_pair.counts(allocator, m, self.atomPairOptions()),
             .torsion => return fingerprint.torsion.counts(allocator, m, self.torsionOptions()),
             else => unreachable,
@@ -1654,6 +1672,14 @@ const Fp = struct {
             self.ext.ignore_atoms_field = true;
         } else if (std.mem.eql(u8, option, "--count-simulation")) {
             self.ext.count_simulation = true;
+        } else if (std.mem.eql(u8, option, "--min-path")) {
+            self.ext.min_path = try cli.intValue(u32, "number of bonds", option);
+        } else if (std.mem.eql(u8, option, "--max-path")) {
+            self.ext.max_path = try cli.intValue(u32, "number of bonds", option);
+        } else if (std.mem.eql(u8, option, "--bits-per-feature")) {
+            self.ext.bits_per_feature = try cli.intValue(u32, "number of bits", option);
+        } else if (std.mem.eql(u8, option, "--no-hs")) {
+            self.ext.no_hs = true;
         } else if (std.mem.eql(u8, option, "--shingles")) {
             self.ext.shingles = true;
         } else if (std.mem.eql(u8, option, "--minhash")) {
@@ -1685,8 +1711,19 @@ const Fp = struct {
         if (self.ext.active() and !chiral_kind and self.kind != .rdkit) {
             return cli.fail("the generator options do not apply to {s} fingerprints", .{kind_name});
         }
-        if (self.kind == .rdkit and (self.ext.no_bond_types or self.ext.no_ring_membership or self.ext.only_nonzero or self.ext.redundant)) {
-            return cli.fail("rdkit fingerprints take --from-atoms-field, --ignore-atoms-field, --count-simulation and --additional only", .{});
+        if (self.kind == .rdkit and (self.ext.no_ring_membership or self.ext.only_nonzero or self.ext.redundant)) {
+            return cli.fail("rdkit fingerprints take --min-path, --max-path, --bits-per-feature, --no-hs, --no-bond-types, --from-atoms-field, --ignore-atoms-field, --count-simulation and --additional only", .{});
+        }
+        const path_options = self.ext.min_path != null or self.ext.max_path != null or self.ext.bits_per_feature != null or self.ext.no_hs;
+        if (path_options and self.kind != .rdkit) {
+            return cli.fail("--min-path, --max-path, --bits-per-feature and --no-hs apply to rdkit only", .{});
+        }
+        if (self.kind == .rdkit) {
+            const o = self.rdkitOptions();
+            if (o.min_path < 1 or o.min_path > o.max_path or o.max_path > zchem.fingerprint.rdkit.max_path_limit) {
+                return cli.fail("need 1 <= --min-path <= --max-path <= {d}", .{zchem.fingerprint.rdkit.max_path_limit});
+            }
+            if (o.bits_per_feature < 1) return cli.fail("--bits-per-feature must be at least 1", .{});
         }
         if (self.ext.shingles and self.kind != .map4) {
             return cli.fail("--shingles applies to map4 only", .{});
