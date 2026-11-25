@@ -23,6 +23,26 @@ export const FingerprintType: Readonly<{
 }>;
 export type FingerprintKind = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
+/** RDKit's FilterCatalog sets; or them together (`PAINS`, `CHEMBL` and `ALL` are groups). */
+export const FilterSet: Readonly<{
+  PAINS_A: 1;
+  PAINS_B: 2;
+  PAINS_C: 4;
+  BRENK: 8;
+  NIH: 16;
+  ZINC: 32;
+  CHEMBL_GLAXO: 64;
+  CHEMBL_DUNDEE: 128;
+  CHEMBL_BMS: 256;
+  CHEMBL_SURECHEMBL: 512;
+  CHEMBL_MLSMR: 1024;
+  CHEMBL_INPHARMATICA: 2048;
+  CHEMBL_LINT: 4096;
+  PAINS: 7;
+  CHEMBL: 0x1fc0;
+  ALL: 0x1fff;
+}>;
+
 /**
  * Where to load the module from: a URL or path (relative to zchem.js), a
  * `Response`, bytes, or a compiled module. Without it `zchem.wasm` next to
@@ -232,13 +252,24 @@ export class Query {
   [Symbol.dispose](): void;
 }
 
+export type MmffVariant = "mmff94" | "mmff94s" | "MMFF94" | "MMFF94s";
+
 /** A molecule. Call `free()` when done; the garbage collector is only a safety net. */
 export class Mol {
   private constructor(handle: number);
   /** Reads SMILES, or CXSMILES with an extension block. */
   static fromSmiles(smiles: string, options?: { rdkitDialect?: boolean; sanitize?: boolean }): Mol;
   static fromMolblock(block: string, options?: { sanitize?: boolean }): Mol;
+  /** Reads what `toBytes` wrote (a pickle of the molecule). Not for untrusted input. */
   static fromBytes(bytes: Uint8Array): Mol;
+  /** The first molecule of a Marvin document (full build). */
+  static fromMrv(text: string): Mol;
+  /** PDB atoms up to the first END or ENDMDL; bonds from CONECT records or distances (full build). */
+  static fromPdb(text: string): Mol;
+  /** The first XYZ frame; bonds, orders and stereo from the geometry, net charge 0 (full build). */
+  static fromXyz(text: string): Mol;
+  /** The first Tripos Mol2 record (full build). */
+  static fromMol2(text: string): Mol;
 
   readonly isFreed: boolean;
   free(): void;
@@ -249,6 +280,16 @@ export class Mol {
   toMolblock(options?: MolblockOptions): string;
   toSvg(options?: SvgOptions): string;
   toBytes(): Uint8Array;
+  /** Marvin document; a molecule without coordinates is drawn in 2D (full build). */
+  toMrv(): string;
+  /** PDB file; needs coordinates and hydrogens as atoms (full build). */
+  toPdb(): string;
+  /** XYZ frame; needs coordinates and hydrogens as atoms (full build). */
+  toXyz(): string;
+  /** Tripos Mol2 record (full build). */
+  toMol2(): string;
+  /** Same canonical CXSMILES, enhanced stereo groups included. */
+  equals(other: Mol): boolean;
 
   get numAtoms(): number;
   get numBonds(): number;
@@ -286,6 +327,21 @@ export class Mol {
   embed(options?: EmbedOptions): Mol & { energy: number };
   uffEnergy(): number;
   uffOptimize(options?: { maxIterations?: number }): { converged: boolean; energy: number };
+  mmffEnergy(options?: { variant?: MmffVariant }): number;
+  /** The coordinates change in place. */
+  mmffOptimize(options?: { variant?: MmffVariant; maxIterations?: number }): { converged: boolean; energy: number };
+  /** Smallest RMSD over every mapping of this molecule's atoms onto `reference` (RDKit's GetBestRMS); this molecule stays put. */
+  bestRms(reference: Mol, options?: { heavyAtomsOnly?: boolean }): number;
+  /** Moves this molecule onto `reference` as `bestRms` maps it; returns the RMSD. */
+  alignTo(reference: Mol, options?: { heavyAtomsOnly?: boolean }): number;
+
+  // Fragmentation and filters (full build).
+  /** BRICS fragments: sorted canonical SMILES with labelled dummy atoms. */
+  brics(options?: { allNodes?: boolean; singlePass?: boolean; minFragmentSize?: number }): string[];
+  /** RECAP fragments: the leaves, or every fragment with `allChildren`; sorted SMILES. */
+  recap(options?: { allChildren?: boolean; minFragmentSize?: number }): string[];
+  /** Matching entries of the built-in filter catalogs as `[setName, entryName]`. */
+  filterMatches(sets?: number): [string, string][];
 
   // Descriptors.
   descriptors(): Descriptors;
@@ -303,3 +359,48 @@ export class Mol {
   // Fingerprints (full build).
   fingerprint(kind?: FingerprintKind, options?: FingerprintOptions): Fingerprint;
 }
+
+/** A reaction written as reaction SMARTS (`reactants>>products` with atom maps); full build. */
+export class Reaction {
+  constructor(smarts: string);
+  readonly numReactants: number;
+  readonly numProducts: number;
+  /**
+   * Product sets, one per way the reaction applies to the reactants (in the
+   * order of the reactant templates), each an array of `numProducts` molecules.
+   * The caller frees them.
+   */
+  run(reactants: Iterable<Mol>, options?: { maxSets?: number }): Mol[][];
+  free(): void;
+  [Symbol.dispose](): void;
+}
+
+export interface McsOptions {
+  atoms?: "elements" | "any" | "isotopes";
+  bonds?: "order" | "order_exact" | "any";
+  ringMatchesRingOnly?: boolean;
+  completeRingsOnly?: boolean;
+  /** Most atoms, then most bonds; the default is the reverse. */
+  maximizeAtoms?: boolean;
+  /** Fraction of the molecules that must contain it (default 1). */
+  threshold?: number;
+  /** Stop after this many steps; `canceled` is then true. */
+  maxSteps?: number | bigint;
+}
+
+export interface McsResult {
+  /** Empty when nothing is shared. */
+  smarts: string;
+  numAtoms: number;
+  numBonds: number;
+  canceled: boolean;
+}
+
+/** The maximum common substructure of two or more molecules (RDKit's FindMCS); full build. */
+export function findMcs(mols: Iterable<Mol>, options?: McsOptions): McsResult;
+
+/** The molecules of an SD file, and how many records were skipped (`skipBad`); full build. */
+export function readSdf(text: string, options?: { skipBad?: boolean }): { mols: Mol[]; skipped: number };
+
+/** The molecules as SD file records (full build). */
+export function writeSdf(mols: Iterable<Mol>): string;

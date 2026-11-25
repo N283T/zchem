@@ -1378,3 +1378,618 @@ export fn zchem_mol_uff_optimize(handle: *Mol, max_iterations: u32) i32 {
     last_energy = finished.energy;
     return if (finished.converged) 0 else 1;
 }
+
+// ---------------------------------------------------------------------------
+// Equality.
+
+/// 1 when both molecules have the same canonical CXSMILES (enhanced stereo
+/// groups included), 0 if not, -1 on failure.
+export fn zchem_mol_equals(a: *Mol, b: *Mol) i32 {
+    clearError();
+    if (a == b) return 1;
+    const options: zchem.WriteOptions = .{ .cx = true, .cx_fields = .{ .coords = false, .radicals = false } };
+    const sa = zchem.writeSmiles(gpa, a, options) catch {
+        oom();
+        return -1;
+    };
+    defer gpa.free(sa);
+    const sb = zchem.writeSmiles(gpa, b, options) catch {
+        oom();
+        return -1;
+    };
+    defer gpa.free(sb);
+    return @intFromBool(std.mem.eql(u8, sa, sb));
+}
+
+/// The molecules whose handles (u32 each) lie at `ptr`.
+fn handleList(arena: Allocator, ptr: [*]const u32, n: usize) Allocator.Error![]*Mol {
+    const list = try arena.alloc(*Mol, n);
+    for (list, ptr[0..n]) |*slot, h| slot.* = @ptrFromInt(h);
+    return list;
+}
+
+// ---------------------------------------------------------------------------
+// Reactions.
+
+/// A reaction written as reaction SMARTS; `zchem_reaction_free` releases it.
+export fn zchem_reaction_from_smarts(text: [*]const u8, len: usize) ?*zchem.reaction.Reaction {
+    clearError();
+    if (!full) {
+        unavailable("reactions");
+        return null;
+    }
+    var diag: zchem.reaction.Diagnostic = .{};
+    var reaction = zchem.reaction.Reaction.parse(gpa, text[0..len], &diag) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("invalid reaction SMARTS: {s}", .{if (diag.message.len != 0) diag.message else @errorName(err)});
+        return null;
+    };
+    const handle = gpa.create(zchem.reaction.Reaction) catch {
+        reaction.deinit();
+        oom();
+        return null;
+    };
+    handle.* = reaction;
+    return handle;
+}
+
+export fn zchem_reaction_free(handle: ?*zchem.reaction.Reaction) void {
+    const h = handle orelse return;
+    h.deinit();
+    gpa.destroy(h);
+}
+
+export fn zchem_reaction_num_reactants(handle: *const zchem.reaction.Reaction) u32 {
+    return @intCast(handle.numReactants());
+}
+
+export fn zchem_reaction_num_products(handle: *const zchem.reaction.Reaction) u32 {
+    return @intCast(handle.numProducts());
+}
+
+/// Applies the reaction to `numReactants` molecules (their handles, u32
+/// each, at `reactants`). The products come as handles in the result (4
+/// bytes each, `numProducts` per set, sanitized; a set with an invalid
+/// product is left out). Returns the number of sets.
+export fn zchem_reaction_run(handle: *const zchem.reaction.Reaction, reactants: [*]const u32, max_sets: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("reactions");
+        return -1;
+    }
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mols = handleList(a, reactants, handle.numReactants()) catch {
+        oom();
+        return -1;
+    };
+    var sets = handle.runReactants(gpa, mols, .{ .max_products = if (max_sets == 0) 1000 else max_sets }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("the reaction could not be applied: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer sets.deinit();
+    const ok = a.alloc(bool, sets.mols.len) catch {
+        oom();
+        return -1;
+    };
+    _ = zchem.reaction.sanitizeProducts(gpa, &sets, ok) catch {
+        oom();
+        return -1;
+    };
+    var kept: i32 = 0;
+    for (0..sets.len()) |i| {
+        if (std.mem.indexOfScalar(bool, ok[i * sets.width ..][0..sets.width], false) != null) continue;
+        for (sets.get(i)) |*product| {
+            var one = [_]Mol{product.clone(gpa) catch {
+                freeStoredHandles();
+                oom();
+                return -1;
+            }};
+            if (storeMols(&one) < 0) {
+                freeStoredHandles();
+                return -1;
+            }
+        }
+        kept += 1;
+    }
+    return kept;
+}
+
+// ---------------------------------------------------------------------------
+// Maximum common substructure.
+
+/// The maximum common substructure of `n >= 2` molecules (their handles at
+/// `mols`) as JSON `{"smarts","num_atoms","num_bonds","canceled"}`. Options:
+/// `atoms` (`elements`, `any`, `isotopes`), `bonds` (`order`, `order_exact`,
+/// `any`), `ring_matches_ring_only`, `complete_rings_only`, `maximize_atoms`,
+/// `threshold`, `max_steps`.
+export fn zchem_find_mcs(mols: [*]const u32, n: usize, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("maximum common substructure");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    var options: zchem.mcs.Options = .{
+        .ring_matches_ring_only = o.flag("ring_matches_ring_only"),
+        .complete_rings_only = o.flag("complete_rings_only"),
+        .maximize_bonds = !o.flag("maximize_atoms"),
+        .threshold = o.float("threshold") orelse 1.0,
+        .max_steps = o.int(u64, "max_steps"),
+    };
+    if (o.get("atoms")) |v| {
+        options.atom_compare = std.meta.stringToEnum(zchem.mcs.AtomCompare, v) orelse {
+            setError("unknown atom comparison '{s}'", .{v});
+            return -1;
+        };
+    }
+    if (o.get("bonds")) |v| {
+        options.bond_compare = std.meta.stringToEnum(zchem.mcs.BondCompare, v) orelse {
+            setError("unknown bond comparison '{s}'", .{v});
+            return -1;
+        };
+    }
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const list = handleList(arena.allocator(), mols, n) catch {
+        oom();
+        return -1;
+    };
+    var found = zchem.mcs.findMcs(gpa, list, options) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.TooFewMolecules => setError("a common substructure needs at least two molecules", .{}),
+            error.InvalidThreshold => setError("the threshold must be at most 1", .{}),
+        }
+        return -1;
+    };
+    defer found.deinit();
+    (blk: {
+        var first = true;
+        result.append(gpa, '{') catch |e| break :blk e;
+        jsonKey(&first, "smarts") catch |e| break :blk e;
+        jsonString(found.smarts) catch |e| break :blk e;
+        jsonKey(&first, "num_atoms") catch |e| break :blk e;
+        print("{d}", .{found.num_atoms}) catch |e| break :blk e;
+        jsonKey(&first, "num_bonds") catch |e| break :blk e;
+        print("{d}", .{found.num_bonds}) catch |e| break :blk e;
+        jsonKey(&first, "canceled") catch |e| break :blk e;
+        put(if (found.canceled) "true" else "false") catch |e| break :blk e;
+        result.append(gpa, '}') catch |e| break :blk e;
+    }) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+// ---------------------------------------------------------------------------
+// File formats.
+
+const Format = enum(u32) { molfile = 0, mrv = 1, pdb = 2, xyz = 3, mol2 = 4 };
+
+fn formatName(format: Format) []const u8 {
+    return switch (format) {
+        .molfile => "Molfile",
+        .mrv => "MRV",
+        .pdb => "PDB",
+        .xyz => "XYZ",
+        .mol2 => "Mol2",
+    };
+}
+
+fn commonDiagnostic(d: anytype) zchem.Diagnostic {
+    return .{ .line = d.line, .atom = d.atom, .message = d.message };
+}
+
+/// Reads one molecule: format 0 Molfile, 1 MRV, 2 PDB, 3 XYZ, 4 Mol2.
+export fn zchem_mol_from_text(text: [*]const u8, len: usize, format: u32) ?*Mol {
+    clearError();
+    if (!full) {
+        unavailable("file formats other than Molfile");
+        return null;
+    }
+    const kind = std.enums.fromInt(Format, format) orelse {
+        setError("unknown format {d}", .{format});
+        return null;
+    };
+    const input = text[0..len];
+    var diag: zchem.Diagnostic = .{};
+    const mol = switch (kind) {
+        .molfile => zchem.parseMolfile(gpa, input, .{ .diagnostic = &diag }),
+        .mrv => blk: {
+            var jdiag: zchem.json.Diagnostic = .{};
+            var doc = zchem.mrv.parse(gpa, input, .{ .diagnostic = &jdiag }) catch |err| {
+                diag.message = jdiag.message;
+                break :blk err;
+            };
+            defer doc.deinit();
+            break :blk doc.entries[0].mol.clone(gpa);
+        },
+        .pdb => blk: {
+            var d: zchem.pdb.Diagnostic = .{};
+            const m = zchem.pdb.parse(gpa, input, .{}, &d);
+            diag = commonDiagnostic(d);
+            break :blk m;
+        },
+        .xyz => blk: {
+            var d: zchem.xyz.Diagnostic = .{};
+            const m = zchem.xyz.parse(gpa, input, .{}, &d);
+            diag = commonDiagnostic(d);
+            break :blk m;
+        },
+        .mol2 => blk: {
+            var d: zchem.mol2.Diagnostic = .{};
+            const m = zchem.mol2.parse(gpa, input, .{}, &d);
+            diag = commonDiagnostic(d);
+            break :blk m;
+        },
+    } catch |err| {
+        inputError(err, formatName(kind), diag);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+/// Writes the molecule as text in `format` (as `zchem_mol_from_text`).
+export fn zchem_mol_to_text(handle: *Mol, format: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("file formats other than Molfile");
+        return -1;
+    }
+    const kind = std.enums.fromInt(Format, format) orelse {
+        setError("unknown format {d}", .{format});
+        return -1;
+    };
+    const text = (switch (kind) {
+        .molfile => zchem.writeMolfile(gpa, handle, .{}),
+        .mrv => blk: {
+            var aw: std.Io.Writer.Allocating = .init(gpa);
+            defer aw.deinit();
+            zchem.mrv.write(gpa, &aw.writer, handle, .{}) catch |err| switch (err) {
+                error.WriteFailed => break :blk error.OutOfMemory,
+                else => |e| break :blk e,
+            };
+            break :blk aw.toOwnedSlice();
+        },
+        .pdb => zchem.pdb.writeAlloc(gpa, handle, ""),
+        .xyz => zchem.xyz.writeAlloc(gpa, handle, ""),
+        .mol2 => zchem.mol2.writeAlloc(gpa, handle, .{}),
+    }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.NoCoordinates => setError("a {s} file needs coordinates: the molecule has none", .{formatName(kind)}),
+            else => setError("molecule cannot be written as {s}: {s}", .{ formatName(kind), @errorName(err) }),
+        }
+        return -1;
+    };
+    defer gpa.free(text);
+    return textResult(text);
+}
+
+/// The records of an SD file as molecules: handles in the result (4 bytes
+/// each); the count is returned. Flag 1 skips records that cannot be read,
+/// `zchem_last_flag` is then their number.
+export fn zchem_mols_from_sdf(text: [*]const u8, len: usize, flags: u32) i32 {
+    resetResult();
+    last_flag = 0;
+    if (!full) {
+        unavailable("SD files");
+        return -1;
+    }
+    var input: std.Io.Reader = .fixed(text[0..len]);
+    var reader = zchem.SdfReader.init(gpa, &input, .{});
+    defer reader.deinit();
+    var count: i32 = 0;
+    var bad: u32 = 0;
+    while (true) {
+        var record = reader.next() catch |err| switch (err) {
+            error.OutOfMemory => {
+                freeStoredHandles();
+                oom();
+                return -1;
+            },
+            error.ReadFailed, error.StreamTooLong => {
+                freeStoredHandles();
+                setError("a line of the SD file is too long", .{});
+                return -1;
+            },
+            else => {
+                if (flags & 1 != 0) {
+                    bad += 1;
+                    continue;
+                }
+                freeStoredHandles();
+                const record_no = reader.record_no;
+                inputError(err, "SD file record", commonDiagnostic(reader.diagnostic));
+                var buf: [480]u8 = undefined;
+                const message = std.fmt.bufPrint(&buf, "record {d}: {s}", .{ record_no, error_buf[0..error_len] }) catch return -1;
+                setError("{s}", .{message});
+                return -1;
+            },
+        } orelse break;
+        defer record.deinit();
+        var one = [_]Mol{record.mol.clone(gpa) catch {
+            freeStoredHandles();
+            oom();
+            return -1;
+        }};
+        if (storeMols(&one) < 0) {
+            freeStoredHandles();
+            return -1;
+        }
+        count += 1;
+    }
+    last_flag = bad;
+    return count;
+}
+
+/// The molecules (their handles, u32 each, at `mols`) as SD file records.
+export fn zchem_mols_to_sdf(mols: [*]const u32, n: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("SD files");
+        return -1;
+    }
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    var writer = zchem.SdfWriter.init(gpa, &aw.writer);
+    for (mols[0..n]) |h| {
+        const mol: *Mol = @ptrFromInt(h);
+        writer.write(mol, "", &.{}) catch |err| {
+            switch (err) {
+                error.OutOfMemory, error.WriteFailed => oom(),
+                else => setError("molecule cannot be written as an SD file record: {s}", .{@errorName(err)}),
+            }
+            return -1;
+        };
+    }
+    return textResult(aw.written());
+}
+
+// ---------------------------------------------------------------------------
+// Fragmentation and filter catalogs.
+
+/// A model whose patterns are built in: only running out of memory can make
+/// `init` fail.
+fn Builtin(comptime T: type) type {
+    return struct {
+        model: T,
+
+        fn init(allocator: Allocator) Allocator.Error!@This() {
+            return .{ .model = T.init(allocator) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => unreachable,
+            } };
+        }
+    };
+}
+
+var brics_model: Lazy(Builtin(zchem.brics.Brics)) = .{};
+var recap_model: Lazy(Builtin(zchem.recap.Recap)) = .{};
+
+fn jsonStringList(list: []const []const u8) Allocator.Error!void {
+    try result.append(gpa, '[');
+    for (list, 0..) |s, i| {
+        if (i > 0) try result.append(gpa, ',');
+        try jsonString(s);
+    }
+    try result.append(gpa, ']');
+}
+
+/// BRICS fragments as a JSON array of SMILES (sorted). Options:
+/// `all_nodes`, `single_pass`, `min_fragment_size` (default 1).
+export fn zchem_mol_brics(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("BRICS");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    const model = &(brics_model.get() catch {
+        oom();
+        return -1;
+    }).model;
+    const list = model.decompose(gpa, handle, .{
+        .min_fragment_size = o.int(u32, "min_fragment_size") orelse 1,
+        .keep_non_leaf_nodes = o.flag("all_nodes"),
+        .single_pass = o.flag("single_pass"),
+    }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("BRICS decomposition failed: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer zchem.brics.freeSmiles(gpa, list);
+    jsonStringList(@ptrCast(list)) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+/// RECAP fragments as a JSON array of SMILES (sorted): the leaves, or with
+/// the option `all_children` every fragment. Option `min_fragment_size`.
+export fn zchem_mol_recap(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("RECAP");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    const model = &(recap_model.get() catch {
+        oom();
+        return -1;
+    }).model;
+    var hierarchy = model.decompose(gpa, handle, .{ .min_fragment_size = o.int(u32, "min_fragment_size") orelse 0 }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("RECAP decomposition failed: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer hierarchy.deinit();
+    const list = (if (o.flag("all_children")) hierarchy.allChildren(gpa) else hierarchy.leaves(gpa)) catch {
+        oom();
+        return -1;
+    };
+    defer zchem.brics.freeSmiles(gpa, list);
+    jsonStringList(@ptrCast(list)) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+/// Compiled filter sets, built on first use.
+fn FilterSlot(comptime id: zchem.filter_catalog.Id) type {
+    return struct {
+        catalog: zchem.filter_catalog.Catalog,
+
+        fn init(allocator: Allocator) Allocator.Error!@This() {
+            return .{ .catalog = zchem.filter_catalog.Catalog.init(allocator, &.{id}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidSmarts => unreachable, // the tables are built in
+            } };
+        }
+
+        var lazy: Lazy(@This()) = .{};
+    };
+}
+
+/// The entries of the sets (bit i of `sets` is the i-th of
+/// `filter_catalog.Id`) that match, as JSON `[["PAINS_A","name"], ...]`.
+export fn zchem_mol_filter_matches(handle: *Mol, sets: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("filter catalogs");
+        return -1;
+    }
+    (blk: {
+        result.append(gpa, '[') catch |e| break :blk e;
+        var first = true;
+        inline for (comptime std.enums.values(zchem.filter_catalog.Id)) |id| {
+            if (sets & (@as(u32, 1) << @intFromEnum(id)) != 0) {
+                const slot = FilterSlot(id).lazy.get() catch |e| break :blk e;
+                var found = slot.catalog.matches(gpa, handle) catch |e| break :blk e;
+                defer found.deinit();
+                for (found.items) |m| {
+                    if (!first) result.append(gpa, ',') catch |e| break :blk e;
+                    first = false;
+                    result.append(gpa, '[') catch |e| break :blk e;
+                    jsonString(id.setName()) catch |e| break :blk e;
+                    result.append(gpa, ',') catch |e| break :blk e;
+                    jsonString(m.entry.name) catch |e| break :blk e;
+                    result.append(gpa, ']') catch |e| break :blk e;
+                }
+            }
+        }
+        result.append(gpa, ']') catch |e| break :blk e;
+    }) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+// ---------------------------------------------------------------------------
+// MMFF and superposition.
+
+fn mmffVariant(value: u32) ?zchem.forcefield.mmff.Variant {
+    return switch (value) {
+        0 => .mmff94,
+        1 => .mmff94s,
+        else => {
+            setError("unknown MMFF variant {d}", .{value});
+            return null;
+        },
+    };
+}
+
+fn mmffError(err: zchem.forcefield.mmff.Error) void {
+    switch (err) {
+        error.OutOfMemory => oom(),
+        else => setError("MMFF cannot be applied: {s}", .{@errorName(err)}),
+    }
+}
+
+/// The MMFF energy (variant 0 MMFF94, 1 MMFF94s) of the 3D coordinates, in
+/// `zchem_last_energy`; 0 or -1.
+export fn zchem_mol_mmff_energy(handle: *Mol, variant: u32) i32 {
+    clearError();
+    last_energy = std.math.nan(f64);
+    if (!full) {
+        unavailable("force fields");
+        return -1;
+    }
+    const v = mmffVariant(variant) orelse return -1;
+    if (!handle.coords_3d) {
+        setError("the molecule has no 3D coordinates", .{});
+        return -1;
+    }
+    last_energy = zchem.forcefield.mmff.energy(gpa, handle, .{ .variant = v }) catch |err| {
+        mmffError(err);
+        return -1;
+    };
+    return 0;
+}
+
+/// Optimizes the 3D coordinates with MMFF: 0 converged, 1 not converged, -1
+/// failed. The final energy is in `zchem_last_energy`.
+export fn zchem_mol_mmff_optimize(handle: *Mol, variant: u32, max_iterations: u32) i32 {
+    clearError();
+    last_energy = std.math.nan(f64);
+    if (!full) {
+        unavailable("force fields");
+        return -1;
+    }
+    const v = mmffVariant(variant) orelse return -1;
+    if (!handle.coords_3d) {
+        setError("the molecule has no 3D coordinates", .{});
+        return -1;
+    }
+    const finished = zchem.forcefield.mmff.optimize(gpa, handle, .{ .max_iterations = max_iterations, .field = .{ .variant = v } }) catch |err| {
+        mmffError(err);
+        return -1;
+    };
+    last_energy = finished.energy;
+    return if (finished.converged) 0 else 1;
+}
+
+fn alignError(err: zchem.alignment.Error) void {
+    switch (err) {
+        error.OutOfMemory => oom(),
+        error.NoCoordinates => setError("both molecules need coordinates", .{}),
+        error.NoMatch => setError("the probe is not a substructure of the reference", .{}),
+        error.SizeMismatch => setError("the molecules differ in size", .{}),
+    }
+}
+
+/// The best RMSD of the probe's atoms mapped onto the reference (RDKit's
+/// `GetBestRMS`), NaN on failure. Flag 1 matches without hydrogens. The
+/// probe is not moved.
+export fn zchem_mol_best_rms(probe: *const Mol, ref: *const Mol, flags: u32) f64 {
+    clearError();
+    if (!full) {
+        unavailable("alignment");
+        return fail(f64);
+    }
+    var copy = probe.clone(gpa) catch {
+        oom();
+        return fail(f64);
+    };
+    defer copy.deinit();
+    return zchem.alignment.bestRms(gpa, &copy, ref, .{ .heavy_atoms_only = flags & 1 != 0 }) catch |err| {
+        alignError(err);
+        return fail(f64);
+    };
+}
+
+/// `zchem_mol_best_rms`, leaving the probe superimposed on the reference.
+export fn zchem_mol_align(probe: *Mol, ref: *const Mol, flags: u32) f64 {
+    clearError();
+    if (!full) {
+        unavailable("alignment");
+        return fail(f64);
+    }
+    return zchem.alignment.bestRms(gpa, probe, ref, .{ .heavy_atoms_only = flags & 1 != 0 }) catch |err| {
+        alignError(err);
+        return fail(f64);
+    };
+}
