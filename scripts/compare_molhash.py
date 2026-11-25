@@ -35,6 +35,14 @@ reghash    The registration hash (`RegistrationHash.GetMolHash`, all layers,
 json       RDKit writes `MolsToJSON`, zchem reads it and writes JSON back,
            RDKit reads that: InChI unchanged both ways, coordinates equal
            within 1e-4.
+atrop      Not in the default set; FILE is not read. The molecules of RDKit's
+           atropisomer test files (`--atrop-data`), as RDKit's CXSMILES
+           without coordinates: every SMILES hash with CXSMILES
+           (`useCxSmiles`, `zchem molhash --cx`), the atropisomer marks of
+           both read by RDKit (unsanitized) and compared relative to the
+           canonical ranks. `marks_rd` and `marks_z` count hashes with a
+           mark, `differ` those whose marks (or SMILES) differ, apart from
+           `symmetric` and `rd_text` (see the table).
 
 Usage:
     uv run scripts/compare_molhash.py FILE.smi [--parts hashes,partition,...]
@@ -799,6 +807,111 @@ def check_json(src: Chem.Mol, kind: str, back: Chem.Mol, stats: dict[str, int], 
         stats["no_coords_ok"] += int(back.GetNumConformers() == 0)
 
 
+# -- part: atropisomers -------------------------------------------------------
+
+
+def read_atrop_hash(text: str, nsuffix: int) -> tuple[Chem.Mol, tuple] | None:
+    """A CXSMILES hash read by RDKit without sanitization (suffix and
+    extension block apart), and its suffix."""
+    smi, _, cx = text.partition(" ")
+    parts = smi.rsplit("_", nsuffix) if nsuffix else [smi]
+    m = Chem.MolFromSmiles(f"{parts[0]} {cx}".strip(), sanitize=False)
+    if m is None:
+        return None
+    return m, tuple(parts[1:])
+
+
+def atrop_hash_key(text: str, nsuffix: int, drop_symmetric: bool = False) -> tuple | None:
+    """The SMILES of a CXSMILES hash in RDKit's canonical form, with its
+    atropisomer marks relative to the canonical ranks
+    (`compare_stereo_extended.atrop_key`)."""
+    from compare_stereo_extended import atrop_key
+
+    read = read_atrop_hash(text, nsuffix)
+    if read is None:
+        return None
+    m, suffix = read
+    m.UpdatePropertyCache(False)
+    Chem.FastFindRings(m)
+    # Unsanitized (no hybridization), RDKit takes a wedge in a radical
+    # form as a mark on every other single bond at its narrow end; none of
+    # a ring under eight atoms or at an atom with four neighbours (a CH2)
+    # can be an atropisomer.
+    # (`FastFindRings` gives no smallest rings: the SSSR decides.)
+    small = set()
+    for ring in Chem.GetSymmSSSR(m):
+        if len(ring) < 8:
+            ring = list(ring)
+            small.update(frozenset((ring[i], ring[i - 1])) for i in range(len(ring)))
+    for b in m.GetBonds():
+        if b.GetStereo() in (Chem.BondStereo.STEREOATROPCW, Chem.BondStereo.STEREOATROPCCW):
+            pair = frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))
+            if pair in small or max(b.GetBeginAtom().GetTotalDegree(), b.GetEndAtom().GetTotalDegree()) > 3:
+                b.SetStereo(Chem.BondStereo.STEREONONE)
+    m.SetIntProp("_StereochemDone", 1)
+    return (atrop_key(m, drop_symmetric=drop_symmetric), suffix)
+
+
+def rdkit_text_unstable(text: str, nsuffix: int, rng: random.Random, tries: int = 8) -> bool:
+    """Whether RDKit's CXSMILES of the molecule behind its hash `text`
+    means another atropisomer for some atom order: its writer without
+    coordinates refers a mark to the atom numbers, not to the written
+    order, so such a hash text need not mean the molecule it was made
+    from."""
+    read = read_atrop_hash(text, nsuffix)
+    if read is None:
+        return False
+    m, _ = read
+    base = atrop_hash_key(Chem.MolToCXSmiles(m), 0)
+    for _ in range(tries):
+        order = list(range(m.GetNumAtoms()))
+        rng.shuffle(order)
+        if atrop_hash_key(Chem.MolToCXSmiles(Chem.RenumberAtoms(m, order)), 0) != base:
+            return True
+    return False
+
+
+def part_atrop(zchem: str, data: Path, names: list[str], out: Path) -> None:
+    from compare_stereo_extended import no_conf
+
+    funcs = [f for f in FUNCTIONS if f[0] in names and f[1] is not None]
+    texts = []
+    for path in sorted(p for p in data.iterdir() if p.suffix in (".sdf", ".mol") and ".expected" not in p.name):
+        for ref in Chem.SDMolSupplier(str(path), removeHs=True):
+            if ref is not None:
+                texts.append(Chem.MolToCXSmiles(no_conf(ref)))
+    zrows = run_zchem(zchem, ["molhash", "--cx", "--function", ",".join(f[0] for f in funcs)], texts, len(funcs))
+    print(f"\n== atropisomers: {len(texts)} molecules of {data}, hashes with CXSMILES")
+    print("   symmetric: zchem drops a mark whose end has two equivalent substituents (deliberate)")
+    print("   rd_text: RDKit's text of its hash molecule means another atropisomer in other atom orders")
+    print(f"{'function':28s}{'marks_rd':>10s}{'marks_z':>9s}{'symmetric':>11s}{'rd_text':>9s}{'differ':>8s}")
+    rng = random.Random(1)
+    for k, (name, nsuf) in enumerate(funcs):
+        rows = []
+        marks_rd = marks_z = symmetric = rd_text = 0
+        for t, zrow in zip(texts, zrows):
+            mol = Chem.MolFromSmiles(t)
+            try:
+                rh = rdMolHash.MolHash(Chem.Mol(mol), getattr(HF, name), True)
+            except Exception:  # noqa: BLE001
+                continue
+            a = atrop_hash_key(zrow[k], nsuf)
+            b = atrop_hash_key(rh, nsuf)
+            marks_z += a is not None and bool(a[0][1])
+            marks_rd += b is not None and bool(b[0][1])
+            if a == b:
+                continue
+            if a is not None and a == atrop_hash_key(rh, nsuf, drop_symmetric=True):
+                symmetric += 1
+            elif rdkit_text_unstable(rh, nsuf, rng):
+                rd_text += 1
+            else:
+                rows.append(f"{t}\t{zrow[k]}\t{rh}")
+        (out / f"atrop.molhash.{name}.tsv").write_text("".join(r + "\n" for r in rows))
+        print(f"{name:28s}{marks_rd:10d}{marks_z:9d}{symmetric:11d}{rd_text:9d}{len(rows):8d}")
+    print(f"details    {out}/atrop.molhash.*.tsv")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
@@ -811,12 +924,23 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--out", type=Path, default=Path("work/compare"))
+    ap.add_argument(
+        "--atrop-data",
+        type=Path,
+        default=Path("work/atrop_data/atropisomers"),
+        help="RDKit's Code/GraphMol/FileParsers/test_data/atropisomers (Release_2026_09_2)",
+    )
     args = ap.parse_args()
 
     parts = set(args.parts.split(","))
     names = [f[0] for f in FUNCTIONS] if args.functions == "all" else args.functions.split(",")
-    smiles = read_smiles(args.file, args.limit, args.max_heavy, args.seed)
     args.out.mkdir(parents=True, exist_ok=True)
+    if "atrop" in parts:
+        part_atrop(args.zchem, args.atrop_data, names, args.out)
+        parts.discard("atrop")
+        if not parts:
+            return
+    smiles = read_smiles(args.file, args.limit, args.max_heavy, args.seed)
     stem = args.file.stem
     print(f"file       {args.file}")
     print(f"molecules  {len(smiles)}  (organic, up to {args.max_heavy} heavy atoms)")

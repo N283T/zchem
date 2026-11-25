@@ -323,11 +323,13 @@ fn isAtropSp2(mol: *const Mol, conjugated: []const bool, atom: AtomIdx) bool {
 /// Drops atropisomer marks on bonds that cannot be atropisomeric: not a
 /// single bond between two sp2 atoms with one or two substituents on each
 /// end, or in a ring smaller than eight atoms (RDKit's
-/// `cleanupAtropisomers` uses the same limit).
-fn removeImpossibleAtropisomers(allocator: Allocator, mol: *Mol, info: *const RingInfo) Allocator.Error!void {
+/// `cleanupAtropisomers` uses the same limit). `given` stands in for the
+/// conjugation of the bonds (`CleanupOptions.conjugated`): a molecular
+/// hash that turned an aryl into radicals keeps its marks, as RDKit does.
+fn removeImpossibleAtropisomers(allocator: Allocator, mol: *Mol, info: *const RingInfo, given: ?[]const bool) Allocator.Error!void {
     const conjugated = try allocator.alloc(bool, mol.numBonds());
     defer allocator.free(conjugated);
-    findConjugatedBonds(mol, conjugated);
+    if (given) |g| @memcpy(conjugated, g) else findConjugatedBonds(mol, conjugated);
     for (mol.bonds.items, 0..) |*b, i| {
         if (b.atrop == .none) continue;
         const bi: BondIdx = @intCast(i);
@@ -491,7 +493,7 @@ fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Alloca
 
     const info = try mol.ringInfo();
     try removeImpossibleCentersOpt(allocator, mol, info, options);
-    if (atrop.hasAny(mol)) try removeImpossibleAtropisomers(allocator, mol, info);
+    if (atrop.hasAny(mol)) try removeImpossibleAtropisomers(allocator, mol, info, options.conjugated);
 
     // Double bonds in small rings have only one possible geometry, and each
     // end needs one or two substituents.

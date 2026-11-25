@@ -25,6 +25,7 @@ const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
+const atrop = @import("atrop.zig");
 const smiles_writer = @import("smiles_writer.zig");
 const rings = @import("rings.zig");
 const canon = @import("canon.zig");
@@ -576,14 +577,16 @@ fn rebuild(allocator: Allocator, src: *const Mol, remove_atom: []const bool, cut
         copy.begin = amap[b.begin];
         copy.end = amap[b.end];
         out.bonds.items[idx] = copy;
-        // Atropisomer marks are not kept in step here: cleared (see atrop.zig).
-        out.bonds.items[idx].atrop = .none;
         bmap[bi] = idx;
     }
     // Stars and their bonds.
     const star_bond = try allocator.alloc([2]BondIdx, nb);
     defer allocator.free(star_bond);
     for (star_bond) |*s| s.* = .{ mol_mod.removed_atom, mol_mod.removed_atom };
+    // The stars, as stand-ins for the neighbours they replace (for the
+    // atropisomer marks).
+    var stand_ins: std.ArrayList(atrop.Replacement) = .empty;
+    defer stand_ins.deinit(allocator);
     if (cut.star) |stars| {
         for (src.bonds.items, 0..) |b, bi| {
             if (!cut.drop[bi] or remove_atom[b.begin] or remove_atom[b.end]) continue;
@@ -592,6 +595,7 @@ fn rebuild(allocator: Allocator, src: *const Mol, remove_atom: []const bool, cut
                 if (stars[bi] & (@as(u8, 1) << @intCast(k)) == 0) continue;
                 const s = try out.addAtom(.{ .atomic_num = 0, .no_implicit = true });
                 star_bond[bi][k] = try out.addBond(amap[end], s, .single);
+                try stand_ins.append(allocator, .{ .end = end, .nbr = ends[1 - k], .atom = s });
             }
         }
     }
@@ -665,6 +669,10 @@ fn rebuild(allocator: Allocator, src: *const Mol, remove_atom: []const bool, cut
             nbond.stereo_atoms = .{ amap[refs[0]], amap[refs[1]] };
         }
     }
+    // Atropisomer marks, expressed for the new bond lists: a neighbour
+    // replaced by a star keeps its place, one replaced by a hydrogen hands
+    // the reference to the other substituent.
+    atrop.carryMarks(src, &out, amap, stand_ins.items);
     if (src.stereo_groups.items.len != 0) {
         for (src.stereo_groups.items) |g| try out.addStereoGroup(g.kind, g.id, g.atoms);
         try out.remapStereoGroups(amap);
@@ -1408,4 +1416,24 @@ test "the empty molecule and a single atom have hashes" {
     const h = try hash(testing.allocator, &empty, .small_world_index_br, .{});
     defer testing.allocator.free(h);
     try testing.expectEqualStrings("B0R1", h);
+}
+
+test "atropisomer marks survive the edits of the hashes" {
+    // Both atropisomers of a dipyridyl, hashed with CXSMILES: the scaffolds
+    // (atoms removed, dummies in place of substituents) and the radical
+    // forms of the tautomer hashes keep a wedge, and the two
+    // configurations stay apart.
+    const funcs = [_]Function{ .canonical_smiles, .murcko_scaffold, .extended_murcko, .mesomer, .het_atom_tautomer };
+    for (funcs) |func| {
+        var texts: [2][]u8 = undefined;
+        for ([_][]const u8{ "Cc1ccnc(Cl)c1-c1c(Br)ccnc1I |wU:7.6|", "Cc1ccnc(Cl)c1-c1c(Br)ccnc1I |wD:7.6|" }, 0..) |smiles, k| {
+            var m = try @import("root.zig").parseSmiles(testing.allocator, smiles, .{});
+            defer m.deinit();
+            texts[k] = try hash(testing.allocator, &m, func, .{ .cx_stereo_groups = true });
+        }
+        defer for (texts) |t| testing.allocator.free(t);
+        errdefer std.debug.print("{s}: {s} / {s}\n", .{ @tagName(func), texts[0], texts[1] });
+        try testing.expect(std.mem.indexOf(u8, texts[0], "|w") != null);
+        try testing.expect(!std.mem.eql(u8, texts[0], texts[1]));
+    }
 }
