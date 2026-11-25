@@ -13,6 +13,7 @@ const mol_mod = @import("mol.zig");
 const smarts = @import("smarts.zig");
 const substructure = @import("substructure.zig");
 const query_mod = @import("query.zig");
+const relevant_cycles = @import("relevant_cycles.zig");
 
 const Mol = mol_mod.Mol;
 const Query = query_mod.Query;
@@ -72,12 +73,21 @@ pub const Model = struct {
 
     /// The count of every pattern, in the order of `entries`: unique
     /// matches, at most 1000 per pattern (`GetSubstructMatches`' default).
+    /// Ring primitives count every relevant cycle, RDKit's ring set
+    /// (`fr_bicyclic`, `[R2][R2]`, differs for macrocycles otherwise).
     /// `counts` must have `entries.len` slots.
     pub fn count(self: *const Model, allocator: Allocator, mol: *Mol, counts: []u32) Allocator.Error!void {
+        var set = try relevant_cycles.ofMol(allocator, mol);
+        defer set.deinit();
+        return self.countWith(allocator, mol, &set, counts);
+    }
+
+    /// `count` with the molecule's relevant cycles already found.
+    pub fn countWith(self: *const Model, allocator: Allocator, mol: *Mol, set: *const relevant_cycles.Set, counts: []u32) Allocator.Error!void {
         std.debug.assert(counts.len == entries.len);
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
-        var target = try substructure.Target.init(arena.allocator(), mol);
+        var target = try substructure.Target.initWithRingSet(arena.allocator(), mol, set);
         for (self.queries, counts) |*q, *c| c.* = @intCast(try target.countMatches(q, .{}));
     }
 };

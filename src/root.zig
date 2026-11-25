@@ -159,6 +159,11 @@ pub const estate = @import("estate.zig");
 pub const bcut = @import("bcut.zig");
 pub const fragments = @import("fragments.zig");
 pub const spacial_score = @import("spacial_score.zig");
+/// Every relevant cycle (RDKit's default ring set, for ring counts).
+pub const relevant_cycles = @import("relevant_cycles.zig");
+/// Potential stereo atoms of RDKit's new stereo perception
+/// (`FindPotentialStereo`), for `SPS` and stereocentre counts.
+pub const potential_stereo = @import("potential_stereo.zig");
 /// Centroid, canonical orientation, bond length, angle and dihedral setters
 /// (RDKit's `MolTransforms`).
 pub const mol_transforms = @import("mol_transforms.zig");

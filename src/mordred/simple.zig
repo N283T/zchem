@@ -16,6 +16,7 @@ const gasteiger = @import("../gasteiger.zig");
 const stereo = @import("../stereo.zig");
 const topological = @import("../topological.zig");
 const mol_mod = @import("../mol.zig");
+const relevant_cycles = @import("../relevant_cycles.zig");
 
 const Context = ctx_mod.Context;
 const Value = ctx_mod.Value;
@@ -460,12 +461,19 @@ pub const ring_count: Family = .{
     .compute = ringCount,
 };
 
-/// Atom sets of the rings (mordred `Rings`: `GetSymmSSSR`) or of the fused
-/// ring systems (`FusedRings`: unions of rings sharing two or more atoms,
-/// systems of one ring left out).
+/// Atom sets of the rings (mordred `Rings`: `GetSymmSSSR`, every relevant
+/// cycle, `relevant_cycles`) or of the fused ring systems (`FusedRings`:
+/// unions of rings sharing two or more atoms, systems of one ring left out).
 pub fn ringSets(ctx: *Context, fused: bool) Error![]const []const u32 {
-    const info = try ctx.mol.ringInfo();
-    const rings: []const []const u32 = info.atom_rings;
+    // `ctx.allocator` is the per-molecule arena: the set is not freed.
+    const key = "relevant_cycles";
+    const set: *relevant_cycles.Set = if (ctx.cache.get(key)) |p| @ptrCast(@alignCast(p)) else blk: {
+        const s = try ctx.allocator.create(relevant_cycles.Set);
+        s.* = try relevant_cycles.ofMol(ctx.allocator, ctx.mol);
+        try ctx.cache.put(ctx.allocator, key, s);
+        break :blk s;
+    };
+    const rings: []const []const u32 = set.atom_rings;
     if (!fused) return rings;
     const allocator = ctx.allocator;
     const nr = rings.len;

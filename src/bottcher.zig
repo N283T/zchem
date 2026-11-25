@@ -34,6 +34,9 @@
 //!   carbon and +2 for aromatic nitrogen;
 //! - s counts unspecified stereocentres too (the paper's "possible
 //!   isomerizations"), the reference counts those with a `_CIPCode` only.
+//!   The centres are those of RDKit's new stereo perception
+//!   (`potential_stereo`), which includes ring centres that are
+//!   stereogenic only in pairs (cis/trans-1,4-disubstituted cyclohexanes).
 //!
 //! The score is undefined (null) for a molecule with an atom without heavy
 //! neighbours (methane, an ion) or with an element outside the main groups
@@ -44,7 +47,8 @@ const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const canon = @import("canon.zig");
-const stereo = @import("stereo.zig");
+const relevant_cycles = @import("relevant_cycles.zig");
+const potential_stereo = @import("potential_stereo.zig");
 const kekulize_mod = @import("kekulize.zig");
 
 const Mol = mol_mod.Mol;
@@ -83,9 +87,20 @@ pub fn complexity(allocator: Allocator, mol: *Mol) Allocator.Error!?f64 {
         if (a.atomic_num > 1) class_size[class[i]] += 1;
     }
 
-    const unspecified = try allocator.alloc(bool, n);
-    defer allocator.free(unspecified);
-    try stereo.unspecifiedCenters(allocator, mol, unspecified);
+    // Possible and assigned stereocentres as RDKit's new perception finds
+    // them: also centres that are stereogenic only together with another
+    // ring atom (the 1,4 carbons of a cyclohexane).
+    const centers = try allocator.alloc(bool, n);
+    defer allocator.free(centers);
+    {
+        var set = try relevant_cycles.ofMol(allocator, mol);
+        defer set.deinit();
+        const marked = try allocator.alloc(bool, mol.numBonds());
+        defer allocator.free(marked);
+        for (marked, mol.bonds.items) |*m, b| m.* = b.stereo != .none;
+        // Without RDKit's non-tetrahedral candidates (every `[SiH3]`).
+        try potential_stereo.tetrahedralAtomsWith(allocator, mol, &set, marked, .{ .allow_nontetrahedral = false }, centers);
+    }
 
     var kek = try mol.clone(allocator);
     defer kek.deinit();
@@ -149,7 +164,7 @@ pub fn complexity(allocator: Allocator, mol: *Mol) Allocator.Error!?f64 {
 
         const own_key = @as(u32, a.atomic_num) << 16 | a.isotope;
         const e: u32 = @intCast(n_keys + @intFromBool(std.mem.indexOfScalar(u32, keys[0..n_keys], own_key) == null));
-        const s: u32 = if (a.chiral_tag != .none or unspecified[i]) 2 else 1;
+        const s: u32 = if (centers[i]) 2 else 1;
         const term = @as(f64, @floatFromInt(n_classes * e * s)) *
             libm.log2(@as(f64, @floatFromInt(@as(u32, v) * bond_index)));
         total += if (class_size[class[i]] == 1) term else term / 2;

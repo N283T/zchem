@@ -71,6 +71,7 @@ pub const Properties = struct {
     /// `NumHAcceptors`.
     h_bond_acceptors: u32,
     rotatable_bonds: u32,
+    /// Rings as RDKit counts them (`CalcNumRings`: every relevant cycle).
     rings: u32,
     carbons: u32,
     heteroatoms: u32,
@@ -96,7 +97,7 @@ pub const Properties = struct {
             .h_bond_donors = descriptors.hBondDonorCount(mol),
             .h_bond_acceptors = try descriptors.hBondAcceptorCount(mol),
             .rotatable_bonds = try descriptors.rotatableBondCount(mol),
-            .rings = try descriptors.ringCount(mol),
+            .rings = try descriptors.relevantRingCount(mol),
             .carbons = carbons,
             .heteroatoms = descriptors.heteroatomCount(mol),
             .atom_count = atoms,

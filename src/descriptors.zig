@@ -21,6 +21,7 @@ const Atom = mol_mod.Atom;
 const AtomIdx = mol_mod.AtomIdx;
 const BondIdx = mol_mod.BondIdx;
 const RingInfo = @import("rings.zig").RingInfo;
+const relevant_cycles = @import("relevant_cycles.zig");
 
 /// Gasteiger partial charges, one per atom; see `gasteiger.zig`.
 pub const gasteigerCharges = @import("gasteiger.zig").charges;
@@ -199,6 +200,15 @@ pub fn fractionCsp3(mol: *const Mol) f64 {
 pub fn ringCount(mol: *Mol) Allocator.Error!u32 {
     const info = try mol.ringInfo();
     return @intCast(info.numSssr());
+}
+
+/// Number of relevant cycles, every member of every family (RDKit's
+/// `CalcNumRings`, `Descriptors.RingCount`): cubane has six, a
+/// beta-cyclodextrin 70 (7 pyranoses and 2^6 equally long macrocycles).
+pub fn relevantRingCount(mol: *Mol) Allocator.Error!u32 {
+    var set = try relevant_cycles.ofMol(mol.allocator, mol);
+    defer set.deinit();
+    return @intCast(set.numRings());
 }
 
 /// Rings whose bonds are all aromatic, counted over the relevant cycles so
@@ -635,8 +645,8 @@ pub fn amideBondCount(mol: *Mol) Allocator.Error!u32 {
     return n;
 }
 
-/// Ring counts of RDKit's `Lipinski` module. Rings are the relevant cycles,
-/// as in `aromaticRingCount`; RDKit uses its symmetrized SSSR.
+/// Ring counts of RDKit's `Lipinski` module, over every relevant cycle
+/// (`relevant_cycles`), RDKit's ring set.
 pub const RingKinds = struct {
     /// `NumHeterocycles`: rings with an atom other than carbon.
     heterocycles: u32 = 0,
@@ -653,9 +663,15 @@ pub const RingKinds = struct {
 };
 
 pub fn ringKinds(mol: *Mol) Allocator.Error!RingKinds {
-    const info = try mol.ringInfo();
+    var set = try relevant_cycles.ofMol(mol.allocator, mol);
+    defer set.deinit();
+    return ringKindsIn(mol, &set);
+}
+
+/// `ringKinds` with the relevant cycles already found.
+pub fn ringKindsIn(mol: *const Mol, set: *const relevant_cycles.Set) RingKinds {
     var kinds: RingKinds = .{};
-    for (info.bond_rings, info.atom_rings) |bond_ring, atom_ring| {
+    for (set.bond_rings, set.atom_rings) |bond_ring, atom_ring| {
         var all_aromatic = true;
         var all_single = true;
         for (bond_ring) |bi| {
