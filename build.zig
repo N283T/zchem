@@ -9,7 +9,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    addInchi(b, library, target, optimize);
+    const inchi_library = addInchi(b, library, target, optimize);
 
     const exe = b.addExecutable(.{
         .name = "zchem",
@@ -37,7 +37,7 @@ pub fn build(b: *std.Build) void {
     b.step("test-bin", "Install the library tests as zig-out/bin/zchem-test without running them").dependOn(&install_tests.step);
 
     addPgExtension(b, library, target, optimize);
-    addCLibrary(b, target, optimize);
+    addCLibrary(b, target, optimize, inchi_library);
     addWasm(b, optimize);
     addGuide(b, library, exe, target, optimize);
 }
@@ -87,12 +87,12 @@ fn addGuide(
 /// holds `INCHI-1-SRC`) into a static library linked into the `zchem`
 /// module. Without the option nothing of it is built, and `zchem.inchi`
 /// returns `error.InchiNotAvailable` (`zchem.inchi.available` is false).
-fn addInchi(b: *std.Build, library: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+fn addInchi(b: *std.Build, library: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*std.Build.Step.Compile {
     const source = b.option([]const u8, "inchi", "Path to an IUPAC InChI source tree (1.07.x) to build zchem.inchi with");
     const options = b.addOptions();
     options.addOption(bool, "inchi", source != null);
     library.addOptions("zchem_options", options);
-    const root = source orelse return;
+    const root = source orelse return null;
 
     const src = b.pathJoin(&.{ root, "INCHI-1-SRC" });
     const base = b.pathJoin(&.{ src, "INCHI_BASE", "src" });
@@ -113,6 +113,7 @@ fn addInchi(b: *std.Build, library: *std.Build.Module, target: std.Build.Resolve
     const lib = b.addLibrary(.{ .name = "inchi", .linkage = .static, .root_module = module });
     library.link_libc = true;
     library.linkLibrary(lib);
+    return lib;
 }
 
 /// `INCHI_BASE/src` files of the library's CMake build, without
@@ -137,12 +138,15 @@ const inchi_api_files = [_][]const u8{
 /// `zig build lib`: `libzchem` as a static and a shared library with the C
 /// interface of `include/zchem.h`. `zig build test-c` runs `capi/test.c`
 /// against the static one.
-fn addCLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+fn addCLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, inchi_library: ?*std.Build.Step.Compile) void {
     const step = b.step("lib", "Build libzchem (C interface) and install it with include/zchem.h");
     var static: ?*std.Build.Step.Compile = null;
-    // `c_api.zig` includes `root.zig` by path; the C interface has no InChI.
+    // `c_api.zig` includes `root.zig` by path, so it needs its own options:
+    // the C interface has InChI when the build has (`-Dinchi=PATH`), and
+    // `libinchi.a` is installed next to `libzchem.a`, which needs it.
     const options = b.addOptions();
-    options.addOption(bool, "inchi", false);
+    options.addOption(bool, "inchi", inchi_library != null);
+    if (inchi_library) |inchi| step.dependOn(&b.addInstallArtifact(inchi, .{}).step);
     for ([_]std.builtin.LinkMode{ .static, .dynamic }) |linkage| {
         const lib = b.addLibrary(.{
             .name = "zchem",
@@ -157,6 +161,9 @@ fn addCLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             }),
         });
         lib.root_module.addOptions("zchem_options", options);
+        if (inchi_library) |inchi| {
+            lib.root_module.linkLibrary(inchi);
+        }
         step.dependOn(&b.addInstallArtifact(lib, .{}).step);
         if (linkage == .static) static = lib;
     }

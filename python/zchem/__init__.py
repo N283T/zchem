@@ -393,7 +393,7 @@ def inchi_available() -> bool:
 
 def inchi_version() -> str:
     """The version of the InChI library; raises `ZchemError` without InChI."""
-    return take_string(lib.zchem_inchi_version())
+    return take_string(lib.zchem_inchi_library_version())
 
 
 def inchi_key(inchi: str) -> str:

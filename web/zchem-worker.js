@@ -113,6 +113,16 @@ export class ZchemWorker {
     return this.call("filter", options);
   }
 
+  /** {mol, kind: "stereoisomers" | "resonance" | "protonation" | "mmpa", ...options} -> SMILES, protonation states or pairs. */
+  enumerate(options) {
+    return this.call("enumerate", options);
+  }
+
+  /** {core, mols, coreIsSmarts, ...} -> {labels, rows, unmatched}. */
+  rgroups(options) {
+    return this.call("rgroups", options);
+  }
+
   /** {mol} -> {smiles, descriptors}. */
   describe(options) {
     return this.call("describe", options);

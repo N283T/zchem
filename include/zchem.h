@@ -468,7 +468,7 @@ char *zchem_mol_filter_matches(zchem_mol *mol, int sets);
 /* 1 when this build has InChI, else 0. */
 int zchem_inchi_available(void);
 /* The library's version, e.g. "1.07.5". */
-char *zchem_inchi_version(void);
+char *zchem_inchi_library_version(void);
 /* InChI of the molecule. options (may be NULL) are the library's options
  * separated by blanks ("-FixedH -RecMet"); none gives the standard InChI. */
 char *zchem_mol_to_inchi(const zchem_mol *mol, const char *options);

@@ -266,6 +266,82 @@ var pipeline: Lazy(Pipeline) = .{};
 // ---------------------------------------------------------------------------
 // Molecules.
 
+/// A data field of an SD file record.
+const Prop = struct { name: []u8, value: []u8 };
+
+/// The name and data fields of a molecule (what an SD file record carries),
+/// kept beside the molecule by its handle: only molecules that have some are
+/// in `metas`, and `zchem_mol_free` drops the entry.
+const Meta = struct {
+    name: ?[]u8 = null,
+    props: std.ArrayList(Prop) = .empty,
+
+    fn clearProps(self: *Meta) void {
+        for (self.props.items) |p| {
+            gpa.free(p.name);
+            gpa.free(p.value);
+        }
+        self.props.clearRetainingCapacity();
+    }
+
+    fn deinit(self: *Meta) void {
+        if (self.name) |n| gpa.free(n);
+        self.clearProps();
+        self.props.deinit(gpa);
+    }
+
+    fn setName(self: *Meta, name: []const u8) Allocator.Error!void {
+        const copy = try gpa.dupe(u8, name);
+        if (self.name) |old| gpa.free(old);
+        self.name = copy;
+    }
+
+    /// Replaces the value of the field called `key`, or adds the field.
+    fn setProp(self: *Meta, key: []const u8, value: []const u8) Allocator.Error!void {
+        const v = try gpa.dupe(u8, value);
+        errdefer gpa.free(v);
+        for (self.props.items) |*p| {
+            if (std.mem.eql(u8, p.name, key)) {
+                gpa.free(p.value);
+                p.value = v;
+                return;
+            }
+        }
+        const k = try gpa.dupe(u8, key);
+        errdefer gpa.free(k);
+        try self.props.append(gpa, .{ .name = k, .value = v });
+    }
+};
+
+var metas: std.AutoHashMapUnmanaged(*const Mol, Meta) = .empty;
+
+/// The entry of `handle` in `metas`, made when there is none.
+fn metaOf(handle: *const Mol) Allocator.Error!*Meta {
+    const entry = try metas.getOrPut(gpa, handle);
+    if (!entry.found_existing) entry.value_ptr.* = .{};
+    return entry.value_ptr;
+}
+
+/// A name or field name must stay on one line, a field name inside `> <...>`.
+fn plainText(text: []const u8, what: []const u8, extra: []const u8) bool {
+    if (std.mem.indexOfAny(u8, text, "\r\n") != null or std.mem.indexOfAny(u8, text, extra) != null) {
+        setError("a {s} cannot contain a line break{s}", .{ what, if (extra.len > 0) " or '>'" else "" });
+        return false;
+    }
+    return true;
+}
+
+fn failOom() i32 {
+    oom();
+    return -1;
+}
+
+/// The molecule whose handle `storeMols` stored last.
+fn lastStored() *Mol {
+    const addr = std.mem.readInt(u32, result.items[result.items.len - 4 ..][0..4], .little);
+    return @ptrFromInt(addr);
+}
+
 fn wrapMol(mol: Mol) ?*Mol {
     const handle = gpa.create(Mol) catch {
         var m = mol;
@@ -322,11 +398,37 @@ export fn zchem_mol_clone(handle: *const Mol) ?*Mol {
         oom();
         return null;
     };
-    return wrapMol(mol);
+    const copy = wrapMol(mol) orelse return null;
+    if (full and metas.contains(handle)) {
+        const target = metaOf(copy) catch {
+            zchem_mol_free(copy);
+            oom();
+            return null;
+        };
+        // `metaOf` may have moved the table: look the source up now.
+        const source = metas.getPtr(handle).?;
+        copyMeta(target, source) catch {
+            zchem_mol_free(copy);
+            oom();
+            return null;
+        };
+    }
+    return copy;
+}
+
+fn copyMeta(target: *Meta, source: *const Meta) Allocator.Error!void {
+    if (source.name) |n| try target.setName(n);
+    for (source.props.items) |p| try target.setProp(p.name, p.value);
 }
 
 export fn zchem_mol_free(handle: ?*Mol) void {
     const h = handle orelse return;
+    if (full) {
+        if (metas.fetchRemove(h)) |kv| {
+            var meta = kv.value;
+            meta.deinit();
+        }
+    }
     h.deinit();
     gpa.destroy(h);
 }
@@ -1668,7 +1770,15 @@ export fn zchem_mol_to_text(handle: *Mol, format: u32) i32 {
     return textResult(text);
 }
 
-/// The records of an SD file as molecules: handles in the result (4 bytes
+fn attachRecord(handle: *const Mol, name: []const u8, fields: []const zchem.sdf.Field) Allocator.Error!void {
+    if (name.len == 0 and fields.len == 0) return;
+    const meta = try metaOf(handle);
+    if (name.len > 0) try meta.setName(name);
+    for (fields) |f| try meta.setProp(f.name, f.value);
+}
+
+/// The records of an SD file as molecules, with their names and data fields
+/// (`zchem_mol_meta`): handles in the result (4 bytes
 /// each); the count is returned. Flag 1 skips records that cannot be read,
 /// `zchem_last_flag` is then their number.
 export fn zchem_mols_from_sdf(text: [*]const u8, len: usize, flags: u32) i32 {
@@ -1719,13 +1829,19 @@ export fn zchem_mols_from_sdf(text: [*]const u8, len: usize, flags: u32) i32 {
             freeStoredHandles();
             return -1;
         }
+        attachRecord(lastStored(), record.name, record.fields) catch {
+            freeStoredHandles();
+            oom();
+            return -1;
+        };
         count += 1;
     }
     last_flag = bad;
     return count;
 }
 
-/// The molecules (their handles, u32 each, at `mols`) as SD file records.
+/// The molecules (their handles, u32 each, at `mols`) as SD file records, with
+/// their names and data fields.
 export fn zchem_mols_to_sdf(mols: [*]const u32, n: usize) i32 {
     resetResult();
     if (!full) {
@@ -1735,9 +1851,18 @@ export fn zchem_mols_to_sdf(mols: [*]const u32, n: usize) i32 {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
     var writer = zchem.SdfWriter.init(gpa, &aw.writer);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
     for (mols[0..n]) |h| {
         const mol: *Mol = @ptrFromInt(h);
-        writer.write(mol, "", &.{}) catch |err| {
+        var name: []const u8 = "";
+        var fields: []zchem.sdf.Field = &.{};
+        if (metas.getPtr(mol)) |meta| {
+            name = meta.name orelse "";
+            fields = arena_state.allocator().alloc(zchem.sdf.Field, meta.props.items.len) catch return failOom();
+            for (meta.props.items, fields) |p, *f| f.* = .{ .name = p.name, .value = p.value };
+        }
+        writer.write(mol, name, fields) catch |err| {
             switch (err) {
                 error.OutOfMemory, error.WriteFailed => oom(),
                 else => setError("molecule cannot be written as an SD file record: {s}", .{@errorName(err)}),
@@ -1843,10 +1968,12 @@ fn FilterSlot(comptime id: zchem.filter_catalog.Id) type {
         catalog: zchem.filter_catalog.Catalog,
 
         fn init(allocator: Allocator) Allocator.Error!@This() {
-            return .{ .catalog = zchem.filter_catalog.Catalog.init(allocator, &.{id}) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.InvalidSmarts => unreachable, // the tables are built in
-            } };
+            return .{
+                .catalog = zchem.filter_catalog.Catalog.init(allocator, &.{id}) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.InvalidSmarts => unreachable, // the tables are built in
+                },
+            };
         }
 
         var lazy: Lazy(@This()) = .{};
@@ -1992,4 +2119,676 @@ export fn zchem_mol_align(probe: *Mol, ref: *const Mol, flags: u32) f64 {
         alignError(err);
         return fail(f64);
     };
+}
+
+// ---------------------------------------------------------------------------
+// Documents with several molecules: CDXML and Marvin.
+
+/// Wraps clones of `list` and stores their handles in the result; the count.
+fn storeClones(list: []const Mol) i32 {
+    for (list) |*m| {
+        const copy = m.clone(gpa) catch {
+            freeStoredHandles();
+            oom();
+            return -1;
+        };
+        var one = [_]Mol{copy};
+        if (storeMols(&one) < 0) return -1;
+    }
+    return @intCast(list.len);
+}
+
+/// Every molecule of a document (format 0 ChemDraw CDXML, 1 Marvin) as
+/// handles in the result (4 bytes each), with the names the document gives
+/// them. Returns the count.
+export fn zchem_mols_from_document(text: [*]const u8, len: usize, format: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("CDXML and Marvin documents");
+        return -1;
+    }
+    const what, const is_cdxml = switch (format) {
+        0 => .{ "CDXML", true },
+        1 => .{ "MRV", false },
+        else => {
+            setError("unknown document format {d}", .{format});
+            return -1;
+        },
+    };
+    var jdiag: zchem.json.Diagnostic = .{};
+    var doc = (if (is_cdxml)
+        zchem.cdxml.parse(gpa, text[0..len], .{ .diagnostic = &jdiag })
+    else
+        zchem.mrv.parse(gpa, text[0..len], .{ .diagnostic = &jdiag })) catch |err| {
+        inputError(err, what, .{ .message = jdiag.message });
+        return -1;
+    };
+    defer doc.deinit();
+    for (doc.entries) |*entry| {
+        var one = [_]Mol{entry.mol.clone(gpa) catch {
+            freeStoredHandles();
+            oom();
+            return -1;
+        }};
+        if (storeMols(&one) < 0) return -1;
+        const stored = lastStored();
+        if (entry.name) |name| {
+            (metaOf(stored) catch {
+                freeStoredHandles();
+                oom();
+                return -1;
+            }).setName(name) catch {
+                freeStoredHandles();
+                oom();
+                return -1;
+            };
+        }
+    }
+    return @intCast(doc.entries.len);
+}
+
+// ---------------------------------------------------------------------------
+// Names and data fields.
+
+/// Sets the name of a molecule (the first line of an SD file record).
+export fn zchem_mol_set_name(handle: *Mol, text: [*]const u8, len: usize) i32 {
+    clearError();
+    if (!full) {
+        unavailable("names and data fields");
+        return -1;
+    }
+    if (!plainText(text[0..len], "name", "")) return -1;
+    (metaOf(handle) catch return failOom()).setName(text[0..len]) catch return failOom();
+    return 0;
+}
+
+/// Sets the data field `key`, replacing its value or adding it after the others.
+export fn zchem_mol_set_prop(handle: *Mol, key: [*]const u8, key_len: usize, value: [*]const u8, value_len: usize) i32 {
+    clearError();
+    if (!full) {
+        unavailable("names and data fields");
+        return -1;
+    }
+    if (key_len == 0) {
+        setError("a field needs a name", .{});
+        return -1;
+    }
+    if (!plainText(key[0..key_len], "field name", ">")) return -1;
+    (metaOf(handle) catch return failOom()).setProp(key[0..key_len], value[0..value_len]) catch return failOom();
+    return 0;
+}
+
+export fn zchem_mol_clear_props(handle: *Mol) void {
+    if (!full) return;
+    if (metas.getPtr(handle)) |meta| meta.clearProps();
+}
+
+/// The name and data fields as JSON `{"name": "...", "props": [["key", "value"], ...]}`.
+export fn zchem_mol_meta(handle: *const Mol) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("names and data fields");
+        return -1;
+    }
+    writeMeta(handle) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+fn writeMeta(handle: *const Mol) Allocator.Error!void {
+    const meta = metas.getPtr(handle);
+    try put("{\"name\":");
+    try jsonString(if (meta) |m| m.name orelse "" else "");
+    try put(",\"props\":[");
+    if (meta) |m| {
+        for (m.props.items, 0..) |p, i| {
+            if (i > 0) try result.append(gpa, ',');
+            try result.append(gpa, '[');
+            try jsonString(p.name);
+            try result.append(gpa, ',');
+            try jsonString(p.value);
+            try result.append(gpa, ']');
+        }
+    }
+    try put("]}");
+}
+
+// ---------------------------------------------------------------------------
+// Molecular hashes.
+
+var molhash_model: Lazy(zchem.molhash.Model) = .{};
+
+/// One of RDKit's `rdMolHash` functions (the numbers of `zchem.molhash.Function`);
+/// flag 1 appends the enhanced stereo groups to the hashes that are SMILES.
+export fn zchem_mol_molhash(handle: *const Mol, function: u32, flags: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("molecular hashes");
+        return -1;
+    }
+    const func = std.enums.fromInt(zchem.molhash.Function, function) orelse {
+        setError("unknown hash function {d}", .{function});
+        return -1;
+    };
+    const model = molhash_model.get() catch {
+        oom();
+        return -1;
+    };
+    const text = model.hash(gpa, handle, func, .{ .cx_stereo_groups = flags & 1 != 0 }) catch {
+        oom();
+        return -1;
+    };
+    defer gpa.free(text);
+    return textResult(text);
+}
+
+fn reghashOptions(o: Opts) ?zchem.reghash.Options {
+    const escape = o.get("escape");
+    if (escape) |e| {
+        if (std.mem.indexOfAny(u8, e, "\r\n") != null) {
+            setError("the escape text cannot contain a line break", .{});
+            return null;
+        }
+    }
+    return .{ .escape = escape, .tautomer_hash_v2 = o.flag("tautomer_v2") };
+}
+
+/// RDKit's registration hash under the scheme (the numbers of
+/// `zchem.reghash.Scheme`): 40 hexadecimal digits. Options: `escape` (free
+/// text for the escape layer), `tautomer_v2`.
+export fn zchem_mol_reghash(handle: *const Mol, scheme: u32, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("the registration hash");
+        return -1;
+    }
+    const kind = std.enums.fromInt(zchem.reghash.Scheme, scheme) orelse {
+        setError("unknown hash scheme {d}", .{scheme});
+        return -1;
+    };
+    const options = reghashOptions(opts(opt_ptr, opt_len)) orelse return -1;
+    const model = molhash_model.get() catch {
+        oom();
+        return -1;
+    };
+    const digest = zchem.reghash.getMolHash(gpa, model, handle, kind, options) catch {
+        oom();
+        return -1;
+    };
+    return textResult(&digest);
+}
+
+/// The layers of the registration hash as a JSON object (same options).
+export fn zchem_mol_reghash_layers(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("the registration hash");
+        return -1;
+    }
+    const options = reghashOptions(opts(opt_ptr, opt_len)) orelse return -1;
+    const model = molhash_model.get() catch {
+        oom();
+        return -1;
+    };
+    var layers = zchem.reghash.getMolLayers(gpa, model, handle, options) catch {
+        oom();
+        return -1;
+    };
+    defer layers.deinit();
+    (blk: {
+        var first = true;
+        result.append(gpa, '{') catch |e| break :blk e;
+        inline for (comptime std.enums.values(zchem.reghash.Layer)) |layer| {
+            jsonKey(&first, @tagName(layer)) catch |e| break :blk e;
+            jsonString(layers.get(layer)) catch |e| break :blk e;
+        }
+        result.append(gpa, '}') catch |e| break :blk e;
+    }) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+// ---------------------------------------------------------------------------
+// Stereoisomers, protonation states and resonance structures.
+
+fn stereoOptions(o: Opts) zchem.stereoisomers.Options {
+    return .{
+        .only_unassigned = !o.flag("all_elements"),
+        .unique = !o.flag("not_unique"),
+        .max_isomers = o.int(u32, "max_isomers") orelse 1024,
+    };
+}
+
+/// The stereoisomers (RDKit's `EnumerateStereoisomers`) as handles in the
+/// result (4 bytes each), sorted by canonical SMILES; the count. Options:
+/// `all_elements` (also enumerate marked centres), `not_unique`,
+/// `max_isomers` (default 1024; 0 for no limit).
+export fn zchem_mol_stereoisomers(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("stereoisomer enumeration");
+        return -1;
+    }
+    var found = zchem.stereoisomers.enumerate(gpa, handle, stereoOptions(opts(opt_ptr, opt_len))) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.TooManyStereoElements => setError("more than 62 stereo elements: set a limit on the number of isomers", .{}),
+        }
+        return -1;
+    };
+    defer found.deinit();
+    return storeClones(found.mols);
+}
+
+/// Two to the number of stereo elements, as decimal text (option
+/// `all_elements`).
+export fn zchem_mol_stereoisomer_count(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("stereoisomer enumeration");
+        return -1;
+    }
+    const n = zchem.stereoisomers.count(gpa, handle, stereoOptions(opts(opt_ptr, opt_len))) catch {
+        oom();
+        return -1;
+    };
+    print("{d}", .{n}) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+var protonation_model: Lazy(zchem.protonation.Model) = .{};
+
+/// Protonation states in a pH range (Dimorphite-DL) as JSON
+/// `{"smiles": [...], "truncated": bool, "fallback": bool}`. Options:
+/// `min_ph` (6.4), `max_ph` (8.4), `precision` (1), `max_variants` (128).
+export fn zchem_mol_protonation_states(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("protonation states");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    const model = protonation_model.get() catch {
+        oom();
+        return -1;
+    };
+    var variants = model.enumerate(gpa, handle, .{
+        .min_ph = o.float("min_ph") orelse 6.4,
+        .max_ph = o.float("max_ph") orelse 8.4,
+        .precision = o.float("precision") orelse 1.0,
+        .max_variants = o.int(usize, "max_variants") orelse 128,
+    }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidOptions => setError("invalid options: need min_ph <= max_ph, a precision of 0 to 10 and 1 to 10000 variants", .{}),
+        }
+        return -1;
+    };
+    defer variants.deinit();
+    (blk: {
+        put("{\"smiles\":") catch |e| break :blk e;
+        jsonStringList(@ptrCast(variants.smiles)) catch |e| break :blk e;
+        print(",\"truncated\":{},\"fallback\":{}}}", .{ variants.truncated, variants.fallback }) catch |e| break :blk e;
+    }) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+/// The resonance structures (RDKit's `ResonanceMolSupplier`), most important
+/// first, as handles in the result; the count. Options:
+/// `allow_incomplete_octets`, `allow_charge_separation`,
+/// `unconstrained_cations`, `unconstrained_anions`, `max_structs` (1000).
+export fn zchem_mol_resonance_structures(handle: *Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("resonance structures");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    var found = zchem.resonance.enumerate(gpa, handle, .{
+        .allow_incomplete_octets = o.flag("allow_incomplete_octets"),
+        .allow_charge_separation = o.flag("allow_charge_separation"),
+        .unconstrained_cations = o.flag("unconstrained_cations"),
+        .unconstrained_anions = o.flag("unconstrained_anions"),
+        .max_structs = o.int(usize, "max_structs") orelse 1000,
+    }) catch {
+        oom();
+        return -1;
+    };
+    defer found.deinit();
+    return storeClones(found.mols);
+}
+
+// ---------------------------------------------------------------------------
+// SELFIES and DeepSMILES.
+
+fn encodingError(err: anyerror, what: []const u8, message: []const u8, pos: ?usize) void {
+    if (err == error.OutOfMemory) return oom();
+    const detail = if (message.len > 0) message else @errorName(err);
+    if (pos) |p| {
+        setError("invalid {s}: {s} (position {d})", .{ what, detail, p + 1 });
+    } else {
+        setError("cannot convert {s}: {s}", .{ what, detail });
+    }
+}
+
+export fn zchem_mol_to_selfies(handle: *Mol) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("SELFIES");
+        return -1;
+    }
+    var diag: zchem.selfies.Diagnostic = .{};
+    const text = zchem.selfies.encode(gpa, handle, &diag) catch |err| {
+        encodingError(err, "the molecule to SELFIES", diag.message, null);
+        return -1;
+    };
+    defer gpa.free(text);
+    return textResult(text);
+}
+
+export fn zchem_mol_from_selfies(text: [*]const u8, len: usize) ?*Mol {
+    clearError();
+    if (!full) {
+        unavailable("SELFIES");
+        return null;
+    }
+    var diag: zchem.selfies.Diagnostic = .{};
+    const mol = zchem.selfies.decode(gpa, text[0..len], .{}, &diag) catch |err| {
+        encodingError(err, "SELFIES", diag.message, if (diag.message.len > 0) diag.pos else null);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+fn deepsmilesOptions(flags: u32) zchem.deepsmiles.Options {
+    return .{ .rings = flags & 1 == 0, .branches = flags & 2 == 0 };
+}
+
+/// DeepSMILES of a SMILES string (text level). Flags: 1 keeps ring closure
+/// digits, 2 keeps branch parentheses.
+export fn zchem_smiles_to_deepsmiles(text: [*]const u8, len: usize, flags: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("DeepSMILES");
+        return -1;
+    }
+    var diag: zchem.deepsmiles.Diagnostic = .{};
+    const out = zchem.deepsmiles.encode(gpa, text[0..len], deepsmilesOptions(flags), &diag) catch |err| {
+        encodingError(err, "SMILES", diag.message, diag.pos);
+        return -1;
+    };
+    defer gpa.free(out);
+    return textResult(out);
+}
+
+export fn zchem_deepsmiles_to_smiles(text: [*]const u8, len: usize, flags: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("DeepSMILES");
+        return -1;
+    }
+    var diag: zchem.deepsmiles.Diagnostic = .{};
+    const out = zchem.deepsmiles.decode(gpa, text[0..len], deepsmilesOptions(flags), &diag) catch |err| {
+        encodingError(err, "DeepSMILES", diag.message, diag.pos);
+        return -1;
+    };
+    defer gpa.free(out);
+    return textResult(out);
+}
+
+// ---------------------------------------------------------------------------
+// R-group decomposition and matched molecular pairs.
+
+/// R-group decomposition of the `n` molecules at `mols` around a core (SMILES,
+/// or SMARTS with the option `core_smarts`) as JSON `{"labels": ["R1", ...],
+/// "rows": [{"index", "core", "groups": {"R1": "smiles"}}], "unmatched":
+/// [index, ...]}`. Options: `core_smarts`, `only_match_at_rgroups`,
+/// `keep_hydrogen_rgroups`.
+export fn zchem_rgroup_decompose(core: [*]const u8, core_len: usize, mols: [*]const u32, n: usize, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("R-group decomposition");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    const core_text = core[0..core_len];
+    var query = if (o.flag("core_smarts")) blk: {
+        var sdiag: zchem.smarts.Diagnostic = .{};
+        break :blk zchem.rgroup_decomp.Core.fromSmarts(gpa, core_text, &sdiag) catch |err| {
+            if (err == error.OutOfMemory) oom() else setError("invalid core SMARTS: {s}", .{if (sdiag.message.len > 0) sdiag.message else @errorName(err)});
+            return -1;
+        };
+    } else blk: {
+        var diag: zchem.Diagnostic = .{};
+        var m = zchem.parseSmiles(gpa, core_text, .{ .diagnostic = &diag }) catch |err| {
+            inputError(err, "core SMILES", diag);
+            return -1;
+        };
+        defer m.deinit();
+        break :blk zchem.rgroup_decomp.Core.fromMol(gpa, &m) catch {
+            oom();
+            return -1;
+        };
+    };
+    defer query.deinit();
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const list = handleList(arena_state.allocator(), mols, n) catch {
+        oom();
+        return -1;
+    };
+    var found = zchem.rgroup_decomp.decompose(gpa, &query, list, .{
+        .only_match_at_rgroups = o.flag("only_match_at_rgroups"),
+        .remove_all_hydrogen_rgroups = !o.flag("keep_hydrogen_rgroups"),
+    }) catch {
+        oom();
+        return -1;
+    };
+    defer found.deinit();
+    writeDecomposition(&found) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+fn writeDecomposition(found: *const zchem.rgroup_decomp.Result) Allocator.Error!void {
+    try put("{\"labels\":[");
+    for (found.labels, 0..) |l, i| {
+        if (i > 0) try result.append(gpa, ',');
+        try print("\"R{d}\"", .{l});
+    }
+    try put("],\"rows\":[");
+    for (found.rows, 0..) |row, i| {
+        if (i > 0) try result.append(gpa, ',');
+        try print("{{\"index\":{d},\"core\":", .{row.index});
+        try jsonString(row.core);
+        try put(",\"groups\":{");
+        var first = true;
+        for (row.groups, found.labels) |g, l| {
+            const text = g orelse continue;
+            if (text.len == 0) continue;
+            var key_buf: [16]u8 = undefined;
+            try jsonKey(&first, std.fmt.bufPrint(&key_buf, "R{d}", .{l}) catch unreachable);
+            try jsonString(text);
+        }
+        try put("}}");
+    }
+    try put("],\"unmatched\":[");
+    for (found.unmatched, 0..) |u, i| {
+        if (i > 0) try result.append(gpa, ',');
+        try print("{d}", .{u});
+    }
+    try put("]}");
+}
+
+/// Matched molecular pair fragmentations (RDKit's `rdMMPA.FragmentMol`) as
+/// JSON `[[core or null, "side chains"], ...]`. Options: `min_cuts` (1),
+/// `max_cuts` (3), `max_cut_bonds` (20), `pattern` (SMARTS of two atoms and
+/// the bond between them).
+export fn zchem_mol_mmpa(handle: *Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("matched molecular pairs");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    const min_cuts = o.int(u32, "min_cuts") orelse 1;
+    const max_cuts = o.int(u32, "max_cuts") orelse 3;
+    if (min_cuts == 0 or min_cuts > max_cuts or max_cuts > 16) {
+        setError("need 1 <= min_cuts <= max_cuts <= 16", .{});
+        return -1;
+    }
+    var options: zchem.mmpa.Options = .{
+        .min_cuts = min_cuts,
+        .max_cuts = max_cuts,
+        .max_cut_bonds = o.int(u32, "max_cut_bonds") orelse 20,
+    };
+    var cut: ?Query = null;
+    defer if (cut) |*q| q.deinit();
+    if (o.get("pattern")) |text| {
+        var diag: zchem.Diagnostic = .{};
+        cut = zchem.parseSmarts(gpa, text, .{ .diagnostic = &diag }) catch |err| {
+            inputError(err, "SMARTS", diag);
+            return -1;
+        };
+        if (cut.?.numAtoms() != 2) {
+            setError("the cut pattern needs two atoms", .{});
+            return -1;
+        }
+        options.pattern = &cut.?;
+    }
+    var found = zchem.mmpa.fragmentMol(gpa, handle, options) catch {
+        oom();
+        return -1;
+    };
+    defer found.deinit();
+    (blk: {
+        result.append(gpa, '[') catch |e| break :blk e;
+        for (found.items, 0..) |f, i| {
+            if (i > 0) result.append(gpa, ',') catch |e| break :blk e;
+            result.append(gpa, '[') catch |e| break :blk e;
+            if (f.core) |c| jsonString(c) catch |e| break :blk e else put("null") catch |e| break :blk e;
+            result.append(gpa, ',') catch |e| break :blk e;
+            jsonString(f.chains) catch |e| break :blk e;
+            result.append(gpa, ']') catch |e| break :blk e;
+        }
+        result.append(gpa, ']') catch |e| break :blk e;
+    }) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+// ---------------------------------------------------------------------------
+// Picking and clustering.
+
+/// `n` fingerprints of `bytes` bytes each as 64-bit words (little endian,
+/// zero padded).
+fn fingerprintWords(arena: Allocator, fps: [*]const u8, n: usize, bytes: usize) Allocator.Error!zchem.diversity.BitVectors {
+    const n_words = (bytes + 7) / 8;
+    const words = try arena.alloc(u64, n * n_words);
+    @memset(words, 0);
+    for (0..n) |i| {
+        const row = std.mem.sliceAsBytes(words[i * n_words ..][0..n_words]);
+        @memcpy(row[0..bytes], fps[i * bytes ..][0..bytes]);
+    }
+    return .{ .n_words = n_words, .words = words };
+}
+
+/// MaxMin picking (RDKit's `MaxMinPicker`) of `n_pick` of the `n`
+/// fingerprints of `bytes` bytes each stored one after the other at `fps`
+/// (distance 1 - Tanimoto), the first from a Mersenne Twister seeded with
+/// `seed`. The picked indices as a JSON array.
+export fn zchem_max_min_pick(fps: [*]const u8, n: usize, bytes: usize, n_pick: usize, seed: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("picking");
+        return -1;
+    }
+    if (n == 0 or bytes == 0 or n_pick > n) {
+        setError("cannot pick {d} of {d} fingerprints", .{ n_pick, n });
+        return -1;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const set = fingerprintWords(arena_state.allocator(), fps, n, bytes) catch {
+        oom();
+        return -1;
+    };
+    const picks = zchem.diversity.maxMinPick(gpa, zchem.diversity.Distance.tanimoto(&set), @intCast(n), @intCast(n_pick), .{ .seed = seed }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("picking failed: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer gpa.free(picks);
+    (blk: {
+        result.append(gpa, '[') catch |e| break :blk e;
+        for (picks, 0..) |p, i| {
+            if (i > 0) result.append(gpa, ',') catch |e| break :blk e;
+            print("{d}", .{p}) catch |e| break :blk e;
+        }
+        result.append(gpa, ']') catch |e| break :blk e;
+    }) catch {
+        oom();
+        return -1;
+    };
+    return done();
+}
+
+/// Butina clustering (RDKit's `Butina.ClusterData`) of the fingerprints
+/// (stored as for `zchem_max_min_pick`): items within `cutoff` (1 - Tanimoto)
+/// are neighbours. Flag 1 updates the neighbour counts after each cluster
+/// (`reordering`). JSON array of clusters, each the centroid followed by its
+/// members, in RDKit's order.
+export fn zchem_butina_cluster(fps: [*]const u8, n: usize, bytes: usize, cutoff: f64, flags: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("clustering");
+        return -1;
+    }
+    if (n == 0) return textResult("[]");
+    if (bytes == 0) {
+        setError("empty fingerprints", .{});
+        return -1;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const set = fingerprintWords(arena_state.allocator(), fps, n, bytes) catch {
+        oom();
+        return -1;
+    };
+    var clusters = zchem.diversity.butina(gpa, n, zchem.diversity.Distance.tanimoto(&set), cutoff, .{ .reordering = flags & 1 != 0 }) catch {
+        oom();
+        return -1;
+    };
+    defer clusters.deinit();
+    (blk: {
+        result.append(gpa, '[') catch |e| break :blk e;
+        for (0..clusters.len()) |c| {
+            if (c > 0) result.append(gpa, ',') catch |e| break :blk e;
+            result.append(gpa, '[') catch |e| break :blk e;
+            for (clusters.get(c), 0..) |m, i| {
+                if (i > 0) result.append(gpa, ',') catch |e| break :blk e;
+                print("{d}", .{m}) catch |e| break :blk e;
+            }
+            result.append(gpa, ']') catch |e| break :blk e;
+        }
+        result.append(gpa, ']') catch |e| break :blk e;
+    }) catch {
+        oom();
+        return -1;
+    };
+    return done();
 }

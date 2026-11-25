@@ -1539,10 +1539,12 @@ fn FilterSet(comptime id: zchem.filter_catalog.Id) type {
         catalog: zchem.filter_catalog.Catalog,
 
         fn init(allocator: Allocator) Allocator.Error!@This() {
-            return .{ .catalog = zchem.filter_catalog.Catalog.init(allocator, &.{id}) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.InvalidSmarts => unreachable, // the tables are built in
-            } };
+            return .{
+                .catalog = zchem.filter_catalog.Catalog.init(allocator, &.{id}) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.InvalidSmarts => unreachable, // the tables are built in
+                },
+            };
         }
 
         var shared: Shared(@This()) = .{};
@@ -1817,7 +1819,7 @@ fn inchiError(err: anyerror, diag: zchem.inchi.Diagnostic) void {
 }
 
 /// The version of the InChI library, e.g. "1.07.5".
-export fn zchem_inchi_version() ?[*:0]u8 {
+export fn zchem_inchi_library_version() ?[*:0]u8 {
     clearError();
     const text = zchem.inchi.libraryVersion() catch |err| {
         inchiError(err, .{});

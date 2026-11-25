@@ -22,16 +22,21 @@ Sizes (ReleaseSmall, Zig 0.16):
 
 | Build                        | raw       | gzip -9   |
 |------------------------------|-----------|-----------|
-| `small`                      |   889 KB  |   348 KB  |
-| `full` (default)             | 1,981 KB  |   703 KB  |
-| `full` + mordred             | 2,114 KB  |   748 KB  |
+| `small`                      |   892 KB  |   349 KB  |
+| `full` (default)             | 2,410 KB  |   864 KB  |
+| `full` + mordred             | 2,540 KB  |   907 KB  |
 
 (Reactions, MCS, BRICS, RECAP, the filter catalogs, MMFF, SD files and the
-other formats added about 400 KB to `full`, which was 1,583 KB before.)
+other formats added about 400 KB to `full`, which was 1,583 KB before; the
+hashes, stereoisomer, protonation and resonance enumeration, SELFIES,
+DeepSMILES, R groups, MMPA, CDXML and picking added another 420 KB, 157 KB
+gzipped, on top of 1,991 KB.)
 
 `small` has no RDKit descriptor list, fingerprints, standardization, 3D
 embedding, force fields, reactions, MCS, BRICS, RECAP, filter catalogs, SD
-files, MRV/PDB/XYZ/Mol2 or alignment; calling one raises a `ZchemError`
+files (and names and data fields), MRV/PDB/XYZ/Mol2/CDXML, alignment,
+molecular and registration hashes, stereoisomer, protonation and resonance
+enumeration, SELFIES, DeepSMILES, R groups, MMPA, MaxMin or Butina; calling one raises a `ZchemError`
 ("... is not part of this build"). `features()` tells what a loaded module has.
 
 ## Try the demo
@@ -84,15 +89,24 @@ groups included), `toBytes()` / `Mol.fromBytes()` (a pickle of the molecule:
 `structuredClone` and `postMessage` cannot send a `Mol`, send these bytes),
 `Mol.fromMrv/fromPdb/fromXyz/fromMol2` and `toMrv/toPdb/toXyz/toMol2`,
 `brics()`, `recap()`, `filterMatches(FilterSet.PAINS | ...)`,
-`mmffEnergy()`, `mmffOptimize()`, `bestRms(reference)`, `alignTo(reference)`;
+`mmffEnergy()`, `mmffOptimize()`, `bestRms(reference)`, `alignTo(reference)`,
+`name`, `props` and `setProp()` (what SD records carry), `molHash(MolHash.*)`,
+`registrationHash()`, `registrationLayers()`, `stereoisomers()`,
+`stereoisomerCount()`, `protonationStates()`, `resonanceStructures()`,
+`mmpa()`, `toSelfies()` / `Mol.fromSelfies()` and `toDeepsmiles()` /
+`Mol.fromDeepsmiles()`;
 `Reaction` (`new Reaction(smarts)`, `numReactants`, `numProducts`,
-`run([reactants])`), `findMcs(mols, options)`, `readSdf(text, {skipBad})` and
-`writeSdf(mols)`; `Query.fromSmarts`, `fromMol`, `validateSmarts`,
+`run([reactants])`), `findMcs(mols, options)`, `readSdf(text, {skipBad})`,
+`writeSdf(mols)`, `readCdxml(text)`, `readMrv(text)`,
+`rgroupDecompose(core, mols)`, `maxMinPick(fingerprints, count)`,
+`butinaCluster(fingerprints, cutoff)`, `smilesToDeepsmiles()` and
+`deepsmilesToSmiles()`; `Query.fromSmarts`, `fromMol`, `validateSmarts`,
 `isValidSmarts`, `numAtoms`, `screen()`; `Fingerprint` with `hex()`,
 `popcount()`, `onBits()`, `tanimoto()`, `dice()`, `isSubsetOf()`. Not in the
 Python package: `descriptorsRdkit()`, `mordred()` (a build with mordred),
-`Query.validateSmarts` and the SVG options. MaxMin picking and Butina
-clustering of the C interface are not in the module.
+`Query.validateSmarts` and the SVG options. InChI is not in the module (it
+would need the IUPAC library built for wasm); everything else of the C
+interface is.
 
 Differences from the Python names: `descriptors()` returns the columns of
 `zchem desc` (`h_bond_donors`, ...), which `descriptor(name)` accepts along
@@ -121,9 +135,20 @@ const coupling = new Reaction("[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]")
 for (const [product] of coupling.run([acid, amine])) console.log(product.toSmiles());
 
 findMcs([a, b, c], { atoms: "elements", bonds: "order", threshold: 1 });   // {smarts, numAtoms, numBonds, canceled}
-const { mols, skipped } = readSdf(text, { skipBad: true });                // names and data fields are not returned
+const { mols, skipped } = readSdf(text, { skipBad: true });                // each mol has .name and .props
 mol.brics();                                                               // sorted SMILES with [4*]-style dummies
 mol.filterMatches(FilterSet.PAINS | FilterSet.BRENK);                      // [["PAINS_A", "ene_five_het_A(201)"], ...]
+```
+
+```js
+import { readCdxml, rgroupDecompose, maxMinPick, MolHash, RegHashScheme } from "./zchem.js";
+
+mol.name = "aspirin"; mol.props = { ID: "A-1" };                           // written by writeSdf
+mol.molHash(MolHash.HET_ATOM_TAUTOMER_V2); mol.registrationHash(RegHashScheme.ALL_LAYERS);
+mol.stereoisomers({ maxIsomers: 64 }); mol.protonationStates(6.4, 8.4);    // {smiles, truncated, fallback}
+mol.resonanceStructures(); mol.toSelfies(); mol.toDeepsmiles(); mol.mmpa();
+rgroupDecompose("c1ccccc1[*:1]", mols);                                    // {labels, rows, unmatched}
+maxMinPick(fingerprints, 10, { seed: 42 });                                // indices
 ```
 
 Everything these calls return that is a molecule is yours to `free()`.
@@ -163,12 +188,18 @@ interface). Everything is plain integers into linear memory:
 * `zchem_alloc(n)` / `zchem_free(ptr, n)` for the host's input buffers.
 * Molecules and queries are handles (`zchem_mol_free`, `zchem_query_free`);
   a constructor returns 0 on failure.
+* A molecule's name and data fields (SD records) live beside its handle:
+  `zchem_mol_set_name`, `zchem_mol_set_prop`, `zchem_mol_clear_props` and
+  `zchem_mol_meta` (JSON); `zchem_mol_free` drops them, `zchem_mol_clone` and
+  the SD functions use them.
 * A call with a text, JSON or binary result writes it to one shared result
   buffer and returns its length (-1 on failure); the host reads it through
   `zchem_result_ptr` and `zchem_result_len` before the next call.
   `zchem_error_ptr` and `zchem_error_len` hold the last error as UTF-8.
   Calls that make several molecules (`zchem_mol_fragments`,
-  `zchem_mol_tautomers`, `zchem_reaction_run`, `zchem_mols_from_sdf`) put
+  `zchem_mol_tautomers`, `zchem_reaction_run`, `zchem_mols_from_sdf`,
+  `zchem_mols_from_document`, `zchem_mol_stereoisomers`,
+  `zchem_mol_resonance_structures`) put
   their handles there as little-endian `u32`s. Calls that take several
   molecules (`zchem_reaction_run`, `zchem_find_mcs`, `zchem_mols_to_sdf`) read
   their handles from a `u32` array in linear memory.

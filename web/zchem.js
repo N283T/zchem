@@ -53,7 +53,34 @@ export const FilterSet = Object.freeze({
   ALL: 0x1fff,
 });
 
+/** RDKit's `rdMolHash.HashFunction`, for `Mol.molHash`. */
+export const MolHash = Object.freeze({
+  ANONYMOUS_GRAPH: 0,
+  ELEMENT_GRAPH: 1,
+  CANONICAL_SMILES: 2,
+  MURCKO_SCAFFOLD: 3,
+  EXTENDED_MURCKO: 4,
+  MOL_FORMULA: 5,
+  ATOM_BOND_COUNTS: 6,
+  DEGREE_VECTOR: 7,
+  MESOMER: 8,
+  HET_ATOM_TAUTOMER: 9,
+  HET_ATOM_PROTOMER: 10,
+  REDOX_PAIR: 11,
+  REGIOISOMER: 12,
+  NET_CHARGE: 13,
+  SMALL_WORLD_INDEX_BR: 14,
+  SMALL_WORLD_INDEX_BRL: 15,
+  ARTHOR_SUBSTRUCTURE_ORDER: 16,
+  HET_ATOM_TAUTOMER_V2: 17,
+  HET_ATOM_PROTOMER_V2: 18,
+});
+
+/** The layers that go into RDKit's registration hash (`Mol.registrationHash`). */
+export const RegHashScheme = Object.freeze({ ALL_LAYERS: 0, STEREO_INSENSITIVE_LAYERS: 1, TAUTOMER_INSENSITIVE_LAYERS: 2 });
+
 const FORMAT = { molfile: 0, mrv: 1, pdb: 2, xyz: 3, mol2: 4 };
+const DOCUMENT = { cdxml: 0, mrv: 1 };
 const MMFF_VARIANTS = { mmff94: 0, mmff94s: 1 };
 
 const PARENTS = ["fragment", "charge", "isotope", "stereo", "tautomer", "super"];
@@ -459,6 +486,16 @@ export class Mol {
     return new Mol(withBytes(text, (p, n) => api().zchem_mol_from_text(p, n, format)));
   }
 
+  /** The molecule a SELFIES string describes (full build). */
+  static fromSelfies(text) {
+    return new Mol(withBytes(text, (p, n) => api().zchem_mol_from_selfies(p, n)));
+  }
+
+  /** The molecule a DeepSMILES string describes (full build). */
+  static fromDeepsmiles(text, { rings = true, branches = true } = {}) {
+    return Mol.fromSmiles(deepsmilesToSmiles(text, { rings, branches }));
+  }
+
   #toText(format) {
     return resultText(api().zchem_mol_to_text(this._h(), format));
   }
@@ -782,6 +819,135 @@ export class Mol {
     return rmsOrThrow(api().zchem_mol_align(this._h(), reference._h(), heavyAtomsOnly ? 1 : 0));
   }
 
+  // -- name and data fields (full build) ----------------------------------------
+
+  #meta() {
+    return resultJson(api().zchem_mol_meta(this._h()));
+  }
+
+  /** The name of the molecule: the first line of an SD file record. Empty when it has none. */
+  get name() {
+    return this.#meta().name;
+  }
+
+  set name(value) {
+    check(withBytes(String(value), (p, n) => api().zchem_mol_set_name(this._h(), p, n)));
+  }
+
+  /**
+   * The data fields of an SD file record as an object, in order (a copy:
+   * assign to change them, or use `setProp`). A field name repeated in a file
+   * keeps its last value. `writeSdf` writes them. Assign an object or a `Map`.
+   */
+  get props() {
+    return Object.fromEntries(this.#meta().props);
+  }
+
+  set props(values) {
+    const entries = values instanceof Map ? Array.from(values) : Object.entries(values);
+    const previous = this.#meta().props;
+    api().zchem_mol_clear_props(this._h());
+    try {
+      for (const [key, value] of entries) this.setProp(key, value);
+    } catch (err) {
+      api().zchem_mol_clear_props(this._h());
+      for (const [key, value] of previous) this.setProp(key, value);
+      throw err;
+    }
+  }
+
+  /** Sets the data field `key`, replacing its value or adding it after the others. A name and a field name cannot hold a line break, a field name not '>' either. */
+  setProp(key, value) {
+    check(withBytes(String(key), (kp, kn) => withBytes(String(value), (vp, vn) => api().zchem_mol_set_prop(this._h(), kp, kn, vp, vn))));
+  }
+
+  // -- hashes, enumerations and encodings (full build) ------------------------------
+
+  /**
+   * One of RDKit's molecular hashes (`MolHash.CANONICAL_SMILES`, ...) as the
+   * string RDKit writes. `cxStereoGroups` appends the enhanced stereo groups
+   * to the hashes that are SMILES.
+   */
+  molHash(fn = MolHash.CANONICAL_SMILES, { cxStereoGroups = false } = {}) {
+    return resultText(api().zchem_mol_molhash(this._h(), fn, cxStereoGroups ? 1 : 0));
+  }
+
+  /**
+   * RDKit's registration hash: 40 hexadecimal digits of the SHA1 of the layers
+   * of `scheme` (`RegHashScheme`). `escape` is free text for the escape layer
+   * (no line breaks); `tautomerV2` uses the second version of the tautomer hash.
+   */
+  registrationHash(scheme = RegHashScheme.ALL_LAYERS, { escape, tautomerV2 = false } = {}) {
+    const o = blob({ escape: escape || undefined, tautomer_v2: tautomerV2 });
+    return withBytes(o, (p, n) => resultText(api().zchem_mol_reghash(this._h(), scheme, p, n)));
+  }
+
+  /** The layers of the registration hash by name: `canonical_smiles`, `escape`, `formula`, `no_stereo_smiles`, `no_stereo_tautomer_hash`, `sgroup_data`, `tautomer_hash`. */
+  registrationLayers({ escape, tautomerV2 = false } = {}) {
+    const o = blob({ escape: escape || undefined, tautomer_v2: tautomerV2 });
+    return withBytes(o, (p, n) => resultJson(api().zchem_mol_reghash_layers(this._h(), p, n)));
+  }
+
+  /**
+   * The stereoisomers (RDKit's `EnumerateStereoisomers`), sorted by canonical
+   * SMILES. With `onlyUnassigned` the marks the molecule has stay (except those
+   * of OR and AND groups). `maxIsomers: null` sets no limit (more than 62 stereo
+   * elements need one). The caller frees the molecules.
+   */
+  stereoisomers({ onlyUnassigned = true, unique = true, maxIsomers = 1024 } = {}) {
+    const o = blob({ all_elements: !onlyUnassigned, not_unique: !unique, max_isomers: maxIsomers ?? 0 });
+    return withBytes(o, (p, n) => molsFromResult(api().zchem_mol_stereoisomers(this._h(), p, n)));
+  }
+
+  /** Two to the number of stereo elements: an upper bound on the number of stereoisomers. */
+  stereoisomerCount({ onlyUnassigned = true } = {}) {
+    const o = blob({ all_elements: !onlyUnassigned });
+    return Number(withBytes(o, (p, n) => resultText(api().zchem_mol_stereoisomer_count(this._h(), p, n))));
+  }
+
+  /**
+   * Protonation states between two pH values (Dimorphite-DL 2.1.0):
+   * `{smiles, truncated, fallback}`. `precision` is the width of a pKa range in
+   * standard deviations.
+   */
+  protonationStates(minPh = 6.4, maxPh = 8.4, { precision = 1.0, maxVariants = 128 } = {}) {
+    const o = blob({ min_ph: minPh, max_ph: maxPh, precision, max_variants: maxVariants });
+    return withBytes(o, (p, n) => resultJson(api().zchem_mol_protonation_states(this._h(), p, n)));
+  }
+
+  /** The resonance structures (RDKit's `ResonanceMolSupplier`), most important first. The caller frees the molecules. */
+  resonanceStructures({ allowIncompleteOctets = false, allowChargeSeparation = false, unconstrainedCations = false, unconstrainedAnions = false, maxStructs = 1000 } = {}) {
+    const o = blob({
+      allow_incomplete_octets: allowIncompleteOctets,
+      allow_charge_separation: allowChargeSeparation,
+      unconstrained_cations: unconstrainedCations,
+      unconstrained_anions: unconstrainedAnions,
+      max_structs: maxStructs,
+    });
+    return withBytes(o, (p, n) => molsFromResult(api().zchem_mol_resonance_structures(this._h(), p, n)));
+  }
+
+  /**
+   * Matched molecular pair fragmentations (RDKit's `rdMMPA.FragmentMol`) as
+   * `[core, sideChains]` SMILES with attachment points `[*:n]`; the core is
+   * `null` for a single cut. `pattern` is a SMARTS of two atoms and the bond
+   * between them, to cut instead of RDKit's.
+   */
+  mmpa({ minCuts = 1, maxCuts = 3, maxCutBonds = 20, pattern } = {}) {
+    const o = blob({ min_cuts: minCuts, max_cuts: maxCuts, max_cut_bonds: maxCutBonds, pattern });
+    return withBytes(o, (p, n) => resultJson(api().zchem_mol_mmpa(this._h(), p, n)));
+  }
+
+  /** SELFIES (selfies 2.2.0) of the canonical Kekule SMILES. */
+  toSelfies() {
+    return resultText(api().zchem_mol_to_selfies(this._h()));
+  }
+
+  /** DeepSMILES of the canonical SMILES. */
+  toDeepsmiles({ rings = true, branches = true } = {}) {
+    return smilesToDeepsmiles(this.toSmiles(), { rings, branches });
+  }
+
   // -- descriptors -----------------------------------------------------------
 
   /** The basic descriptors by lower-case name (as `zchem desc` columns), plus `formula`. */
@@ -941,7 +1107,7 @@ export function findMcs(mols, { atoms, bonds, ringMatchesRingOnly, completeRings
 /**
  * The records of an SD file as molecules, and the number of records skipped:
  * `{mols, skipped}`. A record that cannot be read throws (naming the record)
- * unless `skipBad` is set. Names and data fields are not returned (full build).
+ * unless `skipBad` is set. Each molecule has the record's `name` and `props` (full build).
  */
 export function readSdf(text, { skipBad = false } = {}) {
   const count = withBytes(text, (p, n) => api().zchem_mols_from_sdf(p, n, skipBad ? 1 : 0));
@@ -949,7 +1115,80 @@ export function readSdf(text, { skipBad = false } = {}) {
   return { mols: molsFromResult(count), skipped };
 }
 
-/** The molecules as SD file records; one without coordinates is drawn in 2D (full build). */
+/** The molecules as SD file records, with their names and data fields; one without coordinates is drawn in 2D (full build). */
 export function writeSdf(mols) {
   return withHandles(Array.from(mols), (ptr, n) => resultText(api().zchem_mols_to_sdf(ptr, n)));
+}
+
+function readDocument(text, format) {
+  return withBytes(text, (p, n) => molsFromResult(api().zchem_mols_from_document(p, n, format)));
+}
+
+/** Every molecule of a ChemDraw CDXML document, with the name it has there (full build). The caller frees the molecules. */
+export function readCdxml(text) {
+  return readDocument(text, DOCUMENT.cdxml);
+}
+
+/** Every molecule of a Marvin document, with the name it has there (full build). The caller frees the molecules. */
+export function readMrv(text) {
+  return readDocument(text, DOCUMENT.mrv);
+}
+
+function deepsmilesFlags(rings, branches) {
+  return (rings ? 0 : 1) | (branches ? 0 : 2);
+}
+
+/** DeepSMILES of a SMILES string (text level: it is not read as a molecule); full build. */
+export function smilesToDeepsmiles(smiles, { rings = true, branches = true } = {}) {
+  return withBytes(smiles, (p, n) => resultText(api().zchem_smiles_to_deepsmiles(p, n, deepsmilesFlags(rings, branches))));
+}
+
+/** The SMILES of a DeepSMILES string (text level); full build. */
+export function deepsmilesToSmiles(deepsmiles, { rings = true, branches = true } = {}) {
+  return withBytes(deepsmiles, (p, n) => resultText(api().zchem_deepsmiles_to_smiles(p, n, deepsmilesFlags(rings, branches))));
+}
+
+/**
+ * R-group decomposition of `mols` around `core` (RDKit's `RGroupDecomposition`,
+ * greedy): `{labels, rows, unmatched}` with `labels` like `["R1", "R2"]`,
+ * `rows` of `{index, core, groups}` (`groups` maps a label to the SMILES of the
+ * R group; labels without a group are absent) and `unmatched` the positions of
+ * the molecules the core does not match. The core is SMILES, or SMARTS with
+ * `coreIsSmarts`; its attachment points are dummy atoms, `[*:1]` (full build).
+ */
+export function rgroupDecompose(core, mols, { coreIsSmarts = false, onlyMatchAtRgroups = false, keepHydrogenRgroups = false } = {}) {
+  const o = blob({ core_smarts: coreIsSmarts, only_match_at_rgroups: onlyMatchAtRgroups, keep_hydrogen_rgroups: keepHydrogenRgroups });
+  return withBytes(core, (cp, cn) =>
+    withHandles(Array.from(mols), (ptr, n) => withBytes(o, (p, len) => resultJson(api().zchem_rgroup_decompose(cp, cn, ptr, n, p, len)))),
+  );
+}
+
+/** The fingerprints one after the other, and the size of each. */
+function packFingerprints(fingerprints) {
+  const list = Array.from(fingerprints);
+  const size = list.length ? list[0].bytes.length : 0;
+  if (list.some((f) => f.bytes.length !== size)) throw new ZchemError("fingerprints have different sizes");
+  const packed = new Uint8Array(size * list.length);
+  list.forEach((f, i) => packed.set(f.bytes, i * size));
+  return { packed, size, count: list.length };
+}
+
+/**
+ * Indices of `count` diverse fingerprints (RDKit's MaxMinPicker, distance
+ * 1 - Tanimoto): the first from a Mersenne Twister seeded with `seed`, each
+ * next the one farthest from the picks so far (full build).
+ */
+export function maxMinPick(fingerprints, count, { seed = 0 } = {}) {
+  const { packed, size, count: n } = packFingerprints(fingerprints);
+  return withBytes(packed, (p) => resultJson(api().zchem_max_min_pick(p, n, size, count, seed)));
+}
+
+/**
+ * Butina clustering (RDKit's `Butina.ClusterData`) on 1 - Tanimoto: items
+ * within `cutoff` of each other are neighbours. The clusters in RDKit's order,
+ * each the centroid followed by its other members (full build).
+ */
+export function butinaCluster(fingerprints, cutoff, { reordering = false } = {}) {
+  const { packed, size, count: n } = packFingerprints(fingerprints);
+  return withBytes(packed, (p) => resultJson(api().zchem_butina_cluster(p, n, size, cutoff, reordering ? 1 : 0)));
 }

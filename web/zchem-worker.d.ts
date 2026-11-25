@@ -1,6 +1,6 @@
 // Type declarations for web/zchem-worker.js.
 
-import type { McsOptions, McsResult, MmffVariant, WasmSource } from "./zchem.js";
+import type { McsOptions, McsResult, MmffVariant, ProtonationStates, RGroupDecomposition, WasmSource } from "./zchem.js";
 
 /** A molecule given to a task: SMILES, `{smiles}` or `{molblock}`. */
 export type MolInput = string | { smiles: string } | { molblock: string };
@@ -37,6 +37,11 @@ export class ZchemWorker {
   mcs(options: { mols: MolInput[] } & McsOptions): Promise<McsResult>;
   fragments(options: { mol: MolInput; method?: "brics" | "recap"; allNodes?: boolean; allChildren?: boolean; singlePass?: boolean; minFragmentSize?: number }): Promise<string[]>;
   filter(options: { mol: MolInput; sets?: number }): Promise<[string, string][]>;
+  /** SMILES of the stereoisomers or resonance structures, the protonation states, or the MMPA pairs; the options are those of the `Mol` method of that kind. */
+  enumerate(options: { mol: MolInput; kind: "stereoisomers" | "resonance" }): Promise<string[]>;
+  enumerate(options: { mol: MolInput; kind: "protonation"; minPh?: number; maxPh?: number; precision?: number; maxVariants?: number }): Promise<ProtonationStates>;
+  enumerate(options: { mol: MolInput; kind: "mmpa"; minCuts?: number; maxCuts?: number; maxCutBonds?: number; pattern?: string }): Promise<[string | null, string][]>;
+  rgroups(options: { core: string; mols: MolInput[]; coreIsSmarts?: boolean; onlyMatchAtRgroups?: boolean; keepHydrogenRgroups?: boolean }): Promise<RGroupDecomposition>;
   describe(options: { mol: MolInput }): Promise<{ smiles: string; descriptors: Record<string, number | string | null> }>;
   /** Stops the worker; calls still waiting are rejected. */
   terminate(): void;

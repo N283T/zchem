@@ -162,7 +162,7 @@ def _load() -> ctypes.CDLL:
         "zchem_mol_prop_value": (c_char_p, [c_void_p, c_size_t]),
         "zchem_mol_clear_props": (None, [c_void_p]),
         "zchem_inchi_available": (c_int, []),
-        "zchem_inchi_version": (c_void_p, []),
+        "zchem_inchi_library_version": (c_void_p, []),
         "zchem_mol_to_inchi": (c_void_p, [c_void_p, c_char_p]),
         "zchem_mol_to_inchikey": (c_void_p, [c_void_p, c_char_p]),
         "zchem_inchi_to_key": (c_void_p, [c_char_p, c_size_t]),

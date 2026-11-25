@@ -618,7 +618,7 @@ static void test_inchi(void) {
         CHECK(zchem_mol_to_inchikey(ethanol, NULL) == NULL);
         CHECK(zchem_inchi_to_key("InChI=1S/CH4/h1H4", 17) == NULL);
         CHECK(zchem_mol_from_inchi("InChI=1S/CH4/h1H4", 17) == NULL && strstr(zchem_last_error(), "without InChI"));
-        CHECK(zchem_inchi_version() == NULL);
+        CHECK(zchem_inchi_library_version() == NULL);
         zchem_mol_free(ethanol);
         return;
     }
@@ -630,7 +630,7 @@ static void test_inchi(void) {
     CHECK(again && key && strcmp(again, key) == 0);
     zchem_mol *back = inchi ? zchem_mol_from_inchi(inchi, strlen(inchi)) : NULL;
     CHECK(back && zchem_mol_equals(back, ethanol) == 1);
-    char *version = zchem_inchi_version();
+    char *version = zchem_inchi_library_version();
     CHECK(version && strlen(version) > 0);
     char *fixed = zchem_mol_to_inchi(ethanol, "-FixedH");
     CHECK(fixed && strncmp(fixed, "InChI=1/", 8) == 0);
