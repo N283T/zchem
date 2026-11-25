@@ -4,8 +4,8 @@
 # dependencies = ["rdkit", "numpy", "mapchiral", "mmh3", "scipy"]
 # ///
 """Differential test of the fingerprints that are not in compare_fingerprints.py:
-MQN, MAP4, MAP4C, E3FP, and the Morgan, atom-pair and torsion generator
-options with their additional outputs.
+MQN, MAP4, MAP4C, E3FP, and the Morgan, atom-pair, torsion and RDKit path
+generator options with their additional outputs.
 
 Only ordinary organic molecules are compared (H, B, C, N, O, F, Si, P, S,
 Cl, Br, I; at most `--max-heavy` heavy atoms; RDKit must read them), as in
@@ -21,6 +21,19 @@ difference that goes away then is counted in the `cage` column
 Tests (see `--only`):
 
 - mqn: `zchem fp --type mqn` against `rdMolDescriptors.MQNs_`.
+- map4_shingles, map4, map4_tmap: MAP4 against the reference code; `map4`
+  hashes the reference's shingles with RDKit's MHFP MinHash, `map4_tmap`
+  (`--minhash tmap`) with TMAP's own, run through `tmap.Minhash(1024)`.
+  TMAP has wheels for x86_64 and Python up to 3.10 only; on an arm64 Mac:
+  `uv python install cpython-3.10-macos-x86_64`, `uv venv --python
+  PYTHON3.10 DIR`, `uv pip install --python DIR/bin/python tmap-viz scipy`,
+  then `--tmap-python DIR/bin/python` (run under `arch -x86_64`). The test
+  is skipped without it.
+- rdkit_*: the RDKit path fingerprint's `fromAtoms`, `ignoreAtoms`, count
+  simulation and additional output. RDKit and zchem number bonds
+  differently (a ring closure bond comes after the bonds of the branches
+  that follow it in RDKit), so `bitpaths` are compared as sets of atom
+  pairs, using the bond table of `zchem convert`.
 
 Usage:
     uv run scripts/compare_fingerprints_extra.py FILE.smi [--limit N]
@@ -154,6 +167,37 @@ def rd_map4_shingles(line: str):
 _enc = {}
 
 
+def rd_map4_strings(line: str):
+    """The shingles, for TMAP's MinHash (see `tmap_hash`)."""
+    return [x.decode() for x in map4_calculator()._calculate(Chem.MolFromSmiles(line.split("\t")[0]))]
+
+
+TMAP_PYTHON: str | None = None
+
+_TMAP_HELPER = (
+    "import json, sys, tmap\n"
+    "m = tmap.Minhash(1024)\n"
+    "for line in sys.stdin:\n"
+    "    items = json.loads(line)\n"
+    "    print(','.join(str(x) for x in m.from_string_array(items)) if items is not None else '')\n"
+)
+
+
+def tmap_hash(results: list):
+    """TMAP's MinHash of each list of shingles (None stays None), through
+    one process of the interpreter given by `--tmap-python`."""
+    import json
+    import platform
+
+    cmd = [TMAP_PYTHON, "-c", _TMAP_HELPER]
+    if platform.machine() == "arm64":
+        cmd = ["arch", "-x86_64", *cmd]
+    text = "".join(json.dumps(r) + "\n" for r in results)
+    proc = subprocess.run(cmd, input=text, capture_output=True, text=True, check=True)
+    lines = proc.stdout.split("\n")[: len(results)]
+    return [ints(line) if r is not None else None for line, r in zip(lines, results)]
+
+
 def rd_map4(line: str):
     """The reference's shingles, MinHashed with RDKit's MHFP MinHash (see
     src/fingerprint_map4.zig for why not TMAP's)."""
@@ -179,33 +223,68 @@ def fmt_atomcounts(counts) -> str:
     return ";".join(f"{i}:{c}" for i, c in enumerate(counts))
 
 
-def norm_path(path) -> str:
-    """A path written the same whichever way it was walked."""
+def norm_path(path, as_set: bool = False, bonds=None) -> str:
+    """A path written the same whichever way it was walked. For the
+    subgraphs of the RDKit fingerprint (`as_set`) it is the set of its
+    bonds, each as its two atoms when a bond table is given (the two
+    toolkits number the bonds of a molecule differently: RDKit puts a ring
+    closure bond after the bonds of the branches that follow)."""
+    if as_set:
+        if bonds is not None:
+            return ".".join(sorted(f"{min(bonds[int(b)])}-{max(bonds[int(b)])}" for b in path))
+        return ".".join(str(a) for a in sorted(int(a) for a in path))
     path = [str(a) for a in path]
     return ".".join(min(path, path[::-1]))
 
 
-def fmt_paths(paths) -> str:
-    return ";".join(f"{bit}:" + ",".join(sorted(norm_path(p) for p in paths[bit])) for bit in sorted(paths))
+def fmt_paths(paths, as_set: bool = False, bonds=None) -> str:
+    return ";".join(
+        f"{bit}:" + ",".join(sorted(norm_path(p, as_set, bonds) for p in paths[bit])) for bit in sorted(paths)
+    )
 
 
-def normalize_paths(text: str) -> str:
+def normalize_paths(text: str, as_set: bool = False, bonds=None) -> str:
     """The same for zchem's `bitpaths` and `atomsperbit` text."""
     text = text.split("\t")[0]
     out = []
     for entry in text.split(";") if text else []:
         bit, _, rest = entry.partition(":")
-        paths = sorted(norm_path(p.split(".")) for p in rest.split(",") if p)
+        paths = sorted(norm_path(p.split("."), as_set, bonds) for p in rest.split(",") if p)
         out.append(f"{bit}:" + ",".join(paths))
     return ";".join(out)
+
+
+def bond_tables(zchem: str, lines: list[str]) -> list[list[tuple[int, int]]]:
+    """The bonds of each molecule as zchem numbers them: the bond block of
+    `zchem convert --out sdf` lists them in order."""
+    with tempfile.NamedTemporaryFile("w", suffix=".smi", delete=False) as fh:
+        fh.write("".join(f"{s.split(chr(9))[0]}\tx\n" for s in lines))
+        tmp = fh.name
+    try:
+        proc = subprocess.run(
+            [zchem, "convert", "--in", "smi", "--out", "sdf", "--no-coords", *DIALECT, tmp],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    finally:
+        Path(tmp).unlink()
+    tables = []
+    for block in proc.stdout.split("$$$$\n"):
+        rows = block.split("\n")
+        if len(rows) < 4:
+            continue
+        n_atoms, n_bonds = int(rows[3][0:3]), int(rows[3][3:6])
+        tables.append([(int(r[0:3]) - 1, int(r[3:6]) - 1) for r in rows[4 + n_atoms : 4 + n_atoms + n_bonds]])
+    return tables
 
 
 ADDITIONAL = {
     "bitinfo": lambda ao: fmt_bitinfo(ao.GetBitInfoMap()),
     "atomtobits": lambda ao: fmt_atomtobits(ao.GetAtomToBits()),
     "atomcounts": lambda ao: fmt_atomcounts(ao.GetAtomCounts()),
-    "bitpaths": lambda ao: fmt_paths(ao.GetBitPaths()),
-    "atomsperbit": lambda ao: fmt_paths(dict(ao.GetAtomsPerBit().items())),
+    "bitpaths": lambda ao, as_set=False: fmt_paths(ao.GetBitPaths(), as_set),
+    "atomsperbit": lambda ao, as_set=False: fmt_paths(dict(ao.GetAtomsPerBit().items()), as_set),
 }
 ALLOCATE = {
     "bitinfo": "AllocateBitInfoMap",
@@ -229,6 +308,8 @@ def make_generator(kind: str, opts: dict):
         return rfg.GetAtomPairGenerator(fpSize=2048, **opts)
     if kind == "torsion":
         return rfg.GetTopologicalTorsionGenerator(fpSize=2048, **opts)
+    if kind == "rdkit":
+        return rfg.GetRDKitFPGenerator(fpSize=2048, **opts)
     raise ValueError(kind)
 
 
@@ -256,6 +337,11 @@ def rd_generator(name: str, line: str):
         ao = rfg.AdditionalOutput()
         getattr(ao, ALLOCATE[additional])()
         gen.GetFingerprint(mol, additionalOutput=ao, **kwargs)
+        if additional == "bitpaths" and kind == "rdkit":
+            bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()]
+            return fmt_paths(ao.GetBitPaths(), True, bonds)
+        if additional in ("bitpaths", "atomsperbit"):
+            return ADDITIONAL[additional](ao, kind == "rdkit")
         return ADDITIONAL[additional](ao)
     return list(gen.GetFingerprint(mol, **kwargs).GetOnBits())
 
@@ -274,7 +360,7 @@ def generator_flags(kind: str, opts: dict) -> list[str]:
         flags.append("--redundant")
     if opts.get("includeChirality"):
         flags.append("--chirality")
-    if opts.get("countSimulation") and kind == "morgan":
+    if opts.get("countSimulation") and kind in ("morgan", "rdkit"):
         flags.append("--count-simulation")
     if opts.get("countSimulation") is False and kind != "morgan":
         flags.append("--no-count-simulation")
@@ -374,6 +460,24 @@ GENERATOR_TESTS = {
         "from",
         "bitpaths",
     ),
+    "rdkit_fromatoms": ("rdkit", {}, "from", None),
+    "rdkit_ignoreatoms": ("rdkit", {}, "ignore", None),
+    "rdkit_from_ignore": ("rdkit", {}, "both", None),
+    "rdkit_from_countsim": ("rdkit", {"countSimulation": True}, "from", None),
+    "rdkit_countsim": ("rdkit", {"countSimulation": True}, False, None),
+    "rdkit_atomtobits": ("rdkit", {}, None, "atomtobits"),
+    "rdkit_atomcounts": ("rdkit", {}, None, "atomcounts"),
+    "rdkit_bitpaths": ("rdkit", {}, None, "bitpaths"),
+    "rdkit_atomsperbit": ("rdkit", {}, None, "atomsperbit"),
+    "rdkit_bitpaths_from_ignore": ("rdkit", {}, "both", "bitpaths"),
+    "rdkit_atomcounts_from": ("rdkit", {}, "from", "atomcounts"),
+    "rdkit_atomtobits_countsim_from": (
+        "rdkit",
+        {"countSimulation": True},
+        "from",
+        "atomtobits",
+    ),
+    "rdkit_bitpaths_countsim": ("rdkit", {"countSimulation": True}, None, "bitpaths"),
 }
 
 
@@ -404,13 +508,27 @@ TESTS = {
         rd_map4_shingles,
     ),
     "map4": (["fp", "--type", "map4"], ints, rd_map4),
+    "map4_tmap": (["fp", "--type", "map4", "--minhash", "tmap"], ints, rd_map4_strings),
 }
+# Tests whose reference needs a pass over all results (needs --tmap-python).
+BATCH = {"map4_tmap": tmap_hash}
 for _name, _spec in GENERATOR_TESTS.items():
     TESTS[_name] = (
         generator_zargs(_name),
-        (normalize_paths if _spec[3] in ("bitpaths", "atomsperbit") else first_column) if _spec[3] else ints,
+        (
+            functools.partial(normalize_paths, as_set=_spec[0] == "rdkit")
+            if _spec[3] in ("bitpaths", "atomsperbit")
+            else first_column
+        )
+        if _spec[3]
+        else ints,
         functools.partial(rd_generator, _name),
     )
+
+
+def needs_bonds(name: str) -> bool:
+    """RDKit-path `bitpaths` are bond paths, which are compared by atoms."""
+    return name in GENERATOR_TESTS and GENERATOR_TESTS[name][0] == "rdkit" and GENERATOR_TESTS[name][3] == "bitpaths"
 
 
 def reference(name: str, line: str):
@@ -418,6 +536,11 @@ def reference(name: str, line: str):
         return TESTS[name][2](line)
     except Exception:  # noqa: BLE001
         return None
+
+
+def reference_final(name: str, line: str):
+    value = reference(name, line)
+    return BATCH[name]([value])[0] if name in BATCH else value
 
 
 def input_lines(name: str, smiles: list[str]) -> list[str]:
@@ -446,11 +569,16 @@ def main() -> None:
     ap.add_argument("--zchem", default="zig-out/bin/zchem")
     ap.add_argument("--out", type=Path, default=Path("work/fingerprints_extra"))
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    ap.add_argument("--tmap-python", help="a Python with the tmap package, for map4_tmap")
     args = ap.parse_args()
-    only = args.only.split(",") if args.only else list(TESTS)
+    global TMAP_PYTHON
+    TMAP_PYTHON = args.tmap_python
+    only = args.only.split(",") if args.only else [n for n in TESTS if n not in BATCH or TMAP_PYTHON]
     for name in only:
         if name not in TESTS:
             sys.exit(f"unknown test {name}")
+        if name in BATCH and not TMAP_PYTHON:
+            sys.exit(f"{name} needs --tmap-python")
 
     smiles: list[str] = []
     for smi in read_smiles(args.file, args.limit):
@@ -481,15 +609,18 @@ def main() -> None:
             for begin in range(0, len(smiles), step):
                 chunk = input_lines(name, smiles[begin : begin + step])
                 out = run_zchem(args.zchem, zargs, chunk)
+                tables = bond_tables(args.zchem, chunk) if needs_bonds(name) else None
                 results = pool.map(functools.partial(reference, name), chunk, chunksize=32)
+                if name in BATCH:
+                    results = BATCH[name](results)
                 for i, smi, expected, text in zip(range(begin, begin + step), chunk, results, out):
                     if expected is None:
                         rd_errors += 1
                         continue
-                    got = parse(text)
+                    got = parse(text, bonds=tables[i - begin]) if needs_bonds(name) else parse(text)
                     if got != expected:
                         if i in cages and any(
-                            reference(name, text + smi[len(smiles[i]) :]) == got for text in cages[i]
+                            reference_final(name, text + smi[len(smiles[i]) :]) == got for text in cages[i]
                         ):
                             cage.append((smi, text.split("\t")[0], expected))
                             continue

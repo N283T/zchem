@@ -498,7 +498,11 @@ and excerpts); read the diff afterwards.
 - `src/fingerprint_pattern.zig`, `src/fingerprint_rdkit.zig`,
   `src/fingerprint_maccs.zig` — RDKit's pattern fingerprint (substructure
   screening), its hashed-subgraph fingerprint and MACCS keys, exported as
-  `fingerprint.pattern`, `fingerprint.rdkit` and `fingerprint.maccs`
+  `fingerprint.pattern`, `fingerprint.rdkit` and `fingerprint.maccs`; the
+  RDKit-path fingerprint takes `from_atoms` (RDKit's rooted enumeration: a
+  subgraph through two listed atoms counts twice), `ignore_atoms`,
+  `count_bounds` and has `rdkit.additionalOutput`
+  (`zchem fp --type rdkit --additional`, `--from-atoms-field`, ...)
 - `scripts/compare_aromaticity_graph.py` — aromaticity models, distance
   matrices, paths, subgraphs, environments, symmetry classes and
   automorphisms against RDKit
@@ -533,7 +537,9 @@ and excerpts); read the diff afterwards.
   traversal and atom/bond writers for fragments; not a general writer)
 - `scripts/compare_fingerprints.py` — layered, ErG, Pharm2D, MHFP/SECFP and
   the similarity measures against RDKit
-- `src/fingerprint_mqn.zig` (MQN), `src/fingerprint_map4.zig` (MAP4),
+- `src/fingerprint_mqn.zig` (MQN), `src/fingerprint_map4.zig` (MAP4; the
+  default MinHash is RDKit's MHFP one, `Tmap` / `--minhash tmap` is TMAP's
+  own and gives the numbers of the `map4` package),
   `src/fingerprint_morgan_generator.zig` (all options of RDKit's Morgan
   generator, line-by-line port) and `src/fingerprint_output.zig` (RDKit's
   `AdditionalOutput`, also for `atom_pair` and `torsion`);
@@ -542,9 +548,10 @@ and excerpts); read the diff afterwards.
 - `src/fingerprint_e3fp.zig` (E3FP, an independent implementation, not a
   port: the package is LGPL), `src/fingerprint_electroshape.zig`, the 3D mode
   of `fingerprint_pharm2d.zig` (`counts3d`) and `src/cli_fp3d.zig` (`zchem fp
-  --type e3fp|gobbi3d|pharm3d|electroshape` on SD files);
-  `scripts/compare_fingerprints_3d.py` checks them against e3fp, RDKit and
-  ODDT
+  --type e3fp|gobbi3d|pharm3d|electroshape` on SD files; `--first N` and
+  `--conformers union` treat consecutive records of one name as the
+  conformers of a molecule); `scripts/compare_fingerprints_3d.py` checks
+  them against e3fp, RDKit and ODDT
 - `src/standardize.zig` — standardization after RDKit's `MolStandardize`:
   `fragments`, `largestFragment`, `Uncharger` (the compiled patterns, like
   `crippen.Model`), `fragmentParent`, `chargeParent`, `removeStereo`,

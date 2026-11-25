@@ -96,7 +96,9 @@ const self_similarity = counts.tanimoto(counts);
 RDKit equivalent: `rdFingerprintGenerator.GetMorganGenerator(radius=2,
 fpSize=2048).GetFingerprint(mol)` and the generators of the same family.
 
-`mqn` and `map4` write comma-separated numbers, as `erg` and `mhfp` do:
+`mqn` and `map4` write comma-separated numbers, as `erg` and `mhfp` do. `map4`
+MinHashes with RDKit's MHFP encoder (as `mapchiral` does); `--minhash tmap`
+uses TMAP's MinHash instead, which gives the numbers of the `map4` package:
 
 ```console
 $ zchem fp --type mqn drugs.smi | head -2 | cut -c1-40
@@ -141,13 +143,18 @@ try zchem.fingerprint.map4.encode(&encoder, allocator, &mol, .{ .radius = 2 }, v
 `--redundant` (`includeRedundantEnvironments`), `--count-simulation` and
 `--from-atoms-field`, which reads the atoms to start from out of the first
 field after the SMILES (comma-separated, from 0). `--from-atoms-field` and
-`--ignore-atoms-field` also work for `atompair` and `torsion`.
+`--ignore-atoms-field` also work for `atompair` and `torsion`, and with
+`--count-simulation` for `--type rdkit`, where `--from-atoms-field` keeps the
+subgraphs that have a bond at one of the atoms (a subgraph through two of
+them counts twice, as in RDKit).
 
 `--additional T` writes one of RDKit's additional output tables instead of
 the fingerprint: `bitinfo` (per bit the atom and radius of every environment,
 `BIT:ATOM.RADIUS;...`), `atomtobits` (per atom the bits it is in) or
 `atomcounts` (per atom how many environments it is in). This is how a bit is
-traced back to atoms, as in `Draw.DrawMorganBit`.
+traced back to atoms, as in `Draw.DrawMorganBit`. `torsion` and `rdkit` also
+have `bitpaths` (per bit the atoms of each torsion, or the bonds of each
+subgraph) and `atomsperbit`.
 
 ```console
 $ printf 'CCO 0\nCCO 2\n' | zchem fp --from-atoms-field --size 64 --format bits
