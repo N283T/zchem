@@ -9,7 +9,10 @@
 The input is restricted to ordinary organic molecules: one fragment, only
 H, B, C, N, O, F, Si, P, S, Cl, Br, I, at most --max-heavy heavy atoms.
 Every molecule is handed to zchem as RDKit's canonical SMILES (read with
-`--smiles-dialect rdkit`), so both toolkits see the same molecule.
+`--smiles-dialect rdkit`), so both toolkits see the same molecule. Where
+zchem drops the marks on the bridgeheads of an achiral cage ("Cage
+bridgeheads" in docs/rdkit-differences.md; `compare_rdkit.cage_inputs`),
+both get the molecule without them (`cage inputs`).
 
 Results are compared as canonical SMILES written by RDKit: RDKit reads each
 result (sanitized when it can, else without sanitization) and writes it.
@@ -25,9 +28,12 @@ replace   Murcko scaffolds shared by at least --min-group molecules are the
                       and numbers side chains on one atom in atom order;
                       zchem picks canonically)
           core_nolabel  ... not even with the labels erased
+          core_cage   ... but one of them once the marks on the
+                      bridgeheads of an achiral cage are removed from it
           sidechains, sidechains_nolabel
                       the same for `replace sidechains` against
-                      `ReplaceSidechains` on renumbered copies
+                      `ReplaceSidechains` on renumbered copies, and
+                      sidechains_cage
           self        zchem's result changes with shuffled SMILES
           A fixed list of SMARTS is also run over the first --limit-subst
           molecules:
@@ -98,6 +104,8 @@ from pathlib import Path
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, rdMMPA
 from rdkit.Chem import rdRGroupDecomposition as RGD
+
+from compare_rdkit import cage_inputs, cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -285,6 +293,18 @@ def rdkit_sidechains_all(mol: Chem.Mol, core: Chem.Mol, shuffles: int) -> set[st
     return out
 
 
+def cage_forms(texts: set[str]) -> set[str]:
+    """RDKit's results without the marks on the bridgeheads of an achiral
+    cage, which zchem drops (the cage of a fragment can be achiral where
+    that of the molecule was not)."""
+    out = set()
+    for t in texts:
+        mol = Chem.MolFromSmiles(t) if t else None
+        if mol is not None:
+            out.update(canonical(Chem.MolToSmiles(v)) for v in cage_variants(mol))
+    return out
+
+
 def nolabel(texts: set[str]) -> set[str]:
     return {erase_labels(t) if t else t for t in texts}
 
@@ -301,8 +321,10 @@ def section_replace(args, smiles, mols, groups, report):
     names = [
         "core",
         "core_nolabel",
+        "core_cage",
         "sidechains",
         "sidechains_nolabel",
+        "sidechains_cage",
         "delete",
         "subst_all",
         "subst_all_stereo",
@@ -338,6 +360,10 @@ def section_replace(args, smiles, mols, groups, report):
                 got = canonical(z)
                 line = f"{smiles[i]}\t{core_smi}\t{got}\t{' '.join(sorted(want))}"
                 if got in want:
+                    continue
+                if got in cage_forms(want):
+                    counts[name + "_cage"] += 1
+                    rows[name + "_cage"].append(line)
                     continue
                 counts[name] += 1
                 rows[name].append(line)
@@ -743,9 +769,15 @@ def main() -> None:
         text = Chem.MolToSmiles(m)
         smiles.append(text)
         mols.append(Chem.MolFromSmiles(text))
+    # The molecule zchem reads where it drops cage bridgehead marks.
+    cages = cage_inputs(args.zchem, smiles, ["--smiles-dialect", "rdkit"])
+    for i, variant in cages.items():
+        smiles[i] = Chem.MolToSmiles(variant)
+        mols[i] = Chem.MolFromSmiles(smiles[i])
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"file       {args.file}")
     print(f"molecules  {len(raw)} read, {len(mols)} organic")
+    print(f"cage inputs {len(cages)}  (marks on locked bridgeheads zchem drops; both given the molecule without them)")
 
     def report(section: str, what: str, counts: dict, rows: dict) -> None:
         print(f"{section}: {what}")

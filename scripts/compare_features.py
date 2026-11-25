@@ -26,7 +26,10 @@ each one:
   the result for the original order (order independence).
 
 It prints the number of molecules that differ per item and writes them to
-`OUT/STEM.ITEM.tsv`.
+`OUT/STEM.ITEM.tsv`. An SA score that differs only because zchem drops the
+marks on the bridgeheads of an achiral cage ("Cage bridgeheads" in
+docs/rdkit-differences.md: RDKit's score of the input without those marks,
+`compare_rdkit.cage_inputs`, agrees) is counted as `sa_score_cage` instead.
 
 Usage:
     uv run scripts/compare_features.py FILE.smi [--limit N] [--max-heavy N]
@@ -56,6 +59,8 @@ from rdkit.Chem import (
 RDLogger.DisableLog("rdApp.*")
 sys.path.append(str(Path(RDConfig.RDContribDir) / "SA_Score"))
 import sascorer  # noqa: E402
+
+from compare_rdkit import cage_inputs  # noqa: E402
 
 ORGANIC = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53}
 # Read the input the way RDKit does (lone-pair centres with a ring-closure digit).
@@ -273,6 +278,7 @@ def main() -> None:
     z_rules_shuf = run_zchem(args.zchem, ["rules", *DIALECT], shuffled)[1:]
     z_sa = run_zchem(args.zchem, ["sascore", *DIALECT], smiles)[1:]
     z_sa_shuf = run_zchem(args.zchem, ["sascore", *DIALECT], shuffled)[1:]
+    cages = cage_inputs(args.zchem, smiles, DIALECT)
 
     rows: dict[str, list[str]] = {
         k: []
@@ -280,6 +286,7 @@ def main() -> None:
             "features",
             "rules",
             "sa_score",
+            "sa_score_cage",
             "self_features",
             "self_rules",
             "self_sa_score",
@@ -324,7 +331,10 @@ def main() -> None:
         got_sa = float(z_sa[i].split("\t")[1])
         sa_max = max(sa_max, abs(got_sa - want_sa))
         if abs(got_sa - want_sa) > args.tol:
-            rows["sa_score"].append(f"{smi}\t{got_sa:.6f}\t{want_sa:.6f}\t{got_sa - want_sa:+.6f}")
+            kind = "sa_score"
+            if i in cages and abs(got_sa - sascorer.calculateScore(cages[i])) <= args.tol:
+                kind = "sa_score_cage"
+            rows[kind].append(f"{smi}\t{got_sa:.6f}\t{want_sa:.6f}\t{got_sa - want_sa:+.6f}")
         got_sa_shuf = float(z_sa_shuf[i].split("\t")[1])
         if abs(got_sa_shuf - got_sa) > 1e-9:
             rows["self_sa_score"].append(f"{shuffled[i]}\t{got_sa_shuf:.6f}\t{got_sa:.6f}")

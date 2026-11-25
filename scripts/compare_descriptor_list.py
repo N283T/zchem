@@ -13,8 +13,16 @@ tolerance (default 1e-6; an absolute floor of 1e-9 covers values near zero) and
 writes them to `OUT/STEM.NAME.tsv` as `SMILES<TAB>zchem<TAB>RDKit`. A value one
 side reports and the other does not (NaN, `None`) counts as a difference.
 
-The summary lists only the descriptors with mismatches; the first line says
-how many molecules were compared.
+A molecule whose stereo marks on the bridgeheads of an achiral cage zchem
+drops ("Cage bridgeheads" in docs/rdkit-differences.md;
+`compare_rdkit.cage_inputs`) is also given to RDKit without those marks; a
+difference that goes away then is counted as `cage`, not as a mismatch, and
+written to `OUT/STEM.NAME.cage.tsv`. `differ_on_cage` counts the mismatches
+that remain on such inputs (RDKit's value does not depend on those marks,
+as `SPS`, whose potential stereocentres include such bridgeheads).
+
+The summary lists only the descriptors with mismatches (or cage
+differences); the first line says how many molecules were compared.
 
 Usage:
     uv run scripts/compare_descriptor_list.py FILE.smi [--limit N] [--sample N]
@@ -36,6 +44,8 @@ from pathlib import Path
 from rdkit import Chem, RDLogger
 from rdkit.Chem import Descriptors
 
+from compare_rdkit import cage_inputs
+
 RDLogger.DisableLog("rdApp.*")
 
 ORGANIC = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53}
@@ -49,8 +59,8 @@ def ordinary(smiles: str, max_heavy: int) -> bool:
     return all(a.GetAtomicNum() in ORGANIC for a in mol.GetAtoms())
 
 
-def rdkit_values(smiles: str) -> list[float | None]:
-    mol = Chem.MolFromSmiles(smiles)
+def rdkit_values(smiles: str | Chem.Mol) -> list[float | None]:
+    mol = Chem.MolFromSmiles(smiles) if isinstance(smiles, str) else smiles
     res = Descriptors.CalcMolDescriptors(mol)
     out = []
     for name, _ in Descriptors._descList:
@@ -133,27 +143,44 @@ def main() -> None:
 
     with Pool(args.jobs) as pool:
         expected = pool.map(rdkit_values, smiles, chunksize=64)
+    cages = cage_inputs(args.zchem, smiles)
+    print(
+        f"cage inputs: {len(cages)}  (marks on locked bridgeheads zchem drops; RDKit also given the input without them)"
+    )
 
     bad: dict[str, list[tuple[str, str, float | None]]] = {n: [] for n in names}
-    for smi, row, ref in zip(smiles, rows, expected):
+    cage: dict[str, list[tuple[str, str, float | None]]] = {n: [] for n in names}
+    on_cage = dict.fromkeys(names, 0)
+    for i, (smi, row, ref) in enumerate(zip(smiles, rows, expected)):
         cells = row.split("\t")[1:]
-        for name, cell, r in zip(names, cells, ref):
+        variant = None
+        for k, (name, cell, r) in enumerate(zip(names, cells, ref)):
             z = float(cell) if cell else None
             if differ(z, r, args.rtol):
+                if i in cages:
+                    if variant is None:
+                        variant = rdkit_values(cages[i])
+                    if not differ(z, variant[k], args.rtol):
+                        cage[name].append((smi, cell, r))
+                        continue
+                    on_cage[name] += 1
                 bad[name].append((smi, cell, r))
 
     args.out.mkdir(parents=True, exist_ok=True)
     stem = args.file.stem
     total = 0
+    print(f"{'descriptor':34s} {'differ':>6s} {'cage':>5s} {'differ_on_cage':>14s}")
     for name in names:
         items = bad[name]
-        if not items:
+        if not items and not cage[name]:
             continue
-        total += 1
-        print(f"{name:34s} {len(items):6d}")
-        with open(args.out / f"{stem}.{name}.tsv", "w") as f:
-            for smi, cell, r in items:
-                f.write(f"{smi}\t{cell}\t{'' if r is None else repr(r)}\n")
+        if items:
+            total += 1
+        print(f"{name:34s} {len(items):6d} {len(cage[name]):5d} {on_cage[name]:14d}")
+        for suffix, rows_out in (("", items), (".cage", cage[name])):
+            with open(args.out / f"{stem}.{name}{suffix}.tsv", "w") as f:
+                for smi, cell, r in rows_out:
+                    f.write(f"{smi}\t{cell}\t{'' if r is None else repr(r)}\n")
     print(f"descriptors with mismatches: {total} of {len(names)}")
 
 

@@ -10,7 +10,13 @@ options with their additional outputs.
 Only ordinary organic molecules are compared (H, B, C, N, O, F, Si, P, S,
 Cl, Br, I; at most `--max-heavy` heavy atoms; RDKit must read them), as in
 compare_fingerprints.py. Per test, the number of molecules whose result
-differs; mismatches go to `OUT/STEM.NAME.tsv`.
+differs; mismatches go to `OUT/STEM.NAME.tsv`. A molecule whose marks on the
+bridgeheads of an achiral cage zchem drops ("Cage bridgeheads" in
+docs/rdkit-differences.md; `compare_rdkit.cage_input_texts`, atoms in the
+same order, and as RDKit's canonical SMILES) is given to the reference again
+without those marks; a
+difference that goes away then is counted in the `cage` column
+(`OUT/STEM.NAME.cage.tsv`) instead.
 
 Tests (see `--only`):
 
@@ -38,6 +44,8 @@ from pathlib import Path
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator as rfg
 from rdkit.Chem import rdMHFPFingerprint, rdMolDescriptors
+
+from compare_rdkit import cage_input_texts
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -234,13 +242,16 @@ def rd_generator(name: str, line: str):
     if name not in _gens:
         _gens[name] = make_generator(kind, opts)
     gen = _gens[name]
-    smi = line.split("\t")[0]
+    # The atom lists of the line (`input_lines`), or made from the SMILES.
+    smi, *cols = line.split("\t")
     mol = Chem.MolFromSmiles(smi)
     kwargs = {}
     if from_atoms in ("from", "both"):
-        kwargs["fromAtoms"] = from_atoms_for(smi, mol.GetNumAtoms())
+        given = cols.pop(0) if cols else None
+        kwargs["fromAtoms"] = ints(given) if given is not None else from_atoms_for(smi, mol.GetNumAtoms())
     if from_atoms in ("ignore", "both"):
-        kwargs["ignoreAtoms"] = ignore_atoms_for(smi, mol.GetNumAtoms())
+        given = cols.pop(0) if cols else None
+        kwargs["ignoreAtoms"] = ints(given) if given is not None else ignore_atoms_for(smi, mol.GetNumAtoms())
     if additional:
         ao = rfg.AdditionalOutput()
         getattr(ao, ALLOCATE[additional])()
@@ -450,10 +461,20 @@ def main() -> None:
     print(f"{len(smiles)} molecules", flush=True)
     args.out.mkdir(parents=True, exist_ok=True)
 
-    print(f"{'test':24s} {'compared':>8s} {'differ':>8s}")
+    # The input without the marks, atoms in place (what the chiral generators
+    # see) and as RDKit's canonical SMILES (implicit hydrogens, what the MAP4
+    # reference writes into its shingles).
+    cages = {
+        i: (text, Chem.MolToSmiles(Chem.MolFromSmiles(text)))
+        for i, text in cage_input_texts(args.zchem, smiles, DIALECT).items()
+    }
+    print(f"{len(cages)} cage inputs (marks on locked bridgeheads zchem drops)", flush=True)
+
+    print(f"{'test':24s} {'compared':>8s} {'differ':>8s} {'cage':>6s}")
     for name in only:
         zargs, parse, _ = TESTS[name]
         bad = []
+        cage = []
         rd_errors = 0
         step = 2000
         with multiprocessing.Pool(args.jobs) as pool:
@@ -461,17 +482,23 @@ def main() -> None:
                 chunk = input_lines(name, smiles[begin : begin + step])
                 out = run_zchem(args.zchem, zargs, chunk)
                 results = pool.map(functools.partial(reference, name), chunk, chunksize=32)
-                for smi, expected, text in zip(chunk, results, out):
+                for i, smi, expected, text in zip(range(begin, begin + step), chunk, results, out):
                     if expected is None:
                         rd_errors += 1
                         continue
                     got = parse(text)
                     if got != expected:
+                        if i in cages and any(
+                            reference(name, text + smi[len(smiles[i]) :]) == got for text in cages[i]
+                        ):
+                            cage.append((smi, text.split("\t")[0], expected))
+                            continue
                         bad.append((smi, text.split("\t")[0], expected))
-        print(f"{name:24s} {len(smiles) - rd_errors:8d} {len(bad):8d}", flush=True)
-        with (args.out / f"{args.file.stem}.{name}.tsv").open("w") as fh:
-            for row in bad:
-                fh.write("\t".join(str(x) for x in row) + "\n")
+        print(f"{name:24s} {len(smiles) - rd_errors:8d} {len(bad):8d} {len(cage):6d}", flush=True)
+        for suffix, rows in (("", bad), (".cage", cage)):
+            with (args.out / f"{args.file.stem}.{name}{suffix}.tsv").open("w") as fh:
+                for row in rows:
+                    fh.write("\t".join(str(x) for x in row) + "\n")
         if rd_errors:
             print(f"{'':24s} reference failed on {rd_errors}")
 
