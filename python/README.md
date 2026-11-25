@@ -49,6 +49,28 @@ as its drawing.
 `Mol` objects compare and hash by canonical SMILES, pickle through zchem's
 binary form, and read and write Molfiles (`from_molblock`, `to_molblock`).
 
+Other file formats: `Mol.from_mrv`, `from_pdb`, `from_xyz` and `from_mol2` read the
+first molecule of a Marvin, PDB, XYZ or Mol2 text (XYZ and PDB take bonds,
+orders and stereo from the geometry), `to_mrv`, `to_pdb`, `to_xyz` and
+`to_mol2` write one. `zchem.read_sdf(text)` returns the molecules of an SD
+file and the number of records skipped (`skip_bad=True`); `zchem.write_sdf(mols)`
+writes one. Names and data fields are not carried.
+
+```python
+mol.brics()                      # BRICSDecompose: sorted SMILES with [4*]-style dummies
+mol.recap(all_children=True)     # RECAP hierarchy, leaves or every fragment
+mol.filter_matches(zchem.FilterSet.PAINS | zchem.FilterSet.BRENK)
+# [('PAINS_A', 'ene_five_het_A(201)'), ...]
+
+fps = [m.fingerprint() for m in mols]
+zchem.max_min_pick(fps, 10, seed=42)     # MaxMinPicker on 1 - Tanimoto
+zchem.butina_cluster(fps, 0.35)          # [[centroid, member, ...], ...]
+
+conformer = mol.embed(seed=42)
+conformer.mmff_optimize(variant="mmff94s")   # or uff_optimize()
+probe.best_rms(conformer)                    # GetBestRMS; align_to() moves the probe
+```
+
 ## Setup
 
 Build the shared library in the zchem source tree, then use the package from
