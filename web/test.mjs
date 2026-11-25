@@ -21,6 +21,11 @@ import {
   mordredNames,
   Mol,
   Query,
+  Reaction,
+  FilterSet,
+  findMcs,
+  readSdf,
+  writeSdf,
   Fingerprint,
   FingerprintType,
   BondOrder,
@@ -98,6 +103,10 @@ await test("every export of the module is one the wrapper (and these tests) use"
     "zchem_mol_fingerprint", "zchem_query_screen", "zchem_tanimoto", "zchem_dice", "zchem_bits_subset",
     "zchem_mol_standardize", "zchem_mol_fragments", "zchem_mol_tautomers", "zchem_mol_remove_stereo", "zchem_mol_remove_isotopes",
     "zchem_mol_embed", "zchem_mol_uff_energy", "zchem_mol_uff_optimize",
+    "zchem_mol_equals", "zchem_reaction_from_smarts", "zchem_reaction_free", "zchem_reaction_num_reactants",
+    "zchem_reaction_num_products", "zchem_reaction_run", "zchem_find_mcs", "zchem_mol_from_text", "zchem_mol_to_text",
+    "zchem_mols_from_sdf", "zchem_mols_to_sdf", "zchem_mol_brics", "zchem_mol_recap", "zchem_mol_filter_matches",
+    "zchem_mol_mmff_energy", "zchem_mol_mmff_optimize", "zchem_mol_best_rms", "zchem_mol_align",
   ].sort();
   assert.deepEqual(exported, wrapped);
 });
@@ -389,6 +398,97 @@ await test("embed (3D), uffEnergy, uffOptimize", () => {
   assert.equal(own(Mol.fromMolblock(c3.toMolblock())).toSmiles(), "C[C@H](N)C(=O)O");
 });
 
+await test("equality and pickles (toBytes / fromBytes)", () => {
+  const a = own(Mol.fromSmiles("OCC"));
+  assert.ok(a.equals(own(Mol.fromSmiles("CCO"))));
+  assert.ok(!a.equals(own(Mol.fromSmiles("CCN"))));
+  assert.ok(!a.equals("CCO"));
+  const racemate = own(Mol.fromSmiles("C[C@H](N)C(=O)O |&1:1|"));
+  assert.ok(!racemate.equals(own(Mol.fromSmiles("C[C@H](N)C(=O)O"))), "enhanced stereo groups count");
+  const back = own(Mol.fromBytes(racemate.toBytes()));
+  assert.ok(back.equals(racemate));
+  assert.throws(() => Mol.fromBytes(new Uint8Array([1, 2, 3])), ZchemError);
+});
+
+await test("reactions, MCS, formats, BRICS, RECAP, filters, MMFF, RMSD", () => {
+  if (!full) {
+    assert.throws(() => new Reaction("[C:1]>>[C:1]"), /not part of this build/);
+    assert.throws(() => findMcs([Mol.fromSmiles("C"), Mol.fromSmiles("C")]), /not part of this build/);
+    return;
+  }
+  // Reactions.
+  const coupling = own(new Reaction("[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]"));
+  assert.equal(coupling.numReactants, 2);
+  assert.equal(coupling.numProducts, 1);
+  const acid = own(Mol.fromSmiles("CC(=O)O"));
+  const amine = own(Mol.fromSmiles("CCN"));
+  const sets = coupling.run([acid, amine]);
+  assert.equal(sets.length, 1);
+  sets.forEach((set) => set.forEach(own));
+  assert.equal(sets[0][0].toSmiles(), "CCNC(C)=O");
+  assert.deepEqual(coupling.run([acid, acid]), []);
+  assert.throws(() => coupling.run([acid]), /takes 2 reactants/);
+  assert.throws(() => new Reaction("CC"), /reaction/);
+  // MCS.
+  const mols = ["c1ccccc1CCO", "c1ccccc1CCN", "OC(=O)CCc1ccccc1"].map((s) => own(Mol.fromSmiles(s)));
+  const mcs = findMcs(mols);
+  assert.deepEqual([mcs.numAtoms, mcs.numBonds, mcs.canceled], [8, 8, false]);
+  assert.ok(mols.every((m) => m.hasSubstructMatch(mcs.smarts)));
+  assert.equal(findMcs(mols.slice(0, 2), { atoms: "any" }).numAtoms, 9);
+  assert.throws(() => findMcs(mols.slice(0, 1)), /two molecules/);
+  assert.throws(() => findMcs(mols, { atoms: "nope" }), /atom comparison/);
+  // Formats: a 3D molecule through every one; SD files.
+  const alanine = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
+  const conformer = own(alanine.embed({ seed: 42 }));
+  const writers = { Mrv: "toMrv", Pdb: "toPdb", Xyz: "toXyz", Mol2: "toMol2" };
+  for (const [name, writer] of Object.entries(writers)) {
+    const back = own(Mol[`from${name}`](conformer[writer]()));
+    assert.equal(back.toSmiles(), "C[C@H](N)C(=O)O", name);
+  }
+  assert.throws(() => alanine.toXyz(), /coordinates/);
+  assert.throws(() => Mol.fromMrv("not xml"), /MRV/);
+  const sdf = writeSdf([own(Mol.fromSmiles("CCO")), own(Mol.fromSmiles("c1ccccc1"))]);
+  assert.match(sdf, /\$\$\$\$/);
+  const read = readSdf(sdf);
+  read.mols.forEach(own);
+  assert.deepEqual(read.mols.map((m) => m.toSmiles()), ["CCO", "c1ccccc1"]);
+  assert.equal(read.skipped, 0);
+  const broken = sdf + "broken\n\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n$$$$\n";
+  assert.throws(() => readSdf(broken), /record 3/);
+  const lenient = readSdf(broken, { skipBad: true });
+  lenient.mols.forEach(own);
+  assert.deepEqual([lenient.mols.length, lenient.skipped], [2, 1]);
+  assert.deepEqual(readSdf("").mols, []);
+  // Fragmentation and filters.
+  const drug = own(Mol.fromSmiles("CCOc1ccc(CC(=O)NC)cc1"));
+  const leaves = drug.brics();
+  assert.ok(leaves.length > 1 && leaves.some((f) => f.includes("*")));
+  assert.ok(drug.brics({ allNodes: true }).length > leaves.length);
+  assert.deepEqual(own(Mol.fromSmiles("CC")).brics(), ["CC"]);
+  assert.ok(own(Mol.fromSmiles("CCC(=O)NCC")).recap().length > 0);
+  assert.deepEqual(own(Mol.fromSmiles("CC")).recap(), []);
+  const rhodanine = own(Mol.fromSmiles("O=C1C(=Cc2ccccc2)SC(=S)N1"));
+  const hits = rhodanine.filterMatches(FilterSet.PAINS);
+  assert.ok(hits.length > 0 && hits.every(([set]) => set.startsWith("PAINS_")));
+  assert.deepEqual(rhodanine.filterMatches(0), []);
+  assert.deepEqual(own(Mol.fromSmiles("CCO")).filterMatches(FilterSet.PAINS), []);
+  // MMFF and superposition.
+  const flat = own(Mol.fromSmiles("OCCc1ccccc1"));
+  const c1 = own(flat.embed({ seed: 42 }));
+  const c2 = own(flat.embed({ seed: 7 }));
+  const before = c1.mmffEnergy();
+  assert.ok(Number.isFinite(c1.mmffEnergy({ variant: "mmff94s" })));
+  const opt = c1.mmffOptimize({ maxIterations: 500 });
+  assert.ok(opt.converged && opt.energy <= before + 1e-6);
+  assert.throws(() => c1.mmffEnergy({ variant: "x" }), /variant/);
+  assert.throws(() => flat.mmffEnergy(), /3D/);
+  const rms = c2.bestRms(c1);
+  assert.ok(rms >= 0 && rms < 3);
+  assert.ok(c1.bestRms(c1) < 1e-6);
+  assert.ok(Math.abs(c2.alignTo(c1) - rms) < 1e-9);
+  assert.throws(() => flat.bestRms(c1), /coordinates/);
+});
+
 await test("handles: free is idempotent, use after free throws, dispose", () => {
   const mol = Mol.fromSmiles("CCO");
   assert.equal(mol.isFreed, false);
@@ -628,6 +728,38 @@ if (!corpusFile || !existsSync(cli)) {
 
   mols.forEach((m) => m.free());
 }
+
+// ---------------------------------------------------------------------------
+// The worker (web/zchem-worker.js).
+
+await test("ZchemWorker runs tasks on a worker thread", async () => {
+  if (!full) return;
+  const { ZchemWorker } = await import("./zchem-worker.js");
+  const worker = await ZchemWorker.create({ wasm: new URL(`file://${path.resolve(wasmPath)}`).href });
+  try {
+    const result = await worker.embed({ mol: "C[C@H](N)C(=O)O", seed: 42, forceField: "mmff94" });
+    assert.equal(result.smiles, "C[C@H](N)C(=O)O");
+    assert.ok(Number.isFinite(result.energy) && result.converged);
+    const local = own(Mol.fromMolblock(result.molblock));
+    assert.equal(local.coords().is3d, true);
+    const again = await worker.embed({ mol: "C[C@H](N)C(=O)O", seed: 42, forceField: "mmff94" });
+    assert.equal(again.molblock, result.molblock, "the same seed gives the same conformer");
+    const optimized = await worker.optimize({ mol: { molblock: result.molblock }, forceField: "mmff94s" });
+    assert.ok(Number.isFinite(optimized.energy));
+    assert.ok((await worker.rms({ probe: { molblock: result.molblock }, reference: { molblock: result.molblock } })) < 1e-6);
+    assert.deepEqual(await worker.react({ smarts: "[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]", reactants: ["CC(=O)O", "CCN"] }), [["CCNC(C)=O"]]);
+    const mcs = await worker.mcs({ mols: ["c1ccccc1CCO", "c1ccccc1CCN"] });
+    assert.equal(mcs.numAtoms, 8);
+    assert.ok((await worker.fragments({ mol: "CCOc1ccc(CC(=O)NC)cc1" })).length > 1);
+    assert.ok((await worker.filter({ mol: "O=C1C(=Cc2ccccc2)SC(=S)N1", sets: FilterSet.PAINS })).length > 0);
+    assert.equal((await worker.describe({ mol: "OCC" })).smiles, "CCO");
+    await assert.rejects(worker.embed({ mol: "C((" }), ZchemError);
+    await assert.rejects(worker.call("nope"), /unknown task/);
+    await assert.rejects(worker.mcs({ mols: ["C"] }), /two molecules/);
+  } finally {
+    worker.terminate();
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Memory.

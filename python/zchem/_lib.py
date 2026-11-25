@@ -133,6 +133,26 @@ def _load() -> ctypes.CDLL:
         "zchem_tanimoto": (c_double, [c_char_p, c_char_p, c_size_t]),
         "zchem_dice": (c_double, [c_char_p, c_char_p, c_size_t]),
         "zchem_bits_subset": (c_int, [c_char_p, c_char_p, c_size_t]),
+        "zchem_mol_equals": (c_int, [c_void_p, c_void_p]),
+        "zchem_mol_from_text": (c_void_p, [c_char_p, c_size_t, c_int]),
+        "zchem_mol_to_text": (c_void_p, [c_void_p, c_int]),
+        "zchem_mols_from_sdf": (
+            c_long,
+            [c_char_p, c_size_t, c_int, POINTER(POINTER(c_void_p)), POINTER(c_size_t)],
+        ),
+        "zchem_mols_to_sdf": (c_void_p, [POINTER(c_void_p), c_size_t]),
+        "zchem_mol_brics": (c_void_p, [c_void_p, c_int, c_uint32]),
+        "zchem_mol_recap": (c_void_p, [c_void_p, c_int, c_uint32]),
+        "zchem_mol_filter_matches": (c_void_p, [c_void_p, c_int]),
+        "zchem_max_min_pick": (c_long, [c_char_p, c_size_t, c_size_t, c_size_t, c_uint32, POINTER(c_uint32)]),
+        "zchem_butina_cluster": (
+            c_long,
+            [c_char_p, c_size_t, c_size_t, c_double, c_int, POINTER(c_uint32), POINTER(c_uint32)],
+        ),
+        "zchem_mol_mmff_energy": (c_int, [c_void_p, c_int, POINTER(c_double)]),
+        "zchem_mol_mmff_optimize": (c_int, [c_void_p, c_int, c_uint32, POINTER(c_double)]),
+        "zchem_mol_align": (c_int, [c_void_p, c_void_p, c_int, POINTER(c_double)]),
+        "zchem_mol_best_rms": (c_int, [c_void_p, c_void_p, c_int, POINTER(c_double)]),
     }
     for name, (restype, argtypes) in signatures.items():
         function = getattr(lib, name)

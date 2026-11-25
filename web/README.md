@@ -1,7 +1,8 @@
 # zchem for the browser and Node
 
 zchem compiled to WebAssembly, with a small dependency-free JavaScript
-wrapper (`zchem.js`, `zchem.d.ts`), a demo page (`index.html`) and tests
+wrapper (`zchem.js`, `zchem.d.ts`), a Web Worker with its client
+(`worker.js`, `zchem-worker.js`), a demo page (`index.html`) and tests
 (`test.mjs`). The module runs entirely on the client: no network access, no
 server.
 
@@ -21,13 +22,17 @@ Sizes (ReleaseSmall, Zig 0.16):
 
 | Build                        | raw       | gzip -9   |
 |------------------------------|-----------|-----------|
-| `small`                      |   778 KB  |   313 KB  |
-| `full` (default)             | 1,414 KB  |   521 KB  |
-| `full` + mordred             | 1,548 KB  |   567 KB  |
+| `small`                      |   889 KB  |   348 KB  |
+| `full` (default)             | 1,981 KB  |   703 KB  |
+| `full` + mordred             | 2,114 KB  |   748 KB  |
+
+(Reactions, MCS, BRICS, RECAP, the filter catalogs, MMFF, SD files and the
+other formats added about 400 KB to `full`, which was 1,583 KB before.)
 
 `small` has no RDKit descriptor list, fingerprints, standardization, 3D
-embedding or force fields; calling one raises a `ZchemError` ("... is not
-part of this build"). `features()` tells what a loaded module has.
+embedding, force fields, reactions, MCS, BRICS, RECAP, filter catalogs, SD
+files, MRV/PDB/XYZ/Mol2 or alignment; calling one raises a `ZchemError`
+("... is not part of this build"). `features()` tells what a loaded module has.
 
 ## Try the demo
 
@@ -74,12 +79,20 @@ generateCoords})`, `toSvg`, `toBytes`, `numAtoms`, `numBonds`, `atom(i)`,
 `tautomers()`, `murckoScaffold()`, `removeStereo()`, `removeIsotopes()`,
 `embed()`, `addHs()`, `uffEnergy()`, `uffOptimize()`, `descriptor(name)`,
 `descriptors()`, `formula`, `hasSubstructMatch()`, `substructMatches()`,
-`fingerprint()`; `Query.fromSmarts`, `fromMol`, `validateSmarts`,
+`fingerprint()`, `equals(other)` (same canonical CXSMILES, enhanced stereo
+groups included), `toBytes()` / `Mol.fromBytes()` (a pickle of the molecule:
+`structuredClone` and `postMessage` cannot send a `Mol`, send these bytes),
+`Mol.fromMrv/fromPdb/fromXyz/fromMol2` and `toMrv/toPdb/toXyz/toMol2`,
+`brics()`, `recap()`, `filterMatches(FilterSet.PAINS | ...)`,
+`mmffEnergy()`, `mmffOptimize()`, `bestRms(reference)`, `alignTo(reference)`;
+`Reaction` (`new Reaction(smarts)`, `numReactants`, `numProducts`,
+`run([reactants])`), `findMcs(mols, options)`, `readSdf(text, {skipBad})` and
+`writeSdf(mols)`; `Query.fromSmarts`, `fromMol`, `validateSmarts`,
 `isValidSmarts`, `numAtoms`, `screen()`; `Fingerprint` with `hex()`,
 `popcount()`, `onBits()`, `tanimoto()`, `dice()`, `isSubsetOf()`. Not in the
 Python package: `descriptorsRdkit()`, `mordred()` (a build with mordred),
-`Query.validateSmarts` and the SVG options. Reactions, MCS and the other
-modules of the C interface are not wrapped.
+`Query.validateSmarts` and the SVG options. MaxMin picking and Butina
+clustering of the C interface are not in the module.
 
 Differences from the Python names: `descriptors()` returns the columns of
 `zchem desc` (`h_bond_donors`, ...), which `descriptor(name)` accepts along
@@ -99,6 +112,49 @@ timing is up to the engine, so do not rely on it in loops. The module's
 memory does not shrink, only grow when needed; `test.mjs` checks that 10,000
 parse/free cycles leave it unchanged.
 
+### Reactions, MCS, formats and fragments
+
+```js
+import { Reaction, findMcs, readSdf, FilterSet } from "./zchem.js";
+
+const coupling = new Reaction("[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]");
+for (const [product] of coupling.run([acid, amine])) console.log(product.toSmiles());
+
+findMcs([a, b, c], { atoms: "elements", bonds: "order", threshold: 1 });   // {smarts, numAtoms, numBonds, canceled}
+const { mols, skipped } = readSdf(text, { skipBad: true });                // names and data fields are not returned
+mol.brics();                                                               // sorted SMILES with [4*]-style dummies
+mol.filterMatches(FilterSet.PAINS | FilterSet.BRENK);                      // [["PAINS_A", "ene_five_het_A(201)"], ...]
+```
+
+Everything these calls return that is a molecule is yours to `free()`.
+
+## Running in a Web Worker
+
+Embedding a drug-sized molecule takes up to a second or more and blocks the
+page while it runs. `worker.js` runs zchem tasks on a worker thread, and
+`zchem-worker.js` wraps it in promises:
+
+```js
+import { ZchemWorker } from "./zchem-worker.js";
+
+const worker = await ZchemWorker.create({ wasm: new URL("./zchem.wasm", import.meta.url).href });
+const { molblock, energy } = await worker.embed({ mol: "CC(=O)Oc1ccccc1C(=O)O", seed: 42, forceField: "mmff94" });
+const rms = await worker.rms({ probe: { molblock }, reference: { molblock } });
+const sets = await worker.react({ smarts: "[C:1](=[O:2])[OH].[N;!H0:3]>>[C:1](=[O:2])[N:3]", reactants: ["CC(=O)O", "CCN"] });
+worker.terminate();
+```
+
+Tasks: `embed`, `optimize`, `rms`, `react`, `mcs`, `fragments` (BRICS or
+RECAP), `filter` and `describe`; `worker.call(name, args)` runs any of them by
+name (`worker.js` exports the table as `tasks`, to add one). A molecule never
+crosses the thread boundary: a task takes SMILES, `{smiles}` or `{molblock}`
+and returns text and numbers, and frees what it made before it answers. The
+worker loads its own copy of `zchem.wasm` (pass `wasm` as a URL string or
+bytes; a `URL` object does not survive `postMessage` in Node). `worker.js`
+is a module worker (`new Worker(url, { type: "module" })`) in browsers and a
+`worker_threads` worker in Node 22, which is how `test.mjs` runs it. Serve
+`zchem.js`, `worker.js`, `zchem-worker.js` and `zchem.wasm` from one origin.
+
 ## The wasm interface
 
 `src/wasm_api.zig` is the module's root (like `c_api.zig` for the C
@@ -112,10 +168,15 @@ interface). Everything is plain integers into linear memory:
   `zchem_result_ptr` and `zchem_result_len` before the next call.
   `zchem_error_ptr` and `zchem_error_len` hold the last error as UTF-8.
   Calls that make several molecules (`zchem_mol_fragments`,
-  `zchem_mol_tautomers`) put their handles there as little-endian `u32`s.
+  `zchem_mol_tautomers`, `zchem_reaction_run`, `zchem_mols_from_sdf`) put
+  their handles there as little-endian `u32`s. Calls that take several
+  molecules (`zchem_reaction_run`, `zchem_find_mcs`, `zchem_mols_to_sdf`) read
+  their handles from a `u32` array in linear memory.
+* Reactions are handles too (`zchem_reaction_free`). `zchem_mol_best_rms` and
+  `zchem_mol_align` return the RMSD as a double, NaN on failure.
 * Options are a blob of NUL-terminated key/value pairs.
 * `zchem_last_energy` and `zchem_last_flag` carry a second return value
-  (UFF energy, tautomer enumeration truncated).
+  (UFF or MMFF energy; tautomer enumeration truncated, SD records skipped).
 
 ## Why `wasm32-freestanding`
 
@@ -150,5 +211,6 @@ needed:
 `node web/test.mjs` (Node 22, no packages) exercises every export, compares
 a sample of `work/ccd_openeye.smi` (`ZCHEM_CORPUS`, `ZCHEM_SAMPLE`, default
 300 molecules) with the native `zig-out/bin/zchem`, and checks the error
-paths and memory growth; see the header of the file. `ZCHEM_WASM=path` runs
+paths and memory growth, and runs the worker in a `worker_threads` thread;
+see the header of the file. `ZCHEM_WASM=path` runs
 it against another build.

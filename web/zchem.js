@@ -33,6 +33,29 @@ export const FingerprintType = Object.freeze({
   FEATURE_MORGAN: 6,
 });
 
+/** RDKit's FilterCatalog sets, or-ed together for `Mol.filterMatches`. */
+export const FilterSet = Object.freeze({
+  PAINS_A: 1 << 0,
+  PAINS_B: 1 << 1,
+  PAINS_C: 1 << 2,
+  BRENK: 1 << 3,
+  NIH: 1 << 4,
+  ZINC: 1 << 5,
+  CHEMBL_GLAXO: 1 << 6,
+  CHEMBL_DUNDEE: 1 << 7,
+  CHEMBL_BMS: 1 << 8,
+  CHEMBL_SURECHEMBL: 1 << 9,
+  CHEMBL_MLSMR: 1 << 10,
+  CHEMBL_INPHARMATICA: 1 << 11,
+  CHEMBL_LINT: 1 << 12,
+  PAINS: 0x7,
+  CHEMBL: 0x1fc0,
+  ALL: 0x1fff,
+});
+
+const FORMAT = { molfile: 0, mrv: 1, pdb: 2, xyz: 3, mol2: 4 };
+const MMFF_VARIANTS = { mmff94: 0, mmff94s: 1 };
+
 const PARENTS = ["fragment", "charge", "isotope", "stereo", "tautomer", "super"];
 const OP = {
   cleanup: 0,
@@ -159,6 +182,22 @@ function withBytes(data, fn) {
   }
 }
 
+/** Runs `fn(ptr, n)` on the handles of `mols` (u32 each) copied into wasm memory. */
+function withHandles(mols, fn) {
+  const w = api();
+  const bytes = new Uint8Array(4 * mols.length);
+  const view = new DataView(bytes.buffer);
+  mols.forEach((mol, i) => view.setUint32(4 * i, mol._h(), true));
+  const ptr = w.zchem_alloc(bytes.length);
+  if (!ptr) throw new ZchemError("out of memory");
+  try {
+    bytesOf(ptr, bytes.length).set(bytes);
+    return fn(ptr, mols.length);
+  } finally {
+    w.zchem_free(ptr, bytes.length);
+  }
+}
+
 /** Options as the NUL-separated key/value blob of the wasm interface. */
 function blob(options) {
   const parts = [];
@@ -194,6 +233,27 @@ const molRegistry = new FinalizationRegistry((handle) => {
 const queryRegistry = new FinalizationRegistry((handle) => {
   if (wasm) wasm.zchem_query_free(handle);
 });
+
+function mmffVariant(name) {
+  const value = MMFF_VARIANTS[String(name).toLowerCase()];
+  if (value === undefined) throw new ZchemError(`unknown MMFF variant '${name}'; one of ${Object.keys(MMFF_VARIANTS).join(", ")}`);
+  return value;
+}
+
+function rmsOrThrow(value) {
+  if (Number.isNaN(value)) throw new ZchemError(lastError());
+  return value;
+}
+
+/** Molecules made of the handles the last call stored in the result buffer. */
+function molsFromResult(count) {
+  check(count);
+  const raw = bytesOf(api().zchem_result_ptr(), 4 * count).slice();
+  const view = new DataView(raw.buffer);
+  const mols = [];
+  for (let i = 0; i < count; i++) mols.push(new Mol(view.getUint32(4 * i, true)));
+  return mols;
+}
 
 function descriptorKey(name) {
   return DESCRIPTOR_ALIASES[name] || name;
@@ -370,8 +430,63 @@ export class Mol {
     return new Mol(withBytes(block, (p, n) => api().zchem_mol_from_molblock(p, n, sanitize ? 0 : 2)));
   }
 
+  /** Reads what `toBytes` wrote (a pickle of the molecule). Not for untrusted input. */
   static fromBytes(bytes) {
     return new Mol(withBytes(bytes, (p, n) => api().zchem_mol_from_bytes(p, n)));
+  }
+
+  /** The first molecule of a Marvin document (full build). */
+  static fromMrv(text) {
+    return Mol.#fromText(text, FORMAT.mrv);
+  }
+
+  /** The atoms of a PDB file up to the first END or ENDMDL; bonds from CONECT records or distances (full build). */
+  static fromPdb(text) {
+    return Mol.#fromText(text, FORMAT.pdb);
+  }
+
+  /** The first frame of an XYZ file; bonds, orders and stereo from the geometry, net charge 0 (full build). */
+  static fromXyz(text) {
+    return Mol.#fromText(text, FORMAT.xyz);
+  }
+
+  /** The first record of a Tripos Mol2 file (full build). */
+  static fromMol2(text) {
+    return Mol.#fromText(text, FORMAT.mol2);
+  }
+
+  static #fromText(text, format) {
+    return new Mol(withBytes(text, (p, n) => api().zchem_mol_from_text(p, n, format)));
+  }
+
+  #toText(format) {
+    return resultText(api().zchem_mol_to_text(this._h(), format));
+  }
+
+  /** A Marvin document; a molecule without coordinates is drawn in 2D (full build). */
+  toMrv() {
+    return this.#toText(FORMAT.mrv);
+  }
+
+  /** A PDB file; needs coordinates and hydrogens as atoms (see `embed`) (full build). */
+  toPdb() {
+    return this.#toText(FORMAT.pdb);
+  }
+
+  /** An XYZ frame; needs coordinates and hydrogens as atoms (see `embed`) (full build). */
+  toXyz() {
+    return this.#toText(FORMAT.xyz);
+  }
+
+  /** A Tripos Mol2 record (full build). */
+  toMol2() {
+    return this.#toText(FORMAT.mol2);
+  }
+
+  /** True when both molecules have the same canonical CXSMILES (enhanced stereo groups included). */
+  equals(other) {
+    if (!(other instanceof Mol)) return false;
+    return check(api().zchem_mol_equals(this._h(), other._h())) === 1;
   }
 
   _h() {
@@ -593,6 +708,29 @@ export class Mol {
     check(api().zchem_mol_remove_isotopes(this._h()));
   }
 
+  // -- fragmentation and filters (full build) -----------------------------------
+
+  /**
+   * BRICS fragments (RDKit's BRICSDecompose): sorted canonical SMILES with
+   * labelled dummy atoms such as `[4*]`. `allNodes` also returns every
+   * intermediate fragment, `singlePass` cuts one bond at a time.
+   */
+  brics({ allNodes = false, singlePass = false, minFragmentSize = 1 } = {}) {
+    const o = blob({ all_nodes: allNodes, single_pass: singlePass, min_fragment_size: minFragmentSize });
+    return withBytes(o, (p, n) => resultJson(api().zchem_mol_brics(this._h(), p, n)));
+  }
+
+  /** RECAP fragments (RDKit's RecapDecompose): the leaves, or with `allChildren` every fragment; sorted SMILES. */
+  recap({ allChildren = false, minFragmentSize = 0 } = {}) {
+    const o = blob({ all_children: allChildren, min_fragment_size: minFragmentSize });
+    return withBytes(o, (p, n) => resultJson(api().zchem_mol_recap(this._h(), p, n)));
+  }
+
+  /** Entries of RDKit's built-in filter catalogs that match, as `[setName, entryName]` pairs. */
+  filterMatches(sets = FilterSet.PAINS) {
+    return resultJson(api().zchem_mol_filter_matches(this._h(), sets));
+  }
+
   // -- 3D (full build) ------------------------------------------------------
 
   /**
@@ -616,6 +754,32 @@ export class Mol {
   uffOptimize({ maxIterations = 200 } = {}) {
     const status = check(api().zchem_mol_uff_optimize(this._h(), maxIterations));
     return { converged: status === 0, energy: api().zchem_last_energy() };
+  }
+
+  /** MMFF energy in kcal/mol (`variant` "mmff94" or "mmff94s") of a molecule with explicit hydrogens and 3D coordinates. */
+  mmffEnergy({ variant = "mmff94" } = {}) {
+    check(api().zchem_mol_mmff_energy(this._h(), mmffVariant(variant)));
+    return api().zchem_last_energy();
+  }
+
+  /** `{converged, energy}`; the coordinates change in place. */
+  mmffOptimize({ variant = "mmff94", maxIterations = 200 } = {}) {
+    const status = check(api().zchem_mol_mmff_optimize(this._h(), mmffVariant(variant), maxIterations));
+    return { converged: status === 0, energy: api().zchem_last_energy() };
+  }
+
+  /**
+   * The smallest RMSD between this molecule's coordinates and the reference's
+   * over every mapping of its atoms (RDKit's GetBestRMS); this molecule is a
+   * substructure of the reference and stays where it is.
+   */
+  bestRms(reference, { heavyAtomsOnly = false } = {}) {
+    return rmsOrThrow(api().zchem_mol_best_rms(this._h(), reference._h(), heavyAtomsOnly ? 1 : 0));
+  }
+
+  /** Moves this molecule onto the reference as `bestRms` maps it; returns the RMSD. */
+  alignTo(reference, { heavyAtomsOnly = false } = {}) {
+    return rmsOrThrow(api().zchem_mol_align(this._h(), reference._h(), heavyAtomsOnly ? 1 : 0));
   }
 
   // -- descriptors -----------------------------------------------------------
@@ -687,4 +851,105 @@ let mordredNameCache = null;
 export function mordredNames() {
   if (!mordredNameCache) mordredNameCache = resultJson(api().zchem_mordred_names());
   return mordredNameCache;
+}
+
+/** A reaction written as reaction SMARTS (`reactants>>products` with atom maps); full build. */
+export class Reaction {
+  #handle;
+
+  constructor(smarts) {
+    const handle = withBytes(smarts, (p, n) => api().zchem_reaction_from_smarts(p, n));
+    if (!handle) throw new ZchemError(lastError());
+    this.#handle = handle;
+    reactionRegistry.register(this, handle, this);
+  }
+
+  _h() {
+    if (!this.#handle) throw new ZchemError("reaction has been freed");
+    return this.#handle;
+  }
+
+  get numReactants() {
+    return api().zchem_reaction_num_reactants(this._h());
+  }
+
+  get numProducts() {
+    return api().zchem_reaction_num_products(this._h());
+  }
+
+  /**
+   * Product sets, one per way the reaction applies to the reactants (given in
+   * the order of the reactant templates): arrays of `numProducts` molecules.
+   * Products are sanitized; a set with an invalid product is left out. The
+   * caller frees the molecules.
+   */
+  run(reactants, { maxSets = 1000 } = {}) {
+    const list = Array.from(reactants);
+    if (list.length !== this.numReactants) {
+      throw new ZchemError(`the reaction takes ${this.numReactants} reactants, got ${list.length}`);
+    }
+    const sets = withHandles(list, (ptr) => check(api().zchem_reaction_run(this._h(), ptr, maxSets)));
+    const width = this.numProducts;
+    const mols = molsFromResult(sets * width);
+    const out = [];
+    for (let i = 0; i < sets; i++) out.push(mols.slice(i * width, (i + 1) * width));
+    return out;
+  }
+
+  free() {
+    if (!this.#handle) return;
+    reactionRegistry.unregister(this);
+    api().zchem_reaction_free(this.#handle);
+    this.#handle = 0;
+  }
+
+  [Symbol.dispose]() {
+    this.free();
+  }
+}
+
+const reactionRegistry = new FinalizationRegistry((handle) => {
+  if (wasm) wasm.zchem_reaction_free(handle);
+});
+
+const MCS_ATOMS = new Set(["elements", "any", "isotopes"]);
+const MCS_BONDS = new Set(["order", "order_exact", "any"]);
+
+/**
+ * The maximum common substructure of two or more molecules (RDKit's FindMCS),
+ * as `{smarts, numAtoms, numBonds, canceled}`; `smarts` is empty when nothing
+ * is shared (full build). Options: `atoms` ("elements", "any", "isotopes"),
+ * `bonds` ("order", "order_exact", "any"), `ringMatchesRingOnly`,
+ * `completeRingsOnly`, `maximizeAtoms`, `threshold`, `maxSteps`.
+ */
+export function findMcs(mols, { atoms, bonds, ringMatchesRingOnly, completeRingsOnly, maximizeAtoms, threshold, maxSteps } = {}) {
+  if (atoms !== undefined && !MCS_ATOMS.has(atoms)) throw new ZchemError(`unknown atom comparison '${atoms}'`);
+  if (bonds !== undefined && !MCS_BONDS.has(bonds)) throw new ZchemError(`unknown bond comparison '${bonds}'`);
+  const o = blob({
+    atoms,
+    bonds,
+    ring_matches_ring_only: ringMatchesRingOnly,
+    complete_rings_only: completeRingsOnly,
+    maximize_atoms: maximizeAtoms,
+    threshold,
+    max_steps: maxSteps === undefined ? undefined : String(maxSteps),
+  });
+  const raw = withHandles(Array.from(mols), (ptr, n) => withBytes(o, (p, len) => resultJson(api().zchem_find_mcs(ptr, n, p, len))));
+  return { smarts: raw.smarts, numAtoms: raw.num_atoms, numBonds: raw.num_bonds, canceled: raw.canceled };
+}
+
+/**
+ * The records of an SD file as molecules, and the number of records skipped:
+ * `{mols, skipped}`. A record that cannot be read throws (naming the record)
+ * unless `skipBad` is set. Names and data fields are not returned (full build).
+ */
+export function readSdf(text, { skipBad = false } = {}) {
+  const count = withBytes(text, (p, n) => api().zchem_mols_from_sdf(p, n, skipBad ? 1 : 0));
+  const skipped = api().zchem_last_flag();
+  return { mols: molsFromResult(count), skipped };
+}
+
+/** The molecules as SD file records; one without coordinates is drawn in 2D (full build). */
+export function writeSdf(mols) {
+  return withHandles(Array.from(mols), (ptr, n) => resultText(api().zchem_mols_to_sdf(ptr, n)));
 }

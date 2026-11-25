@@ -305,10 +305,17 @@ and excerpts); read the diff afterwards.
 - `src/c_api.zig`, `include/zchem.h`, `capi/test.c` — C interface
   (`zig build lib`, `zig build test-c`). `c_api.zig` is the root of
   `libzchem`, not part of the `zchem` module; a function added there needs
-  its declaration in the header and a check in `capi/test.c`
+  its declaration in the header and a check in `capi/test.c`. It covers parsing and
+  writing (SMILES, Molfile, MRV, PDB, XYZ, Mol2, SD files), perception,
+  descriptors, fingerprints, search, standardization and tautomers,
+  scaffolds, reactions, MCS, BRICS/RECAP, filter catalogs, MaxMin and Butina
+  on fingerprints, embedding with UFF and MMFF, `zchem_mol_align` /
+  `zchem_mol_best_rms`, equality and the binary form. Lists come back as
+  malloc'ed arrays of handles, or as one string with a line per item
 - `python/` — Python package `zchem`: `ctypes` bindings over `libzchem`
   (`zchem/_lib.py` declares the C functions, `zchem/__init__.py` is the API).
-  A function added to the header gets its signature in `_lib.py`
+  A function added to the header gets its signature in `_lib.py`, an idiomatic
+  wrapper in `__init__.py` and a test in `python/tests`
 - `scripts/build_wheels.py` — Python wheels for every platform, by
   cross-compiling `libzchem`; CI builds them and tests each on its OS
 - `src/wasm_api.zig`, `web/` — WebAssembly (`zig build wasm`, target
@@ -318,7 +325,11 @@ and excerpts); read the diff afterwards.
   (`full`, `small`) and `-Dwasm-mordred`; it is not part of the `zchem`
   module, and a function added there needs its wrapper in `web/zchem.js`,
   `web/zchem.d.ts` and a check in `web/test.mjs` (which lists every export).
-  `web/index.html` is the demo page; see `web/README.md`
+  `web/index.html` is the demo page; see `web/README.md`. Reactions, MCS, BRICS, RECAP, filters,
+  MMFF, alignment, SD files and the extra formats are `full` profile only.
+  `web/worker.js` (tasks on plain data) and `web/zchem-worker.js` (promise
+  client, browsers and Node `worker_threads`) run embedding and the like off
+  the main thread
 - `pg/` — PostgreSQL extension (`mol`, `qmol`, `bfp` types, substructure and
   similarity operators, GiST indexes); see `pg/README.md`. `pg/src/zchem_pg.c`
   is the only code that calls the server, `pg/src/glue.zig` the only code it

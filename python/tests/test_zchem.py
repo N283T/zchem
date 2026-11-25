@@ -281,3 +281,93 @@ def test_mordred() -> None:
     assert values["nAcid"] == 1.0
     lone = Mol.from_smiles("[Na+]").mordred()
     assert any(math.isnan(v) for v in lone.values())  # some are missing for a single atom
+
+
+@pytest.mark.parametrize("fmt", ["mrv", "pdb", "xyz", "mol2"])
+def test_file_formats_round_trip(fmt: str) -> None:
+    conformer = Mol.from_smiles("C[C@H](N)C(=O)O").embed(seed=42)
+    text = getattr(conformer, f"to_{fmt}")()
+    back = getattr(Mol, f"from_{fmt}")(text)
+    assert back.to_smiles() == "C[C@H](N)C(=O)O"
+
+
+def test_format_errors() -> None:
+    mol = Mol.from_smiles("CCO")
+    with pytest.raises(ZchemError, match="coordinates"):
+        mol.to_xyz()
+    assert "<cml" in mol.to_mrv()
+    with pytest.raises(ZchemError, match="MRV"):
+        Mol.from_mrv("not xml")
+
+
+def test_sdf_round_trip_and_skipping() -> None:
+    text = zchem.write_sdf([Mol.from_smiles("CCO"), Mol.from_smiles("c1ccccc1")])
+    mols, skipped = zchem.read_sdf(text)
+    assert [m.to_smiles() for m in mols] == ["CCO", "c1ccccc1"] and skipped == 0
+    broken = text + "broken\n\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n$$$$\n"
+    with pytest.raises(ZchemError, match="record 3"):
+        zchem.read_sdf(broken)
+    mols, skipped = zchem.read_sdf(broken, skip_bad=True)
+    assert len(mols) == 2 and skipped == 1
+    assert zchem.read_sdf("") == ([], 0)
+
+
+def test_brics_and_recap() -> None:
+    mol = Mol.from_smiles("CCOc1ccc(CC(=O)NC)cc1")
+    leaves = mol.brics()
+    assert leaves == sorted(leaves) and len(leaves) > 1 and any("[" in s and "*" in s for s in leaves)
+    assert set(leaves) < set(mol.brics(all_nodes=True))
+    assert Mol.from_smiles("CC").brics() == ["CC"]
+    assert Mol.from_smiles("CCC(=O)NCC").recap() != []
+    assert Mol.from_smiles("CC").recap() == []
+    assert len(Mol.from_smiles("CCC(=O)NCC").recap(all_children=True)) >= len(Mol.from_smiles("CCC(=O)NCC").recap())
+
+
+def test_filter_catalogs() -> None:
+    rhodanine = Mol.from_smiles("O=C1C(=Cc2ccccc2)SC(=S)N1")
+    hits = rhodanine.filter_matches(zchem.FilterSet.PAINS)
+    assert hits and all(set_name.startswith("PAINS_") for set_name, _ in hits)
+    assert Mol.from_smiles("CCO").filter_matches(zchem.FilterSet.PAINS) == []
+    assert rhodanine.filter_matches(zchem.FilterSet.ALL) != []
+    assert rhodanine.filter_matches(zchem.FilterSet(0)) == []
+    assert zchem.FilterSet.PAINS == zchem.FilterSet.PAINS_A | zchem.FilterSet.PAINS_B | zchem.FilterSet.PAINS_C
+
+
+def test_picking_and_clustering() -> None:
+    smiles = ["CCCCCC", "CCCCCCC", "CCCCCCCC", "c1ccccc1", "c1ccccc1C", "c1ccccc1CC"]
+    fps = [Mol.from_smiles(s).fingerprint(n_bits=1024) for s in smiles]
+    picks = zchem.max_min_pick(fps, 3, seed=7)
+    assert len(set(picks)) == 3 and (picks[0] < 3) != (picks[1] < 3)
+    assert zchem.max_min_pick(fps, 3, seed=7) == picks
+    clusters = zchem.butina_cluster(fps, 0.8)
+    assert sorted(sorted(c) for c in clusters) == [[0, 1, 2], [3, 4, 5]]
+    assert len(zchem.butina_cluster(fps, 0.0, reordering=True)) == 5
+    assert zchem.butina_cluster([], 0.5) == []
+    with pytest.raises(ZchemError):
+        zchem.max_min_pick(fps, 7)
+    with pytest.raises(ValueError):
+        zchem.max_min_pick([fps[0], Mol.from_smiles("C").fingerprint(n_bits=512)], 1)
+
+
+def test_mmff_and_alignment() -> None:
+    mol = Mol.from_smiles("OCCc1ccccc1")
+    conformer = mol.embed(seed=42)
+    before = conformer.mmff_energy()
+    assert conformer.mmff_energy(variant="mmff94s") == conformer.mmff_energy(variant="MMFF94s")
+    converged, after = conformer.mmff_optimize(max_iterations=500)
+    assert converged and after <= before + 1e-6
+    with pytest.raises(ValueError, match="variant"):
+        conformer.mmff_energy(variant="mmff")
+    with pytest.raises(ZchemError, match="3D"):
+        mol.mmff_energy()
+
+    other = mol.embed(seed=7)
+    rms = other.best_rms(conformer)
+    assert 0 <= rms < 3
+    assert conformer.best_rms(conformer) < 1e-6
+    assert other.align_to(conformer) == pytest.approx(rms)
+    assert other.best_rms(conformer) == pytest.approx(rms, abs=1e-6)
+    with pytest.raises(ZchemError, match="coordinates"):
+        mol.best_rms(conformer)
+    ring = Mol.from_smiles("c1ccccc1").embed(seed=1)
+    assert ring.best_rms(conformer, heavy_atoms_only=True) >= 0

@@ -353,6 +353,118 @@ double zchem_dice(const uint8_t *a, const uint8_t *b, size_t len);
 /* 1 if every bit of sub is set in super. */
 int zchem_bits_subset(const uint8_t *sub, const uint8_t *super, size_t len);
 
+/* --- equality and file formats ------------------------------------------ */
+
+/* 1 if both molecules have the same canonical CXSMILES (so the same enhanced
+ * stereo groups), 0 if not, -1 on failure. */
+int zchem_mol_equals(zchem_mol *a, zchem_mol *b);
+
+enum {
+    ZCHEM_FORMAT_MOLFILE = 0, /* MDL Molfile, V2000 or V3000 */
+    ZCHEM_FORMAT_MRV = 1,     /* Marvin document (first molecule) */
+    ZCHEM_FORMAT_PDB = 2,     /* atoms up to the first END or ENDMDL; CONECT bonds */
+    ZCHEM_FORMAT_XYZ = 3,     /* first frame; bonds and orders from the geometry, net charge 0 */
+    ZCHEM_FORMAT_MOL2 = 4     /* Tripos Mol2, first record */
+};
+/* Reads one molecule in the given format. */
+zchem_mol *zchem_mol_from_text(const char *text, size_t len, int format);
+/* NUL-terminated text. MRV and Mol2 draw a molecule without coordinates in
+ * 2D; PDB and XYZ need coordinates (NULL otherwise). Hydrogens that are only
+ * counts have no position and are not written to PDB or XYZ: embed first. */
+char *zchem_mol_to_text(zchem_mol *mol, int format);
+/* Every record of an SD file as a molecule (data fields and names are not
+ * returned). Returns their number, or -1 with the first bad record in the
+ * message. With ZCHEM_SDF_SKIP_BAD a record that cannot be read is skipped
+ * instead and counted in *skipped (may be NULL). *out receives a malloc'ed
+ * array of handles as zchem_mol_fragments gives. */
+#define ZCHEM_SDF_SKIP_BAD 1
+long zchem_mols_from_sdf(const char *text, size_t len, int flags, zchem_mol ***out, size_t *skipped);
+/* The molecules as SD file records (a molecule without coordinates is drawn
+ * in 2D). */
+char *zchem_mols_to_sdf(zchem_mol *const *mols, size_t n);
+
+/* --- fragmentation -------------------------------------------------------- */
+
+enum {
+    ZCHEM_BRICS_ALL_NODES = 1,   /* every fragment met, the molecule included (keepNonLeafNodes) */
+    ZCHEM_BRICS_SINGLE_PASS = 2  /* cut one bond at a time and stop (singlePass) */
+};
+/* BRICS decomposition (RDKit's BRICSDecompose): canonical SMILES of the
+ * fragments, sorted, one per line (no trailing newline; a molecule without
+ * BRICS bonds gives itself). Cuts that would leave a fragment of fewer than
+ * min_fragment_size atoms (dummies not counted) are not made; RDKit's default
+ * is 1. Fragments carry the labelled dummy atoms ("[4*]") of the cut bonds. */
+char *zchem_mol_brics(const zchem_mol *mol, int flags, uint32_t min_fragment_size);
+#define ZCHEM_RECAP_ALL_CHILDREN 1 /* every fragment below the molecule, not only the leaves */
+/* RECAP decomposition (RDKit's Recap): SMILES of the leaves (or, with
+ * ZCHEM_RECAP_ALL_CHILDREN, of all fragments), sorted, one per line; empty
+ * when the molecule cannot be cut. min_fragment_size 0 gives RECAP's own
+ * rule about small carbon fragments. */
+char *zchem_mol_recap(const zchem_mol *mol, int flags, uint32_t min_fragment_size);
+
+/* --- filter catalogs ------------------------------------------------------ */
+
+/* RDKit's FilterCatalog sets, or-ed into the sets argument. */
+enum {
+    ZCHEM_FILTER_PAINS_A = 1 << 0,
+    ZCHEM_FILTER_PAINS_B = 1 << 1,
+    ZCHEM_FILTER_PAINS_C = 1 << 2,
+    ZCHEM_FILTER_BRENK = 1 << 3,
+    ZCHEM_FILTER_NIH = 1 << 4,
+    ZCHEM_FILTER_ZINC = 1 << 5,
+    ZCHEM_FILTER_CHEMBL_GLAXO = 1 << 6,
+    ZCHEM_FILTER_CHEMBL_DUNDEE = 1 << 7,
+    ZCHEM_FILTER_CHEMBL_BMS = 1 << 8,
+    ZCHEM_FILTER_CHEMBL_SURECHEMBL = 1 << 9,
+    ZCHEM_FILTER_CHEMBL_MLSMR = 1 << 10,
+    ZCHEM_FILTER_CHEMBL_INPHARMATICA = 1 << 11,
+    ZCHEM_FILTER_CHEMBL_LINT = 1 << 12,
+    ZCHEM_FILTER_PAINS = 0x7,
+    ZCHEM_FILTER_CHEMBL = 0x1fc0,
+    ZCHEM_FILTER_ALL = 0x1fff
+};
+/* The entries of the chosen sets that match the molecule, one per line as
+ * "SET<TAB>entry name" (RDKit's names, e.g. "PAINS_A\tene_five_het_A(201)"),
+ * in the order of the sets and of their tables; empty when none matches. */
+char *zchem_mol_filter_matches(zchem_mol *mol, int sets);
+
+/* --- picking and clustering ------------------------------------------------ */
+
+/* Fingerprints for the next two functions are n of them stored one after the
+ * other, each bytes long (as zchem_mol_fingerprint writes them); the distance
+ * is 1 - Tanimoto. */
+/* MaxMin picking (RDKit's MaxMinPicker): n_pick indices into out, the first
+ * from a Mersenne Twister seeded with seed, each next the one farthest from
+ * the picks so far. Returns n_pick, or -1. */
+long zchem_max_min_pick(const uint8_t *fps, size_t n, size_t bytes, size_t n_pick, uint32_t seed, uint32_t *out);
+/* Butina clustering (RDKit's Butina.ClusterData): items within cutoff
+ * (distance <= cutoff) are neighbours. cluster_of receives, for each of the
+ * n items, the number of its cluster; centroids (may be NULL, room for n
+ * entries) the first item of each cluster. Returns the number of clusters,
+ * or -1. Clusters are numbered in RDKit's order. */
+#define ZCHEM_BUTINA_REORDERING 1
+long zchem_butina_cluster(const uint8_t *fps, size_t n, size_t bytes, double cutoff, int flags,
+                          uint32_t *cluster_of, uint32_t *centroids);
+
+/* --- MMFF and superposition ------------------------------------------------ */
+
+enum { ZCHEM_MMFF94 = 0, ZCHEM_MMFF94S = 1 };
+/* MMFF energy in kcal/mol of a molecule with explicit hydrogens and 3D
+ * coordinates. 0 on success; -1 when the molecule has no coordinates or
+ * MMFF has no parameters for it. */
+int zchem_mol_mmff_energy(zchem_mol *mol, int variant, double *out);
+/* As zchem_mol_uff_optimize with MMFF. */
+int zchem_mol_mmff_optimize(zchem_mol *mol, int variant, uint32_t max_iterations, double *energy);
+
+#define ZCHEM_RMS_HEAVY_ATOMS 1 /* match without hydrogens */
+/* Moves probe onto ref over the best mapping of the probe's atoms (the probe
+ * must be a substructure of ref, every symmetry-equivalent mapping is tried:
+ * RDKit's GetBestRMS); *rms (may be NULL) receives the RMSD in Angstrom.
+ * 0 on success. Both need coordinates. */
+int zchem_mol_align(zchem_mol *probe, const zchem_mol *ref, int flags, double *rms);
+/* The RMSD of zchem_mol_align without moving the probe. */
+int zchem_mol_best_rms(const zchem_mol *probe, const zchem_mol *ref, int flags, double *rms);
+
 #ifdef __cplusplus
 }
 #endif

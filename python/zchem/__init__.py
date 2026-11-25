@@ -14,9 +14,9 @@ different objects can be.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import IntEnum, IntFlag
 
 from ._lib import Atom as _CAtom
 from ._lib import Bond as _CBond
@@ -27,6 +27,7 @@ __all__ = [
     "Bond",
     "BondOrder",
     "Descriptor",
+    "FilterSet",
     "Fingerprint",
     "FingerprintType",
     "McsResult",
@@ -35,8 +36,12 @@ __all__ = [
     "Reaction",
     "ZchemError",
     "__version__",
+    "butina_cluster",
     "find_mcs",
+    "max_min_pick",
     "mordred_names",
+    "read_sdf",
+    "write_sdf",
 ]
 
 __version__: str = lib.zchem_version().decode()
@@ -107,6 +112,30 @@ def mordred_names() -> list[str]:
 
 
 _PARENTS = ("fragment", "charge", "isotope", "stereo", "tautomer", "super")
+
+_FORMAT_MOLFILE, _FORMAT_MRV, _FORMAT_PDB, _FORMAT_XYZ, _FORMAT_MOL2 = range(5)
+_MMFF_VARIANTS = {"mmff94": 0, "mmff94s": 1}
+
+
+class FilterSet(IntFlag):
+    """RDKit's FilterCatalog sets; combine with `|` (`PAINS`, `CHEMBL` and `ALL` are groups)."""
+
+    PAINS_A = 1 << 0
+    PAINS_B = 1 << 1
+    PAINS_C = 1 << 2
+    BRENK = 1 << 3
+    NIH = 1 << 4
+    ZINC = 1 << 5
+    CHEMBL_GLAXO = 1 << 6
+    CHEMBL_DUNDEE = 1 << 7
+    CHEMBL_BMS = 1 << 8
+    CHEMBL_SURECHEMBL = 1 << 9
+    CHEMBL_MLSMR = 1 << 10
+    CHEMBL_INPHARMATICA = 1 << 11
+    CHEMBL_LINT = 1 << 12
+    PAINS = 0x7
+    CHEMBL = 0x1FC0
+    ALL = 0x1FFF
 
 
 class BondOrder(IntEnum):
@@ -237,6 +266,17 @@ class Fingerprint:
         return bool(lib.zchem_bits_subset(self.data, self._checked(other), len(self.data)))
 
 
+def _lines(text: str) -> list[str]:
+    return text.split("\n") if text else []
+
+
+def _mmff_variant(name: str) -> int:
+    try:
+        return _MMFF_VARIANTS[name.lower()]
+    except KeyError:
+        raise ValueError(f"unknown MMFF variant {name!r}; one of {', '.join(_MMFF_VARIANTS)}") from None
+
+
 def _check(status: int) -> None:
     if status < 0:
         raise ZchemError(last_error())
@@ -275,6 +315,52 @@ class Mol:
     def from_bytes(cls, data: bytes) -> Mol:
         """Reads `to_bytes` output. Not for untrusted input."""
         return cls(lib.zchem_mol_from_bytes(data, len(data)))
+
+    @classmethod
+    def _from_text(cls, text: str, kind: int) -> Mol:
+        data = text.encode()
+        return cls(lib.zchem_mol_from_text(data, len(data), kind))
+
+    @classmethod
+    def from_mrv(cls, text: str) -> Mol:
+        """Reads the first molecule of a Marvin document."""
+        return cls._from_text(text, _FORMAT_MRV)
+
+    @classmethod
+    def from_pdb(cls, text: str) -> Mol:
+        """Reads the atoms of a PDB file up to the first END or ENDMDL; bonds
+        from CONECT records, else from distances."""
+        return cls._from_text(text, _FORMAT_PDB)
+
+    @classmethod
+    def from_xyz(cls, text: str) -> Mol:
+        """Reads the first frame of an XYZ file; bonds, orders and stereo come
+        from the geometry (net charge 0)."""
+        return cls._from_text(text, _FORMAT_XYZ)
+
+    @classmethod
+    def from_mol2(cls, text: str) -> Mol:
+        """Reads the first record of a Tripos Mol2 file."""
+        return cls._from_text(text, _FORMAT_MOL2)
+
+    def _to_text(self, kind: int) -> str:
+        return take_string(lib.zchem_mol_to_text(self._handle, kind))
+
+    def to_mrv(self) -> str:
+        """A Marvin document; a molecule without coordinates is drawn in 2D."""
+        return self._to_text(_FORMAT_MRV)
+
+    def to_pdb(self) -> str:
+        """A PDB file; needs coordinates, and hydrogens that are atoms (see `embed`)."""
+        return self._to_text(_FORMAT_PDB)
+
+    def to_xyz(self) -> str:
+        """An XYZ frame; needs coordinates, and hydrogens that are atoms (see `embed`)."""
+        return self._to_text(_FORMAT_XYZ)
+
+    def to_mol2(self) -> str:
+        """A Tripos Mol2 record; a molecule without coordinates is drawn in 2D."""
+        return self._to_text(_FORMAT_MOL2)
 
     def copy(self) -> Mol:
         return Mol(lib.zchem_mol_clone(self._handle))
@@ -323,7 +409,9 @@ class Mol:
         """Same canonical SMILES, enhanced stereo groups included."""
         if not isinstance(other, Mol):
             return NotImplemented
-        return self.to_smiles(cx=True) == other.to_smiles(cx=True)
+        status = lib.zchem_mol_equals(self._handle, other._handle)
+        _check(status)
+        return status == 1
 
     def __hash__(self) -> int:
         return hash(self.to_smiles(cx=True))
@@ -446,6 +534,58 @@ class Mol:
         status = lib.zchem_mol_uff_optimize(self._handle, max_iterations, ctypes.byref(out))
         _check(status)
         return status == 0, out.value
+
+    def mmff_energy(self, *, variant: str = "mmff94") -> float:
+        """MMFF energy in kcal/mol (`variant` `mmff94` or `mmff94s`); needs
+        explicit hydrogens and 3D coordinates, as `embed` returns them."""
+        out = ctypes.c_double()
+        _check(lib.zchem_mol_mmff_energy(self._handle, _mmff_variant(variant), ctypes.byref(out)))
+        return out.value
+
+    def mmff_optimize(self, *, variant: str = "mmff94", max_iterations: int = 200) -> tuple[bool, float]:
+        """Moves the atoms to a nearby minimum of the MMFF energy, in place.
+        Returns whether it converged and the final energy."""
+        out = ctypes.c_double()
+        status = lib.zchem_mol_mmff_optimize(self._handle, _mmff_variant(variant), max_iterations, ctypes.byref(out))
+        _check(status)
+        return status == 0, out.value
+
+    def best_rms(self, reference: Mol, *, heavy_atoms_only: bool = False) -> float:
+        """The smallest RMSD between this molecule's coordinates and the
+        reference's over every mapping of its atoms onto the reference (this
+        molecule must be a substructure of it; RDKit's `GetBestRMS`), each
+        after superposition. This molecule stays where it is."""
+        out = ctypes.c_double()
+        _check(lib.zchem_mol_best_rms(self._handle, reference._handle, 1 if heavy_atoms_only else 0, ctypes.byref(out)))
+        return out.value
+
+    def align_to(self, reference: Mol, *, heavy_atoms_only: bool = False) -> float:
+        """Moves this molecule onto the reference over the mapping `best_rms`
+        finds, in place; returns the RMSD."""
+        out = ctypes.c_double()
+        _check(lib.zchem_mol_align(self._handle, reference._handle, 1 if heavy_atoms_only else 0, ctypes.byref(out)))
+        return out.value
+
+    def brics(self, *, all_nodes: bool = False, single_pass: bool = False, min_fragment_size: int = 1) -> list[str]:
+        """BRICS fragments (RDKit's `BRICSDecompose`): canonical SMILES, sorted,
+        with labelled dummy atoms such as `[4*]` on the cut bonds. A molecule
+        without BRICS bonds gives itself. `all_nodes` also returns every
+        intermediate fragment; `single_pass` cuts one bond at a time."""
+        flags = (1 if all_nodes else 0) | (2 if single_pass else 0)
+        return _lines(take_string(lib.zchem_mol_brics(self._handle, flags, min_fragment_size)))
+
+    def recap(self, *, all_children: bool = False, min_fragment_size: int = 0) -> list[str]:
+        """RECAP fragments (RDKit's `RecapDecompose`): the leaves of the
+        hierarchy, or with `all_children` every fragment below the molecule;
+        sorted SMILES, empty when the molecule cannot be cut."""
+        flags = 1 if all_children else 0
+        return _lines(take_string(lib.zchem_mol_recap(self._handle, flags, min_fragment_size)))
+
+    def filter_matches(self, sets: FilterSet = FilterSet.PAINS) -> list[tuple[str, str]]:
+        """The entries of RDKit's built-in filter catalogs that match, as
+        (set name, entry name) pairs, e.g. `("PAINS_A", "ene_five_het_A(201)")`."""
+        text = take_string(lib.zchem_mol_filter_matches(self._handle, int(sets)))
+        return [(set_name, entry) for set_name, entry in (line.split("\t", 1) for line in _lines(text))]
 
     def cleanup(self) -> Mol:
         """RDKit's `Cleanup`: metals disconnected, functional groups
@@ -664,3 +804,64 @@ class Reaction:
             return [tuple(Mol(products[i * width + k]) for k in range(width)) for i in range(count)]
         finally:
             lib.zchem_free(ctypes.cast(products, ctypes.c_void_p))
+
+
+def read_sdf(text: str, *, skip_bad: bool = False) -> tuple[list[Mol], int]:
+    """The molecules of an SD file, and the number of records skipped.
+
+    A record that cannot be read raises `ZchemError` (naming the record)
+    unless `skip_bad` is set, in which case it is skipped and counted.
+    Names and data fields are not returned."""
+    data = text.encode()
+    handles = ctypes.POINTER(ctypes.c_void_p)()
+    skipped = ctypes.c_size_t()
+    count = lib.zchem_mols_from_sdf(data, len(data), 1 if skip_bad else 0, ctypes.byref(handles), ctypes.byref(skipped))
+    _check(count)
+    if count == 0:
+        return [], skipped.value
+    try:
+        return [Mol(handles[i]) for i in range(count)], skipped.value
+    finally:
+        lib.zchem_free(ctypes.cast(handles, ctypes.c_void_p))
+
+
+def write_sdf(mols: Iterable[Mol]) -> str:
+    """The molecules as SD file records; one without coordinates is drawn in 2D."""
+    items = list(mols)
+    array = (ctypes.c_void_p * len(items))(*(m._handle for m in items))
+    return take_string(lib.zchem_mols_to_sdf(array, len(items)))
+
+
+def _packed(fingerprints: Sequence[Fingerprint]) -> tuple[bytes, int]:
+    size = len(fingerprints[0].data) if fingerprints else 0
+    if any(len(f.data) != size for f in fingerprints):
+        raise ValueError("fingerprints have different sizes")
+    return b"".join(f.data for f in fingerprints), size
+
+
+def max_min_pick(fingerprints: Sequence[Fingerprint], count: int, *, seed: int = 0) -> list[int]:
+    """Indices of `count` diverse fingerprints (RDKit's MaxMinPicker, distance
+    1 - Tanimoto): the first from a generator seeded with `seed`, each next the
+    one farthest from the picks so far."""
+    data, size = _packed(fingerprints)
+    out = (ctypes.c_uint32 * max(count, 1))()
+    picked = lib.zchem_max_min_pick(data, len(fingerprints), size, count, seed, out)
+    _check(picked)
+    return list(out[:picked])
+
+
+def butina_cluster(fingerprints: Sequence[Fingerprint], cutoff: float, *, reordering: bool = False) -> list[list[int]]:
+    """Butina clustering (RDKit's `Butina.ClusterData`) on 1 - Tanimoto: items
+    within `cutoff` of each other are neighbours. Returns the clusters in
+    RDKit's order, each the centroid followed by its other members."""
+    data, size = _packed(fingerprints)
+    n = len(fingerprints)
+    cluster_of = (ctypes.c_uint32 * max(n, 1))()
+    centroids = (ctypes.c_uint32 * max(n, 1))()
+    count = lib.zchem_butina_cluster(data, n, size, cutoff, 1 if reordering else 0, cluster_of, centroids)
+    _check(count)
+    clusters: list[list[int]] = [[centroids[c]] for c in range(count)]
+    for item in range(n):
+        if item != centroids[cluster_of[item]]:
+            clusters[cluster_of[item]].append(item)
+    return clusters
