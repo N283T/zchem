@@ -1261,6 +1261,7 @@ const Fp = struct {
     erg: zchem.fingerprint.erg.Generator = undefined,
     sig: zchem.fingerprint.pharm2d.SigFactory = undefined,
     mhfp: zchem.fingerprint.mhfp.Encoder = undefined,
+    tmap: zchem.fingerprint.map4.Tmap = undefined,
     /// Options of the full Morgan generator and of the additional output.
     ext: Ext = .{},
 
@@ -1275,9 +1276,11 @@ const Fp = struct {
         additional: ?zchem.fingerprint.output.Kind = null,
         /// map4: write the shingles instead of the MinHash.
         shingles: bool = false,
+        /// map4: TMAP's MinHash (the reference's numbers) instead of MHFP's.
+        tmap_minhash: bool = false,
 
         fn active(self: Ext) bool {
-            const plain: Ext = .{ .shingles = self.shingles };
+            const plain: Ext = .{ .shingles = self.shingles, .tmap_minhash = self.tmap_minhash };
             return !std.meta.eql(self, plain);
         }
     };
@@ -1394,6 +1397,34 @@ const Fp = struct {
         }
     }
 
+    /// The RDKit fingerprint with `fromAtoms`, `ignoreAtoms`, count
+    /// simulation and the additional output.
+    fn rdkitGenerator(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
+        const fingerprint = zchem.fingerprint;
+        var field: usize = 0;
+        var options: fingerprint.rdkit.Options = .{
+            .count_bounds = if (self.ext.count_simulation) &fingerprint.default_count_bounds else null,
+        };
+        if (self.ext.from_atoms_field) {
+            options.from_atoms = try atomField(allocator, m, line, field);
+            field += 1;
+        }
+        if (self.ext.ignore_atoms_field) options.ignore_atoms = try atomField(allocator, m, line, field);
+        const size = self.options.size;
+        if (self.ext.additional) |kind| {
+            var table = try fingerprint.rdkit.additionalOutput(allocator, m, options, size);
+            defer table.deinit();
+            try fingerprint.output.writeTable(allocator, out, &table, kind);
+        } else if (self.format == .counts) {
+            try writeCounts(out, (try fingerprint.rdkit.counts(allocator, m, options)).items);
+        } else {
+            const words = try allocator.alloc(u64, fingerprint.wordCount(size));
+            try fingerprint.rdkit.bits(allocator, m, options, size, words);
+            if (self.format == .hex) try fingerprint.writeHex(out, words, size) else try writeBitList(out, words);
+        }
+        try self.failed(line, out);
+    }
+
     /// Atom pairs and torsions with `fromAtoms`, `ignoreAtoms` and the
     /// additional output.
     fn pairGenerator(self: *const Fp, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
@@ -1452,6 +1483,7 @@ const Fp = struct {
         const fingerprint = zchem.fingerprint;
         if (self.kind == .morgan and self.ext.active()) return self.morganGenerator(allocator, m, line, out);
         if ((self.kind == .atompair or self.kind == .torsion) and self.ext.active()) return self.pairGenerator(allocator, m, line, out);
+        if (self.kind == .rdkit and self.ext.active()) return self.rdkitGenerator(allocator, m, line, out);
         if (self.kind == .map4) {
             if (self.ext.shingles) {
                 var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -1459,6 +1491,13 @@ const Fp = struct {
                 for (try fingerprint.map4.shingles(arena_state.allocator(), m, .{}), 0..) |text, i| {
                     if (i > 0) try out.writeByte(0x1f);
                     try out.writeAll(text);
+                }
+            } else if (self.ext.tmap_minhash) {
+                const values = try allocator.alloc(u32, self.tmap.permutations());
+                try fingerprint.map4.encodeTmap(&self.tmap, allocator, m, .{}, values);
+                for (values, 0..) |x, i| {
+                    if (i > 0) try out.writeByte(',');
+                    try out.print("{d}", .{x});
                 }
             } else {
                 const values = try allocator.alloc(u32, self.mhfp.permutations());
@@ -1617,6 +1656,11 @@ const Fp = struct {
             self.ext.count_simulation = true;
         } else if (std.mem.eql(u8, option, "--shingles")) {
             self.ext.shingles = true;
+        } else if (std.mem.eql(u8, option, "--minhash")) {
+            const text = try cli.value("tmap or mhfp", option);
+            if (std.mem.eql(u8, text, "tmap")) {
+                self.ext.tmap_minhash = true;
+            } else if (!std.mem.eql(u8, text, "mhfp")) return cli.fail("unknown MinHash '{s}' (tmap or mhfp)", .{text});
         } else if (std.mem.eql(u8, option, "--additional")) {
             const text = try cli.value("a table", option);
             self.ext.additional = std.meta.stringToEnum(zchem.fingerprint.output.Kind, text) orelse
@@ -1638,11 +1682,17 @@ const Fp = struct {
         if (self.options.morgan.include_chirality and !chiral_kind) {
             return cli.fail("--chirality does not apply to {s} fingerprints", .{kind_name});
         }
-        if (self.ext.active() and !chiral_kind) {
+        if (self.ext.active() and !chiral_kind and self.kind != .rdkit) {
             return cli.fail("the generator options do not apply to {s} fingerprints", .{kind_name});
+        }
+        if (self.kind == .rdkit and (self.ext.no_bond_types or self.ext.no_ring_membership or self.ext.only_nonzero or self.ext.redundant)) {
+            return cli.fail("rdkit fingerprints take --from-atoms-field, --ignore-atoms-field, --count-simulation and --additional only", .{});
         }
         if (self.ext.shingles and self.kind != .map4) {
             return cli.fail("--shingles applies to map4 only", .{});
+        }
+        if (self.ext.tmap_minhash and self.kind != .map4) {
+            return cli.fail("--minhash applies to map4 only", .{});
         }
         if (!self.count_simulation and self.kind != .atompair and self.kind != .torsion) {
             return cli.fail("--no-count-simulation does not apply to {s} fingerprints", .{kind_name});
@@ -1675,7 +1725,11 @@ const Fp = struct {
             .gobbi => self.sig = try zchem.fingerprint.pharm2d.gobbi(gpa),
             .pharm2d => self.sig = try zchem.fingerprint.pharm2d.base(gpa),
             .mhfp => self.mhfp = try .init(gpa, zchem.fingerprint.mhfp.default_permutations, zchem.fingerprint.mhfp.default_seed),
-            .map4 => self.mhfp = try .init(gpa, zchem.fingerprint.map4.default_permutations, zchem.fingerprint.mhfp.default_seed),
+            .map4 => if (self.ext.tmap_minhash) {
+                self.tmap = try .init(gpa, zchem.fingerprint.map4.default_permutations, zchem.fingerprint.map4.Tmap.default_seed);
+            } else {
+                self.mhfp = try .init(gpa, zchem.fingerprint.map4.default_permutations, zchem.fingerprint.mhfp.default_seed);
+            },
             .morgan, .rdkit, .atompair, .torsion, .layered, .secfp, .mqn => {},
         }
         if (isPharmacophore(self.kind)) self.sig.include_bond_order = self.bond_order;
@@ -1689,7 +1743,8 @@ const Fp = struct {
             .maccs => self.maccs.deinit(),
             .erg => self.erg.deinit(),
             .gobbi, .pharm2d => self.sig.deinit(),
-            .mhfp, .map4 => self.mhfp.deinit(),
+            .mhfp => self.mhfp.deinit(),
+            .map4 => if (self.ext.tmap_minhash) self.tmap.deinit() else self.mhfp.deinit(),
             .morgan, .rdkit, .atompair, .torsion, .layered, .secfp, .mqn => {},
         }
     }

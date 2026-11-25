@@ -36,6 +36,17 @@ pub const usage_text =
     \\  --keep-hs, --remove-hs Read the records with the hydrogens as atoms,
     \\                         or without them (default: removed for e3fp,
     \\                         which ignores them, kept for the others)
+    \\  --first N              Conformers: only the first N consecutive records
+    \\                         with the same name (the e3fp package's `first`;
+    \\                         the others are skipped). A record without a
+    \\                         name is a molecule of its own
+    \\  --conformers each|union
+    \\                         each  one line per record (default)
+    \\                         union one line per molecule, the consecutive
+    \\                               records of one name being its conformers:
+    \\                               the union of their bit ids, or with
+    \\                               --format counts the counts added up
+    \\                               (e3fp, gobbi3d, pharm3d, atompair3d)
     \\
     \\Options for e3fp (the defaults of the e3fp package):
     \\  --size N               Fold to N bits, a power of two up to 2^32
@@ -82,6 +93,9 @@ const Settings = struct {
     max_points: u32 = 3,
     mmff: bool = false,
     hydrogen_charges: bool = false,
+    /// Conformers (consecutive records of one name) per molecule.
+    first: ?usize = null,
+    union_conformers: bool = false,
 };
 
 const Args = struct {
@@ -161,6 +175,14 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
             s.remove_hs = false;
         } else if (std.mem.eql(u8, arg, "--remove-hs")) {
             s.remove_hs = true;
+        } else if (std.mem.eql(u8, arg, "--first")) {
+            s.first = try a.int(usize, arg);
+            if (s.first == 0) return a.fail("--first needs at least 1", .{});
+        } else if (std.mem.eql(u8, arg, "--conformers")) {
+            const text = try a.value(arg);
+            if (std.mem.eql(u8, text, "union")) {
+                s.union_conformers = true;
+            } else if (!std.mem.eql(u8, text, "each")) return a.fail("unknown --conformers '{s}' (each or union)", .{text});
         } else if (std.mem.eql(u8, arg, "--size")) {
             s.e3fp.bits = try a.int(u64, arg);
         } else if (std.mem.eql(u8, arg, "--level")) {
@@ -200,6 +222,7 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
         }
     }
     if (s.min_points < 2 or s.max_points > 3 or s.min_points > s.max_points) return a.fail("--min-points and --max-points must be within 2 and 3", .{});
+    if (s.union_conformers and s.kind == .electroshape) return a.fail("--conformers union does not apply to electroshape fingerprints", .{});
     const gpa = init.gpa;
 
     var sig: ?fingerprint.pharm2d.SigFactory = null;
@@ -245,6 +268,8 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
     var sdf = zchem.sdf.Reader.init(gpa, &reader.interface, .{ .remove_hs = remove_hs });
     defer sdf.deinit();
     var failures: usize = 0;
+    var group: Group = .{};
+    defer group.deinit(gpa);
     while (true) {
         var record = sdf.next() catch |err| switch (err) {
             error.ReadFailed, error.StreamTooLong, error.OutOfMemory => return a.fail("{s}: {t}", .{ path, err }),
@@ -256,13 +281,103 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
             },
         } orelse break;
         defer record.deinit();
+        if (s.first != null or s.union_conformers) {
+            // A molecule is the consecutive records of one name.
+            const same = record.name.len > 0 and group.started and std.mem.eql(u8, group.name, record.name);
+            if (!same) {
+                try group.flush(gpa, &s, stdout);
+                try group.start(gpa, record.name);
+            }
+            group.seen += 1;
+            if (s.first) |limit| if (group.seen > limit) continue;
+        }
+        if (s.union_conformers) {
+            const described = codesOf(gpa, &s, if (sig) |*x| x else null, &record) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+            };
+            var fp = described orelse {
+                try a.stderr.print("zchem fp: record {d}: cannot describe '{s}'\n", .{ sdf.record_no, record.name });
+                failures += 1;
+                continue;
+            };
+            defer fp.deinit();
+            try group.items.appendSlice(gpa, fp.items);
+            continue;
+        }
         if (!try describe(gpa, &s, if (sig) |*x| x else null, &record, stdout)) {
             try a.stderr.print("zchem fp: record {d}: cannot describe '{s}'\n", .{ sdf.record_no, record.name });
             try stdout.print("\t{s}\n", .{record.name});
             failures += 1;
         }
     }
+    try group.flush(gpa, &s, stdout);
     return if (failures > 0) 2 else 0;
+}
+
+/// The molecule of `--conformers union` being read: its name, how many
+/// records of it were seen and the codes of the conformers described so far.
+const Group = struct {
+    started: bool = false,
+    name: []u8 = &.{},
+    seen: usize = 0,
+    items: std.ArrayList(fingerprint.CountFingerprint64.Item) = .empty,
+
+    fn deinit(self: *Group, gpa: Allocator) void {
+        gpa.free(self.name);
+        self.items.deinit(gpa);
+    }
+
+    fn start(self: *Group, gpa: Allocator, name: []const u8) !void {
+        gpa.free(self.name);
+        self.name = &.{};
+        self.name = try gpa.dupe(u8, name);
+        self.started = true;
+        self.seen = 0;
+        self.items.clearRetainingCapacity();
+    }
+
+    /// Writes the line of the finished molecule: every code once, with the
+    /// counts of the conformers added up.
+    fn flush(self: *Group, gpa: Allocator, s: *const Settings, out: *Io.Writer) !void {
+        if (!self.started or !s.union_conformers) return;
+        const Item = fingerprint.CountFingerprint64.Item;
+        std.mem.sort(Item, self.items.items, {}, struct {
+            fn lt(_: void, x: Item, y: Item) bool {
+                return x.code < y.code;
+            }
+        }.lt);
+        var merged: std.ArrayList(Item) = .empty;
+        defer merged.deinit(gpa);
+        for (self.items.items) |item| {
+            if (merged.items.len > 0 and merged.items[merged.items.len - 1].code == item.code) {
+                merged.items[merged.items.len - 1].count += item.count;
+            } else try merged.append(gpa, item);
+        }
+        try writeCodes(out, merged.items, s.counts);
+        try out.print("\t{s}\n", .{self.name});
+        self.started = false;
+    }
+};
+
+/// The codes of a record for the types written as codes; null when it
+/// cannot be described.
+fn codesOf(gpa: Allocator, s: *const Settings, sig: ?*const fingerprint.pharm2d.SigFactory, record: *zchem.sdf.Record) error{OutOfMemory}!?fingerprint.CountFingerprint64 {
+    const m = &record.mol;
+    switch (s.kind) {
+        .e3fp => return fingerprint.e3fp.counts(gpa, m, s.e3fp) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        },
+        .gobbi3d, .pharm3d => return sig.?.counts3d(gpa, m) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NoCoordinates => return null,
+        },
+        .atompair3d => {
+            const xyz = m.coords orelse return null;
+            return try fingerprint.atom_pair.counts(gpa, m, .{ .coords = xyz });
+        },
+        .electroshape => unreachable,
+    }
 }
 
 /// Writes the line of a record; false when it cannot be described (nothing

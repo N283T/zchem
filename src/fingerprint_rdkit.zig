@@ -8,14 +8,21 @@
 //! that picks the remaining `bits_per_feature - 1` bits.
 //!
 //! The result is identical to RDKit's, bit for bit, for molecules both
-//! toolkits perceive the same way. Linear paths only (`branchedPaths=False`),
-//! restricting to paths from given atoms, custom atom invariants and count
-//! simulation are not supported.
+//! toolkits perceive the same way. Linear paths (`branchedPaths=False`) and
+//! custom atom invariants are not supported.
+//!
+//! `from_atoms` keeps the subgraphs that contain at least one of the atoms,
+//! once for every listed atom they contain (RDKit enumerates the paths
+//! rooted at each atom in turn, so a subgraph through two of them counts
+//! twice: counts, count simulation and the additional output see both);
+//! `ignore_atoms` leaves out every bond at one of its atoms.
+//! `additionalOutput` gives RDKit's `AdditionalOutput` of the generator.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const fingerprint = @import("fingerprint.zig");
+const output = @import("fingerprint_output.zig");
 
 const Mol = mol_mod.Mol;
 const BondIdx = mol_mod.BondIdx;
@@ -34,6 +41,13 @@ pub const Options = struct {
     use_hs: bool = true,
     /// Distinguish bond types. Without it only connectivity is hashed.
     use_bond_order: bool = true,
+    /// Only subgraphs that contain one of these atoms (RDKit `fromAtoms`).
+    from_atoms: ?[]const mol_mod.AtomIdx = null,
+    /// No subgraph with a bond at any of these atoms (RDKit `ignoreAtoms`).
+    ignore_atoms: ?[]const mol_mod.AtomIdx = null,
+    /// Count bounds for count simulation in `bits` (RDKit `countSimulation`
+    /// with `countBounds`); null sets the bits directly.
+    count_bounds: ?[]const u32 = null,
 };
 
 /// RDKit's default size.
@@ -143,10 +157,18 @@ const Walker = struct {
     /// Enumerates every connected subgraph once: subgraphs grow one bond at
     /// a time from a root bond, and a bond that has had its turn at some
     /// level is forbidden in everything grown from that level afterwards.
-    fn run(self: *Walker, sink: anytype) Allocator.Error!void {
+    ///
+    /// With `rooted_at` only the subgraphs with a bond at that atom are
+    /// visited (RDKit's `rootedAtAtom`): the bonds at the atom take their
+    /// turns as before and no other bond is forbidden.
+    fn run(self: *Walker, base: []const u64, rooted_at: ?mol_mod.AtomIdx, sink: anytype) Allocator.Error!void {
         const root = self.level(0);
+        @memcpy(root, base);
         for (0..self.keys.len) |i| {
             const bond: BondIdx = @intCast(i);
+            if (rooted_at) |atom| {
+                if (self.keys[i].begin != atom and self.keys[i].end != atom) continue;
+            }
             if (isSet(root, bond)) continue;
             mark(root, bond);
             self.path[0] = bond;
@@ -263,6 +285,10 @@ fn enumerate(allocator: Allocator, mol: *const Mol, options: Options, sink: anyt
             Walker.mark(forbidden[0..words_per_set], @intCast(i));
         }
     }
+    for (options.ignore_atoms orelse &.{}) |atom| {
+        for (mol.bondsOf(atom)) |bond| Walker.mark(forbidden[0..words_per_set], bond);
+    }
+    const base = try scratch.dupe(u64, forbidden[0..words_per_set]);
 
     const offsets = try scratch.alloc(u32, n_bonds + 1);
     var total: u32 = 0;
@@ -299,7 +325,11 @@ fn enumerate(allocator: Allocator, mol: *const Mol, options: Options, sink: anyt
         .allocator = scratch,
         .atom_degree = atom_degree,
     };
-    try walker.run(sink);
+    if (options.from_atoms) |from| {
+        for (from) |atom| {
+            if (atom < mol.numAtoms()) try walker.run(base, atom, sink);
+        }
+    } else try walker.run(base, null, sink);
 }
 
 /// Calls `visitor.subgraph(bonds)` once for every connected subgraph of
@@ -363,8 +393,69 @@ const CountSink = struct {
 pub fn bits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize, words: []u64) Allocator.Error!void {
     std.debug.assert(n_bits > 0 and words.len == fingerprint.wordCount(n_bits));
     @memset(words, 0);
+    if (options.count_bounds) |bounds| {
+        var sink: CodeSink = .{ .allocator = allocator };
+        defer sink.list.deinit(allocator);
+        try enumerate(allocator, mol, options, &sink);
+        fingerprint.foldCodes(sink.list.items, n_bits, bounds, words);
+        return;
+    }
     var sink: BitSink = .{ .words = words, .n_bits = n_bits };
     try enumerate(allocator, mol, options, &sink);
+}
+
+/// Every code a subgraph produces (the hash and the draws it seeds), kept
+/// in the order they were found.
+const CodeSink = struct {
+    allocator: Allocator,
+    list: std.ArrayList(u32) = .empty,
+
+    fn subgraph(self: *CodeSink, walker: *Walker, path: []const BondIdx) Allocator.Error!void {
+        const seed = walker.hash(path);
+        try self.list.append(self.allocator, seed);
+        if (walker.options.bits_per_feature == 1) return;
+        var rng = Twister.init(seed);
+        for (1..walker.options.bits_per_feature) |_| try self.list.append(self.allocator, rng.draw());
+    }
+};
+
+/// RDKit's `AdditionalOutput` of the generator (`GetFingerprint` with
+/// `fpSize = n_bits`, count simulation with `options.count_bounds`; with
+/// `n_bits` 0 the unfolded fingerprint). One feature per subgraph and code,
+/// as RDKit reports each of the `bits_per_feature` bits of a subgraph:
+/// `bit_paths` holds its bonds (ascending, RDKit lists them in the order it
+/// walked them), `atoms_per_bit` and `atom_to_bits` its atoms, and
+/// `atom_counts` counts a subgraph once per bit. `bit_info` stays empty.
+pub fn additionalOutput(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize) Allocator.Error!output.Output {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Sink = struct {
+        arena: Allocator,
+        list: std.ArrayList(output.Feature) = .empty,
+
+        fn subgraph(self: *@This(), walker: *Walker, path: []const BondIdx) Allocator.Error!void {
+            const bonds = try self.arena.dupe(u32, path);
+            std.mem.sort(u32, bonds, {}, std.sort.asc(u32));
+            var atoms: std.ArrayList(u32) = .empty;
+            for (path) |b| {
+                for ([2]u32{ walker.keys[b].begin, walker.keys[b].end }) |a| {
+                    if (std.mem.indexOfScalar(u32, atoms.items, a) == null) try atoms.append(self.arena, a);
+                }
+            }
+            std.mem.sort(u32, atoms.items, {}, std.sort.asc(u32));
+            const seed = walker.hash(path);
+            try self.list.append(self.arena, .{ .code = seed, .atoms = atoms.items, .path = bonds, .unique_bits = true });
+            if (walker.options.bits_per_feature == 1) return;
+            var rng = Twister.init(seed);
+            for (1..walker.options.bits_per_feature) |_| {
+                try self.list.append(self.arena, .{ .code = rng.draw(), .atoms = atoms.items, .path = bonds, .unique_bits = true });
+            }
+        }
+    };
+    var sink: Sink = .{ .arena = arena };
+    try enumerate(allocator, mol, options, &sink);
+    return output.build(allocator, mol.numAtoms(), sink.list.items, n_bits, if (n_bits > 0) options.count_bounds else null);
 }
 
 const AtomBitSink = struct {
@@ -486,6 +577,44 @@ test "options" {
     });
     try expectBits("[2H]C([2H])O", .{ .use_hs = true }, &.{ 8, 16, 50, 59, 60, 68, 83, 92, 106, 125 });
     try expectBits("[2H]C([2H])O", .{ .use_hs = false }, &.{ 50, 59 });
+}
+
+// GetRDKitFPGenerator(fpSize=128).GetFingerprint(mol, fromAtoms=..., ignoreAtoms=...)
+// of RDKit 2026.09.2.
+test "from_atoms and ignore_atoms agree with RDKit" {
+    try expectBits("CC(=O)O", .{ .from_atoms = &.{ 1, 2 } }, &.{ 1, 28, 31, 33, 41, 50, 51, 59, 64, 97, 108, 112, 115, 126 });
+    // An atom listed twice or out of range changes nothing for the bits.
+    try expectBits("CC(=O)O", .{ .from_atoms = &.{ 2, 1, 2, 99 } }, &.{ 1, 28, 31, 33, 41, 50, 51, 59, 64, 97, 108, 112, 115, 126 });
+    // Everything runs through the carbonyl carbon: no bond is left.
+    try expectBits("CC(=O)O", .{ .ignore_atoms = &.{1} }, &.{});
+    try expectBits("CCO", .{ .ignore_atoms = &.{2} }, &.{ 28, 108 });
+}
+
+test "additional output agrees with RDKit" {
+    var m = try parseSmiles(testing.allocator, "CC(=O)O", .{});
+    defer m.deinit();
+    var out = try additionalOutput(testing.allocator, &m, .{ .from_atoms = &.{ 1, 2 } }, 128);
+    defer out.deinit();
+    // A subgraph through both atoms counts twice, and every subgraph once
+    // for each of its two bits.
+    try testing.expectEqualSlices(u32, &.{ 12, 22, 16, 12 }, out.atom_counts);
+    const expected_atom_to_bits = [4][]const u64{
+        &.{ 28, 108, 97, 41, 64, 31, 112, 1 },
+        &.{ 51, 115, 28, 108, 59, 50, 33, 126, 97, 41, 64, 31, 112, 1 },
+        &.{ 51, 115, 33, 126, 97, 41, 112, 1 },
+        &.{ 59, 50, 33, 126, 64, 31, 112, 1 },
+    };
+    for (expected_atom_to_bits, out.atom_to_bits) |want, got| {
+        try testing.expectEqual(want.len, got.len);
+        for (want) |bit| try testing.expect(std.mem.indexOfScalar(u64, got, bit) != null);
+    }
+    // Bit 33 is set by the two bonds at the carbonyl carbon, found from
+    // both of the atoms.
+    for (out.bit_paths) |entry| {
+        if (entry.bit != 33) continue;
+        try testing.expectEqual(@as(usize, 2), entry.paths.len);
+        try testing.expectEqualSlices(u32, &.{ 1, 2 }, entry.paths[0]);
+    }
 }
 
 fn expectCounts(smiles: []const u8, expected: []const fingerprint.CountFingerprint.Item) !void {

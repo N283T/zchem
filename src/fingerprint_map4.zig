@@ -9,12 +9,15 @@
 //! distance of the atoms. The shingles of a molecule form a set that is
 //! MinHashed.
 //!
-//! The reference hashes with `tmap.Minhash` (the TMAP library, seed 42),
-//! which is not part of this library. Like the `mapchiral` release on PyPI
-//! (the only MAP4 release there), this module hashes the shingles with
-//! RDKit's MHFP MinHash (`fingerprint_mhfp.Encoder`, FNV-1a of the shingle,
-//! seed 42). The shingle sets are the reference's; the numbers are not
-//! TMAP's. 1024 permutations is the reference's default.
+//! The reference hashes with `tmap.Minhash` (the TMAP library, seed 42).
+//! `encode` hashes the shingles with RDKit's MHFP MinHash
+//! (`fingerprint_mhfp.Encoder`, FNV-1a of the shingle, seed 42), as the
+//! `mapchiral` release on PyPI (the only MAP4 release there) does: the
+//! shingle sets are the reference's, the numbers are not TMAP's.
+//! `Tmap` and `encodeTmap` are TMAP's own MinHash (`minhash.cc` of
+//! reymond-group/tmap, MIT licence; `FromStringArray`), whose numbers are
+//! those of the reference's `MAP4Calculator.calculate`.
+//! 1024 permutations is the reference's default.
 //!
 //! The environment SMILES are the ones MHFP hashes (`fingerprint_mhfp_smiles
 //! .zig`), and carry the same limits (see `fingerprint_mhfp.zig`): the
@@ -28,6 +31,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const mhfp = @import("fingerprint_mhfp.zig");
 const smiles = @import("fingerprint_mhfp_smiles.zig");
+const diversity = @import("diversity.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -124,6 +128,83 @@ pub fn encode(encoder: *const mhfp.Encoder, allocator: Allocator, mol: *Mol, opt
     encoder.fromStrings(try shingles(arena_state.allocator(), mol, options), out);
 }
 
+/// TMAP's MinHash of string arrays (`tmap.Minhash(d, seed)`). The
+/// permutations `a * h + b` (mod 2^32) come from `std::mt19937`: `a` and
+/// `b` are drawn in `[1, 2^32 - 1]` and `[0, 2^32 - 1]` and drawn again
+/// (with the range of `a`, as the library does) when they are already among
+/// the earlier ones; `h` is the 32-bit FNV-1a hash of the string.
+pub const Tmap = struct {
+    allocator: Allocator,
+    a: []u32,
+    b: []u32,
+
+    pub const default_seed = 42;
+
+    pub fn init(allocator: Allocator, count: usize, seed: u32) Allocator.Error!Tmap {
+        const a = try allocator.alloc(u32, count);
+        errdefer allocator.free(a);
+        const b = try allocator.alloc(u32, count);
+        errdefer allocator.free(b);
+        // The library finds duplicates in arrays that start as zeros, so a
+        // zero `b` is always drawn again.
+        const a_tmp = try allocator.alloc(u32, count);
+        defer allocator.free(a_tmp);
+        const b_tmp = try allocator.alloc(u32, count);
+        defer allocator.free(b_tmp);
+        @memset(a_tmp, 0);
+        @memset(b_tmp, 0);
+        var rng = diversity.Mt19937.init(seed);
+        for (0..count) |i| {
+            var x = drawNonzero(&rng);
+            while (std.mem.indexOfScalar(u32, a_tmp, x) != null) x = drawNonzero(&rng);
+            var y = rng.next();
+            while (std.mem.indexOfScalar(u32, b_tmp, y) != null) y = drawNonzero(&rng);
+            a_tmp[i] = x;
+            b_tmp[i] = y;
+            a[i] = x;
+            b[i] = y;
+        }
+        return .{ .allocator = allocator, .a = a, .b = b };
+    }
+
+    /// `uniform_int_distribution(1, 2^32 - 1)` over a 32-bit engine.
+    fn drawNonzero(rng: *diversity.Mt19937) u32 {
+        while (true) {
+            const u = rng.next();
+            if (u != std.math.maxInt(u32)) return u + 1;
+        }
+    }
+
+    pub fn deinit(self: *Tmap) void {
+        self.allocator.free(self.a);
+        self.allocator.free(self.b);
+        self.* = undefined;
+    }
+
+    pub fn permutations(self: *const Tmap) usize {
+        return self.a.len;
+    }
+
+    /// The MinHash of the strings into `out`, `permutations()` values; the
+    /// empty set gives 2^32 - 1 everywhere.
+    pub fn fromStrings(self: *const Tmap, strings: []const []const u8, out: []u32) void {
+        std.debug.assert(out.len == self.a.len);
+        @memset(out, std.math.maxInt(u32));
+        for (strings) |text| {
+            const h = mhfp.fnv1a(text);
+            for (out, self.a, self.b) |*m, a, b| m.* = @min(m.*, a *% h +% b);
+        }
+    }
+};
+
+/// MAP4 of a sanitized molecule with TMAP's MinHash (the reference's
+/// numbers) into `out`, which must hold `minhash.permutations()` values.
+pub fn encodeTmap(minhash: *const Tmap, allocator: Allocator, mol: *Mol, options: Options, out: []u32) Allocator.Error!void {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    minhash.fromStrings(try shingles(arena_state.allocator(), mol, options), out);
+}
+
 // ---------------------------------------------------------------------------
 
 const testing = std.testing;
@@ -165,4 +246,15 @@ test "shingles agree with the reference" {
         "NC(C)C|3|O=C([CH])O",           "NC(C)C|3|OC([CH])=O",        "N[CH]|3|O=C",
         "N[CH]|3|OC",                    "O=C([CH])O|2|OC([CH])=O",    "O=C|2|OC",
     });
+}
+
+// tmap.Minhash(8).from_string_array(["a", "b"]) of TMAP 1.0.16.
+test "TMAP's MinHash agrees with the library" {
+    var minhash = try Tmap.init(testing.allocator, 8, Tmap.default_seed);
+    defer minhash.deinit();
+    var values: [8]u32 = undefined;
+    minhash.fromStrings(&.{ "a", "b" }, &values);
+    try testing.expectEqualSlices(u32, &.{ 2212273767, 865464383, 3220240811, 4162827301, 2148924828, 1244008474, 1151029678, 363547692 }, &values);
+    minhash.fromStrings(&.{}, &values);
+    for (values) |v| try testing.expectEqual(@as(u32, std.math.maxInt(u32)), v);
 }

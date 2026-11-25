@@ -623,9 +623,15 @@ pub const commands = [_]Entry{
             \\                  includeRedundantEnvironments, fromAtoms from the first
             \\                  field after the SMILES, countSimulation); also
             \\                  --from-atoms-field and --ignore-atoms-field (the
-            \\                  next field) for atompair and torsion
+            \\                  next field) for atompair and torsion, and
+            \\                  --from-atoms-field, --ignore-atoms-field and
+            \\                  --count-simulation for rdkit (subgraphs with a
+            \\                  bond at a listed atom, once per listed atom)
             \\  --additional T  Write RDKit's additional output table T (bitinfo,
-            \\                  atomtobits, atomcounts) instead of the fingerprint
+            \\                  atomtobits, atomcounts; bitpaths and atomsperbit
+            \\                  for torsion and rdkit) instead of the fingerprint
+            \\  --minhash M     map4: mhfp (default) or tmap, the MinHash of the
+            \\                  map4 package (TMAP's)
             \\  --format FMT    hex     bit vector as hexadecimal, bit 0 first (default)
             \\                  bits    comma-separated list of the bits that are set
             \\                  counts  unfolded count fingerprint as CODE:COUNT,...

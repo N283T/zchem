@@ -355,16 +355,25 @@ strings) around the topological distance, and the shingles of a molecule
 are a set. No `map4` package is published on PyPI; the only release there
 is `mapchiral` 0.0.7 (MAP4C), which MinHashes with RDKit's MHFP encoder.
 
-- **MinHash**: the reference hashes with `tmap.Minhash` (TMAP, seed 42), a
-  C++ library that is not part of zchem, and `tmap` does not install from
-  PyPI (that name is another package). zchem hashes the shingles with
-  RDKit's MHFP MinHash (`fingerprint.mhfp.Encoder`, FNV-1a of the shingle,
-  seed 42, 1024 permutations like the reference's default), which is what
-  `mapchiral` does. The shingle sets are the reference's; the numbers are
-  not TMAP's and cannot be compared with fingerprints made by `map4` itself.
-  The test therefore compares the shingles with the reference's
-  `MAP4Calculator._calculate` (with `tmap` stubbed out), and the MinHash
-  with RDKit's `MHFPEncoder(1024).FromStringArray` of those shingles.
+- **MinHash**: the reference hashes with `tmap.Minhash` (TMAP, seed 42).
+  By default zchem hashes the shingles with RDKit's MHFP MinHash
+  (`fingerprint.mhfp.Encoder`, FNV-1a of the shingle, seed 42, 1024
+  permutations like the reference's default), which is what `mapchiral`
+  does: the shingle sets are the reference's, the numbers are not TMAP's.
+  `--minhash tmap` (`map4.Tmap`, `map4.encodeTmap`) is TMAP's own
+  `Minhash::FromStringArray` (`minhash.cc` of reymond-group/tmap, MIT
+  licence): permutations `a * h + b` mod 2^32 with `a` and `b` drawn from
+  `std::mt19937(seed)` (the library draws a repeated `b` again from the
+  range of `a`, and does so for a zero `b` because its duplicate check
+  also sees the unfilled zeros), `h` the 32-bit FNV-1a of the shingle,
+  the minimum over the shingles (2^32 - 1 for none). These are the numbers
+  of `MAP4Calculator.calculate`. The tests compare the shingles with the
+  reference's `MAP4Calculator._calculate` (with `tmap` stubbed out), the
+  default MinHash with RDKit's `MHFPEncoder(1024).FromStringArray` of
+  them, and `--minhash tmap` with `tmap.Minhash(1024).from_string_array`
+  (0 differences on 487 molecules). The `tmap-viz` wheels exist for x86_64
+  and Python up to 3.10 only; see `compare_fingerprints_extra.py` for how
+  to run them on an arm64 Mac.
 - **Not implemented**: counted shingles (`is_counted`), the folded variant
   (`is_folded`), and MAP4C (`mapchiral`: isomeric SMILES with stereo marks,
   all ordered pairs, the `$R$` labels on chiral centres), which needs the
@@ -397,9 +406,24 @@ options `level` (also -1), `radius_multiplier`, `stereo`,
   hydrogen because it fixes the stereo of the N=S double bond, zchem
   does not perceive stereo on that bond and removes it (an SD-reader
   difference, not a fingerprint one).
-- Not supported: `remove_duplicate_substructs=False`, several conformers
-  (one fingerprint per record; the first conformer of an SD record is its
-  only one), and the e3fp database and pipeline functions.
+- Several conformers: e3fp reads one SD file as one molecule whose
+  records are its conformers (`mol_from_sdf`) and gives one fingerprint
+  per conformer (`first` limits it to the first N); it has no fingerprint
+  of the whole molecule. `zchem fp --type e3fp` writes a line per record
+  as before; `--first N` keeps the first N consecutive records of one name
+  (a record without a name is a molecule of its own), and `--conformers
+  union` writes one line per such molecule: the union of the bit ids of
+  its conformers, or with `--format counts` their counts added up. The
+  union is zchem's choice (it is what adding the bit fingerprints of e3fp
+  gives, `Fingerprint.__add__`), not an e3fp function; the same options
+  work for gobbi3d, pharm3d and atompair3d. The graph of each record is its
+  own (e3fp takes that of the first record). A conformer that cannot be
+  described is reported and left out of the union. Comparison (250
+  molecules with up to four ETKDG conformers, six option sets): 0
+  differences except the one sulfoximine (`[S@@](C)(=N)=O`) of the
+  single-conformer test, whose four conformers differ for the same reason.
+- Not supported: `remove_duplicate_substructs=False` and the e3fp database
+  and pipeline functions.
 - The neighbours of a shell are sorted by bond code and identifier only;
   e3fp sorts them the same way but a tie keeps the order of a Python set.
   The result does not depend on that order (the only place where it could,
@@ -412,8 +436,12 @@ options `level` (also -1), `radius_multiplier`, `stereo`,
 
 `src/fingerprint_electroshape.zig`: the 15 numbers of `oddt.shape
 .electroshape` (4D: x, y, z and the partial charge times 25). ODDT's
-version is the only reference found; the five-dimensional variant of
-Armstrong et al. 2011 (with lipophilicity) is not implemented. ODDT stores
+version is the only reference found. The five-dimensional variant
+(Armstrong et al., J. Comput. Aided Mol. Des. 25, 785, 2011: atomic
+lipophilicity, alogP, as a fifth dimension next to the partial charge) is
+not implemented: ODDT has no such function to compare with, and the paper
+(not open access) was not available to pin its scaling and reference
+points. ODDT stores
 coordinates and charges as float32, so values agree to about 1e-6, not
 bit for bit; ODDT sets the charge of hydrogen atoms to zero, so does zchem
 (`hydrogen_charges` keeps them). `zchem fp --type electroshape` uses
@@ -435,8 +463,8 @@ leaves that pharmacophore out (as for 2D).
 ### Comparison
 
 ```bash
-uv run scripts/compare_fingerprints_extra.py work/ccd_openeye.smi --limit 10000 --only map4_shingles,map4
-uv run scripts/compare_fingerprints_3d.py work/ccd_openeye.smi --limit 1000 --only pharm3d,e3fp,electroshape
+uv run scripts/compare_fingerprints_extra.py work/ccd_openeye.smi --limit 10000 --only map4_shingles,map4,map4_tmap --tmap-python PATH
+uv run scripts/compare_fingerprints_3d.py work/ccd_openeye.smi --limit 1000 --only pharm3d,e3fp,e3fp_conformers,electroshape
 ```
 
 ## Reaction templates and retro application (rdchiral)

@@ -3783,8 +3783,9 @@ quantiles 0.003/0.028/0.246 A against RDKit's 0.002/0.169/1.277, 5 above
   `fingerprint.pattern.QueryScreen`, where RDKit fingerprints the query
   molecule);
   for the hashed-subgraph fingerprint linear paths only
-  (`branchedPaths=False`), paths from given atoms, custom atom invariants,
-  count simulation and density-driven folding; for Morgan fingerprints count
+  (`branchedPaths=False`), custom atom invariants and density-driven
+  folding (paths from given atoms and count simulation were added, see
+  "RDKit-path fingerprint" below); for Morgan fingerprints count
   simulation, custom invariants and redundant environments; for atom pairs
   and torsions 3D distances, `onlyShortestPaths`, paths from or around given
   atoms and custom invariants. Layered and Avalon fingerprints do not exist.
@@ -4290,16 +4291,32 @@ from the same SMILES in the same atom order.
   the distance between the atoms rounded down to whole angstroms; the
   unfolded counts agree with RDKit's for 1,000 conformers RDKit embedded,
   half with hydrogens). Not offered: `atomInvariantsGenerator` objects
-  other than the default, and
-  `fromAtoms` or `ignoreAtoms` for the RDKit-path fingerprint.
+  other than the default.
+- **RDKit-path fingerprint** (`fingerprint.rdkit`, `GetRDKitFPGenerator`):
+  `fromAtoms`, `ignoreAtoms`, count simulation (`Options.count_bounds`) and
+  the additional output (`rdkit.additionalOutput`; `zchem fp --type rdkit
+  --from-atoms-field --ignore-atoms-field --count-simulation --additional
+  TABLE`). `fromAtoms` is RDKit's rooted enumeration: the subgraphs with a
+  bond at the atom, once per listed atom, so a subgraph through two of them
+  is found twice (this changes counts, count simulation and `atomCounts`;
+  it is why `bitPaths` lists such a path twice). `ignoreAtoms` removes
+  every bond at the atoms. Each subgraph is reported once per bit it sets
+  (the hash and the draws of its Mersenne twister), as RDKit does, so
+  `atomCounts` count a subgraph `bitsPerFeature` times. `bitInfoMap` is
+  empty, as in RDKit. The tables are compared as sets per bit and per atom,
+  with `bitPaths` as sets of bonds (RDKit lists them in the order it
+  walked them; zchem sorts them). The bonds are numbered as zchem numbers
+  them: a ring-closure bond comes where the ring closes in zchem and after
+  the bonds of the branches that follow in RDKit, so the script compares
+  `bitPaths` by the atom pair of each bond. Not offered: `minPath`,
+  `maxPath`, `numBitsPerFeature`, `branchedPaths=False` and custom atom
+  invariants on the command line (`Options` has the first three).
 - **Additional output** (`fingerprint.output`, `AdditionalOutput`):
   `bitInfoMap` (Morgan: atom and radius; atom pairs: the two atoms),
   `atomToBits`, `atomCounts`, `bitPaths` and `atomsPerBit` (torsions),
   under count simulation too (RDKit's `duplicateAdditionalOutputBit`). The
   tables are compared as sets per bit and per atom, and the torsion paths
-  without their direction (RDKit walks a path from either end). The
-  RDKit-path generator's additional output (`bitPaths` over bond paths) is
-  not implemented.
+  without their direction (RDKit walks a path from either end).
 
 ## CDXML, Marvin and sequence formats
 
