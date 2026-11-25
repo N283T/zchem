@@ -84,7 +84,10 @@ and excerpts); read the diff afterwards.
 - `src/smiles_parser.zig` — SMILES reader (graph only, no perception);
   `Dialect` (`ParseOptions.smiles_dialect`, `--smiles-dialect rdkit` on every
   command that reads SMILES) selects RDKit's reading of lone-pair centres
-  with a ring-closure digit, default OpenSMILES
+  with a ring-closure digit, default OpenSMILES; `Options.closing_begins`
+  lists the ring closures RDKit begins at the closing atom (no bond order
+  at the opening digit), which its atropisomer wedges without coordinates
+  depend on
 - `src/smiles_writer.zig` — SMILES writer (`cx` appends CXSMILES; canonical
   CXSMILES with OR/AND stereo groups writes every inversion of the groups
   and keeps the smallest text)
@@ -437,6 +440,11 @@ and excerpts); read the diff afterwards.
   (explicit hydrogens, radicals, `_h_q` suffixes); the CLI is `zchem molhash`.
   `stereo.cleanupWith(.{ .dummy_centers = true })` keeps the marks RDKit
   keeps on dummy atoms (see "Molecular hashes" in `docs/rdkit-differences.md`)
+  Hashes that remove atoms or cut bonds carry atropisomer marks
+  (`atrop.carryMarks` in `rebuild`); `compare_molhash.py --parts atrop`
+  compares the CXSMILES hashes of RDKit's atropisomer test files (`differ`
+  only the cases listed under "Atropisomers" in `docs/rdkit-differences.md`:
+  2 ElementGraph, 3 per mesomer-family hash, 3 Regioisomer)
 - `src/reghash.zig` — `RegistrationHash`: `getMolLayers` (canonical CXSMILES,
   formula, no-stereo SMILES, tautomer hashes with and without stereo,
   escape, SGroup data `[]`), `Layers.hash(scheme)` (SHA1); `zchem reghash`
@@ -976,7 +984,12 @@ and `embed` must be 0; `cx` and `noconf` may only list the terphenyl and
 the glutarimide described there, and `cx` also `AtropManyChiralsEnhanced`
 (its OR and AND groups written inverted, the same molecule; RDKit's
 `CanonicalizeEnhancedStereo` does not settle atropisomer bonds), `cip` the
-12 known inputs (known gaps).
+12 known inputs (known gaps). `rdkit_self` (1) is RDKit's 3D Mol block of
+the terphenyl, which carries one wedge for two axes. The embedding lines:
+`embed`, `embed_zfail`, `embed_files`, `embed_files_zfail` and the
+`_unoptimized` counts must be 0; `embed_attempts` and
+`embed_files_attempts` (26 and 91 molecules, one seed) measure how often
+distance geometry had to try again.
 
 ```bash
 zig build -Doptimize=ReleaseFast

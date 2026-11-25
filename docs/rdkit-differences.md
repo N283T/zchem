@@ -213,10 +213,55 @@ make another single bond between two unsaturated atoms (the C-N bond of an
 anilide) a candidate for RDKit. RDKit's own CXSMILES without coordinates
 refers the marks to the molecule's atom numbers rather than the order it
 writes, so its text means the right atropisomer only for some atom orders;
-zchem reads each text as RDKit reads it. `zchem embed` turns one side of a
-marked bond by 180 degrees when distance geometry gave the other
-atropisomer, and rejects conformers whose geometry does not show the mark.
-Serialized molecules keep the marks behind flag 64.
+zchem reads each text as RDKit reads it. That convention draws the bond's
+begin atom below, and RDKit begins a ring-closure bond at the closing
+atom unless a bond order is written at the opening digit (`C1CC1` and
+`C1CC-1` begin at atom 2, `C-1CC1` at atom 0); an axis inside a ring
+(a bridged biphenyl, `c1ccc2c(c1)CCCCCc1cccc-2c1 |wU:3.2|`) can be written
+as such a closure. zchem reads and writes those closures as RDKit begins
+them (`smiles_parser.Options.closing_begins`, `OutBond.closing_begins`);
+before, it took the lower-numbered atom as the begin atom and read every
+RDKit text of that scaffold as the other atropisomer. Serialized molecules
+keep the marks behind flag 64.
+
+`zchem embed` gives a marked bond its configuration in three ways. RDKit's
+ETKDG adds a chiral volume over the substituents of both ends to distance
+geometry (`Embedder.cpp`, "now do atropisomers", bounds 1 to 100); zchem
+does that only for a bond in a ring (eight atoms or more), which cannot
+be turned. Deliberately not RDKit: a bond outside rings gets no volume,
+and one side of it is turned by 180 degrees when distance geometry gave
+the other atropisomer. With the volume, the two ends are pulled through
+the plane, and the conformer ends up nearly flat (2 to 17 degrees between
+the references) a good part of the time; the turned one is as twisted as
+the one distance geometry found. During the UFF or MMFF optimization a
+flat-bottomed torsion restraint keeps the dihedral of the references
+between 30 and 150 degrees on its side: UFF's conjugation term flattens a
+hindered biaryl now and then (a 2,6-disubstituted biaryl ended at 3
+degrees), on a bond that flat RDKit's reading of the 3D structure
+(lowest-numbered references) and zchem's (bond-list references) can
+disagree. A conformer whose references are less than 15 degrees from the
+plane is rejected like one with the wrong configuration. On RDKit's
+atropisomer test files plus the generated biaryls (117 marked molecules,
+seeds 1 to 10) this took the attempts from 1,548 to 1,416, the conformers
+rejected for their stereo from 370 to 192, and the conformers RDKit reads
+as the other atropisomer from 2 (both flattened by UFF) to 0
+(`compare_stereo_extended.py --parts atrop` counts `embed_files_attempts`
+and `embed_attempts` for one seed). A molecule without marks embeds as
+before.
+
+RDKit's 3D Mol block of a terphenyl keeps only one of its two marks
+(`rdkit_self` of the generated `Cc1cccc(F)c1-c1c(Cl)cccc1-c1c(C)cccc1F`).
+That is RDKit's writer: `WedgeBondFromAtropisomerOneBond3d` turns every
+candidate bond so that it starts at the axis atom while looking for one to
+wedge, a bond already wedged for another axis included. The ring bond of
+the middle ring between the two axis atoms is the first axis's wedge; for
+the second axis it is turned round, found to be wedged already ("Wedge or
+hash bond found on atropisomer where not expected") and no wedge of its
+own is written. The block has one wedge, now starting at the second
+axis's atom, and in 3D a wedge only says which bond to read from the
+geometry, so RDKit reads the second axis alone. The 2D writer turns only
+the bond it picks and keeps both. zchem writes one wedge per axis and
+reads both back; nothing to match.
 
 The mark is relative to the bond lists of the bond's two atoms, so code
 that changes the substituents of an end expresses it again for the result
@@ -233,9 +278,31 @@ neither substituent. Deliberately not RDKit for reactions: RDKit copies the
 mark of a reactant bond to the product as it is, although it refers to the
 lowest-numbered neighbours and the product numbers the atoms differently
 (template atoms first), so its product can carry the other atropisomer.
-Molecular hashes (`molhash.zig`) still clear the mark when they edit the
-molecule; `zchem standardize --no-stereo` (`removeStereo`) clears it, as
-RDKit's `RemoveStereochemistry` does.
+So do the molecular hashes (`molhash.zig`) that remove atoms or cut bonds
+(Murcko scaffolds, the regioisomer hash), a dummy taking the place of a cut
+substituent; the hashes that turn an aryl into radicals with single bonds
+(mesomer, the v1 tautomer and protomer hashes, redox pair) judge the ends
+by the conjugation of the molecule they started from, so the mark stays,
+as in RDKit, which copies the mark and checks nothing. `zchem standardize
+--no-stereo` (`removeStereo`) and the registration hash's no-stereo layer
+clear it, as RDKit's `RemoveStereochemistry` does.
+`compare_molhash.py --parts atrop` compares the hashes with CXSMILES of
+the 116 molecules of RDKit's atropisomer test files. Apart from the
+counted classes, `differ` lists only `AtropManyChiralsEnhanced` (its OR and
+AND groups written inverted, 2 for ElementGraph and the mesomer family),
+the glutarimide of `atropWedgeTest` (the mesomer family; zchem's symmetry
+rule on the imide end) and three sulfinamides whose sulfur mark the
+regioisomer hash inverts in RDKit and not in zchem (no atropisomer; the
+CCD comparison counts such cases as `rd_order`). `symmetric` (28 Murcko,
+21 extended Murcko) are marks zchem drops because the scaffold lost what
+told an end's two substituents apart; RDKit keeps a mark even on an
+unsubstituted biphenyl scaffold. `rd_text` (30 Murcko, 30 regioisomer,
+8 v2 tautomer hashes, 2 canonical SMILES) are hashes whose RDKit text
+means the other atropisomer in other atom orders: the bridged biphenyls,
+where RDKit's writer without coordinates gives the axis as a ring closure
+and refers the mark to its atom numbers. On those zchem's hash agrees with
+RDKit's own molecule: RDKit's in-place removal of the substituents, drawn
+in 2D, has the M/P of zchem's hash and not of RDKit's hash text.
 
 `zchem cip` labels atropisomers M/P (`AtropisomerBond`), and the M/P of an atropisomer serves as an
 auxiliary descriptor for the other units (rules 4a to 5), as in RDKit. As
@@ -3680,10 +3747,6 @@ quantiles 0.003/0.028/0.246 A against RDKit's 0.002/0.169/1.277, 5 above
 - CIP descriptors exist for tetrahedral centres, double bonds and
   atropisomers (M/P) only: no descriptors for other geometries (allenes get
   none in RDKit either).
-- Atropisomers: the molecular hashes (`molhash.zig`) clear the mark where
-  they rebuild the molecule. No force-field restraint
-  keeps the mark during minimization (`zchem embed` rejects conformers
-  that lost it instead).
 - The `zchem cip` command reads SMILES only.
 - Reaction SMILES are not parsed (reaction SMARTS are, see "Reactions"). Of
   the CXSMILES extensions, query features, link nodes, S-groups and hydrogen
