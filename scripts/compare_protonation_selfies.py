@@ -17,7 +17,9 @@ Usage:
 
 The input is restricted to ordinary organic molecules (H, B, C, N, O, F, Si,
 P, S, Cl, Br, I; at most --max-heavy heavy atoms) that RDKit reads; both
-sides get RDKit's canonical SMILES (zchem with --smiles-dialect rdkit).
+sides get RDKit's canonical SMILES (zchem with --smiles-dialect rdkit),
+without the marks on the bridgeheads of an achiral cage where zchem drops
+them ("Cage bridgeheads" in docs/rdkit-differences.md; `cage inputs`).
 
 protonation  For each pH window (6.4-8.4, 2-4, 10-12) the set of zchem's
              variants, as RDKit canonical SMILES, against Dimorphite's with
@@ -54,6 +56,8 @@ import sys
 import tempfile
 
 from rdkit import Chem, RDLogger
+
+from compare_rdkit import cage_inputs
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -493,6 +497,13 @@ def main():
 
     mols = read_input(args.smiles, args.max_heavy)
     print(f"{len(mols)} organic molecules with at most {args.max_heavy} heavy atoms")
+    # Where zchem drops the marks on the bridgeheads of an achiral cage
+    # ("Cage bridgeheads" in docs/rdkit-differences.md), both sides get the
+    # molecule without them.
+    cages = cage_inputs(args.zchem, [s for s, _ in mols], ["--smiles-dialect", "rdkit"])
+    for i, variant in cages.items():
+        mols[i] = (Chem.MolToSmiles(variant), mols[i][1])
+    print(f"{len(cages)} cage inputs, given to both sides without their bridgehead marks")
     parts = set(args.parts.split(","))
     if "protonation" in parts:
         compare_protonation(args, mols)

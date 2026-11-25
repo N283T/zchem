@@ -22,7 +22,12 @@ wedge bonds. The block has to carry the whole molecule, stereo included:
     ..reader    of those, the ones where zchem reads RDKit's depiction of the
                 SMILES as a different molecule than the SMILES itself: the
                 toolkits disagree about the input, whatever the drawing
-    ..other     of those, the ones none of the three explains
+    ..cage      of those, the ones whose InChI is that of the SMILES without
+                the marks on the bridgeheads of an achiral cage, which zchem
+                drops ("Cage bridgeheads" in docs/rdkit-differences.md), but
+                for a double bond on the cage the drawing gives a
+                configuration
+    ..other     of those, the ones none of the four explains
   flagged       molecules for which zchem reported stereo it could not draw
   no_inchi      molecules without a reference InChI (not compared)
 
@@ -57,6 +62,8 @@ from pathlib import Path
 import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -171,6 +178,7 @@ CHECKS = (
     "rdkit_inchi_flagged",
     "rdkit_inchi_rdkit_too",
     "rdkit_inchi_reader",
+    "rdkit_inchi_cage",
     "rdkit_inchi_other",
     "flagged",
     "no_inchi",
@@ -277,6 +285,12 @@ def main() -> None:
     for i, ref_inchi, got, stereo_only, own_block in mismatches:
         rdkit_too = own_block is not None and inchi(Chem.MolFromMolBlock(own_block)) != ref_inchi
         reader = own_block is not None and z_control.get(i) != z_canon[i]
+        # With the bridgehead marks gone a double bond on the cage has no
+        # stereo for zchem, and the InChI library reads a configuration from
+        # the drawing instead (ZQH in "Cage bridgeheads").
+        cage = got is not None and any(
+            inchi(v) in (got, re.sub(r"/b[^/]*", "", got)) for v in cage_variants(Chem.MolFromSmiles(smiles[i]))
+        )
         why = [
             name
             for name, hit in (
@@ -284,10 +298,11 @@ def main() -> None:
                 ("flagged", i in flagged),
                 ("rdkit_too", rdkit_too),
                 ("reader", reader),
+                ("cage", cage),
             )
             if hit
         ]
-        unexplained = not (i in flagged or rdkit_too or reader)
+        unexplained = not (i in flagged or rdkit_too or reader or cage)
         fail(
             "rdkit_inchi",
             f"{i}\t{smiles[i]}\t{ref_inchi}\t{got}\t{','.join(why)}\t{'other' if unexplained else ''}",
@@ -296,6 +311,7 @@ def main() -> None:
         stats["rdkit_inchi_flagged"] += i in flagged
         stats["rdkit_inchi_rdkit_too"] += rdkit_too
         stats["rdkit_inchi_reader"] += reader
+        stats["rdkit_inchi_cage"] += cage
         stats["rdkit_inchi_other"] += unexplained
 
     for name, lines in rows.items():

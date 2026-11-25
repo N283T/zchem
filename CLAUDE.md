@@ -725,7 +725,10 @@ by its canonical SMILES. `zrej`, both `new` and the `rdkit` of `inchi`
 must equal `lonepair` for both on the OpenEye set: without the option, the
 only misread strings are the ones with a digit on a lone-pair centre. On the
 CACTVS set ten strings differ in either dialect (see
-`docs/rdkit-differences.md`).
+`docs/rdkit-differences.md`). `cage` (408 strings on the OpenEye set) are
+strings zchem reads without the marks on the bridgeheads of an achiral
+cage; RDKit's molecule without them is the reference for those ("Cage
+bridgeheads").
 
 `compare_descriptors.py` lists mismatches per descriptor and for fingerprints.
 On organic molecules everything except the stereocentre counts must agree;
@@ -738,7 +741,12 @@ that `fp_bits` lists (9 on the CCD), plus one polyoxovanadate for `fp_rdkit`.
 `fp_atompair_chiral` 31, `fp_torsion_chiral` 32 on the CCD) may only add
 three-coordinate centres with a ring-closure digit and molecules whose stereo
 marks differ (`specified_stereocenters`); see "Fingerprints with chirality"
-in `docs/rdkit-differences.md`.
+in `docs/rdkit-differences.md`. The `cage` column counts inputs whose cage
+bridgehead marks zchem drops ("Cage bridgeheads"; 136 on the CCD) where
+RDKit agrees once given the input without them, atoms in the same order:
+`specified_stereocenters` 136, `stereocenters` 87,
+`unspecified_stereocenters` 113, `fp_chiral*` 114, `fp_atompair_chiral`
+and `fp_torsion_chiral` 136; every other column 0.
 
 The columns appended later (ring kinds, topological indices, QED, Labute ASA,
 the VSA families) are compared with a tolerance of the printed four decimals
@@ -750,12 +758,15 @@ uv run scripts/compare_descriptor_list.py work/ccd_openeye.smi
 
 All 217 descriptors of `CalcMolDescriptors` on ordinary organic molecules
 (H, B, C, N, O, F, Si, P, S, Cl, Br, I, at most 70 heavy atoms; 47,892 of the
-CCD), relative tolerance 1e-6. Only these may list molecules: `SPS` (about
-1.6%: RDKit's new stereo perception counts ring and bridgehead centres),
-`RingCount` and the ring-kind counts, `fr_bicyclic` (macrocycles and cages),
-`NumAtomStereoCenters` and `NumUnspecifiedAtomStereoCenters` (the
-three-coordinate phosphorus cases of "Stereocentre counts"). See "RDKit's descriptor list" in
-`docs/rdkit-differences.md`.
+CCD), relative tolerance 1e-6. Only these may list molecules: `SPS` (839,
+1.75%: RDKit's new stereo perception counts ring and bridgehead centres;
+87 of them `differ_on_cage`), `RingCount` and the ring-kind counts,
+`fr_bicyclic` (macrocycles and cages), `NumAtomStereoCenters` and
+`NumUnspecifiedAtomStereoCenters` (3 each: the three-coordinate phosphorus
+cases of "Stereocentre counts"). The `cage` column (87 and 112, SPS 1)
+counts inputs whose cage bridgehead marks zchem drops and where RDKit
+agrees once given the input without them ("Cage bridgeheads"). See
+"RDKit's descriptor list" in `docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/compare_scaffold.py work/ccd_openeye.smi
@@ -764,9 +775,12 @@ uv run scripts/compare_scaffold.py work/ccd_openeye.smi
 Compares RDKit-canonical SMILES of the Murcko and generic scaffolds. The
 mismatches that remain are metal complexes (dative bonds placed differently,
 so the metal is or is not in a ring) and one bicyclic pseudo-asymmetric ring
-carbon; see `docs/rdkit-differences.md`. RDKit 2026.09.2's own
-`MurckoDecompose` raises, so the script runs RDKit 2025.9.1 in a child
-process for the oracle.
+carbon (26 Murcko, 15 generic); see `docs/rdkit-differences.md`. `cage`
+(175 Murcko scaffolds, 0 generic) are scaffolds that differ only by the
+marks on the bridgeheads of an achiral cage, which zchem drops and RDKit
+keeps, also where the cage of the whole molecule was chiral ("Cage
+bridgeheads"). RDKit 2026.09.2's own `MurckoDecompose` raises, so the
+script runs RDKit 2025.9.1 in a child process for the oracle.
 
 ```bash
 zig build -Doptimize=ReleaseSafe
@@ -823,7 +837,13 @@ macrocycles whose ring shingles RDKit writes from the input's `/` and `\`
 (a double bond in a five-membered ring gains a mark in the macrocycle's
 fragment) and one
 cyclodextrin whose ring set differs; see "Layered, ErG, 2D pharmacophore and MinHash
-fingerprints" in `docs/rdkit-differences.md`.
+fingerprints" in `docs/rdkit-differences.md`. The `cage` column (129 for
+`mhfp` and `secfp`, 0 elsewhere) counts inputs whose cage bridgehead marks
+zchem drops, where RDKit given the input without them agrees ("Cage
+bridgeheads"). `compare_fingerprints_extra.py` has the same column: 129
+for `map4*`, 112 `morgan_chiral_nobondtypes`, 122
+`atompair_from_ignore_chiral`, 105 `torsion_from_ignore_chiral`; their
+`differ` is 0 except `mqn` (6).
 
 ```bash
 uv run scripts/compare_features.py work/ccd_openeye.smi
@@ -832,7 +852,9 @@ uv run scripts/compare_features.py work/ccd_openeye.smi
 Organic molecules only (up to 70 heavy atoms, no metals), about four minutes.
 `features` and every `self_*` line (random atom order, ids mapped back) must
 stay at 0. `sa_score` is 3 (stereocentre counts: three small phosphorus
-compounds) and `rules` 46 (all Muegge's ring
+compounds), `sa_score_cage` 87 (inputs whose cage bridgehead marks zchem
+drops: RDKit's score of the input without them agrees, see "Cage
+bridgeheads") and `rules` 46 (all Muegge's ring
 limit: RDKit's `CalcNumRings` is the symmetrized SSSR); see "Chemical
 features, drug-likeness rules and the SA score" in
 `docs/rdkit-differences.md`.
@@ -855,7 +877,8 @@ uv run scripts/compare_substruct.py work/ccd_openeye.smi --smiles-as-smarts 1500
 ```
 
 Pattern parsing must agree, and the two molecule-as-pattern runs must report
-no mismatch. The first run's mismatches must all be ring-perception cases
+no mismatch (RDKit is given the `cage targets`, and with `--smiles-queries`
+the `cage queries`, without the cage bridgehead marks zchem drops). The first run's mismatches must all be ring-perception cases
 listed in `docs/rdkit-differences.md` (macrocycles with many equivalent
 rings, placement of dative bonds).
 
@@ -905,7 +928,9 @@ uv run scripts/compare_cip.py work/ccd_openeye.smi --ccd ~/pdb/data/monomers/com
 must stay at 0, and so must `order_dependent` (the same molecule in shuffled
 atom orders, zchem against itself) and, on the CCD, `not_read_back`
 (shuffled SMILES zchem cannot read again: a writer or reader fault, seen
-with aromatic `*` in fused rings). The CACTVS SMILES
+with aromatic `*` in fused rings). `rdkit_only` must stay at 0 too:
+`rdkit_only_cage` (276 units, 136 molecules on the OpenEye set) are the
+cage bridgehead marks zchem drops ("Cage bridgeheads"). The CACTVS SMILES
 (`extract_ccd_smiles.py FILE CACTVS`) are the better test of rules 3 to 5:
 OpenEye writes no mark on pseudo-asymmetric centres. The CCD has next to
 nothing that makes descriptors depend on the atom order; for that, run the
@@ -943,7 +968,9 @@ uv run scripts/compare_depict.py work/ccd_openeye.smi
 ```
 
 SMILES, 2D layout, Molfile and back. `layout_fail` and `rdkit_inchi_other`
-must stay at 0, and `zchem` must equal `flagged` (centres no wedge can
+must stay at 0 (`rdkit_inchi_cage`, 136, are the cage bridgehead marks
+zchem drops; one of them, an alkylidene adamantane, gets a double-bond
+configuration from the drawing as ZQH in "Cage bridgeheads"), and `zchem` must equal `flagged` (centres no wedge can
 show, reported on standard error). The geometry counts are a quality
 measure, not a pass mark.
 
@@ -1237,12 +1264,18 @@ uv run scripts/compare_rgroups.py work/ccd_openeye.smi --groups 300 --limit-subs
 ```
 
 Core replacement, R-group decomposition, MMPA and resonance against RDKit
-on organic CCD molecules (about eight minutes). Every `self` must stay at
+on organic CCD molecules (about eight minutes); the `cage inputs` (129) are
+given to both toolkits without the cage bridgehead marks zchem drops, and
+`core_cage`/`sidechains_cage` count results that differ from RDKit's only
+by such marks (0). Every `self` must stay at
 0 except resonance (1: a charged fused ring written in the Kekulé form found
 first). replace: `core_nolabel`, `delete`, `subst_all`, `subst` 0;
 `subst*_stereo` are RDKit's inverted centres (`*_wrong` only methoxy cases
 where RDKit's reaction disagrees too); `core`/`sidechains` only label
-numbers. rgd: `unmatched` and `rgroups` 0; `rows` (18 of 300) are RDKit
+numbers (`core` changes between runs of the same binary, 0 or 4, and both
+move with the sample of groups, which zchem's scaffolds decide: 203 and
+`sidechains_nolabel` 8, nitro groups whose charged dummy RDKit places on
+another atom). rgd: `unmatched` and `rgroups` 0; `rows` (18 of 300) are RDKit
 tie breaks by match order and core double-bond stereo. mmpa: everything
 in `pairs` must be `rd_dedup` (RDKit merges results by a hash) or `stereo`
 (P/S marks). resonance: `only_rd` 0; `only_z` diazo compounds and other
@@ -1326,8 +1359,9 @@ SMILES and abbreviation parts; about ten minutes). Every `*_zfail`,
 at 0, and so must `differ` for `smarts`, every `adjust[...]` line and
 `tautomer`. `mol_smarts` may only list `direction` (a single bond written
 `/` reads back as single or aromatic), `abbreviations` only `*_lonepair`
-(the input reading difference of `compare_rdkit.py`) and `linkers_rd_error`
-(RDKit's own invariant checks fail); see "Writers, query adjustment and
+(the input reading difference of `compare_rdkit.py`), `*_cage` (36 each:
+the cage bridgehead marks zchem drops, RDKit given the input without them
+agrees) and `linkers_rd_error` (RDKit's own invariant checks fail); see "Writers, query adjustment and
 abbreviations" in `docs/rdkit-differences.md`.
 
 ```bash
@@ -1339,6 +1373,9 @@ Protonation states against Dimorphite-DL 2.1.0 (three pH windows), SELFIES
 against selfies 2.2.0 and DeepSMILES against deepsmiles 1.0.1, on the
 organic CCD molecules (about eight minutes with every molecule for the
 protonation part; the default `--protonation-sample 10000` takes two).
+The `cage inputs` (134) go to both sides without the cage bridgehead marks
+zchem drops ("Cage bridgeheads"); without that SELFIES (a) and (b) and
+every protonation window would list them.
 Protonation (whole set): `differ` is 906/905/905, of which 900 per window
 are `rdkit_stereo_hydrogen`; the five or six others are the atom-order ties
 listed in the document, and a new one needs a look. `order` must stay at 0. SELFIES: (a) and (c)

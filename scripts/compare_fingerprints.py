@@ -32,7 +32,11 @@ Per fingerprint, the number of molecules whose result differs:
   `DataStructs` on Morgan bits and counts, within 1e-9, of each molecule
   against the first one.
 
-Mismatches are written to `OUT/STEM.NAME.tsv`.
+Mismatches are written to `OUT/STEM.NAME.tsv`. A molecule whose marks on
+the bridgeheads of an achiral cage zchem drops ("Cage bridgeheads" in
+docs/rdkit-differences.md; `compare_rdkit.cage_inputs`) is given to RDKit
+again without those marks; a difference that goes away then is counted in
+the `cage` column (`OUT/STEM.NAME.cage.tsv`) instead.
 
 Usage:
     uv run scripts/compare_fingerprints.py FILE.smi [--limit N]
@@ -55,6 +59,8 @@ from rdkit import Chem, DataStructs, RDConfig, RDLogger
 from rdkit.Chem import ChemicalFeatures, rdFingerprintGenerator, rdMHFPFingerprint, rdReducedGraphs
 from rdkit.Chem.Pharm2D import Generate, Gobbi_Pharm2D
 from rdkit.Chem.Pharm2D.SigFactory import SigFactory
+
+from compare_rdkit import cage_inputs
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -359,20 +365,26 @@ def main() -> None:
     print(f"{len(smiles)} molecules", flush=True)
     args.out.mkdir(parents=True, exist_ok=True)
 
-    def report(name: str, total: int, bad: list[tuple]) -> None:
-        print(f"{name:20s} {total:8d} {len(bad):8d}", flush=True)
-        path = args.out / f"{args.file.stem}.{name}.tsv"
-        with path.open("w") as fh:
-            for row in bad:
-                fh.write("\t".join(str(x) for x in row) + "\n")
+    cages = {i: Chem.MolToSmiles(m) for i, m in cage_inputs(args.zchem, smiles, DIALECT).items()}
+    print(f"{len(cages)} cage inputs (marks on locked bridgeheads zchem drops)", flush=True)
 
-    print(f"{'fingerprint':20s} {'compared':>8s} {'differ':>8s}")
+    def report(name: str, total: int, bad: list[tuple], cage: list[tuple] | None = None) -> None:
+        cage = cage or []
+        print(f"{name:20s} {total:8d} {len(bad):8d} {len(cage):6d}", flush=True)
+        for suffix, rows in (("", bad), (".cage", cage)):
+            path = args.out / f"{args.file.stem}.{name}{suffix}.tsv"
+            with path.open("w") as fh:
+                for row in rows:
+                    fh.write("\t".join(str(x) for x in row) + "\n")
+
+    print(f"{'fingerprint':20s} {'compared':>8s} {'differ':>8s} {'cage':>6s}")
     for name in only:
         if name == "sim":
             compare_similarity(args.zchem, smiles, mols, report)
             continue
         zargs, parse, _, equal = FINGERPRINTS[name]
         bad = []
+        cage = []
         rd_errors = 0
         # In chunks: a MinHash is 2048 numbers per molecule.
         step = 2000
@@ -381,19 +393,24 @@ def main() -> None:
                 chunk = smiles[begin : begin + step]
                 out = run_zchem(args.zchem, zargs, chunk)
                 results = pool.map(functools.partial(rdkit_value, name), chunk, chunksize=32)
-                for smi, expected, text in zip(chunk, results, out):
+                for i, smi, expected, text in zip(range(begin, begin + step), chunk, results, out):
                     if expected is None:
                         # Counted, not compared.
                         rd_errors += 1
                         continue
                     got = parse(text) if text or name != "erg" else None
                     ok = got is not None and (equal(got, expected) if equal else got == expected)
+                    if not ok and i in cages and got is not None:
+                        again = rdkit_value(name, cages[i])
+                        if again is not None and (equal(got, again) if equal else got == again):
+                            cage.append((smi, text, ""))
+                            continue
                     if not ok:
                         if name == "mhfp":
                             # The positions that differ, not 2048 numbers.
                             text = ",".join(str(i) for i, (x, y) in enumerate(zip(got or [], expected)) if x != y)
                         bad.append((smi, text, "" if name == "mhfp" else expected))
-        report(name, len(smiles) - rd_errors, bad)
+        report(name, len(smiles) - rd_errors, bad, cage)
         if rd_errors:
             print(f"{'':20s} RDKit failed on {rd_errors}")
 

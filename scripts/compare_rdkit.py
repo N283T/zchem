@@ -36,6 +36,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -89,10 +91,11 @@ def _bicycle_bridgeheads(ring1: tuple[int, ...], ring2: tuple[int, ...]) -> tupl
     return ring1[k[0]], ring1[(k[0] + s) % n1]
 
 
-def cage_variants(mol: Chem.Mol, limit: int = 4, cx: bool = False) -> list[Chem.Mol]:
+def cage_variants(mol: Chem.Mol, limit: int = 4, cx: bool = False, keep_order: bool = False) -> list[Chem.Mol]:
     """The molecule without the marks on locked bridgeheads, for every subset
     of the ring systems that have such marks. With `cx`, the variants keep
-    the stereo groups (written and read as CXSMILES)."""
+    the stereo groups (written and read as CXSMILES); with `keep_order`, the
+    atoms keep their order (some of RDKit's results depend on it)."""
     rings = [r for r in mol.GetRingInfo().AtomRings() if len(r) <= 8]
     marked = {a.GetIdx() for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED}
     systems: list[dict[str, set[int]]] = []
@@ -123,15 +126,93 @@ def cage_variants(mol: Chem.Mol, limit: int = 4, cx: bool = False) -> list[Chem.
                     variant.GetAtomWithIdx(idx).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
         # Only the groups: written wedges or coordinates would bring the
         # marks back on reading.
+        params = Chem.SmilesWriteParams()
+        params.canonical = not keep_order
         text = (
-            Chem.MolToCXSmiles(variant, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ENHANCEDSTEREO)
+            Chem.MolToCXSmiles(variant, params, Chem.CXSmilesFields.CX_ENHANCEDSTEREO)
             if cx
-            else Chem.MolToSmiles(variant)
+            else Chem.MolToSmiles(variant, params)
         )
         again = Chem.MolFromSmiles(text)
+        if again is not None and keep_order:
+            # Atom k of `again` is atom written[k] of the input.
+            written = json.loads(variant.GetProp("_smilesAtomOutputOrder"))
+            back = [0] * len(written)
+            for k, idx in enumerate(written):
+                back[idx] = k
+            again = Chem.RenumberAtoms(again, back)
         if again is not None:
             out.append(again)
     return out
+
+
+def _cage_matches(zchem: str, smiles: list[str], extra: list[str] | None) -> dict[int, Chem.Mol]:
+    """index -> the `cage_variants` molecule (atoms in the input's order)
+    whose canonical SMILES is that of zchem's reading of the input."""
+    z_out = run_zchem(zchem, smiles, extra or [])
+    out: dict[int, Chem.Mol] = {}
+    for i, (smi, zc) in enumerate(zip(smiles, z_out)):
+        if not zc or "@" not in smi:
+            continue
+        mol = Chem.MolFromSmiles(smi)
+        back = Chem.MolFromSmiles(zc)
+        if mol is None or back is None:
+            continue
+        got = Chem.MolToSmiles(back)
+        if Chem.MolToSmiles(mol) == got:
+            continue
+        for variant in cage_variants(mol, keep_order=True):
+            if Chem.MolToSmiles(variant) == got:
+                out[i] = variant
+                break
+    return out
+
+
+_ATOM_TOKEN = re.compile(r"\[[^\]]*\]|Br|Cl|[BCNOPSFIbcnops*]")
+_BARE = re.compile(r"\[(Br|Cl|[BCNOPSFIbcnops])H?\d?\]")
+
+
+def cage_input_texts(zchem: str, smiles: list[str], extra: list[str] | None = None) -> dict[int, str]:
+    """The inputs zchem reads without the marks on the bridgeheads of an
+    achiral cage: index -> the input SMILES with those marks removed, every
+    atom in its place (RDKit's chiral fingerprints and stereocentre counts
+    depend on the atom order, and a renumbered molecule keeps stale stereo
+    flags). A comparison gives RDKit this text to tell the class ("Cage
+    bridgeheads" in docs/rdkit-differences.md) from a real difference."""
+    out: dict[int, str] = {}
+    for i, variant in _cage_matches(zchem, smiles, extra).items():
+        mol = Chem.MolFromSmiles(smiles[i])
+        cleared = {
+            a.GetIdx()
+            for a in mol.GetAtoms()
+            if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+            and variant.GetAtomWithIdx(a.GetIdx()).GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED
+        }
+        target = Chem.MolToSmiles(variant)
+        # Without brackets where that reads as the same molecule: a bracket
+        # atom keeps its hydrogens explicit, and some of RDKit's writers then
+        # write it in brackets again (the MAP4 reference's shingles).
+        for bare in (True, False):
+            parts: list[str] = []
+            last = 0
+            for k, m in enumerate(_ATOM_TOKEN.finditer(smiles[i])):
+                if k in cleared:
+                    token = m.group().replace("@", "")
+                    if bare and (plain := _BARE.fullmatch(token)):
+                        token = plain.group(1)
+                    parts.append(smiles[i][last : m.start()] + token)
+                    last = m.end()
+            text = "".join(parts) + smiles[i][last:]
+            again = Chem.MolFromSmiles(text)
+            if again is not None and Chem.MolToSmiles(again) == target:
+                out[i] = text
+                break
+    return out
+
+
+def cage_inputs(zchem: str, smiles: list[str], extra: list[str] | None = None) -> dict[int, Chem.Mol]:
+    """`cage_input_texts` read by RDKit."""
+    return {i: Chem.MolFromSmiles(t) for i, t in cage_input_texts(zchem, smiles, extra).items()}
 
 
 def read_smiles(path: Path, limit: int | None) -> list[str]:

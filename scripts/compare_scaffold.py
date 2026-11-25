@@ -20,7 +20,12 @@ are computed by a child process that runs RDKit 2025.9.1 (same algorithm),
 and read back and canonicalized with the main RDKit.
 
 It prints the number of molecules that differ and writes them to
-`OUT/STEM.ITEM.tsv` as `SMILES<TAB>zchem<TAB>RDKit`.
+`OUT/STEM.ITEM.tsv` as `SMILES<TAB>zchem<TAB>RDKit`. A scaffold that differs
+only by marks on the bridgeheads of an achiral cage, which zchem drops
+("Cage bridgeheads" in docs/rdkit-differences.md; RDKit's scaffold without
+them, `compare_rdkit.cage_variants`, is zchem's), is counted as `cage`
+(`OUT/STEM.ITEM.cage.tsv`): also when the input's cage is chiral and only
+the scaffold, its substituents cut off, is not.
 
 Usage:
     uv run scripts/compare_scaffold.py FILE.smi [--limit N] [--zchem PATH]
@@ -37,6 +42,8 @@ from pathlib import Path
 
 from rdkit import Chem, RDLogger
 from rdkit.Chem.Scaffolds import MurckoScaffold
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -166,6 +173,7 @@ def main() -> None:
     }
 
     mismatches: dict[str, list[str]] = {name: [] for name in zchem_out}
+    cage: dict[str, list[str]] = {name: [] for name in zchem_out}
     skipped = 0
     compared = 0
     for i, smi in enumerate(smiles):
@@ -180,16 +188,19 @@ def main() -> None:
                 continue
             got = canonical(zchem_out[name][i])
             if got != want:
-                mismatches[name].append(f"{smi}\t{got}\t{want}")
+                mol = Chem.MolFromSmiles(want)
+                only_cage = mol is not None and any(canonical(Chem.MolToSmiles(v)) == got for v in cage_variants(mol))
+                (cage if only_cage else mismatches)[name].append(f"{smi}\t{got}\t{want}")
 
     args.out.mkdir(parents=True, exist_ok=True)
     print(f"file       {args.file}")
     print(f"molecules  {len(smiles)}")
     print(f"compared   {compared}  (parsed by RDKit; {skipped} not)")
-    print("mismatches")
+    print(f"mismatches {'':19s}{'differ':>7s}{'cage':>6s}")
     for name, rows in mismatches.items():
         (args.out / f"{args.file.stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
-        print(f"  {name:28s}{len(rows):7d}")
+        (args.out / f"{args.file.stem}.{name}.cage.tsv").write_text("".join(r + "\n" for r in cage[name]))
+        print(f"  {name:28s}{len(rows):7d}{len(cage[name]):6d}")
     print(f"details    {args.out}/{args.file.stem}.*.tsv")
 
 

@@ -25,6 +25,14 @@ queries instead, the way RDKit uses a molecule as a pattern. With
 `--smiles-as-smarts N` their SMILES are read as SMARTS by both toolkits,
 which exercises stereo in patterns when combined with `--chirality`.
 
+A molecule zchem reads without the marks on the bridgeheads of an achiral
+cage ("Cage bridgeheads" in docs/rdkit-differences.md;
+`compare_rdkit.cage_input_texts`) is given to RDKit without them too: with
+`--chirality` a marked query atom would otherwise find a mark in RDKit's
+molecule that zchem's does not have. Their number is printed as `cage
+targets`; with `--smiles-queries` the same holds for the queries (`cage
+queries`).
+
 Usage:
     uv run scripts/compare_substruct.py FILE.smi [--mols N] [--seed S]
         [--chirality] [--smiles-queries N | --smiles-as-smarts N]
@@ -47,6 +55,8 @@ from pathlib import Path
 
 from rdkit import Chem, RDConfig, RDLogger, rdBase
 from rdkit.Chem import BRICS, MACCSkeys, Recap
+
+from compare_rdkit import cage_input_texts
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -291,8 +301,17 @@ def main() -> int:
     z_ok, z_rows = run_zchem(args.zchem, texts, smiles, extra)
 
     r_ok = [parse_query(t, as_smiles) is not None for t in texts]
-    with multiprocessing.Pool(args.jobs, _init_worker, (texts, as_smiles, args.chirality, args.max_matches)) as pool:
-        r_rows = pool.map(_rdkit_row, smiles, chunksize=16)
+    cages = cage_input_texts(args.zchem, smiles)
+    print(f"cage targets: {len(cages)} (RDKit given them without the bridgehead marks zchem drops)", file=sys.stderr)
+    r_targets = [cages.get(i, s) for i, s in enumerate(smiles)]
+    # A molecule used as a query is read like any other.
+    r_texts = texts
+    if as_smiles:
+        cage_queries = cage_input_texts(args.zchem, texts)
+        print(f"cage queries: {len(cage_queries)}", file=sys.stderr)
+        r_texts = [cage_queries.get(i, t) for i, t in enumerate(texts)]
+    with multiprocessing.Pool(args.jobs, _init_worker, (r_texts, as_smiles, args.chirality, args.max_matches)) as pool:
+        r_rows = pool.map(_rdkit_row, r_targets, chunksize=16)
 
     stats: Counter[str] = Counter()
     pattern_parse: list[tuple[str, Pattern]] = []

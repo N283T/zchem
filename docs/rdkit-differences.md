@@ -377,11 +377,38 @@ Consequences:
   absolute; with an OR or AND group the marks stay), `compare_inchi.py`
   `cage` (134) and `only_rdkit_cage` (44 components whose stored InChI,
   computed from the model, keeps the bridgeheads), `compare_cip.py`
-  `rdkit_only` (276 units). Every molecule so counted was checked
+  `rdkit_only_cage` (276 units; `rdkit_only` 0). Every molecule so counted was checked
   independently: some automorphism of the constitution keeps every other
   mark and inverts all the dropped ones together, so the dropped marks say
   nothing in RDKit's and InChI's own model either once they are taken
   as one cage.
+- Every other comparison that sees stereo marks either gives RDKit (or the
+  other tool) the input without those marks, or counts the results that
+  agree with it in a `cage` column. `compare_rdkit.cage_input_texts` writes
+  that input from the original text with the marks taken out, every atom
+  in its place: RDKit's chiral fingerprints and legacy stereocentre counts
+  depend on the atom order, and a renumbered molecule keeps stale stereo
+  flags. On the OpenEye set: `compare_descriptor_list.py` `cage` (87
+  `NumAtomStereoCenters`, 112 `NumUnspecifiedAtomStereoCenters`, 1 `SPS`;
+  see "RDKit's descriptor list" for the 87 `SPS` that stay), the
+  `compare_descriptors.py` stereocentre and chiral fingerprint columns (see
+  "Fingerprints with chirality"), `compare_features.py` `sa_score_cage`
+  (87), `compare_scaffold.py` `cage` (175 Murcko scaffolds),
+  `compare_fingerprints.py` `cage` (129 MHFP and SECFP),
+  `compare_fingerprints_extra.py` `cage` (MAP4 129, chiral Morgan 112,
+  chiral atom pairs 122 and torsions 105 with atom subsets),
+  `compare_writers.py` `abbrev_cage` and `linkers_cage` (36 each),
+  `compare_smiles_dialect.py` `cage` (408 strings), `compare_depict.py`
+  `rdkit_inchi_cage` (136). `compare_rgroups.py`, `compare_substruct.py`
+  (with `--chirality`) and `compare_protonation_selfies.py` give both
+  sides the molecule without the marks. Informational only: in the CCD
+  part of `compare_cip.py` the components whose descriptor counts match the
+  atom tables go from 45,473 to 45,370 (the tables label the bridgeheads),
+  and the systematic names from 10,638 to 10,634 (ACDLabs) and 17,337 to
+  17,250 (OpenEye) of the names with as many descriptors as the SMILES
+  has marks; `compare_property_models.py` `sps` goes from 70 to 80 of 5,000
+  (RDKit's `SPS`, as above), and the Boettcher classes shift between `rank`
+  and `s+rank` for seven molecules with the same totals.
 - `compare_standardize.py` leaves out molecules whose plain round trip
   already differs, so these now drop out of it: 49,094 CCD molecules
   compared instead of 49,230, 36,561 salts instead of 36,726. Tautomer
@@ -587,6 +614,12 @@ printed four decimals.
   (`N[C@H]1C[C@H]3C[C@H](C3)C1`). The two bridges are equivalent, so zchem
   takes the mark for meaningless. This is a difference of stereo perception
   rather than of scaffolds, and is not specific to them.
+- The marks on the bridgeheads of an achiral cage (see "Cage
+  bridgeheads"): RDKit keeps them in the scaffold, zchem drops them, both
+  where the input's cage is achiral and where only the scaffold's is (the
+  substituent that made the cage chiral is cut off). `compare_scaffold.py`
+  counts these as `cage` (175 Murcko scaffolds, none generic: the generic
+  scaffold has no marks): RDKit's scaffold without those marks is zchem's.
 
 `topological.zig` implements `BalabanJ`, `BertzCT`, `Chi0` to `Chi4` (all
 three forms), `HallKierAlpha`, `Kappa1` to `3`, `Phi`, `Ipc` and `AvgIpc`
@@ -632,10 +665,10 @@ Chemical Component Dictionary (`scripts/compare_cip.py`) there is no stereo
 unit where one toolkit finds a descriptor and the other finds a different one
 or none for a reason that lies in the sequence rules.
 
-| SMILES of the CCD | molecules | same | different | both unknown | zchem only | RDKit only |
-|---|---|---|---|---|---|---|
-| OpenEye | 49,268 | 85,757 | 31 | 79 | 11 | 276 |
-| CACTVS | 49,154 | 86,448 | 323 | 2 | 16 | 6 |
+| SMILES of the CCD | molecules | same | different | both unknown | zchem only | RDKit only | RDKit only, cage |
+|---|---|---|---|---|---|---|---|
+| OpenEye | 49,268 | 85,757 | 31 | 79 | 7 | 0 | 276 |
+| CACTVS | 49,154 | 86,448 | 323 | 2 | 16 | 6 | |
 
 The CACTVS set is the stronger test: it marks pseudo-asymmetric centres
 (921 `r`/`s` descriptors), which OpenEye leaves unmarked. Every entry under
@@ -656,8 +689,9 @@ CIP: phosphorus centres such as `[P@](=O)([O-])`. The multiple bonds of the
 centre itself are not expanded into duplicate atoms (in RDKit and in Centres
 alike), which leaves `=O` and `O-` the same ligand. "zchem only" and "RDKit
 only" are marks one toolkit keeps and the other drops (nitrogen bound to a
-metal, cage atoms; see "Stereocentre counts"). The 276 "RDKit only" units
-(136 molecules) are bridgeheads of achiral cages whose marks zchem drops
+metal, cage atoms; see "Stereocentre counts"). The script counts apart, as
+`rdkit_only_cage`, 276 units (136 molecules) that are bridgeheads of achiral
+cages whose marks zchem drops; `rdkit_only` itself is 0
 (see "Cage bridgeheads"): RDKit labels the bridgeheads of a tropane
 `(1R,5S)` whether or not the 3-position is given; zchem keeps the marks,
 and so labels them, only when the rest of the molecule needs them.
@@ -802,14 +836,22 @@ and the fingerprints use it (`MorganOptions.include_chirality`,
 cannot agree where the marks differ.
 
 On the 49,268 CCD molecules the Morgan fingerprint with chirality (bits and
-counts) differs for 36: the 9 metal complexes above, 23 molecules with a
+counts) differs for 32: the 9 metal complexes above, 23 molecules with a
 three-coordinate N, S+, Se+ or As centre that carries a ring-closure digit,
 which RDKit reads with the opposite configuration (see "Lone-pair
 stereocentres with a ring-closure digit"; with `--smiles-dialect rdkit` all
 23 agree). The atom pairs
 with chirality differ for 31 (28 ring-closure readings, 3 metal complexes
 with different marks on nitrogen) and the torsions for 32 (29 and the same
-3). Without these causes the legacy labels agree everywhere. RDKit switches
+3). Without these causes the legacy labels agree everywhere.
+`compare_descriptors.py` counts apart (`cage`) the inputs whose cage
+bridgehead marks zchem drops (see "Cage bridgeheads"): RDKit labels those
+bridgeheads R and S from the marks of its input, and given the input
+without them, atoms in the same order, it agrees with zchem (Morgan 114,
+atom pairs and torsions 136). The atom order matters: RDKit's torsions
+with chirality of an unmarked 5-hydroxy-2-adamantyl amide differ between
+two atom orders of the same SMILES, and zchem's follow RDKit's in each.
+RDKit switches
 to real CIP labels when legacy stereo perception is turned off
 (`Chem.SetUseLegacyStereoPerception(False)`); that mode is not reproduced.
 
@@ -2585,7 +2627,7 @@ organic molecules of the CCD (47,892: H, B, C, N, O, F, Si, P, S, Cl, Br, I,
 at most 70 heavy atoms) with a relative tolerance of 1e-6. 207 of 217 agree
 on every molecule. The rest:
 
-- `SPS` (about 750 molecules, 1.6%). RDKit's `FindMolChiralCenters` is called
+- `SPS` (839 molecules, 1.75%). RDKit's `FindMolChiralCenters` is called
   with `useLegacyImplementation=False`, the new stereo perception, which
   flags ring and bridgehead atoms that are centres only together with
   another atom of the ring (1,4-disubstituted cyclohexanes, the CH and the
@@ -2594,14 +2636,25 @@ on every molecule. The rest:
   RDKit's legacy perception the same function agrees with zchem on all of
   them. Potential stereo double bonds (`FindPotentialStereoBonds`) are found
   from symmetry classes where RDKit compares CIP ranks, and no difference
-  shows.
+  shows. 87 of the 839 (`differ_on_cage`) are inputs whose cage bridgehead
+  marks zchem drops (see "Cage bridgeheads"): RDKit flags those bridgeheads
+  with or without the marks, zchem, which used to count the marks, now
+  gives what it gives for the same molecule written without them (83 of
+  them were new with that change).
 - `RingCount`, `NumAliphaticRings`, `NumAliphaticHeterocycles`,
   `NumHeterocycles`, `NumSaturatedRings`, `NumSaturatedHeterocycles` and
   `fr_bicyclic`: cages and macrocycles whose relevant cycles differ from
   RDKit's symmetrized set, see "Ring counts" (432 + 7 + 7 + 7 + 1 + 1 + 6
   molecules, the same few hundred cages and cyclic peptides).
-- `NumAtomStereoCenters` (7) and `NumUnspecifiedAtomStereoCenters` (3):
-  `[PH2]`, `[P+]` groups and the ring atoms of "Stereocentre counts".
+- `NumAtomStereoCenters` (3) and `NumUnspecifiedAtomStereoCenters` (3):
+  `[PH2]`, `[P+]` groups and the ring atoms of "Stereocentre counts". The
+  script counts apart (`cage`, 87 and 112) the inputs whose cage bridgehead
+  marks zchem drops ("Cage bridgeheads"): RDKit's legacy count depends on
+  the marks in its input (5 centres, 3 of them unspecified, for a
+  5-hydroxy-2-adamantyl amide with two bridgehead marks; 2 and 2 without
+  them, which is zchem's count for both), and RDKit
+  given the input without the marks agrees with zchem on every one. `SPS`
+  has one such molecule too.
 
 Notes on single descriptors:
 
@@ -3862,7 +3915,10 @@ test set 47,889 of 47,892 scores agree to 1e-4 (largest difference 5e-7); the
 remaining 3 differ only in the stereocentre count (`FindMolChiralCenters`
 with `includeUnassigned`, RDKit's legacy perception, as in `descriptors`):
 three small phosphorus compounds such as `[O-][PH2]=O` that RDKit counts as a
-stereocentre and zchem does not (score 0.42 lower in zchem).
+stereocentre and zchem does not (score 0.42 lower in zchem). 87 more
+(`sa_score_cage`) are inputs whose cage bridgehead marks zchem drops (see
+"Cage bridgeheads"): RDKit's legacy stereocentre count, and so its score,
+depends on those marks, and its score of the input without them is zchem's.
 A macrocycle is a ring of the SSSR zchem picked with more than eight atoms.
 
 ### Layered, ErG, 2D pharmacophore and MinHash fingerprints

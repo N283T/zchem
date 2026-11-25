@@ -22,6 +22,10 @@ Columns:
                neighbours, no hydrogen, one ring-closure digit, no multiple
                bond)
     zrej       strings zchem rejects (either dialect)
+    cage       strings zchem reads without the marks on the bridgeheads of
+               an achiral cage ("Cage bridgeheads" in
+               docs/rdkit-differences.md): RDKit's molecule without them
+               (`compare_rdkit.cage_variants`) is the reference for these
 
 and for each of `inchi` and `smiles`:
 
@@ -50,7 +54,7 @@ from pathlib import Path
 
 from rdkit import Chem, RDLogger
 
-from compare_rdkit import lone_pair_variants, read_smiles, run_zchem
+from compare_rdkit import cage_variants, lone_pair_variants, read_smiles, run_zchem
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -108,6 +112,12 @@ def main() -> None:
         stats["affected"] += zd != zr
         back_default = Chem.MolFromSmiles(zd)
         back_rdkit = back_default if zr == zd else Chem.MolFromSmiles(zr)
+        got_rdkit = canonical(back_rdkit)
+        if got_rdkit is not None and got_rdkit != canonical(ref) and "@" in s:
+            cage = next((v for v in cage_variants(ref) if canonical(v) == got_rdkit), None)
+            if cage is not None:
+                stats["cage"] += 1
+                ref = cage
         variants: list[Chem.Mol] | None = None
         for name, judge in judges.items():
             want = judge(ref)
@@ -134,6 +144,7 @@ def main() -> None:
         f"written={len(written)}",
         f"affected={stats['affected']}",
         f"zrej={stats['zrej']}",
+        f"cage={stats['cage']}",
     ]
     for name in judges:
         parts.append(

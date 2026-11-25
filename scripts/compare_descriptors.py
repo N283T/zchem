@@ -20,7 +20,11 @@ For every SMILES both toolkits accept, this compares
   molecule of the file with RDKit's similarity functions.
 
 It prints the number of molecules that differ per item and writes them to
-`OUT/STEM.ITEM.tsv` as `SMILES<TAB>zchem<TAB>RDKit`.
+`OUT/STEM.ITEM.tsv` as `SMILES<TAB>zchem<TAB>RDKit`. A molecule whose marks
+on the bridgeheads of an achiral cage zchem drops ("Cage bridgeheads" in
+docs/rdkit-differences.md; `compare_rdkit.cage_inputs`) is given to RDKit
+again without those marks; a difference that goes away then is counted in
+the `cage` column (`OUT/STEM.ITEM.cage.tsv`) instead.
 
 Usage:
     uv run scripts/compare_descriptors.py FILE.smi [--limit N] [--radius R]
@@ -30,6 +34,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import collections
 import math
 import subprocess
 import sys
@@ -44,6 +49,8 @@ from rdkit.Chem import (
     rdFingerprintGenerator,
     rdMolDescriptors,
 )
+
+from compare_rdkit import cage_inputs
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -258,7 +265,21 @@ def main() -> None:
 
     both = [i for i, m in enumerate(mols) if m is not None and i not in failed]
     mismatches: dict[str, list[str]] = {name: [] for name in [*header[1:], *DERIVED]}
+    cage: dict[str, list[str]] = collections.defaultdict(list)
     rdkit_errors: dict[str, int] = {}
+    cage_mols = cage_inputs(args.zchem, smiles)
+
+    def record(name: str, i: int, row: str, agrees_with) -> None:
+        """A mismatch, or a cage difference when RDKit's value for the input
+        without the dropped marks agrees (`agrees_with(mol)`)."""
+        if i in cage_mols:
+            try:
+                if agrees_with(cage_mols[i]):
+                    cage[name].append(row)
+                    return
+            except Exception:  # noqa: BLE001 - RDKit raises many kinds
+                pass
+        mismatches[name].append(row)
 
     for i in both:
         row = dict(zip(header, desc_lines[i].split("\t")))
@@ -270,11 +291,16 @@ def main() -> None:
                 rdkit_errors[name] = rdkit_errors.get(name, 0) + 1
                 continue
             if not same(name, row[name], expected):
-                mismatches[name].append(f"{smiles[i]}\t{row[name]}\t{expected}")
+                record(
+                    name,
+                    i,
+                    f"{smiles[i]}\t{row[name]}\t{expected}",
+                    lambda m, name=name, row=row: same(name, row[name], RDKIT_DESCRIPTORS[name](m)),
+                )
         for name, (from_row, from_mol) in DERIVED.items():
             got, expected = from_row(row), from_mol(mols[i])
             if got != expected:
-                mismatches[name].append(f"{smiles[i]}\t{got}\t{expected}")
+                record(name, i, f"{smiles[i]}\t{got}\t{expected}", lambda m, got=got, f=from_mol: f(m) == got)
 
     generator = rdFingerprintGenerator.GetMorganGenerator(radius=args.radius, fpSize=args.size)
     fp_names = ("fp_bits", "fp_hex", "fp_counts")
@@ -287,13 +313,28 @@ def main() -> None:
         bit_fps[i], count_fps[i] = bits, counts
         expected = ",".join(str(b) for b in bits.GetOnBits())
         if outputs["bits"][i] != expected:
-            mismatches["fp_bits"].append(f"{smiles[i]}\t{outputs['bits'][i]}\t{expected}")
+            record(
+                "fp_bits",
+                i,
+                f"{smiles[i]}\t{outputs['bits'][i]}\t{expected}",
+                lambda m, i=i: outputs["bits"][i] == ",".join(str(b) for b in generator.GetFingerprint(m).GetOnBits()),
+            )
         expected = DataStructs.BitVectToFPSText(bits)
         if outputs["hex"][i] != expected:
-            mismatches["fp_hex"].append(f"{smiles[i]}\t{outputs['hex'][i]}\t{expected}")
+            record(
+                "fp_hex",
+                i,
+                f"{smiles[i]}\t{outputs['hex'][i]}\t{expected}",
+                lambda m, i=i: outputs["hex"][i] == DataStructs.BitVectToFPSText(generator.GetFingerprint(m)),
+            )
         expected = ",".join(f"{k}:{v}" for k, v in sorted(counts.GetNonzeroElements().items()))
         if outputs["counts"][i] != expected:
-            mismatches["fp_counts"].append(f"{smiles[i]}\t{outputs['counts'][i]}\t{expected}")
+            record(
+                "fp_counts",
+                i,
+                f"{smiles[i]}\t{outputs['counts'][i]}\t{expected}",
+                lambda m, i=i: outputs["counts"][i] == sparse_counts(generator.GetSparseCountFingerprint(m)),
+            )
 
     # The other fingerprint types, with RDKit's default parameters apart from
     # the size.
@@ -379,7 +420,7 @@ def main() -> None:
         for i in both:
             expected = from_mol(mols[i])
             if lines[i] != expected:
-                mismatches[name].append(f"{smiles[i]}\t{lines[i]}\t{expected}")
+                record(name, i, f"{smiles[i]}\t{lines[i]}\t{expected}", lambda m, z=lines[i], f=from_mol: f(m) == z)
 
     # Similarity to the first molecule, as RDKit computes it from its own
     # fingerprints; a fingerprint mismatch therefore shows up here too.
@@ -412,10 +453,12 @@ def main() -> None:
     print(f"file       {args.file}")
     print(f"molecules  {len(smiles)}")
     print(f"compared   {len(both)}  (parsed by both; radius {args.radius}, {args.size} bits)")
-    print("mismatches")
+    print(f"cage       {len(cage_mols)}  (inputs zchem reads without marks on locked bridgeheads)")
+    print(f"mismatches {'':19s}{'differ':>7s}{'cage':>6s}")
     for name, rows in mismatches.items():
         (args.out / f"{args.file.stem}.{name}.tsv").write_text("".join(r + "\n" for r in rows))
-        print(f"  {name:28s}{len(rows):7d}")
+        (args.out / f"{args.file.stem}.{name}.cage.tsv").write_text("".join(r + "\n" for r in cage[name]))
+        print(f"  {name:28s}{len(rows):7d}{len(cage[name]):6d}")
     for name, count in rdkit_errors.items():
         print(f"  (RDKit raised for {count} molecules in {name}; not compared)")
     print(f"details    {args.out}/{args.file.stem}.*.tsv")

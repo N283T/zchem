@@ -34,7 +34,10 @@ adjust   Small molecules of the input are adjusted by zchem (`zchem smarts
          the atom sets must agree.
 abbrev   `zchem abbreviate` (default abbreviations, linkers, labels)
          against CondenseMolAbbreviations and LabelMolAbbreviations, as
-         RDKit canonical CXSMILES and as label lists.
+         RDKit canonical CXSMILES and as label lists. `*_cage` counts
+         inputs whose cage bridgehead marks zchem drops ("Cage
+         bridgeheads" in docs/rdkit-differences.md) where RDKit, given
+         the input without them, gives zchem's result.
 
 Usage:
     uv run scripts/compare_writers.py FILE.smi [--limit N] [--parts LIST]
@@ -56,6 +59,8 @@ from pathlib import Path
 
 from rdkit import Chem, RDConfig, RDLogger, rdBase
 from rdkit.Chem import rdAbbreviations
+
+from compare_rdkit import cage_input_texts
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -453,30 +458,43 @@ def lone_pair_centre(mol: Chem.Mol) -> bool:
     )
 
 
+def rd_condensed(mol: Chem.Mol, defs) -> str | None:
+    """RDKit's condensed molecule as canonical CXSMILES; raises as RDKit does."""
+    condensed = rdAbbreviations.CondenseMolAbbreviations(mol, defs)
+    # RDKit leaves the chiral tag of the atom that became the dummy,
+    # and its writer then drops the dummy's hydrogens; clear it.
+    for a in condensed.GetAtoms():
+        if a.GetAtomicNum() == 0 and a.HasProp("atomLabel"):
+            a.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    return rd_cx_canon(Chem.MolToCXSmiles(condensed))
+
+
+def cage_condensed(text: str, defs) -> str | None:
+    try:
+        return rd_condensed(Chem.MolFromSmiles(text), defs)
+    except RuntimeError:
+        return None
+
+
 def part_abbrev(args, smiles: list[str]) -> None:
     counts: Counter = Counter()
     examples: dict[str, list] = {}
+    cages = cage_input_texts(args.zchem, smiles)
     for name, opts, defs in (
         ("abbrev", [], rdAbbreviations.GetDefaultAbbreviations()),
         ("linkers", ["--linkers"], rdAbbreviations.GetDefaultLinkers()),
     ):
         out = run(args.zchem, ["abbreviate", *opts], smiles)
         labels = run(args.zchem, ["abbreviate", "--label", *opts], smiles)
-        for s, o, lab in zip(smiles, out, labels):
+        for i, (s, o, lab) in enumerate(zip(smiles, out, labels)):
             mol = Chem.MolFromSmiles(s)
             counts[name] += 1
             try:
-                condensed = rdAbbreviations.CondenseMolAbbreviations(mol, defs)
+                rd = rd_condensed(mol, defs)
             except RuntimeError:
                 # RDKit's own invariant checks fail on some linker matches.
                 counts[name + "_rd_error"] += 1
                 continue
-            # RDKit leaves the chiral tag of the atom that became the dummy,
-            # and its writer then drops the dummy's hydrogens; clear it.
-            for a in condensed.GetAtoms():
-                if a.GetAtomicNum() == 0 and a.HasProp("atomLabel"):
-                    a.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
-            rd = rd_cx_canon(Chem.MolToCXSmiles(condensed))
             z = rd_cx_canon(o.split("\t")[0] if o else None)
             if rd is None:
                 counts[name + "_rd_unreadable"] += 1
@@ -484,6 +502,8 @@ def part_abbrev(args, smiles: list[str]) -> None:
                 # RDKit reads the input's lone-pair centres with a digit
                 # the other way round (see compare_rdkit.py).
                 counts[name + "_lonepair"] += 1
+            elif rd != z and i in cages and cage_condensed(cages[i], defs) == z:
+                counts[name + "_cage"] += 1
             elif rd != z:
                 counts[name + "_differ"] += 1
                 examples.setdefault(name + "_differ", []).append(f"{s}: zchem {o} rdkit {rd}")

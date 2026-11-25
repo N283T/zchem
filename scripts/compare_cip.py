@@ -18,6 +18,9 @@ chirality mark, a double bond with a cis/trans mark) falls in one category:
                   about what is stereogenic or how the SMILES reads, not
                   about CIP)
 - rdkit_only      only RDKit has a stereo mark there
+- rdkit_only_cage only RDKit has a stereo mark there, a bridgehead of an
+                  achiral cage whose marks zchem drops ("Cage bridgeheads"
+                  in docs/rdkit-differences.md; `compare_rdkit.cage_inputs`)
 
 Molecules on which RDKit raises (digraph too large, iteration limit) or does
 not return within `--timeout` seconds are counted as `rdkit_error` and left
@@ -79,6 +82,8 @@ from pathlib import Path
 
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdCIPLabeler
+
+from compare_rdkit import cage_inputs
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -597,6 +602,16 @@ def main() -> None:
     skipped = Counter()
     compared = 0
     disagreements: dict[int, dict[str, tuple[str, str]]] = {}
+    # Atoms whose marks zchem drops as those of an achiral cage.
+    cage_atoms: dict[int, set[str]] = {}
+    for i, variant in cage_inputs(str(args.zchem), [smi for smi, _ in records]).items():
+        mol = Chem.MolFromSmiles(records[i][0])
+        cage_atoms[i] = {
+            f"a{a.GetIdx()}"
+            for a in mol.GetAtoms()
+            if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+            and variant.GetAtomWithIdx(a.GetIdx()).GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED
+        }
     for i, ((smi, name), z, result) in enumerate(zip(records, zchem, results)):
         if z is None or result is None:
             skipped["zchem_fail" if z is None else "rdkit_fail"] += 1
@@ -614,6 +629,8 @@ def main() -> None:
         seen: set[str] = set()
         for key in sorted(set(z) | set(r)):
             category = categorize(z.get(key), r.get(key))
+            if category == "rdkit_only" and key in cage_atoms.get(i, ()):
+                category = "rdkit_only_cage"
             units[category] += 1
             if category == "same":
                 continue
@@ -639,9 +656,10 @@ def main() -> None:
         "both_unknown",
         "zchem_only",
         "rdkit_only",
+        "rdkit_only_cage",
     ):
         mols = "" if category == "same" else f" / {molecules[category]}"
-        print(f"  {category:14s} {units[category]}{mols}")
+        print(f"  {category:15s} {units[category]}{mols}")
 
     # -- atom order --------------------------------------------------------
     if seeds:
