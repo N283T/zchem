@@ -1507,7 +1507,15 @@ const DistanceField = struct {
     }
 
     pub fn energy(self: *const DistanceField, pos: []const f64) f64 {
-        const d = self.dim;
+        return switch (self.dim) {
+            inline 3, 4 => |d| self.energyIn(d, pos),
+            else => unreachable,
+        };
+    }
+
+    /// `energy` with the dimension known at compile time.
+    fn energyIn(self: *const DistanceField, comptime d: usize, pos: []const f64) f64 {
+        std.debug.assert(d == self.dim);
         const n = self.bounds.n;
         var e: f64 = 0;
         for (1..n) |i| {
@@ -1562,7 +1570,15 @@ const DistanceField = struct {
     }
 
     pub fn gradient(self: *const DistanceField, pos: []const f64, grad: []f64) f64 {
-        const d = self.dim;
+        return switch (self.dim) {
+            inline 3, 4 => |d| self.gradientIn(d, pos, grad),
+            else => unreachable,
+        };
+    }
+
+    /// `gradient` with the dimension known at compile time.
+    fn gradientIn(self: *const DistanceField, comptime d: usize, pos: []const f64, grad: []f64) f64 {
+        std.debug.assert(d == self.dim);
         const n = self.bounds.n;
         @memset(grad, 0);
         for (1..n) |i| {
