@@ -233,9 +233,18 @@ and excerpts); read the diff afterwards.
   and write; the residue of each atom is a side table, `sequence.AtomInfo`);
   `zchem convert --in cdxml|mrv|seq|fasta|helm`, `--out mrv|seq|fasta|helm`
   (`--out mrv` writes one `cml` with an `MDocument` per molecule:
-  `mrv.header`, `writeDocument`, `footer`);
+  `mrv.header`, `writeDocument`, `footer`); `mrv.parseQuery` and
+  `cdxml.parseQueries` read query bonds and atoms as queries (`zchem
+  smarts --from-mol FILE.mrv|FILE.cdxml`, `zchem match --query-mol`);
+  `mrv.parseRaw` keeps the repeat units (`zchem enumerate FILE.mrv`);
   `scripts/compare_more_formats.py` (`--only cdxml,mrv,seq`) compares them
   with RDKit (CDXML: molecules and reactions), see `docs/rdkit-differences.md`
+- `src/mrv_sgroup.zig` — the molecule tree of a Marvin document and
+  RDKit's `prepSgroupsForRDKit` (`MarvinDefs.cpp`, function by function):
+  `read` (nested `molecule` elements by `role`), `prepare` (contracted
+  superatoms expanded, multiple groups replicated, multicenter dummy atoms
+  removed; groups are found by `id`, the first with that `id`, as RDKit
+  does), `summarize`; used for molecules and reaction templates
 - `src/mrv_reaction.zig` — Marvin reactions: `mrv.parseReaction` /
   `parseReactions` / `isReaction` read a `ChemicalReaction` of origin `mdl`
   (templates as for an RXN file; `Details` carries `*`, R groups, query

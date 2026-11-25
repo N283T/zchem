@@ -161,7 +161,11 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
     // zero here) stay in rings and aromatic systems, as in RDKit.
     for (mol.bonds.items, bond_src) |*bond, s| {
         const info = tmpl.bonds[s];
-        if (bond.order != .zero or info.query == null) continue;
+        if (info.query == null) continue;
+        // A bond with an order (the either-or bonds of a CDXML file are
+        // single or double bonds with a query) is marked when the query
+        // tests the order; its order counts as it does in RDKit.
+        if (bond.order != .zero and !info.complex_type) continue;
         bond.query = if (info.complex_type) .order else .other;
     }
     mol.invalidateRings();

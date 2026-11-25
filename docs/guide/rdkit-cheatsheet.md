@@ -67,6 +67,7 @@ make once with `init` and pass to each call.
 | `ChemicalFeatures` factory | `features.Factory` | `features` |
 | `rdAbbreviations` | `abbreviations.condense` | `abbreviate` |
 | `MolFromMolBlock` of a query block, `MolToSmarts` | `molfile_query.parseQueryMol`, `writeSmarts` | `match --query-mol`, `smarts --from-mol` |
+| `MolFromMrvBlock`, `MolsFromCDXML` of a block with query bonds or atoms, `MolToSmarts` | `mrv.parseQuery`, `cdxml.parseQueries`, `writeSmarts` | `match --query-mol`, `smarts --from-mol` (`.mrv`, `.cdxml`) |
 | `rdRascalMCES.FindMCES` | `rascal.findMces` | `rascal` |
 | `rdRascalMCES.RascalCluster`, `RascalButinaCluster` | `rascal_cluster.cluster`, `butinaCluster` | `rascal-cluster [--butina]` |
 | `FraggleSim.GetFraggleSimilarity` | `fraggle.similarity` | `fraggle` |

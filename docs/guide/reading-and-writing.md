@@ -356,8 +356,17 @@ RDKit equivalent: `Chem.MolToInchi`, `Chem.MolToInchiKey`,
 - **Marvin documents** (`mrv`) are read and written; a file of several
   molecules is one `cml` element with an `MDocument` for each (the reader
   gives one molecule for each document), and a molecule without coordinates
-  is drawn first. Reactions are Marvin documents too: `zchem rxn convert
-  --from mrv --to smarts` reads them, `--to mrv` writes them.
+  is drawn first. S-groups are read as RDKit reads them: contracted
+  superatoms are expanded into atoms, multiple groups replicated (the other
+  groups are not kept, and not written). Reactions are Marvin documents too:
+  `zchem rxn convert --from mrv --to smarts` reads them, `--to mrv` writes
+  them.
+
+Query bonds and atoms of CDXML and Marvin files (`any`, single or double,
+element lists, `A`, `Q`, ...) are bonds of unspecified type (`~`) in a
+molecule. `zchem smarts --from-mol FILE.cdxml` (or `.mrv`) writes the file's
+molecules as queries in SMARTS, and `zchem match --query-mol FILE.cdxml`
+searches with the first one.
 - **Sequences** read peptides and nucleic acids as molecules and write them
   back: `seq` (one letter per residue), `fasta` and `helm` (simple
   polymers only). `--flavor N` picks the alphabet: 0 protein (the default),

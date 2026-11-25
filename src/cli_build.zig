@@ -42,7 +42,9 @@ pub const usage_text =
     \\             .smi or .cxsmi) the input is one SMILES per line whose
     \\             CXSMILES block holds the features: LN: link nodes, m:
     \\             position variation and Sg:n repeat units; the number
-    \\             is then the line's.
+    \\             is then the line's. A Marvin document (it starts with `<`)
+    \\             is read as its first molecule, whose repeat units are its
+    \\             SruSgroup molecules (title: the repeat count).
     \\
     \\Exit status is 2 when an input line or record failed.
     \\
@@ -292,6 +294,40 @@ fn enumerateSmiles(gpa: std.mem.Allocator, text: []const u8, o: Options, stdout:
     return if (failures > 0) 2 else 0;
 }
 
+/// A Marvin document: the repeat units (`SruSgroup`) of its first molecule.
+fn enumerateMrv(gpa: std.mem.Allocator, text: []const u8, o: Options, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var jdiag: zchem.json.Diagnostic = .{};
+    var raw = zchem.mrv.parseRaw(arena.allocator(), text, .{ .diagnostic = &jdiag }) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            try stderr.print("record 1: {s}: {s}\n", .{ @errorName(err), jdiag.message });
+            return 2;
+        },
+    };
+    var ediag: zchem.mol_enumerator.Diagnostic = .{};
+    var result = zchem.mol_enumerator.enumerate(gpa, &raw, .{ .max_per_operation = o.max }, &ediag) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.CannotEnumerate => {
+            try stderr.print("record 1: cannot enumerate: {s}\n", .{ediag.message});
+            return 2;
+        },
+    };
+    defer result.deinit();
+    var status: u8 = 0;
+    if (result.failed > 0) {
+        try stderr.print("record 1: {d} molecules could not be sanitized\n", .{result.failed});
+        status = 2;
+    }
+    for (result.mols) |*m| {
+        const s = try zchem.writeSmiles(gpa, m, .{});
+        defer gpa.free(s);
+        try stdout.print("{s}\t{s}\t1\n", .{ s, raw.name });
+    }
+    return status;
+}
+
 pub fn enumerate(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
     const ctx: Context = .{ .init = init, .name = "enumerate", .stdout = stdout, .stderr = stderr };
     const o = switch (try parseArgs(&ctx, args)) {
@@ -304,6 +340,7 @@ pub fn enumerate(init: std.process.Init, args: []const []const u8, stdout: *Io.W
     if (o.smiles or (o.path != null and (std.mem.endsWith(u8, o.path.?, ".smi") or std.mem.endsWith(u8, o.path.?, ".cxsmi")))) {
         return enumerateSmiles(gpa, text, o, stdout, stderr);
     }
+    if (std.mem.startsWith(u8, std.mem.trimStart(u8, text, " \t\r\n"), "<")) return enumerateMrv(gpa, text, o, stdout, stderr);
 
     var failures: usize = 0;
     var number: usize = 0;

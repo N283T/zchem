@@ -25,11 +25,16 @@
 //!
 //! As RDKit: a fragment with a bond to an atom that is not in it, a repeated
 //! atom id or a valence that cannot be sanitized is left out; a document
-//! needs a `BondLength`. Not supported, and an error: query bonds (`any`
-//! and either-or bond orders, topology). Query atoms (`A`, `Q`, `X`, `M`,
-//! `MH` labels, element lists) are dummy atoms (the first element of an
-//! element list). R groups and `*` become dummy atoms (an R group with its
-//! number as atom map).
+//! needs a `BondLength`. Query atoms (`A`, `Q`, `X`, `M`, `MH` labels,
+//! element lists) have no implicit hydrogens, as RDKit's query atoms; as
+//! atoms of a molecule they are dummy atoms (an element list is its first
+//! element). R groups and `*` become dummy atoms (an R group with its
+//! number as atom map). Query bonds (`any`, `1 2`, `1 1.5` and `2 1.5`) are
+//! bonds of unspecified type (`~`) in a molecule; ring and chain topology
+//! changes nothing there. `parseQueries` reads the molecules as queries
+//! (`molfile_query`, the features of a Mol block): `zchem smarts --from-mol
+//! FILE.cdxml` gives a SMARTS for each molecule, `zchem match --query-mol`
+//! takes the first. Reaction templates keep their query features too.
 //!
 //! `parseReactions` reads the reaction schemes (`scheme`, `step`): one
 //! reaction per step, with atom maps from the step's `ReactionStepAtomMap`.
@@ -47,6 +52,8 @@ const cip = @import("cip.zig");
 const stereo = @import("stereo.zig");
 const reaction_io = @import("reaction_io.zig");
 const valence = @import("valence.zig");
+const rxn_mdl = @import("reaction_mdl.zig");
+const molfile_query = @import("molfile_query.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -59,8 +66,7 @@ pub const Document = json.Document;
 pub const ParseError = error{
     /// The text is not XML.
     InvalidXml,
-    /// XML, but not a CDXML document RDKit would read, or one with
-    /// something zchem cannot represent (queries).
+    /// XML, but not a CDXML document RDKit would read.
     BadFormat,
 } || sanitize_mod.SanitizeError;
 
@@ -68,8 +74,17 @@ const target_bond_length = 1.5;
 
 const StereoMark = struct { number: i32, kind: mol_mod.StereoGroupKind };
 
+/// What makes an atom a query: a generic label (`A`, `Q`, `X`, `M`, `MH`,
+/// `*`, R groups as `*`) or an element list.
+const AtomQuery = struct {
+    label: []const u8,
+    list: []const u8 = &.{},
+    negated: bool = false,
+};
+
 const RawAtom = struct {
     atomic_num: u8 = 6,
+    query: ?AtomQuery = null,
     charge: i32 = 0,
     isotope: u32 = 0,
     hydrogens: ?u32 = null,
@@ -93,6 +108,11 @@ const RawBond = struct {
     order: mol_mod.BondOrder,
     cdx_id: i32,
     wedge: Wedge = .none,
+    /// Molfile query bond type 5 to 8 (single or double, single or
+    /// aromatic, double or aromatic, any), 0 for none.
+    query: u8 = 0,
+    /// Molfile topology: 1 ring, 2 chain, 0 either.
+    topology: u8 = 0,
     removed: bool = false,
 };
 
@@ -118,6 +138,9 @@ const Context = struct {
     unsupported: ?[]const u8 = null,
     /// Collected for reactions when set.
     meta: ?*Meta = null,
+    /// With `meta`, a query read as a molecule (`parseQueries`): molecules
+    /// are read as RDKit reads them with sanitization, but as drawn.
+    query_mode: bool = false,
     /// Ids of the groups the current node is in, innermost last.
     groups: std.ArrayList(u32) = .empty,
 };
@@ -132,7 +155,14 @@ const Meta = struct {
     steps: std.ArrayList(Step) = .empty,
 };
 
-const MolMeta = struct { frag_id: u32, atom_ids: []const u32 };
+const MolMeta = struct {
+    frag_id: u32,
+    atom_ids: []const u32,
+    /// The query features of each atom and bond, as `reaction_mdl` reads
+    /// them from a Mol block.
+    atoms: []const reaction_io.AtomInfo,
+    bonds: []const reaction_io.BondInfo,
+};
 
 const Step = struct {
     reactants: []const i32 = &.{},
@@ -207,6 +237,8 @@ fn parseAtomNode(ctx: *Context, frag: *Fragment, node: *const Node, external_att
     var atommap: u32 = 0;
     var element_list = false;
     var listed: ?i32 = null;
+    var listed_all: []const i32 = &.{};
+    var list_negated = false;
     var needs_clean = false;
     var tetrahedral = false;
     var cip_label: u8 = 0;
@@ -257,9 +289,11 @@ fn parseAtomNode(ctx: *Context, frag: *Fragment, node: *const Node, external_att
         } else if (std.mem.eql(u8, name, "GenericNickname")) {
             generic_nickname = value;
         } else if (std.mem.eql(u8, name, "ElementList")) {
-            const text = if (std.mem.startsWith(u8, value, "NOT ")) value[4..] else value;
+            list_negated = std.mem.startsWith(u8, value, "NOT ");
+            const text = if (list_negated) value[4..] else value;
             const list = try intList(ctx.arena, text);
             if (list.len > 0) listed = list[0];
+            listed_all = list;
         } else if (std.mem.eql(u8, name, "BondOrdering")) {
             atom.ordering = try intList(ctx.arena, value);
         } else if (std.mem.eql(u8, name, "p")) {
@@ -320,13 +354,22 @@ fn parseAtomNode(ctx: *Context, frag: *Fragment, node: *const Node, external_att
     // hydrogens from its valence, when the molecule is sanitized (not for
     // reaction templates). Hydrogen atoms keep theirs.
     const element_node = nodetype.len == 0 or std.mem.eql(u8, nodetype, "Element");
-    const sanitized = ctx.options.sanitize and ctx.meta == null;
+    const sanitized = ctx.options.sanitize and (ctx.meta == null or ctx.query_mode);
     if (sanitized and needs_clean and element_node and elemno != 1 and atom.radicals == 0) {
         if (atom.hydrogens) |h| {
             if (h == 0) atom.hydrogens = null;
         }
     }
     if (tetrahedral) atom.cip = cip_label;
+    // RDKit's query atoms: the generic labels, and an element list that
+    // is not empty.
+    if (element_list and listed_all.len > 0) {
+        const elements = try ctx.arena.alloc(u8, listed_all.len);
+        for (elements, listed_all) |*d, z| d.* = @intCast(std.math.clamp(z, 0, element.max_atomic_num));
+        atom.query = .{ .label = "ElementList", .list = elements, .negated = list_negated };
+    } else if (query_label.len > 0) {
+        atom.query = .{ .label = if (isRLabel(query_label)) "*" else if (std.mem.eql(u8, query_label, "a")) "A" else query_label };
+    }
     atom.atomic_num = @intCast(elemno);
     atom.id = @intCast(atom_id);
     if (rgroup >= 0) atom.map = @intCast(rgroup);
@@ -347,14 +390,21 @@ fn parseAtomNode(ctx: *Context, frag: *Fragment, node: *const Node, external_att
     return index;
 }
 
-const BondRow = struct { id: i32, start: i32, end: i32, order: mol_mod.BondOrder, display: []const u8 };
+/// Whether the two order words are the pair `a` and `b`, in either order.
+fn eqPair(x: []const u8, y: []const u8, a: []const u8, b: []const u8) bool {
+    return (std.mem.eql(u8, x, a) and std.mem.eql(u8, y, b)) or (std.mem.eql(u8, x, b) and std.mem.eql(u8, y, a));
+}
 
-fn parseBondNode(ctx: *Context, node: *const Node) (Fail || Allocator.Error)!BondRow {
+const BondRow = struct { id: i32, start: i32, end: i32, order: mol_mod.BondOrder, display: []const u8, query: u8 = 0, topology: u8 = 0 };
+
+fn parseBondNode(_: *Context, node: *const Node) (Fail || Allocator.Error)!BondRow {
     var bond_id: i32 = -1;
     var start: i32 = -1;
     var end: i32 = -1;
     var order: mol_mod.BondOrder = .single;
     var display: []const u8 = "";
+    var query: u8 = 0;
+    var topology: u8 = 0;
     for (node.attributes) |attr| {
         const name = attr.name;
         const value = attr.value;
@@ -367,12 +417,26 @@ fn parseBondNode(ctx: *Context, node: *const Node) (Fail || Allocator.Error)!Bon
         } else if (std.mem.eql(u8, name, "Order")) {
             var tokens = std.mem.tokenizeAny(u8, value, " \t\r\n");
             const first = tokens.next() orelse return error.Skip;
-            const has_more = tokens.next() != null;
-            if (has_more or std.mem.eql(u8, value, "any")) {
-                ctx.unsupported = "query bonds are not supported";
-                return error.Skip;
-            }
-            if (std.mem.eql(u8, value, "1.5")) {
+            const second = tokens.next();
+            if (second != null or std.mem.eql(u8, value, "any")) {
+                // Query bonds: single or double, single or aromatic, double
+                // or aromatic, any.
+                if (std.mem.eql(u8, value, "any")) {
+                    query = 8;
+                    order = .zero;
+                } else if (tokens.next() != null) {
+                    return error.Skip;
+                } else if (eqPair(first, second.?, "1", "2")) {
+                    query = 5;
+                    order = .single;
+                } else if (eqPair(first, second.?, "1", "1.5")) {
+                    query = 6;
+                    order = .single;
+                } else if (eqPair(first, second.?, "2", "1.5")) {
+                    query = 7;
+                    order = .double;
+                } else return error.Skip;
+            } else if (std.mem.eql(u8, value, "1.5")) {
                 order = .aromatic;
             } else if (std.mem.eql(u8, value, "dative")) {
                 order = .dative;
@@ -388,15 +452,16 @@ fn parseBondNode(ctx: *Context, node: *const Node) (Fail || Allocator.Error)!Bon
                 else => return error.Skip,
             }
         } else if (std.mem.eql(u8, name, "Topology")) {
-            if (std.mem.eql(u8, value, "Ring") or std.mem.eql(u8, value, "Chain")) {
-                ctx.unsupported = "query bonds are not supported";
-                return error.Skip;
+            if (std.mem.eql(u8, value, "Ring")) {
+                topology = 1;
+            } else if (std.mem.eql(u8, value, "Chain")) {
+                topology = 2;
             } else if (!std.mem.eql(u8, value, "RingOrChain") and !std.mem.eql(u8, value, "Unspecified")) return error.Skip;
         } else if (std.mem.eql(u8, name, "Display")) {
             display = value;
         }
     }
-    return .{ .id = bond_id, .start = start, .end = end, .order = order, .display = display };
+    return .{ .id = bond_id, .start = start, .end = end, .order = order, .display = display, .query = query, .topology = topology };
 }
 
 fn parseFragment(ctx: *Context, frag: *Fragment, node: *const Node, external_attachment: i32) (Fail || Allocator.Error)!void {
@@ -432,7 +497,7 @@ fn parseFragment(ctx: *Context, frag: *Fragment, node: *const Node, external_att
         } else if (std.mem.eql(u8, display, "Wavy") and (b.order == .single or b.order == .double)) {
             wedge = .either;
         }
-        try frag.bonds.append(ctx.arena, .{ .begin = begin, .end = end, .order = b.order, .cdx_id = b.id, .wedge = wedge });
+        try frag.bonds.append(ctx.arena, .{ .begin = begin, .end = end, .order = b.order, .cdx_id = b.id, .wedge = wedge, .query = b.query, .topology = b.topology });
     }
 }
 
@@ -602,6 +667,18 @@ fn molzip(ctx: *Context, frag: *Fragment) Allocator.Error!bool {
 
 // ---------------------------------------------------------------------------
 
+/// The query of an atom: RDKit's generic atom queries and element lists as
+/// a Molfile reads them.
+fn queryInfo(arena: Allocator, atom: *mol_mod.Atom, info: *reaction_io.AtomInfo, q: AtomQuery) Allocator.Error!void {
+    if (std.mem.eql(u8, q.label, "ElementList")) {
+        try rxn_mdl.setList(arena, info, atom, q.list, q.negated);
+        // RDKit gives the atom the first element of the list.
+        atom.atomic_num = q.list[0];
+        return;
+    }
+    _ = try rxn_mdl.setSymbol(arena, atom, info, q.label);
+}
+
 /// The molecule of a finished fragment, or null when it is left out.
 fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_length: f64) (Allocator.Error || error{BadFormat})!?Mol {
     const arena = ctx.arena;
@@ -626,18 +703,27 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
             atom.explicit_hs = @intCast(@min(h, 255));
             atom.no_implicit = true;
         }
+        // RDKit's query atoms have no implicit hydrogens.
+        if (a.query != null) atom.no_implicit = true;
         atom.atom_map = a.map;
         atom.radical_electrons = a.radicals;
         const idx = try m.addAtom(atom);
         coords[idx] = if (a.pos) |p| .{ p[0] * scale, -p[1] * scale, 0 } else .{ 0, 0, 0 };
     }
     var wedges: std.ArrayList(Wedge) = .empty;
+    var raw_bonds: std.ArrayList(RawBond) = .empty;
     for (frag.bonds.items) |b| {
         if (b.removed) continue;
+        try raw_bonds.append(arena, b);
         const begin = map[b.begin];
         const end = map[b.end];
         if (begin == end or m.bondBetween(begin, end) != null) return null;
-        _ = try m.addBond(begin, end, b.order);
+        // A molecule keeps a query bond as the zero-order bond that SMILES
+        // writes `~` (RDKit's bond of unspecified type); a template keeps
+        // the order RDKit gives it and the query in its bond info.
+        const as_query = b.query != 0 and ctx.meta == null;
+        const bond_index = try m.addBond(begin, end, if (as_query) .zero else b.order);
+        if (as_query) m.bonds.items[bond_index].query = if (b.query == 8) .other else .order;
         if (b.order == .aromatic) {
             m.atoms.items[begin].is_aromatic = true;
             m.atoms.items[end].is_aromatic = true;
@@ -687,6 +773,24 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
             coord_stereo.assignAtropisomers(&m, wedges.items);
             coord_stereo.assignBondStereoFromCoords(&m, wedges.items);
         }
+        if (ctx.query_mode and ctx.options.sanitize) {
+            // RDKit leaves out a fragment it cannot sanitize, a query too:
+            // try the molecule as `parse` reads it.
+            var trial = try m.clone(arena);
+            for (raw_bonds.items, 0..) |rb, i| {
+                if (rb.query == 0) continue;
+                trial.bonds.items[i].order = .zero;
+                trial.bonds.items[i].query = if (rb.query == 8) .other else .order;
+            }
+            trial.invalidateRings();
+            builder.perceive(arena, &trial, .{ .wedges = wedges.items, .origin = origin }) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {
+                    m.deinit();
+                    return null;
+                },
+            };
+        }
     } else if (ctx.options.sanitize) {
         builder.perceive(allocator, &m, .{ .wedges = wedges.items, .origin = origin }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -701,7 +805,25 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
     if (ctx.meta) |meta| {
         const ids = try arena.alloc(u32, m.numAtoms());
         for (ids, origin[0..m.numAtoms()]) |*id, o| id.* = frag.atoms.items[o].id;
-        try meta.mols.append(arena, .{ .frag_id = frag.id, .atom_ids = ids });
+        const infos = try arena.alloc(reaction_io.AtomInfo, m.numAtoms());
+        @memset(infos, .{});
+        for (infos, origin[0..m.numAtoms()], 0..) |*info, o, i| {
+            if (frag.atoms.items[o].query) |q| try queryInfo(arena, &m.atoms.items[i], info, q);
+        }
+        const bond_infos = try arena.alloc(reaction_io.BondInfo, m.numBonds());
+        @memset(bond_infos, .{});
+        for (bond_infos, raw_bonds.items, 0..) |*info, rb, i| {
+            const bond = &m.bonds.items[i];
+            if (rb.query != 0) {
+                // The bond keeps the type RDKit gives it (single or double
+                // for the either-or kinds) but the query decides.
+                const keep = bond.order;
+                _ = rxn_mdl.bondFromType(info, bond, rb.query);
+                if (rb.query != 8) bond.order = keep;
+            }
+            if (rb.topology != 0) try rxn_mdl.setTopology(arena, info, bond, rb.topology);
+        }
+        try meta.mols.append(arena, .{ .frag_id = frag.id, .atom_ids = ids, .atoms = infos, .bonds = bond_infos });
     }
     return m;
 }
@@ -873,6 +995,59 @@ fn readMolecules(allocator: Allocator, ctx: *Context, text: []const u8) (ParseEr
     return mols;
 }
 
+/// Reads the molecules of a CDXML document as queries, as RDKit's
+/// `MolsFromCDXML` leaves them: `A`, `Q`, `X`, `M`, `MH` and `*` atoms,
+/// element lists (with `NOT`), the query bonds `any`, single or double,
+/// single or aromatic and double or aromatic, and ring or chain topology
+/// are read as `molfile_query` reads the same features of a Mol block, after
+/// the same sanitization and removal of hydrogens. One query for each
+/// molecule, as `parse` gives molecules. `options.sanitize` is
+/// `molfile_query.ParseOptions.sanitize`. The caller deinitializes them and
+/// frees the slice.
+pub fn parseQueries(allocator: Allocator, text: []const u8, options: ReadOptions) (ParseError || molfile_query.ParseError)![]molfile_query.QueryMol {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var meta: Meta = .{};
+    var ctx: Context = .{ .arena = arena, .options = options, .meta = &meta, .query_mode = true };
+    var mols = try readMolecules(allocator, &ctx, text);
+    defer {
+        for (mols.items) |*m| m.deinit();
+        mols.deinit(allocator);
+    }
+    var out: std.ArrayList(molfile_query.QueryMol) = .empty;
+    errdefer {
+        for (out.items) |*q| q.deinit();
+        out.deinit(allocator);
+    }
+    for (mols.items, meta.mols.items) |*m, mm| {
+        const tmpl: reaction_io.Template = .{
+            .mol = m.*,
+            .atoms = @constCast(mm.atoms),
+            .bonds = @constCast(mm.bonds),
+            .has_coords = m.coords != null,
+        };
+        var diag: molfile_query.Diagnostic = .{};
+        const q = molfile_query.fromTemplate(allocator, &tmpl, .{ .sanitize = options.sanitize, .diagnostic = &diag }) catch |err| {
+            if (err == error.InvalidMolfile) return fail(options, if (diag.message.len > 0) diag.message else "query that cannot be read");
+            return err;
+        };
+        try out.append(allocator, q);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// The first molecule of `parseQueries`.
+pub fn parseQuery(allocator: Allocator, text: []const u8, options: ReadOptions) (ParseError || molfile_query.ParseError)!molfile_query.QueryMol {
+    const all = try parseQueries(allocator, text, options);
+    defer allocator.free(all);
+    if (all.len == 0) {
+        return fail(options, "no molecule in the CDXML document");
+    }
+    for (all[1..]) |*q| q.deinit();
+    return all[0];
+}
+
 /// Reads the reactions of a CDXML document: one per step of a reaction
 /// scheme (`scheme`, `step`), in document order, after RDKit's
 /// `ReactionsFromCDXMLBlock`. A step's reactants and products are the
@@ -982,9 +1157,16 @@ fn stepTemplate(rxn: *reaction_io.ChemicalReaction, meta: *const Meta, mols: []c
     if (!any) return null;
     if (all_coords and coords.items.len == mol.numAtoms()) try mol.setCoords(coords.items, false);
     const atoms = try a.alloc(reaction_io.AtomInfo, mol.numAtoms());
-    @memset(atoms, .{});
     const bonds = try a.alloc(reaction_io.BondInfo, mol.numBonds());
-    @memset(bonds, .{});
+    var next_atom: usize = 0;
+    var next_bond: usize = 0;
+    for (meta.mols.items) |mm| {
+        if (std.mem.indexOfScalar(u32, members, mm.frag_id) == null) continue;
+        @memcpy(atoms[next_atom..][0..mm.atoms.len], mm.atoms);
+        @memcpy(bonds[next_bond..][0..mm.bonds.len], mm.bonds);
+        next_atom += mm.atoms.len;
+        next_bond += mm.bonds.len;
+    }
     return .{ .mol = mol, .atoms = atoms, .bonds = bonds, .has_coords = mol.coords != null };
 }
 
@@ -1032,6 +1214,29 @@ test "errors" {
     var doc = try parse(testing.allocator, "<other/>", .{});
     defer doc.deinit();
     try testing.expectEqual(@as(usize, 0), doc.entries.len);
+}
+
+const query_cdxml =
+    \\<CDXML BondLength="14.4"><page><fragment id="1">
+    \\<n id="2" p="0 0"/><n id="3" p="14 0"/><n id="4" p="28 0" NodeType="ElementList" ElementList="7 8"/>
+    \\<n id="5" p="42 0" NodeType="GenericNickname" GenericNickname="A"><t><s>A</s></t></n>
+    \\<b id="6" B="2" E="3" Order="any"/><b id="7" B="3" E="4" Order="1 2"/><b id="8" B="4" E="5" Topology="Ring"/>
+    \\</fragment></page></CDXML>
+;
+
+test "query atoms have no implicit hydrogens and query bonds are bonds of unspecified type" {
+    // The element list is its first element, the `A` atom a dummy.
+    try expectMolecules(query_cdxml, &.{"*[N]~C~C"});
+}
+
+test "the queries of a document" {
+    const all = try parseQueries(testing.allocator, query_cdxml, .{});
+    defer testing.allocator.free(all);
+    defer for (all) |*q| q.deinit();
+    try testing.expectEqual(@as(usize, 1), all.len);
+    const text = try @import("smarts_writer.zig").write(testing.allocator, &all[0].query);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("[#6]~[#6]-,=[#7,#8]-&@[!#1]", text);
 }
 
 fn chiralCdxml(comptime label: []const u8) []const u8 {

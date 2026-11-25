@@ -344,7 +344,9 @@ pub const commands = [_]Entry{
         \\adjustRingCountFlags=IGNORERINGS|IGNOREDUMMIES). --smarts reads SMARTS
         \\patterns instead of SMILES and writes each back as zchem reads it.
         \\--from-mol FILE.mol writes the query of a Mol block with MDL query
-        \\features as SMARTS.
+        \\features as SMARTS. A Marvin (.mrv) or ChemDraw (.cdxml) document is
+        \\read as well: its query bonds and atoms are the query, one SMARTS
+        \\for each molecule of a CDXML file, one for a Marvin file.
         \\
         ,
     },

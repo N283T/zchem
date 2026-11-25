@@ -16,11 +16,22 @@
 //! coordinates, double bonds from the coordinates; `cisTrans` is not read, as
 //! in RDKit. A molecule with both 2D and 3D coordinates keeps one set: the 2D
 //! one when it has wedges, else the 3D one. Hydrogens are folded into counts
-//! as `mrvValence` says. Not read: S-groups (the nested
-//! `molecule` elements; a contracted superatom keeps its `R` atom, which
-//! fails without an `rgroupRef`), query atoms and bonds in molecules (they
-//! fail), `rgroupRef`
-//! atoms become dummy atoms with the number as isotope, as in RDKit.
+//! as `mrvValence` says. `rgroupRef` atoms become dummy atoms with the
+//! number as isotope, as in RDKit.
+//!
+//! S-groups (the nested `molecule` elements with a `role`) are read as
+//! RDKit's `prepSgroupsForRDKit` leaves them (`mrv_sgroup.zig`): contracted
+//! superatoms are expanded in place of the atom that stands for them,
+//! multiple groups replicated, multicenter dummy atoms removed. Repeat units
+//! (`SruSgroup`) are kept for `parseRaw` (`mol_enumerator`); the other
+//! groups (data, generic, monomer, copolymer, modification, the expanded
+//! superatom) change nothing and are not kept, as a `Mol` has nowhere to
+//! carry them, and they are not written.
+//!
+//! A query bond (`queryType` SD, SA, DA, Any) in a molecule is a bond of
+//! unspecified type (`~`, as RDKit's SMILES writer shows it) and `parseQuery`
+//! reads the molecule as a query (`molfile_query`, the features of a Mol
+//! block), as `zchem smarts --from-mol` and `zchem match --query-mol` do.
 //!
 //! Reactions (`cml/MDocument/MChemicalStruct/reaction`: `reactantList`,
 //! `agentList` and `productList` of `molecule` elements) are read by
@@ -56,6 +67,7 @@ const depict = @import("depict.zig");
 const element = @import("element.zig");
 const kekulize = @import("kekulize.zig");
 const molfile = @import("molfile.zig");
+const molfile_query = @import("molfile_query.zig");
 const rio = @import("reaction_io.zig");
 const rxn_mdl = @import("reaction_mdl.zig");
 const sanitize_mod = @import("sanitize.zig");
@@ -98,22 +110,10 @@ const radical_names = [_]struct { []const u8, u8 }{
     .{ "4", 4 },
 };
 
-const Atom = struct {
-    id: []const u8 = "",
-    element: []const u8 = "",
-    xy: ?[2]f64 = null,
-    xyz: ?Coord = null,
-    charge: i32 = 0,
-    radical: []const u8 = "",
-    isotope: u32 = 0,
-    valence: i32 = -1,
-    hydrogens: i32 = -1,
-    rgroup: i32 = -1,
-    stereo_group: []const u8 = "",
-    map: u32 = 0,
-};
-
-const Kind = enum { single, double, triple, aromatic, dative, hydrogen, sd, sa, da, any };
+const sg = @import("mrv_sgroup.zig");
+const Atom = sg.Atom;
+const Kind = sg.Kind;
+const Bond = sg.Bond;
 
 /// What `buildMolecule` reports beyond the molecule when it reads a
 /// template of a reaction: which atoms are `*` or R groups and which bonds
@@ -131,13 +131,10 @@ pub const Details = struct {
     query_bond: []u8 = &.{},
     /// Per bond: the stereo mark.
     wedges: []Wedge = &.{},
-};
-
-const Bond = struct {
-    begin: []const u8,
-    end: []const u8,
-    kind: Kind,
-    wedge: Wedge = .none,
+    /// The S-groups of the molecule left after the superatoms are expanded
+    /// and the multiple groups replicated, atoms and bonds as indices of
+    /// the molecule.
+    sgroups: []sg.Sgroup = &.{},
 };
 
 fn fail(options: ReadOptions, message: []const u8) ParseError {
@@ -236,6 +233,7 @@ fn parseAtomLong(options: ReadOptions, node: *const xml.Node) ParseError!Atom {
             a.map = @intCast(n);
         }
     }
+    a.sgroup_ref = node.attr("sgroupRef") orelse "";
     return a;
 }
 
@@ -283,12 +281,14 @@ fn parseAtomShort(options: ReadOptions, node: *const xml.Node, ids: []const []co
         if (n < 0) return fail(options, "The value for mrvMap must be a non-negative integer in MRV file");
         a.map = @intCast(n);
     }
+    if (nth(node, "sgroupRef", index)) |t| {
+        if (!std.mem.eql(u8, t, "0")) a.sgroup_ref = t;
+    }
     return a;
 }
 
-fn parseKind(options: ReadOptions, order: []const u8, query: []const u8, convention: []const u8, allow_query: bool) ParseError!Kind {
+fn parseKind(options: ReadOptions, order: []const u8, query: []const u8, convention: []const u8) ParseError!Kind {
     if (query.len > 0) {
-        if (!allow_query) return fail(options, "query bonds are not supported");
         if (sameIgnoreCase(query, "SD")) return .sd;
         if (sameIgnoreCase(query, "SA")) return .sa;
         if (sameIgnoreCase(query, "DA")) return .da;
@@ -308,13 +308,14 @@ fn parseKind(options: ReadOptions, order: []const u8, query: []const u8, convent
     return fail(options, "unrecognized bond type in MRV File");
 }
 
-fn parseBondElement(options: ReadOptions, node: *const xml.Node, atoms: []const Atom, allow_query: bool) ParseError!Bond {
-    if (attrOr(node, "id").len == 0) return fail(options, "Expected id for an bond definition in MRV file");
+fn parseBondElement(options: ReadOptions, node: *const xml.Node, atoms: []const *Atom) ParseError!Bond {
+    const bond_id = attrOr(node, "id");
+    if (bond_id.len == 0) return fail(options, "Expected id for an bond definition in MRV file");
     const refs = node.attr("atomRefs2") orelse "";
     var it = std.mem.tokenizeAny(u8, refs, " \t\r\n");
     const first = it.next() orelse return fail(options, "atomRefs2 must contain two atom refs that must appear in the atoms array in MRV file");
     const second = it.next() orelse return fail(options, "atomRefs2 must contain two atom refs that must appear in the atoms array in MRV file");
-    if (it.next() != null or indexOfId(atoms, first) == null or indexOfId(atoms, second) == null) {
+    if (it.next() != null or !hasAtomId(atoms, first) or !hasAtomId(atoms, second)) {
         return fail(options, "atomRefs2 must contain two atom refs that must appear in the atoms array in MRV file");
     }
     const order = node.attr("order") orelse "";
@@ -322,9 +323,10 @@ fn parseBondElement(options: ReadOptions, node: *const xml.Node, atoms: []const 
         return fail(options, "Expected one of 1, 2, 3, A for order for an bond definition in MRV file");
     }
     var bond: Bond = .{
+        .id = bond_id,
         .begin = first,
         .end = second,
-        .kind = try parseKind(options, order, node.attr("queryType") orelse "", node.attr("convention") orelse "", allow_query),
+        .kind = try parseKind(options, order, node.attr("queryType") orelse "", node.attr("convention") orelse ""),
     };
 
     // At most one of: a value, a dictRef or an MDL convention.
@@ -354,6 +356,13 @@ fn parseBondElement(options: ReadOptions, node: *const xml.Node, atoms: []const 
                         bond.wedge = .down;
                     } else if (std.mem.eql(u8, v, "3") or std.mem.eql(u8, v, "4")) {
                         bond.wedge = .either;
+                        // "Either" overrides the order: a double bond (3)
+                        // or a single bond (4), as in RDKit.
+                        const is_query = switch (bond.kind) {
+                            .sd, .sa, .da, .any => true,
+                            else => false,
+                        };
+                        if (!is_query) bond.kind = if (std.mem.eql(u8, v, "3")) .double else .single;
                     } else return fail(options, "MDL Convention Value must be one of: 1, 3, 4, 6");
                 }
             }
@@ -371,6 +380,13 @@ fn parseBondElement(options: ReadOptions, node: *const xml.Node, atoms: []const 
     }
     if (declarations > 1) return fail(options, "bondStereo can either have only one of: a value, dictRef, or convention value");
     return bond;
+}
+
+fn hasAtomId(atoms: []const *Atom, id: []const u8) bool {
+    for (atoms) |a| {
+        if (std.mem.eql(u8, a.id, id)) return true;
+    }
+    return false;
 }
 
 fn indexOfId(atoms: []const Atom, id: []const u8) ?usize {
@@ -399,13 +415,11 @@ fn drawnValence(atoms: []const Atom, bonds: []const Bond, index: usize) i32 {
     return @divTrunc(times10, 10);
 }
 
-fn buildMolecule(allocator: Allocator, options: ReadOptions, molecule: *const xml.Node, details: ?*Details) (ParseError || Allocator.Error)!Mol {
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
+/// Reads the atoms and bonds of a `molecule` element into `group`: the
+/// atoms as `<atom>` elements or as lists in the attributes of `atomArray`,
+/// the bonds as `<bond>` elements (or, as RDKit does not, lists).
+pub fn readAtomsAndBonds(arena: Allocator, options: ReadOptions, molecule: *const xml.Node, group: *sg.Group) (ParseError || Allocator.Error)!void {
     const array = molecule.child("atomArray") orelse return fail(options, "Expected an atomArray in MRV file");
-    var atoms: std.ArrayList(Atom) = .empty;
     if (array.attr("atomID")) |ids_text| {
         var ids: std.ArrayList([]const u8) = .empty;
         var it = std.mem.tokenizeAny(u8, ids_text, " \t\r\n");
@@ -413,35 +427,63 @@ fn buildMolecule(allocator: Allocator, options: ReadOptions, molecule: *const xm
         if (ids.items.len > 0 and attrOr(array, "elementType").len == 0) {
             return fail(options, "Expected an elementType array for an atomArray definition in MRV file");
         }
-        for (0..ids.items.len) |i| try atoms.append(arena, try parseAtomShort(options, array, ids.items, i));
+        for (0..ids.items.len) |i| {
+            const atom = try arena.create(Atom);
+            atom.* = try parseAtomShort(options, array, ids.items, i);
+            try group.atoms.append(arena, atom);
+        }
     } else {
         for (array.children) |*c| {
-            if (std.mem.eql(u8, c.name, "atom")) try atoms.append(arena, try parseAtomLong(options, c));
+            if (!std.mem.eql(u8, c.name, "atom")) continue;
+            const atom = try arena.create(Atom);
+            atom.* = try parseAtomLong(options, c);
+            try group.atoms.append(arena, atom);
         }
     }
 
-    var bonds: std.ArrayList(Bond) = .empty;
     if (molecule.child("bondArray")) |bond_array| {
         for (bond_array.children) |*c| {
-            if (std.mem.eql(u8, c.name, "bond")) try bonds.append(arena, try parseBondElement(options, c, atoms.items, details != null));
+            if (!std.mem.eql(u8, c.name, "bond")) continue;
+            const bond = try arena.create(Bond);
+            bond.* = try parseBondElement(options, c, group.atoms.items);
+            try group.bonds.append(arena, bond);
         }
         // The attribute-list form: atomRef1, atomRef2 and order lists.
         if (bond_array.attr("atomRef1") != null and bond_array.attr("atomRef2") != null) {
             var k: usize = 0;
             while (nth(bond_array, "atomRef1", k)) |first| : (k += 1) {
                 const second = nth(bond_array, "atomRef2", k) orelse return fail(options, "atomRef2 is missing for a bond in MRV file");
-                if (indexOfId(atoms.items, first) == null or indexOfId(atoms.items, second) == null) {
+                if (!hasAtomId(group.atoms.items, first) or !hasAtomId(group.atoms.items, second)) {
                     return fail(options, "atomRefs2 must contain two atom refs that must appear in the atoms array in MRV file");
                 }
                 const order = nth(bond_array, "order", k) orelse "";
-                try bonds.append(arena, .{
+                const bond = try arena.create(Bond);
+                bond.* = .{
                     .begin = first,
                     .end = second,
-                    .kind = try parseKind(options, order, nth(bond_array, "queryType", k) orelse "", nth(bond_array, "convention", k) orelse "", details != null),
-                });
+                    .kind = try parseKind(options, order, nth(bond_array, "queryType", k) orelse "", nth(bond_array, "convention", k) orelse ""),
+                };
+                try group.bonds.append(arena, bond);
             }
         }
     }
+}
+
+fn buildMolecule(allocator: Allocator, options: ReadOptions, molecule: *const xml.Node, details: ?*Details) (ParseError || Allocator.Error)!Mol {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // The atoms and bonds after the S-groups are prepared as RDKit does:
+    // contracted superatoms expanded, multiple groups replicated.
+    const root = try sg.read(arena, options, molecule);
+    try sg.prepare(arena, options, root);
+    const atom_values = try arena.alloc(Atom, root.atoms.items.len);
+    for (root.atoms.items, atom_values) |p, *v| v.* = p.*;
+    const bond_values = try arena.alloc(Bond, root.bonds.items.len);
+    for (root.bonds.items, bond_values) |p, *v| v.* = p.*;
+    const atoms = .{ .items = atom_values };
+    const bonds = .{ .items = bond_values };
 
     var m = Mol.init(allocator);
     errdefer m.deinit();
@@ -554,6 +596,7 @@ fn buildMolecule(allocator: Allocator, options: ReadOptions, molecule: *const xm
         d.query_bond = try d.allocator.dupe(u8, query_bond);
         errdefer d.allocator.free(d.query_bond);
         d.wedges = try d.allocator.dupe(Wedge, wedges);
+        d.sgroups = try sg.summarize(d.allocator, root);
         return m;
     }
 
@@ -626,6 +669,77 @@ pub fn parse(allocator: Allocator, text: []const u8, options: ReadOptions) (Pars
     }
     if (entries.items.len == 0) try entries.append(allocator, .{ .mol = Mol.init(allocator) });
     return .{ .allocator = allocator, .entries = try entries.toOwnedSlice(allocator) };
+}
+
+/// The first molecule of a Marvin document as a bare graph with what the
+/// file says besides, as `molfile.parseRaw` gives a Molfile: coordinates,
+/// the wedges, and the repeat units (`SruSgroup` molecules, whose
+/// `title` is the repeat count, `bondList` the crossing bonds and `connect`
+/// `ht`, `hh` or `eu`) in `Raw.features`, which `mol_enumerator` enumerates.
+/// Contracted superatoms are expanded and multiple groups replicated first,
+/// as for `parse`. The other S-groups (data, generic, monomer, copolymer,
+/// modification) are not kept: a molecule has nowhere to carry them. Everything
+/// is allocated from `allocator`, an arena the caller owns.
+pub fn parseRaw(allocator: Allocator, text: []const u8, options: ReadOptions) (ParseError || Allocator.Error)!molfile.Raw {
+    var doc = xml.parse(allocator, text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidXml => return error.InvalidXml,
+    };
+    defer doc.deinit();
+    if (!std.mem.eql(u8, doc.root.name, "cml")) return fail(options, "Expected \"molecule\" in MRV file");
+    const mdoc = doc.root.child("MDocument") orelse return fail(options, "Expected \"molecule\" in MRV file");
+    const struct_node = mdoc.child("MChemicalStruct") orelse return fail(options, "Expected \"molecule\" in MRV file");
+    const molecule = struct_node.child("molecule") orelse return fail(options, "Expected \"molecule\" in MRV file");
+    var details: Details = .{ .allocator = allocator };
+    var m = try buildMolecule(allocator, options, molecule, &details);
+    errdefer m.deinit();
+    var units: std.ArrayList(molfile.Sru) = .empty;
+    for (details.sgroups) |g| {
+        if (g.role != .sru) continue;
+        const connect: molfile.SruConnect = if (std.mem.eql(u8, g.connect, "ht")) .head_to_tail else if (std.mem.eql(u8, g.connect, "hh")) .head_to_head else .other;
+        try units.append(allocator, .{
+            .number = @intCast(units.items.len + 1),
+            .atoms = try allocator.dupe(u32, g.atoms),
+            .bonds = try allocator.dupe(u32, g.bonds),
+            .xbcorr = &.{},
+            .connect = connect,
+            .label = try allocator.dupe(u8, g.title),
+        });
+    }
+    return .{
+        .allocator = allocator,
+        .mol = m,
+        .wedges = details.wedges,
+        .name = "",
+        .chiral_flag = false,
+        .end = text.len,
+        .features = .{ .sru = try units.toOwnedSlice(allocator) },
+    };
+}
+
+/// The first molecule of a Marvin document as a query, as RDKit's
+/// `MolFromMrvBlock` leaves it: `*` and R group atoms, and the query bonds
+/// (`queryType` SD, SA, DA and Any) become what `molfile_query` builds for
+/// the same features of a Mol block, after the same sanitization and
+/// removal of hydrogens. `options.sanitize` is `ParseOptions.sanitize`.
+pub fn parseQuery(allocator: Allocator, text: []const u8, options: ReadOptions) (ParseError || molfile_query.ParseError)!molfile_query.QueryMol {
+    var doc = xml.parse(allocator, text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidXml => return error.InvalidXml,
+    };
+    defer doc.deinit();
+    if (!std.mem.eql(u8, doc.root.name, "cml")) return fail(options, "Expected \"molecule\" in MRV file");
+    const mdoc = doc.root.child("MDocument") orelse return fail(options, "Expected \"molecule\" in MRV file");
+    const struct_node = mdoc.child("MChemicalStruct") orelse return fail(options, "Expected \"molecule\" in MRV file");
+    const molecule = struct_node.child("molecule") orelse return fail(options, "Expected \"molecule\" in MRV file");
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const tmpl = try buildTemplate(arena_state.allocator(), options, molecule);
+    var diag: molfile_query.Diagnostic = .{};
+    return molfile_query.fromTemplate(allocator, &tmpl, .{ .sanitize = options.sanitize, .diagnostic = &diag }) catch |err| {
+        if (err == error.InvalidMolfile) return fail(options, if (diag.message.len > 0) diag.message else "query that cannot be read");
+        return err;
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -1137,10 +1251,114 @@ test "the reactions of a file are read one for each document" {
     try testing.expectError(error.InvalidXml, isReaction(a, "<cml>"));
 }
 
-test "a query bond in a molecule is refused" {
-    try testing.expectError(error.BadFormat, parse(testing.allocator,
+fn smilesOf(text: []const u8) ![]u8 {
+    var doc = try parse(testing.allocator, text, .{});
+    defer doc.deinit();
+    return firstSmiles(&doc);
+}
+
+test "a query bond in a molecule is a bond of unspecified type" {
+    const s = try smilesOf(
         \\<cml><MDocument><MChemicalStruct><molecule><atomArray>
         \\<atom id="a1" elementType="C"/><atom id="a2" elementType="C"/></atomArray>
         \\<bondArray><bond id="b1" atomRefs2="a1 a2" order="1" queryType="SA"/></bondArray></molecule></MChemicalStruct></MDocument></cml>
+    );
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("C~C", s);
+}
+
+test "the query of a molecule with query bonds" {
+    var q = try parseQuery(testing.allocator,
+        \\<cml><MDocument><MChemicalStruct><molecule><atomArray>
+        \\<atom id="a1" elementType="C"/><atom id="a2" elementType="C"/><atom id="a3" elementType="C"/></atomArray>
+        \\<bondArray><bond id="b1" atomRefs2="a1 a2" order="1" queryType="SD"/>
+        \\<bond id="b2" atomRefs2="a2 a3" order="1" queryType="Any"/></bondArray></molecule></MChemicalStruct></MDocument></cml>
+    , .{});
+    defer q.deinit();
+    const text = try @import("smarts_writer.zig").write(testing.allocator, &q.query);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("[#6]-,=[#6]~[#6]", text);
+}
+
+const contracted_superatom =
+    \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray>
+    \\<atom id="a1" elementType="C" x2="0" y2="0"/>
+    \\<atom id="a2" elementType="R" x2="1" y2="0" sgroupRef="sg1"/>
+    \\</atomArray><bondArray><bond id="b1" atomRefs2="a1 a2" order="1"/></bondArray>
+    \\<molecule molID="m2" id="sg1" role="SuperatomSgroup" title="OEt"><atomArray>
+    \\<atom id="a3" elementType="O" x2="5" y2="5"/><atom id="a4" elementType="C" x2="6" y2="5"/>
+    \\<atom id="a5" elementType="C" x2="7" y2="5"/></atomArray>
+    \\<bondArray><bond id="b2" atomRefs2="a3 a4" order="1"/><bond id="b3" atomRefs2="a4 a5" order="1"/></bondArray>
+    \\<AttachmentPointArray><attachmentPoint atom="a3" order="1" bond="b1"/></AttachmentPointArray>
+    \\</molecule></molecule></MChemicalStruct></MDocument></cml>
+;
+
+test "a contracted superatom is expanded in place of its atom" {
+    const s = try smilesOf(contracted_superatom);
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("CCOC", s);
+}
+
+test "a multiple group is replicated" {
+    const s = try smilesOf(
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray>
+        \\<atom id="a1" elementType="C"/><atom id="a2" elementType="O"/><atom id="a3" elementType="C"/><atom id="a4" elementType="N"/>
+        \\</atomArray><bondArray><bond id="b1" atomRefs2="a1 a2" order="1"/><bond id="b2" atomRefs2="a2 a3" order="1"/>
+        \\<bond id="b3" atomRefs2="a3 a4" order="1"/></bondArray>
+        \\<molecule molID="m2" id="sg1" role="MultipleSgroup" atomRefs="a2 a3" title="3"/>
+        \\</molecule></MChemicalStruct></MDocument></cml>
+    );
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("COCOCOCN", s);
+}
+
+test "a multicenter dummy atom goes" {
+    const s = try smilesOf(
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray>
+        \\<atom id="a1" elementType="C"/><atom id="a2" elementType="C"/><atom id="a3" elementType="O"/><atom id="a4" elementType="Fe"/>
+        \\</atomArray><bondArray><bond id="b1" atomRefs2="a1 a2" order="1"/><bond id="b2" atomRefs2="a2 a3" order="1"/>
+        \\<bond id="b3" atomRefs2="a4 a1" order="1"/></bondArray>
+        \\<molecule molID="m2" id="sg1" role="MulticenterSgroup" atomRefs="a1 a2" center="a4"/>
+        \\</molecule></MChemicalStruct></MDocument></cml>
+    );
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("CCO", s);
+}
+
+test "S-groups that change nothing are read and left out" {
+    const s = try smilesOf(
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray>
+        \\<atom id="a1" elementType="C"/><atom id="a2" elementType="C"/><atom id="a3" elementType="O"/>
+        \\</atomArray><bondArray><bond id="b1" atomRefs2="a1 a2" order="1"/><bond id="b2" atomRefs2="a2 a3" order="1"/></bondArray>
+        \\<molecule molID="m2" id="sg1" role="DataSgroup" atomRefs="a1" fieldName="mass" fieldData="3"/>
+        \\<molecule molID="m3" id="sg2" role="GenericSgroup" atomRefs="a1 a2" charge="onAtoms"/>
+        \\</molecule></MChemicalStruct></MDocument></cml>
+    );
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("CCO", s);
+    try testing.expectError(error.BadFormat, parse(testing.allocator,
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="C"/></atomArray>
+        \\<molecule molID="m2" id="sg1" role="NoSuchGroup" atomRefs="a1"/>
+        \\</molecule></MChemicalStruct></MDocument></cml>
     , .{}));
+}
+
+test "repeat units are kept as features" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const raw = try parseRaw(arena_state.allocator(),
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray>
+        \\<atom id="a1" elementType="C"/><atom id="a2" elementType="C"/><atom id="a3" elementType="O"/><atom id="a4" elementType="N"/>
+        \\</atomArray><bondArray><bond id="b1" atomRefs2="a1 a2" order="1"/><bond id="b2" atomRefs2="a2 a3" order="1"/>
+        \\<bond id="b3" atomRefs2="a3 a4" order="1"/></bondArray>
+        \\<molecule molID="m2" id="sg1" role="SruSgroup" atomRefs="a2 a3" title="2-3" connect="ht" bondList="b1 b3"/>
+        \\</molecule></MChemicalStruct></MDocument></cml>
+    , .{});
+    try testing.expectEqual(@as(usize, 1), raw.features.sru.len);
+    try testing.expectEqualSlices(u32, &.{ 1, 2 }, raw.features.sru[0].atoms);
+    try testing.expectEqualSlices(u32, &.{ 0, 2 }, raw.features.sru[0].bonds);
+    try testing.expectEqualStrings("2-3", raw.features.sru[0].label);
+    var result = try @import("mol_enumerator.zig").enumerate(testing.allocator, &raw, .{}, null);
+    defer result.deinit();
+    try testing.expectEqual(@as(usize, 2), result.mols.len);
 }

@@ -4344,10 +4344,45 @@ from the same SMILES in the same atom order.
   differences (see the cage and spiro entries above): two adamantanes read
   from 3D coordinates (zchem marks the bridgeheads, RDKit does not), and
   `NewChiralTestNoChiral.mrv` with its copies (RDKit keeps the marks of a
-  spiro ring pair). Of RDKit's 222 readable test files 4 differ for that
-  reason. Not read: S-groups (the files that have `role=` molecules, 122),
-  query bonds in molecules (`queryType`, 6 files; the reader fails with
-  a message; reactions are the exception, see below). Deliberate differences: the attribute-list form of `bondArray`
+  spiro ring pair). Of RDKit's 286 readable molecule test files (the 30
+  files with a reaction are compared below) 4 differ for that reason.
+  - *S-groups.* The nested `molecule` elements with a `role` are read as
+    RDKit's `prepSgroupsForRDKit` leaves them (`mrv_sgroup.zig`, a port of
+    the reading side of `MarvinDefs.cpp`): a contracted `SuperatomSgroup`
+    replaces the atom that carries its `sgroupRef` with its own atoms
+    (appended after the others, shifted to the dummy atom's position, the
+    bonds of the dummy atom redirected to the attachment atoms), a
+    `MultipleSgroup` is replicated after its last atom with the two bonds to
+    the outside redirected, a `MulticenterSgroup` loses its dummy atom, and
+    groups that sit under a group they do not belong to are promoted, as in
+    RDKit, which finds a group by its `id` (the first with that `id`, also
+    among copies that share one). The 64 files with such molecules that RDKit
+    reads (superatoms contracted and expanded, multiple, multicenter, SRU,
+    data, generic, monomer, copolymer and modification groups, alone and
+    nested in each other) give RDKit's molecule, 0 differences beyond the 4
+    above. The 35 files RDKit cannot read (missing ids and titles, a bad
+    role or `connect`, attachment points that do not fit, ...) are refused
+    by zchem as well (`files_z_accepts` 0). A `Mol` has nowhere to carry
+    S-groups, so they are not kept except the repeat units, which
+    `mrv.parseRaw` returns as `molfile.Features.sru` (atoms, crossing bonds
+    from `bondList`, `connect`, `title` as the count): `zchem enumerate
+    FILE.mrv` enumerates them (RDKit's reader keeps `CONNECT` as `ht` and its
+    enumerator wants `HT`, so RDKit cannot enumerate a Marvin repeat unit,
+    and there is nothing to compare). Data, generic, monomer, copolymer and
+    modification groups are dropped, and none is written back, nor are
+    superatoms and multiple groups (RDKit writes them contracted again).
+  - *Query bonds.* `queryType` SD, SA, DA and Any in a molecule are bonds of
+    unspecified type (`~`), as RDKit's SMILES shows them. `mrv.parseQuery`
+    reads the molecule as the query of `molfile_query` (`zchem smarts
+    --from-mol FILE.mrv`, `zchem match --query-mol FILE.mrv`), and the SMARTS
+    of the 6 files with query bonds are RDKit's `MolToSmarts` of its
+    molecule (without chirality, which `molfile_query` does not write) in 4;
+    the other two (`marvin12.mrv` and RDKit's copy of it) have an aromatic
+    bond to a substituent outside any ring, which RDKit's sanitization
+    leaves aromatic and zchem's makes a single bond (`zchem convert` refuses
+    the file with `AromaticOutsideRing`). The MDL conventions of `bondStereo`
+    override the order, as in RDKit: 3 is a double bond and 4 a single one.
+  - Deliberate differences: the attribute-list form of `bondArray`
   (`atomRef1`, `atomRef2`, `order`) is read, which RDKit does not do; `x3`,
   `y3` and `z3` are read in the list form of `atomArray` as well (RDKit
   reads 3D coordinates only from `<atom>` elements); a molecule with 2D and
@@ -4361,11 +4396,12 @@ from the same SMILES in the same atom order.
 - **Marvin reactions** (`mrv.parseReaction`, `mrv_reaction.writeReaction`,
   `rxn convert --from|--to mrv`; `compare_reaction_extras.py --parts mrv`):
   RDKit's 30 test files with a `<reaction>` (inputs and RDKit's own
-  expected outputs): 23 are read and give RDKit's reaction (compared as
+  expected outputs): all 30 are read and give RDKit's reaction (compared as
   SMARTS, as SMILES and through zchem's own writer, 0 differences); the 7
   with a contracted superatom S-group (`role="SuperatomSgroup"`: `PdPPh3`,
-  `NaOH`, ...), which RDKit expands into atoms, fail in zchem with a
-  message about the `R` atom. RDKit's documents written from 166 reaction
+  `NaOH`, ...) have it expanded into atoms as RDKit does (see the S-groups
+  of Marvin molecules above; they failed with a message about the `R` atom
+  before). RDKit's documents written from 166 reaction
   SMARTS, 125 reaction SMILES and 20 RXN files are read with 0 differences.
   zchem's documents for the same reactions are byte for byte RDKit's in
   165 of 166 (SMARTS), 122 of 125 (SMILES) and 19 of 20 (RXN) cases, and
@@ -4376,8 +4412,9 @@ from the same SMILES in the same atom order.
   reused or a ring closes across a `.` (RDKit lists them by digit; zchem
   rebuilds the digits from the atom order); the wedge zchem chooses for a
   centre of a template read from an RXN file (one case; RDKit keeps the
-  wedge of the file); and the S-groups (data S-groups are not written,
-  superatoms not read). Details that follow RDKit: reactant and product
+  wedge of the file); and the S-groups (data S-groups and superatoms are
+  not written: RDKit writes an expanded superatom contracted again and
+  keeps data S-groups). Details that follow RDKit: reactant and product
   atoms are query atoms in RDKit (atomic number) and plain atoms with the
   same matching rules in zchem, as for an RXN file; agents stay plain, so
   non-organic agent atoms get `mrvValence` or `hydrogenCount` and query
@@ -4398,12 +4435,13 @@ from the same SMILES in the same atom order.
   open `CDXMLParser.cpp` that zchem started from but the reader in
   `External/ChemDraw` (RDKit's code on top of the ChemDraw library), which
   zchem follows where the two differ. Of the 75 files in RDKit's
-  `test_data/CDXML`, 61 agree completely (every molecule, by InChI), 6 have
-  query bonds (an error in zchem), one has a different number of molecules
-  (below), two differ in their one molecule (query atoms, below), and 5
-  differ in 37 of 388 molecules (`rd_drops_cip`), all in stereo, all for
-  the reason given next. Before zchem read the CIP labels and the
-  `NeedsClean` hydrogen counts, 9 files differed in 51 molecules.
+  `test_data/CDXML`, 69 agree completely (every molecule, by InChI; 6 of
+  them have query bonds and 2 query atoms, which agreed in none before),
+  one has a different number of molecules (below), and 5 differ in 37 of
+  394 molecules (`rd_drops_cip`), all in stereo, all for the reason given
+  next. Before zchem read the CIP labels and the `NeedsClean` hydrogen
+  counts, 9 files differed in 51 molecules. The 56 molecules with query
+  atoms or bonds are also compared as queries, 0 differences (below).
   - *CIP labels.* ChemDraw often marks a centre only with its CIP label
     (`AS="R"` with `Geometry="Tetrahedral"`) and draws no wedge
     (`chemdraw_template1`, `2`, `4`, `7`, `9`). Like the ChemDraw reader
@@ -4427,14 +4465,31 @@ from the same SMILES in the same atom order.
     `Radical` too.
   - Other differences from the ChemDraw reader: a bond order that is not a
     number is a single bond there, as in zchem (the open parser drops the
-    fragment); `bad-cdxml.cdxml` has one `A`/`Q` fragment that RDKit leaves
-    out and zchem reads with a dummy atom. Query atoms (`A`, `Q`, `X`, `M`,
-    `MH`, element lists) become dummy atoms (the first element of an
-    element list, with implicit hydrogens: RDKit's query atom has none, so
-    `element-list` and `qatom_notlist` differ) and query bonds (`any`,
-    `1 2`, `Topology`, 6 files) are an error. A nickname's fragment is
-    joined as `replaceFragments` and `molzip` do; the coordinates of the
-    joined fragment are the ones in the file, as in RDKit.
+    fragment); `bad-cdxml.cdxml` has three `R`, `A` and `Q` fragments, of
+    which RDKit reads two and zchem one (in the `A` fragment a ring nitrogen
+    has an explicit hydrogen atom next to its two ring bonds, one of them
+    double, which zchem cannot sanitize; RDKit's molecule is the pyridine). A nickname's fragment is joined as
+    `replaceFragments` and `molzip` do; the coordinates of the joined
+    fragment are the ones in the file, as in RDKit.
+  - *Queries.* Query atoms (`A`, `Q`, `X`, `M`, `MH` labels, element lists
+    with or without `NOT`) have no implicit hydrogens, as RDKit's query
+    atoms (this was the difference in `element-list` and `qatom_notlist`);
+    in a molecule they are dummy atoms, an element list its first element.
+    Query bonds (`any`, `1 2`, `1 1.5`, `2 1.5`) are bonds of unspecified
+    type, `~` in SMILES as in RDKit's; ring and chain topology adds a query
+    to an ordinary bond and changes nothing in a molecule. `cdxml.parseQueries`
+    reads the molecules as queries (`molfile_query`, with `reaction_mdl`'s
+    atom and bond features: the generic atoms, atom lists, `-,=`, `-,:`,
+    `=,:`, `~` and `@` / `!@`), after the same sanitization and removal of
+    hydrogens, and drops a fragment that does not sanitize as the molecule
+    reader does: `zchem smarts --from-mol FILE.cdxml` is RDKit's `MolToSmarts`
+    of each molecule (the script normalizes what the two SMARTS writers
+    write differently without meaning: `[Y]` and `[#39]`, the default bond
+    of `SA` bonds, and chirality, which queries do not carry). The ChemDraw
+    reader's other query properties (`RingBondCount`, substituent counts,
+    unsaturation, reaction stereo, variable attachment, link nodes; RDKit
+    reads them only when asked) are not read. Reaction templates keep their
+    query features, and so reactions with query atoms or bonds have them.
   - *Reactions* (`cdxml.parseReactions`, `zchem rxn convert --from cdxml`;
     RDKit's `ReactionsFromCDXMLFile`): one reaction per step of a scheme,
     reactants, products and agents from the step's lists (a group of
@@ -4490,7 +4545,10 @@ and SMARTS output read back by RDKit). Differences:
   atoms without implicit hydrogens and counts towards their degree when
   aromaticity counts electrons (`countAtomElec`), an any bond (type 8) does
   neither. Whether a ring through such a bond is aromatic then depends, as
-  in RDKit, on which Kekule bond the query bond replaced.
+  in RDKit, on which Kekule bond the query bond replaced. A bond that has
+  an order and a bond-order query (the either-or bonds of a CDXML file are
+  single or double bonds in RDKit) is marked too, keeps its order for the
+  valence and counts once towards the degree.
 - **Sanitization** of the query is zchem's (`sanitize` without the valence
   check); a query RDKit cannot sanitize RDKit does not read, zchem reads
   with the bond types of the file.

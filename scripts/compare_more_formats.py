@@ -14,7 +14,11 @@ Sections (`--only` picks some; the default is all):
          in order. Files RDKit cannot read are counted apart (`rd_fail`);
          `fail` is a file RDKit reads and zchem does not; `rd_drops_cip`
          are molecules where RDKit's ChemDraw reader loses CIP labels of
-         the drawing. Then the reactions: `zchem rxn convert --from cdxml`
+         the drawing. Molecules with query atoms or bonds (element lists,
+         `A`/`Q`/`X`/`M`/`MH`, `any`, either-or orders, ring/chain topology)
+         are also compared as queries: the SMARTS of `zchem smarts
+         --from-mol` against `MolToSmarts` of RDKit's molecule
+         (`queries`, `queries_differ`). Then the reactions: `zchem rxn convert --from cdxml`
          (one reaction per scheme step) against each step as drawn, read
          with RDKit's molecules (`rxn_differ`, `rxn_stereo`), and against
          `ReactionsFromCDXMLFile` where RDKit's reaction is the step as
@@ -26,7 +30,12 @@ Sections (`--only` picks some; the default is all):
          the block (`read`: InChI against RDKit's reading), writes it back
          and RDKit reads that (`write`: InChI against RDKit's reading of the
          original block). RDKit's own Marvin test files are read as well
-         (`files`).
+         (`files`): those with S-groups (`role=` molecules: superatoms,
+         multiple, multicenter, SRU, data and the others) give RDKit's atoms
+         after `prepSgroupsForRDKit` (`files_sgroup`), those with query
+         bonds the SMARTS of RDKit's molecule (`files_query`; `zchem smarts
+         --from-mol`). Files RDKit cannot read are `files_rd_fail`, and
+         `files_z_accepts` counts those zchem reads anyway.
   seq    peptide sequences (all residues, length 1-30, both flavors), FASTA,
          HELM (cyclic, disulfide bridged, D residues, caps, several chains)
          and short DNA/RNA: zchem's molecule has the InChI of RDKit's
@@ -46,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -89,6 +99,24 @@ def strip_stereo(key: str | None) -> str | None:
 
 def inchi_of_smiles(smiles: str) -> str | None:
     return inchi(Chem.MolFromSmiles(smiles))
+
+
+def has_query_bond(mol: Chem.Mol) -> bool:
+    return any(b.HasQuery() for b in mol.GetBonds())
+
+
+PT = Chem.GetPeriodicTable()
+
+
+def norm_smarts(text: str) -> str:
+    """What the two SMARTS writers do differently without meaning anything
+    else: the default bond (single or aromatic) of an `SA` bond is nothing
+    for RDKit and `-,:` for zchem; RDKit writes `[Y]` where zchem writes
+    `[#39]` for the atoms outside the organic subset; zchem's queries have
+    no chirality."""
+    text = text.strip().replace("-,:", "")
+    text = re.sub(r"\[([A-Z][a-z]?)\]", lambda m: f"[#{PT.GetAtomicNumber(m.group(1))}]", text)
+    return re.sub(r"(\[#\d+)@+H?\]", r"\1]", text)
 
 
 def run(zchem: str, args: list[str], text: str, check: bool = False) -> tuple[int, str, str]:
@@ -436,22 +464,32 @@ def mrv_section(args: argparse.Namespace, rep: Report) -> None:
     mdir = Path(args.rdkit_src) / "Code/GraphMol/MarvinParse/test_data"
     for f in sorted(mdir.glob("*.mrv")):
         text = f.read_text(errors="replace")
-        if "<reaction" in text or "role=" in text:
+        if "<reaction" in text:
             rep.add("files_skipped")
             continue
         try:
             ref = Chem.MolFromMrvFile(str(f))
         except Exception:  # noqa: BLE001
             ref = None
+        rc, out, err = run(zchem, ["convert", "--in", "mrv", "--out", "smi"], text)
         if ref is None:
             rep.add("files_rd_fail")
+            if rc == 0 and out.strip():
+                rep.add("files_z_accepts", f.name)
             continue
-        rc, out, err = run(zchem, ["convert", "--in", "mrv", "--out", "smi"], text)
+        with_sgroups = "role=" in text
+        if has_query_bond(ref):
+            # Query bonds: the query as RDKit's molecule has it.
+            rc, out, err = run(zchem, ["smarts", "--from-mol", str(f)], "")
+            if rc != 0:
+                rep.add("files_fail", f"{f.name}: {err.strip()[:100]}")
+            elif norm_smarts(out) != norm_smarts(Chem.MolToSmarts(ref)):
+                rep.add("files_query_differ", f"{f.name}: zchem {out.strip()} rdkit {Chem.MolToSmarts(ref)}")
+            else:
+                rep.add("files_query")
+            continue
         if rc == 0 and ref.GetNumAtoms() == 0:
             rep.add("files_checked")
-            continue
-        if "query bonds are not supported" in err:
-            rep.add("files_query")
             continue
         if rc != 0 or not out.strip():
             rep.add("files_fail", f"{f.name}: {err.strip()[:100]}")
@@ -459,6 +497,8 @@ def mrv_section(args: argparse.Namespace, rep: Report) -> None:
         if inchi_of_smiles(out.split("\t")[0].strip()) != inchi(ref):
             rep.add("files_differ", f.name)
         rep.add("files_checked")
+        if with_sgroups:
+            rep.add("files_sgroup")
 
 
 # --------------------------------------------------------------------------
@@ -538,6 +578,24 @@ def cdxml_section(args: argparse.Namespace, rep: Report) -> None:
         if len(zs) != len(ref_inchis):
             rep.add("count", f"{f.name}: zchem {len(zs)} rdkit {len(ref_inchis)}")
             continue
+        query_mols = [
+            i
+            for i, m in enumerate(ref)
+            if m.GetNumAtoms() and (any(a.HasQuery() for a in m.GetAtoms()) or has_query_bond(m))
+        ]
+        if query_mols and len(ref) == len(ref_inchis):
+            rc_q, out_q, err_q = run(zchem, ["smarts", "--from-mol", str(f)], "")
+            zq = out_q.splitlines()
+            if rc_q != 0 or len(zq) != len(ref):
+                rep.add("queries_fail", f"{f.name}: {err_q.strip()[:100]} ({len(zq)} lines for {len(ref)} molecules)")
+            else:
+                for i in query_mols:
+                    if norm_smarts(zq[i]) != norm_smarts(Chem.MolToSmarts(ref[i])):
+                        rep.add(
+                            "queries_differ", f"{f.name}: molecule {i}: zchem {zq[i]} rdkit {Chem.MolToSmarts(ref[i])}"
+                        )
+                    else:
+                        rep.add("queries")
         bad = [i for i, (z, r) in enumerate(zip(zs, ref_inchis)) if inchi_of_smiles(z) != r]
         if bad:
             # Without the stereo layers: a difference in the graph or the
@@ -821,8 +879,13 @@ def main() -> int:
                 "write_2d",
                 "write_3d",
                 "files_checked",
+                "files_sgroup",
+                "files_query",
+                "files_query_differ",
                 "files_fail",
                 "files_differ",
+                "files_rd_fail",
+                "files_z_accepts",
             ],
         )
     if "cdxml" in only:
@@ -830,7 +893,19 @@ def main() -> int:
         cdxml_section(args, rep)
         rep.show(
             args.brief,
-            ["checked", "rd_fail", "unsupported", "fail", "count", "differ_stereo", "differ_graph", "rd_drops_cip"],
+            [
+                "checked",
+                "rd_fail",
+                "unsupported",
+                "fail",
+                "count",
+                "differ_stereo",
+                "differ_graph",
+                "rd_drops_cip",
+                "queries",
+                "queries_differ",
+                "queries_fail",
+            ],
         )
         rep = Report("cdxml reactions")
         cdxml_reactions(args, rep)

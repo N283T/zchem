@@ -208,7 +208,7 @@ pub fn setRGroup(info: *AtomInfo, atom: *Atom, label: u32) void {
     info.rlabel = label;
 }
 
-fn setList(a: Allocator, info: *AtomInfo, atom: *Atom, elements: []const u8, negated: bool) Allocator.Error!void {
+pub fn setList(a: Allocator, info: *AtomInfo, atom: *Atom, elements: []const u8, negated: bool) Allocator.Error!void {
     var text: std.ArrayList(u8) = .empty;
     for (elements, 0..) |z, i| {
         if (i > 0) try text.appendSlice(a, if (negated) "&" else ",");
@@ -260,7 +260,7 @@ pub fn bondFromType(info: *BondInfo, bond: *mol_mod.Bond, t: i32) bool {
     return true;
 }
 
-fn setTopology(a: Allocator, info: *BondInfo, bond: *const mol_mod.Bond, topo: i32) Allocator.Error!void {
+pub fn setTopology(a: Allocator, info: *BondInfo, bond: *const mol_mod.Bond, topo: i32) Allocator.Error!void {
     if (topo != 1 and topo != 2) return;
     info.topology = @intCast(topo);
     const ring: []const u8 = if (topo == 1) "@" else "!@";
