@@ -8,6 +8,13 @@
 //! a double bond that has, or could have, a cis/trans configuration; else 1.
 //! Ring term: 2 for a non-aromatic ring atom, else 1.
 //!
+//! The stereocentres are those of RDKit's new stereo perception
+//! (`FindMolChiralCenters(..., useLegacyImplementation=False)`), which
+//! `SpacialScore.py` asks for: `potential_stereo`, on the double bonds as
+//! `FindPotentialStereoBonds` left them. It flags ring and bridgehead
+//! centres that zchem's own perception does not (1,4-disubstituted
+//! cyclohexanes, adamantane bridgeheads).
+//!
 //! The double bonds that could have a configuration are those RDKit's
 //! `FindPotentialStereoBonds` marks: not in a ring, both atoms with two or
 //! three neighbours, at least one single-bonded substituent on each, and
@@ -19,6 +26,8 @@ const mol_mod = @import("mol.zig");
 const stereo = @import("stereo.zig");
 const canon = @import("canon.zig");
 const topological = @import("topological.zig");
+const relevant_cycles = @import("relevant_cycles.zig");
+const potential_stereo = @import("potential_stereo.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -55,23 +64,36 @@ fn potentialStereoBond(mol: *const Mol, class: []const u32, begin: AtomIdx, end:
 
 /// SPS of a sanitized molecule; `normalize` divides by the heavy atoms.
 pub fn spacialScore(allocator: Allocator, mol: *Mol, normalize: bool) Allocator.Error!f64 {
+    var set = try relevant_cycles.ofMol(allocator, mol);
+    defer set.deinit();
+    return spacialScoreWith(allocator, mol, &set, normalize);
+}
+
+/// `spacialScore` with the molecule's relevant cycles already found.
+pub fn spacialScoreWith(allocator: Allocator, mol: *Mol, set: *const relevant_cycles.Set, normalize: bool) Allocator.Error!f64 {
     const n = mol.numAtoms();
     const info = try mol.ringInfo();
 
-    const is_stereo = try allocator.alloc(bool, n);
-    defer allocator.free(is_stereo);
-    try stereo.unspecifiedCenters(allocator, mol, is_stereo);
-    for (mol.atoms.items, is_stereo) |a, *s| s.* = s.* or a.chiral_tag != .none;
-
+    // `FindPotentialStereoBonds`: double bonds with a configuration, or one
+    // possible (STEREOANY).
+    const stereo_bond = try allocator.alloc(bool, mol.numBonds());
+    defer allocator.free(stereo_bond);
     var class: ?[]u32 = null;
     defer if (class) |c| allocator.free(c);
-    for (mol.bonds.items, 0..) |b, bi| {
+    for (mol.bonds.items, stereo_bond, 0..) |b, *marked, bi| {
+        marked.* = false;
         if (b.order != .double) continue;
-        var marked = b.stereo != .none;
-        if (!marked and !info.isBondInRing(@intCast(bi))) {
+        marked.* = b.stereo != .none;
+        if (!marked.* and !info.isBondInRing(@intCast(bi))) {
             if (class == null) class = try canon.rankAtoms(allocator, mol, info, .{ .break_ties = false });
-            marked = potentialStereoBond(mol, class.?, b.begin, b.end);
+            marked.* = potentialStereoBond(mol, class.?, b.begin, b.end);
         }
+    }
+
+    const is_stereo = try allocator.alloc(bool, n);
+    defer allocator.free(is_stereo);
+    try potential_stereo.tetrahedralAtoms(allocator, mol, set, stereo_bond, is_stereo);
+    for (mol.bonds.items, stereo_bond) |b, marked| {
         if (marked) {
             is_stereo[b.begin] = true;
             is_stereo[b.end] = true;

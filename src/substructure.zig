@@ -26,6 +26,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const query_mod = @import("query.zig");
 const stereo = @import("stereo.zig");
+const relevant_cycles = @import("relevant_cycles.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -187,17 +188,39 @@ pub const Target = struct {
     /// ring membership per bond.
     pub fn ensureRings(self: *Target) Allocator.Error!void {
         if (self.rings_ready) return;
+        // The target was made from a `*Mol`; the ring cache is the one
+        // thing of the molecule it fills in.
+        const info = try @constCast(self.mol).ringInfo();
+        try self.fillRings(info.atom_ring_count, info.atom_rings, info.bond_ring_count, info.bond_in_ring);
+    }
+
+    /// A target whose ring primitives count every relevant cycle
+    /// (`relevant_cycles`, RDKit's ring set) instead of `rings.find`'s.
+    /// RDKit's descriptors that are SMARTS patterns (`fr_bicyclic`,
+    /// `[R2][R2]`) use it.
+    pub fn initWithRingSet(allocator: Allocator, mol: *Mol, set: *const relevant_cycles.Set) Allocator.Error!Target {
+        var self = try initWithoutRings(allocator, mol);
+        errdefer self.deinit();
+        const info = try mol.ringInfo();
+        try self.fillRings(set.atom_ring_count, set.atom_rings, set.bond_ring_count, info.bond_in_ring);
+        return self;
+    }
+
+    fn fillRings(
+        self: *Target,
+        atom_ring_count: []const u16,
+        atom_rings: []const []AtomIdx,
+        bond_ring_count: []const u16,
+        bond_in_ring: []const bool,
+    ) Allocator.Error!void {
         const allocator = self.allocator;
         const mol = self.mol;
         const props = self.props;
-        // The target was made from a `*Mol`; the ring cache is the one
-        // thing of the molecule it fills in.
-        const info = try @constCast(mol).ringInfo();
         const n = mol.numAtoms();
         const ring_offsets = try allocator.alloc(u32, n + 1);
         errdefer allocator.free(ring_offsets);
         var total: u32 = 0;
-        for (info.atom_ring_count, 0..) |c, i| {
+        for (atom_ring_count, 0..) |c, i| {
             ring_offsets[i] = total;
             total += c;
         }
@@ -209,13 +232,13 @@ pub const Target = struct {
         @memcpy(fill, ring_offsets[0..n]);
 
         for (props, 0..) |*p, i| {
-            p.ring_count = info.atom_ring_count[i];
+            p.ring_count = atom_ring_count[i];
             p.ring_bond_count = 0;
             for (mol.bondsOf(@intCast(i))) |bi| {
-                if (info.bond_in_ring[bi]) p.ring_bond_count += 1;
+                if (bond_in_ring[bi]) p.ring_bond_count += 1;
             }
         }
-        for (info.atom_rings) |ring| {
+        for (atom_rings) |ring| {
             const size: u32 = @intCast(ring.len);
             for (ring) |atom| {
                 ring_sizes[fill[atom]] = size;
@@ -225,8 +248,8 @@ pub const Target = struct {
             }
         }
 
-        self.bond_in_ring = info.bond_in_ring;
-        self.bond_ring_count = info.bond_ring_count;
+        self.bond_in_ring = bond_in_ring;
+        self.bond_ring_count = bond_ring_count;
         self.ring_offsets = ring_offsets;
         self.ring_sizes = ring_sizes;
         self.rings_ready = true;

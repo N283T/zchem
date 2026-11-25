@@ -24,6 +24,7 @@ const estate = @import("estate.zig");
 const bcut = @import("bcut.zig");
 const fragments = @import("fragments.zig");
 const spacial_score = @import("spacial_score.zig");
+const relevant_cycles = @import("relevant_cycles.zig");
 const fingerprint = @import("fingerprint.zig");
 const gasteiger = @import("gasteiger.zig");
 
@@ -252,7 +253,9 @@ fn weights(a: Allocator, mol: *Mol, out: []f64) Allocator.Error!void {
 }
 
 fn counts(a: Allocator, mol: *Mol, out: []f64) Allocator.Error!void {
-    const kinds = try descriptors.ringKinds(mol);
+    var set = try relevant_cycles.ofMol(a, mol);
+    defer set.deinit();
+    const kinds = descriptors.ringKindsIn(mol, &set);
     put(out, "FractionCSP3", descriptors.fractionCsp3(mol));
     put(out, "HeavyAtomCount", int(descriptors.heavyAtomCount(mol)));
     put(out, "NHOHCount", int(descriptors.nhohCount(mol)));
@@ -276,8 +279,8 @@ fn counts(a: Allocator, mol: *Mol, out: []f64) Allocator.Error!void {
     put(out, "NumSaturatedRings", int(kinds.saturated));
     put(out, "NumSpiroAtoms", int(try descriptors.spiroAtomCount(mol)));
     put(out, "NumUnspecifiedAtomStereoCenters", int(try descriptors.unspecifiedStereocenterCount(a, mol)));
-    put(out, "RingCount", int(try descriptors.ringCount(mol)));
-    put(out, "SPS", try spacial_score.spacialScore(a, mol, true));
+    put(out, "RingCount", int(set.numRings()));
+    put(out, "SPS", try spacial_score.spacialScoreWith(a, mol, &set, true));
 }
 
 /// All descriptors of one molecule, with a calculator built for the call.

@@ -235,21 +235,24 @@ The reference code itself (BSD 3-clause) is not a usable oracle as it is:
 
 zchem uses constitutional symmetry classes (so the value is atom-order
 independent), neighbour classes for d, Kekule bond orders for b, possible and
-assigned stereocentres for s, and no hydrogen atoms; the value is undefined
-(empty) for an atom without heavy neighbours or outside the main groups.
+assigned stereocentres for s as RDKit's new stereo perception finds them
+(`potential_stereo.zig`, without its non-tetrahedral candidates such as
+`[SiH3]`; ring centres that are stereogenic in pairs, the 1,4 carbons of a
+cyclohexane, count), and no hydrogen atoms; the value is undefined (empty)
+for an atom without heavy neighbours or outside the main groups.
 
 ```bash
 uv run scripts/compare_property_models.py work/ccd_openeye.smi
 ```
 
 On 3,000 single-fragment organic molecules of at most 40 heavy atoms:
-710 equal to the reference, 2,137 differ, 153 undefined in both. The
+699 equal to the reference, 2,148 differ, 153 undefined in both. The
 differences are classified by the smallest set of changes to the reference
-that removes them: b (Kekule bonds) 1,017; d (neighbour classes) 526; d and
-b 425; reference undefined for aromatic O and similar 151; explicit hydrogen
-atom 59; the others combinations with s (possible stereocentres) and rank
-(canonical classes instead of `_CIPRank`); 2 molecules (1,4-disubstituted
-cyclohexanes with a sulfonate side chain) are not explained by those changes.
+that removes them: b (Kekule bonds) 993; d (neighbour classes) 522; d and
+b 422; reference undefined for aromatic O and similar 151; explicit hydrogen
+atom 59; the others combinations with s (possible stereocentres, the
+reference's s given RDKit's new perception) and rank (canonical classes
+instead of `_CIPRank`). Every difference is explained by those changes.
 
 ## Scaffold trees (ScaffoldGraph)
 

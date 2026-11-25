@@ -296,8 +296,11 @@ fn isCandidate(mol: *const Mol, info: *const RingInfo, atom: AtomIdx, donor: Don
     // Radicals on heteroatoms or charged carbons disqualify the atom.
     if (a.radical_electrons > 0 and (a.atomic_num != 6 or a.formal_charge != 0)) return false;
 
-    // No atom with two multiple bonds (C1=C=NC=N1).
-    const unsaturations = @as(i32, a.explicit_valence) - @as(i32, @intCast(mol.degree(atom)));
+    // No atom with two multiple bonds (C1=C=NC=N1). Bonds that add nothing
+    // to the valence (dative, zero-order) do not count as neighbours here:
+    // a cumulated ring carbon bound to a metal is not aromatic either (its
+    // aromatic form would gain a hydrogen and could not be kekulized).
+    const unsaturations = @as(i32, a.explicit_valence) - contributingDegree(mol, atom);
     if (unsaturations > 1) {
         var n_mult: u32 = 0;
         for (mol.bondsOf(atom)) |bi| {
@@ -768,6 +771,22 @@ test "heteroaromatic carbonyls and charges" {
     try testing.expectEqual(@as(u32, 7), try aromaticAtoms("[cH+]1cccccc1"));
     try testing.expectEqual(@as(u32, 6), try aromaticAtoms("c1cc[n+]([O-])cc1"));
     try testing.expectEqual(@as(u32, 6), try aromaticAtoms("c1cc[nH+]cc1"));
+}
+
+test "a cumulated ring carbon bound to a metal is not aromatic" {
+    // The dative bonds do not hide the carbon's two double bonds; as an
+    // aromatic ring it would gain a hydrogen and could not be kekulized
+    // when read again.
+    const root = @import("root.zig");
+    const a = testing.allocator;
+    var m = try root.parseSmiles(a, "[Ru]7891([CH]2=[CH]7[CH]8=C9=[CH]12)", .{});
+    defer m.deinit();
+    for (m.atoms.items) |atom| try testing.expect(!atom.is_aromatic);
+    const text = try root.writeSmiles(a, &m, .{});
+    defer a.free(text);
+    var again = try root.parseSmiles(a, text, .{});
+    defer again.deinit();
+    try testing.expectEqual(m.numAtoms(), again.numAtoms());
 }
 
 test "aromaticity survives a kekulize round trip" {

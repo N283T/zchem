@@ -101,6 +101,10 @@ and excerpts); read the diff afterwards.
   coordinates, radicals, groups in output atom order)
 - `src/valence.zig` — explicit/implicit valence, radicals
 - `src/rings.zig` — ring perception (relevant cycles, SSSR subset)
+- `src/relevant_cycles.zig` — every relevant cycle (all members of each
+  family; RDKit's ring set since 2024.03): used only for RDKit-defined
+  counts (`RingCount`, ring kinds, `fr_*` SMARTS, Muegge, mordred ring
+  counts, `SPS`), never for canonical ranking or aromaticity
 - `src/kekulize.zig` — kekulization by graph matching
 - `src/aromaticity.zig` — RDKit default aromaticity model (`Rules` select
   the simple and MDL variants for `perceiveWith`)
@@ -114,6 +118,10 @@ and excerpts); read the diff afterwards.
   (`zchem aromaticity`, `zchem graph`)
 - `src/canon.zig` — canonical ranking, symmetry classes, stereo certificate
 - `src/stereo.zig` — stereo perception and clean-up
+- `src/potential_stereo.zig` — RDKit's new stereo perception
+  (`FindPotentialStereo`, `FindStereo.cpp` function by function) for the
+  descriptors defined on it (`SPS`, the s term of Boettcher's complexity);
+  not zchem's perception, which it never changes
 - `src/cage_locks.zig` — bridgeheads of small bicycles whose configurations
   fix each other (cages: adamantane, norbornane, cubane); `stereo.cleanup`
   inverts a cage's marks together, `stereoisomers` sets them together
@@ -830,15 +838,15 @@ uv run scripts/compare_descriptor_list.py work/ccd_openeye.smi
 
 All 217 descriptors of `CalcMolDescriptors` on ordinary organic molecules
 (H, B, C, N, O, F, Si, P, S, Cl, Br, I, at most 70 heavy atoms; 47,892 of the
-CCD), relative tolerance 1e-6. Only these may list molecules: `SPS` (839,
-1.75%: RDKit's new stereo perception counts ring and bridgehead centres;
-87 of them `differ_on_cage`), `RingCount` and the ring-kind counts,
-`fr_bicyclic` (macrocycles and cages), `NumAtomStereoCenters` and
-`NumUnspecifiedAtomStereoCenters` (3 each: the three-coordinate phosphorus
-cases of "Stereocentre counts"). The `cage` column (87 and 112, SPS 1)
-counts inputs whose cage bridgehead marks zchem drops and where RDKit
-agrees once given the input without them ("Cage bridgeheads"). See
-"RDKit's descriptor list" in `docs/rdkit-differences.md`.
+CCD), relative tolerance 1e-6. Only these may list molecules: `SPS` (2:
+molecules whose RDKit value depends on the atom order; `differ_on_cage`
+0), `NumAtomStereoCenters` and `NumUnspecifiedAtomStereoCenters` (3 each:
+the three-coordinate phosphorus cases of "Stereocentre counts"). The ring
+counts (`relevant_cycles.zig`) and `fr_bicyclic` must stay at 0. The
+`cage` column (87 and 112, SPS 2) counts inputs whose cage bridgehead
+marks zchem drops and where RDKit agrees once given the input without
+them ("Cage bridgeheads"). See "RDKit's descriptor list" in
+`docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/compare_scaffold.py work/ccd_openeye.smi
@@ -926,20 +934,19 @@ Organic molecules only (up to 70 heavy atoms, no metals), about four minutes.
 stay at 0. `sa_score` is 3 (stereocentre counts: three small phosphorus
 compounds), `sa_score_cage` 87 (inputs whose cage bridgehead marks zchem
 drops: RDKit's score of the input without them agrees, see "Cage
-bridgeheads") and `rules` 46 (all Muegge's ring
-limit: RDKit's `CalcNumRings` is the symmetrized SSSR); see "Chemical
-features, drug-likeness rules and the SA score" in
-`docs/rdkit-differences.md`.
+bridgeheads") and `rules` 0 (Muegge's ring limit counts every relevant
+cycle, as RDKit's `CalcNumRings`); see "Chemical features, drug-likeness
+rules and the SA score" in `docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/fuzz_dummies.py work/ccd_openeye.smi
 uv run scripts/fuzz_dummies.py work/ccd_openeye.smi --any --per 5 --max 5 --seed 7
 ```
 
-`order_dependent` must stay at 0. `unreadable` is 0 for the first run and 1
-for the second (a cyclopentadienyl ruthenium complex whose canonical SMILES
-zchem cannot read, with or without the dummies; see known gaps in
-`docs/rdkit-differences.md`). How dummy atoms in aromatic rings are read is
+`order_dependent` and `unreadable` must stay at 0 for both runs (the
+second used to list a cyclopentadienyl ruthenium complex, now kept in its
+Kekule form: "Dative bonds to metals are assigned until the valence fits"
+in `docs/rdkit-differences.md`). How dummy atoms in aromatic rings are read is
 described there under "Dummy atoms in aromatic rings".
 
 ```bash
@@ -1213,9 +1220,9 @@ results are cached under `work/mordred` (about 500 s on ten processes the
 first time, 280 MB). `--families` restricts both sides to some modules, so
 the cheap ones can run on the whole file (`--sample 0`). Every family must
 show 0 mismatches except: InformationContent (Kekulé structure, about 8% of
-molecules), ring counts of macrocycles (`RingCount`, `VdwVolumeABC`,
-`ETA_eta_BR`), metal complexes (`fMF`, bond, spiro and bridgehead counts,
-ETA composite indices), `ETA_epsilon_4` with N=N in an aromatic ring, and
+molecules), metal complexes (`fMF`, ring, bond, spiro and bridgehead
+counts, ETA composite indices; on the whole file `RingCount` lists 5 metal
+clusters), `ETA_epsilon_4` with N=N in an aromatic ring, and
 `VR1_A` to `VR3_A` of long chains (ill-conditioned eigenvectors); see
 `docs/mordred-differences.md`. `max_rel` should stay below 1e-11 except for
 AdjacencyMatrix and Autocorrelation.
@@ -1324,7 +1331,8 @@ minutes per file for those operations; the clean-up, parents and tautomers
 take longer (run sets in parallel with `--only`). For them the other
 columns are explained in "Standardization: metals, reionization, salts,
 clean-up and parents" and "Tautomers": `differ` must stay at the few cases
-listed there, `self` at UW8 (and the two glycosides of the stereo set).
+listed there, `self` at 0 except on the stereo set (6ZL and the two
+glycosides, whose many OR groups canonical CXSMILES does not settle).
 Molecules with cage bridgehead marks zchem drops are left out (`n` 49,094
 and 36,561); `self` on the clean-up, parents and tautomers lists a few
 order dependences `main` has too, a different few with every change to the
