@@ -278,8 +278,8 @@ const State = struct {
                 if (at.atomic_num == 0 and at.atom_map != 0) at.atom_map = relabel[at.atom_map];
             }
         }
-        const chains_text = try smiles_writer.write(self.arena, &chains_edit.mol, .{});
-        const core_text: ?[]const u8 = if (core_edit) |*c| try smiles_writer.write(self.arena, &c.mol, .{}) else null;
+        const chains_text = try self.arena.dupe(u8, try smiles_writer.write(allocator, &chains_edit.mol, .{}));
+        const core_text: ?[]const u8 = if (core_edit) |*c| try self.arena.dupe(u8, try smiles_writer.write(allocator, &c.mol, .{})) else null;
         try self.out.append(self.arena, .{ .core = core_text, .chains = chains_text });
     }
 };
