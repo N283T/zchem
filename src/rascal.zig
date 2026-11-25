@@ -987,6 +987,12 @@ const Cliques = struct {
 const Search = struct {
     gpa: Allocator,
     arena: Allocator,
+    /// Temporaries of one step of `explore`, dropped before the next: the
+    /// caller's allocator may be an arena that never frees.
+    step: Allocator = undefined,
+    /// Partition sets popped off the stack, reused by `cloneSet` (every
+    /// set of a search has the sizes of the first).
+    spare: std.ArrayList(PartitionSet) = .empty,
     options: Options,
     starter: *Starter,
     all_best: bool,
@@ -996,10 +1002,8 @@ const Search = struct {
     fn deltaYInClique(self: *Search, clique: []const u32) Allocator.Error!bool {
         if (clique.len < 3) return false;
         const st = self.starter;
-        const d1 = try self.gpa.alloc(u32, st.s1.n_atoms);
-        defer self.gpa.free(d1);
-        const d2 = try self.gpa.alloc(u32, st.s2.n_atoms);
-        defer self.gpa.free(d2);
+        const d1 = try self.step.alloc(u32, st.s1.n_atoms);
+        const d2 = try self.step.alloc(u32, st.s2.n_atoms);
         @memset(d1, 0);
         @memset(d2, 0);
         for (clique) |v| {
@@ -1011,10 +1015,8 @@ const Search = struct {
             d2[b2.begin] += 1;
             d2[b2.end] += 1;
         }
-        const s1 = try compactSorted(self.gpa, d1);
-        defer self.gpa.free(s1);
-        const s2 = try compactSorted(self.gpa, d2);
-        defer self.gpa.free(s2);
+        const s1 = try compactSorted(self.step, d1);
+        const s2 = try compactSorted(self.step, d2);
         return !std.mem.eql(u32, s1, s2);
     }
 
@@ -1036,10 +1038,8 @@ const Search = struct {
         if (self.options.min_frag_size <= 0) return true;
         const st = self.starter;
         const n = st.s1.n_atoms;
-        const parent = try self.gpa.alloc(u32, n);
-        defer self.gpa.free(parent);
-        const in_clique = try self.gpa.alloc(bool, n);
-        defer self.gpa.free(in_clique);
+        const parent = try self.step.alloc(u32, n);
+        const in_clique = try self.step.alloc(bool, n);
         for (parent, 0..) |*p, i| p.* = @intCast(i);
         @memset(in_clique, false);
         for (clique) |v| {
@@ -1050,8 +1050,7 @@ const Search = struct {
             const rb = find(parent, b.end);
             if (ra != rb) parent[ra] = rb;
         }
-        const sizes = try self.gpa.alloc(u32, n);
-        defer self.gpa.free(sizes);
+        const sizes = try self.step.alloc(u32, n);
         @memset(sizes, 0);
         for (0..n) |i| if (in_clique[i]) {
             sizes[find(parent, @intCast(i))] += 1;
@@ -1123,13 +1122,34 @@ const Search = struct {
         return true;
     }
 
+    /// A copy of `part`, in a spare set when there is one.
+    fn cloneSet(self: *Search, part: *const PartitionSet) Allocator.Error!PartitionSet {
+        var c = self.spare.pop() orelse return part.clone(self.gpa);
+        std.debug.assert(c.verts.len == part.verts.len and c.parts.len == part.parts.len and c.ints.len == part.ints.len);
+        @memcpy(c.verts, part.verts);
+        @memcpy(c.parts, part.parts);
+        c.n_parts = part.n_parts;
+        @memcpy(c.ints, part.ints);
+        return c;
+    }
+
+    fn releaseSet(self: *Search, set: PartitionSet) void {
+        var s = set;
+        self.spare.append(self.gpa, s) catch s.deinit(self.gpa);
+    }
+
     fn explore(self: *Search, max: *Cliques) Allocator.Error!void {
         const st = self.starter;
         const product = &st.product.?;
+        var step_arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer step_arena.deinit();
+        self.step = step_arena.allocator();
         var parts: std.ArrayList(PartitionSet) = .empty;
         defer {
             for (parts.items) |*p| p.deinit(self.gpa);
             parts.deinit(self.gpa);
+            for (self.spare.items) |*p| p.deinit(self.gpa);
+            self.spare.deinit(self.gpa);
         }
         var clique: std.ArrayList(u32) = .empty;
         defer clique.deinit(self.gpa);
@@ -1137,6 +1157,7 @@ const Search = struct {
         defer root_classes.deinit(self.gpa);
         try parts.append(self.gpa, try PartitionSet.init(self.gpa, product, st.lower_bound));
         while (parts.items.len != 0) {
+            _ = step_arena.reset(.retain_capacity);
             if (self.options.max_steps != 0 or self.options.interrupt != null) {
                 if (try self.checkLimit(clique.items, max)) return;
             }
@@ -1156,14 +1177,14 @@ const Search = struct {
                 }
                 if (go_deeper) {
                     if (!part.isEmpty()) {
-                        var next = try part.clone(self.gpa);
+                        var next = try self.cloneSet(part);
                         errdefer next.deinit(self.gpa);
                         try clique.append(self.gpa, next.popLastVertex());
                         if (clique.items.len == 1 and st.can_do_equivs and
                             try equivalentRootAlreadyDone(self.gpa, st, clique.items[0], &root_classes))
                         {
                             _ = clique.pop();
-                            next.deinit(self.gpa);
+                            self.releaseSet(next);
                             backtrack = true;
                         } else {
                             next.pruneVertices(clique.items[clique.items.len - 1]);
@@ -1177,8 +1198,7 @@ const Search = struct {
                 while (parts.items.len != 0) {
                     const last = &parts.items[parts.items.len - 1];
                     if (last.isEmpty()) {
-                        var dead = parts.pop().?;
-                        dead.deinit(self.gpa);
+                        self.releaseSet(parts.pop().?);
                         if (clique.items.len != 0) _ = clique.pop();
                     } else {
                         _ = last.popLastVertex();
