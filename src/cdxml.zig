@@ -736,16 +736,24 @@ fn chemDrawTetrahedral(allocator: Allocator, arena: Allocator, m: *Mol, frag: *c
         try pending.append(arena, atom);
     }
     if (pending.items.len == 0) return;
-    for (pending.items) |atom| {
-        var labels = try cip.assign(allocator, m, .{});
-        defer labels.deinit();
-        const want = frag.atoms.items[origin[atom]].cip;
-        switch (labels.atoms[atom]) {
-            .R, .S, .r, .s => |l| if (l.text()[0] != want) {
-                m.atoms.items[atom].chiral_tag = m.atoms.items[atom].chiral_tag.flipped();
-            },
-            else => {},
+    // Labels can depend on each other (pseudo-asymmetric centres): repeat
+    // the pass until nothing flips, a bounded number of times.
+    var round: usize = 0;
+    while (round < 4) : (round += 1) {
+        var flipped = false;
+        for (pending.items) |atom| {
+            var labels = try cip.assign(allocator, m, .{});
+            defer labels.deinit();
+            const want = frag.atoms.items[origin[atom]].cip;
+            switch (labels.atoms[atom]) {
+                .R, .S, .r, .s => |l| if (l.text()[0] != want) {
+                    m.atoms.items[atom].chiral_tag = m.atoms.items[atom].chiral_tag.flipped();
+                    flipped = true;
+                },
+                else => {},
+            }
         }
+        if (!flipped) break;
     }
     try stereo.cleanup(allocator, m);
 }
