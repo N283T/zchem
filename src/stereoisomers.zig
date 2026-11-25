@@ -154,11 +154,15 @@ pub fn enumerate(allocator: Allocator, mol: *const Mol, options: Options) Error!
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     defer seen.deinit(allocator);
 
+    // Each setting is made in `scratch`, dropped before the next; an
+    // isomer that is kept is copied to `allocator`.
+    var scratch_state = std.heap.ArenaAllocator.init(allocator);
+    defer scratch_state.deinit();
     var bits: u64 = 0;
     while (bits < total) : (bits += 1) {
-        var iso = try work.clone(allocator);
-        var kept = false;
-        defer if (!kept) iso.deinit();
+        _ = scratch_state.reset(.retain_capacity);
+        const scratch = scratch_state.allocator();
+        var iso = try work.clone(scratch);
         for (elements, 0..) |e, i| {
             // Elements past the 62nd keep their first setting.
             const flag = i < n_bits and (bits >> @intCast(i)) & 1 == 1;
@@ -210,26 +214,21 @@ pub fn enumerate(allocator: Allocator, mol: *const Mol, options: Options) Error!
             }
         }
         iso.clearStereoGroups();
-        try stereo.cleanup(allocator, &iso);
-        const text = try smiles_writer.write(allocator, &iso, .{});
+        try stereo.cleanup(scratch, &iso);
+        const scratch_text = try smiles_writer.write(scratch, &iso, .{});
+        try names.ensureUnusedCapacity(allocator, 1);
+        try mols.ensureUnusedCapacity(allocator, 1);
         if (options.unique) {
-            const gop = seen.getOrPut(allocator, text) catch |err| {
-                allocator.free(text);
-                return err;
-            };
-            if (gop.found_existing) {
-                allocator.free(text);
-                continue;
-            }
+            try seen.ensureUnusedCapacity(allocator, 1);
+            if (seen.contains(scratch_text)) continue;
         }
-        {
-            errdefer allocator.free(text);
-            try names.ensureUnusedCapacity(allocator, 1);
-            try mols.ensureUnusedCapacity(allocator, 1);
-        }
+        const text = try allocator.dupe(u8, scratch_text);
+        errdefer allocator.free(text);
+        const kept = try iso.clone(allocator);
+        // Capacity was reserved above: nothing below fails.
+        if (options.unique) seen.putAssumeCapacity(text, {});
         names.appendAssumeCapacity(text);
-        mols.appendAssumeCapacity(iso);
-        kept = true;
+        mols.appendAssumeCapacity(kept);
         if (options.max_isomers != 0 and mols.items.len >= options.max_isomers) break;
     }
     return finish(allocator, &mols, &names);

@@ -171,15 +171,24 @@ const TreeJob = struct {
 
     fn body(job: *const TreeJob, worker: *zchem.parallel.Worker, i: usize, out: *Io.Writer, log: *Io.Writer) !bool {
         const line = job.lines[i];
-        var mol = (try parseLine(worker.scratch(), line, job.dialect, log)) orelse return false;
-        // A chain for the tree lives until `after` has added it.
-        const allocator = if (job.whole != null) worker.allocator() else worker.scratch();
-        const chain = scaffold_tree.treeWith(allocator, &mol, job.options) catch |err| {
+        const scratch = worker.scratch();
+        var mol = (try parseLine(scratch, line, job.dialect, log)) orelse return false;
+        const chain = scaffold_tree.treeWith(scratch, &mol, job.options) catch |err| {
             try log.print("molecule {d}: {t}: {s}\n", .{ line.number, err, line.smiles });
             return false;
         };
         if (job.whole != null) {
-            job.chains[i] = chain;
+            // A chain for the tree lives until `after` has added it; the
+            // tree needs its texts, ring counts and rules only.
+            const keep = worker.allocator();
+            const kept = try keep.alloc(scaffold_tree.Scaffold, chain.len);
+            for (kept, chain) |*k, c| k.* = .{
+                .mol = zchem.Mol.init(keep),
+                .smiles = try keep.dupe(u8, c.smiles),
+                .n_rings = c.n_rings,
+                .rule = c.rule,
+            };
+            job.chains[i] = kept;
             return true;
         }
         if (chain.len == 0) return true;

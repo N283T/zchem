@@ -234,10 +234,12 @@ pub fn minimize(allocator: Allocator, context: anytype, pos: []f64, options: bfg
             return .{ .status = if (gmax * reference_scale < options.gradient_tolerance) .converged else .bad_direction, .iterations = iter, .value = f };
         }
 
-        // Update the memory with s = x_new - x_old, y = g_new - g.
-        const slot = head;
-        const s = s_store[slot * dim ..][0..dim];
-        const y = y_store[slot * dim ..][0..dim];
+        // Update the memory with s = x_new - x_old, y = g_new - g. They are
+        // formed in `q` and `dir` (free now) and stored only when the pair
+        // is kept: with a full memory, slot `head` holds the oldest pair,
+        // which must stay whole when this one is rejected.
+        const s = q;
+        const y = dir;
         var step_max: f64 = 0;
         for (0..dim) |i| {
             s[i] = x_new[i] - x_old[i];
@@ -246,6 +248,9 @@ pub fn minimize(allocator: Allocator, context: anytype, pos: []f64, options: bfg
         }
         const sy = dot(s, y);
         if (sy > 1e-10 * @sqrt(dot(s, s) * dot(y, y))) {
+            const slot = head;
+            @memcpy(s_store[slot * dim ..][0..dim], s);
+            @memcpy(y_store[slot * dim ..][0..dim], y);
             rho[slot] = 1.0 / sy;
             head = (head + 1) % m;
             if (count < m) count += 1;

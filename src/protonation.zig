@@ -339,7 +339,9 @@ pub const Model = struct {
             return result;
         }
 
-        const variants = try generateVariants(scratch, self, &prepared, found, options, &result.truncated);
+        var generations: [2]std.heap.ArenaAllocator = .{ .init(allocator), .init(allocator) };
+        defer for (&generations) |*g| g.deinit();
+        const variants = try generateVariants(scratch, &generations, self, &prepared, found, options, &result.truncated);
         for (variants) |v| try out.append(allocator, try allocator.dupe(u8, v.smiles));
         result.smiles = try out.toOwnedSlice(allocator);
         return result;
@@ -742,8 +744,13 @@ fn siteScores(scratch: Allocator, states: []const SiteState, ph: f64) Allocator.
 }
 
 /// `Protonate._generate_protonated_variants`.
+/// Each site's variants are built in one of `generations` while the
+/// previous site's are in the other, which is then reset for the next site:
+/// only two generations are in memory at a time. The result is in one of
+/// them (or in `scratch`).
 fn generateVariants(
     scratch: Allocator,
+    generations: *[2]std.heap.ArenaAllocator,
     model: *const Model,
     prepared: *const Prepared,
     found: []const Found,
@@ -754,23 +761,34 @@ fn generateVariants(
     var variants: std.ArrayList(Variant) = .empty;
     try variants.append(scratch, .{ .mol = try prepared.mol.clone(scratch), .smiles = prepared.smiles, .score = 0 });
 
+    // The sanitized copy each child is written from, dropped after its text.
+    var check_arena = std.heap.ArenaAllocator.init(scratch);
+    defer check_arena.deinit();
+    var gen: usize = 0;
     for (found) |f| {
+        _ = generations[gen].reset(.retain_capacity);
+        const arena = generations[gen].allocator();
+        gen ^= 1;
         const p = &model.patterns[f.pattern];
-        const states = try uniqueStates(scratch, p, f.match, options);
-        const scores = try siteScores(scratch, states, ph_mid);
+        const states = try uniqueStates(arena, p, f.match, options);
+        const scores = try siteScores(arena, states, ph_mid);
         var next: std.ArrayList(Variant) = .empty;
         for (variants.items) |*parent| {
-            const children = try protonateSite(scratch, parent, p, states);
+            const children = try protonateSite(arena, &check_arena, parent, p, states);
             // Something failed: keep the variants from before this site.
             if (children.len == 0 or children.len != scores.len) return variants.items;
             for (children, scores) |*c, s| {
+                // A child that is its parent, or keeps its text, would point
+                // into the generation reset next.
+                if (c.smiles.ptr == parent.smiles.ptr) c.smiles = try arena.dupe(u8, c.smiles);
+                if (c.mol.atoms.items.ptr == parent.mol.atoms.items.ptr) c.mol = try c.mol.clone(arena);
                 c.score = parent.score + s;
-                try next.append(scratch, c.*);
+                try next.append(arena, c.*);
             }
         }
-        variants = try mergeDuplicates(scratch, next.items);
+        variants = try mergeDuplicates(arena, next.items);
         if (variants.items.len > options.max_variants) {
-            variants = try keepMostProbable(scratch, variants.items, options.max_variants);
+            variants = try keepMostProbable(arena, variants.items, options.max_variants);
             truncated.* = true;
         }
     }
@@ -778,7 +796,7 @@ fn generateVariants(
 }
 
 /// `protonate_site` for one parent molecule.
-fn protonateSite(scratch: Allocator, parent: *const Variant, p: *const Pattern, states: []const SiteState) Allocator.Error![]Variant {
+fn protonateSite(scratch: Allocator, check_arena: *std.heap.ArenaAllocator, parent: *const Variant, p: *const Pattern, states: []const SiteState) Allocator.Error![]Variant {
     var current: std.ArrayList(Variant) = .empty;
     try current.append(scratch, parent.*);
     for (states) |s| {
@@ -788,7 +806,7 @@ fn protonateSite(scratch: Allocator, parent: *const Variant, p: *const Pattern, 
         // A single state applies to each molecule; both states branch,
         // each molecule followed by its copies for each charge.
         for (current.items) |*v| {
-            for (charges) |c| try next.append(scratch, try applyCharge(scratch, v, s.atom, c, p.neutral_acid));
+            for (charges) |c| try next.append(scratch, try applyCharge(scratch, check_arena, v, s.atom, c, p.neutral_acid));
         }
         current = next;
     }
@@ -798,7 +816,7 @@ fn protonateSite(scratch: Allocator, parent: *const Variant, p: *const Pattern, 
 /// `set_protonation_charge` and `_apply_charge_to_molecule` for one
 /// molecule and one charge. A state that has no valid structure when only
 /// this atom is edited leaves the molecule as it was.
-fn applyCharge(scratch: Allocator, v: *const Variant, idx: AtomIdx, charge: i8, neutral_acid: bool) Allocator.Error!Variant {
+fn applyCharge(scratch: Allocator, check_arena: *std.heap.ArenaAllocator, v: *const Variant, idx: AtomIdx, charge: i8, neutral_acid: bool) Allocator.Error!Variant {
     var m = try v.mol.clone(scratch);
     const atom = &m.atoms.items[idx];
     // Sum of bond orders with aromatic bonds as 1.5, in half bonds.
@@ -830,14 +848,16 @@ fn applyCharge(scratch: Allocator, v: *const Variant, idx: AtomIdx, charge: i8, 
     }
     valence.update(&m, false, null) catch {};
 
-    var check = try m.clone(scratch);
-    const origin = try scratch.alloc(AtomIdx, check.numAtoms());
+    _ = check_arena.reset(.retain_capacity);
+    const tmp = check_arena.allocator();
+    var check = try m.clone(tmp);
+    const origin = try tmp.alloc(AtomIdx, check.numAtoms());
     for (origin, 0..) |*o, i| o.* = @intCast(i);
-    reperceive(scratch, &check, origin) catch |err| switch (err) {
+    reperceive(tmp, &check, origin) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return .{ .mol = try v.mol.clone(scratch), .smiles = v.smiles, .score = v.score },
     };
-    return .{ .mol = m, .smiles = try smiles_writer.write(scratch, &check, .{}), .score = v.score };
+    return .{ .mol = m, .smiles = try scratch.dupe(u8, try smiles_writer.write(tmp, &check, .{})), .score = v.score };
 }
 
 /// `_set_nitrogen_properties`.

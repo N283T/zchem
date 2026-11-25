@@ -134,6 +134,12 @@ pub const Recap = struct {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
         const a = arena.allocator();
+        // `a` holds the nodes; `scratch` what one reaction on one node
+        // makes, dropped before the next. Products that become nodes are
+        // copied to `a`.
+        var scratch_arena = std.heap.ArenaAllocator.init(allocator);
+        defer scratch_arena.deinit();
+        const scratch = scratch_arena.allocator();
 
         const Work = struct {
             smiles: []const u8,
@@ -152,7 +158,8 @@ pub const Recap = struct {
         var next: usize = 0;
         while (next < nodes.items.len) : (next += 1) {
             for (&self.reactions) |*rxn| {
-                var sets = try rxn.runReactant(a, &nodes.items[next].mol, 0, .{});
+                _ = scratch_arena.reset(.retain_capacity);
+                var sets = try rxn.runReactant(scratch, &nodes.items[next].mol, 0, .{});
                 for (0..sets.len()) |si| {
                     const products = sets.get(si);
                     var names: [2][]const u8 = undefined;
@@ -160,7 +167,7 @@ pub const Recap = struct {
                     for (products, 0..) |*p, k| {
                         // RDKit skips a product it cannot sanitize (and then
                         // fails on it); zchem drops the whole cut.
-                        fragment.sanitizeKeepingStereo(a, p) catch |err| switch (err) {
+                        fragment.sanitizeKeepingStereo(scratch, p) catch |err| switch (err) {
                             error.OutOfMemory => return error.OutOfMemory,
                             else => {
                                 seq_ok = false;
@@ -169,7 +176,7 @@ pub const Recap = struct {
                         };
                         // The fragment as written: marks that say nothing
                         // here are gone (`p` keeps them for later cuts).
-                        var clean = try fragment.cleanedCopy(a, p);
+                        var clean = try fragment.cleanedCopy(scratch, p);
                         if (options.min_fragment_size > 0) {
                             if (realAtoms(&clean) < options.min_fragment_size) {
                                 seq_ok = false;
@@ -179,14 +186,15 @@ pub const Recap = struct {
                             seq_ok = false;
                             break;
                         }
-                        names[k] = try smiles_writer.write(a, &clean, .{});
+                        names[k] = try smiles_writer.write(scratch, &clean, .{});
                     }
                     if (!seq_ok) continue;
-                    for (products, names) |p, name| {
+                    for (products, names) |*p, name| {
                         const gop = try index.getOrPut(a, name);
                         if (!gop.found_existing) {
+                            gop.key_ptr.* = try a.dupe(u8, name);
                             gop.value_ptr.* = @intCast(nodes.items.len);
-                            try nodes.append(a, .{ .smiles = name, .mol = p });
+                            try nodes.append(a, .{ .smiles = gop.key_ptr.*, .mol = try p.clone(a) });
                         }
                         const child = gop.value_ptr.*;
                         const list = &nodes.items[next].children;

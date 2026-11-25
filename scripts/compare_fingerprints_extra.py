@@ -30,7 +30,8 @@ Tests (see `--only`):
   then `--tmap-python DIR/bin/python` (run under `arch -x86_64`). The test
   is skipped without it.
 - rdkit_*: the RDKit path fingerprint's `fromAtoms`, `ignoreAtoms`, count
-  simulation and additional output. RDKit and zchem number bonds
+  simulation and additional output, and its subgraph options (`minPath`,
+  `maxPath`, `numBitsPerFeature`, `useHs`, `useBondOrder`). RDKit and zchem number bonds
   differently (a ring closure bond comes after the bonds of the branches
   that follow it in RDKit), so `bitpaths` are compared as sets of atom
   pairs, using the bond table of `zchem convert`.
@@ -364,6 +365,16 @@ def generator_flags(kind: str, opts: dict) -> list[str]:
         flags.append("--count-simulation")
     if opts.get("countSimulation") is False and kind != "morgan":
         flags.append("--no-count-simulation")
+    if "minPath" in opts:
+        flags += ["--min-path", str(opts["minPath"])]
+    if "maxPath" in opts:
+        flags += ["--max-path", str(opts["maxPath"])]
+    if "numBitsPerFeature" in opts:
+        flags += ["--bits-per-feature", str(opts["numBitsPerFeature"])]
+    if opts.get("useHs") is False:
+        flags.append("--no-hs")
+    if opts.get("useBondOrder") is False:
+        flags.append("--no-bond-types")
     return flags
 
 
@@ -478,6 +489,33 @@ GENERATOR_TESTS = {
         "atomtobits",
     ),
     "rdkit_bitpaths_countsim": ("rdkit", {"countSimulation": True}, None, "bitpaths"),
+    "rdkit_paths_2_5": ("rdkit", {"minPath": 2, "maxPath": 5}, False, None),
+    "rdkit_maxpath3_bpf1": ("rdkit", {"maxPath": 3, "numBitsPerFeature": 1}, False, None),
+    "rdkit_paths_3_9_bpf4": (
+        "rdkit",
+        {"minPath": 3, "maxPath": 9, "numBitsPerFeature": 4},
+        False,
+        None,
+    ),
+    "rdkit_nobondorder": ("rdkit", {"useBondOrder": False}, False, None),
+    "rdkit_nohs_nobondorder_from": (
+        "rdkit",
+        {"useHs": False, "useBondOrder": False},
+        "from",
+        None,
+    ),
+    "rdkit_paths_2_4_countsim": (
+        "rdkit",
+        {"minPath": 2, "maxPath": 4, "countSimulation": True},
+        False,
+        None,
+    ),
+    "rdkit_bitpaths_paths_2_4_bpf1": (
+        "rdkit",
+        {"minPath": 2, "maxPath": 4, "numBitsPerFeature": 1},
+        None,
+        "bitpaths",
+    ),
 }
 
 

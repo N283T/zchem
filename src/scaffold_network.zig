@@ -241,39 +241,14 @@ pub const Generator = struct {
             }
             try net.addEdge(.{ .begin = iidx, .end = fidx, .type = .initialize });
             if (p.include_generic_scaffolds) {
-                try self.addGenerics(a, net, &touched, &fmol, fidx);
+                try self.addGenerics(a, a, net, &touched, &fmol, fidx);
             }
         } else {
             const midx = try net.addNode(fsmi, true);
             if (p.collect_mol_counts) try touched.put(a, midx, {});
         }
 
-        const frags = try self.getMolFragments(a, &fmol);
-        for (frags) |frag| {
-            // The parent is certain to be in the network already, so its
-            // count is left alone.
-            const iidx = try net.addNode(frag.parent, false);
-            var fm = frag.mol;
-            const lsmi = try smilesOf(a, &fm);
-            const lidx = try net.addNode(lsmi, true);
-            if (p.collect_mol_counts) try touched.put(a, lidx, {});
-            try net.addEdge(.{ .begin = iidx, .end = lidx, .type = .fragment });
-
-            if (p.include_generic_scaffolds) {
-                try self.addGenerics(a, net, &touched, &fm, lidx);
-            }
-            if (p.include_scaffolds_with_attachments and p.include_scaffolds_without_attachments) {
-                // Both kinds are wanted: the one without attachments now.
-                var am = try removeAttachmentPoints(a, &fm);
-                const asmi = try smilesOf(a, &am);
-                const aidx = try net.addNode(asmi, true);
-                if (p.collect_mol_counts) try touched.put(a, aidx, {});
-                try net.addEdge(.{ .begin = lidx, .end = aidx, .type = .remove_attachment });
-                if (p.include_generic_scaffolds) {
-                    try self.addGenerics(a, net, &touched, &am, aidx);
-                }
-            }
-        }
+        try self.addMolFragments(a, net, &touched, &fmol);
         if (p.collect_mol_counts) {
             const keys = touched.keys();
             std.mem.sort(usize, keys, {}, std.sort.asc(usize));
@@ -290,35 +265,80 @@ pub const Generator = struct {
     fn addGenerics(
         self: *const Generator,
         a: Allocator,
+        scratch: Allocator,
         net: *Network,
         touched: *std.AutoArrayHashMapUnmanaged(usize, void),
         m: *const Mol,
         from: usize,
     ) Error!void {
         const p = self.params;
-        var gmol = try makeGeneric(a, m, true, false);
-        const gsmi = try smilesOf(a, &gmol);
+        var gmol = try makeGeneric(scratch, m, true, false);
+        const gsmi = try smilesOf(scratch, &gmol);
         const gidx = try net.addNode(gsmi, true);
         if (p.collect_mol_counts) try touched.put(a, gidx, {});
         try net.addEdge(.{ .begin = from, .end = gidx, .type = .generic });
         if (p.include_generic_bond_scaffolds) {
-            var gbmol = try makeGeneric(a, m, true, true);
-            const gbsmi = try smilesOf(a, &gbmol);
+            var gbmol = try makeGeneric(scratch, m, true, true);
+            const gbsmi = try smilesOf(scratch, &gbmol);
             const gbidx = try net.addNode(gbsmi, true);
             if (p.collect_mol_counts) try touched.put(a, gbidx, {});
             if (gidx != gbidx) try net.addEdge(.{ .begin = gidx, .end = gbidx, .type = .generic_bond });
         }
     }
 
-    const Fragment = struct { parent: []const u8, mol: Mol };
-
-    /// `getMolFragments`: breadth-first, every fragment the breakers make
-    /// of the molecule and of the fragments already made, each as its
-    /// parent's SMILES and the fragment. A fragment is cut further once,
-    /// however often it appears. All memory is `a`'s.
-    fn getMolFragments(self: *const Generator, a: Allocator, mol: *const Mol) Error![]Fragment {
+    /// One fragment of `addMol`: its node, the edge from its parent, and
+    /// its generic and attachment-free forms. `scratch` holds what it makes.
+    fn addFragment(
+        self: *const Generator,
+        a: Allocator,
+        scratch: Allocator,
+        net: *Network,
+        touched: *std.AutoArrayHashMapUnmanaged(usize, void),
+        parent: []const u8,
+        fm: *const Mol,
+    ) Error!void {
         const p = self.params;
-        var res: std.ArrayList(Fragment) = .empty;
+        // The parent is certain to be in the network already, so its
+        // count is left alone.
+        const iidx = try net.addNode(parent, false);
+        const lsmi = try smilesOf(scratch, fm);
+        const lidx = try net.addNode(lsmi, true);
+        if (p.collect_mol_counts) try touched.put(a, lidx, {});
+        try net.addEdge(.{ .begin = iidx, .end = lidx, .type = .fragment });
+
+        if (p.include_generic_scaffolds) {
+            try self.addGenerics(a, scratch, net, touched, fm, lidx);
+        }
+        if (p.include_scaffolds_with_attachments and p.include_scaffolds_without_attachments) {
+            // Both kinds are wanted: the one without attachments now.
+            var am = try removeAttachmentPoints(scratch, fm);
+            const asmi = try smilesOf(scratch, &am);
+            const aidx = try net.addNode(asmi, true);
+            if (p.collect_mol_counts) try touched.put(a, aidx, {});
+            try net.addEdge(.{ .begin = lidx, .end = aidx, .type = .remove_attachment });
+            if (p.include_generic_scaffolds) {
+                try self.addGenerics(a, scratch, net, touched, &am, aidx);
+            }
+        }
+    }
+
+    /// `getMolFragments` and the loop of `addMol` over its result:
+    /// breadth-first, every fragment the breakers make of the molecule and
+    /// of the fragments already made, each added with its parent's SMILES
+    /// as it is found (in the order RDKit's list has them). A fragment is
+    /// cut further once, however often it appears. The fragments to cut
+    /// further are copied to `a`; everything else is made in a scratch
+    /// arena dropped after each reaction.
+    fn addMolFragments(
+        self: *const Generator,
+        a: Allocator,
+        net: *Network,
+        touched: *std.AutoArrayHashMapUnmanaged(usize, void),
+        mol: *const Mol,
+    ) Error!void {
+        const p = self.params;
+        var step_state = std.heap.ArenaAllocator.init(net.allocator);
+        defer step_state.deinit();
         var queue: std.ArrayList(*Mol) = .empty;
         var seen: std.StringHashMapUnmanaged(void) = .empty;
         const first = try a.create(Mol);
@@ -329,30 +349,33 @@ pub const Generator = struct {
             const wmol = queue.items[head];
             const parent = try smilesOf(a, wmol);
             for (self.reactions) |*rxn| {
-                var sets = try rxn.runReactant(a, wmol, 0, .{});
+                _ = step_state.reset(.retain_capacity);
+                const step = step_state.allocator();
+                var sets = try rxn.runReactant(step, wmol, 0, .{});
                 for (0..sets.len()) |si| {
                     const products = sets.get(si);
                     const n_keep: usize = if (p.keep_only_first_fragment) 1 else 2;
                     for (products[0..n_keep]) |prod| {
-                        const pm = try a.create(Mol);
-                        pm.* = prod;
+                        var product = prod;
+                        const pm = &product;
                         if (!p.include_scaffolds_with_attachments) {
                             // Only scaffolds without attachments: remove
                             // them here already.
-                            pm.* = try removeAttachmentPoints(a, pm);
+                            pm.* = try removeAttachmentPoints(step, pm);
                         }
-                        try sanitizeFragment(a, pm);
-                        const smi = try smilesOf(a, pm);
+                        try sanitizeFragment(step, pm);
+                        const smi = try smilesOf(step, pm);
                         if (!seen.contains(smi)) {
-                            try queue.append(a, pm);
-                            try seen.put(a, smi, {});
+                            const kept = try a.create(Mol);
+                            kept.* = try pm.clone(a);
+                            try queue.append(a, kept);
+                            try seen.put(a, try a.dupe(u8, smi), {});
                         }
-                        try res.append(a, .{ .parent = parent, .mol = pm.* });
+                        try self.addFragment(a, step, net, touched, parent, pm);
                     }
                 }
             }
         }
-        return res.items;
     }
 };
 
