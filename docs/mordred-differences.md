@@ -30,7 +30,12 @@ to run it and what to expect. Measured on the OpenEye SMILES of the CCD:
 | run | molecules | descriptors | differing (molecule, descriptor) pairs |
 | --- | ---: | ---: | --- |
 | random sample, seed 2 | 9,953 | 1,613 | InformationContent 12,757 (771 molecules), ExtendedTopochemicalAtom 38 (11), RingCount 64 (4), Framework 17, AdjacencyMatrix 6 (2), AtomCount 3, BondCount 2, VdwVolumeABC 2; all other 37 families 0 |
-| whole file, 37 cheaper families | 49,268 | 713 | Framework 77, RingCount 192 (17), AdjacencyMatrix 58 (23), VdwVolumeABC 12, BondCount 8, AtomCount 6, RotatableBond 2; the other 30 families 0 |
+| whole file, 37 cheaper families | 49,268 | 713 | Framework 77, RingCount 100 (5, metal clusters), AdjacencyMatrix 58 (23), BondCount 8, AtomCount 6, RotatableBond 2; the other 31 families 0 |
+
+The sample row was measured before the ring counts used every relevant
+cycle; on the whole file that change took RingCount from 192 mismatches
+(17 molecules) to 100 (5), VdwVolumeABC from 12 to 0 and
+ExtendedTopochemicalAtom from 169 (57) to 145 (45).
 
 Every one of these falls under one of the sections below: the Kekulé
 structure (InformationContent, `ETA_epsilon_4`), ring perception of
@@ -111,9 +116,9 @@ reader: the descriptor is order-dependent in mordred itself.
 ## Ring perception and metal complexes
 
 The ring counts (`RingCount`, the ring terms of `VdwVolumeABC` and
-`ETA_eta_BR`) count zchem's relevant cycles where mordred counts RDKit's
-symmetrized SSSR. The two differ for macrocycles with many equally small
-rings (cyclodextrins, cyclic peptides; see "Ring counts" in
+`ETA_eta_BR`) count every relevant cycle (`relevant_cycles.zig`), the set
+RDKit's `GetSymmSSSR` returns, cyclodextrins and cyclic peptides with many
+equally long macrocycles included (see "Ring counts" in
 rdkit-differences.md). For metal complexes, which bonds become dative
 differs between the toolkits, which changes ring membership, bond counts
 (`nBondsS`, `nBondsKS`), `fMF`, `nSpiro`, `nBridgehead`, `nRot` and the

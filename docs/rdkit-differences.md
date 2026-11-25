@@ -456,9 +456,8 @@ Consequences:
   in its place: RDKit's chiral fingerprints and legacy stereocentre counts
   depend on the atom order, and a renumbered molecule keeps stale stereo
   flags. On the OpenEye set: `compare_descriptor_list.py` `cage` (87
-  `NumAtomStereoCenters`, 112 `NumUnspecifiedAtomStereoCenters`, 1 `SPS`;
-  see "RDKit's descriptor list" for the 87 `SPS` that stay), the
-  `compare_descriptors.py` stereocentre and chiral fingerprint columns (see
+  `NumAtomStereoCenters`, 112 `NumUnspecifiedAtomStereoCenters`, 2 `SPS`),
+  the `compare_descriptors.py` stereocentre and chiral fingerprint columns (see
   "Fingerprints with chirality"), `compare_features.py` `sa_score_cage`
   (87), `compare_scaffold.py` `cage` (175 Murcko scaffolds),
   `compare_fingerprints.py` `cage` (129 MHFP and SECFP),
@@ -473,8 +472,9 @@ Consequences:
   atom tables go from 45,473 to 45,370 (the tables label the bridgeheads),
   and the systematic names from 10,638 to 10,634 (ACDLabs) and 17,337 to
   17,250 (OpenEye) of the names with as many descriptors as the SMILES
-  has marks; `compare_property_models.py` `sps` goes from 70 to 80 of 5,000
-  (RDKit's `SPS`, as above), and the Boettcher classes shift between `rank`
+  has marks; `compare_property_models.py` `sps` is 0 of 5,000 (it was 70 before
+  the cage change and 80 after, until `SPS` followed RDKit's new stereo
+  perception), and the Boettcher classes shift between `rank`
   and `s+rank` for seven molecules with the same totals.
 - `compare_standardize.py` leaves out molecules whose plain round trip
   already differs, so these now drop out of it: 49,094 CCD molecules
@@ -525,6 +525,16 @@ the Chemical Component Dictionary:
 A double bond whose only substituent on one end is held by a dative bond
 (`CC(N)=[O]->[Fe]`) has no cis/trans in zchem: SMILES has no way to put a
 direction on a dative bond.
+
+A dative bond does not count as a neighbour when aromaticity perception
+asks whether an atom has two multiple bonds (an allene-like carbon is
+never aromatic). RDKit counts it, so a cyclopentadiene with a cumulated
+carbon bound to a metal through every atom,
+`[Ru]7891([CH]2=[CH]7[CH]8=C9=[CH]12)` (a `scripts/fuzz_dummies.py` mutant
+of HB1), becomes in RDKit an aromatic ring of five `[cH]`, the C gaining a
+hydrogen, which neither toolkit can kekulize when it reads the SMILES
+again. zchem keeps it in its Kekule form,
+`[C]=1->2=[CH]->3[CH]->4=[CH]->5[CH]1->[Ru]2345`, which reads back.
 
 ### Building from the CCD
 
@@ -628,24 +638,42 @@ with RDKit on 38 further molecules.)
 - `[#n]` beyond the periodic table is rejected; RDKit accepts `[#200]`.
 ### Ring counts
 
-`descriptors.ringCount` is the size of a smallest set of smallest rings, a
-number that does not depend on which rings are picked. RDKit's `CalcNumRings`
-counts its symmetrized ring set instead, which has extra rings for cages
-(cubane: 6 instead of 5). RDKit's `GetSSSR` agrees with zchem.
+RDKit's ring set (`symmetrizeSSSR`, what `CalcNumRings`, `GetSymmSSSR`,
+the ring counts of the `Lipinski` module and the new stereo perception
+read) is, since the 2024.03 release, the set of relevant cycles that the
+RingDecomposerLib enumerates: every cycle that is not a sum of strictly
+shorter cycles, every member of every relevant cycle family. zchem's
+`rings.find` reports the relevant cycles reachable from Horton's
+candidates with one shortest path each, the same set except for families
+with many members of one size: the macrocycle of a beta-cyclodextrin can be
+traced 2^7 ways around its pyranoses, all equally long and all relevant
+(RDKit: 135 rings), and some cyclic peptides and cages are alike.
+`relevant_cycles.zig` completes the set (every pair of shortest paths from
+the lowest atom of a cycle to the edge or atom opposite it, then a test by
+length over GF(2)) and is what RDKit-defined counts use:
+`descriptors.relevantRingCount` (`CalcNumRings`, `RingCount`, the ring
+limit of Muegge's rule), `descriptors.ringKinds` (the `Lipinski` ring
+kinds), the SMARTS of RDKit's fragment descriptors (`fr_bicyclic` is
+`[R2][R2]`), mordred's ring counts and the ring stereo of `SPS`. Canonical
+ranking, aromaticity and SMARTS in general keep `rings.find`'s set.
 
-`descriptors.aromaticRingCount` counts over zchem's relevant cycles, like
-RDKit counts over its symmetrized set. The two agree on all test molecules.
+`descriptors.ringCount` (`zchem desc`'s `rings`) is still the size of a
+smallest set of smallest rings, a number that does not depend on which
+rings are picked; RDKit's `GetSSSR` agrees with it. Cubane has 5 there and
+6 relevant cycles.
 
-The ring-kind counts of RDKit's `Lipinski` module (`descriptors.ringKinds`),
-`spiroAtomCount` and `bridgeheadAtomCount` read the same relevant cycles and
-agree with RDKit's symmetrized set except where the two ring sets differ.
-On the Chemical Component Dictionary that is 21 of 49,268 molecules over all
-the columns added with the new descriptors: 12 organic macrocycles (the
-cyclodextrins, cyclic peptides and a cycloparaphenylene whose relevant
-cycles outnumber RDKit's symmetrized set, all of them among the
-`rings_vs_symmetrized` differences) and 9 metal clusters and complexes (ring
-sets that depend on which bonds are dative, and radical electrons on atoms
-next to metals). Everything else (the amide, spiro and bridgehead counts, the
+`descriptors.aromaticRingCount` counts over zchem's relevant cycles; a
+family with several members of one size is never aromatic in the test
+molecules, so the two sets agree there.
+
+With the complete set the ring-kind columns of
+`scripts/compare_descriptors.py` list only 6 of the 49,268 CCD molecules,
+all metal clusters (polyoxometalates, iron-sulfur clusters), where the ring
+set depends on which bonds are dative; the macrocycles they listed before
+agree. `spiroAtomCount` and `bridgeheadAtomCount` read `rings.find`'s
+cycles and agree with RDKit except for metal clusters and complexes (ring sets that
+depend on which bonds are dative, and radical electrons on atoms next to
+metals). Everything else (the amide, spiro and bridgehead counts, the
 topological indices, QED, Labute ASA and the VSA families) agrees to the
 printed four decimals.
 
@@ -2154,12 +2182,12 @@ as CXSMILES with `--cx`). Columns not shown are 0.
 | reionization | rank 2 | rank 452 | rank 1 | 0 |
 | reionization in input order | rank 1 | rank 42 | 0 | 0 |
 | fragment removal | 0 | 0 | 0 | 0 |
-| clean-up | unreadable 3, rank 79, self 1 | unreadable 19, rank 479, both fail 24 | rank 77, self 1 | rank 3 |
-| fragment parent | differ 3, unreadable 3, rank 48, unsanitized 10, self 1 | differ 10, unreadable 19, rank 454, unsanitized 10, both fail 24 | differ 3, rank 46, unsanitized 10, self 1 | rank 3 |
-| charge parent, `skipStandardize` | unreadable 3, rank 82, self 1 | unreadable 4, rank 181, self 1 | rank 77, self 1 | rank 3 |
+| clean-up | unreadable 3, rank 79 | unreadable 19, rank 479, both fail 24 | rank 77 | rank 3 |
+| fragment parent | differ 3, unreadable 3, rank 48, unsanitized 10 | differ 10, unreadable 19, rank 454, unsanitized 10, both fail 24 | differ 3, rank 46, unsanitized 10 | rank 3 |
+| charge parent, `skipStandardize` | unreadable 3, rank 82 | unreadable 4, rank 181, self 1 | rank 77 | rank 3 |
 | charge parent | unreadable 1, rank 14 | unreadable 8, rank 166, both fail 24 | rank 6 | 0 |
-| isotope parent | unreadable 3, rank 79, self 1 | unreadable 19, rank 479, both fail 24 | rank 77, self 1 | rank 3 |
-| stereo parent | unreadable 3, rank 79, self 1 | unreadable 19, rank 472, both fail 24 | rank 77, self 1 | rank 3 |
+| isotope parent | unreadable 3, rank 79 | unreadable 19, rank 479, both fail 24 | rank 77 | rank 3 |
+| stereo parent | unreadable 3, rank 79 | unreadable 19, rank 472, both fail 24 | rank 77 | rank 3 |
 
 The operations of the section "Standardization" give the numbers given
 there, unchanged; in the metal set they agree throughout, and in the stereo
@@ -2186,13 +2214,16 @@ more than canonical CXSMILES settle exactly (see "Limits on large input").
   of different fragments to the phosphate (`rank` in the clean-up row), so
   that the largest fragment keeps a different charge, and one racemate
   (WUH) whose two enantiomers tie.
-- `self`: UW8, titanium tris(citrate). After disconnection its three
-  citrates are equivalent, and the reionizer moves protons between them
-  until a pair of atoms comes up a second time; which equivalent atoms are
-  taken first decides where that happens. Preferring the atom moved last
-  settles the simpler case of two groups, not this one. RDKit's result does
-  not depend on the order here, but it is the one zchem gives for one of
-  six orders.
+- UW8, titanium tris(citrate), is a `rank` case. After disconnection its
+  three citrates are equivalent, and the reionizer moves protons between
+  them until a pair of atoms comes up a second time. Of equivalent atoms
+  the reionizer takes the one moved last, then the one with the lowest
+  canonical rank, the acid and the base from one canonical numbering, so
+  which citrate gives a proton to which does not depend on the atom order:
+  zchem's three citrates end with two negative charges each, RDKit's, which
+  takes the first match in atom order, with one, two and three (the same
+  for every order, since its first acid keeps giving until it has none
+  left). Before, zchem's result depended on the order.
 
 ### Tautomers
 
@@ -2271,12 +2302,22 @@ above); `differ` is what no check explains.
 
 Enumerations stopped at a limit: RDKit's for 94 molecules of the tautomer
 set, zchem's for 112, the same set came out for 22 of them; in the CCD
-sample 171, 175 and 59. Within zchem, 12 (tautomer set) and 23 (CCD sample)
-of the truncated sets change with the atom order, since the matches of a
-pattern come in atom order; no complete set and no canonical tautomer does.
+sample 171, 175 and 54. Within zchem no set, truncated or not, changes
+with the atom order: the matches of a transform are applied in the
+canonical order of their atoms. (Before, each product's stereo was
+stripped at the atoms the matches applied so far had modified, which
+decided its key, the order of the table and where a truncated enumeration
+stopped; 9 truncated sets of the tautomer set changed with the atom
+order, and GG4's canonical tautomer did.)
 The one remaining set difference is BCL, a magnesium bacteriochlorophyll
 with coordinate bonds: RDKit finds tautomers of the chlorin that neither of
-zchem's wider enumerations reaches. It is not explained yet.
+zchem's wider enumerations reaches. RDKit's set has 130 tautomers, zchem's
+20 (12 shared, compared without stereo); 80 of RDKit's put a hydrogen on a
+ring nitrogen that still donates to the magnesium (`[NH]->[Mg+2]`, the
+ring no longer aromatic), which no tautomer of zchem's has. Small models
+(2-hydroxypyridine, an acetylpyrrolide and a dipyrrin bound to
+`[Mg+2]`) give the same sets in both toolkits, so the step that leads
+there was not found.
 
 The parents built on the canonical tautomer differ in the same classes, plus
 the `rank`, `unsanitized` and `unreadable` ones of the clean-up they run.
@@ -2288,12 +2329,12 @@ and 32 truncated, for the metal set 7, 21 and 72. Nothing else differs.
 
 On the stereo-group set, compared as CXSMILES, the canonical tautomer of
 the 3,790 molecules is RDKit's, enhanced stereo groups included, except for
-32 ties and 12 truncated enumerations. Two results change with the atom
+32 ties and 12 truncated enumerations. One result changes with the atom
 order: 6ZL, whose 20 OR groups are more than canonical CXSMILES settle
-exactly, and GG4 (an AND group next to a counter-ion), which is not
-explained yet. The tautomer and super parents were compared on this set
-with an earlier build only; there they differed in 3 molecules beyond the
-classes above, which this section does not cover.
+exactly. (GG4, whose truncated enumeration changed with the atom order,
+is settled by applying the matches in canonical order, above.) The
+tautomer parent differs in 9 `rank`, 32 `tie` and 9 `truncated`
+molecules, the super parent in 3, 48 and 27; nothing else differs.
 
 ### Maximum common substructure
 
@@ -2749,28 +2790,30 @@ table.
 
 `scripts/compare_descriptor_list.py` compares all of them on the ordinary
 organic molecules of the CCD (47,892: H, B, C, N, O, F, Si, P, S, Cl, Br, I,
-at most 70 heavy atoms) with a relative tolerance of 1e-6. 207 of 217 agree
+at most 70 heavy atoms) with a relative tolerance of 1e-6. 214 of 217 agree
 on every molecule. The rest:
 
-- `SPS` (839 molecules, 1.75%). RDKit's `FindMolChiralCenters` is called
-  with `useLegacyImplementation=False`, the new stereo perception, which
-  flags ring and bridgehead atoms that are centres only together with
-  another atom of the ring (1,4-disubstituted cyclohexanes, the CH and the
-  substituted atoms of an adamantane). zchem counts the centres of its own
-  perception, as in "Stereocentre counts", and does not flag these. Run on
-  RDKit's legacy perception the same function agrees with zchem on all of
-  them. Potential stereo double bonds (`FindPotentialStereoBonds`) are found
-  from symmetry classes where RDKit compares CIP ranks, and no difference
-  shows. 87 of the 839 (`differ_on_cage`) are inputs whose cage bridgehead
-  marks zchem drops (see "Cage bridgeheads"): RDKit flags those bridgeheads
-  with or without the marks, zchem, which used to count the marks, now
-  gives what it gives for the same molecule written without them (83 of
-  them were new with that change).
-- `RingCount`, `NumAliphaticRings`, `NumAliphaticHeterocycles`,
-  `NumHeterocycles`, `NumSaturatedRings`, `NumSaturatedHeterocycles` and
-  `fr_bicyclic`: cages and macrocycles whose relevant cycles differ from
-  RDKit's symmetrized set, see "Ring counts" (432 + 7 + 7 + 7 + 1 + 1 + 6
-  molecules, the same few hundred cages and cyclic peptides).
+- `SPS` (2 molecules). RDKit's `FindMolChiralCenters` is called with
+  `useLegacyImplementation=False`, the new stereo perception, which flags
+  ring and bridgehead atoms that are centres only together with another
+  atom of the ring (1,4-disubstituted cyclohexanes, the CH and the
+  substituted atoms of an adamantane, the fusion atoms of a decalin).
+  `potential_stereo.zig` ports that perception (`FindStereo.cpp`) on
+  RDKit's ring set (`relevant_cycles.zig`), for `SPS` only; zchem's own
+  perception is unchanged. Potential stereo double bonds
+  (`FindPotentialStereoBonds`) are found from symmetry classes where RDKit
+  compares CIP ranks, and no difference shows. The two molecules left
+  are ones where RDKit's own value depends on the atom order: a C2
+  symmetric seven-membered cyclic aminal (the N-C(OH)-N carbon between two
+  homochiral halves) and a phosphate between two equal glucoses. RDKit
+  starts a specified centre with its parity relative to the atom
+  indices, which can tell two equivalent centres apart in the first
+  ranking; zchem starts every specified centre alike and takes the parity
+  relative to the ranks (see the header of `potential_stereo.zig`), and
+  its value is one of the two RDKit gives over 30 atom orders. RDKit also
+  makes every unmarked atom of the third row or below with four
+  neighbours and hydrogens a candidate (`getAllowNontetrahedralChirality`),
+  so the Si of `C[SiH2]CC` counts; the port does the same for `SPS`.
 - `NumAtomStereoCenters` (3) and `NumUnspecifiedAtomStereoCenters` (3):
   `[PH2]`, `[P+]` groups and the ring atoms of "Stereocentre counts". The
   script counts apart (`cage`, 87 and 112) the inputs whose cage bridgehead
@@ -2779,7 +2822,7 @@ on every molecule. The rest:
   5-hydroxy-2-adamantyl amide with two bridgehead marks; 2 and 2 without
   them, which is zchem's count for both), and RDKit
   given the input without the marks agrees with zchem on every one. `SPS`
-  has one such molecule too.
+  has two such molecules.
 
 Notes on single descriptors:
 
@@ -3829,12 +3872,9 @@ quantiles 0.003/0.028/0.246 A against RDKit's 0.002/0.169/1.277, 5 above
   macrocycle of a cyclodextrin can be traced 2^n ways) only some are
   reported. Canonicalization does not depend on this, but aromaticity
   perception of such macrocycles could in principle depend on atom order.
-- A five-membered carbon ring with cumulated double bonds, bound to a metal
-  through every atom, is written as an aromatic ring that the reader cannot
-  kekulize: `[Ru]7891([CH]2=[CH]7[CH]8=C9=[CH]12)` gives
-  `[cH]1->2[cH]->3[cH]->4[cH]->5[cH]1->[Ru]2345` (five `[cH]` from four CH
-  and one C). Found by `scripts/fuzz_dummies.py` in a mutant of HB1, which
-  zchem rejects as it stands in the CCD.
+  The counts RDKit defines on its ring set use the complete set
+  (`relevant_cycles.zig`, see "Ring counts"); SMARTS ring primitives
+  outside RDKit's fragment descriptors do not.
 - Stereo perception of three-coordinate nitrogen follows RDKit's rules
   approximately (bridgehead and three-membered ring nitrogens only).
 - Atom-mapped explicit hydrogens are kept as atoms; RDKit folds them.
@@ -4024,11 +4064,11 @@ module header. Choices that matter:
   12 hydrogen-bond donors and acceptors). Lead-like is 250 <= MW <= 350,
   logP <= 3.5 and at most 7 rotatable bonds.
 - `scripts/compare_features.py` recomputes every rule from RDKit's
-  descriptors and compares the verdicts and the failed criteria. All agree
-  except Muegge's ring limit on 46 of 47,892 molecules: `ringCount` is the
-  size of an SSSR and RDKit's `CalcNumRings` counts its symmetrized set,
-  which has an extra ring for adamantane and similar cages (see "Ring
-  counts").
+  descriptors and compares the verdicts and the failed criteria; all agree
+  on the 47,892 molecules. Muegge's ring limit counts every relevant cycle
+  (`descriptors.relevantRingCount`), as RDKit's `CalcNumRings` does, not
+  the size of an SSSR, which is one smaller for adamantane and similar
+  cages (see "Ring counts").
 
 `sascore.zig` follows `sascorer.py` (RDKit's `Contrib/SA_Score`, including the
 version 1.1 density term and the one-term macrocycle penalty). The fragment
