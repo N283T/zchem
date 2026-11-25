@@ -672,6 +672,11 @@ const Writer = struct {
         return a.is_aromatic and writesLowercase(a.atomic_num);
     }
 
+    /// Whether a bond symbol states an order (a direction does not).
+    fn hasOrderSymbol(symbol: []const u8) bool {
+        return symbol.len != 0 and symbol[0] != '/' and symbol[0] != '\\';
+    }
+
     fn bondSymbol(self: *const Writer, bi: BondIdx) []const u8 {
         const b = self.mol.bonds.items[bi];
         const atoms = self.mol.atoms.items;
@@ -852,7 +857,8 @@ const Writer = struct {
         try self.atom_order.append(self.arena, .{ .atom = idx });
         for (self.closings[idx].items) |bi| {
             try self.writeDigit(self.digit_of[bi]);
-            try self.bond_order.append(self.arena, .{ .bond = bi, .ring_closure = true });
+            const opening_order = hasOrderSymbol(self.bondSymbol(bi));
+            try self.bond_order.append(self.arena, .{ .bond = bi, .ring_closure = true, .closing_begins = !opening_order });
         }
         for (self.openings[idx].items) |bi| {
             const digit = try self.allocDigit();

@@ -274,6 +274,18 @@ fn endVector(pos: []const Coord, e: Ends, k: usize, atom: AtomIdx, axis: Coord, 
 /// the viewer, -1 away, 0 in the plane) relative to the reference
 /// substituent. Null when the two reference directions are (anti)parallel.
 pub fn fromPositions(mol: *const Mol, bi: BondIdx, pos: []const Coord, lifts: [2]f64) ?AtropStereo {
+    const s = twist(mol, bi, pos, lifts) orelse return null;
+    if (s > tiny) return .cw;
+    if (s < -tiny) return .ccw;
+    return null;
+}
+
+/// The sine of the angle from the reference direction of `begin` to that
+/// of `end`, seen along the bond (the directions of `fromPositions`):
+/// positive for `cw`. Near zero the bond is close to flat and the reading
+/// depends on which substituents are looked at. Null when an end gives no
+/// direction.
+pub fn twist(mol: *const Mol, bi: BondIdx, pos: []const Coord, lifts: [2]f64) ?f64 {
     const b = mol.bonds.items[bi];
     const e = ends(mol, bi) orelse return null;
     var axis = sub(pos[b.end], pos[b.begin]);
@@ -282,10 +294,7 @@ pub fn fromPositions(mol: *const Mol, bi: BondIdx, pos: []const Coord, lifts: [2
     axis = scale(axis, 1 / len);
     const v0 = endVector(pos, e, 0, b.begin, axis, lifts[0]) orelse return null;
     const v1 = endVector(pos, e, 1, b.end, axis, lifts[1]) orelse return null;
-    const s = dot(cross(v0, v1), axis);
-    if (s > tiny) return .cw;
-    if (s < -tiny) return .ccw;
-    return null;
+    return dot(cross(v0, v1), axis);
 }
 
 /// RDKit's reading of wedges without coordinates (`conf == nullptr` in
@@ -354,6 +363,22 @@ test "atropisomers in CXSMILES without coordinates" {
     const plain = try canonicalCx("Cc1cccc(Cl)c1-c1c(Br)cccc1I");
     defer testing.allocator.free(plain);
     try testing.expect(std.mem.indexOfScalar(u8, plain, '|') == null);
+}
+
+test "an axis written as a ring closure, as RDKit begins it" {
+    // RDKit begins a ring-closure bond at the closing atom unless a bond
+    // order is written at the opening digit; its convention for wedges
+    // without coordinates draws the begin atom below. The same
+    // atropisomer of a bridged biphenyl, the axis written as a closure
+    // with the order at the closing digit, and as a chain bond.
+    const a = try canonicalCx("c1ccc2c(c1)CCCCCc1cccc-2c1 |wD:3.2|");
+    defer testing.allocator.free(a);
+    const b = try canonicalCx("c1ccc2-c3cccc(c3)CCCCCc2c1 |wU:3.2|");
+    defer testing.allocator.free(b);
+    try testing.expectEqualStrings(b, a);
+    const c = try canonicalCx("c1ccc2-c3cccc(c3)CCCCCc2c1 |wD:3.2|");
+    defer testing.allocator.free(c);
+    try testing.expect(!std.mem.eql(u8, a, c));
 }
 
 test "atropisomers survive serialization behind their own flag" {

@@ -259,9 +259,12 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
         block_pos = parts.block_pos;
     }
     var pdiag: smiles_parser.Diagnostic = .{};
+    var closing_begins: std.ArrayList(BondIdx) = .empty;
+    defer closing_begins.deinit(allocator);
     var m = smiles_parser.parseRawOptions(allocator, text, .{
         .dialect = options.smiles_dialect,
         .diagnostic = &pdiag,
+        .closing_begins = if (block != null) &closing_begins else null,
     }) catch |err| {
         if (options.diagnostic) |d| d.* = .{ .pos = pdiag.pos, .message = pdiag.message };
         return err;
@@ -293,7 +296,7 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
         }
         if (applied.wedges) |w| coord_stereo.assignAtropisomers(&m, w);
     } else if (applied.plain_wedges) |w| {
-        cxsmiles.applyAtropWedgesNoCoords(&m, w);
+        cxsmiles.applyAtropWedgesNoCoords(&m, w, closing_begins.items);
     }
     if (applied.wedges) |w| cxsmiles.applyWavyBonds(&m, w);
     if (options.remove_hs) try hydrogens.removeHs(&m);

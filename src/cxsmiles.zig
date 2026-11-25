@@ -628,18 +628,22 @@ pub fn applyWavyBonds(mol: *Mol, wedges: []const Wedge) void {
 /// lower atom on the bond to its lower substituent (or a hash on the bond
 /// to its other one) means `STEREOATROPCCW`; the same at the upper atom
 /// means `STEREOATROPCW`. Only single bonds next to a wedge are read, as
-/// with coordinates. Atoms are numbered as parsed.
-pub fn applyAtropWedgesNoCoords(mol: *Mol, plain: []const PlainWedge) void {
+/// with coordinates. Atoms are numbered as parsed. `closing_begins` lists
+/// the ring-closure bonds RDKit begins at their closing (higher-numbered)
+/// atom (`smiles_parser.Options.closing_begins`).
+pub fn applyAtropWedgesNoCoords(mol: *Mol, plain: []const PlainWedge, closing_begins: []const BondIdx) void {
     for (plain) |pw| {
         for (mol.bondsOf(pw.atom)) |bi| {
             if (bi == pw.bond) continue;
             if (mol.bonds.items[bi].atrop != .none or !atrop.isCandidateShape(mol, bi)) continue;
             const b = mol.bonds.items[bi];
             const e = atrop.ends(mol, bi).?;
-            // End 0 is RDKit's begin atom: the lower-numbered one, unless
-            // the bond itself carries a wedge, whose narrow end RDKit makes
-            // the begin atom.
-            var swap = b.begin > b.end;
+            // End 0 is RDKit's begin atom: the lower-numbered one, or the
+            // higher-numbered one of a ring closure written without a bond
+            // order at its opening digit, unless the bond itself carries a
+            // wedge, whose narrow end RDKit makes the begin atom.
+            const closing = std.mem.indexOfScalar(BondIdx, closing_begins, bi) != null;
+            var swap = (b.begin > b.end) != closing;
             for (plain) |w| {
                 if (w.bond == bi) swap = w.atom != @min(b.begin, b.end);
             }
@@ -689,6 +693,9 @@ pub const OutBond = struct {
     hydrogen: bool = false,
     /// Written as a ring-closure digit.
     ring_closure: bool = false,
+    /// A ring closure written without a bond order at its opening digit,
+    /// which RDKit begins at the closing atom.
+    closing_begins: bool = false,
 };
 
 pub const WriteFields = struct {
@@ -955,11 +962,13 @@ fn appendAtropWedges(allocator: Allocator, block: *std.ArrayList(u8), mol: *cons
             const c = cands[0];
             const e = atrop.ends(mol, bi).?;
             const rd = atrop.relativeToOrder(mol, bi, Position{ .pos = pos });
-            // getBondDirForAtropisomerNoConf: which end (0 the atom written
-            // first) and which substituent (0 the one written first).
+            // getBondDirForAtropisomerNoConf: which end (0 RDKit's begin
+            // atom: the one written first, or the second of a ring closure
+            // without a bond order at its opening) and which substituent
+            // (0 the one written first).
             const other_end = b.other(c.end);
             var flips: u32 = @intFromBool(rd == .cw);
-            if (pos[c.end] > pos[other_end]) flips += 1;
+            if ((pos[c.end] > pos[other_end]) != ob.closing_begins) flips += 1;
             const k = c.end_index;
             if (e.second(k)) |s2| {
                 const this = e.subs[k][c.sub_index];

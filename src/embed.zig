@@ -2207,6 +2207,19 @@ fn buildConstraints(arena: Allocator, topo: *const Topology, frag: *const Fragme
             },
         }
     }
+    for (mol.bonds.items, 0..) |b, bi| {
+        // A bond outside rings is turned into its configuration after
+        // distance geometry instead (`turnAtropisomers`): a volume pulls
+        // the two ends through the plane, where the conformer ends up
+        // nearly flat.
+        if (b.atrop == .none or frag.local[b.begin] == Topology.none or !topo.info.bond_in_ring[bi]) continue;
+        if (atropVolume(mol, @intCast(bi))) |set| {
+            var local = set;
+            for (&local.idx) |*x| x.* = frag.local[x.*];
+            local.center = local.idx[3];
+            try chiral.append(arena, local);
+        }
+    }
     var chairs: std.ArrayList([6]u32) = .empty;
     for (topo.info.atom_rings, topo.chair_ring) |ring, eligible| {
         if (!eligible or frag.local[ring[0]] == Topology.none) continue;
@@ -2237,6 +2250,37 @@ fn buildConstraints(arena: Allocator, topo: *const Topology, frag: *const Fragme
         .chairs = chairs.items,
         .staggered = staggered.items,
         .etk = if (terms) |t| try buildEtk(arena, topo, frag, t) else null,
+    };
+}
+
+/// The signed-volume constraint that gives a marked atropisomer bond its
+/// configuration, in molecule indices, after RDKit's chiral set for such a
+/// bond (`Embedder.cpp`, "now do atropisomers"): the two substituents of
+/// each end, or, on an end with only one, that one and the end atom
+/// itself. With the references first on each end, a positive volume is
+/// `cw`. RDKit's bounds (1 to 100); null when neither end has two
+/// substituents, which RDKit leaves alone too. Its `center` is the fourth
+/// point, which skips `centerInVolume`: an axis has no atom that must lie
+/// inside the tetrahedron. Only for bonds in rings (see `buildConstraints`).
+fn atropVolume(mol: *const Mol, bi: BondIdx) ?VolumeSet {
+    const b = mol.bonds.items[bi];
+    const e = atrop.ends(mol, bi) orelse return null;
+    const s0 = e.second(0);
+    const s1 = e.second(1);
+    const idx: [4]u32 = if (s0 != null and s1 != null)
+        .{ e.ref(0), s0.?, e.ref(1), s1.? }
+    else if (s0 != null)
+        .{ e.ref(0), s0.?, e.ref(1), b.end }
+    else if (s1 != null)
+        .{ e.ref(0), e.ref(1), s1.?, b.begin }
+    else
+        return null;
+    const cw = b.atrop == .cw;
+    return .{
+        .center = idx[3],
+        .idx = idx,
+        .lower = if (cw) 1.0 else -100.0,
+        .upper = if (cw) 100.0 else -1.0,
     };
 }
 
@@ -2426,6 +2470,10 @@ fn angleBad(a: Coord, n1: Coord, n2: Coord, narrowest: f64, widest: f64) bool {
     return cos > narrowest or cos < widest;
 }
 
+/// The smallest sine of the twist of a marked atropisomer bond
+/// (`atrop.twist`) a conformer may show: 15 degrees.
+const min_atrop_twist = 0.26;
+
 /// Whether the coordinates show the stereo the molecule carries: every
 /// chirality tag and every double-bond mark of `atoms` is read back from
 /// the geometry the way a Molfile reader would read it, and no double bond
@@ -2442,8 +2490,12 @@ fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coor
             any = any or b.order == .double;
             // Atropisomers: the dihedral of the references, as a reader of
             // the 3D structure takes it.
+            // A bond close to flat is rejected too: which atropisomer it
+            // shows depends on the substituents a reader looks at.
             if (b.atrop != .none and b.begin == a) {
-                if (atrop.fromPositions(mol, bi, coords, .{ 0, 0 }) != b.atrop) return false;
+                const s = atrop.twist(mol, bi, coords, .{ 0, 0 }) orelse return false;
+                if (@abs(s) < min_atrop_twist) return false;
+                if ((s > 0) != (b.atrop == .cw)) return false;
             }
         }
     }
@@ -2504,8 +2556,9 @@ fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coor
 /// Gives every marked atropisomer bond of the fragment its configuration:
 /// distance geometry has no term for it, so where the embedded structure
 /// shows the other one, the side of the bond with fewer atoms is turned by
-/// 180 degrees about the bond. A bond in a ring cannot be turned that way;
-/// `stereoMatches` rejects such a conformer and the next attempt tries again.
+/// 180 degrees about the bond. A bond in a ring cannot be turned that way:
+/// distance geometry gets a volume for it instead (`atropVolume`), and
+/// `stereoMatches` rejects a conformer that still shows the other one.
 fn turnAtropisomers(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coords: []Coord) Allocator.Error!void {
     for (atoms) |a| {
         for (mol.bondsOf(a)) |bi| {
@@ -2883,7 +2936,7 @@ const Run = struct {
     /// `optimized` and checks the result.
     fn relax(self: *Run, scratch: Allocator, field: anytype) Allocator.Error!Outcome {
         const flat = try uff.flatten(scratch, self.coords);
-        const twists = try alleneTwists(scratch, &self.out, flat);
+        const twists = try stereoTwists(scratch, &self.out, flat);
         var groups: []const GroupRestraint = &.{};
         if (self.extra) |*x| groups = try addRestraints(scratch, x, &field.constraints);
         const result = if (groups.len > 0)
@@ -3066,18 +3119,35 @@ fn minimizeRestrained(arena: Allocator, field: anytype, twists: []const TorsionS
     return bfgs.minimize(arena, Context{ .field = field, .twists = twists, .groups = groups }, pos, .{ .max_iterations = max_iterations });
 }
 
-/// Torsion restraints that keep marked allenes twisted while a force field
-/// minimizes: neither UFF nor MMFF has a term for the perpendicular ends of
+/// Torsion restraints that keep marked allenes and atropisomers in their
+/// configuration while a force field minimizes, on the side the
+/// distance-geometry coordinates `pos` have them (which already show the
+/// configuration).
+///
+/// Allenes: neither UFF nor MMFF has a term for the perpendicular ends of
 /// a cumulene, and the van der Waals terms alone flatten it. Each holds a
-/// substituent of one terminal at 90 degrees to one of the other, on the
-/// side the distance-geometry coordinates `pos` have it (which already show
-/// the configuration).
-fn alleneTwists(arena: Allocator, mol: *const Mol, pos: []const f64) Allocator.Error![]TorsionSet {
+/// substituent of one terminal at 90 degrees to one of the other.
+///
+/// Atropisomers: the torsion of the two references is kept well off the
+/// plane (anywhere between 30 and 150 degrees on its side). It costs
+/// nothing where the force field keeps the bond twisted, and stops the
+/// conjugation term of UFF from flattening a hindered biaryl, which it
+/// does now and then, ortho substituents or not; on a flat bond the
+/// configuration is lost (`stereoMatches`).
+fn stereoTwists(arena: Allocator, mol: *const Mol, pos: []const f64) Allocator.Error![]TorsionSet {
     var list: std.ArrayList(TorsionSet) = .empty;
     for (mol.atoms.items, 0..) |a, i| {
         if (a.chiral_tag == .none or mol.degree(@intCast(i)) != 2) continue;
         const axis = allene.find(mol, @intCast(i)) orelse continue;
         var set: TorsionSet = .{ .idx = .{ axis.refs[0], axis.ends[0], axis.ends[1], axis.refs[2] }, .target = 0, .tolerance = 10.0 * pi / 180.0 };
+        const tau = torsionWithGradient(DistanceField.torsionPoints(pos, set)).tau;
+        set.target = if (tau >= 0) pi / 2.0 else -pi / 2.0;
+        try list.append(arena, set);
+    }
+    for (mol.bonds.items, 0..) |b, bi| {
+        if (b.atrop == .none) continue;
+        const e = atrop.ends(mol, @intCast(bi)) orelse continue;
+        var set: TorsionSet = .{ .idx = .{ e.ref(0), b.begin, b.end, e.ref(1) }, .target = 0, .tolerance = 60.0 * pi / 180.0 };
         const tau = torsionWithGradient(DistanceField.torsionPoints(pos, set)).tau;
         set.target = if (tau >= 0) pi / 2.0 else -pi / 2.0;
         try list.append(arena, set);
@@ -3772,6 +3842,36 @@ test "a nitrogen centre the 3D reader leaves alone is still enforced" {
         const tag = conformer.atoms.items[nitrogen.?].chiral_tag;
         try testing.expect(handednessMatches(&conformer, nitrogen.?, conformer.coords.?, tag));
         try testing.expect(!handednessMatches(&conformer, nitrogen.?, conformer.coords.?, tag.flipped()));
+    }
+}
+
+test "atropisomers keep their configuration, well off the plane" {
+    const allocator = testing.allocator;
+    // A biaryl turned after distance geometry, and one whose axis is in a
+    // twelve-membered ring (a volume in distance geometry), each way round
+    // and with and without the optimization.
+    const inputs = [_][]const u8{
+        "Cc1cccc(Cl)c1-c1c(Br)cccc1I |wU:7.7|",
+        "Cc1cccc(Cl)c1-c1c(Br)cccc1I |wD:7.7|",
+        "C1CCCOc2ccccc2-c2ccccc2OCC1 |wU:10.9|",
+        "C1CCCOc2ccccc2-c2ccccc2OCC1 |wD:10.9|",
+    };
+    for (inputs) |smiles| {
+        var m = try root.parseSmiles(allocator, smiles, .{});
+        defer m.deinit();
+        try testing.expect(atrop.hasAny(&m));
+        for ([_]bool{ true, false }) |optimize| {
+            for (1..4) |seed| {
+                var conformer = try embed(allocator, &m, .{ .seed = seed, .optimize = optimize });
+                defer conformer.deinit();
+                for (conformer.bonds.items, 0..) |b, bi| {
+                    if (b.atrop == .none) continue;
+                    const s = atrop.twist(&conformer, @intCast(bi), conformer.coords.?, .{ 0, 0 }).?;
+                    try testing.expect(@abs(s) >= min_atrop_twist);
+                    try testing.expectEqual(b.atrop == .cw, s > 0);
+                }
+            }
+        }
     }
 }
 
