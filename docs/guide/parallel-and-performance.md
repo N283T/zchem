@@ -5,7 +5,7 @@ threads, and the library has the same machinery (`zchem.parallel`) for your
 own per-molecule code. Output is the same for any number of threads.
 
 This page makes no speed claims of its own. The measurements zchem has are in
-the [README](../../README.md#performance) and
+the [README](../performance.md) and
 [docs/fpindex.md](../fpindex.md), each with the script that produced it
 (`scripts/bench.py`, `scripts/bench_index.py`, `scripts/stress.py`,
 `scripts/compare_threads.py`).

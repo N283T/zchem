@@ -408,7 +408,7 @@ for (hits.items) |hit| {
 
 RDKit equivalent: `FilterCatalog.FilterCatalog(FilterCatalogParams.FilterCatalogs.ALL)`.
 The entry names matched by every molecule are identical to RDKit's for all 13
-sets on the comparison described in the [README](../../README.md#validation).
+sets on the comparison described in the [README](../validation.md).
 
 ## Abbreviations
 

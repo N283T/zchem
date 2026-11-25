@@ -250,7 +250,7 @@ the contours).
 Substructure matches, fingerprint-bit atoms or any list of atom indices can
 be drawn by passing them to `highlight_atoms` as above. The layout is a
 quality measure, not a pass mark: the README's validation section
-([compare_depict.py](../../README.md#validation)) lists how it was tested, and
+([compare_depict.py](../validation.md)) lists how it was tested, and
 [docs/rdkit-differences.md](../rdkit-differences.md) what differs from RDKit.
 A stereocentre that no wedge can express is reported on standard error when
 a layout is written to a Molfile.

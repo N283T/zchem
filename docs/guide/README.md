@@ -4,7 +4,7 @@ Task-oriented pages for the command line and the Zig library. Each starts
 from something you want to do and shows the command line and the Zig API next
 to each other, with the RDKit equivalent where there is one. What zchem
 agrees and disagrees with RDKit on is measured elsewhere: the validation
-section of the [README](../../README.md#validation) and
+section of the [README](../validation.md) and
 [docs/rdkit-differences.md](../rdkit-differences.md).
 
 ## Pages

@@ -3,7 +3,7 @@
 Where RDKit has a function, this table gives the zchem API (in the `zchem`
 module; a dotted name is a namespace in `src/root.zig`) and the command line.
 "same" means zchem's result is meant to be RDKit's and is compared with it
-(see the validation section of the [README](../../README.md#validation)); where
+(see the validation section of the [README](../validation.md)); where
 the two differ on purpose, [docs/rdkit-differences.md](../rdkit-differences.md)
 says how. A dash means there is none. Names are for Zig; Python and C cover a
 part of this ([bindings](bindings.md)).
