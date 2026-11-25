@@ -16,7 +16,11 @@ uv run --with ruff ruff check scripts && uv run --with ruff ruff format --check 
 
 `-Dinchi=PATH` (a checkout of IUPAC-InChI/InChI, tag v1.07.5) compiles the
 InChI library into the `zchem` module; without it `zchem.inchi` returns
-`error.InchiNotAvailable`. Both test runs must pass.
+`error.InchiNotAvailable`. Both test runs must pass. The same option gives
+`libzchem` (C and Python) its InChI functions (`zig build lib -Dinchi=PATH`
+also installs `libinchi.a`, which `libzchem.a` needs; `zig build test-c
+-Dinchi=PATH` and the Python tests then run the InChI checks); the wasm
+module never has InChI.
 
 Linux: `zig build test-bin -Dtarget=aarch64-linux-musl` installs the unit
 tests as `zig-out/bin/zchem-test` without running them (`-Dtest-filter=TEXT`
@@ -327,7 +331,13 @@ and excerpts); read the diff afterwards.
   descriptors, fingerprints, search, standardization and tautomers,
   scaffolds, reactions, MCS, BRICS/RECAP, filter catalogs, MaxMin and Butina
   on fingerprints, embedding with UFF and MMFF, `zchem_mol_align` /
-  `zchem_mol_best_rms`, equality and the binary form. Lists come back as
+  `zchem_mol_best_rms`, equality and the binary form, names and data fields
+  of molecules (what SD records carry: `MolHandle` holds them, SD reading
+  fills them, `zchem_mols_to_sdf` and `zchem_mol_clone` use them), CDXML and
+  MRV documents, InChI (`zchem_inchi_available`; every InChI function reports
+  "built without InChI" without `-Dinchi`), `rdMolHash` and the registration
+  hash, stereoisomers, protonation states, resonance structures, SELFIES,
+  DeepSMILES, R-group decomposition and MMPA. Lists come back as
   malloc'ed arrays of handles, or as one string with a line per item
 - `python/` — Python package `zchem`: `ctypes` bindings over `libzchem`
   (`zchem/_lib.py` declares the C functions, `zchem/__init__.py` is the API).
@@ -343,7 +353,11 @@ and excerpts); read the diff afterwards.
   module, and a function added there needs its wrapper in `web/zchem.js`,
   `web/zchem.d.ts` and a check in `web/test.mjs` (which lists every export).
   `web/index.html` is the demo page; see `web/README.md`. Reactions, MCS, BRICS, RECAP, filters,
-  MMFF, alignment, SD files and the extra formats are `full` profile only.
+  MMFF, alignment, SD files (with names and data fields, kept beside the
+  handle in `metas`), CDXML/MRV documents, hashes, enumerations, SELFIES,
+  DeepSMILES, R groups, MMPA, MaxMin/Butina and the extra formats are `full`
+  profile only. The module has no InChI (the wasm build does not compile the
+  IUPAC library).
   `web/worker.js` (tasks on plain data) and `web/zchem-worker.js` (promise
   client, browsers and Node `worker_threads`) run embedding and the like off
   the main thread

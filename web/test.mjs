@@ -26,6 +26,15 @@ import {
   findMcs,
   readSdf,
   writeSdf,
+  readCdxml,
+  readMrv,
+  rgroupDecompose,
+  maxMinPick,
+  butinaCluster,
+  smilesToDeepsmiles,
+  deepsmilesToSmiles,
+  MolHash,
+  RegHashScheme,
   Fingerprint,
   FingerprintType,
   BondOrder,
@@ -107,6 +116,11 @@ await test("every export of the module is one the wrapper (and these tests) use"
     "zchem_reaction_num_products", "zchem_reaction_run", "zchem_find_mcs", "zchem_mol_from_text", "zchem_mol_to_text",
     "zchem_mols_from_sdf", "zchem_mols_to_sdf", "zchem_mol_brics", "zchem_mol_recap", "zchem_mol_filter_matches",
     "zchem_mol_mmff_energy", "zchem_mol_mmff_optimize", "zchem_mol_best_rms", "zchem_mol_align",
+    "zchem_mols_from_document", "zchem_mol_set_name", "zchem_mol_set_prop", "zchem_mol_clear_props", "zchem_mol_meta",
+    "zchem_mol_molhash", "zchem_mol_reghash", "zchem_mol_reghash_layers",
+    "zchem_mol_stereoisomers", "zchem_mol_stereoisomer_count", "zchem_mol_protonation_states", "zchem_mol_resonance_structures",
+    "zchem_mol_to_selfies", "zchem_mol_from_selfies", "zchem_smiles_to_deepsmiles", "zchem_deepsmiles_to_smiles",
+    "zchem_rgroup_decompose", "zchem_mol_mmpa", "zchem_max_min_pick", "zchem_butina_cluster",
   ].sort();
   assert.deepEqual(exported, wrapped);
 });
@@ -489,6 +503,149 @@ await test("reactions, MCS, formats, BRICS, RECAP, filters, MMFF, RMSD", () => {
   assert.throws(() => flat.bestRms(c1), /coordinates/);
 });
 
+await test("names and data fields, documents", () => {
+  const mol = own(Mol.fromSmiles("CCO"));
+  if (!full) {
+    assert.throws(() => mol.name, /not part of this build/);
+    assert.throws(() => readCdxml("<CDXML/>"), /not part of this build/);
+    return;
+  }
+  assert.equal(mol.name, "");
+  assert.deepEqual(mol.props, {});
+  mol.name = "ethanol";
+  mol.props = { ID: "E-1", NOTE: "first\nsecond" };
+  mol.setProp("ID", "E-2");
+  assert.deepEqual(mol.props, { ID: "E-2", NOTE: "first\nsecond" });
+  assert.throws(() => (mol.name = "a\nb"), /line break/);
+  assert.throws(() => (mol.props = { ok: "1", "bad>name": "2" }), /line break/);
+  assert.deepEqual(mol.props, { ID: "E-2", NOTE: "first\nsecond" }, "a failed assignment changes nothing");
+  assert.throws(() => mol.setProp("", "x"), /needs a name/);
+  const copy = own(mol.copy());
+  assert.equal(copy.name, "ethanol");
+  assert.deepEqual(copy.props, mol.props);
+  const plain = own(Mol.fromSmiles("c1ccccc1"));
+  assert.equal(plain.name, "");
+
+  const sdf = writeSdf([mol, plain]);
+  assert.ok(sdf.startsWith("ethanol\n") && sdf.includes("<ID>"));
+  const read = readSdf(sdf);
+  read.mols.forEach(own);
+  assert.deepEqual(read.mols.map((m) => m.name), ["ethanol", ""]);
+  assert.deepEqual(read.mols[0].props, mol.props);
+  assert.deepEqual(read.mols[1].props, {});
+  const reset = own(Mol.fromSmiles("CCN"));
+  reset.props = new Map([["A", "1"]]);
+  reset.props = {};
+  assert.deepEqual(reset.props, {});
+
+  const cdxml =
+    '<?xml version="1.0" encoding="UTF-8" ?>\n<CDXML BondLength="14.4"><page>' +
+    '<fragment id="1"><n id="2" p="100 100"/><n id="3" p="114 108"/><n id="4" p="128 100" Element="8"/>' +
+    '<b id="5" B="2" E="3"/><b id="6" B="3" E="4"/></fragment></page></CDXML>';
+  const drawn = readCdxml(cdxml);
+  drawn.forEach(own);
+  assert.deepEqual(drawn.map((m) => m.toSmiles()), ["CCO"]);
+  assert.throws(() => readCdxml("not xml"), /CDXML/);
+  const marvin = readMrv(own(Mol.fromSmiles("CCN")).toMrv());
+  marvin.forEach(own);
+  assert.deepEqual(marvin.map((m) => m.toSmiles()), ["CCN"]);
+});
+
+await test("hashes, enumerations, encodings, R groups, MMPA, picking", () => {
+  const mol = own(Mol.fromSmiles("CC(O)C(N)C"));
+  if (!full) {
+    assert.throws(() => mol.molHash(), /not part of this build/);
+    assert.throws(() => mol.stereoisomers(), /not part of this build/);
+    assert.throws(() => rgroupDecompose("c1ccccc1[*:1]", []), /not part of this build/);
+    assert.throws(() => maxMinPick([], 1), /not part of this build/);
+    return;
+  }
+  // Hashes.
+  const a = own(Mol.fromSmiles("OCC"));
+  assert.equal(a.molHash(), "CCO");
+  assert.equal(own(Mol.fromSmiles("CCN")).molHash(MolHash.MOL_FORMULA), "C2H7N");
+  const lactam = own(Mol.fromSmiles("O=C1NC=CC=C1"));
+  const lactim = own(Mol.fromSmiles("Oc1ccccn1"));
+  assert.equal(lactam.molHash(MolHash.HET_ATOM_TAUTOMER_V2), lactim.molHash(MolHash.HET_ATOM_TAUTOMER_V2));
+  const blind = RegHashScheme.TAUTOMER_INSENSITIVE_LAYERS;
+  assert.equal(lactam.registrationHash(blind), lactim.registrationHash(blind));
+  assert.equal(lactam.registrationHash().length, 40);
+  assert.notEqual(lactam.registrationHash(), lactim.registrationHash());
+  assert.notEqual(lactam.registrationHash(RegHashScheme.ALL_LAYERS, { escape: "batch 7" }), lactam.registrationHash());
+  const layers = a.registrationLayers({ escape: "x" });
+  assert.equal(layers.canonical_smiles, "CCO");
+  assert.equal(layers.formula, "C2H6O");
+  assert.equal(layers.escape, "x");
+  assert.equal(Object.keys(layers).length, 7);
+  assert.throws(() => a.registrationHash(RegHashScheme.ALL_LAYERS, { escape: "a\nb" }), /line break/);
+  assert.throws(() => a.molHash(99), /hash function/);
+  // Stereoisomers, protonation, resonance.
+  assert.equal(mol.stereoisomerCount(), 4);
+  const isomers = mol.stereoisomers();
+  isomers.forEach(own);
+  assert.equal(isomers.length, 4);
+  assert.ok(isomers.every((m) => m.toSmiles().includes("@")));
+  const two = mol.stereoisomers({ maxIsomers: 2 });
+  two.forEach(own);
+  assert.equal(two.length, 2);
+  const marked = own(Mol.fromSmiles("C[C@H](O)C(N)C"));
+  const all = marked.stereoisomers({ onlyUnassigned: false });
+  all.forEach(own);
+  assert.equal(all.length, 4);
+  const acid = own(Mol.fromSmiles("CC(=O)O"));
+  const states = acid.protonationStates();
+  assert.ok(states.smiles.some((s) => s.includes("[O-]")) && !states.truncated && !states.fallback);
+  assert.deepEqual(acid.protonationStates(1, 2).smiles, ["CC(=O)O"]);
+  assert.throws(() => acid.protonationStates(9, 3), /invalid options/);
+  const phenolate = own(Mol.fromSmiles("[O-]c1ccccc1")).resonanceStructures();
+  phenolate.forEach(own);
+  assert.equal(phenolate.length, 3);
+  // Encodings.
+  const ethanol = own(Mol.fromSmiles("CCO"));
+  assert.equal(ethanol.toSelfies(), "[C][C][O]");
+  assert.ok(own(Mol.fromSelfies("[C][C][O]")).equals(ethanol));
+  assert.throws(() => Mol.fromSelfies("[Nope]"), /SELFIES/);
+  const benzene = own(Mol.fromSmiles("c1ccccc1"));
+  assert.equal(benzene.toDeepsmiles(), "cccccc6");
+  assert.ok(own(Mol.fromDeepsmiles("cccccc6")).equals(benzene));
+  assert.equal(smilesToDeepsmiles("c1ccccc1"), "cccccc6");
+  assert.equal(deepsmilesToSmiles("cccccc6"), "c1ccccc1");
+  assert.ok(smilesToDeepsmiles("CC(C)C(=O)O", { branches: false }).includes("("));
+  assert.throws(() => deepsmilesToSmiles("C%"), /DeepSMILES/);
+  // R groups and MMPA.
+  const series = ["Cc1ccccc1", "CCc1ccccc1", "CCO"].map((s) => own(Mol.fromSmiles(s)));
+  const decomposition = rgroupDecompose("c1ccccc1[*:1]", series);
+  assert.deepEqual(decomposition.unmatched, [2]);
+  assert.deepEqual(decomposition.labels, ["R1"]);
+  assert.deepEqual(decomposition.rows.map((r) => r.index), [0, 1]);
+  assert.deepEqual(decomposition.rows.map((r) => r.groups.R1).sort(), ["[*:1]C", "[*:1]CC"]);
+  const bySmarts = rgroupDecompose("c1ccccc1", series, { coreIsSmarts: true });
+  assert.deepEqual([bySmarts.unmatched, bySmarts.rows.length], [[2], 2]);
+  assert.throws(() => rgroupDecompose("c1ccccc1((", series), /core/);
+  assert.deepEqual(rgroupDecompose("c1ccccc1", []).rows, []);
+  const ether = own(Mol.fromSmiles("CCOc1ccccc1"));
+  const pairs = ether.mmpa();
+  assert.ok(pairs.length > 0 && pairs.every(([, chains]) => chains.includes("[*:1]")));
+  assert.ok(pairs.some(([core]) => core === null));
+  assert.ok(ether.mmpa({ maxCuts: 1, pattern: "[#6]-[#8]" }).length > 0);
+  assert.throws(() => ether.mmpa({ minCuts: 0 }), /min_cuts/);
+  assert.throws(() => ether.mmpa({ pattern: "[#6]" }), /two atoms/);
+  // Picking and clustering.
+  const fps = ["CCCCCC", "CCCCCCC", "CCCCCCCC", "c1ccccc1", "c1ccccc1C", "c1ccccc1CC"].map((s) => own(Mol.fromSmiles(s)).fingerprint(FingerprintType.MORGAN, { nBits: 1024 }));
+  const picks = maxMinPick(fps, 3, { seed: 7 });
+  assert.equal(picks.length, 3);
+  assert.equal(new Set(picks).size, 3);
+  assert.notEqual(picks[0] < 3, picks[1] < 3, "the second pick is from the other family");
+  assert.deepEqual(maxMinPick(fps, 3, { seed: 7 }), picks);
+  assert.throws(() => maxMinPick(fps, 7), /cannot pick/);
+  const clusters = butinaCluster(fps, 0.8);
+  assert.equal(clusters.length, 2);
+  assert.deepEqual(clusters.map((c) => c.slice().sort()).sort((x, y) => x[0] - y[0]), [[0, 1, 2], [3, 4, 5]]);
+  assert.equal(butinaCluster(fps, 0, { reordering: true }).length, 5);
+  assert.deepEqual(butinaCluster([], 0.5), []);
+  assert.throws(() => butinaCluster([fps[0], new Fingerprint(new Uint8Array(4))], 0.5), /different sizes/);
+});
+
 await test("handles: free is idempotent, use after free throws, dispose", () => {
   const mol = Mol.fromSmiles("CCO");
   assert.equal(mol.isFreed, false);
@@ -753,6 +910,12 @@ await test("ZchemWorker runs tasks on a worker thread", async () => {
     assert.ok((await worker.fragments({ mol: "CCOc1ccc(CC(=O)NC)cc1" })).length > 1);
     assert.ok((await worker.filter({ mol: "O=C1C(=Cc2ccccc2)SC(=S)N1", sets: FilterSet.PAINS })).length > 0);
     assert.equal((await worker.describe({ mol: "OCC" })).smiles, "CCO");
+    assert.equal((await worker.enumerate({ mol: "CC(O)C(N)C", kind: "stereoisomers" })).length, 4);
+    assert.equal((await worker.enumerate({ mol: "[O-]c1ccccc1", kind: "resonance" })).length, 3);
+    assert.ok((await worker.enumerate({ mol: "CC(=O)O", kind: "protonation", minPh: 6.4, maxPh: 8.4 })).smiles.length > 0);
+    assert.ok((await worker.enumerate({ mol: "CCOc1ccccc1", kind: "mmpa" })).length > 0);
+    assert.deepEqual((await worker.rgroups({ core: "c1ccccc1[*:1]", mols: ["Cc1ccccc1", "CCO"] })).unmatched, [1]);
+    await assert.rejects(worker.enumerate({ mol: "CC", kind: "nope" }), /unknown enumeration/);
     await assert.rejects(worker.embed({ mol: "C((" }), ZchemError);
     await assert.rejects(worker.call("nope"), /unknown task/);
     await assert.rejects(worker.mcs({ mols: ["C"] }), /two molecules/);

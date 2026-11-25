@@ -14,7 +14,7 @@ different objects can be.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 
@@ -32,15 +32,28 @@ __all__ = [
     "FingerprintType",
     "McsResult",
     "Mol",
+    "MolHash",
+    "ProtonationStates",
     "Query",
+    "RGroupDecomposition",
+    "RGroupRow",
     "Reaction",
+    "RegHashScheme",
     "ZchemError",
     "__version__",
     "butina_cluster",
+    "deepsmiles_to_smiles",
     "find_mcs",
+    "inchi_available",
+    "inchi_key",
+    "inchi_version",
     "max_min_pick",
     "mordred_names",
+    "read_cdxml",
+    "read_mrv",
     "read_sdf",
+    "rgroup_decompose",
+    "smiles_to_deepsmiles",
     "write_sdf",
 ]
 
@@ -136,6 +149,72 @@ class FilterSet(IntFlag):
     PAINS = 0x7
     CHEMBL = 0x1FC0
     ALL = 0x1FFF
+
+
+class MolHash(IntEnum):
+    """RDKit's `rdMolHash.HashFunction`, for `Mol.mol_hash`."""
+
+    ANONYMOUS_GRAPH = 0
+    ELEMENT_GRAPH = 1
+    CANONICAL_SMILES = 2
+    MURCKO_SCAFFOLD = 3
+    EXTENDED_MURCKO = 4
+    MOL_FORMULA = 5
+    ATOM_BOND_COUNTS = 6
+    DEGREE_VECTOR = 7
+    MESOMER = 8
+    HET_ATOM_TAUTOMER = 9
+    HET_ATOM_PROTOMER = 10
+    REDOX_PAIR = 11
+    REGIOISOMER = 12
+    NET_CHARGE = 13
+    SMALL_WORLD_INDEX_BR = 14
+    SMALL_WORLD_INDEX_BRL = 15
+    ARTHOR_SUBSTRUCTURE_ORDER = 16
+    HET_ATOM_TAUTOMER_V2 = 17
+    HET_ATOM_PROTOMER_V2 = 18
+
+
+class RegHashScheme(IntEnum):
+    """Which layers go into RDKit's registration hash (`Mol.registration_hash`)."""
+
+    ALL_LAYERS = 0
+    STEREO_INSENSITIVE_LAYERS = 1
+    TAUTOMER_INSENSITIVE_LAYERS = 2
+
+
+@dataclass(frozen=True)
+class ProtonationStates:
+    """What `Mol.protonation_states` finds: canonical SMILES in enumeration order."""
+
+    smiles: list[str]
+    #: More states were possible than `max_variants`; the most probable were kept.
+    truncated: bool
+    #: The molecule could not be neutralized and `smiles` holds it as it was.
+    fallback: bool
+
+
+@dataclass(frozen=True)
+class RGroupRow:
+    """One molecule of an R-group decomposition."""
+
+    #: Position of the molecule in the input.
+    index: int
+    #: The core as found in the molecule, with `[*:n]` where R groups attach.
+    core: str
+    #: SMILES of the R groups by label (`"R1"`); labels the molecule has no group at are absent.
+    groups: dict[str, str]
+
+
+@dataclass(frozen=True)
+class RGroupDecomposition:
+    """The result of `rgroup_decompose`."""
+
+    #: The R labels of the table, `"R1"`, `"R2"`, ...
+    labels: list[str]
+    rows: list[RGroupRow]
+    #: Positions of the molecules the core does not match.
+    unmatched: list[int]
 
 
 class BondOrder(IntEnum):
@@ -282,6 +361,60 @@ def _check(status: int) -> None:
         raise ZchemError(last_error())
 
 
+def _take_mols(handles: ctypes._Pointer[ctypes.c_void_p], count: int) -> list[Mol]:
+    """The molecules of an array of handles the library made (and frees the array)."""
+    _check(count)
+    if count == 0:
+        return []
+    try:
+        return [Mol(handles[i]) for i in range(count)]
+    finally:
+        lib.zchem_free(ctypes.cast(handles, ctypes.c_void_p))
+
+
+def _restore(data: bytes, name: str, props: dict[str, str]) -> Mol:
+    """Unpickles a molecule with its name and data fields."""
+    mol = Mol.from_bytes(data)
+    if name:
+        mol.name = name
+    if props:
+        mol.props = props
+    return mol
+
+
+def _text_flags(rings: bool, branches: bool) -> int:
+    return (0 if rings else 1) | (0 if branches else 2)
+
+
+def inchi_available() -> bool:
+    """Whether this build of the library has InChI (`zig build -Dinchi=PATH`)."""
+    return bool(lib.zchem_inchi_available())
+
+
+def inchi_version() -> str:
+    """The version of the InChI library; raises `ZchemError` without InChI."""
+    return take_string(lib.zchem_inchi_library_version())
+
+
+def inchi_key(inchi: str) -> str:
+    """The InChIKey of an InChI string; raises `ZchemError` without InChI."""
+    data = inchi.encode()
+    return take_string(lib.zchem_inchi_to_key(data, len(data)))
+
+
+def smiles_to_deepsmiles(smiles: str, *, rings: bool = True, branches: bool = True) -> str:
+    """DeepSMILES of a SMILES string (text level: it is not read as a molecule).
+    `rings` and `branches` select the two changes of the format."""
+    data = smiles.encode()
+    return take_string(lib.zchem_smiles_to_deepsmiles(data, len(data), _text_flags(rings, branches)))
+
+
+def deepsmiles_to_smiles(deepsmiles: str, *, rings: bool = True, branches: bool = True) -> str:
+    """The SMILES of a DeepSMILES string (text level)."""
+    data = deepsmiles.encode()
+    return take_string(lib.zchem_deepsmiles_to_smiles(data, len(data), _text_flags(rings, branches)))
+
+
 class Mol:
     """A molecule after perception (valences, aromaticity, stereo)."""
 
@@ -315,6 +448,24 @@ class Mol:
     def from_bytes(cls, data: bytes) -> Mol:
         """Reads `to_bytes` output. Not for untrusted input."""
         return cls(lib.zchem_mol_from_bytes(data, len(data)))
+
+    @classmethod
+    def from_inchi(cls, inchi: str) -> Mol:
+        """The molecule an InChI string describes (as RDKit's `MolFromInchi`);
+        raises `ZchemError` without InChI (see `inchi_available`)."""
+        data = inchi.encode()
+        return cls(lib.zchem_mol_from_inchi(data, len(data)))
+
+    @classmethod
+    def from_selfies(cls, selfies: str) -> Mol:
+        """The molecule a SELFIES string describes."""
+        data = selfies.encode()
+        return cls(lib.zchem_mol_from_selfies(data, len(data)))
+
+    @classmethod
+    def from_deepsmiles(cls, deepsmiles: str, *, rings: bool = True, branches: bool = True) -> Mol:
+        """The molecule a DeepSMILES string describes."""
+        return cls.from_smiles(deepsmiles_to_smiles(deepsmiles, rings=rings, branches=branches))
 
     @classmethod
     def _from_text(cls, text: str, kind: int) -> Mol:
@@ -399,8 +550,169 @@ class Mol:
         finally:
             lib.zchem_free(pointer)
 
-    def __reduce__(self) -> tuple[object, tuple[bytes]]:
-        return (Mol.from_bytes, (self.to_bytes(),))
+    def __reduce__(self) -> tuple[object, tuple[bytes, str, dict[str, str]]]:
+        return (_restore, (self.to_bytes(), self.name, self.props))
+
+    @property
+    def name(self) -> str:
+        """The molecule's name: the first line of an SD file record. Empty when it has none."""
+        return (lib.zchem_mol_name(self._handle) or b"").decode("utf-8")
+
+    @name.setter
+    def name(self, value: str) -> None:
+        data = value.encode()
+        _check(lib.zchem_mol_set_name(self._handle, data, len(data)))
+
+    @property
+    def props(self) -> dict[str, str]:
+        """The data fields of an SD file record, in order (a copy: assign to
+        change them, or use `set_prop`). A field name repeated in a file keeps
+        its last value. `write_sdf` writes them."""
+        handle = self._handle
+        count = lib.zchem_mol_num_props(handle)
+        return {
+            lib.zchem_mol_prop_name(handle, i).decode("utf-8"): lib.zchem_mol_prop_value(handle, i).decode("utf-8")
+            for i in range(count)
+        }
+
+    @props.setter
+    def props(self, values: Mapping[str, str]) -> None:
+        previous = self.props
+        lib.zchem_mol_clear_props(self._handle)
+        try:
+            for key, value in values.items():
+                self.set_prop(key, value)
+        except Exception:
+            lib.zchem_mol_clear_props(self._handle)
+            for key, value in previous.items():
+                self.set_prop(key, value)
+            raise
+
+    def set_prop(self, key: str, value: str) -> None:
+        """Sets the data field `key`, replacing its value or adding it after the others.
+        A name and a field name cannot hold a line break, a field name not '>' either."""
+        k, v = key.encode(), str(value).encode()
+        _check(lib.zchem_mol_set_prop(self._handle, k, len(k), v, len(v)))
+
+    def to_inchi(self, options: str = "") -> str:
+        """The InChI. `options` are the library's, separated by blanks
+        (`"-FixedH -RecMet"`); none gives the standard InChI. Raises `ZchemError`
+        without InChI (see `inchi_available`)."""
+        return take_string(lib.zchem_mol_to_inchi(self._handle, options.encode() if options else None))
+
+    def to_inchikey(self, options: str = "") -> str:
+        """The InChIKey (27 characters); see `to_inchi`."""
+        return take_string(lib.zchem_mol_to_inchikey(self._handle, options.encode() if options else None))
+
+    def to_selfies(self) -> str:
+        """SELFIES (selfies 2.2.0) of the canonical Kekule SMILES."""
+        return take_string(lib.zchem_mol_to_selfies(self._handle))
+
+    def to_deepsmiles(self, *, rings: bool = True, branches: bool = True) -> str:
+        """DeepSMILES of the canonical SMILES."""
+        return smiles_to_deepsmiles(self.to_smiles(), rings=rings, branches=branches)
+
+    def mol_hash(self, function: MolHash = MolHash.CANONICAL_SMILES, *, cx_stereo_groups: bool = False) -> str:
+        """One of RDKit's molecular hashes (`rdMolHash.MolHash`) as the string RDKit
+        writes. `cx_stereo_groups` appends the enhanced stereo groups to the
+        hashes that are SMILES."""
+        flags = 1 if cx_stereo_groups else 0
+        return take_string(lib.zchem_mol_molhash(self._handle, int(function), flags))
+
+    def registration_hash(
+        self,
+        scheme: RegHashScheme = RegHashScheme.ALL_LAYERS,
+        *,
+        escape: str = "",
+        tautomer_v2: bool = False,
+    ) -> str:
+        """RDKit's registration hash: 40 hexadecimal digits of the SHA1 of the layers
+        of `scheme`. `escape` is free text for the escape layer (no line breaks);
+        `tautomer_v2` uses the second version of the tautomer hash."""
+        data = escape.encode() if escape else None
+        return take_string(lib.zchem_mol_reghash(self._handle, int(scheme), 1 if tautomer_v2 else 0, data))
+
+    def registration_layers(self, *, escape: str = "", tautomer_v2: bool = False) -> dict[str, str]:
+        """The layers the registration hash is made of: `canonical_smiles`, `escape`,
+        `formula`, `no_stereo_smiles`, `no_stereo_tautomer_hash`, `sgroup_data`
+        and `tautomer_hash`."""
+        data = escape.encode() if escape else None
+        text = take_string(lib.zchem_mol_reghash_layers(self._handle, 1 if tautomer_v2 else 0, data))
+        return {name: value for name, value in (line.split("\t", 1) for line in _lines(text))}
+
+    def stereoisomers(
+        self, *, only_unassigned: bool = True, unique: bool = True, max_isomers: int | None = 1024
+    ) -> list[Mol]:
+        """The stereoisomers (RDKit's `EnumerateStereoisomers`), sorted by canonical
+        SMILES. With `only_unassigned` the marks the molecule has stay (except those
+        of OR and AND groups); without it every stereo element is enumerated.
+        `unique` drops isomers whose SMILES was already produced; `max_isomers=None`
+        sets no limit (more than 62 elements need one)."""
+        flags = (0 if only_unassigned else 1) | (0 if unique else 2)
+        handles = ctypes.POINTER(ctypes.c_void_p)()
+        count = lib.zchem_mol_stereoisomers(self._handle, flags, max_isomers or 0, ctypes.byref(handles))
+        return _take_mols(handles, count)
+
+    def stereoisomer_count(self, *, only_unassigned: bool = True) -> int:
+        """An upper bound on the number of stereoisomers: two to the number of stereo elements."""
+        out = ctypes.c_uint64()
+        _check(lib.zchem_mol_stereoisomer_count(self._handle, 0 if only_unassigned else 1, ctypes.byref(out)))
+        return out.value
+
+    def protonation_states(
+        self,
+        min_ph: float = 6.4,
+        max_ph: float = 8.4,
+        *,
+        precision: float = 1.0,
+        max_variants: int = 128,
+    ) -> ProtonationStates:
+        """Protonation states between two pH values (Dimorphite-DL 2.1.0): canonical
+        SMILES. `precision` is the width of a pKa range in standard deviations."""
+        status = ctypes.c_int()
+        text = take_string(
+            lib.zchem_mol_protonation_states(
+                self._handle, min_ph, max_ph, precision, max_variants, ctypes.byref(status)
+            )
+        )
+        return ProtonationStates(_lines(text), bool(status.value & 1), bool(status.value & 2))
+
+    def resonance_structures(
+        self,
+        *,
+        allow_incomplete_octets: bool = False,
+        allow_charge_separation: bool = False,
+        unconstrained_cations: bool = False,
+        unconstrained_anions: bool = False,
+        max_structs: int = 1000,
+    ) -> list[Mol]:
+        """The resonance structures (RDKit's `ResonanceMolSupplier`), most important first."""
+        flags = (
+            (1 if allow_incomplete_octets else 0)
+            | (2 if allow_charge_separation else 0)
+            | (4 if unconstrained_cations else 0)
+            | (8 if unconstrained_anions else 0)
+        )
+        handles = ctypes.POINTER(ctypes.c_void_p)()
+        count = lib.zchem_mol_resonance_structures(self._handle, flags, max_structs, ctypes.byref(handles))
+        return _take_mols(handles, count)
+
+    def mmpa(
+        self,
+        *,
+        min_cuts: int = 1,
+        max_cuts: int = 3,
+        max_cut_bonds: int = 20,
+        pattern: str | None = None,
+    ) -> list[tuple[str | None, str]]:
+        """Matched molecular pair fragmentations (RDKit's `rdMMPA.FragmentMol`) as
+        (core, side chains) SMILES with attachment points `[*:n]`; the core is None
+        for a single cut. `pattern` is a SMARTS of two atoms and the bond between
+        them, to cut instead of RDKit's."""
+        data = pattern.encode() if pattern is not None else None
+        text = take_string(lib.zchem_mol_mmpa(self._handle, min_cuts, max_cuts, max_cut_bonds, data))
+        pairs = (line.split("\t", 1) for line in _lines(text))
+        return [(core or None, chains) for core, chains in pairs]
 
     def __repr__(self) -> str:
         return f"zchem.Mol({self.to_smiles()!r})"
@@ -625,11 +937,7 @@ class Mol:
         their canonical SMILES. The enumeration stops at 1000 tautomers."""
         handles = ctypes.POINTER(ctypes.c_void_p)()
         count = lib.zchem_mol_tautomers(self._handle, ctypes.byref(handles), None)
-        _check(count)
-        try:
-            return [Mol(handles[i]) for i in range(count)]
-        finally:
-            lib.zchem_free(ctypes.cast(handles, ctypes.c_void_p))
+        return _take_mols(handles, count)
 
     def murcko_scaffold(self, *, generic: bool = False) -> Mol:
         """Ring systems and the linkers between them; `generic` makes every
@@ -811,7 +1119,7 @@ def read_sdf(text: str, *, skip_bad: bool = False) -> tuple[list[Mol], int]:
 
     A record that cannot be read raises `ZchemError` (naming the record)
     unless `skip_bad` is set, in which case it is skipped and counted.
-    Names and data fields are not returned."""
+    Each molecule has the record's name (`Mol.name`) and data fields (`Mol.props`)."""
     data = text.encode()
     handles = ctypes.POINTER(ctypes.c_void_p)()
     skipped = ctypes.c_size_t()
@@ -826,7 +1134,8 @@ def read_sdf(text: str, *, skip_bad: bool = False) -> tuple[list[Mol], int]:
 
 
 def write_sdf(mols: Iterable[Mol]) -> str:
-    """The molecules as SD file records; one without coordinates is drawn in 2D."""
+    """The molecules as SD file records, with their names and data fields; one
+    without coordinates is drawn in 2D."""
     items = list(mols)
     array = (ctypes.c_void_p * len(items))(*(m._handle for m in items))
     return take_string(lib.zchem_mols_to_sdf(array, len(items)))
@@ -865,3 +1174,59 @@ def butina_cluster(fingerprints: Sequence[Fingerprint], cutoff: float, *, reorde
         if item != centroids[cluster_of[item]]:
             clusters[cluster_of[item]].append(item)
     return clusters
+
+
+def _read_document(text: str, kind: int) -> list[Mol]:
+    data = text.encode()
+    handles = ctypes.POINTER(ctypes.c_void_p)()
+    count = lib.zchem_mols_from_document(data, len(data), kind, ctypes.byref(handles))
+    return _take_mols(handles, count)
+
+
+def read_cdxml(text: str) -> list[Mol]:
+    """Every molecule of a ChemDraw CDXML document, with the name it has there."""
+    return _read_document(text, 0)
+
+
+def read_mrv(text: str) -> list[Mol]:
+    """Every molecule of a Marvin document, with the name it has there."""
+    return _read_document(text, 1)
+
+
+def rgroup_decompose(
+    core: str,
+    mols: Iterable[Mol],
+    *,
+    core_is_smarts: bool = False,
+    only_match_at_rgroups: bool = False,
+    keep_hydrogen_rgroups: bool = False,
+) -> RGroupDecomposition:
+    """R-group decomposition of `mols` around `core` (RDKit's `RGroupDecomposition`,
+    greedy). The core is SMILES, or SMARTS with `core_is_smarts`; its attachment
+    points are dummy atoms, `[*:1]`. `only_match_at_rgroups` allows substituents only
+    where the core has an attachment point; `keep_hydrogen_rgroups` keeps R groups
+    that are hydrogen in every molecule."""
+    kept = list(mols)
+    handles = (ctypes.c_void_p * len(kept))(*(m._handle for m in kept))
+    flags = (1 if core_is_smarts else 0) | (2 if only_match_at_rgroups else 0) | (4 if keep_hydrogen_rgroups else 0)
+    table = ctypes.c_void_p()
+    unmatched = ctypes.POINTER(ctypes.c_uint32)()
+    data = core.encode()
+    missed = lib.zchem_rgroup_decompose(
+        data, len(data), flags, handles, len(kept), ctypes.byref(table), ctypes.byref(unmatched)
+    )
+    _check(missed)
+    try:
+        lines = take_string(table.value).split("\n")
+        not_matched = [unmatched[i] for i in range(missed)]
+    finally:
+        if unmatched:
+            lib.zchem_free(ctypes.cast(unmatched, ctypes.c_void_p))
+    header = lines[0].split("\t")
+    labels = header[2:]
+    rows = []
+    for line in lines[1:]:
+        fields = line.split("\t")
+        groups = {label: value for label, value in zip(labels, fields[2:], strict=True) if value}
+        rows.append(RGroupRow(int(fields[0]), fields[1], groups))
+    return RGroupDecomposition(labels, rows, not_matched)

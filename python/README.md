@@ -54,7 +54,10 @@ first molecule of a Marvin, PDB, XYZ or Mol2 text (XYZ and PDB take bonds,
 orders and stereo from the geometry), `to_mrv`, `to_pdb`, `to_xyz` and
 `to_mol2` write one. `zchem.read_sdf(text)` returns the molecules of an SD
 file and the number of records skipped (`skip_bad=True`); `zchem.write_sdf(mols)`
-writes one. Names and data fields are not carried.
+writes one. A record's name and data fields are `mol.name` and `mol.props`
+(a dict; assign to change it, or `mol.set_prop(key, value)`), and
+`write_sdf` writes them. `zchem.read_cdxml(text)` and `zchem.read_mrv(text)`
+return every molecule of a ChemDraw or Marvin document, with its name.
 
 ```python
 mol.brics()                      # BRICSDecompose: sorted SMILES with [4*]-style dummies
@@ -71,6 +74,27 @@ conformer.mmff_optimize(variant="mmff94s")   # or uff_optimize()
 probe.best_rms(conformer)                    # GetBestRMS; align_to() moves the probe
 ```
 
+```python
+mol.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2)    # rdMolHash
+mol.registration_hash(zchem.RegHashScheme.STEREO_INSENSITIVE_LAYERS)
+mol.registration_layers()                           # {'canonical_smiles': ..., ...}
+mol.stereoisomers(max_isomers=64), mol.stereoisomer_count()
+mol.protonation_states(6.4, 8.4).smiles             # Dimorphite-DL; also .truncated, .fallback
+mol.resonance_structures()
+mol.to_selfies(), zchem.Mol.from_selfies("[C][C][O]")
+mol.to_deepsmiles(), zchem.Mol.from_deepsmiles("cccccc6")
+mol.mmpa()                                          # [(core or None, "chains"), ...]
+
+result = zchem.rgroup_decompose("c1ccccc1[*:1]", mols)   # core as SMILES, or core_is_smarts=True
+result.labels, result.rows[0].groups, result.unmatched
+
+if zchem.inchi_available():                         # a library built with -Dinchi=PATH
+    mol.to_inchi(), mol.to_inchikey(), zchem.Mol.from_inchi(text)
+```
+
+Without InChI the InChI functions raise `ZchemError` ("zchem was built
+without InChI"); `zchem.inchi_available()` says which library you have.
+
 ## Setup
 
 Build the shared library in the zchem source tree, then use the package from
@@ -81,6 +105,9 @@ zig build lib -Doptimize=ReleaseSafe
 cd python
 uv run pytest
 ```
+
+Build with `-Dinchi=$HOME/ghq/github.com/IUPAC-InChI/InChI` (a checkout of the
+IUPAC library) to have InChI too; its tests are skipped otherwise.
 
 Wheels that carry the library, one per platform (Linux x86-64 and arm64,
 macOS x86-64 and arm64, Windows x86-64), are built on any machine by

@@ -9,7 +9,7 @@
 // Protocol: {id, op, args} in, {id, ok: true, result} or {id, ok: false,
 // error} out. The first message must be {id, op: "init", args: [wasmSource]}.
 
-import { init, Mol, Reaction, findMcs } from "./zchem.js";
+import { init, Mol, Reaction, findMcs, rgroupDecompose } from "./zchem.js";
 
 /** Runs `fn` and frees every molecule it hands to `own`. */
 function scoped(fn) {
@@ -96,6 +96,30 @@ export const tasks = {
   /** {mol, sets = FilterSet.PAINS} -> [[setName, entryName], ...]. */
   filter({ mol, sets }) {
     return scoped((own) => readMol(own, mol).filterMatches(sets));
+  },
+
+  /**
+   * {mol, kind = "stereoisomers" | "resonance" | "protonation" | "mmpa", ...options of that method}
+   * -> SMILES of the stereoisomers or resonance structures, the
+   * `{smiles, truncated, fallback}` of the protonation states, or the pairs of `mmpa`.
+   */
+  enumerate({ mol, kind = "stereoisomers", ...options }) {
+    return scoped((own) => {
+      const m = readMol(own, mol);
+      if (kind === "stereoisomers") return m.stereoisomers(options).map((x) => own(x).toSmiles());
+      if (kind === "resonance") return m.resonanceStructures(options).map((x) => own(x).toSmiles());
+      if (kind === "protonation") {
+        const { minPh, maxPh, ...rest } = options;
+        return m.protonationStates(minPh, maxPh, rest);
+      }
+      if (kind === "mmpa") return m.mmpa(options);
+      throw new Error(`unknown enumeration '${kind}'`);
+    });
+  },
+
+  /** {core, mols: [mol, ...], coreIsSmarts, onlyMatchAtRgroups, keepHydrogenRgroups} -> {labels, rows, unmatched}. */
+  rgroups({ core, mols, ...options }) {
+    return scoped((own) => rgroupDecompose(core, mols.map((m) => readMol(own, m)), options));
   },
 
   /** {mol} -> the basic descriptors and the canonical SMILES. */

@@ -43,6 +43,34 @@ export const FilterSet: Readonly<{
   ALL: 0x1fff;
 }>;
 
+/** RDKit's `rdMolHash.HashFunction`, for `Mol.molHash`. */
+export const MolHash: Readonly<{
+  ANONYMOUS_GRAPH: 0;
+  ELEMENT_GRAPH: 1;
+  CANONICAL_SMILES: 2;
+  MURCKO_SCAFFOLD: 3;
+  EXTENDED_MURCKO: 4;
+  MOL_FORMULA: 5;
+  ATOM_BOND_COUNTS: 6;
+  DEGREE_VECTOR: 7;
+  MESOMER: 8;
+  HET_ATOM_TAUTOMER: 9;
+  HET_ATOM_PROTOMER: 10;
+  REDOX_PAIR: 11;
+  REGIOISOMER: 12;
+  NET_CHARGE: 13;
+  SMALL_WORLD_INDEX_BR: 14;
+  SMALL_WORLD_INDEX_BRL: 15;
+  ARTHOR_SUBSTRUCTURE_ORDER: 16;
+  HET_ATOM_TAUTOMER_V2: 17;
+  HET_ATOM_PROTOMER_V2: 18;
+}>;
+export type MolHashFunction = (typeof MolHash)[keyof typeof MolHash];
+
+/** The layers that go into RDKit's registration hash. */
+export const RegHashScheme: Readonly<{ ALL_LAYERS: 0; STEREO_INSENSITIVE_LAYERS: 1; TAUTOMER_INSENSITIVE_LAYERS: 2 }>;
+export type RegHashSchemeValue = (typeof RegHashScheme)[keyof typeof RegHashScheme];
+
 /**
  * Where to load the module from: a URL or path (relative to zchem.js), a
  * `Response`, bytes, or a compiled module. Without it `zchem.wasm` next to
@@ -270,6 +298,10 @@ export class Mol {
   static fromXyz(text: string): Mol;
   /** The first Tripos Mol2 record (full build). */
   static fromMol2(text: string): Mol;
+  /** The molecule a SELFIES string describes (full build). */
+  static fromSelfies(text: string): Mol;
+  /** The molecule a DeepSMILES string describes (full build). */
+  static fromDeepsmiles(text: string, options?: DeepsmilesOptions): Mol;
 
   readonly isFreed: boolean;
   free(): void;
@@ -343,6 +375,36 @@ export class Mol {
   /** Matching entries of the built-in filter catalogs as `[setName, entryName]`. */
   filterMatches(sets?: number): [string, string][];
 
+  // Name and data fields, what an SD file record carries (full build).
+  /** The first line of an SD file record; empty when the molecule has no name. */
+  name: string;
+  /** The data fields in order (a copy: assign an object or a `Map` to change them, or use `setProp`). */
+  props: Record<string, string>;
+  /** Sets a data field, replacing its value or adding it after the others. A name and a field name cannot hold a line break, a field name not '>' either. */
+  setProp(key: string, value: string): void;
+
+  // Hashes, enumerations and encodings (full build).
+  /** One of RDKit's molecular hashes as the string RDKit writes. */
+  molHash(fn?: MolHashFunction, options?: { cxStereoGroups?: boolean }): string;
+  /** RDKit's registration hash: 40 hexadecimal digits. */
+  registrationHash(scheme?: RegHashSchemeValue, options?: RegistrationHashOptions): string;
+  /** The layers of the registration hash by name. */
+  registrationLayers(options?: RegistrationHashOptions): Record<string, string>;
+  /** The stereoisomers, sorted by canonical SMILES; `maxIsomers: null` for no limit. The caller frees them. */
+  stereoisomers(options?: { onlyUnassigned?: boolean; unique?: boolean; maxIsomers?: number | null }): Mol[];
+  /** Two to the number of stereo elements. */
+  stereoisomerCount(options?: { onlyUnassigned?: boolean }): number;
+  /** Protonation states between two pH values (Dimorphite-DL). */
+  protonationStates(minPh?: number, maxPh?: number, options?: { precision?: number; maxVariants?: number }): ProtonationStates;
+  /** The resonance structures, most important first. The caller frees them. */
+  resonanceStructures(options?: ResonanceOptions): Mol[];
+  /** Matched molecular pair fragmentations as `[core, sideChains]`; the core is `null` for a single cut. */
+  mmpa(options?: { minCuts?: number; maxCuts?: number; maxCutBonds?: number; pattern?: string }): [string | null, string][];
+  /** SELFIES of the canonical Kekule SMILES. */
+  toSelfies(): string;
+  /** DeepSMILES of the canonical SMILES. */
+  toDeepsmiles(options?: DeepsmilesOptions): string;
+
   // Descriptors.
   descriptors(): Descriptors;
   /** One of the basic descriptors by name, e.g. `"mol_weight"`. */
@@ -399,8 +461,81 @@ export interface McsResult {
 /** The maximum common substructure of two or more molecules (RDKit's FindMCS); full build. */
 export function findMcs(mols: Iterable<Mol>, options?: McsOptions): McsResult;
 
-/** The molecules of an SD file, and how many records were skipped (`skipBad`); full build. */
+/** The molecules of an SD file, with their names and data fields, and how many records were skipped (`skipBad`); full build. */
 export function readSdf(text: string, options?: { skipBad?: boolean }): { mols: Mol[]; skipped: number };
 
-/** The molecules as SD file records (full build). */
+/** The molecules as SD file records, with their names and data fields (full build). */
 export function writeSdf(mols: Iterable<Mol>): string;
+
+export interface DeepsmilesOptions {
+  /** Ring closures as sizes instead of digit pairs (default true). */
+  rings?: boolean;
+  /** Branches as closing parentheses only (default true). */
+  branches?: boolean;
+}
+
+export interface RegistrationHashOptions {
+  /** Free text for the escape layer (no line breaks). */
+  escape?: string;
+  /** The second version of the tautomer hash. */
+  tautomerV2?: boolean;
+}
+
+export interface ProtonationStates {
+  smiles: string[];
+  /** More states were possible than `maxVariants`; the most probable were kept. */
+  truncated: boolean;
+  /** The molecule could not be neutralized and `smiles` holds it as it was. */
+  fallback: boolean;
+}
+
+export interface ResonanceOptions {
+  allowIncompleteOctets?: boolean;
+  allowChargeSeparation?: boolean;
+  unconstrainedCations?: boolean;
+  unconstrainedAnions?: boolean;
+  /** Default 1000. */
+  maxStructs?: number;
+}
+
+/** Every molecule of a ChemDraw CDXML document, with the name it has there (full build). The caller frees them. */
+export function readCdxml(text: string): Mol[];
+/** Every molecule of a Marvin document, with the name it has there (full build). The caller frees them. */
+export function readMrv(text: string): Mol[];
+
+/** DeepSMILES of a SMILES string (text level); full build. */
+export function smilesToDeepsmiles(smiles: string, options?: DeepsmilesOptions): string;
+/** The SMILES of a DeepSMILES string (text level); full build. */
+export function deepsmilesToSmiles(deepsmiles: string, options?: DeepsmilesOptions): string;
+
+export interface RGroupRow {
+  /** Position of the molecule in the input. */
+  index: number;
+  /** The core as found in the molecule, with `[*:n]` where R groups attach. */
+  core: string;
+  /** SMILES of the R groups by label (`"R1"`); labels without a group are absent. */
+  groups: Record<string, string>;
+}
+
+export interface RGroupDecomposition {
+  /** The R labels of the table: `"R1"`, `"R2"`, ... */
+  labels: string[];
+  rows: RGroupRow[];
+  /** Positions of the molecules the core does not match. */
+  unmatched: number[];
+}
+
+/**
+ * R-group decomposition around a core (SMILES, or SMARTS with `coreIsSmarts`;
+ * attachment points are dummy atoms such as `[*:1]`); full build.
+ */
+export function rgroupDecompose(
+  core: string,
+  mols: Iterable<Mol>,
+  options?: { coreIsSmarts?: boolean; onlyMatchAtRgroups?: boolean; keepHydrogenRgroups?: boolean },
+): RGroupDecomposition;
+
+/** Indices of `count` diverse fingerprints (RDKit's MaxMinPicker on 1 - Tanimoto); full build. */
+export function maxMinPick(fingerprints: Iterable<Fingerprint>, count: number, options?: { seed?: number }): number[];
+/** Butina clusters on 1 - Tanimoto, each the centroid followed by its other members; full build. */
+export function butinaCluster(fingerprints: Iterable<Fingerprint>, cutoff: number, options?: { reordering?: boolean }): number[][];
