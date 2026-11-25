@@ -42,13 +42,13 @@ No parameter was fitted or tuned here.
   are Table 1 of Gupta et al. (J. Med. Chem. 62 (2019) 9824; equations 1
   and 2 give the form: a polynomial divided by its local maximum, 0 outside
   the range). Aromatic rings is a step function, heavy atoms (5 < x <= 45),
-  MWHBN = (HBA + HBD)/sqrt(MW) (0.05 <= x <= 0.45), TPSA (0 < x <= 120) and
+  MWHBN = (HBA + HBD)/sqrt(MW) (0.05 < x <= 0.45), TPSA (0 < x <= 120) and
   pKa (3 < x <= 11) are polynomials; the total is the weighted sum, 0 to 6.
   The pKa is an input. Nothing is rounded. The model reproduces the
   spreadsheet calculator of the Supporting Information (cinnarizine, 5.0403)
   and the totals of Table 3 (penfluridol 4.65, tazobactam 1.82, ibandronate
-  1.80) to the printed precision. The spreadsheet treats MWHBN = 0.05 as
-  outside the range where Table 1 includes it; zchem follows the table.
+  1.80) to the printed precision. Table 1 puts MWHBN = 0.05 in both of its
+  branches; zchem follows the authors' spreadsheet, which gives 0 there.
   The Molcalx notebook (github.com/gkxiao/BBB-score) was only used as a
   cross-check.
 - **Ligand efficiency**: LE uses 1.37 = R T ln(10) at 300 K (kcal/mol per

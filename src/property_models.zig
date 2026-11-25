@@ -211,12 +211,13 @@ pub const BbbScore = struct {
 
 /// The five desirability scores of the BBB score, Table 1 of Gupta et al.
 /// 2019, each 0 to 1. MWHBN is (HBA + HBD) / sqrt(MW). Aromatic rings is a
-/// step function; heavy atoms (5 < x <= 45), MWHBN (0.05 <= x <= 0.45),
+/// step function; heavy atoms (5 < x <= 45), MWHBN (0.05 < x <= 0.45),
 /// TPSA (0 < x <= 120) and pKa (3 < x <= 11) are cubic, cubic, linear and
 /// quartic polynomials scaled by the reciprocal of their local maximum, and
 /// 0 outside those ranges. No rounding is applied to the inputs. The
-/// Supporting Information's spreadsheet treats MWHBN = 0.05 as outside the
-/// range (Table 1 includes it); the two differ only at exactly that value.
+/// Table 1 puts MWHBN = 0.05 in both branches (0.05 <= x <= 0.45 and
+/// x <= 0.05); the authors' spreadsheet in the Supporting Information gives
+/// 0 there, and so does zchem.
 pub fn bbbScore(i: BbbInputs) BbbScore {
     const aro: f64 = switch (i.aromatic_rings) {
         0 => 0.336376,
@@ -233,7 +234,7 @@ pub fn bbbScore(i: BbbInputs) BbbScore {
         0.0;
     const hbn: f64 = @floatFromInt(i.h_bond_acceptors + i.h_bond_donors);
     const m = hbn / @sqrt(i.mol_weight);
-    const p_mwhbn: f64 = if (m >= 0.05 and m <= 0.45)
+    const p_mwhbn: f64 = if (m > 0.05 and m <= 0.45)
         (26.733 * m * m * m - 31.495 * m * m + 9.5202 * m - 0.1358) / 0.72258
     else
         0.0;
