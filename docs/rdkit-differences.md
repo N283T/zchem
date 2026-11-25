@@ -4265,14 +4265,54 @@ from the same SMILES in the same atom order.
   from 3D coordinates (zchem marks the bridgeheads, RDKit does not), and
   `NewChiralTestNoChiral.mrv` with its copies (RDKit keeps the marks of a
   spiro ring pair). Of RDKit's 222 readable test files 4 differ for that
-  reason. Not read: S-groups (the files that have `role=` molecules, 122,
-  and reactions), query bonds (`queryType`, 6 files; the reader fails with
-  a message). Deliberate differences: the attribute-list form of `bondArray`
+  reason. Not read: S-groups (the files that have `role=` molecules, 122),
+  query bonds in molecules (`queryType`, 6 files; the reader fails with
+  a message; reactions are the exception, see below). Deliberate differences: the attribute-list form of `bondArray`
   (`atomRef1`, `atomRef2`, `order`) is read, which RDKit does not do; `x3`,
   `y3` and `z3` are read in the list form of `atomArray` as well (RDKit
   reads 3D coordinates only from `<atom>` elements); a molecule with 2D and
   3D coordinates keeps one set (2D with wedges, else 3D); hydrogen bonds
-  are zero-order bonds.
+  are zero-order bonds. A file of several molecules is one `cml` element
+  with an `MDocument` for each (`convert --out mrv`; RDKit writes one
+  molecule per file, and Marvin's own multi-record files cannot be
+  checked here, so the layout follows the XML schema's `MDocument`
+  list rather than a reference); `convert --in mrv` gives one molecule for
+  each `MDocument`, where RDKit reads the first only.
+- **Marvin reactions** (`mrv.parseReaction`, `mrv_reaction.writeReaction`,
+  `rxn convert --from|--to mrv`; `compare_reaction_extras.py --parts mrv`):
+  RDKit's 30 test files with a `<reaction>` (inputs and RDKit's own
+  expected outputs): 23 are read and give RDKit's reaction (compared as
+  SMARTS, as SMILES and through zchem's own writer, 0 differences); the 7
+  with a contracted superatom S-group (`role="SuperatomSgroup"`: `PdPPh3`,
+  `NaOH`, ...), which RDKit expands into atoms, fail in zchem with a
+  message about the `R` atom. RDKit's documents written from 166 reaction
+  SMARTS, 125 reaction SMILES and 20 RXN files are read with 0 differences.
+  zchem's documents for the same reactions are byte for byte RDKit's in
+  165 of 166 (SMARTS), 122 of 125 (SMILES) and 19 of 20 (RXN) cases, and
+  RDKit reads the others as the same reaction; the 294 SMARTS reactions
+  RDKit cannot write (a bond written `-`, `=`, `@`, `-,#` or any other
+  query than SD, SA, DA and Any) are refused by zchem as well. What
+  differs: the order of ring-closure bonds when ring-closure digits are
+  reused or a ring closes across a `.` (RDKit lists them by digit; zchem
+  rebuilds the digits from the atom order); the wedge zchem chooses for a
+  centre of a template read from an RXN file (one case; RDKit keeps the
+  wedge of the file); and the S-groups (data S-groups are not written,
+  superatoms not read). Details that follow RDKit: reactant and product
+  atoms are query atoms in RDKit (atomic number) and plain atoms with the
+  same matching rules in zchem, as for an RXN file; agents stay plain, so
+  non-organic agent atoms get `mrvValence` or `hydrogenCount` and query
+  atoms never do; aromatic bonds are written `A` (no kekulization); `*`
+  and R atoms are `*` and `R` with `rgroupRef`, the generic atoms `Q`,
+  `X`, `M`, `AH`, `QH`, `XH`, `MH` of Molfiles are refused; no
+  coordinates, no wedges and an arrow with no type and zero coordinates for
+  a template without coordinates; plus signs and arrow placed by RDKit's
+  rules, bugs included (rows are not sorted, an agent that overlaps a row
+  is not added to it); numbers as `%g` with six digits, rounded from the
+  exact binary value as C does (Zig's own formatting rounds the shortest
+  text, which differs in the last digit now and then). The arrow, plus
+  signs and text boxes are not read, as in RDKit. Hydrogen bonds are
+  zero-order bonds, so a reaction with one cannot be written back (RDKit
+  writes `cxn:hydrogen`); 3D templates get no wedges.
 - **CDXML**: the Python wheel used as the oracle is built with the ChemDraw
   library (`Chem.HasChemDrawCDXSupport()`), so `MolsFromCDXMLFile` is not the
   open `CDXMLParser.cpp` that zchem started from but the reader in

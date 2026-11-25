@@ -1638,7 +1638,14 @@ const Writer = struct {
             // created product atoms.
             return self.role == .product and atom.atom_map == 0 and atom.explicit_hs == 1;
         }
-        return atom.explicit_hs == 1;
+        return self.chiralHs(atom) == 1;
+    }
+
+    /// The hydrogens a plain chiral atom's bracket counts: RDKit writes it
+    /// as SMILES, with every hydrogen; the plain atoms of RXN and MRV
+    /// agents have theirs implied.
+    fn chiralHs(self: *Writer, atom: Atom) u8 {
+        return if (self.origin == .mdl and self.role == .agent) atom.totalHs() else atom.explicit_hs;
     }
 
     fn atomText(self: *Writer, u: u32, tag: ChiralTag) Allocator.Error!void {
@@ -1668,7 +1675,7 @@ const Writer = struct {
                 if (atom.isotope != 0) try self.out.print(a, "{d}", .{atom.isotope});
                 try writeElementHash(a, self.out, atom.atomic_num);
                 try self.out.appendSlice(a, chir);
-                if (chir.len > 0 and atom.explicit_hs == 1) try self.out.append(a, 'H');
+                if (chir.len > 0 and self.chiralHs(atom) == 1) try self.out.append(a, 'H');
                 try writeCharge(a, self.out, atom.formal_charge);
             },
             .engine => {

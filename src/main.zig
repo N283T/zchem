@@ -2299,8 +2299,7 @@ const ConvertWriter = struct {
                 if (name.len > 0) try out.print("\t{s}", .{name});
                 try out.writeByte('\n');
             },
-            .json, .cdxml => unreachable,
-            .mrv => try zchem.mrv.write(allocator, out, mol, .{ .generate_coords = self.generate_coords }),
+            .json, .cdxml, .mrv => unreachable,
             .seq, .fasta, .helm => {
                 const text: anyerror![]u8 = if (sequence) |s| switch (self.to) {
                     .seq => s.toSequence(allocator),
@@ -2350,7 +2349,7 @@ const ConvertLines = struct {
 
     fn canRun(from: FileFormat, to: FileFormat) bool {
         const line_input = from == .smiles or from == .inchi or from == .selfies;
-        if (!line_input or to == .json or to == .cdxml) return false;
+        if (!line_input or to == .json or to == .cdxml or to == .mrv) return false;
         // The InChI library keeps global state before 1.07.2.
         if (from == .inchi or to == .inchi) {
             const version = zchem.inchi.libraryVersion() catch return false;
@@ -2561,6 +2560,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var seq_pos: usize = 0;
     var json_writer: zchem.json.Writer = .{ .out = out };
     if (to == .json) try json_writer.begin();
+    var mrv_started = false;
 
     var failures: usize = 0;
     var number: usize = 0;
@@ -2720,6 +2720,22 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 try stderr.writeAll("zchem convert: CDXML is read only\n");
                 return 1;
             },
+            .mrv => {
+                // One `cml` element with an `MDocument` for each molecule.
+                var doc: Io.Writer.Allocating = .init(allocator);
+                defer doc.deinit();
+                zchem.mrv.writeDocument(allocator, &doc.writer, mol, .{ .generate_coords = generate_coords }) catch |err| switch (err) {
+                    error.UnsupportedBondOrder => {
+                        failures += 1;
+                        try reportFailure(stderr, "record", number, err, .{ .message = "bond order has no Marvin equivalent" }, name);
+                        continue;
+                    },
+                    else => return err,
+                };
+                if (!mrv_started) try out.writeAll(zchem.mrv.header);
+                mrv_started = true;
+                try out.writeAll(doc.written());
+            },
             else => if (!try writer.record(allocator, mol, name, if (from == .sdf) fields else &.{}, features, if (sequence) |*s| s else null, number, out, stderr)) {
                 failures += 1;
             },
@@ -2729,6 +2745,7 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         try json_writer.end();
         try out.writeByte('\n');
     }
+    if (mrv_started) try out.writeAll(zchem.mrv.footer);
     if (out_path != null) try out.flush();
     return if (failures > 0) 2 else 0;
 }

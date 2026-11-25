@@ -34,6 +34,7 @@ make once with `init` and pass to each call.
 | `Chem.AddHs`, `RemoveHs` | `hydrogens.addHs`, `hydrogens.removeHs` | `addhs` (on coordinates) | [3D](three-d.md) |
 | selfies, deepsmiles packages | `selfies.*`, `deepsmiles.*` | `selfies`, `deepsmiles` | [reading](reading-and-writing.md#selfies-and-deepsmiles) |
 | `MolFromMrvBlock`, `MolToMrvBlock` | `mrv.parse`, `mrv.write` | `convert --in mrv`, `--out mrv` | [reading](reading-and-writing.md#chemdraw-marvin-and-sequences) |
+| `ReactionFromMrvBlock`, `ReactionToMrvBlock`, `MrvBlockIsReaction` | `mrv.parseReaction`, `mrv_reaction.writeReaction`, `mrv.isReaction` | `rxn convert --from mrv`, `--to mrv` | [reactions](fragmentation-and-enumeration.md#reactions) |
 | `MolsFromCDXMLFile` | `cdxml.parse` | `convert --in cdxml` | [reading](reading-and-writing.md#chemdraw-marvin-and-sequences) |
 | `MolFromSequence`, `MolFromFASTA`, `MolFromHELM`, `MolToSequence`, `MolToFASTA`, `MolToHELM` | `sequence.fromSequence`, `fromFasta`, `fromHelm`, `Sequence.toSequence`, `toFasta`, `toHelm` | `convert --in seq`, `fasta`, `helm` | [reading](reading-and-writing.md#chemdraw-marvin-and-sequences) |
 | `Chem.SetAromaticity` | `aromaticity_models.apply` | `aromaticity --model M` | [canonical](canonical-smiles-and-stereo.md#aromaticity-models) |
