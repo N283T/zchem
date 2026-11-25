@@ -850,3 +850,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+## wwPDB Chemical Component Dictionary (test data)
+
+`src/testdata/ccd_sample.tsv` (the golden test) holds component ids and the
+OpenEye and CACTVS SMILES of a sample of the wwPDB Chemical Component
+Dictionary (https://www.wwpdb.org/data/ccd), as `scripts/extract_ccd_smiles.py`
+extracts them. The wwPDB makes the data files of the PDB archive, the
+dictionary included, available under the CC0 1.0 Universal public domain
+dedication; no notice is required, and this one records the source.
