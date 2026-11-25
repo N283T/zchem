@@ -1,12 +1,20 @@
-//! ChemDraw XML (CDXML), after RDKit's `CDXMLParser.cpp` (Brian Kelley).
+//! ChemDraw XML (CDXML), after RDKit's `CDXMLParser.cpp` (Brian Kelley) and,
+//! where the two differ, RDKit's reader built on the ChemDraw library
+//! (`External/ChemDraw`: `node.cpp`, `utils.cpp`, `reaction.cpp`), which is
+//! what the RDKit wheels use.
 //!
 //! Each `fragment` of a page (also inside groups) is one molecule. Nodes
 //! (`n`) give the atom (`Element`, default carbon; `Charge`, `Isotope`,
-//! `NumHydrogens`, enhanced stereo groups, position `p`), bonds (`b`) the
-//! order (`1` to `4`, `1.5` aromatic, `dative`, `hydrogen`), and the wedge,
-//! hash and wavy marks of `Display`, from which tetrahedral stereo is read
-//! with the 2D coordinates (y is inverted, and the drawing is scaled to a
-//! bond length of 1.5). Double bond geometry comes from the coordinates.
+//! `NumHydrogens`, `Radical`, enhanced stereo groups, position `p`), bonds
+//! (`b`) the order (`1` to `4`, `1.5` aromatic, `dative`, `hydrogen`), and
+//! the wedge, hash and wavy marks of `Display`, from which tetrahedral
+//! stereo is read with the 2D coordinates (y is inverted, and the drawing is
+//! scaled to a bond length of 1.5). Double bond geometry comes from the
+//! coordinates. As the ChemDraw library reader: an atom ChemDraw marks
+//! `NeedsClean` with `NumHydrogens="0"` (and no radical) takes its hydrogens
+//! from its valence, and a centre that ChemDraw marks only with its CIP
+//! label (`AS="R"` with `Geometry="Tetrahedral"`, no wedge) gets the
+//! configuration with that label (`chemDrawTetrahedral`).
 //!
 //! A node of type `Nickname` or `Fragment` that holds a `fragment` (the
 //! abbreviation spelled out) is replaced by it: the fragment's
@@ -17,11 +25,14 @@
 //!
 //! As RDKit: a fragment with a bond to an atom that is not in it, a repeated
 //! atom id or a valence that cannot be sanitized is left out; a document
-//! needs a `BondLength`. Reactions (`scheme`) are not read, so atom maps
-//! from reaction steps are not set. Not supported, and an error: query
-//! atoms and bonds (`A`, `Q`, `X`, `M`, `MH` labels, element lists, `any`
-//! and either-or bond orders, topology). R groups and `*` become dummy
-//! atoms (an R group with its number as atom map).
+//! needs a `BondLength`. Not supported, and an error: query bonds (`any`
+//! and either-or bond orders, topology). Query atoms (`A`, `Q`, `X`, `M`,
+//! `MH` labels, element lists) are dummy atoms (the first element of an
+//! element list). R groups and `*` become dummy atoms (an R group with its
+//! number as atom map).
+//!
+//! `parseReactions` reads the reaction schemes (`scheme`, `step`): one
+//! reaction per step, with atom maps from the step's `ReactionStepAtomMap`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -32,6 +43,10 @@ const builder = @import("builder.zig");
 const coord_stereo = @import("coord_stereo.zig");
 const element = @import("element.zig");
 const sanitize_mod = @import("sanitize.zig");
+const cip = @import("cip.zig");
+const stereo = @import("stereo.zig");
+const reaction_io = @import("reaction_io.zig");
+const valence = @import("valence.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -65,6 +80,10 @@ const RawAtom = struct {
     pos: ?[2]f64 = null,
     id: u32 = 0,
     stereo: ?StereoMark = null,
+    /// ChemDraw's CIP label of a tetrahedral atom (`AS` with
+    /// `Geometry="Tetrahedral"`): 'R', 'r', 'S', 's', or 0.
+    cip: u8 = 0,
+    radicals: u8 = 0,
     removed: bool = false,
 };
 
@@ -85,6 +104,8 @@ const Fragment = struct {
     atoms: std.ArrayList(RawAtom) = .empty,
     bonds: std.ArrayList(RawBond) = .empty,
     needs_fuse: bool = false,
+    /// The fragment's CDX id (0 when it has none).
+    id: u32 = 0,
     /// Atom id -> index in `atoms`.
     ids: std.AutoHashMapUnmanaged(u32, u32) = .empty,
 };
@@ -95,6 +116,30 @@ const Context = struct {
     /// Atom ids of the whole document: a repeated id skips the fragment.
     seen: std.AutoHashMapUnmanaged(u32, void) = .empty,
     unsupported: ?[]const u8 = null,
+    /// Collected for reactions when set.
+    meta: ?*Meta = null,
+    /// Ids of the groups the current node is in, innermost last.
+    groups: std.ArrayList(u32) = .empty,
+};
+
+/// What reactions are made of: where each molecule came from and the
+/// steps of the reaction schemes.
+const Meta = struct {
+    /// One per molecule: the id of its fragment and the CDX id of each atom.
+    mols: std.ArrayList(MolMeta) = .empty,
+    /// Group id -> ids of the fragments in it (nested groups included).
+    groups: std.AutoHashMapUnmanaged(u32, std.ArrayList(u32)) = .empty,
+    steps: std.ArrayList(Step) = .empty,
+};
+
+const MolMeta = struct { frag_id: u32, atom_ids: []const u32 };
+
+const Step = struct {
+    reactants: []const i32 = &.{},
+    products: []const i32 = &.{},
+    above: []const i32 = &.{},
+    below: []const i32 = &.{},
+    atom_map: []const i32 = &.{},
 };
 
 fn fail(options: ReadOptions, message: []const u8) ParseError {
@@ -162,6 +207,9 @@ fn parseAtomNode(ctx: *Context, frag: *Fragment, node: *const Node, external_att
     var atommap: u32 = 0;
     var element_list = false;
     var listed: ?i32 = null;
+    var needs_clean = false;
+    var tetrahedral = false;
+    var cip_label: u8 = 0;
 
     for (node.attributes) |attr| {
         const name = attr.name;
@@ -223,6 +271,18 @@ fn parseAtomNode(ctx: *Context, frag: *Fragment, node: *const Node, external_att
                 n += 1;
             }
             if (n == 2) atom.pos = .{ coords[0], coords[1] };
+        } else if (std.mem.eql(u8, name, "NeedsClean")) {
+            needs_clean = std.mem.eql(u8, value, "yes");
+        } else if (std.mem.eql(u8, name, "Geometry")) {
+            tetrahedral = std.mem.eql(u8, value, "Tetrahedral");
+        } else if (std.mem.eql(u8, name, "AS")) {
+            if (value.len == 1 and std.mem.indexOfScalar(u8, "RrSs", value[0]) != null) cip_label = value[0];
+        } else if (std.mem.eql(u8, name, "Radical")) {
+            if (std.mem.eql(u8, value, "Doublet")) {
+                atom.radicals = 1;
+            } else if (std.mem.eql(u8, value, "Singlet") or std.mem.eql(u8, value, "Triplet")) {
+                atom.radicals = 2;
+            }
         } else if (std.mem.eql(u8, name, "EnhancedStereoGroupNum")) {
             sgroup = stoi(value) orelse return error.Skip;
         } else if (std.mem.eql(u8, name, "EnhancedStereoType")) {
@@ -254,10 +314,19 @@ fn parseAtomNode(ctx: *Context, frag: *Fragment, node: *const Node, external_att
     if (element_list and listed != null) elemno = listed.?;
     if (query_label.len > 0 and isQueryLabel(query_label)) elemno = 0;
     if (elemno < 0 or elemno > element.max_atomic_num) return error.Skip;
-    // An atom with a text label takes its hydrogens from its valence, as in
-    // RDKit's ChemDraw reader (the plain XML reader always takes the count);
-    // hydrogen atoms keep theirs.
-    if (node.child("t") != null and elemno != 1) atom.hydrogens = null;
+    // RDKit's ChemDraw reader (`shouldHonorNeedsCleanHydrogens`; the plain
+    // XML reader always takes the count): an element atom that ChemDraw
+    // marks `NeedsClean` with a count of zero and no radical takes its
+    // hydrogens from its valence, when the molecule is sanitized (not for
+    // reaction templates). Hydrogen atoms keep theirs.
+    const element_node = nodetype.len == 0 or std.mem.eql(u8, nodetype, "Element");
+    const sanitized = ctx.options.sanitize and ctx.meta == null;
+    if (sanitized and needs_clean and element_node and elemno != 1 and atom.radicals == 0) {
+        if (atom.hydrogens) |h| {
+            if (h == 0) atom.hydrogens = null;
+        }
+    }
+    if (tetrahedral) atom.cip = cip_label;
     atom.atomic_num = @intCast(elemno);
     atom.id = @intCast(atom_id);
     if (rgroup >= 0) atom.map = @intCast(rgroup);
@@ -558,6 +627,7 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
             atom.no_implicit = true;
         }
         atom.atom_map = a.map;
+        atom.radical_electrons = a.radicals;
         const idx = try m.addAtom(atom);
         coords[idx] = if (a.pos) |p| .{ p[0] * scale, -p[1] * scale, 0 } else .{ 0, 0, 0 };
     }
@@ -599,8 +669,26 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
     }
 
     if (any_atoms) try m.setCoords(coords, false);
-    if (ctx.options.sanitize) {
-        builder.perceive(allocator, &m, .{ .wedges = wedges.items }) catch |err| switch (err) {
+    // The raw atom behind each atom, kept in step with hydrogen removal.
+    const origin = try arena.alloc(AtomIdx, m.numAtoms());
+    var any_label = false;
+    for (frag.atoms.items, 0..) |a, i| {
+        if (a.removed) continue;
+        origin[map[i]] = @intCast(i);
+        if (a.cip != 0) any_label = true;
+    }
+    if (ctx.meta != null) {
+        // A reaction template, as RDKit reads it for reactions and as
+        // `reaction_mdl` reads RXN templates: the graph as drawn, hydrogen
+        // atoms kept, stereo from the wedges and the drawing.
+        if (any_atoms) {
+            valence.update(&m, false, null) catch {};
+            try coord_stereo.assignChiralTagsFromWedges(allocator, &m, wedges.items);
+            coord_stereo.assignAtropisomers(&m, wedges.items);
+            coord_stereo.assignBondStereoFromCoords(&m, wedges.items);
+        }
+    } else if (ctx.options.sanitize) {
+        builder.perceive(allocator, &m, .{ .wedges = wedges.items, .origin = origin }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // RDKit leaves the fragment out.
             else => {
@@ -608,8 +696,65 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
                 return null;
             },
         };
+        if (any_label) try chemDrawTetrahedral(allocator, arena, &m, frag, origin[0..m.numAtoms()]);
+    }
+    if (ctx.meta) |meta| {
+        const ids = try arena.alloc(u32, m.numAtoms());
+        for (ids, origin[0..m.numAtoms()]) |*id, o| id.* = frag.atoms.items[o].id;
+        try meta.mols.append(arena, .{ .frag_id = frag.id, .atom_ids = ids });
     }
     return m;
+}
+
+/// After RDKit's `checkChemDrawTetrahedralGeometries` (ChemDraw reader):
+/// ChemDraw often states the configuration of a centre only as its CIP
+/// label (`AS="R"` on an atom with `Geometry="Tetrahedral"`), with no wedge
+/// drawn. Every such atom without a configuration from the drawing (and
+/// without an atropisomer bond) gets one, which is inverted when the CIP
+/// labeler gives the other letter. The atoms are settled one after the
+/// other, in atom order, with the labels of the whole molecule recomputed
+/// for each, so a label that depends on another centre sees the corrections
+/// made so far. As in RDKit the letters are compared as they are (`R`
+/// against a computed `r` is a mismatch), and an atom whose label cannot be
+/// computed keeps the first guess (clockwise, counter-clockwise for `s`).
+/// Marks on atoms that are no stereocentres go in the clean-up at the end.
+///
+/// Deliberately not RDKit: RDKit starts from a tag read from the clockwise
+/// order of the `BondOrdering` in the plane (`getChirality`), and once one
+/// atom has such a tag, a later atom whose tag cannot be read that way (a
+/// bond made when a nickname was joined has no CDX id) gets none, so its
+/// label is lost, and the labels next to it may come out otherwise. Which
+/// labels survive would depend on the order of the atoms in the file; here
+/// every label counts.
+fn chemDrawTetrahedral(allocator: Allocator, arena: Allocator, m: *Mol, frag: *const Fragment, origin: []const AtomIdx) Allocator.Error!void {
+    var pending: std.ArrayList(AtomIdx) = .empty;
+    for (0..m.numAtoms()) |i| {
+        const atom: AtomIdx = @intCast(i);
+        const want = frag.atoms.items[origin[i]].cip;
+        if (want == 0 or m.atoms.items[i].chiral_tag != .none or atropBond(m, atom)) continue;
+        m.atoms.items[i].chiral_tag = if (want == 's') .ccw else .cw;
+        try pending.append(arena, atom);
+    }
+    if (pending.items.len == 0) return;
+    for (pending.items) |atom| {
+        var labels = try cip.assign(allocator, m, .{});
+        defer labels.deinit();
+        const want = frag.atoms.items[origin[atom]].cip;
+        switch (labels.atoms[atom]) {
+            .R, .S, .r, .s => |l| if (l.text()[0] != want) {
+                m.atoms.items[atom].chiral_tag = m.atoms.items[atom].chiral_tag.flipped();
+            },
+            else => {},
+        }
+    }
+    try stereo.cleanup(allocator, m);
+}
+
+fn atropBond(m: *const Mol, atom: AtomIdx) bool {
+    for (m.bondsOf(atom)) |bi| {
+        if (m.bonds.items[bi].atrop != .none) return true;
+    }
+    return false;
 }
 
 fn visit(allocator: Allocator, ctx: *Context, node: *const Node, bond_length: f64, mols: *std.ArrayList(Mol)) (Allocator.Error || error{BadFormat})!void {
@@ -628,26 +773,78 @@ fn visit(allocator: Allocator, ctx: *Context, node: *const Node, bond_length: f6
                 if (!try replaceFragments(ctx, &frag)) continue;
                 if (!try molzip(ctx, &frag)) continue;
             }
-            if (try buildMolecule(allocator, ctx, &frag, bond_length)) |m| try mols.append(allocator, m);
+            frag.id = if (child.attr("id")) |t| @intCast(@max(stoi(t) orelse 0, 0)) else 0;
+            if (try buildMolecule(allocator, ctx, &frag, bond_length)) |m| {
+                try mols.append(allocator, m);
+                if (ctx.meta) |meta| {
+                    for (ctx.groups.items) |g| {
+                        const entry = try meta.groups.getOrPut(ctx.arena, g);
+                        if (!entry.found_existing) entry.value_ptr.* = .empty;
+                        try entry.value_ptr.append(ctx.arena, frag.id);
+                    }
+                }
+            }
         } else if (std.mem.eql(u8, child.name, "scheme")) {
-            // Reactions are not read.
+            if (ctx.meta) |meta| {
+                for (child.children) |*step| {
+                    if (std.mem.eql(u8, step.name, "step")) try meta.steps.append(ctx.arena, try parseStep(ctx.arena, step));
+                }
+            }
+        } else if (std.mem.eql(u8, child.name, "group")) {
+            const id: ?u32 = if (child.attr("id")) |t| if (stoi(t)) |n| (if (n >= 0) @as(u32, @intCast(n)) else null) else null else null;
+            if (id) |g| try ctx.groups.append(ctx.arena, g);
+            defer if (id != null) {
+                _ = ctx.groups.pop();
+            };
+            try visit(allocator, ctx, child, bond_length, mols);
         } else {
             try visit(allocator, ctx, child, bond_length, mols);
         }
     }
 }
 
+fn parseStep(arena: Allocator, node: *const Node) Allocator.Error!Step {
+    var step: Step = .{};
+    for (node.attributes) |attr| {
+        const list = try intList(arena, attr.value);
+        if (std.mem.eql(u8, attr.name, "ReactionStepReactants")) {
+            step.reactants = list;
+        } else if (std.mem.eql(u8, attr.name, "ReactionStepProducts")) {
+            step.products = list;
+        } else if (std.mem.eql(u8, attr.name, "ReactionStepObjectsAboveArrow")) {
+            step.above = list;
+        } else if (std.mem.eql(u8, attr.name, "ReactionStepObjectsBelowArrow")) {
+            step.below = list;
+        } else if (std.mem.eql(u8, attr.name, "ReactionStepAtomMap")) {
+            step.atom_map = list;
+        }
+    }
+    return step;
+}
+
 /// Reads the molecules of a CDXML document, in document order.
 pub fn parse(allocator: Allocator, text: []const u8, options: ReadOptions) (ParseError || Allocator.Error)!Document {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    var ctx: Context = .{ .arena = arena_state.allocator(), .options = options };
+    var mols = try readMolecules(allocator, &ctx, text);
+    const entries = allocator.alloc(json.Entry, mols.items.len) catch |err| {
+        for (mols.items) |*m| m.deinit();
+        mols.deinit(allocator);
+        return err;
+    };
+    for (mols.items, entries) |m, *e| e.* = .{ .mol = m };
+    mols.deinit(allocator);
+    return .{ .allocator = allocator, .entries = entries };
+}
+
+fn readMolecules(allocator: Allocator, ctx: *Context, text: []const u8) (ParseError || Allocator.Error)!std.ArrayList(Mol) {
+    const options = ctx.options;
     var doc = xml.parse(allocator, text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidXml => return error.InvalidXml,
     };
     defer doc.deinit();
-
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    var ctx: Context = .{ .arena = arena_state.allocator(), .options = options };
 
     var mols: std.ArrayList(Mol) = .empty;
     errdefer {
@@ -659,18 +856,128 @@ pub fn parse(allocator: Allocator, text: []const u8, options: ReadOptions) (Pars
             return fail(options, "BondLength is not a number");
         for (doc.root.children) |*page| {
             if (!std.mem.eql(u8, page.name, "page")) continue;
-            visit(allocator, &ctx, page, bond_length, &mols) catch |err| switch (err) {
+            visit(allocator, ctx, page, bond_length, &mols) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.BadFormat => return fail(options, ctx.unsupported orelse "unreadable CDXML"),
             };
         }
     }
+    return mols;
+}
 
-    const entries = try allocator.alloc(json.Entry, mols.items.len);
-    errdefer allocator.free(entries);
-    for (mols.items, entries) |m, *e| e.* = .{ .mol = m };
-    mols.deinit(allocator);
-    return .{ .allocator = allocator, .entries = entries };
+/// Reads the reactions of a CDXML document: one per step of a reaction
+/// scheme (`scheme`, `step`), in document order, after RDKit's
+/// `ReactionsFromCDXMLBlock`. A step's reactants and products are the
+/// fragments (or groups of fragments, which become one template) of its
+/// `ReactionStepReactants` and `ReactionStepProducts`, its agents those of
+/// `ReactionStepObjectsAboveArrow` and `ReactionStepObjectsBelowArrow`;
+/// objects that are no molecule (text, arrows) are left out, and so are
+/// steps with no molecule at all. The pairs of node ids of
+/// `ReactionStepAtomMap` give the atom maps, 1 for the first pair and so
+/// on. The templates are the molecules as `parse` reads them, and like
+/// RDKit's they have no implicit properties (`reaction_io.Origin.mdl`).
+///
+/// Deliberately not RDKit (see "CDXML" in `docs/rdkit-differences.md`):
+/// RDKit gives each molecule the role and atom maps of the last step that
+/// names it, so a molecule in several steps is only in the last one, and
+/// it does not clear its templates between reactions, so each reaction
+/// also holds the templates of the ones before it; RDKit also reads the
+/// molecules without sanitization and keeps their hydrogen atoms.
+pub fn parseReactions(allocator: Allocator, text: []const u8, options: ReadOptions) (ParseError || Allocator.Error)![]reaction_io.ChemicalReaction {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var meta: Meta = .{};
+    var ctx: Context = .{ .arena = arena, .options = options, .meta = &meta };
+    var mols = try readMolecules(allocator, &ctx, text);
+    defer {
+        for (mols.items) |*m| m.deinit();
+        mols.deinit(allocator);
+    }
+
+    var out: std.ArrayList(reaction_io.ChemicalReaction) = .empty;
+    errdefer {
+        for (out.items) |*r| r.deinit();
+        out.deinit(allocator);
+    }
+    for (meta.steps.items) |step| {
+        // Node id -> atom map number.
+        var maps: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+        var k: usize = 0;
+        while (k + 1 < step.atom_map.len) : (k += 2) {
+            const number: u32 = @intCast(k / 2 + 1);
+            for (step.atom_map[k .. k + 2]) |id| {
+                if (id >= 0) try maps.put(arena, @intCast(id), number);
+            }
+        }
+        var rxn = try reaction_io.ChemicalReaction.init(allocator, .mdl);
+        errdefer rxn.deinit();
+        var any = false;
+        const roles = [_]struct { role: reaction_io.Role, lists: [2][]const i32 }{
+            .{ .role = .reactant, .lists = .{ step.reactants, &.{} } },
+            .{ .role = .agent, .lists = .{ step.above, step.below } },
+            .{ .role = .product, .lists = .{ step.products, &.{} } },
+        };
+        for (roles) |r| {
+            for (r.lists) |list| {
+                for (list) |entry| {
+                    if (entry < 0) continue;
+                    if (try stepTemplate(&rxn, &meta, mols.items, @intCast(entry), &maps)) |t| {
+                        try rxn.templates(r.role).append(rxn.allocator(), t);
+                        any = true;
+                    }
+                }
+            }
+        }
+        if (!any) {
+            rxn.deinit();
+            continue;
+        }
+        try out.append(allocator, rxn);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// The template for one object of a step: the molecule of a fragment, or
+/// the molecules of a group put together; null when it holds none.
+fn stepTemplate(rxn: *reaction_io.ChemicalReaction, meta: *const Meta, mols: []const Mol, entry: u32, maps: *const std.AutoHashMapUnmanaged(u32, u32)) Allocator.Error!?reaction_io.Template {
+    const a = rxn.allocator();
+    var mol = Mol.init(a);
+    var coords: std.ArrayList(Coord) = .empty;
+    var any = false;
+    var all_coords = true;
+    const members: []const u32 = if (meta.groups.get(entry)) |g| g.items else &.{entry};
+    for (meta.mols.items, mols) |mm, *src| {
+        if (std.mem.indexOfScalar(u32, members, mm.frag_id) == null) continue;
+        const offset: AtomIdx = @intCast(mol.numAtoms());
+        for (src.atoms.items, mm.atom_ids) |atom, id| {
+            var copy = atom;
+            if (maps.get(id)) |n| copy.atom_map = n;
+            _ = try mol.addAtom(copy);
+        }
+        for (src.bonds.items) |bond| {
+            var b = bond;
+            b.begin += offset;
+            b.end += offset;
+            b.stereo_atoms = .{ b.stereo_atoms[0] + offset, b.stereo_atoms[1] + offset };
+            const bi = try mol.addBond(b.begin, b.end, b.order);
+            mol.bonds.items[bi] = b;
+        }
+        for (src.stereo_groups.items) |g| {
+            const atoms = try a.alloc(AtomIdx, g.atoms.len);
+            for (atoms, g.atoms) |*d, s| d.* = s + offset;
+            try mol.addStereoGroup(g.kind, g.id, atoms);
+        }
+        if (src.coords) |c| try coords.appendSlice(a, c) else all_coords = false;
+        any = true;
+    }
+    if (!any) return null;
+    if (all_coords and coords.items.len == mol.numAtoms()) try mol.setCoords(coords.items, false);
+    const atoms = try a.alloc(reaction_io.AtomInfo, mol.numAtoms());
+    @memset(atoms, .{});
+    const bonds = try a.alloc(reaction_io.BondInfo, mol.numBonds());
+    @memset(bonds, .{});
+    return .{ .mol = mol, .atoms = atoms, .bonds = bonds, .has_coords = mol.coords != null };
 }
 
 const testing = std.testing;
@@ -717,4 +1024,58 @@ test "errors" {
     var doc = try parse(testing.allocator, "<other/>", .{});
     defer doc.deinit();
     try testing.expectEqual(@as(usize, 0), doc.entries.len);
+}
+
+fn chiralCdxml(comptime label: []const u8) []const u8 {
+    return
+    \\<CDXML BondLength="14.4"><page><fragment id="1">
+    \\<n id="2" p="100 100" Geometry="Tetrahedral" AS="
+    ++ label ++
+        \\"/>
+        \\<n id="3" p="114 108" Element="9"/><n id="4" p="86 108" Element="17"/><n id="5" p="100 84" Element="35"/>
+        \\<b id="6" B="2" E="3"/><b id="7" B="2" E="4"/><b id="8" B="2" E="5"/>
+        \\</fragment></page></CDXML>
+    ;
+}
+
+test "a centre marked only with its CIP label" {
+    // (R)- and (S)-bromochlorofluoromethane, drawn without wedges.
+    try expectMolecules(chiralCdxml("R"), &.{"F[C@H](Cl)Br"});
+    try expectMolecules(chiralCdxml("S"), &.{"F[C@@H](Cl)Br"});
+    try expectMolecules(chiralCdxml("N"), &.{"FC(Cl)Br"});
+}
+
+test "hydrogen counts ChemDraw marks for clean-up" {
+    // A count of zero on an atom marked NeedsClean is recomputed (BH3); one
+    // without the mark is kept.
+    try expectMolecules(
+        \\<CDXML BondLength="14.4"><page>
+        \\<fragment id="1"><n id="2" p="0 0" Element="5" NumHydrogens="0" NeedsClean="yes"/></fragment>
+        \\<fragment id="3"><n id="4" p="0 0" Element="5" NumHydrogens="0"/></fragment>
+        \\</page></CDXML>
+    , &.{ "B", "[B]" });
+}
+
+test "a reaction scheme" {
+    const text =
+        \\<CDXML BondLength="14.4"><page>
+        \\<fragment id="1"><n id="2" p="0 0" Element="8"/><n id="3" p="14 0"/><b id="4" B="2" E="3"/></fragment>
+        \\<group id="20"><fragment id="5"><n id="6" p="40 0" Element="7"/></fragment>
+        \\<fragment id="7"><n id="8" p="60 0" Element="17"/></fragment></group>
+        \\<fragment id="9"><n id="10" p="80 0" Element="11"/></fragment>
+        \\<fragment id="11"><n id="12" p="100 0" Element="7"/><n id="13" p="114 0"/><b id="14" B="12" E="13"/></fragment>
+        \\<scheme id="30"><step id="31" ReactionStepReactants="1 20" ReactionStepProducts="11"
+        \\ ReactionStepObjectsBelowArrow="9 99" ReactionStepAtomMap="3 13"/></scheme>
+        \\<scheme id="32"><step id="33"/></scheme>
+        \\</page></CDXML>
+    ;
+    const rxns = try parseReactions(testing.allocator, text, .{});
+    defer {
+        for (rxns) |*r| r.deinit();
+        testing.allocator.free(rxns);
+    }
+    try testing.expectEqual(@as(usize, 1), rxns.len);
+    const smiles = try reaction_io.writeSmiles(testing.allocator, &rxns[0], .{ .canonical = false });
+    defer testing.allocator.free(smiles);
+    try testing.expectEqualStrings("O[CH3:1].(N.Cl)>[NaH]>N[CH3:1]", smiles);
 }

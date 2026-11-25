@@ -148,6 +148,7 @@ make once with `init` and pass to each call.
 | `ReactionFromSmarts`, `RunReactants` | `reaction.Reaction.parse`, `runReactants` | `react` |
 | `EnumerateLibraryFromReaction` | `reaction_enumerate.enumerateLibraryFromReaction` | `rxn enumerate` |
 | `CreateDifferenceFingerprintForReaction` | `reaction_fingerprint` | `rxn fp` |
+| `ReactionsFromCDXMLFile` | `cdxml.parseReactions` | `rxn convert --from cdxml` |
 
 ## 3D and drawing
 

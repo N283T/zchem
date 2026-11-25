@@ -350,6 +350,9 @@ RDKit equivalent: `Chem.MolToInchi`, `Chem.MolToInchiKey`,
 
 - **CDXML** (ChemDraw) is read only: `--in cdxml` (or the extension) gives
   the molecules of the document in document order, with their coordinates.
+  Centres ChemDraw marks only with their CIP label (no wedge drawn) get the
+  configuration that label says. `zchem rxn convert --from cdxml` reads the
+  reactions of the document, one per step of its reaction schemes.
 - **Marvin documents** (`mrv`) are read and written; the writer makes one
   document per molecule, and draws a molecule without coordinates.
 - **Sequences** read peptides and nucleic acids as molecules and write them
@@ -450,7 +453,7 @@ RDKit equivalent: `Chem.MolsFromCDXMLFile`, `MolFromMrvBlock`, `MolToMrvBlock`,
 | Marvin (MRV) | yes | yes | `mrv.parse`, `mrv.write` | `mrv` |
 | Peptide and nucleic acid sequences, FASTA, HELM | yes | yes | `sequence.fromSequence`, `fromFasta`, `fromHelm`, `toSequence`, `toFasta`, `toHelm` | `seq`, `fasta`, `helm` |
 | CCD components (wwPDB) | yes | no | `ccd` | `ccd` |
-| Reactions (RXN, RD file, reaction SMILES) | yes | yes | `reaction_io`, `reaction_mdl` | `rxn convert` |
+| Reactions (RXN, RD file, reaction SMILES; CDXML read only) | yes | yes | `reaction_io`, `reaction_mdl`, `cdxml.parseReactions` | `rxn convert` |
 
 Reactions are covered in
 [fragmentation and enumeration](fragmentation-and-enumeration.md#reactions).
