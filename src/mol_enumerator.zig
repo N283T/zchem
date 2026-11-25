@@ -654,7 +654,10 @@ pub fn enumerate(allocator: Allocator, raw: *const molfile.Raw, options: Options
             base.deinit();
             base = try raw.mol.clone(allocator);
             base.clearCoords();
-            for (base.atoms.items) |*at| at.chiral_tag = .none;
+            for (base.atoms.items) |*at| {
+                at.chiral_tag = .none;
+                at.nontet = .none;
+            }
             for (base.bonds.items) |*b| {
                 b.stereo = .none;
                 b.dir = .none;

@@ -22,6 +22,7 @@ const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
 const allene = @import("allene.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const hydrogens = @import("hydrogens.zig");
 
 const Mol = mol_mod.Mol;
@@ -77,6 +78,7 @@ pub fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool)
     // order; a removed one leaves its place to the hydrogen.
     allene.carryMarks(mol, &out, map, &.{});
     atrop.carryMarks(mol, &out, map, &.{});
+    nontetrahedral.carryMarks(mol, &out, map, &.{});
     if (mol.coords) |coords| {
         const kept = try allocator.alloc(mol_mod.Coord, out.numAtoms());
         for (coords, 0..) |c, i| {
@@ -231,6 +233,7 @@ pub fn genericScaffold(allocator: Allocator, mol: *const Mol) Error!Mol {
         a.isotope = 0;
         a.formal_charge = 0;
         a.chiral_tag = .none;
+        a.nontet = .none;
         a.no_implicit = false;
         a.explicit_hs = 0;
         a.atom_map = 0;

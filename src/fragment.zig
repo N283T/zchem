@@ -30,6 +30,7 @@ const sanitize_mod = @import("sanitize.zig");
 const stereo = @import("stereo.zig");
 const allene = @import("allene.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const smiles_writer = @import("smiles_writer.zig");
 
 const Mol = mol_mod.Mol;
@@ -75,6 +76,7 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
         try removeBonds(allocator, &out, bonds);
         allene.carryMarks(mol, &out, null, &.{});
         atrop.carryMarks(mol, &out, null, &.{});
+        nontetrahedral.carryMarks(mol, &out, null, &.{});
         valence.update(&out, false, null) catch {};
         return out;
     }
@@ -159,6 +161,7 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
     // partner was.
     allene.carryMarks(mol, &out, null, stand_ins.items);
     atrop.carryMarks(mol, &out, null, stand_ins.items);
+    nontetrahedral.carryMarks(mol, &out, null, stand_ins.items);
     valence.update(&out, false, null) catch {};
     return out;
 }

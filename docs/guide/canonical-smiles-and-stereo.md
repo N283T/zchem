@@ -265,6 +265,34 @@ defer allocator.free(text_down);
 RDKit and the checks are in the sections "Allenes" and "Atropisomers" of
 [docs/rdkit-differences.md](../rdkit-differences.md).
 
+## Square planar, trigonal bipyramidal and octahedral centres
+
+OpenSMILES writes the arrangement of four, five or six neighbours with
+`@SP1` to `@SP3`, `@TB1` to `@TB20` and `@OH1` to `@OH30`: a permutation
+number for the neighbours in the order of the string, hydrogens and empty
+places (missing ligands) right after the preceding atom. zchem reads and
+writes them as RDKit does, so cis- and trans-platin, or fac and mer
+octahedral complexes, are different molecules. Several numbers describe the
+same centre when ligands are equal, and RDKit writes whichever its atom
+order gives; zchem writes the smallest, so its canonical SMILES does not
+depend on the input order.
+
+```console
+$ printf 'Cl[Pt@SP1](Cl)([NH3])[NH3] cis\nCl[Pt@SP2](Cl)([NH3])[NH3] trans\n[NH3][Pt@SP3](Cl)([NH3])Cl cis_again\n' | zchem canon
+[NH3]->[Pt@SP1](<-[NH3])([Cl])[Cl] cis
+[NH3]->[Pt@SP2](<-[NH3])([Cl])[Cl] trans
+[NH3]->[Pt@SP1](<-[NH3])([Cl])[Cl] cis_again
+$ printf 'F[Co@OH1](F)(F)(Cl)(Cl)Cl fac\nF[Co@OH25](F)(F)(Cl)(Cl)Cl mer\n' | zchem canon
+[F][Co@OH1]([F])([F])([Cl])([Cl])[Cl] fac
+[F][Co@OH8]([F])([F])([Cl])([Cl])[Cl] mer
+```
+
+A 3D structure gives the marks too: an atom from phosphorus on with two
+neighbours on opposite sides becomes square planar, trigonal bipyramidal or
+octahedral, as RDKit reads 3D Mol blocks. Hydrogens on such a centre stay
+atoms. CIP labels for these centres are not implemented; see
+"Non-tetrahedral stereo" in [docs/rdkit-differences.md](../rdkit-differences.md).
+
 ## SMILES dialects
 
 RDKit and OpenSMILES disagree on one thing: a stereocentre with three

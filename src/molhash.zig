@@ -26,6 +26,7 @@ const element = @import("element.zig");
 const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const smiles_writer = @import("smiles_writer.zig");
 const rings = @import("rings.zig");
 const canon = @import("canon.zig");
@@ -673,6 +674,7 @@ fn rebuild(allocator: Allocator, src: *const Mol, remove_atom: []const bool, cut
     // replaced by a star keeps its place, one replaced by a hydrogen hands
     // the reference to the other substituent.
     atrop.carryMarks(src, &out, amap, stand_ins.items);
+    nontetrahedral.carryMarks(src, &out, amap, stand_ins.items);
     if (src.stereo_groups.items.len != 0) {
         for (src.stereo_groups.items) |g| try out.addStereoGroup(g.kind, g.id, g.atoms);
         try out.remapStereoGroups(amap);

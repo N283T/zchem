@@ -21,7 +21,8 @@
 //! u8    version (1)
 //! u8    flags: 1 coordinates, 2 coordinates are 3D, 4 atom maps,
 //!              8 neighbour lists, 16 indices are u32 (else u16),
-//!              32 stereo groups, 64 atropisomers
+//!              32 stereo groups, 64 atropisomers, 128 non-tetrahedral
+//!              stereo
 //! u32   number of atoms
 //! u32   number of bonds
 //! atoms, 9 bytes each:
@@ -42,18 +43,24 @@
 //! atropisomer marks, when flagged:
 //!   idx number of marked bonds, then per bond: idx bond, u8 mark (1 cw,
 //!   2 ccw; `Bond.atrop`)
+//! non-tetrahedral marks, when flagged:
+//!   idx number of marked atoms, then per atom: idx atom, u8 shape (1
+//!   square planar, 2 trigonal bipyramidal, 3 octahedral), u8 permutation
+//!   number (`Atom.nontet`)
 //! ```
 //!
 //! Flag 32 was added after the first release of version 1. A molecule
 //! without stereo groups is written exactly as before, and bytes with the
 //! flag are rejected by older readers (an unknown flag) instead of being
 //! misread. Flag 64 (atropisomers) was added the same way: molecules
-//! without atropisomer marks serialize to the same bytes as before.
+//! without atropisomer marks serialize to the same bytes as before, and so
+//! was flag 128 (non-tetrahedral stereo).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const element = @import("element.zig");
 const mol_mod = @import("mol.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const Mol = mol_mod.Mol;
 const Atom = mol_mod.Atom;
 const Bond = mol_mod.Bond;
@@ -71,7 +78,7 @@ const Flags = packed struct(u8) {
     wide: bool = false,
     stereo_groups: bool = false,
     atropisomers: bool = false,
-    _reserved: u1 = 0,
+    nontetrahedral: bool = false,
 };
 
 const AtomBits = packed struct(u8) {
@@ -128,6 +135,9 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
     var n_atrop: usize = 0;
     for (bonds) |b| n_atrop += @intFromBool(b.atrop != .none);
     flags.atropisomers = n_atrop != 0;
+    var n_nontet: usize = 0;
+    for (atoms) |a| n_nontet += @intFromBool(a.nontet.shape != .none);
+    flags.nontetrahedral = n_nontet != 0;
     for (atoms) |a| {
         if (a.atom_map != 0) flags.atom_maps = true;
     }
@@ -148,6 +158,7 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
         for (mol.stereo_groups.items) |g| size += 5 + idx_len * (1 + g.atoms.len);
     }
     if (flags.atropisomers) size += idx_len + n_atrop * (idx_len + 1);
+    if (flags.nontetrahedral) size += idx_len + n_nontet * (idx_len + 2);
     try out.ensureUnusedCapacity(allocator, size);
 
     var w: Writer = .{ .out = out, .wide = flags.wide };
@@ -216,6 +227,15 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
             w.byte(@intFromEnum(b.atrop));
         }
     }
+    if (flags.nontetrahedral) {
+        w.idx(@intCast(n_nontet));
+        for (atoms, 0..) |a, i| {
+            if (a.nontet.shape == .none) continue;
+            w.idx(@intCast(i));
+            w.byte(@intFromEnum(a.nontet.shape));
+            w.byte(a.nontet.perm);
+        }
+    }
 }
 
 const Writer = struct {
@@ -271,7 +291,6 @@ fn enumFromInt(comptime E: type, value: anytype) error{Corrupt}!E {
 pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
     if (!isSerialized(bytes)) return error.InvalidFormat;
     const flags: Flags = @bitCast(bytes[3]);
-    if (flags._reserved != 0) return error.InvalidFormat;
     var r: Reader = .{ .bytes = bytes, .pos = 4, .wide = flags.wide };
     const n_atoms = try r.int(u32);
     const n_bonds = try r.int(u32);
@@ -434,6 +453,22 @@ pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
         }
     }
 
+    if (flags.nontetrahedral) {
+        const count = try r.idx();
+        if (count == 0 or count > n_atoms) return error.Corrupt;
+        for (0..count) |_| {
+            const ai = try r.idx();
+            if (ai >= n_atoms) return error.Corrupt;
+            const a = &mol.atoms.items[ai];
+            if (a.nontet.shape != .none or a.chiral_tag != .none) return error.Corrupt;
+            const shape = try enumFromInt(mol_mod.NonTetShape, try r.byte());
+            const perm = try r.byte();
+            if (shape == .none or perm == 0 or perm > nontetrahedral.maxPermutation(shape)) return error.Corrupt;
+            if (mol.degree(ai) > nontetrahedral.maxNeighbors(shape)) return error.Corrupt;
+            a.nontet = .{ .shape = shape, .perm = @intCast(perm) };
+        }
+    }
+
     if (r.pos != bytes.len) return error.Corrupt;
     return mol;
 }
@@ -543,6 +578,23 @@ test "stereo groups round trip behind their own flag" {
     defer testing.allocator.free(copy);
     // The last group's only atom becomes that of the group before it.
     copy[copy.len - 2] = @intCast(mol.stereo_groups.items[1].atoms[0]);
+    try testing.expectError(error.Corrupt, read(testing.allocator, copy));
+}
+
+test "non-tetrahedral marks round trip behind their own flag" {
+    try expectRoundTrip("Cl[Pt@SP3](Cl)([NH3])[NH3]");
+    try expectRoundTrip("C[Co@OH12](F)(Cl)(Br)(I)N.F[P@TB7](Cl)(Br)(I)C");
+    var mol = try root.parseSmiles(testing.allocator, "F[Pt@SP2](Cl)(Br)I", .{});
+    defer mol.deinit();
+    const bytes = try write(testing.allocator, &mol);
+    defer testing.allocator.free(bytes);
+    const flags: Flags = @bitCast(bytes[3]);
+    try testing.expect(flags.nontetrahedral);
+    for (header_len..bytes.len) |n| try testing.expectError(error.Corrupt, read(testing.allocator, bytes[0..n]));
+    const copy = try testing.allocator.dupe(u8, bytes);
+    defer testing.allocator.free(copy);
+    // A permutation number beyond the shape's.
+    copy[copy.len - 1] = 4;
     try testing.expectError(error.Corrupt, read(testing.allocator, copy));
 }
 

@@ -39,6 +39,35 @@ pub const ChiralTag = enum(u2) {
     }
 };
 
+/// Shape of a non-tetrahedral stereocentre: OpenSMILES `@SP`, `@TB`, `@OH`
+/// (RDKit's `CHI_SQUAREPLANAR`, `CHI_TRIGONALBIPYRAMIDAL`,
+/// `CHI_OCTAHEDRAL`).
+pub const NonTetShape = enum(u2) {
+    none,
+    square_planar,
+    trigonal_bipyramidal,
+    octahedral,
+};
+
+/// Non-tetrahedral stereo of an atom: a shape and the permutation number of
+/// OpenSMILES (1 to 3, 20 or 30; RDKit's `_chiralPermutation`), relative to
+/// the atom's bond list followed by as many empty places as the shape has
+/// positions left (4, 5 or 6 in all). An implicit hydrogen takes one of the
+/// empty places; as in RDKit, they are interchangeable. Kept apart from
+/// `ChiralTag`, which is tetrahedral only: an atom has one or the other.
+/// Code that removes an atom's bonds keeps the number in step
+/// (`nontetrahedral.dropPositions`) or clears it. See `nontetrahedral.zig`.
+pub const NonTetStereo = packed struct(u8) {
+    shape: NonTetShape = .none,
+    perm: u6 = 0,
+
+    pub const none: NonTetStereo = .{};
+
+    pub fn isSet(self: NonTetStereo) bool {
+        return self.shape != .none;
+    }
+};
+
 pub const BondOrder = enum(u4) {
     zero,
     single,
@@ -103,6 +132,8 @@ pub const Atom = struct {
     no_implicit: bool = false,
     is_aromatic: bool = false,
     chiral_tag: ChiralTag = .none,
+    /// Square planar, trigonal bipyramidal or octahedral stereo.
+    nontet: NonTetStereo = .none,
     radical_electrons: u8 = 0,
     /// Atom-map number (`[C:1]`), 0 when absent.
     atom_map: u32 = 0,

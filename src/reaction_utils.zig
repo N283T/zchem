@@ -14,6 +14,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const query_mod = @import("query.zig");
 const smarts = @import("smarts.zig");
 const substructure = @import("substructure.zig");
@@ -328,6 +329,7 @@ pub fn reduceProductToSideChains(gpa: Allocator, product: *const Mol, template: 
         defer gpa.free(image);
         for (image, 0..) |*m, i| m.* = if (i < n_template) dummy_of[i] else new_index[i];
         atrop.carryMarks(product, &out, image, &.{});
+        nontetrahedral.carryMarks(product, &out, image, &.{});
     }
     valence.update(&out, false, null) catch {};
     return out;

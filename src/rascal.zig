@@ -423,6 +423,7 @@ fn ringSmiles(arena: Allocator, mol: *Mol, r: usize) Allocator.Error![]const u8 
         copy.explicit_valence = -1;
         copy.implicit_hs = -1;
         copy.chiral_tag = .none;
+        copy.nontet = .none;
         mhfp.unmarkHydrogen(&copy);
         if (in_ring[i]) {
             map[i] = try ring.addAtom(copy);
@@ -2057,6 +2058,7 @@ pub fn mcesMol(allocator: Allocator, mol1: *const Mol, bond_matches: []const Pai
         var copy = src;
         copy.is_aromatic = false;
         copy.chiral_tag = .none;
+        copy.nontet = .none;
         copy.explicit_valence = -1;
         copy.implicit_hs = -1;
         map[i] = try out.addAtom(copy);

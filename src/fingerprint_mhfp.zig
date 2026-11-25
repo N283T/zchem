@@ -275,6 +275,7 @@ pub fn shingling(arena: Allocator, mol: *Mol, options: Options) Allocator.Error!
             for (frag.atoms.items) |*a| {
                 if (a.chiral_tag == .none) continue;
                 a.chiral_tag = .none;
+                a.nontet = .none;
                 unmarkHydrogen(a);
             }
             copyRingStereo(mol, &frag, ring, map);

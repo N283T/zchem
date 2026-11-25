@@ -126,6 +126,7 @@ fn correctAtomProps(mol: *Mol, idx: AtomIdx) void {
         a.no_implicit = false;
         a.explicit_hs = 0;
         a.chiral_tag = .none;
+        a.nontet = .none;
     }
 }
 

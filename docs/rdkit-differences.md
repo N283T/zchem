@@ -1087,6 +1087,68 @@ wedged bond (above); in 3D, centres the SMILES left open that the geometry
 decides. Apart from the four 3D molecules above, zchem's output agrees with
 one of the two in every such case.
 
+### Non-tetrahedral stereo
+
+Square planar (`@SP1` to `@SP3`), trigonal bipyramidal (`@TB1` to `@TB20`)
+and octahedral (`@OH1` to `@OH30`) centres are read and written as RDKit
+does (`NontetrahedralStereo.cpp`, `AdjustAtomChiralityFlags`,
+`canonicalizeFragment`; `nontetrahedral.zig` holds RDKit's swap tables):
+the permutation number is stored for the atom's bond list followed by empty
+places up to four, five or six positions (`Atom.nontet`, kept apart from the
+tetrahedral `chiral_tag`), and the hydrogens and missing ligands of a
+written centre take the places right after the preceding atom, or the first
+places when no atom precedes. Which marks stay is RDKit's
+`cleanupChirality`: two to four, five or six neighbours, hydrogens counted,
+whatever the neighbours are (`[Pt@SP1](Cl)(Cl)(Cl)Cl` keeps its mark, as in
+RDKit). Hydrogen atoms on such a centre stay atoms (RDKit's `removeHs`
+keeps them too). Differences:
+
+- **Canonical SMILES.** RDKit ranks atoms without looking at the
+  permutation numbers and writes the number its traversal gives, so two
+  equal ligands (the chlorides of cisplatin, the nitrogens of an
+  ethylenediamine) can come out in either order and the same molecule gets
+  different SMILES from different atom orders: 1,056 of the 1,336
+  generated molecules of `scripts/compare_nontetrahedral.py` (`rd_order`).
+  zchem's ranking has the arrangement in its invariants (relative to the
+  neighbours' classes) and settles ties between neighbours with the
+  exhaustive search used for tetrahedral ring stereo. Equal monodentate
+  ligands (the same ligand hanging off the centre alone, no stereo in it)
+  trade places freely: the search does not branch on them and the smallest
+  number over their exchanges is written, as for empty places. The text
+  therefore often differs from RDKit's (`[NH3]->[Pt@SP1](<-[NH3])([Cl])[Cl]`
+  where RDKit may write `@SP3`), always for the same centre.
+- **No number.** `@SP`, `@TB` and `@OH` without a number (or with 0) say
+  that the centre has that shape but not the arrangement. RDKit keeps them
+  as such and writes them back; zchem drops the mark. A number beyond the
+  shape's last is an error in both.
+- **From 3D coordinates.** RDKit's `assignNontetrahedralChiralTypeFrom3D`
+  runs when it reads a 3D Mol block; zchem runs the same function in
+  `coord_stereo.assignChiralTagsFrom3D`, which every reader with 3D
+  coordinates goes through (Molfile and SD, XYZ, PDB, Mol2, the CCD's
+  coordinates), before it looks for a tetrahedral centre. RDKit's other
+  readers do not all do this.
+- **Not carried everywhere.** Code that builds a molecule from another
+  re-expresses the marks where it does so for atropisomers (`carryMarks`:
+  fragments, scaffolds, R-groups, standardization, molecular hashes,
+  `molzip`, reaction templates, abbreviations; a lost neighbour leaves an
+  empty place). Reaction products, the embedder (which builds no
+  non-tetrahedral geometry), enhanced stereo groups, CIP labels, InChI,
+  CXSMILES fields and Molfile output ignore them: a 2D Mol block cannot
+  say anything about them in either toolkit.
+
+`scripts/compare_nontetrahedral.py`: Pt and Pd with four or three ligands,
+P and As with five, Co, Fe, Ru, Rh and Ir with six or five, every
+permutation number with several ligand sets (all different, repeated,
+chelates), pairs of centres joined through ethylenediamine and centres with
+two or three chelates (1,336 molecules), each written by RDKit in four
+random atom orders; and 1,800 ideal geometries (square planar, T-shape,
+trigonal bipyramid, see-saw, octahedron, square pyramid; disturbed,
+rotated) written by RDKit as 3D Mol blocks. The stereo is compared as the
+permutation numbers relative to RDKit's canonical ranks, the smallest over
+the automorphisms of the constitution. `zfail`, `self` (order dependence
+of zchem's canonical SMILES), `rfail`, `graph` and `stereo` are 0 for both
+parts.
+
 ### Stricter SMILES syntax
 
 zchem rejects an aromatic bond written with `:` outside a ring (`CC:C`),
@@ -1142,11 +1204,11 @@ reads no nitrogen lone-pair centre from 3D, so a bridgehead nitrogen written
 `[N@]` in SMILES loses its mark on the way through 3D coordinates in both
 toolkits.
 
-RDKit classifies metal centres from 3D as square planar, trigonal
-bipyramidal or octahedral (`@SP`, `@TB`, `@OH`). zchem has no
-non-tetrahedral stereo; it gives a four-coordinate metal a tetrahedral tag
-only when no two ligands are further apart than about 135 degrees, and no
-tag otherwise. In a 2D drawing a wedge at a four-coordinate metal is read as
+Both classify atoms from phosphorus on as square planar, trigonal
+bipyramidal or octahedral (`@SP`, `@TB`, `@OH`) when two neighbours are on
+opposite sides, first (see "Non-tetrahedral stereo"). Otherwise zchem gives
+a four-coordinate metal a tetrahedral tag only when no two ligands are
+further apart than about 135 degrees, and no tag otherwise. In a 2D drawing a wedge at a four-coordinate metal is read as
 tetrahedral even when some of its bonds are dative; RDKit ignores it.
 
 ### Molfile: cis/trans labels RDKit keeps but does not write
@@ -1450,9 +1512,8 @@ seed. By design:
   a hybridization other than sp, sp2, sp3) get wide bounds on the distances
   between and across their neighbours, angles from 80 degrees to straight,
   instead of RDKit's 105 or 135 degrees. Their geometry is whatever
-  satisfies that; there is no support for square-planar,
-  trigonal-bipyramidal or octahedral stereo marks, which zchem does not
-  have.
+  satisfies that; square-planar, trigonal-bipyramidal and octahedral
+  stereo marks are not built (RDKit sets ideal angles from them).
 - **Random numbers** are xoshiro256** seeded through SplitMix64, defined in
   `embed.zig`, and nothing depends on the order of a hash map. The same
   seed gives the same coordinates. To keep that true across platforms the
@@ -2355,15 +2416,12 @@ from SD files by both) the eleven descriptors, `GetBestRMS`, `CalcRMS`,
 `AlignMol` with an atom map and the hydrogen positions agree to the
 rounding of the file. Differences:
 
-- **Hydrogens RDKit keeps.** RDKit's `RemoveHs` keeps a hydrogen on an atom
-  whose non-tetrahedral stereo it perceived from 3D coordinates (a
-  hydrogen on a five-coordinate phosphorus written as `P(O)(O)(O)O`, which
-  RDKit and zchem both read as P(V) with one hydrogen). zchem's
-  `heavy_atoms_only` removes it, so the two compare different atom sets;
-  without the hydrogen more maps exist and zchem's best RMSD is lower. One
-  molecule in 1,995. In the hydrogen-placement check the same hydrogen is
-  in RDKit's heavy-atom file; zchem reads it as a count and places it
-  again (five neighbours: along z, see below), RDKit leaves it where it is.
+- **Hydrogens on non-tetrahedral centres.** Both toolkits keep a hydrogen
+  atom on an atom whose non-tetrahedral stereo they perceived from 3D
+  coordinates (a hydrogen on a five-coordinate phosphorus written as
+  `P(O)(O)(O)O`, read as trigonal bipyramidal P(V)), so the heavy-atom
+  files and maps agree (before zchem had non-tetrahedral stereo it folded
+  that hydrogen into a count: one molecule in 1,995).
 - **Symmetrized terminal groups.** RDKit replaces the bonds of conjugated
   terminal O and N atoms in the probe by "single or double" query bonds and
   drops their charges. zchem has no such bond on a molecule used as a
@@ -3743,7 +3801,10 @@ quantiles 0.003/0.028/0.246 A against RDKit's 0.002/0.169/1.277, 5 above
   in-place `RunReactantInPlace`, of protected atoms, of
   `ReduceProductToSideChains` or of the enumeration tools built on
   reactions.
-- Non-tetrahedral stereo (`@SP`, `@TB`, `@OH`, `@AL`) is rejected.
+- Allene stereo written as `@AL1`/`@AL2` is rejected (`@`/`@@` on the
+  middle atom works, see "Allenes"). Non-tetrahedral stereo has no CIP
+  labels, does not go through reactions or the embedder, and `@SP`, `@TB`
+  or `@OH` without a number is dropped (see "Non-tetrahedral stereo").
 - CIP descriptors exist for tetrahedral centres, double bonds and
   atropisomers (M/P) only: no descriptors for other geometries (allenes get
   none in RDKit either).

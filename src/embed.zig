@@ -2541,7 +2541,10 @@ fn stereoMatches(arena: Allocator, mol: *const Mol, atoms: []const AtomIdx, coor
     for (all, 0..) |*c, i| c.* = .{ 1.0e4 + 3.0 * @as(f64, @floatFromInt(i)), 0, 0 };
     for (atoms) |a| all[a] = coords[a];
     try copy.setCoords(all, true);
-    for (copy.atoms.items) |*a| a.chiral_tag = .none;
+    for (copy.atoms.items) |*a| {
+        a.chiral_tag = .none;
+        a.nontet = .none;
+    }
     coord_stereo.assignChiralTagsFrom3D(&copy, null);
     coord_stereo.assignBondStereoFromCoords(&copy, null);
     for (atoms) |a| {
@@ -3602,6 +3605,7 @@ fn expectRoundTrip(smiles: []const u8, options: Options) !void {
     try testing.expectEqual(m.numAtoms(), back.numAtoms());
     for (m.atoms.items, back.atoms.items) |a, *b| {
         if (a.chiral_tag == .none) b.chiral_tag = .none;
+        if (a.nontet.shape == .none) b.nontet = .none;
     }
     for (m.bonds.items, back.bonds.items) |a, *b| {
         if (a.stereo == .none) b.stereo = .none;

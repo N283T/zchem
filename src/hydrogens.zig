@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const allene = @import("allene.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const element = @import("element.zig");
 const stereo = @import("stereo.zig");
 const topological = @import("topological.zig");
@@ -28,6 +29,9 @@ fn isRemovable(mol: *const Mol, h: AtomIdx) bool {
     const nbr = mol.atoms.items[b.other(h)];
     // H2 and hydrogens on dummy atoms keep their atoms.
     if (nbr.atomic_num == 1 or nbr.atomic_num == 0) return false;
+    // So do hydrogens on a non-tetrahedral centre, as RDKit's `removeHs`
+    // keeps them (`removeNontetrahedralNeighbors`).
+    if (nbr.nontet.shape != .none) return false;
     return true;
 }
 
@@ -114,6 +118,17 @@ pub fn removeSelected(mol: *Mol, remove: []bool, origin: ?[]AtomIdx) Allocator.E
             if (!remove[e.ref(k)]) continue;
             const other = e.second(k);
             b.atrop = if (other != null and !remove[other.?]) b.atrop.flipped() else .none;
+        }
+    }
+
+    // A non-tetrahedral centre that loses a hydrogen gets an empty place
+    // for it.
+    if (nontetrahedral.anyMark(mol)) {
+        const gone = try allocator.alloc(bool, mol.numBonds());
+        defer allocator.free(gone);
+        for (mol.bonds.items, gone) |b, *g| g.* = remove[b.begin] or remove[b.end];
+        for (mol.atoms.items, 0..) |*a, i| {
+            if (a.nontet.shape != .none and !remove[i]) a.nontet = nontetrahedral.dropPositions(mol, @intCast(i), gone);
         }
     }
 

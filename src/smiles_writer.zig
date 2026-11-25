@@ -7,8 +7,9 @@
 //!
 //! Stereo is regenerated from the molecule rather than copied from the input:
 //! `@`/`@@` from each chiral tag and the order in which neighbours are
-//! written, `/` and `\` by solving for bond directions that satisfy every
-//! cis/trans double bond.
+//! written (`@SP`, `@TB`, `@OH` numbers likewise, from `Atom.nontet`), `/`
+//! and `\` by solving for bond directions that satisfy every cis/trans
+//! double bond.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -19,6 +20,7 @@ const cxsmiles = @import("cxsmiles.zig");
 const kekulize = @import("kekulize.zig");
 const valence = @import("valence.zig");
 const allene = @import("allene.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -782,10 +784,50 @@ const Writer = struct {
         return if (inversions % 2 == 1) a.chiral_tag.flipped() else a.chiral_tag;
     }
 
+    /// Non-tetrahedral mark for the neighbour order actually written:
+    /// preceding atom, empty places, ring closures, branches (the empty
+    /// places first when no atom precedes), as RDKit writes it
+    /// (`insertImplicitNbors`). Of the numbers that differ only by a swap
+    /// of empty places or of equal monodentate ligands, the smallest is
+    /// written.
+    fn writtenNonTet(self: *const Writer, idx: AtomIdx) mol_mod.NonTetStereo {
+        const a = self.mol.atoms.items[idx];
+        if (!self.options.isomeric or a.nontet.shape == .none or !self.isComplete(idx)) return .none;
+        var storage_buf: [6]i64 = undefined;
+        const storage = nontetrahedral.storageKeys(self.mol, idx, &storage_buf) orelse return .none;
+        const n_empty = storage.len - self.mol.degree(idx);
+        var written: [6]i64 = undefined;
+        var n: usize = 0;
+        if (self.parent_bond[idx] != none) {
+            written[n] = self.parent_bond[idx];
+            n += 1;
+        }
+        for (0..n_empty) |_| {
+            written[n] = nontetrahedral.empty;
+            n += 1;
+        }
+        const lists = [_][]const BondIdx{ self.closings[idx].items, self.openings[idx].items, self.children[idx].items };
+        for (lists) |list| {
+            for (list) |bi| {
+                written[n] = bi;
+                n += 1;
+            }
+        }
+        std.debug.assert(n == storage.len);
+        const p = nontetrahedral.reorder(a.nontet.shape, a.nontet.perm, storage, written[0..n]);
+        if (p == 0) return .none;
+        // Equal monodentate ligands trade places too: canonical ranks
+        // order them arbitrarily.
+        var ties: [6]i64 = undefined;
+        nontetrahedral.interchangeableKeys(self.mol, idx, written[0..n], ties[0..n]);
+        return .{ .shape = a.nontet.shape, .perm = @intCast(nontetrahedral.minOverTies(a.nontet.shape, p, ties[0..n])) };
+    }
+
     fn writeAtom(self: *Writer, idx: AtomIdx) Allocator.Error!void {
         const a = self.mol.atoms.items[idx];
         const chirality = self.writtenChirality(idx);
-        const bracket = self.needsBracket(idx, chirality != .none);
+        const nontet = self.writtenNonTet(idx);
+        const bracket = self.needsBracket(idx, chirality != .none or nontet.shape != .none);
         const gpa = self.arena;
 
         if (bracket) try self.out.append(gpa, '[');
@@ -802,6 +844,7 @@ const Writer = struct {
             .ccw => try self.out.append(gpa, '@'),
             .cw => try self.out.appendSlice(gpa, "@@"),
         }
+        if (nontet.shape != .none) try self.out.print(gpa, "@{s}{d}", .{ nontetrahedral.symbol(nontet.shape), nontet.perm });
         if (bracket) {
             // A hydrogen written out as an atom is not counted again.
             const written: u8 = @intFromBool(self.dir[self.hydrogenVar(idx)] != .unset);

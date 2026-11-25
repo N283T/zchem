@@ -144,7 +144,10 @@ fn removeDefiningHs(mol: *Mol) Allocator.Error!void {
 
 /// `RemoveStereochemistry`: chiral tags, double-bond marks and stereo groups.
 fn removeStereochemistry(mol: *Mol) void {
-    for (mol.atoms.items) |*a| a.chiral_tag = .none;
+    for (mol.atoms.items) |*a| {
+        a.chiral_tag = .none;
+        a.nontet = .none;
+    }
     for (mol.bonds.items) |*b| {
         b.stereo = .none;
         b.dir = .none;

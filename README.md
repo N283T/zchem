@@ -55,6 +55,10 @@ through; `zchem --help` lists them all.
 - Valence checking and implicit hydrogens (RDKit's model)
 - Ring perception, kekulization, aromaticity (RDKit's default model)
 - Tetrahedral and cis/trans stereo, including ring and spiro stereo
+- Square planar, trigonal bipyramidal and octahedral stereo (`@SP1`,
+  `@TB12`, `@OH30`), read and written as RDKit does, with canonical SMILES
+  that do not depend on the atom order, and read from 3D coordinates; see
+  "Non-tetrahedral stereo" in [docs/rdkit-differences.md](docs/rdkit-differences.md)
 - Axial stereo that RDKit drops or lacks: allenes and cumulenes with an even
   number of double bonds (`CC=[C@]=CC`) and atropisomers (`Bond.atrop`, from
   wedges in Molfiles and CXSMILES `wU:`/`wD:`); see "Allenes" and

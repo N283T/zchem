@@ -39,6 +39,7 @@ const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
 const allene = @import("allene.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const canon = @import("canon.zig");
 const smiles_writer = @import("smiles_writer.zig");
 
@@ -190,6 +191,7 @@ pub fn extract(allocator: Allocator, mol: *const Mol, keep: []const bool, drop_b
         for (cuts, dummies, stand_ins) |c, d, *r| r.* = .{ .end = c.atom, .nbr = mol.bonds.items[c.bond].other(c.atom), .atom = d };
         allene.carryMarks(mol, &out, map, stand_ins);
         atrop.carryMarks(mol, &out, map, stand_ins);
+        nontetrahedral.carryMarks(mol, &out, map, stand_ins);
     }
 
     if (mol.coords) |coords| {
@@ -550,6 +552,7 @@ fn sidechainsForMatch(allocator: Allocator, mol: *Mol, core: *const Query, match
             a.is_aromatic = false;
             a.isotope = @intCast(dummies.items.len);
             a.chiral_tag = .none;
+            a.nontet = .none;
         }
     }
     // Bonds between two of the new dummies go.
@@ -785,6 +788,7 @@ fn replaceMatches(allocator: Allocator, mol: *Mol, raw: *const substructure.Matc
     // saw the atom with both bonds and could not carry the mark.
     allene.carryMarks(mol, &edited.mol, edited.map[0..n], &.{});
     atrop.carryMarks(mol, &edited.mol, edited.map[0..n], &.{});
+    nontetrahedral.carryMarks(mol, &edited.mol, edited.map[0..n], &.{});
     var out = edited.takeMol();
     errdefer out.deinit();
     try finish(allocator, &out);

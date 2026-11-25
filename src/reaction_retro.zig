@@ -377,7 +377,10 @@ pub const Reactants = struct {
         for (m.atoms.items, possible) |a, *p| p.* = p.* or a.chiral_tag != .none;
 
         var achiral = try m.clone(arena);
-        for (achiral.atoms.items) |*a| a.chiral_tag = .none;
+        for (achiral.atoms.items) |*a| {
+            a.chiral_tag = .none;
+            a.nontet = .none;
+        }
         for (achiral.bonds.items) |*b| {
             b.stereo = .none;
             b.dir = .none;
