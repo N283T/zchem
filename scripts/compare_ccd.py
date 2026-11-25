@@ -24,6 +24,11 @@ SMILES of the ccd2rdmol molecule. The summary counts
     differ     all three differ
     no_inchi   both succeed but the component stores no standard InChI;
                split into same and differ by comparing the two
+    *_cage     only_rd, differ and no_inchi_differ where zchem's InChI is
+               RDKit's of the ccd2rdmol molecule without the marks on
+               locked bridgeheads of an achiral cage, which zchem drops
+               (`compare_rdkit.cage_variants`; "Cage bridgeheads" in
+               docs/rdkit-differences.md)
 
 `--no-stereo` compares the InChIs without their stereo layers, which tells
 graph differences from stereo differences.
@@ -47,6 +52,8 @@ from typing import TextIO
 import gemmi
 from ccd2rdmol import read_ccd_block
 from rdkit import Chem, RDLogger
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -107,6 +114,12 @@ def classify(index: int) -> tuple[str, str, str, str, str, str]:
 
     z_ok = bool(z_smiles)
     rd_ok = bool(rd_smiles)
+    cage = (
+        z_ok
+        and rd_ok
+        and z_inchi != rd_inchi
+        and any(inchi_of(v) == z_inchi for v in cage_variants(Chem.MolFromSmiles(rd_smiles)))
+    )
     if not z_ok and not rd_ok:
         category = "both_fail"
     elif not z_ok:
@@ -114,17 +127,17 @@ def classify(index: int) -> tuple[str, str, str, str, str, str]:
     elif not rd_ok:
         category = "rdfail"
     elif stored is None:
-        category = "no_inchi_same" if z_inchi == rd_inchi else "no_inchi_differ"
+        category = "no_inchi_same" if z_inchi == rd_inchi else "no_inchi_cage" if cage else "no_inchi_differ"
     elif z_inchi == stored and rd_inchi == stored:
         category = "agree"
     elif z_inchi == stored:
         category = "only_z"
     elif rd_inchi == stored:
-        category = "only_rd"
+        category = "only_rd_cage" if cage else "only_rd"
     elif z_inchi == rd_inchi:
         category = "same"
     else:
-        category = "differ"
+        category = "differ_cage" if cage else "differ"
     return (
         name,
         category,
@@ -182,13 +195,16 @@ def main() -> int:
         "agree",
         "only_z",
         "only_rd",
+        "only_rd_cage",
         "same",
         "differ",
+        "differ_cage",
         "zfail",
         "rdfail",
         "both_fail",
         "no_inchi_same",
         "no_inchi_differ",
+        "no_inchi_cage",
     ]
     for category in order:
         print(f"{category:16s}{counts[category]:7d}")

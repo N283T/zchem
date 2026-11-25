@@ -16,6 +16,11 @@ atoms, one SMILES per line followed by an id):
             lonepair   zchem agrees with RDKit once it reads the SMILES with
                        --smiles-dialect rdkit (lone-pair centres with a
                        ring-closure digit, see docs/rdkit-differences.md)
+            cage       zchem's InChI is RDKit's InChI of the SMILES without
+                       the marks on locked bridgeheads of an achiral cage,
+                       which zchem drops and RDKit and InChI keep
+                       (`compare_rdkit.cage_variants`; "Cage bridgeheads"
+                       in docs/rdkit-differences.md)
             perceive   zchem's InChI is RDKit's InChI of zchem's canonical
                        SMILES: the two toolkits read the molecule
                        differently (stereo perception), the InChI step agrees
@@ -25,7 +30,9 @@ atoms, one SMILES per line followed by an id):
           stores for the component, computed from its model, against
           zchem's InChI of the SMILES and of `zchem ccd` (the component
           built from its atom table and 3D coordinates), and RDKit's of the
-          SMILES. Counted where the stored InChI is standard.
+          SMILES. Counted where the stored InChI is standard. Where only
+          RDKit's matches and zchem's is that of the SMILES without cage
+          bridgehead marks, the component counts as `only_rdkit_cage`.
   roundtrip   InChI -> zchem molecule -> InChI must be unchanged
               (`zchem convert --in inchi --out inchi`); RDKit's own round trip
               (InchiToMol, MolToInchi) is shown for reference
@@ -50,6 +57,8 @@ from pathlib import Path
 
 from rdkit import Chem, RDLogger, rdBase
 from rdkit.Chem import inchi as rd_inchi
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -205,6 +214,8 @@ def main() -> None:
             kind = "same" if rk == zk else "key"
         elif zi_rd == ri:
             kind = "lonepair"
+        elif any(rd_to_inchi(v) == zi for v in cage_variants(mol)):
+            kind = "cage"
         elif zc is not None and rd_to_inchi(Chem.MolFromSmiles(zc)) == zi:
             kind = "perceive"
         else:
@@ -219,6 +230,7 @@ def main() -> None:
             for k in (
                 "same",
                 "lonepair",
+                "cage",
                 "perceive",
                 "stereo",
                 "main",
@@ -299,6 +311,8 @@ def main() -> None:
             cs["model_zchem"] += zb_ok
             if zs_ok != rd_ok:
                 key = "only_zchem" if zs_ok else "only_rdkit"
+                if key == "only_rdkit" and any(rd_to_inchi(v) == z[i][0] for v in cage_variants(rows[i][2])):
+                    key = "only_rdkit_cage"
                 cs[key] += 1
                 ccd_lines.setdefault(key, []).append(f"{cid}\t{smi}\t{truth}\t{z[i][0]}\t{rd_inchis[i]}")
             if not zb_ok:
@@ -323,6 +337,7 @@ def main() -> None:
                     "smiles_rdkit",
                     "only_zchem",
                     "only_rdkit",
+                    "only_rdkit_cage",
                     "model_zchem",
                     "model_same_mol",
                     "model_main",

@@ -26,6 +26,19 @@ SMILES had. Checks, each counted separately for 2D and 3D:
   write_inchi the same, judged by InChI
   reread      zchem reads its own block as a different molecule
 
+`cage` counts molecules where every difference in `read`, `read_inchi`,
+`write` and `write_inchi` is zchem dropping marks on the locked
+bridgeheads of an achiral cage that RDKit and InChI keep (RDKit's reading
+becomes zchem's once such marks are removed, `compare_rdkit.cage_variants`;
+see "Cage bridgeheads" in docs/rdkit-differences.md); those are not
+counted in the four columns. The match is by canonical SMILES;
+`cage_inchi` counts the cage molecules whose InChI still differs from
+that of the input without those marks (and, for the block zchem writes,
+from that of the input block: from 3D coordinates InChI reads the
+bridgeheads again) (informational: InChI reads a
+drawn double bond next to an unmarked cage as cis or trans, see "Cage
+bridgeheads").
+
 `rdkit_loss` counts blocks RDKit itself reads back differently from the
 SMILES they were made from (informational).
 
@@ -45,6 +58,8 @@ from pathlib import Path
 
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -127,6 +142,21 @@ def zchem_canon(zchem: str, smiles: list[str], tmp: Path) -> list[str | None]:
     return out
 
 
+def only_cage_marks(ref: Chem.Mol, mol: Chem.Mol | None) -> bool:
+    """Whether `mol` is `ref` without the marks on some locked cage
+    bridgeheads, by canonical SMILES."""
+    if mol is None:
+        return False
+    return any(canon(v) == canon(mol) for v in cage_variants(ref))
+
+
+def cage_inchi_differs(ref: Chem.Mol, mol: Chem.Mol | None) -> bool:
+    """Whether no variant of `ref` without cage marks has the InChI of `mol`."""
+    if mol is None:
+        return False
+    return all(inchi(v) != inchi(mol) for v in cage_variants(ref))
+
+
 def split_sdf(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for rec in text.split("$$$$\n"):
@@ -190,21 +220,34 @@ def compare(
             continue
         back = Chem.MolFromSmiles(zs)
         got = canon(back)
-        if got != ref_smi:
+        zb = z_blocks.get(title)
+        zmol = Chem.MolFromMolBlock(zb) if zb is not None else None
+        read_differs = got != ref_smi or (ref_inchi is not None and inchi(back) != ref_inchi)
+        write_differs = zmol is not None and (
+            canon(zmol) != ref_smi or (ref_inchi is not None and inchi(zmol) != ref_inchi)
+        )
+        cage = (
+            (read_differs or write_differs)
+            and (not read_differs or only_cage_marks(ref, back))
+            and (not write_differs or only_cage_marks(ref, zmol))
+        )
+        if cage:
+            fail("cage", f"{smiles[i]}\t{ref_smi}\t{got}\t{canon(zmol)}")
+            if cage_inchi_differs(ref, back) or (inchi(zmol) != ref_inchi and cage_inchi_differs(ref, zmol)):
+                fail("cage_inchi", f"{smiles[i]}\t{ref_inchi}\t{inchi(back)}\t{inchi(zmol)}")
+        if not cage and got != ref_smi:
             fail("read", f"{smiles[i]}\t{zs}\t{ref_smi}\t{got}")
-        if ref_inchi is not None and inchi(back) != ref_inchi:
+        if not cage and ref_inchi is not None and inchi(back) != ref_inchi:
             fail("read_inchi", f"{smiles[i]}\t{zs}\t{ref_inchi}\t{inchi(back)}")
         if rdkit_stable and z_smi[i] is not None and zs != z_smi[i]:
             fail("self", f"{smiles[i]}\t{z_smi[i]}\t{zs}")
 
-        zb = z_blocks.get(title)
-        zmol = Chem.MolFromMolBlock(zb) if zb is not None else None
         if zmol is None:
             fail("write_fail", smiles[i])
             continue
-        if canon(zmol) != ref_smi:
+        if not cage and canon(zmol) != ref_smi:
             fail("write", f"{smiles[i]}\t{ref_smi}\t{canon(zmol)}")
-        if ref_inchi is not None and inchi(zmol) != ref_inchi:
+        if not cage and ref_inchi is not None and inchi(zmol) != ref_inchi:
             fail("write_inchi", f"{smiles[i]}\t{ref_inchi}\t{inchi(zmol)}")
         if z_reread.get(title) != zs:
             fail("reread", f"{smiles[i]}\t{zs}\t{z_reread.get(title)}")
@@ -219,6 +262,8 @@ CHECKS = (
     "write_fail",
     "write",
     "write_inchi",
+    "cage",
+    "cage_inchi",
     "reread",
 )
 

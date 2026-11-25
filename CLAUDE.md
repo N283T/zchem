@@ -101,6 +101,9 @@ and excerpts); read the diff afterwards.
   (`zchem aromaticity`, `zchem graph`)
 - `src/canon.zig` — canonical ranking, symmetry classes, stereo certificate
 - `src/stereo.zig` — stereo perception and clean-up
+- `src/cage_locks.zig` — bridgeheads of small bicycles whose configurations
+  fix each other (cages: adamantane, norbornane, cubane); `stereo.cleanup`
+  inverts a cage's marks together, `stereoisomers` sets them together
 - `src/allene.zig` — allene (even cumulene) axes: the tag on the middle
   atom, its reference order, reading it from positions
 - `src/atrop.zig` — atropisomers (`Bond.atrop`, RDKit's `STEREOATROPCW`):
@@ -693,7 +696,9 @@ uv run scripts/compare_descriptors.py work/ccd_openeye.smi
 
 `self` (order independence) and `inchi` (round trip) must stay at 0.
 `lonepair` counts inputs RDKit reads differently from zchem (lone-pair
-centres with a ring-closure digit). `rt` and `rdinv` include known RDKit
+centres with a ring-closure digit), `cage` (136) inputs with marks on the
+bridgeheads of an achiral cage that zchem drops and RDKit and InChI keep
+("Cage bridgeheads" in `docs/rdkit-differences.md`). `rt` and `rdinv` include known RDKit
 quirks; check new entries against
 `docs/rdkit-differences.md`. `work/` is git-ignored.
 
@@ -765,14 +770,19 @@ be 0, and `differ` is 0 for the formula, counts, charge, small-world and
 Arthor hashes and a handful (at most 30 of 15,000) for the others, all at
 stereocentres where the canonical SMILES already differ; `rd_order` counts
 molecules whose RDKit hash depends on the atom order (about 420 for Murcko
-and Regioisomer), `dir_text` v2 hashes whose text has direction marks.
+and Regioisomer), `dir_text` v2 hashes whose text has direction marks,
+`cage` (49 per function, 58 and 79 for Murcko and Regioisomer) RDKit's
+hash of the input without the cage bridgehead marks zchem drops.
 `partition`: molecules plus variants (shuffles, tautomers, protomers,
 stereoisomers) put into classes by each toolkit's hash must give the same
 classes; `z_order` (zchem's hash changing with the atom order) must stay 0
 (`work/compare/*.z_order.tsv` lists such molecules). `reghash`: the same for the registration hash with three schemes and
-both tautomer hashes, with enhanced stereo groups on some variants. `json`:
+both tautomer hashes, with enhanced stereo groups on some variants. Both
+leave out the origins where zchem drops cage bridgehead marks from the
+molecule or a variant (33 of 8,000, `cage`). `json`:
 `inchi_roundtrip`, `coords`, `zchem_fail` must be 0; `smiles_to_json_inchi`
-(3) and `groups_differ` (2) are macrocycle double bonds. See "Molecular
+(3) and `groups_differ` (2) are macrocycle double bonds; the `_cage`
+lines (5, 6, 3) are the cage bridgehead class. See "Molecular
 hashes" in `docs/rdkit-differences.md` for every difference. A bigger run
 takes about twenty minutes.
 
@@ -843,7 +853,10 @@ uv run scripts/compare_molfile.py --brief work/ccd_openeye.smi
 
 RDKit writes each molecule as a 2D Mol block (and a 3D one for a subset);
 zchem reads it and writes it back. `read_fail`, `write_fail` and `write_inchi`
-must stay at 0. The other columns are explained in the script and their known
+must stay at 0. `cage` (136 in 2D, 7 in 3D) counts molecules whose only
+difference is bridgehead marks of an achiral cage zchem drops ("Cage
+bridgeheads" in `docs/rdkit-differences.md`), `cage_inchi` (1, ZQH) those
+of them whose InChI still differs. The other columns are explained in the script and their known
 entries in `docs/rdkit-differences.md`.
 
 ```bash
@@ -867,7 +880,8 @@ uv run scripts/compare_ccd.py ~/pdb/data/monomers/components.cif.gz
 
 `zfail` must stay at 2 (SIK and UFU). `only_rd` and `differ` are explained in
 `docs/rdkit-differences.md` ("Building from the CCD"); a new entry there
-needs a look.
+needs a look. `only_rd_cage` (205) and `differ_cage` (18) are the cage
+bridgehead marks zchem drops ("Cage bridgeheads").
 
 ```bash
 uv run scripts/compare_cip.py work/ccd_openeye.smi --ccd ~/pdb/data/monomers/components.cif.gz
@@ -1054,7 +1068,8 @@ uv run scripts/compare_cxsmiles.py --brief work/ccd_openeye.smi
 RDKit writes each molecule as CXSMILES with random stereo groups (no
 coordinates, 2D, and 3D for a subset), atoms in random order; zchem writes
 canonical CXSMILES, RDKit reads it back. `rfail`, `members`, `coords` and
-`self` must stay at 0, `zfail` at 11 (malformed radical blocks RDKit
+`self` must stay at 0 (`cage`, 11/11/1, counts the cage bridgehead class
+apart), `zfail` at 11 (malformed radical blocks RDKit
 writes). `smiles` and `groups` (now 1/1 without coordinates, 1/1 in 2D,
 1/4 in 3D) may only list the cases described in `docs/rdkit-differences.md`
 ("CXSMILES and enhanced stereo"); `rdkit_loss` and `rdcx` are RDKit's own,
@@ -1111,11 +1126,13 @@ uv run scripts/compare_inchi.py work/ccd_openeye.smi --ccd ~/pdb/data/monomers/c
 zchem's own InChI on the organic molecules (no metals, up to 70 heavy
 atoms; about a minute). `rdkit`: `stereo`, `main`, `key`, `perceive` and
 `zchem_fail` must stay at 0; `lonepair` (9 on the OpenEye set) are the
-lone-pair centres with a ring-closure digit. `roundtrip`: `differ` and
+lone-pair centres with a ring-closure digit, `cage` (134) the cage
+bridgehead marks zchem drops. `roundtrip`: `differ` and
 `fail` must stay at 0; the `_rdkit_too` columns (15 and 6) are InChIs the
 library itself does not reconstruct, and RDKit's round trip gives zchem's
 result for each. `self` must stay at 0. `ccd`: `only_rdkit` must stay at 0
-(`only_zchem` are the sulfonium centres of `lonepair`); `model_same_mol`
+(`only_zchem` are the sulfonium centres of `lonepair`, `only_rdkit_cage`,
+44, the cage class); `model_same_mol`
 counts components whose built molecule differs from the stored InChI while
 RDKit's InChI of the same SMILES is zchem's; `model_main` must stay at 0,
 `model_stereo` at 6 (cyclohexylidenes RDKit cannot read, where zchem
@@ -1157,6 +1174,11 @@ take longer (run sets in parallel with `--only`). For them the other
 columns are explained in "Standardization: metals, reionization, salts,
 clean-up and parents" and "Tautomers": `differ` must stay at the few cases
 listed there, `self` at UW8 (and the two glycosides of the stereo set).
+Molecules with cage bridgehead marks zchem drops are left out (`n` 49,094
+and 36,561); `self` on the clean-up, parents and tautomers lists a few
+order dependences `main` has too, a different few with every change to the
+set of lines, since the shuffles depend on the line (see "Cage
+bridgeheads" in `docs/rdkit-differences.md`).
 
 ```bash
 uv run scripts/compare_reactions.py --brief work/ccd_openeye.smi --rdkit-src ~/ghq/github.com/rdkit/rdkit
@@ -1251,7 +1273,8 @@ uv run scripts/compare_fragmentation.py work/ccd_openeye.smi --shuffles 2
 BRICS, RECAP and stereoisomers on the organic CCD molecules (up to 60
 heavy atoms; `--sample 5000` takes two minutes). `z_fail`, `rd_fail` and
 `order_dep` must stay at 0, and so must `differ` for every `brics` and
-`recap` item. `stereo` and `stereo_all` (and their "by InChI" lines) may
+`recap` item (`cage` counts products that differ only by cage bridgehead
+marks RDKit keeps). `stereo` and `stereo_all` (and their "by InChI" lines) may
 only list the cases of "Fragmentation and stereoisomers" in
 `docs/rdkit-differences.md`: cage bridgeheads RDKit enumerates,
 pseudo-asymmetric centres and ring stereo of bridged systems.

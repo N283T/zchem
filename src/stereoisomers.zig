@@ -18,6 +18,12 @@
 //! purpose: a candidate that is no stereo element at all only produces
 //! duplicates, which the clean-up and the canonical SMILES remove.
 //!
+//! Bridgeheads of a small cage (`cage_locks.zig`) are one element: setting
+//! them one by one would make combinations no cage can have (a cubane
+//! carboxamide would give 12 isomers instead of one). Unmarked, the cage is
+//! set as a whole, both ways; with a mark on one of its bridgeheads the
+//! others follow it.
+//!
 //! Enhanced stereo groups: with `only_unassigned`, each OR or AND group is
 //! one more element whose two settings are the group as drawn and the group
 //! inverted (RDKit's `_StereoGroupFlipper`). The isomers have no groups.
@@ -35,6 +41,7 @@ const mol_mod = @import("mol.zig");
 const stereo = @import("stereo.zig");
 const canon = @import("canon.zig");
 const smiles_writer = @import("smiles_writer.zig");
+const cage_locks = @import("cage_locks.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -83,6 +90,17 @@ const Element = union(enum) {
     bond: BondIdx,
     /// Index into `Mol.stereo_groups`.
     group: usize,
+    /// Index into `Found.cages`: locked bridgeheads, set together.
+    cage: usize,
+};
+
+/// Bridgeheads of a cage that only invert together (`cage_locks.zig`):
+/// the setting of `atoms[0]` (the lowest ranked) fixes the others.
+const Cage = struct {
+    /// Members to set; the first is the lowest ranked.
+    atoms: []AtomIdx,
+    /// Each member's variable relative to the first.
+    offset: []u1,
 };
 
 /// An upper bound on the number of stereoisomers: two to the power of the
@@ -90,9 +108,8 @@ const Element = union(enum) {
 pub fn count(allocator: Allocator, mol: *const Mol, options: Options) Allocator.Error!u64 {
     var work = try mol.clone(allocator);
     defer work.deinit();
-    const found = try findElements(allocator, &work, options);
-    defer allocator.free(found.elements);
-    defer allocator.free(found.rank);
+    var found = try findElements(allocator, &work, options);
+    defer found.deinit(allocator);
     if (found.elements.len >= 64) return std.math.maxInt(u64);
     return @as(u64, 1) << @intCast(found.elements.len);
 }
@@ -102,9 +119,8 @@ pub fn count(allocator: Allocator, mol: *const Mol, options: Options) Allocator.
 pub fn enumerate(allocator: Allocator, mol: *const Mol, options: Options) Error!Result {
     var work = try mol.clone(allocator);
     defer work.deinit();
-    const found = try findElements(allocator, &work, options);
-    defer allocator.free(found.elements);
-    defer allocator.free(found.rank);
+    var found = try findElements(allocator, &work, options);
+    defer found.deinit(allocator);
     const elements = found.elements;
     const rank = found.rank;
 
@@ -178,6 +194,19 @@ pub fn enumerate(allocator: Allocator, mol: *const Mol, options: Options) Error!
                         }
                     }
                 },
+                .cage => |k| {
+                    // The first member as an atom element would be set; the
+                    // others follow it.
+                    const cage = found.cages[k];
+                    const first = cage.atoms[0];
+                    const want: u8 = if (flag) 1 else 2;
+                    iso.atoms.items[first].chiral_tag = .ccw;
+                    if (canon.atomParity(&iso, rank, first) != want) iso.atoms.items[first].chiral_tag = .cw;
+                    const value = cage_locks.variable(iso.atoms.items[first].chiral_tag).?;
+                    for (cage.atoms, cage.offset) |a, o| {
+                        iso.atoms.items[a].chiral_tag = if (value ^ o == 1) .cw else .ccw;
+                    }
+                },
             }
         }
         iso.clearStereoGroups();
@@ -241,6 +270,17 @@ const Found = struct {
     elements: []Element,
     /// Canonical ranks (ties broken) of the molecule as given.
     rank: []u32,
+    cages: []Cage,
+
+    fn deinit(self: *Found, allocator: Allocator) void {
+        for (self.cages) |c| {
+            allocator.free(c.atoms);
+            allocator.free(c.offset);
+        }
+        allocator.free(self.cages);
+        allocator.free(self.elements);
+        allocator.free(self.rank);
+    }
 };
 
 /// The stereo elements to enumerate, in canonical order: atoms by rank,
@@ -343,6 +383,15 @@ fn findElements(allocator: Allocator, mol: *Mol, options: Options) Allocator.Err
 
     var out: std.ArrayList(Element) = .empty;
     errdefer out.deinit(allocator);
+    var cages: std.ArrayList(Cage) = .empty;
+    errdefer {
+        for (cages.items) |c| {
+            allocator.free(c.atoms);
+            allocator.free(c.offset);
+        }
+        cages.deinit(allocator);
+    }
+    try groupCages(allocator, mol, info, conjugated, rank, atom_ok, &out, &cages);
     for (0..n_atoms) |i| {
         if (atom_ok[i]) try out.append(allocator, .{ .atom = @intCast(i) });
     }
@@ -357,6 +406,7 @@ fn findElements(allocator: Allocator, mol: *Mol, options: Options) Allocator.Err
     const Order = struct {
         mol: *const Mol,
         rank: []const u32,
+        cages: []const Cage,
         fn key(c: @This(), e: Element) [3]u64 {
             return switch (e) {
                 .atom => |a| .{ 0, c.rank[a], 0 },
@@ -371,14 +421,97 @@ fn findElements(allocator: Allocator, mol: *Mol, options: Options) Allocator.Err
                     for (c.mol.stereo_groups.items[g].atoms) |a| lo = @min(lo, c.rank[a]);
                     break :blk .{ 2, lo, 0 };
                 },
+                .cage => |k| .{ 0, c.rank[c.cages[k].atoms[0]], 0 },
             };
         }
         fn lessThan(c: @This(), x: Element, y: Element) bool {
             return std.mem.order(u64, &c.key(x), &c.key(y)) == .lt;
         }
     };
-    std.mem.sort(Element, out.items, Order{ .mol = mol, .rank = rank }, Order.lessThan);
-    return .{ .elements = try out.toOwnedSlice(allocator), .rank = rank };
+    std.mem.sort(Element, out.items, Order{ .mol = mol, .rank = rank, .cages = cages.items }, Order.lessThan);
+    const elements = try out.toOwnedSlice(allocator);
+    errdefer allocator.free(elements);
+    return .{ .elements = elements, .rank = rank, .cages = try cages.toOwnedSlice(allocator) };
+}
+
+/// Takes the candidate centres that are locked bridgeheads of one cage
+/// (`cage_locks.zig`) out of `atom_ok`. Where the cage already has marks
+/// (that agree), its other members are set to match them in `mol`; where it
+/// has none, the members become one `.cage` element with two settings, the
+/// cage and its mirror image. Setting them one by one would make
+/// combinations no cage can have.
+fn groupCages(
+    allocator: Allocator,
+    mol: *Mol,
+    info: anytype,
+    conjugated: []const bool,
+    rank: []const u32,
+    atom_ok: []bool,
+    out: *std.ArrayList(Element),
+    cages: *std.ArrayList(Cage),
+) Allocator.Error!void {
+    var any = false;
+    for (atom_ok, 0..) |ok, i| {
+        if (!ok) continue;
+        var n: usize = 0;
+        for (mol.bondsOf(@intCast(i))) |bi| n += @intFromBool(info.isBondInRing(bi));
+        if (n >= 3) any = true;
+    }
+    if (!any) return;
+    var locks = try cage_locks.find(allocator, mol, info, conjugated);
+    defer locks.deinit();
+    locks.leaveOutGrouped(mol);
+    var members: std.ArrayList(AtomIdx) = .empty;
+    defer members.deinit(allocator);
+    for (locks.members, 0..) |all, c| {
+        members.clearRetainingCapacity();
+        for (all) |a| {
+            if (atom_ok[a]) try members.append(allocator, a);
+        }
+        if (members.items.len == 0) continue;
+        // The marks that stay, those not enumerated.
+        var fixed: cage_locks.Value = if (locks.sound[c]) .unmarked else .contradictory;
+        for (all) |a| {
+            if (atom_ok[a] or fixed == .contradictory) continue;
+            const v = cage_locks.variable(mol.atoms.items[a].chiral_tag) orelse continue;
+            const root_value = v ^ locks.offset[a];
+            switch (fixed) {
+                .unmarked => fixed = .{ .value = root_value },
+                .value => |x| if (x != root_value) {
+                    fixed = .contradictory;
+                },
+                .contradictory => {},
+            }
+        }
+        switch (fixed) {
+            .contradictory => continue,
+            .value => |v| {
+                // Marks that stay (`only_unassigned`) fix the cage.
+                for (members.items) |a| {
+                    mol.atoms.items[a].chiral_tag = locks.tagFor(a, v);
+                    atom_ok[a] = false;
+                }
+            },
+            .unmarked => {
+                if (members.items.len < 2) continue;
+                std.mem.sort(AtomIdx, members.items, rank, struct {
+                    fn lessThan(r: []const u32, x: AtomIdx, y: AtomIdx) bool {
+                        return r[x] < r[y];
+                    }
+                }.lessThan);
+                const atoms = try allocator.dupe(AtomIdx, members.items);
+                errdefer allocator.free(atoms);
+                const offset = try allocator.alloc(u1, atoms.len);
+                errdefer allocator.free(offset);
+                for (atoms, offset) |a, *o| o.* = locks.offset[a] ^ locks.offset[atoms[0]];
+                try cages.ensureUnusedCapacity(allocator, 1);
+                try out.ensureUnusedCapacity(allocator, 1);
+                cages.appendAssumeCapacity(.{ .atoms = atoms, .offset = offset });
+                out.appendAssumeCapacity(.{ .cage = cages.items.len - 1 });
+                for (atoms) |a| atom_ok[a] = false;
+            },
+        }
+    }
 }
 
 /// A double bond that could be cis/trans: not aromatic, not in a ring
@@ -569,4 +702,31 @@ test "stereoisomers: options and order independence" {
     var not_unique = try enumerate(testing.allocator, &dup, .{ .unique = false });
     defer not_unique.deinit();
     try testing.expectEqual(@as(usize, 4), not_unique.len());
+}
+
+test "stereoisomers: cage bridgeheads are set together" {
+    // A cubane carboxamide and a spiro adamantane are each one molecule:
+    // their cage atoms have one configuration (and its mirror image, which
+    // is the same molecule). Marks set one by one would give 12 and 8.
+    try expectIsomers("c1cn(nn1)CCNC(=O)C23C4C5C2C6C5C4C36", .{}, &.{"O=C(NCCn1ccnn1)C12C3C4C5C3C2C5C41"});
+    try expectIsomers("C1CC2(CCC1N)C3CC4CC(C3)CC2C4", .{}, &.{"NC1CCC2(CC1)C1CC3CC(C1)CC2C3"});
+    try expectIsomers("FC12C3C4C1C5C2C3C45", .{ .only_unassigned = false }, &.{"FC12C3C4C5C3C2C5C41"});
+    // A 2,6-disubstituted adamantane is a pair of enantiomers, also with
+    // its marks enumerated again.
+    const pair = [_][]const u8{
+        "C[C@@]1(F)[C@H]2C[C@H]3C[C@@H]1C[C@@H](C2)[C@H]3O",
+        "C[C@]1(F)[C@H]2C[C@H]3C[C@@H]1C[C@@H](C2)[C@H]3O",
+    };
+    try expectIsomers("CC1(F)C2CC3CC1CC(C2)C3O", .{}, &pair);
+    try expectIsomers(pair[0], .{ .only_unassigned = false }, &pair);
+    // 5-Fluoroadamantan-2-ol: two diastereomers.
+    try expectIsomers("OC1C2CC3CC1CC(C2)(C3)F", .{}, &.{
+        "O[C@@H]1[C@H]2C[C@H]3C[C@@H]1C[C@](F)(C3)C2",
+        "O[C@H]1[C@H]2C[C@H]3C[C@@H]1C[C@](F)(C3)C2",
+    });
+    // A bridgehead given fixes the others; the 2-position is enumerated.
+    try expectIsomers("OC1[C@@H]2CC3CC1CC(F)(C3)C2", .{}, &.{
+        "O[C@@H]1[C@H]2C[C@H]3C[C@@H]1C[C@](F)(C3)C2",
+        "O[C@H]1[C@H]2C[C@H]3C[C@@H]1C[C@](F)(C3)C2",
+    });
 }

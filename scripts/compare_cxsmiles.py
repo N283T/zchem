@@ -41,6 +41,12 @@ rdkit`); RDKit reads that back. Checks, per kind:
   coords   coordinates differ by more than `--tol`, compared within each
            symmetry class (positions sorted), or are missing, or 2D/3D
            differs
+  cage     zchem dropped marks on the locked bridgeheads of an achiral
+           cage that RDKit keeps (see "Cage bridgeheads" in
+           docs/rdkit-differences.md): RDKit's reference becomes
+           zchem's output, groups included, once such marks are
+           removed (`compare_rdkit.cage_variants`). Counted instead of
+           smiles, groups, rdcx and members
   self     zchem's canonical CXSMILES of its own output written in a
            shuffled atom order (`--shuffle`) differs from its canonical
            CXSMILES: order independence. The coordinates are left out of
@@ -67,6 +73,8 @@ from pathlib import Path
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem
 
+from compare_rdkit import cage_variants
+
 RDLogger.DisableLog("rdApp.*")
 
 KINDS = ("none", "2d", "3d")
@@ -78,6 +86,7 @@ CHECKS = (
     "groups",
     "rdcx",
     "members",
+    "cage",
     "coords",
     "self",
 )
@@ -225,6 +234,21 @@ def groups_of(mol: Chem.Mol) -> set[tuple[int, tuple[int, ...]]]:
     return res
 
 
+def only_cage_marks(ref: Chem.Mol, back: Chem.Mol) -> bool:
+    """Whether `back` is `ref` without the marks on some locked cage
+    bridgeheads, stereo groups included. With 3D coordinates RDKit reads the
+    bridgehead marks back from the geometry: then the groups must be those
+    of the variant and the marks those of `ref`."""
+    want = (Chem.MolToSmiles(back), group_canon(back), groups_of(back))
+    for v in cage_variants(ref, cx=True):
+        if (Chem.MolToSmiles(v), group_canon(v), groups_of(v)) == want:
+            return True
+        if back.GetNumConformers() and back.GetConformer().Is3D():
+            if groups_of(v) == groups_of(back) and Chem.MolToSmiles(ref) == Chem.MolToSmiles(back):
+                return True
+    return False
+
+
 def coord_deviation(a: Chem.Mol, b: Chem.Mol) -> float:
     """Largest coordinate difference after pairing every atom of `a` with
     the nearest unpaired atom of its symmetry class in `b`, so that no atom
@@ -300,23 +324,33 @@ def compare_kind(
         elif ref is src and group_canon(back) == group_canon(read):
             ref = read
         relative = any(g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE for g in ref.GetStereoGroups())
-        if not relative and Chem.MolToSmiles(back) != Chem.MolToSmiles(ref):
+        differs = (
+            (not relative and Chem.MolToSmiles(back) != Chem.MolToSmiles(ref))
+            or group_canon(back) != group_canon(ref)
+            or plain_cx(back) != plain_cx(ref)
+            or back.GetNumAtoms() != read.GetNumAtoms()
+            or groups_of(back) != groups_of(ref)
+        )
+        cage = differs and back.GetNumAtoms() == read.GetNumAtoms() and only_cage_marks(ref, back)
+        if cage:
+            fail("cage", f"{smiles[i]}\t{cx}\t{z}\t{group_canon(ref)}\t{group_canon(back)}")
+        if not cage and not relative and Chem.MolToSmiles(back) != Chem.MolToSmiles(ref):
             fail(
                 "smiles",
                 f"{smiles[i]}\t{cx}\t{z}\t{Chem.MolToSmiles(ref)}\t{Chem.MolToSmiles(back)}",
             )
-        if group_canon(back) != group_canon(ref):
+        if not cage and group_canon(back) != group_canon(ref):
             fail(
                 "groups",
                 f"{smiles[i]}\t{cx}\t{z}\t{group_canon(ref)}\t{group_canon(back)}",
             )
-        if plain_cx(back) != plain_cx(ref):
+        if not cage and plain_cx(back) != plain_cx(ref):
             fail("rdcx", f"{smiles[i]}\t{cx}\t{z}\t{plain_cx(ref)}\t{plain_cx(back)}")
 
         if back.GetNumAtoms() != read.GetNumAtoms():
             fail("members", f"{smiles[i]}\t{cx}\t{z}\tdifferent atom count")
             continue
-        if groups_of(back) != groups_of(ref):
+        if not cage and groups_of(back) != groups_of(ref):
             fail("members", f"{smiles[i]}\t{cx}\t{z}")
         if kind == "none":
             if back.GetNumConformers():

@@ -311,6 +311,103 @@ RDKit uses heuristics here. Known consequences:
 - RDKit drops cis/trans marks on exocyclic double bonds whose ring end has two
   equivalent neighbours, e.g. `C/C=C1/CC/C(=C/C)CC1`. zchem keeps them: the
   two isomers are different molecules.
+- RDKit (legacy and new perception) and InChI drop the mark of a spiro atom
+  that joins two identical rings when each ring has different atoms on the
+  two sides of the spiro atom, e.g. 1,7-dioxaspiro[5.5]undecane (olean,
+  `C1CC[C@]2(CCCCO2)OC1`). It is a stereocentre: the two spiro rings are
+  perpendicular and each has its oxygen on one side, so the molecule has no
+  mirror plane (the enantiomers of olean are known natural products), and
+  the two 3D structures zchem embeds for `@` and `@@` are mirror images that
+  no rotation or atom renumbering superimposes (best RMSD 1.42 A, 0.00 A
+  after a reflection). zchem keeps the mark; RDKit's canonical SMILES of
+  both enantiomers is the same.
+
+### Cage bridgeheads
+
+The two bridgeheads of a small bicycle cannot be inverted one at a time.
+In norbornane, adamantane, a tropane or cubane each bridgehead points out
+of the cage, and the configuration of one fixes the others: the marks on
+all the bridgeheads of such a cage have two possible settings, the cage
+and its mirror image, not two to the power of their number. A test that
+inverts one mark at a time cannot see that (the other settings describe no
+molecule, but each looks like a different one), so zchem collects these
+constraints first (`src/cage_locks.zig`): two rings sharing one path of
+bonds form a bicycle, and its two ends are locked when every ring of it has
+at most eight atoms (in/out isomers need larger rings), or when two rings
+fused at a bond both have at most four. For the out-out arrangement the
+three bridges turn one way seen from the outside of one bridgehead and the
+other way from the other; for fused rings this is the cis fusion. The
+constraints chain through shared bridgeheads into one component per cage.
+
+`stereo.cleanup` then inverts the marks of a component together, with the
+bridgeheads the given marks leave out filled in for the test: when that
+gives the same molecule, the cage is achiral and the marks on it say
+nothing, so they all go. A chiral cage (an adamantane with different
+substituents at 2 and 6) keeps them. Marks that contradict the constraints
+(no cage could have them all) are left alone, judged one by one as before.
+Of 20,629 CCD molecules with a bridgehead that RDKit embeds, read back from
+the 3D coordinates, one has such marks: RDKit's conformer of A1AW3 has an
+inward-pointing bridgehead hydrogen in a bicyclo[3.3.1]nonane.
+
+A molecule with an OR or AND stereo group is judged mark by mark, as
+before, cages and all. Such a group stands for two settings of its
+members, and the canonical CXSMILES writer writes whichever gives the
+smaller text; the cage test only sees the setting written. With a
+bridgehead in the group, the other setting inverts some of the cage's
+bridgeheads and not the others, which no cage can do, and even with the
+group elsewhere (the imide hydrogens next to a hexachloronorbornene cage)
+the cage can mean nothing in one setting and something in the other. The
+result then depended on the setting written, and so on the atom order
+(`compare_cxsmiles.py` found three such molecules, `self` 3).
+
+Consequences:
+
+- Marks on the bridgeheads of an achiral cage are dropped where the rest
+  of the molecule does not tell the cage's two faces apart: a tropane or a
+  2-substituted adamantane whose substituted carbon has no mark (endo or
+  exo not given), memantine, 3,8-diazabicyclo[3.2.1]octanes. RDKit and
+  InChI keep them (InChI writes the bridgeheads as defined and the
+  substituted carbon as undefined). `compare_rdkit.py` counts these as
+  `cage` (136 on the OpenEye set): the round trip matches once the marks
+  on the locked bridgeheads of the input are removed. The other
+  comparisons count the same class apart: `compare_molfile.py` `cage`
+  (136 of the 2D blocks; 7 of the 3D ones, where every bridgehead was read
+  from the geometry), `compare_cxsmiles.py` `cage` (11 without
+  coordinates, 11 in 2D and 1 in 3D: the molecules whose random groups are all
+  absolute; with an OR or AND group the marks stay), `compare_inchi.py`
+  `cage` (134) and `only_rdkit_cage` (44 components whose stored InChI,
+  computed from the model, keeps the bridgeheads), `compare_cip.py`
+  `rdkit_only` (276 units). Every molecule so counted was checked
+  independently: some automorphism of the constitution keeps every other
+  mark and inverts all the dropped ones together, so the dropped marks say
+  nothing in RDKit's and InChI's own model either once they are taken
+  as one cage.
+- `compare_standardize.py` leaves out molecules whose plain round trip
+  already differs, so these now drop out of it: 49,094 CCD molecules
+  compared instead of 49,230, 36,561 salts instead of 36,726. Tautomer
+  ties grow by 11 (CCD; norbornane imides and oxanorbornanes whose
+  tautomer loses the marks that made the bridgeheads mean something, so
+  zchem's tie-break by stereo marks counts fewer). The `self` entries
+  that change between that run and one of `main` are all order
+  dependences `main`'s binary has as well (a titanium citrate, two
+  geldanamycins, a bilin, a tungsten pterin, tautomer enumerations that
+  stop at a limit); which of them a run shows depends on the shuffles, and
+  those shift with the lines left out.
+- A drawn double bond next to such a cage: ZQH, a 2-alkylidene adamantane
+  whose double bond RDKit writes as "either" in its Mol block. With the
+  bridgehead marks gone the double bond has no stereo in zchem's reading
+  (its two ring neighbours are equivalent), so zchem writes it without
+  the flag, and the InChI library reads a cis/trans configuration from
+  the drawing (`compare_molfile.py` `cage_inchi`, 1 in 2D).
+- Read from 3D coordinates, where every bridgehead gets a mark, an achiral
+  cage now gives the same canonical SMILES as the unmarked SMILES: of the
+  20,629 molecules above, the canonical SMILES from the 3D block and from
+  the CCD SMILES differ for 1,074 instead of 1,234 (none newly), the rest
+  being centres the CCD SMILES leaves unspecified and RDKit's embedding
+  sets.
+- `stereoisomers` sets the unmarked bridgeheads of a cage as one element
+  with two settings, and sets them to match where the cage already has a
+  mark (see "Fragmentation and stereoisomers").
 
 ### Dative bonds to metals are assigned until the valence fits
 
@@ -345,11 +442,13 @@ and with the InChI stored for the component (49,613 components, CCD of
 
 | | components |
 | --- | ---: |
-| both match the stored InChI | 46,970 |
-| both give the same InChI, which is not the stored one | 1,859 |
-| only ccd2rdmol matches | 121 |
-| only zchem matches | 17 |
-| all three differ | 16 |
+| both match the stored InChI | 46,863 |
+| both give the same InChI, which is not the stored one | 1,848 |
+| only ccd2rdmol matches, zchem dropped cage bridgehead marks (`only_rd_cage`) | 205 |
+| only ccd2rdmol matches, other reasons | 23 |
+| only zchem matches | 18 |
+| all three differ, zchem dropped cage bridgehead marks (`differ_cage`) | 18 |
+| all three differ, other reasons | 8 |
 | zchem builds it, ccd2rdmol does not sanitize it | 53 |
 | ccd2rdmol sanitizes it, zchem rejects it | 2 |
 | neither builds it | 213 |
@@ -364,12 +463,19 @@ agree with each other but not with the stored InChI, the coordinates and the
 descriptor of the component say different things (stereo present in one and
 not the other, another protonation state, a metal complex).
 
-The 121 where only ccd2rdmol matches:
+Where only ccd2rdmol matches:
 
-- 116 are cage atoms. InChI and RDKit keep every mark the geometry gives a
-  bridgehead of an adamantane or a bicyclo[1.1.1]pentane; zchem drops those
-  whose inversion gives the same molecule (see "Ring stereo is canonicalized
-  exactly"). Reading RDKit's SMILES for these gives zchem's.
+- 205 (`only_rd_cage`) are cage atoms. InChI and RDKit keep every mark the
+  geometry gives a bridgehead of an adamantane, a tropane, a
+  bicyclo[1.1.1]pentane; zchem drops those of an achiral cage that the rest
+  of the molecule does not tell apart (see "Cage bridgeheads"): zchem's
+  InChI is RDKit's of the ccd2rdmol molecule without those marks. Before
+  cages were judged as a whole there were 121 such components (15 of them
+  counted by the same rule, the rest bridgeheads judged one at a time);
+  of the 18 `differ_cage` the same holds with a stored InChI that matches
+  neither. Every one of the 223 was checked as in "Cage bridgeheads".
+  KNM (an adamantylacetamide) moved the other way, to "only zchem": its
+  stored InChI leaves the bridgeheads out too.
 - 5 are fragments such as `CH2` and `NH2`. A component lists all of its
   hydrogens, so zchem reads a carbon with two hydrogens as `[CH2]`. ccd2rdmol
   lets RDKit add hydrogens to any atom that already has one, which turns
@@ -528,7 +634,7 @@ or none for a reason that lies in the sequence rules.
 
 | SMILES of the CCD | molecules | same | different | both unknown | zchem only | RDKit only |
 |---|---|---|---|---|---|---|
-| OpenEye | 49,268 | 86,033 | 31 | 79 | 11 | 0 |
+| OpenEye | 49,268 | 85,757 | 31 | 79 | 11 | 276 |
 | CACTVS | 49,154 | 86,448 | 323 | 2 | 16 | 6 |
 
 The CACTVS set is the stronger test: it marks pseudo-asymmetric centres
@@ -543,12 +649,18 @@ The CACTVS set is the stronger test: it marks pseudo-asymmetric centres
   ring-closure digit, which RDKit reads the other way round (see "Bond
   directions on ring-closure digits").
 
+(The CACTVS row predates "Cage bridgeheads" and was not run again.)
+
 "Both unknown" are marks that mean something to stereo perception but not to
 CIP: phosphorus centres such as `[P@](=O)([O-])`. The multiple bonds of the
 centre itself are not expanded into duplicate atoms (in RDKit and in Centres
 alike), which leaves `=O` and `O-` the same ligand. "zchem only" and "RDKit
 only" are marks one toolkit keeps and the other drops (nitrogen bound to a
-metal, cage atoms; see "Stereocentre counts").
+metal, cage atoms; see "Stereocentre counts"). The 276 "RDKit only" units
+(136 molecules) are bridgeheads of achiral cages whose marks zchem drops
+(see "Cage bridgeheads"): RDKit labels the bridgeheads of a tropane
+`(1R,5S)` whether or not the 3-position is given; zchem keeps the marks,
+and so labels them, only when the rest of the molecule needs them.
 
 Deliberate differences from RDKit:
 
@@ -2407,15 +2519,16 @@ atom order; RDKit draws a random subset past `maxIsomers` and yields in an
 order that depends on the input. Differences, which also show as different
 sets of standard InChI:
 
-- **Cages.** RDKit enumerates both configurations of cage atoms that have
-  only one (1- and 2-substituted adamantanes, 1,3-disubstituted
-  bicyclo[1.1.1]pentanes, bicyclo[2.2.2]octanes), so it reports two or
-  four times as many isomers; zchem's clean-up finds that inverting such a
-  mark gives the same molecule. With more than eight such marks in one
-  cage zchem's clean-up keeps them all (its limit on the joint test, see
-  `stereo.zig`), and the isomers are no longer all distinct: a cubane
-  carboxamide gives 12 (RDKit 24, truly one), a 4-amino spiro
-  adamantane-cyclohexane 8 strings for 5 molecules.
+- **Cages.** RDKit enumerates the bridgeheads of a cage one by one, as if
+  each could be inverted alone, so it reports two to sixteen times as many
+  isomers (norbornane 2, a 1,3-diphenyladamantane-5-carboxamide 16), and
+  many of its strings describe no molecule. zchem sets the bridgeheads of
+  a small cage together (see "Cage bridgeheads"): the cage both ways round,
+  or, where one bridgehead is marked, the others to match. A cubane
+  carboxamide gives one isomer (RDKit 24), a 4-amino spiro
+  adamantane-cyclohexane one (RDKit 8), 5-fluoroadamantan-2-ol two.
+  RDKit's InChI of its extra isomers also differ: InChI treats the
+  bridgeheads as independent centres too.
 - **Pseudo-asymmetric centres and double bonds.** The middle carbon of
   2,3,4-trihydroxyglutaric acid is a centre (r or s) when the ends are R
   and S, and not when they are R and R. RDKit's legacy perception has it
@@ -2435,13 +2548,17 @@ On the 47,490 organic molecules of the CCD (2026-11), with at most 256
 isomers by RDKit's count: BRICS (leaves, `--break`), RECAP (leaves and all
 nodes) agree everywhere; BRICS with every node differs for 3 molecules
 (inositol phosphates, ring stereo written differently, same InChI once the
-dummies are replaced); stereoisomers differ for 124 of 47,482 (122 by
-InChI), all but two of them cages: in 103 RDKit counts more isomers, in
-the others the count agrees and the cage or bridged ring carries marks on
-different atoms; the two left are the cubane and spiro cases above. With
-every centre enumerated 162 of 46,005 differ (155 by InChI), the same
-classes plus 47 pseudo-asymmetric cases where zchem finds more isomers. No
-result depends on the atom order (two shuffles per molecule).
+dummies are replaced). The script gives RDKit the input without the
+bridgehead marks zchem drops on reading (`cage inputs`, 20 of a sample of
+5,000) and counts products that differ only by such marks as `cage` (one
+BRICS fragment of that sample, a 2,3-diazabicyclo[2.2.1]heptene).
+Stereoisomers, on a sample of 5,000 (two shuffles each): 50 differ (45 by
+InChI), all cages where RDKit counts more isomers; with every centre
+enumerated 104 of 4,844 (97 by InChI), the same plus 7 pseudo-asymmetric
+cases where zchem finds more. (Before cages were set as a whole: 22 and
+25 on the same sample. The rest are cages whose impossible combinations
+both toolkits used to count alike: norbornane, tropanes, 2-substituted
+adamantanes.) No result depends on the atom order.
 
 Not implemented: `tryEmbedding`, `onlyStereoGroups`, the `rand` option,
 atropisomers and non-tetrahedral stereo, `BRICSBuild`.
@@ -2820,7 +2937,8 @@ difference for MolFormula, AtomBondCounts, DegreeVector, NetCharge, both
 small-world indices and the Arthor order. The rest differ for a handful of
 molecules, all of them with a stereocentre that the two canonical SMILES
 already disagree on (a bridgehead nitrogen of a cage, a spiro centre
-with two identical rings): CanonicalSmiles
+with two identical rings that zchem rightly keeps, see "Ring stereo is
+canonicalized exactly"): CanonicalSmiles
 3, Mesomer and RedoxPair 2, HetAtomTautomer and Protomer 3, ElementGraph 9
 (5 of them the ammonium text), AnonymousGraph 1, MurckoScaffold 4,
 Regioisomer 7, ExtendedMurcko 27 (the inositols), the v2 hashes 4 and 19 more
@@ -2828,9 +2946,12 @@ whose text carries direction marks. In the partitions the molecules whose
 canonical SMILES differ are left out, and so are those whose RDKit hash
 depends on the atom order (for MurckoScaffold 255 of 8,000 origins, for
 Regioisomer 349): the partitions are then identical for 14 of the 19
-functions, and differ for AnonymousGraph (10 molecules), MurckoScaffold
+functions, and differ for AnonymousGraph (6 molecules), MurckoScaffold
 (10), Regioisomer (11) and the two v2 hashes (9), cage and ring stereo
-again. zchem's hash is the same for every atom order of every molecule
+again. Origins where zchem drops the bridgehead marks of an achiral cage
+from the molecule or one of its variants are left out as well (33, see
+"Cage bridgeheads"), and in the per-function comparison such molecules
+count as `cage` (49 per function). zchem's hash is the same for every atom order of every molecule
 tested. The registration hash: the partitions
 by the three schemes are identical for v1 (the stereo-insensitive, the
 tautomer-insensitive and the full one, with 1,441 variants that carry
@@ -2952,8 +3073,9 @@ in the translation:
 
 | check | result |
 | --- | --- |
-| InChI and InChIKey equal to RDKit's `MolToInchi` of the same SMILES | 47,881 |
+| InChI and InChIKey equal to RDKit's `MolToInchi` of the same SMILES | 47,747 |
 | lone-pair centres with a ring-closure digit (`lonepair`) | 9 |
+| bridgehead marks of achiral cages zchem drops (`cage`, "Cage bridgeheads") | 134 |
 | InChI to molecule to InChI unchanged | 47,869 |
 | not reconstructed by the library, RDKit's round trip gives the same | 21 |
 | different InChI for shuffled atom orders | 0 |
@@ -2974,13 +3096,18 @@ same result for every one of them.
 
 Against the InChI stored in the CCD (45,178 of the organic components store
 a standard InChI): from the OpenEye SMILES, zchem's InChI equals the stored
-one for 42,756 and RDKit's for 42,748 (the 8 sulfonium centres above).
+one for 42,712 and RDKit's for 42,748 (the 8 sulfonium centres above go
+to zchem; 44 components go to RDKit, `only_rdkit_cage`: the stored InChI,
+computed from the model, defines the bridgeheads of an achiral cage that
+zchem drops, see "Cage bridgeheads").
 From the component's own atom table and ideal coordinates (`zchem ccd`,
-then `zchem inchi`), 43,766 match. Of the 1,412 that do not, 4 are
-components `zchem ccd` does not build, and for 1,402 RDKit's InChI of the
+then `zchem inchi`), 43,665 match. Of the 1,513 that do not, 4 are
+components `zchem ccd` does not build, and for 1,503 RDKit's InChI of the
 SMILES zchem built is zchem's InChI: the molecule differs from the stored
 descriptor, not the InChI step (protonation, stereo the descriptor does not
-have, and the cases of "Building from the CCD"). The other 6 (AFI, GVD,
+have, and the cases of "Building from the CCD"; 102 of them differ only in
+the `/t` layer, bridgehead marks of achiral cages read from the model,
+each checked as in "Cage bridgeheads"). The other 6 (AFI, GVD,
 HQP, NHH, S02, VDB) are 4-substituted cyclohexylidenes and
 cyclohexadienylidenes, where a ring carbon and the exocyclic double bond
 are stereogenic only together. RDKit drops both marks when it reads
@@ -3576,13 +3703,14 @@ quantiles 0.003/0.028/0.246 A against RDKit's 0.002/0.169/1.277, 5 above
   dendrimer of several thousand atoms, forty ligands on one atom) get a
   drawing with atoms on top of each other; the clean-up pass stops after a
   fixed amount of work.
-- Cage atoms read from 3D coordinates keep redundant chirality marks. Every
-  bridgehead of an adamantane or quinuclidine derivative has four different
-  neighbours in a geometry that could not be otherwise; the test "does
-  inverting the mark give another molecule" cannot tell this from real
-  stereo. The canonical SMILES of such a molecule read from 3D then differs
-  from the one read from an unmarked SMILES. RDKit has the same problem and
-  keeps a different set of marks.
+- Bridgeheads are only locked together (see "Cage bridgeheads") in small
+  bicycles: rings of up to eight atoms, or two fused rings of up to four.
+  A bicyclo[4.3.1]decane or two fused cyclopentanes are judged mark by
+  mark, so such a ring system read from 3D coordinates can keep redundant
+  marks, and its canonical SMILES can differ from the one read from an
+  unmarked SMILES. Trans-fused rings of five atoms and more, and in/out
+  isomers of large bicycles, exist, so locking them would be wrong; a
+  geometric test would be needed.
 - A chiral centre is written as a wedge only if some single bond at it can
   carry one in the given drawing; with a neighbour drawn on top of another
   the centre is written without stereo. `molfile.WriteOptions.diagnostic`
