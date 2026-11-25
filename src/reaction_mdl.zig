@@ -144,7 +144,7 @@ fn unknownSymbol(a: Allocator, draft: *const Draft, atom: *Atom, info: *AtomInfo
 }
 
 /// Element for a Molfile atom symbol, and the query of the generic ones.
-fn setSymbol(a: Allocator, atom: *Atom, info: *AtomInfo, symbol: []const u8) Allocator.Error!bool {
+pub fn setSymbol(a: Allocator, atom: *Atom, info: *AtomInfo, symbol: []const u8) Allocator.Error!bool {
     const generic = [_]struct { sym: []const u8, smarts: []const u8 }{
         .{ .sym = "A", .smarts = "!#1" },
         .{ .sym = "Q", .smarts = "!#6&!#1" },
@@ -198,7 +198,7 @@ fn setSymbol(a: Allocator, atom: *Atom, info: *AtomInfo, symbol: []const u8) All
 
 /// RDKit's R-group atom: a null query labelled with its number, which is
 /// also its isotope.
-fn setRGroup(info: *AtomInfo, atom: *Atom, label: u32) void {
+pub fn setRGroup(info: *AtomInfo, atom: *Atom, label: u32) void {
     atom.atomic_num = 0;
     atom.isotope = @intCast(@min(label, std.math.maxInt(u16)));
     info.query = "*";
@@ -227,7 +227,7 @@ fn setList(a: Allocator, info: *AtomInfo, atom: *Atom, elements: []const u8, neg
     info.pattern_query = true;
 }
 
-fn bondFromType(info: *BondInfo, bond: *mol_mod.Bond, t: i32) bool {
+pub fn bondFromType(info: *BondInfo, bond: *mol_mod.Bond, t: i32) bool {
     switch (t) {
         0 => bond.order = .zero,
         1 => bond.order = .single,
@@ -918,13 +918,13 @@ fn sectionName(role: rio.Role) []const u8 {
 
 /// Coordinates and wedges for writing: the file's own coordinates, or a
 /// fresh 2D layout; wedges from the chiral tags and atropisomer marks.
-const Drawing = struct {
+pub const Drawing = struct {
     coords: []Coord,
     wedges: []Wedge,
     reversed: []bool,
 };
 
-fn drawing(a: Allocator, t: *const Template, need_coords: bool) Allocator.Error!Drawing {
+pub fn drawing(a: Allocator, t: *const Template, need_coords: bool) Allocator.Error!Drawing {
     const n = t.mol.numAtoms();
     var mol = try t.mol.clone(a);
     var have = mol.coords != null;

@@ -14,6 +14,8 @@ const renum = zchem.reaction_enumerate;
 const rtemplate = zchem.reaction_template;
 const rretro = zchem.reaction_retro;
 const rcanon = zchem.reaction_canon;
+const mrv = zchem.mrv;
+const mrv_reaction = zchem.mrv_reaction;
 
 pub const usage_text =
     \\Usage: zchem rxn COMMAND [options] [FILE]
@@ -56,9 +58,11 @@ pub const usage_text =
     \\
     \\Reactions are read as reaction SMARTS, one per line (the text after the
     \\first blank is a name), unless --from says otherwise:
-    \\  --from smarts|smiles|rxn|rdf|cdxml
+    \\  --from smarts|smiles|rxn|rdf|mrv|cdxml
     \\                  rxn: the input is one RXN block (V2000 or V3000);
     \\                  rdf: an RD file with any number of reactions;
+    \\                  mrv: a Marvin document, one reaction for each of its
+    \\                  MDocument elements that has one;
     \\                  cdxml: a ChemDraw XML document, one reaction per
     \\                  step of its reaction schemes
     \\
@@ -66,12 +70,15 @@ pub const usage_text =
     \\RDKit writes them (see zchem --help).
     \\
     \\Options for convert:
-    \\  --to smarts|smiles|engine|rxn|rxn3000|rdf|rdf3000
+    \\  --to smarts|smiles|engine|rxn|rxn3000|rdf|rdf3000|mrv
     \\                  Output format (default smarts). rxn writes the RXN
     \\                  blocks one after the other; rdf an RD file with one
     \\                  record per reaction and the input line number in a
-    \\                  LINE data field. engine is the SMARTS zchem runs the
-    \\                  reaction from.
+    \\                  LINE data field; mrv one Marvin document with an
+    \\                  MDocument for each reaction (a reaction with a query
+    \\                  Marvin has no word for, such as a bond written `-` in
+    \\                  SMARTS, is reported and left out). engine is the
+    \\                  SMARTS zchem runs the reaction from.
     \\  --separate-agents  Write agents in an agent section of their own
     \\  --no-canonical  Keep the template order instead of sorting
     \\  --remove-unmapped T
@@ -128,7 +135,7 @@ pub const usage_text =
     \\
 ;
 
-const Format = enum { smarts, smiles, rxn, rdf, cdxml };
+const Format = enum { smarts, smiles, rxn, rdf, mrv, cdxml };
 
 const Input = struct {
     from: Format = .smarts,
@@ -211,6 +218,29 @@ const Context = struct {
                 defer if (item.rxn) |*r| r.deinit();
                 try sink.reaction(self, &item);
             },
+            .mrv => {
+                var diag: zchem.json.Diagnostic = .{};
+                var reactions = mrv.parseReactions(self.gpa, text, .{ .sanitize = false, .diagnostic = &diag }) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        self.failures += 1;
+                        try self.stderr.print("zchem rxn: mrv: {s}", .{@errorName(err)});
+                        if (diag.message.len > 0) try self.stderr.print(": {s}", .{diag.message});
+                        try self.stderr.writeByte('\n');
+                        return;
+                    },
+                };
+                defer reactions.deinit(self.gpa);
+                var n: usize = 0;
+                for (reactions.items) |*r| {
+                    n += 1;
+                    var item: Item = .{ .rxn = r.*, .line = n };
+                    // `r` is released with the item.
+                    defer if (item.rxn) |*x| x.deinit();
+                    try sink.reaction(self, &item);
+                }
+                reactions.clearRetainingCapacity();
+            },
             .rdf => {
                 var diag: mdl.Diagnostic = .{};
                 var reader = mdl.RdfReader.init(self.gpa, text, &diag);
@@ -266,7 +296,7 @@ fn nameOf(line: []const u8) []const u8 {
     return std.mem.trim(u8, t[sp..], " \t");
 }
 
-const OutFormat = enum { smarts, smiles, engine, rxn, rxn3000, rdf, rdf3000 };
+const OutFormat = enum { smarts, smiles, engine, rxn, rxn3000, rdf, rdf3000, mrv };
 
 const Transform = struct {
     remove_unmapped: ?f64 = null,
@@ -333,6 +363,22 @@ const Convert = struct {
                 const block = try mdl.writeRxnBlock(gpa, rxn, .{ .separate_agents = self.separate_agents, .v3000 = self.to == .rxn3000 });
                 defer gpa.free(block);
                 try out.writeAll(block);
+            },
+            .mrv => {
+                var buf: std.ArrayList(u8) = .empty;
+                defer buf.deinit(gpa);
+                var message: []const u8 = "";
+                if (!self.started) try buf.appendSlice(gpa, mrv_reaction.header);
+                mrv_reaction.appendDocument(gpa, &buf, rxn, .{ .message = &message }) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        ctx.failures += 1;
+                        try ctx.stderr.print("reaction {d}: cannot write MRV: {s}\n", .{ item.line, message });
+                        return;
+                    },
+                };
+                self.started = true;
+                try out.writeAll(buf.items);
             },
             .rdf, .rdf3000 => {
                 var buf: std.ArrayList(u8) = .empty;
@@ -794,7 +840,7 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         const arg = args[i];
         const value: ?[]const u8 = if (i + 1 < args.len) args[i + 1] else null;
         if (std.mem.eql(u8, arg, "--from")) {
-            input.from = parseFormat(value orelse "") orelse return usage(stderr, "--from needs smarts, smiles, rxn, rdf or cdxml");
+            input.from = parseFormat(value orelse "") orelse return usage(stderr, "--from needs smarts, smiles, rxn, rdf, mrv or cdxml");
             i += 1;
         } else if (std.mem.eql(u8, arg, "--to")) {
             convert.to = std.meta.stringToEnum(OutFormat, value orelse "") orelse return usage(stderr, "unknown --to format");
@@ -898,6 +944,7 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     if (positional.items.len > 0) input.path = positional.items[0];
     if (std.mem.eql(u8, command, "convert")) {
         try ctx.forEachReaction(input, &convert);
+        if (convert.to == .mrv and convert.started) try stdout.writeAll(mrv_reaction.footer ++ "\n");
     } else if (std.mem.eql(u8, command, "reacting-atoms")) {
         try ctx.forEachReaction(input, &reacting);
     } else if (std.mem.eql(u8, command, "roles")) {

@@ -353,8 +353,11 @@ RDKit equivalent: `Chem.MolToInchi`, `Chem.MolToInchiKey`,
   Centres ChemDraw marks only with their CIP label (no wedge drawn) get the
   configuration that label says. `zchem rxn convert --from cdxml` reads the
   reactions of the document, one per step of its reaction schemes.
-- **Marvin documents** (`mrv`) are read and written; the writer makes one
-  document per molecule, and draws a molecule without coordinates.
+- **Marvin documents** (`mrv`) are read and written; a file of several
+  molecules is one `cml` element with an `MDocument` for each (the reader
+  gives one molecule for each document), and a molecule without coordinates
+  is drawn first. Reactions are Marvin documents too: `zchem rxn convert
+  --from mrv --to smarts` reads them, `--to mrv` writes them.
 - **Sequences** read peptides and nucleic acids as molecules and write them
   back: `seq` (one letter per residue), `fasta` and `helm` (simple
   polymers only). `--flavor N` picks the alphabet: 0 protein (the default),
@@ -453,7 +456,7 @@ RDKit equivalent: `Chem.MolsFromCDXMLFile`, `MolFromMrvBlock`, `MolToMrvBlock`,
 | Marvin (MRV) | yes | yes | `mrv.parse`, `mrv.write` | `mrv` |
 | Peptide and nucleic acid sequences, FASTA, HELM | yes | yes | `sequence.fromSequence`, `fromFasta`, `fromHelm`, `toSequence`, `toFasta`, `toHelm` | `seq`, `fasta`, `helm` |
 | CCD components (wwPDB) | yes | no | `ccd` | `ccd` |
-| Reactions (RXN, RD file, reaction SMILES; CDXML read only) | yes | yes | `reaction_io`, `reaction_mdl`, `cdxml.parseReactions` | `rxn convert` |
+| Reactions (RXN, RD file, reaction SMILES, Marvin; CDXML read only) | yes | yes | `reaction_io`, `reaction_mdl`, `mrv.parseReaction`, `mrv_reaction`, `cdxml.parseReactions` | `rxn convert` |
 
 Reactions are covered in
 [fragmentation and enumeration](fragmentation-and-enumeration.md#reactions).

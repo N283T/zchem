@@ -133,6 +133,7 @@ pub const sequence = @import("sequence.zig");
 pub const xml = @import("xml.zig");
 pub const cdxml = @import("cdxml.zig");
 pub const mrv = @import("mrv.zig");
+pub const mrv_reaction = @import("mrv_reaction.zig");
 /// Torsion fingerprints and TFD (`TorsionFingerprints.py`).
 pub const tfd = @import("tfd.zig");
 /// Conformer ensembles: RMSD and TFD matrices, clustering, Boltzmann

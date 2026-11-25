@@ -41,6 +41,36 @@ reads, compared with RDKit's own round trip):
 Columns: same, differ (must be 0), z_fail (zchem could not read or write
 it: must be 0), rd_fail (RDKit cannot read zchem's output: must be 0).
 
+Part mrv (Marvin reactions, `zchem rxn convert --from|--to mrv`):
+
+    files_smarts  RDKit's MarvinParse test files that hold a reaction (the
+                  inputs and RDKit's own expected outputs), read by zchem,
+                  written as SMARTS, read by RDKit, against RDKit's reading
+                  of the file through its own SMARTS; `sgroup` counts the
+                  files with a contracted superatom S-group, which zchem
+                  does not read (it must fail cleanly)
+    files_smiles  the same through reaction SMILES (compared as RDKit's
+                  ReactionToSmiles, the parentheses RDKit writes around
+                  agents left out)
+    files_mrv     the files read and written by zchem and read by RDKit;
+                  `text` counts documents identical to RDKit's
+                  ReactionToMrvBlock of its own reading (the others have
+                  data S-groups, which zchem does not write)
+    rd_smarts_smarts, rd_smiles_smarts, rd_rxn_smarts
+                  reactions from reaction SMARTS (those RDKit can write),
+                  SMILES and RXN files, written by RDKit as Marvin
+                  documents, read by zchem and written as SMARTS
+    z_smarts, z_smiles, z_rxn
+                  the same reactions written by zchem; `text` counts
+                  documents identical to RDKit's, `text_differs` the others
+                  (RDKit reads them as the same reaction), `refused`
+                  reactions zchem and RDKit both cannot write (a query
+                  Marvin has no word for); `z_wrote` and `z_refused` must
+                  be 0
+
+differ, z_fail, rd_fail, z_wrote and z_refused must stay at 0 in this part;
+see "Marvin reactions" in docs/rdkit-differences.md for the text differences.
+
 Part utils: RemoveUnmappedReactantTemplates, RemoveUnmappedProduct-
 Templates, RemoveAgentTemplates, SanitizeRxn (SMARTS collection and test
 files), GetReactingAtoms, IsMoleculeReactant/Product, HasReactionSubstruct-
@@ -179,7 +209,9 @@ def atom_label(atom) -> str:
 
 
 def bond_label(bond) -> str:
-    return bond.GetSmarts().replace("/", "-").replace("\\", "-")
+    label = bond.GetSmarts().replace("/", "-").replace("\\", "-")
+    # The unwritten SMARTS bond and `-,:` match the same bonds.
+    return "" if label == "-,:" else label
 
 
 def template_key(mol) -> tuple:
@@ -448,6 +480,236 @@ def io_blocks(
             f"{label}: {R.ReactionToSmarts(ref)} -> {R.ReactionToSmarts(back)}",
         )
     return tally
+
+
+MRV_DATA = "Code/GraphMol/MarvinParse/test_data"
+MRV_HEAD = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<cml xmlns="http://www.chemaxon.com" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+    'xsi:schemaLocation="http://www.chemaxon.com http://www.chemaxon.com/marvin/schema/mrvSchema_20_20_0.xsd">'
+)
+
+
+def rdkit_mrv_files(rdkit_src: Path | None) -> list[tuple[str, str]]:
+    """The Marvin files of RDKit's tests that hold a reaction."""
+    if rdkit_src is None:
+        return []
+    tag = "Release_" + "_".join(cr.rdBase.rdkitVersion.split(".")[:3])
+    res = subprocess.run(
+        ["git", "-C", str(rdkit_src), "show", f"{tag}:{MRV_DATA}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    names = [n for n in res.stdout.split() if n.endswith(".mrv")] if res.returncode == 0 else []
+    out = []
+    for n in names:
+        text = cr.read_source(rdkit_src, f"{MRV_DATA}/{n}")
+        if "<reaction" in text:
+            out.append((n, text))
+    return out
+
+
+def mrv_documents(text: str) -> list[str]:
+    return re.findall(r"<MDocument>.*?</MDocument>", text, re.S)
+
+
+def mrv_wrap(blocks: list[str]) -> str:
+    """One Marvin file with the MDocument of every block."""
+    return MRV_HEAD + "".join(d for b in blocks for d in mrv_documents(b)[:1]) + "</cml>"
+
+
+def rd_read_mrv(text: str):
+    try:
+        return R.ReactionFromMrvBlock(text)
+    except Exception:
+        return None
+
+
+def rd_write_mrv(rxn) -> str | None:
+    try:
+        return R.ReactionToMrvBlock(rxn)
+    except Exception:
+        return None
+
+
+def unwrap_agents(smi: str) -> str:
+    """Reaction SMILES with the parentheses RDKit writes around agents that
+    have several fragments taken off (RDKit cannot read them back, and reads
+    the agents as one molecule split into fragments)."""
+    parts = re.split(r"(?<!-)>", smi)
+    if len(parts) != 3:
+        return smi
+    agents = parts[1]
+    out = []
+    depth = 0
+    wrapped: list[bool] = []
+    for i, c in enumerate(agents):
+        if c == "(":
+            wrapped.append(depth == 0 and (i == 0 or agents[i - 1] == "."))
+            depth += 1
+            if wrapped[-1]:
+                continue
+        elif c == ")":
+            depth -= 1
+            if wrapped.pop():
+                continue
+        out.append(c)
+    return ">".join([parts[0], "".join(out), parts[2]])
+
+
+def mrv_read_tally(args, eq: Equivalence, name: str, blocks: list[str], labels: list[str], tmp: Path) -> list[Tally]:
+    """zchem reads Marvin documents and writes SMARTS and SMILES; RDKit reads
+    them back. Documents are given to zchem one at a time. The reference is
+    RDKit's own reading, through its own SMARTS or SMILES text where that
+    makes plain bonds and atoms the queries the text reads as."""
+    smarts = Tally(f"{name}_smarts")
+    smiles = Tally(f"{name}_smiles")
+    for block, label in zip(blocks, labels):
+        ref = rd_read_mrv(block)
+        if ref is None:
+            continue
+        if 'role="SuperatomSgroup"' in block:
+            # S-groups (contracted superatoms) are not read.
+            res = zchem_rxn(args.zchem, ["convert", "--from", "mrv", "--to", "smarts"], block, tmp)
+            smarts.add("sgroup" if res.returncode != 0 else "differ", f"{label}: S-group read")
+            smiles.add("sgroup")
+            continue
+        for tally, to in ((smarts, "smarts"), (smiles, "smiles")):
+            res = zchem_rxn(args.zchem, ["convert", "--from", "mrv", "--to", to], block, tmp)
+            out = res.stdout.rstrip("\n")
+            if res.returncode != 0 or not out:
+                tally.add("z_fail", f"{label}: {res.stderr.strip()[:120]}")
+                continue
+            try:
+                back = R.ReactionFromSmarts(out, useSmiles=True) if to == "smiles" else R.ReactionFromSmarts(out)
+            except Exception:
+                back = None
+            if back is None:
+                tally.add("rd_fail", f"{label}: {out[:100]}")
+            elif to == "smiles":
+                want = R.ReactionToSmiles(R.ReactionFromSmarts(unwrap_agents(R.ReactionToSmiles(ref)), useSmiles=True))
+                if R.ReactionToSmiles(back) == want:
+                    tally.add("same")
+                else:
+                    tally.add("differ", f"{label}: {want} / {R.ReactionToSmiles(back)}")
+            elif eq.same(R.ReactionFromSmarts(unwrap_agents(R.ReactionToSmarts(ref))), back):
+                tally.add("same")
+            else:
+                tally.add("differ", f"{label}: {R.ReactionToSmarts(ref)[:100]} -> {R.ReactionToSmarts(back)[:100]}")
+    return [smarts, smiles]
+
+
+def mrv_write_tally(
+    args, eq: Equivalence, name: str, inputs: list[tuple[str, object]], origin: str, tmp: Path
+) -> Tally:
+    """zchem writes the reactions as one Marvin file (inputs read from SMARTS
+    or SMILES lines, or the records of an RD file); every document is
+    compared with RDKit's own."""
+    tally = Tally(name)
+    texts = [t for t, _ in inputs]
+    if origin == "rdf":
+        res = zchem_rxn(args.zchem, ["convert", "--from", "rdf", "--to", "mrv"], make_rdf(texts), tmp)
+    else:
+        res = zchem_rxn(
+            args.zchem,
+            ["convert", "--from", origin, "--to", "mrv"],
+            "".join(t + "\n" for t in texts),
+            tmp,
+        )
+    refused = {int(m) for m in re.findall(r"^reaction (\d+): cannot write MRV", res.stderr, re.M)}
+    docs = mrv_documents(res.stdout)
+    keep = [i for i in range(1, len(texts) + 1) if i not in refused]
+    if len(docs) != len(keep):
+        tally.add("z_fail", f"{len(docs)} documents for {len(keep)} reactions: {res.stderr.strip()[:200]}")
+        return tally
+    zdoc = dict(zip(keep, docs))
+    for i, (label, rxn) in enumerate(inputs, 1):
+        rd_text = rd_write_mrv(rxn)
+        if rd_text is None:
+            if i in refused:
+                tally.add("refused")
+            else:
+                tally.add("z_wrote", label)
+            continue
+        if i in refused:
+            tally.add("z_refused", label)
+            continue
+        rd_doc = mrv_documents(rd_text)[0]
+        if zdoc[i] == rd_doc:
+            tally.add("text")
+            tally.add("same")
+            continue
+        back = rd_read_mrv(MRV_HEAD + zdoc[i] + "</cml>")
+        if back is None:
+            tally.add("rd_fail", label)
+        elif eq.same(rd_read_mrv(rd_text), back):
+            tally.add("same")
+            k = next((j for j, (x, y) in enumerate(zip(rd_doc, zdoc[i])) if x != y), min(len(rd_doc), len(zdoc[i])))
+            tally.add(
+                "text_differs",
+                f"{label[:80]}\n      rdkit: ...{rd_doc[max(0, k - 60) : k + 80]}\n      zchem: ...{zdoc[i][max(0, k - 60) : k + 80]}",
+            )
+        else:
+            tally.add("differ", label)
+    return tally
+
+
+def part_mrv(args, eq: Equivalence, smarts_list, smiles_list, rxn_blocks, mrv_files, tmp: Path) -> list[Tally]:
+    tallies = []
+    names = [n for n, _ in mrv_files]
+    blocks = [t for _, t in mrv_files]
+    if mrv_files:
+        tallies += mrv_read_tally(args, eq, "files", blocks, names, tmp)
+        # zchem reads and writes the files; the document is compared with
+        # RDKit's own reading and writing.
+        t = Tally("files_mrv")
+        for name, block in mrv_files:
+            ref = rd_read_mrv(block)
+            if ref is None:
+                continue
+            if 'role="SuperatomSgroup"' in block:
+                t.add("sgroup")
+                continue
+            res = zchem_rxn(args.zchem, ["convert", "--from", "mrv", "--to", "mrv"], block, tmp)
+            docs = mrv_documents(res.stdout)
+            if res.returncode != 0 or not docs:
+                t.add("z_fail", f"{name}: {res.stderr.strip()[:120]}")
+                continue
+            rd_text = rd_write_mrv(ref)
+            if rd_text is not None and mrv_documents(rd_text)[0] == docs[0]:
+                t.add("text")
+            back = rd_read_mrv(MRV_HEAD + docs[0] + "</cml>")
+            if back is None:
+                t.add("rd_fail", name)
+            elif eq.same(ref, back):
+                t.add("same")
+            else:
+                t.add("differ", name)
+        tallies.append(t)
+    groups = [
+        ("smarts", smarts_list, "smarts", lambda s: R.ReactionFromSmarts(s)),
+        ("smiles", smiles_list, "smiles", lambda s: R.ReactionFromSmarts(s, useSmiles=True)),
+        ("rxn", rxn_blocks, "rdf", lambda s: R.ReactionFromRxnBlock(s)),
+    ]
+    for name, texts, origin, make in groups:
+        inputs = []
+        for t in texts:
+            try:
+                r = make(t)
+            except Exception:
+                r = None
+            if r is not None:
+                inputs.append((t, r))
+        if not inputs:
+            continue
+        # RDKit writes; zchem reads (the documents RDKit can write).
+        written = [(rd_write_mrv(r), t) for t, r in inputs]
+        written = [(w, t) for w, t in written if w is not None]
+        tallies += mrv_read_tally(args, eq, f"rd_{name}", [w for w, _ in written], [t for _, t in written], tmp)[:1]
+        # zchem writes.
+        tallies.append(mrv_write_tally(args, eq, f"z_{name}", inputs, origin, tmp))
+    return tallies
 
 
 def part_io(
@@ -1256,8 +1518,8 @@ def main() -> int:
     parser.add_argument("--rdkit-src", type=Path, default=None)
     parser.add_argument(
         "--parts",
-        default="io,utils,fp,enum,run",
-        help="comma-separated: io, utils, fp, enum, run",
+        default="io,utils,fp,enum,run,mrv",
+        help="comma-separated: io, utils, fp, enum, run, mrv",
     )
     parser.add_argument("--enum-size", type=int, default=12, help="building blocks per list")
     parser.add_argument(
@@ -1299,6 +1561,17 @@ def main() -> int:
                     for e in t.examples:
                         print("   ", e)
                 ok = ok and t.c["differ"] == 0 and t.c["z_fail"] == 0 and t.c["rd_fail"] == 0
+        if "mrv" in parts:
+            mrv_files = rdkit_mrv_files(args.rdkit_src)
+            rxn_blocks = [text for _, text in files]
+            for t in part_mrv(args, eq, [s for _, s in reactions], smiles_list, rxn_blocks, mrv_files, tmp):
+                print(
+                    t.line(["same", "differ", "z_fail", "rd_fail", "text", "refused", "z_wrote", "z_refused", "sgroup"])
+                )
+                if not args.brief:
+                    for e in t.examples:
+                        print("   ", e)
+                ok = ok and all(t.c[c] == 0 for c in ("differ", "z_fail", "rd_fail", "z_wrote", "z_refused"))
         if "fp" in parts:
             for t in part_fp(args, [s for _, s in reactions], smiles_list, files, tmp):
                 print(t.line(["same", "differ", "rd_error"]))

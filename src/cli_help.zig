@@ -271,7 +271,7 @@ pub const commands = [_]Entry{
         \\                  seq, fasta or helm (peptide and nucleic acid
         \\                  sequences). Default: from the extension of FILE, else smi
         \\  --out FORMAT    Output format, as for --in (cdxml is read only; mrv
-        \\                  writes one document per molecule; seq, fasta and helm
+        \\                  writes one file with a document per molecule; seq, fasta and helm
         \\                  need molecules read from those). Default: from the
         \\                  extension of the output file, else smi
         \\  --flavor N      Alphabet of seq and fasta: 0 protein, 1 protein with

@@ -224,9 +224,20 @@ and excerpts); read the diff afterwards.
   reaction per scheme step, `zchem rxn convert --from cdxml`), Marvin MRV
   (read, write) and peptide/nucleic acid sequences, FASTA and HELM (read
   and write; the residue of each atom is a side table, `sequence.AtomInfo`);
-  `zchem convert --in cdxml|mrv|seq|fasta|helm`, `--out mrv|seq|fasta|helm`;
+  `zchem convert --in cdxml|mrv|seq|fasta|helm`, `--out mrv|seq|fasta|helm`
+  (`--out mrv` writes one `cml` with an `MDocument` per molecule:
+  `mrv.header`, `writeDocument`, `footer`);
   `scripts/compare_more_formats.py` (`--only cdxml,mrv,seq`) compares them
   with RDKit (CDXML: molecules and reactions), see `docs/rdkit-differences.md`
+- `src/mrv_reaction.zig` — Marvin reactions: `mrv.parseReaction` /
+  `parseReactions` / `isReaction` read a `ChemicalReaction` of origin `mdl`
+  (templates as for an RXN file; `Details` carries `*`, R groups, query
+  bonds and wedges out of `buildMolecule`), `writeReaction` /
+  `appendDocument` write RDKit's `ReactionToMrvBlock` (ids counted through
+  the reaction, plus signs and arrow placed as `MarvinWriter.cpp` does,
+  numbers as `%g`; query atoms and bonds Marvin has no word for are
+  refused); `zchem rxn convert --from|--to mrv`; the `mrv` part of
+  `scripts/compare_reaction_extras.py` compares them with RDKit
 - `src/xyz.zig`, `src/mol2.zig`, `src/pdb.zig` — XYZ (frames; bonds from
   `determine_bonds`), Tripos Mol2 and PDB small-molecule readers and
   writers; each has a `Reader` for files with several records and is
