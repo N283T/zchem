@@ -3,7 +3,9 @@
 //! Follows the OpenSMILES grammar with the extensions RDKit accepts that show
 //! up in real data: dative bonds (`->`, `<-`), `%(nnn)` ring closures and the
 //! `@TH1`/`@TH2` spellings of tetrahedral chirality. `~` is a zero-order
-//! bond, which is what RDKit writes for one.
+//! bond, which is what RDKit writes for one. Square planar, trigonal
+//! bipyramidal and octahedral classes (`@SP1`, `@TB12`, `@OH30`) are read
+//! into `Atom.nontet` (`nontetrahedral.zig`); `@AL` is not supported.
 //!
 //! `parseRaw` only builds the graph as written. Chemistry perception
 //! (valence, aromaticity, stereo clean-up) is layered on top by
@@ -14,6 +16,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const allene = @import("allene.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 
 const Mol = mol_mod.Mol;
 const Atom = mol_mod.Atom;
@@ -72,6 +75,10 @@ const ChiralSlots = struct {
     list: std.ArrayList(i64) = .empty,
     /// Ring-closure digits written on the atom, opening or closing.
     ring_digits: u32 = 0,
+    /// Whether an atom precedes it in the SMILES (it does not start the
+    /// string or a dot-separated part): the empty places of a
+    /// non-tetrahedral centre follow that atom, or come first otherwise.
+    has_prev: bool = false,
 };
 
 /// Marks the implicit hydrogen / lone pair position in a chiral atom's
@@ -274,7 +281,7 @@ const Parser = struct {
             // taken as the last neighbour instead, as RDKit does, which only
             // differs when the atom starts the SMILES.
             if (atom.explicit_hs > 0) try slots.append(self.allocator, slot_implicit);
-            try self.chiral_slots.put(self.allocator, idx, .{ .list = slots });
+            try self.chiral_slots.put(self.allocator, idx, .{ .list = slots, .has_prev = self.prev != null });
         }
         self.prev = idx;
     }
@@ -314,6 +321,16 @@ const Parser = struct {
         atom.is_aromatic = std.ascii.isLower(c);
         self.pos += 1;
         try self.attachAtom(atom, false);
+    }
+
+    /// The non-tetrahedral class written at the current position, if any.
+    fn nonTetShape(self: *const Parser) ?nontetrahedral.Shape {
+        const c1 = self.peek() orelse return null;
+        const c2 = self.peekAt(1) orelse return null;
+        if (c1 == 'S' and c2 == 'P') return .square_planar;
+        if (c1 == 'T' and c2 == 'B') return .trigonal_bipyramidal;
+        if (c1 == 'O' and c2 == 'H') return .octahedral;
+        return null;
     }
 
     fn number(self: *Parser, max_digits: usize) ?u32 {
@@ -404,9 +421,23 @@ const Parser = struct {
                     2 => .cw,
                     else => return self.fail(self.pos, "expected @TH1 or @TH2"),
                 };
+            } else if (self.nonTetShape()) |shape| {
+                // `@SP1`, `@TB12`, `@OH30`. Without a number (or with 0)
+                // the mark says nothing about the arrangement and is
+                // dropped (RDKit keeps such a mark as "unknown").
+                self.pos += 2;
+                atom.chiral_tag = .none;
+                const n_pos = self.pos;
+                const n = self.number(2) orelse 0;
+                if (n > nontetrahedral.maxPermutation(shape)) return self.fail(n_pos, "invalid chiral permutation number");
+                if (n == 0) {
+                    chiral = false;
+                } else {
+                    atom.nontet = .{ .shape = shape, .perm = @intCast(n) };
+                }
             } else if (self.peek()) |c2| {
                 if (std.ascii.isUpper(c2) and c2 != 'H') {
-                    return self.unsupported(self.pos, "non-tetrahedral chirality classes are not supported yet");
+                    return self.unsupported(self.pos, "allene chirality class (@AL) is not supported");
                 }
             }
         }
@@ -522,6 +553,10 @@ const Parser = struct {
             const atom = &self.mol.atoms.items[idx];
             const bonds = self.mol.bondsOf(idx);
 
+            if (atom.nontet.shape != .none) {
+                atom.nontet = nonTetFromSmilesOrder(self.mol, idx, slots, entry.value_ptr.has_prev);
+                continue;
+            }
             const has_h = std.mem.indexOfScalar(i64, slots, slot_implicit) != null;
             const n_real = slots.len - @intFromBool(has_h);
             std.debug.assert(n_real == bonds.len);
@@ -589,6 +624,43 @@ const Parser = struct {
         return true;
     }
 };
+
+/// A non-tetrahedral mark read for the neighbours in SMILES order
+/// (`slots`), re-expressed for the atom's bond list. As in RDKit
+/// (`AdjustAtomChiralityFlags`), the empty places (hydrogens, missing
+/// ligands) are taken right after the preceding atom, or first when no atom
+/// precedes; a centre with more neighbours than places loses its mark.
+fn nonTetFromSmilesOrder(mol: *const Mol, idx: AtomIdx, slots: []const i64, has_prev: bool) mol_mod.NonTetStereo {
+    const s = mol.atoms.items[idx].nontet;
+    var storage_buf: [6]i64 = undefined;
+    const storage = nontetrahedral.storageKeys(mol, idx, &storage_buf) orelse return .none;
+    var written: [6]i64 = undefined;
+    var n: usize = 0;
+    const n_empty = storage.len - mol.degree(idx);
+    var placed = false;
+    for (slots) |slot| {
+        if (slot == slot_implicit) continue;
+        if (!placed and (!has_prev or n == 1)) {
+            for (0..n_empty) |_| {
+                written[n] = nontetrahedral.empty;
+                n += 1;
+            }
+            placed = true;
+        }
+        written[n] = slot;
+        n += 1;
+    }
+    if (!placed) {
+        for (0..n_empty) |_| {
+            written[n] = nontetrahedral.empty;
+            n += 1;
+        }
+    }
+    std.debug.assert(n == storage.len);
+    const p = nontetrahedral.reorder(s.shape, s.perm, written[0..n], storage);
+    if (p == 0) return .none;
+    return .{ .shape = s.shape, .perm = @intCast(nontetrahedral.minOverTies(s.shape, p, storage)) };
+}
 
 /// Builds the molecular graph exactly as written, without any perception.
 pub fn parseRaw(allocator: Allocator, smiles: []const u8, diag: ?*Diagnostic) ParseError!Mol {

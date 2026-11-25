@@ -26,6 +26,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const query = @import("query.zig");
 const smarts = @import("smarts.zig");
 const query_adjust = @import("query_adjust.zig");
@@ -338,6 +339,7 @@ pub fn applyMatches(mol: *Mol, defs: []const Definition, matches: []const Match)
         // a chiral tag has nothing left to describe. (RDKit keeps the tag,
         // and its writer then leaves out the hydrogens of the dummy.)
         a.chiral_tag = .none;
+        a.nontet = .none;
         a.implicit_hs = 0;
         a.no_implicit = true;
         try mol.setAtomLabel(connect, defs[m.definition].label);
@@ -389,6 +391,7 @@ fn removeAtoms(mol: *Mol, remove: []const bool) Allocator.Error!void {
     }
     // The dummy of a condensed group keeps its atom's place.
     atrop.carryMarks(mol, &out, map, &.{});
+    nontetrahedral.carryMarks(mol, &out, map, &.{});
     if (mol.coords) |coords| {
         const kept = try allocator.alloc(mol_mod.Coord, out.numAtoms());
         for (coords, 0..) |c, i| {

@@ -13,7 +13,7 @@ section of the [README](../../README.md#validation) and
 |---|---|
 | [Getting started](getting-started.md) | build, first commands, use zchem as a Zig dependency |
 | [Reading and writing molecules](reading-and-writing.md) | SMILES, CXSMILES, Mol/SD, XYZ, Mol2, PDB, JSON, CDXML, Marvin, sequences, SELFIES, DeepSMILES, InChI, `convert` |
-| [Canonical SMILES and stereo](canonical-smiles-and-stereo.md) | canonical and random SMILES, CIP labels, enhanced stereo groups, allenes and atropisomers, aromaticity models, SMILES dialects |
+| [Canonical SMILES and stereo](canonical-smiles-and-stereo.md) | canonical and random SMILES, CIP labels, enhanced stereo groups, allenes and atropisomers, square planar and octahedral centres, aromaticity models, SMILES dialects |
 | [Substructure search](substructure-search.md) | SMARTS, molecules and query Mol blocks as queries, query adjustment, tautomer queries, MCS and RASCAL, filter catalogs, features, substructure libraries, graph utilities |
 | [Descriptors](descriptors.md) | basic, RDKit's 217, mordred 2D and 3D, 3D shape descriptors and vectors, surface area and volume, rules, QED, SA score |
 | [Property models](property-models.md) | NP-likeness, ESOL solubility, complexity, ligand efficiency, Pfizer and GSK rules |

@@ -400,6 +400,7 @@ pub fn flatten(allocator: Allocator, mol: *const Mol, params: Params) Error!Mol 
     errdefer res.deinit();
     for (res.atoms.items) |*atom| {
         if (params.flatten_isotopes) atom.isotope = 0;
+        if (params.flatten_chirality) atom.nontet = .none;
         if (params.flatten_chirality and atom.chiral_tag != .none) {
             atom.chiral_tag = .none;
             const z = atom.atomic_num;

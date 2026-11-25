@@ -1137,7 +1137,10 @@ const ProductBuilder = struct {
                     // The copies of `cur` each get their own copy of `nbr`.
                     const copies = try a.dupe(AtomIdx, mapping.react_prod[cur].items);
                     for (copies) |p_cur| {
-                        const p_new = try self.product.addAtom(reactant.atoms.items[nbr]);
+                        var copy = reactant.atoms.items[nbr];
+                        // Its bond list is rebuilt in another order.
+                        copy.nontet = .none;
+                        const p_new = try self.product.addAtom(copy);
                         try mapping.link(a, nbr, p_new);
                         if (orig.begin == cur) {
                             try self.addBondLike(orig, p_cur, p_new);

@@ -1040,6 +1040,7 @@ pub fn determineConnectivity(allocator: Allocator, m: *Mol, options: ConnectOpti
         atom.no_implicit = true;
         atom.explicit_hs = 0;
         atom.chiral_tag = .none;
+        atom.nontet = .none;
         atom.explicit_valence = -1;
         atom.implicit_hs = -1;
         _ = try out.addAtom(atom);

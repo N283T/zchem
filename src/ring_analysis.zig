@@ -302,6 +302,7 @@ pub fn systemSmiles(allocator: Allocator, mol: *Mol, system: RingSystem, options
             a.no_implicit = false;
             a.explicit_hs = 0;
             a.chiral_tag = .none;
+            a.nontet = .none;
         }
     }
     var piece = try scaffold.withoutAtoms(allocator, &work, remove);

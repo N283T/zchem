@@ -947,6 +947,7 @@ const Permuted = struct {
         for (order) |old| {
             var a = mol.atoms.items[old];
             a.chiral_tag = .none;
+            a.nontet = .none;
             _ = try perm.addAtom(a);
         }
         const bond_order = try allocator.alloc(BondIdx, mol.numBonds());

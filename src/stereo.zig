@@ -27,6 +27,7 @@ const aromaticity = @import("aromaticity.zig");
 const allene = @import("allene.zig");
 const atrop = @import("atrop.zig");
 const cage_locks = @import("cage_locks.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -486,6 +487,9 @@ pub fn cleanupWith(allocator: Allocator, mol: *Mol, options: CleanupOptions) All
 }
 
 fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Allocator.Error!void {
+    // Non-tetrahedral marks stay unless the coordination rules them out
+    // (RDKit's `cleanupChirality`); see `nontetrahedral.zig`.
+    nontetrahedral.dropInvalid(mol);
     var any = false;
     for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
     for (mol.bonds.items) |b| any = any or b.stereo != .none or b.atrop != .none;

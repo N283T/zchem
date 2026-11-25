@@ -16,6 +16,7 @@ const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
 const allene = @import("allene.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -400,6 +401,12 @@ fn inThreeRing(mol: *const Mol, atom: AtomIdx) bool {
 /// RDKit skips every three-coordinate atom except S and Se here, so that a
 /// phosphine is chiral when read from a wedged 2D drawing but not from 3D
 /// coordinates; zchem reads P and As from both.
+///
+/// Before that, as in RDKit's `assignChiralTypesFrom3D`, an atom from
+/// phosphorus on with three to six neighbours (at most six with hydrogens)
+/// gets a non-tetrahedral mark when two of its neighbours are on opposite
+/// sides (`nontetrahedral.fromPositions`): T-shapes, see-saws, square
+/// planar, trigonal bipyramidal, square pyramidal and octahedral centres.
 pub fn assignChiralTagsFrom3D(mol: *Mol, wedges: ?[]const Wedge) void {
     // Below this volume (in cubic angstroms) the atom is treated as planar.
     const zero_volume_tol = 0.1;
@@ -410,6 +417,7 @@ pub fn assignChiralTagsFrom3D(mol: *Mol, wedges: ?[]const Wedge) void {
     for (mol.atoms.items, 0..) |*a, i| {
         const atom: AtomIdx = @intCast(i);
         a.chiral_tag = .none;
+        a.nontet = .none;
         const bonds = mol.bondsOf(atom);
         const total = bonds.len + a.totalHs();
         if (bonds.len == 2) {
@@ -419,6 +427,15 @@ pub fn assignChiralTagsFrom3D(mol: *Mol, wedges: ?[]const Wedge) void {
             }
             a.chiral_tag = allene.tagFromPositions(axis, coords) orelse .none;
             continue;
+        }
+        if (bonds.len >= 3 and total <= 6 and nonzeroDegree(mol, atom) >= 3) {
+            const wavy = if (wedges) |w| hasWavyBond(mol, w, atom) else false;
+            if (!wavy) {
+                if (nontetrahedral.fromPositions(mol, coords, atom)) |s| {
+                    a.nontet = s;
+                    continue;
+                }
+            }
         }
         if (bonds.len < 3 or total > 4) continue;
         if (a.atomic_num == 7 and total == 3 and !inThreeRing(mol, atom)) continue;
@@ -455,6 +472,14 @@ pub fn assignChiralTagsFrom3D(mol: *Mol, wedges: ?[]const Wedge) void {
             a.chiral_tag = .cw;
         }
     }
+}
+
+/// Number of bonds of `atom` other than zero-order ones (RDKit's
+/// `getAtomNonzeroDegree`).
+fn nonzeroDegree(mol: *const Mol, atom: AtomIdx) usize {
+    var n: usize = 0;
+    for (mol.bondsOf(atom)) |bi| n += @intFromBool(mol.bonds.items[bi].order != .zero);
+    return n;
 }
 
 /// Whether `atom` has the right coordination for one end of an

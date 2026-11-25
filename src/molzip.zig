@@ -41,6 +41,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const valence = @import("valence.zig");
 
 const Mol = mol_mod.Mol;
@@ -360,6 +361,7 @@ fn compact(allocator: Allocator, w: *Mol, doomed: []const bool) Error!Mol {
     // `applyPair` put each partner in the place of its dummy, so the marks
     // of `w` hold; expressed again on the sorted lists.
     atrop.carryMarks(w, &out, new_atom, &.{});
+    nontetrahedral.carryMarks(w, &out, new_atom, &.{});
     valence.update(&out, false, null) catch {};
     return out;
 }

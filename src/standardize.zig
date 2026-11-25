@@ -42,6 +42,7 @@ const element = @import("element.zig");
 const canon = @import("canon.zig");
 const hydrogens = @import("hydrogens.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 const query_mod = @import("query.zig");
 const reaction = @import("reaction.zig");
 const sanitize_mod = @import("sanitize.zig");
@@ -260,6 +261,7 @@ fn removeBonds(allocator: Allocator, mol: *Mol, remove: []const bool) Allocator.
     // An atropisomer end that loses its reference turns to the other
     // substituent.
     atrop.carryMarks(mol, &out, null, &.{});
+    nontetrahedral.carryMarks(mol, &out, null, &.{});
     std.mem.swap(std.ArrayList(mol_mod.StereoGroup), &out.stereo_groups, &mol.stereo_groups);
     mol.deinit();
     mol.* = out;
@@ -710,7 +712,10 @@ pub fn chargeParent(uncharger: *const Uncharger, allocator: Allocator, mol: *con
 /// folded into its neighbour. Enhanced stereo groups go too.
 pub fn removeStereo(mol: *Mol) Allocator.Error!void {
     mol.clearStereoGroups();
-    for (mol.atoms.items) |*a| a.chiral_tag = .none;
+    for (mol.atoms.items) |*a| {
+        a.chiral_tag = .none;
+        a.nontet = .none;
+    }
     for (mol.bonds.items) |*b| {
         b.stereo = .none;
         b.stereo_atoms = .{ 0, 0 };

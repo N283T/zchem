@@ -43,6 +43,7 @@ const mol_mod = @import("mol.zig");
 const rings_mod = @import("rings.zig");
 const allene = @import("allene.zig");
 const atrop = @import("atrop.zig");
+const nontetrahedral = @import("nontetrahedral.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -118,7 +119,7 @@ const none = std.math.maxInt(u32);
 const SliceClasses = struct {
     class: []const u32,
 
-    fn of(self: SliceClasses, atom: AtomIdx) u32 {
+    pub fn of(self: SliceClasses, atom: AtomIdx) u32 {
         return self.class[atom];
     }
 };
@@ -240,7 +241,7 @@ const Ranker = struct {
         var n_atoms: usize = 0;
         var n_bonds: usize = 0;
         for (self.atoms) |a| {
-            if (mol.atoms.items[a].chiral_tag != .none) n_atoms += 1;
+            if (hasAtomMark(mol.atoms.items[a])) n_atoms += 1;
             for (mol.bondsOf(a)) |bi| {
                 const b = mol.bonds.items[bi];
                 if (b.begin == a and (b.stereo != .none or b.atrop != .none)) n_bonds += 1;
@@ -258,7 +259,7 @@ const Ranker = struct {
         n_atoms = 0;
         n_bonds = 0;
         for (self.atoms, 0..) |a, i| {
-            if (mol.atoms.items[a].chiral_tag != .none) {
+            if (hasAtomMark(mol.atoms.items[a])) {
                 stereo_atoms[n_atoms] = @intCast(i);
                 n_atoms += 1;
             }
@@ -289,7 +290,7 @@ const Ranker = struct {
     }
 
     /// Class of a molecule atom, which must be one of `atoms`.
-    fn of(self: *const Ranker, atom: AtomIdx) u32 {
+    pub fn of(self: *const Ranker, atom: AtomIdx) u32 {
         return self.start[self.cell[self.local_of[atom]]];
     }
 
@@ -703,6 +704,10 @@ const Ranker = struct {
                 if (best == null or c < best.?) best = c;
                 continue;
             }
+            if (mol.atoms.items[a].nontet.shape != .none) {
+                self.tiedNonTetClass(a, &best);
+                continue;
+            }
             self.tiedNeighborClass(a, null, &best);
         }
         for (self.stereo_bonds) |bi| {
@@ -712,6 +717,22 @@ const Ranker = struct {
             self.tiedNeighborClass(b.end, bi, &best);
         }
         return best;
+    }
+
+    /// `tiedNeighborClass` for a non-tetrahedral centre: equal monodentate
+    /// ligands leave nothing to decide (`nontetrahedral.descriptorIn`), so
+    /// only ties between other neighbours count.
+    fn tiedNonTetClass(self: *const Ranker, atom: AtomIdx, best: *?u32) void {
+        const bonds = self.mol.bondsOf(atom);
+        for (bonds, 0..) |b1, k| {
+            if (nontetrahedral.ligandHash(self.mol, atom, b1) != null) continue;
+            const c1 = self.of(self.mol.neighbor(atom, b1));
+            for (bonds[k + 1 ..]) |b2| {
+                if (self.of(self.mol.neighbor(atom, b2)) != c1) continue;
+                if (nontetrahedral.ligandHash(self.mol, atom, b2) != null) continue;
+                if (best.* == null or c1 < best.*.?) best.* = c1;
+            }
+        }
     }
 
     fn tiedNeighborClass(self: *const Ranker, atom: AtomIdx, skip: ?BondIdx, best: *?u32) void {
@@ -850,8 +871,15 @@ const Ranker = struct {
     }
 };
 
+/// Whether an atom carries a stereo mark of its own: tetrahedral (or an
+/// allene's) or non-tetrahedral.
+fn hasAtomMark(a: mol_mod.Atom) bool {
+    return a.chiral_tag != .none or a.nontet.shape != .none;
+}
+
 fn atomParityIn(mol: *const Mol, classes: anytype, atom: AtomIdx) ?u8 {
     const a = mol.atoms.items[atom];
+    if (a.nontet.shape != .none) return nontetrahedral.descriptorIn(mol, classes, atom);
     const bonds = mol.bondsOf(atom);
     if (bonds.len == 2 and a.chiral_tag != .none and a.totalHs() == 0) {
         if (allene.find(mol, atom)) |axis| return alleneParityIn(classes, axis, a.chiral_tag);

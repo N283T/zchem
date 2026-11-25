@@ -121,6 +121,15 @@ and excerpts); read the diff afterwards.
   atom, its reference order, reading it from positions
 - `src/atrop.zig` — atropisomers (`Bond.atrop`, RDKit's `STEREOATROPCW`):
   references, RDKit's conventions, the mark from positions
+- `src/nontetrahedral.zig` — square planar, trigonal bipyramidal and
+  octahedral stereo (`@SP1-3`, `@TB1-20`, `@OH1-30`; `Atom.nontet`, apart
+  from the tetrahedral `chiral_tag`): RDKit's swap tables, `reorder` (a
+  permutation number for another neighbour order), `minOverTies` (empty
+  places and equal monodentate ligands, `ligandHash`, trade places),
+  `descriptorIn` (canonical ranking), `carryMarks` (called next to every
+  `atrop.carryMarks`), `fromPositions` (3D, RDKit's
+  `assignNontetrahedralChiralTypeFrom3D`). Hydrogens on such a centre stay
+  atoms; `scripts/compare_nontetrahedral.py` is the differential test
 - `src/hydrogens.zig` — explicit hydrogen removal, and `addHs`, which turns
   the hydrogen counts of a molecule into atoms
 - `src/forcefield.zig`, `src/forcefield/uff.zig` — UFF as RDKit implements
@@ -1003,6 +1012,18 @@ dictionary's own names and coordinates often enough that every difference
 has to be checked by hand.
 
 ```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_nontetrahedral.py --brief
+```
+
+Generated square planar, trigonal bipyramidal and octahedral complexes
+(SMILES written by RDKit in random atom orders, and ideal 3D geometries as
+Mol blocks; under a minute). `rd_self`, `zfail`, `self`, `rfail`, `graph`
+and `stereo` must stay at 0 in both parts; `rd_order` (RDKit's own
+canonical SMILES depending on the atom order) is informational. See
+"Non-tetrahedral stereo" in `docs/rdkit-differences.md`.
+
+```bash
 uv run scripts/compare_stereo_extended.py
 ```
 
@@ -1091,10 +1112,10 @@ uv run scripts/compare_3d.py --brief work/ccd_openeye.smi
 
 2,000 organic molecules (H, B, C, N, O, F, Si, P, S, Cl, Br, I; at most 50
 heavy atoms; about five minutes). Every descriptor column and
-`identity_all`, `identity_heavy`, `h_layout` must stay at 0;
-`best_heavy`, `inplace_heavy` and `h_coords` at 1 (a P(V)-H whose hydrogen
-RDKit's `RemoveHs` keeps and zchem places again; see "Alignment, RMSD, conformer sets and 3D descriptors"
-in `docs/rdkit-differences.md`). For the conformer sets (200 molecules,
+`identity_all`, `identity_heavy`, `h_layout`, `best_heavy`,
+`inplace_heavy` and `h_coords` must stay at 0 (see "Alignment, RMSD,
+conformer sets and 3D descriptors" in `docs/rdkit-differences.md`). For the
+conformer sets (200 molecules,
 `--conformers 10 --prune-rms 0.5`) `nondeterministic`, `prune_violations`,
 `stereo_changed` and `embed_failed` must stay at 0.
 
