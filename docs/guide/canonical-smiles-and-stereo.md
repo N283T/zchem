@@ -5,7 +5,7 @@
 `zchem canon` and `zchem.writeSmiles` write canonical SMILES: the same
 molecule gives the same string whatever order its atoms were written in. This
 is tested on the whole wwPDB Chemical Component Dictionary against RDKit
-(see the [README](../../README.md#validation)); the canonical form is zchem's
+(see the [README](../validation.md)); the canonical form is zchem's
 own, so a string differs from RDKit's while naming the same molecule.
 
 ```console
