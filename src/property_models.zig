@@ -23,10 +23,10 @@
 //! measurement or another tool's estimate; with Crippen logP in its place
 //! the score is only a rough guide). The BBB score likewise needs a pKa
 //! (the most basic or the most acidic center, as in the paper) from
-//! outside; the coefficients are those of the published piecewise
-//! functions as implemented in the Molcalx RDKit notebook
-//! (https://github.com/gkxiao/BBB-score), which reproduces the paper's
-//! worked examples to within rounding. The ligand-efficiency metrics are
+//! outside; the functions, coefficients, ranges and weights are those of
+//! Table 1 of the paper (equations 1 and 2 give their form), checked
+//! against the paper's worked examples (Tables 3 and 4) and the authors'
+//! calculator in the Supporting Information. The ligand-efficiency metrics are
 //! defined for an activity of one target and are not comparable across
 //! assay formats.
 
@@ -209,14 +209,17 @@ pub const BbbScore = struct {
     }
 };
 
-/// The five desirability scores of the BBB score (Gupta et al. 2019), each
-/// 0 to 1. MWHBN is (HBA + HBD) / sqrt(MW). Aromatic rings is a step
-/// function; heavy atoms (6 to 45), MWHBN (0.05 to 0.45), TPSA (up to 120)
-/// and pKa (3 to 11) are cubic, linear and quartic polynomials scaled to
-/// their maximum, and 0 outside those ranges.
+/// The five desirability scores of the BBB score, Table 1 of Gupta et al.
+/// 2019, each 0 to 1. MWHBN is (HBA + HBD) / sqrt(MW). Aromatic rings is a
+/// step function; heavy atoms (5 < x <= 45), MWHBN (0.05 <= x <= 0.45),
+/// TPSA (0 < x <= 120) and pKa (3 < x <= 11) are cubic, cubic, linear and
+/// quartic polynomials scaled by the reciprocal of their local maximum, and
+/// 0 outside those ranges. No rounding is applied to the inputs. The
+/// Supporting Information's spreadsheet treats MWHBN = 0.05 as outside the
+/// range (Table 1 includes it); the two differ only at exactly that value.
 pub fn bbbScore(i: BbbInputs) BbbScore {
     const aro: f64 = switch (i.aromatic_rings) {
-        0 => 0.336367,
+        0 => 0.336376,
         1 => 0.816016,
         2 => 1.0,
         3 => 0.691115,
@@ -230,7 +233,7 @@ pub fn bbbScore(i: BbbInputs) BbbScore {
         0.0;
     const hbn: f64 = @floatFromInt(i.h_bond_acceptors + i.h_bond_donors);
     const m = hbn / @sqrt(i.mol_weight);
-    const p_mwhbn: f64 = if (m > 0.05 and m <= 0.45)
+    const p_mwhbn: f64 = if (m >= 0.05 and m <= 0.45)
         (26.733 * m * m * m - 31.495 * m * m + 9.5202 * m - 0.1358) / 0.72258
     else
         0.0;
@@ -349,19 +352,35 @@ test "CNS MPO of an ideal and a hopeless molecule" {
     try testing.expectApproxEqAbs(@as(f64, 0.5 + 0.5 + 0.5 + 0.5 + 0.5 + 0.5), mid.total(), 1e-12);
 }
 
-test "BBB score of acetaminophen" {
-    // The worked example of the reference notebook (pKa 9.89, paper 4.49).
-    const s = bbbScore(.{
-        .aromatic_rings = 1,
-        .heavy_atoms = 11,
-        .mol_weight = 151.16,
+test "BBB score against the paper" {
+    // Cinnarizine, the Supporting Information's calculator: T0 values and
+    // the total as the spreadsheet computes them from its own inputs.
+    const c = bbbScore(.{
+        .aromatic_rings = 3,
+        .heavy_atoms = 28,
+        .mol_weight = 368.52,
         .h_bond_acceptors = 2,
-        .h_bond_donors = 2,
-        .tpsa = 49.33,
-        .pka = 9.89,
+        .h_bond_donors = 0,
+        .tpsa = 6.48,
+        .pka = 8.1,
     });
-    try testing.expectApproxEqAbs(@as(f64, 0.816016), s.aromatic_rings, 1e-9);
-    try testing.expectApproxEqAbs(@as(f64, 4.43), s.total(), 0.05);
+    try testing.expectApproxEqAbs(@as(f64, 0.691115), c.aromatic_rings, 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.8243256102308276), c.heavy_atoms, 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.753446812518061), c.mwhbn, 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.9547655761617004), c.tpsa, 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.9703181503695548), c.pka, 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 5.040301056516096), c.total(), 1e-12);
+
+    // Table 3 of the paper (totals printed to two decimals): penfluridol,
+    // tazobactam and ibandronate.
+    const rows = [_]struct { i: BbbInputs, total: f64 }{
+        .{ .i = .{ .aromatic_rings = 3, .heavy_atoms = 36, .mol_weight = 523.97, .h_bond_acceptors = 2, .h_bond_donors = 1, .tpsa = 23.47, .pka = 8.96 }, .total = 4.65 },
+        .{ .i = .{ .aromatic_rings = 1, .heavy_atoms = 20, .mol_weight = 300.29, .h_bond_acceptors = 7, .h_bond_donors = 1, .tpsa = 122.46, .pka = 2.86 }, .total = 1.82 },
+        .{ .i = .{ .aromatic_rings = 0, .heavy_atoms = 19, .mol_weight = 319.23, .h_bond_acceptors = 8, .h_bond_donors = 5, .tpsa = 138.53, .pka = 9.92 }, .total = 1.8 },
+    };
+    for (rows) |r| try testing.expectApproxEqAbs(r.total, bbbScore(r.i).total(), 0.006);
+
+    try testing.expectEqual(@as(f64, 0.336376), bbbScore(.{ .aromatic_rings = 0, .heavy_atoms = 5, .mol_weight = 100, .h_bond_acceptors = 0, .h_bond_donors = 0, .tpsa = 0, .pka = 3 }).aromatic_rings);
     try testing.expectEqual(@as(f64, 0.0), bbbScore(.{ .aromatic_rings = 5, .heavy_atoms = 50, .mol_weight = 700, .h_bond_acceptors = 0, .h_bond_donors = 0, .tpsa = 200, .pka = 1 }).total());
 }
 

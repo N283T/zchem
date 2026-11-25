@@ -38,13 +38,19 @@ No parameter was fitted or tuned here.
   360/500, TPSA 20/40/90/120, HBD 0.5/3.5, pKa 8/10). zchem has no logD or
   pKa model: the caller supplies ClogD and the most basic pKa. `cnsMpoMol`
   uses Crippen logP for ClogP and N/O hydrogens for HBD.
-- **BBB score**: the five piecewise functions and weights (1, 1, 1.5, 2, 0.5)
-  are those of the Molcalx RDKit implementation of the paper
-  (github.com/gkxiao/BBB-score; the paper itself was not available to read).
-  The pKa is an input. MWHBN is (HBA + HBD)/sqrt(MW) without the rounding to
-  two decimals that implementation applies, and MW is the average mass
-  (the notebook uses the exact mass); acetaminophen scores 4.43 against the
-  paper's 4.49 and the notebook's reference.
+- **BBB score**: the five functions, ranges and weights (1, 1, 1.5, 2, 0.5)
+  are Table 1 of Gupta et al. (J. Med. Chem. 62 (2019) 9824; equations 1
+  and 2 give the form: a polynomial divided by its local maximum, 0 outside
+  the range). Aromatic rings is a step function, heavy atoms (5 < x <= 45),
+  MWHBN = (HBA + HBD)/sqrt(MW) (0.05 <= x <= 0.45), TPSA (0 < x <= 120) and
+  pKa (3 < x <= 11) are polynomials; the total is the weighted sum, 0 to 6.
+  The pKa is an input. Nothing is rounded. The model reproduces the
+  spreadsheet calculator of the Supporting Information (cinnarizine, 5.0403)
+  and the totals of Table 3 (penfluridol 4.65, tazobactam 1.82, ibandronate
+  1.80) to the printed precision. The spreadsheet treats MWHBN = 0.05 as
+  outside the range where Table 1 includes it; zchem follows the table.
+  The Molcalx notebook (github.com/gkxiao/BBB-score) was only used as a
+  cross-check.
 - **Ligand efficiency**: LE uses 1.37 = R T ln(10) at 300 K (kcal/mol per
   pActivity unit). The metrics need an activity of one target; they are not
   comparable across assay types.

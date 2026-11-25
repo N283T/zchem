@@ -592,10 +592,12 @@ port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
   https://github.com/boskovicgroup/bottchercomplexity (BSD 3-clause licence,
   Copyright (c) 2020, Boskovic Research Group); no code was copied, the test
   values are those of the paper's tables as listed in that repository.
-- The coefficients of the BBB score in `src/property_models.zig` are those of
-  the published piecewise functions (Gupta et al., J. Med. Chem. 62:9824
-  (2019)) as implemented in https://github.com/gkxiao/BBB-score (no licence
-  stated); the code is written anew. The CNS MPO limits are Table 1 of Wager
+- The BBB score in `src/property_models.zig` is the model of Gupta et al., J.
+  Med. Chem. 62:9824 (2019): its functions, coefficients, ranges and weights
+  are Table 1 (equations 1 and 2) of the paper, and the tests use the
+  paper's Table 3 and the calculator in its Supporting Information. The
+  implementation at https://github.com/gkxiao/BBB-score (no licence stated)
+  was only consulted as a cross-check; the code is written anew. The CNS MPO limits are Table 1 of Wager
   et al., ACS Chem. Neurosci. 1:435 (2010); the ESOL coefficients are those of
   Delaney, J. Chem. Inf. Comput. Sci. 44:1000 (2004).
 - The NP-likeness model data is described under RDKit above.
