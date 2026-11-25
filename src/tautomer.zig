@@ -386,6 +386,15 @@ pub const TautomerEnumerator = struct {
             try state.entries.append(allocator, .{ .smiles = smiles, .mol = first, .modified_atoms = 0, .modified_bonds = 0 });
         }
 
+        // Working memory: `scratch` for what one entry needs (its Kekule
+        // forms, targets and matches), `products` for one product at a
+        // time. Only the tautomers kept are copied to `allocator`, so that
+        // the peak stays one step's worth even when `allocator` is an arena.
+        var scratch_arena: std.heap.ArenaAllocator = .init(allocator);
+        defer scratch_arena.deinit();
+        var product_arena: std.heap.ArenaAllocator = .init(allocator);
+        defer product_arena.deinit();
+
         var completed = false;
         var bail_out = false;
         var n_transforms: usize = 0;
@@ -399,22 +408,19 @@ pub const TautomerEnumerator = struct {
                     i += 1;
                     continue;
                 }
-                const key = try allocator.dupe(u8, state.entries.items[i].smiles);
-                defer allocator.free(key);
+                _ = scratch_arena.reset(.retain_capacity);
+                const scratch = scratch_arena.allocator();
+                const key = try scratch.dupe(u8, state.entries.items[i].smiles);
                 // The Kekule forms the transforms are matched against: the
                 // canonical one, or with `all_kekule` every one.
-                const forms = try kekuleForms(allocator, &state.entries.items[i].mol, if (self.options.all_kekule) 64 else 1);
-                defer {
-                    for (forms) |*f| f.deinit();
-                    allocator.free(forms);
-                }
+                const forms = try kekuleForms(scratch, &state.entries.items[i].mol, if (self.options.all_kekule) 64 else 1);
                 for (self.transforms) |*t| {
                     if (bail_out) break;
                     var matched = false;
                     for (forms) |*kmol| {
-                        var target = try substructure.Target.init(allocator, kmol);
+                        var target = try substructure.Target.init(scratch, kmol);
                         defer target.deinit();
-                        var matches = try target.allMatches(allocator, &t.query, if (self.options.all_mappings) .{ .uniquify = false, .max_matches = 10_000 } else .{});
+                        var matches = try target.allMatches(scratch, &t.query, if (self.options.all_mappings) .{ .uniquify = false, .max_matches = 10_000 } else .{});
                         defer matches.deinit();
                         if (matches.len() == 0) continue;
                         if (!matched) n_transforms += 1;
@@ -428,7 +434,8 @@ pub const TautomerEnumerator = struct {
                                 bail_out = true;
                             }
                             if (bail_out) break;
-                            try self.applyTransform(allocator, &state, mol, kmol, t, matches.get(m));
+                            _ = product_arena.reset(.retain_capacity);
+                            try self.applyTransform(allocator, product_arena.allocator(), &state, mol, kmol, t, matches.get(m));
                         }
                         if (bail_out) break;
                     }
@@ -445,8 +452,9 @@ pub const TautomerEnumerator = struct {
             while (i < state.entries.items.len) {
                 const e = &state.entries.items[i];
                 if (!e.done) completed = false;
+                _ = scratch_arena.reset(.retain_capacity);
                 if ((e.modified_atoms < max_atoms or e.modified_bonds < max_bonds) and
-                    try self.setStereo(allocator, mol, &e.mol, &state))
+                    try self.setStereo(scratch_arena.allocator(), mol, &e.mol, &state))
                 {
                     var stored = state.entries.orderedRemove(i);
                     stored.modified_atoms = max_atoms;
@@ -500,11 +508,11 @@ pub const TautomerEnumerator = struct {
     }
 
     /// One transform at one match of the tautomer at `index`; the product
-    /// goes into the table if it is new.
-    fn applyTransform(self: *const TautomerEnumerator, allocator: Allocator, state: *State, mol: *const Mol, kmol: *const Mol, t: *const Transform, match: []const AtomIdx) Error!void {
-        var product = try kmol.clone(allocator);
-        var keep = false;
-        defer if (!keep) product.deinit();
+    /// goes into the table if it is new. The product is made in `scratch`
+    /// and copied to `allocator` (the table's) when it is kept.
+    fn applyTransform(self: *const TautomerEnumerator, allocator: Allocator, scratch: Allocator, state: *State, mol: *const Mol, kmol: *const Mol, t: *const Transform, match: []const AtomIdx) Error!void {
+        var product = try kmol.clone(scratch);
+        defer product.deinit();
 
         const first_idx = match[0];
         const last_idx = match[match.len - 1];
@@ -539,28 +547,28 @@ pub const TautomerEnumerator = struct {
             if (b.is_aromatic) b.order = .aromatic;
         }
         product.invalidateRings();
-        sanitizeCanonically(allocator, &product) catch |err| switch (err) {
+        sanitizeCanonically(scratch, &product) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return,
         };
-        _ = try self.setStereo(allocator, mol, &product, state);
-        const smiles = try keyOf(allocator, &product);
-        var owned = true;
-        defer if (owned) allocator.free(smiles);
-        const pos = state.find(smiles);
+        _ = try self.setStereo(scratch, mol, &product, state);
+        const key = try keyOf(scratch, &product);
+        const pos = state.find(key);
         if (pos.found) return;
         // Perception may have changed bonds too (`Cc1nc2ccccc2[nH]1`).
         for (mol.bonds.items, product.bonds.items, 0..) |mb, pb, bi| {
             if (mb.order != pb.order) state.markBond(@intCast(bi));
         }
+        const smiles = try allocator.dupe(u8, key);
+        errdefer allocator.free(smiles);
+        var kept = try product.clone(allocator);
+        errdefer kept.deinit();
         try state.entries.insert(allocator, pos.index, .{
             .smiles = smiles,
-            .mol = product,
+            .mol = kept,
             .modified_atoms = state.n_modified_atoms,
             .modified_bonds = state.n_modified_bonds,
         });
-        owned = false;
-        keep = true;
     }
 
     /// RDKit: `setTautomerStereoAndIsoHs`. Removes the stereo of the atoms
@@ -626,8 +634,12 @@ pub const TautomerEnumerator = struct {
         if (result.len() > 1) {
             var best_score: i32 = std.math.minInt(i32);
             var best_stereo: u32 = 0;
+            // Each score's working memory is dropped before the next.
+            var scratch_arena: std.heap.ArenaAllocator = .init(allocator);
+            defer scratch_arena.deinit();
             for (result.tautomers, 0..) |*t, i| {
-                const score = try self.scoreWith(allocator, t, relevant);
+                _ = scratch_arena.reset(.retain_capacity);
+                const score = try self.scoreWith(scratch_arena.allocator(), t, relevant);
                 if (score < best_score) continue;
                 const n_stereo = countStereo(t);
                 const better = score > best_score or n_stereo > best_stereo or
