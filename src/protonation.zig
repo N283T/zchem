@@ -39,6 +39,7 @@
 //! counterpart, since zchem reads molecules, not text.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const query_mod = @import("query.zig");
@@ -686,7 +687,7 @@ const Variant = struct {
 
 /// `log10(1 + 10^x)` without overflow (`log10_one_plus_pow10`).
 fn log10OnePlusPow10(x: f64) f64 {
-    return @max(x, 0.0) + std.math.log10(1.0 + std.math.pow(f64, 10.0, -@abs(x)));
+    return @max(x, 0.0) + libm.log10(1.0 + libm.pow(10.0, -@abs(x)));
 }
 
 /// `charge_log_probabilities`: Henderson-Hasselbalch fractions of the

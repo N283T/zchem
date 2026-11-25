@@ -1,6 +1,7 @@
 //! Hydrogen handling: folding explicit hydrogen atoms into their neighbours.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const allene = @import("allene.zig");
@@ -308,8 +309,8 @@ fn perpendicular(p: Coord) Coord {
 /// `p` rotated by `angle` about the unit vector `axis`
 /// (`Transform3D::SetRotation` applied to a point).
 fn rotate(p: Coord, angle: f64, axis: Coord) Coord {
-    const c = @cos(angle);
-    const s = @sin(angle);
+    const c = libm.cos(angle);
+    const s = libm.sin(angle);
     const t = 1 - c;
     const x = axis[0];
     const y = axis[1];

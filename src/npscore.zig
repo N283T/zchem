@@ -25,6 +25,7 @@
 //! molecules both read the same way.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const fingerprint = @import("fingerprint.zig");
@@ -134,8 +135,8 @@ fn orderU32(key: u32, item: u32) std.math.Order {
 /// Keeps the score from exploding for exotic molecules: beyond 4 or -4 only
 /// the logarithm of the excess is added.
 pub fn compress(score: f64) f64 {
-    if (score > 4) return 4 + std.math.log10(score - 4 + 1);
-    if (score < -4) return -4 - std.math.log10(-4 - score + 1);
+    if (score > 4) return 4 + libm.log10(score - 4 + 1);
+    if (score < -4) return -4 - libm.log10(-4 - score + 1);
     return score;
 }
 

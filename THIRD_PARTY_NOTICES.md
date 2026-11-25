@@ -782,3 +782,42 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Zig's compiler_rt and standard library (`src/libm.zig`)
+
+`src/libm.zig` copies the f64 `exp`, `log`, `log2`, `log10`, `sin` and
+`cos` of Zig 0.16's `lib/compiler_rt` (with their argument reduction,
+`rem_pio2.zig` and `rem_pio2_large.zig`) and `std.math.pow`. Zig is
+distributed under the MIT License (Copyright (c) Zig contributors). The
+compiler_rt functions are ports of [musl](https://musl.libc.org)'s
+(MIT License, Copyright (c) 2005-2020 Rich Felker, et al.), which take the
+algorithms of FreeBSD's msun (Copyright (C) 1993 by Sun Microsystems, Inc.
+"Developed at SunPro, a Sun Microsystems, Inc. business. Permission to use,
+copy, modify, and distribute this software is freely granted, provided that
+this notice is preserved.") and of Arm's optimized-routines (`log`; MIT
+License, Copyright (c) 2018, Arm Limited). `std.math.pow` is a port of Go's
+`math.Pow` (BSD 3-Clause License, Copyright (c) 2009 The Go Authors).
+
+```
+The MIT License (Expat)
+
+Copyright (c) Zig contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```

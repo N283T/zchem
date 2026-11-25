@@ -1351,8 +1351,12 @@ seed. By design:
   from `forcefield/detmath.zig` (series evaluated with additions and
   multiplications, accurate to a few units in the last place) instead of
   the C library, whose rounding differs between systems; square roots and
-  the arithmetic are IEEE operations. This has been run on one platform
-  only (macOS on arm64).
+  the arithmetic are IEEE operations. `scripts/check_linux.py` compares
+  the coordinates written on macOS (arm64) with those of Linux builds for
+  aarch64 and x86_64 (musl, in a container): identical. Windows has not
+  been run. The other functions of the C library zchem used to call
+  (descriptors, layouts) now come from `src/libm.zig` for the same
+  reason.
 - Not there: several conformers as output, pruning by RMSD, coordinate
   maps and fixed atoms, the macrocycle and small-ring torsion sets,
   atropisomer marks.

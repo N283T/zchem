@@ -18,6 +18,7 @@
 //! drawing as it was.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
@@ -558,7 +559,7 @@ const Drawing = struct {
                     if (d > pi) d = 2 * pi - d;
                     score = @min(score, d);
                 }
-                const dir: Point = .{ .x = @cos(angle), .y = @sin(angle) };
+                const dir: Point = .{ .x = libm.cos(angle), .y = libm.sin(angle) };
                 // Out to where the box just clears the atom, in that direction.
                 const reach = near * stretch + @abs(dir.x) * half_w + @abs(dir.y) * half_h;
                 const center = p.add(dir.scale(reach));

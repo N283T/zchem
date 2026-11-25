@@ -21,6 +21,7 @@
 //! (`symmetrizeConjugatedTerminalGroups`).
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const hydrogens = @import("hydrogens.zig");
@@ -458,8 +459,8 @@ const testing = std.testing;
 const root = @import("root.zig");
 
 fn rotateZ(p: Coord, angle: f64) Coord {
-    const c = @cos(angle);
-    const s = @sin(angle);
+    const c = libm.cos(angle);
+    const s = libm.sin(angle);
     return .{ c * p[0] - s * p[1], s * p[0] + c * p[1], p[2] };
 }
 

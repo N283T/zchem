@@ -1429,7 +1429,8 @@ fn testFingerprints(gpa: Allocator, spec: Spec, smiles: []const u8) !struct { fp
 }
 
 test "build writes a valid index whatever the thread count" {
-    var tmp = testing.tmpDir(.{});
+    // `iterate`: on Linux a directory opened without it cannot be listed.
+    var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var first: ?[]u8 = null;
     defer if (first) |b| testing.allocator.free(b);

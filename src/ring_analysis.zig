@@ -33,6 +33,7 @@
 //! convention, which fixes the numbering by the ring's substituents.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const scaffold = @import("scaffold.zig");
@@ -431,7 +432,7 @@ fn smallestEigenvalue(m: [3][3]f64) f64 {
     const r = std.math.clamp(det / 2.0, -1.0, 1.0);
     const phi = std.math.acos(r) / 3.0;
     // Eigenvalues are q + 2p cos(phi + 2 pi k / 3); the smallest is k = 1.
-    return q + 2.0 * p * @cos(phi + 2.0 * std.math.pi / 3.0);
+    return q + 2.0 * p * libm.cos(phi + 2.0 * std.math.pi / 3.0);
 }
 
 /// RMS deviation of the points from their best-fit plane.
@@ -471,8 +472,8 @@ pub fn pucker(coords: []const Coord, ring: []const AtomIdx) PuckerError!Pucker {
         const ang = 2.0 * std.math.pi * @as(f64, @floatFromInt(j)) / nf;
         const d = sub(p, centroid);
         for (0..3) |k| {
-            r1[k] += d[k] * @sin(ang);
-            r2[k] += d[k] * @cos(ang);
+            r1[k] += d[k] * libm.sin(ang);
+            r2[k] += d[k] * libm.cos(ang);
         }
     }
     var normal = cross(r1, r2);
@@ -504,8 +505,8 @@ pub fn pucker(coords: []const Coord, ring: []const AtomIdx) PuckerError!Pucker {
         var b: f64 = 0;
         for (0..n) |j| {
             const ang = 2.0 * std.math.pi * @as(f64, @floatFromInt(m * j)) / nf;
-            a += z[j] * @cos(ang);
-            b += z[j] * @sin(ang);
+            a += z[j] * libm.cos(ang);
+            b += z[j] * libm.sin(ang);
         }
         a *= scale;
         b *= -scale;
@@ -562,13 +563,13 @@ fn ideal6Points() [38]Ideal6 {
 /// Displacements of the six atoms of an ideal 6-ring with Q = 1.
 fn ideal6Z(theta: f64, phi: f64) [6]f64 {
     const rad = std.math.pi / 180.0;
-    const q2 = @sin(theta * rad);
-    const q3 = @cos(theta * rad);
+    const q2 = libm.sin(theta * rad);
+    const q3 = libm.cos(theta * rad);
     var z: [6]f64 = undefined;
     for (0..6) |j| {
         const jf: f64 = @floatFromInt(j);
         const sign: f64 = if (j % 2 == 0) 1.0 else -1.0;
-        z[j] = @sqrt(2.0 / 6.0) * q2 * @cos((phi + 120.0 * jf) * rad) + @sqrt(1.0 / 6.0) * q3 * sign;
+        z[j] = @sqrt(2.0 / 6.0) * q2 * libm.cos((phi + 120.0 * jf) * rad) + @sqrt(1.0 / 6.0) * q3 * sign;
     }
     return z;
 }
@@ -598,7 +599,7 @@ fn argExtreme(z: []const f64, comptime mode: enum { max, min, abs }) usize {
 
 fn angularDistance(t1: f64, p1: f64, t2: f64, p2: f64) f64 {
     const rad = std.math.pi / 180.0;
-    const c = @cos(t1 * rad) * @cos(t2 * rad) + @sin(t1 * rad) * @sin(t2 * rad) * @cos((p1 - p2) * rad);
+    const c = libm.cos(t1 * rad) * libm.cos(t2 * rad) + libm.sin(t1 * rad) * libm.sin(t2 * rad) * libm.cos((p1 - p2) * rad);
     return std.math.acos(std.math.clamp(c, -1.0, 1.0));
 }
 
@@ -615,7 +616,7 @@ pub fn classify(p: *const Pucker) Label {
         const k: usize = @intFromFloat(@round(phi / 18.0));
         const ideal_phi: f64 = @as(f64, @floatFromInt(k)) * 18.0;
         var z: [5]f64 = undefined;
-        for (0..5) |j| z[j] = @cos((ideal_phi + 144.0 * @as(f64, @floatFromInt(j))) * std.math.pi / 180.0);
+        for (0..5) |j| z[j] = libm.cos((ideal_phi + 144.0 * @as(f64, @floatFromInt(j))) * std.math.pi / 180.0);
         if (k % 2 == 0) {
             const m = argExtreme(&z, .abs);
             if (z[m] > 0) label.set(.envelope, "{d}E", .{m + 1}) else label.set(.envelope, "E{d}", .{m + 1});
@@ -739,10 +740,10 @@ fn buildRing(comptime n: usize, modes: []const Mode, q_half: f64) [n]Coord {
         const ang = 2.0 * std.math.pi * @as(f64, @floatFromInt(j)) / n;
         var z: f64 = 0;
         for (modes) |md| {
-            z += @sqrt(2.0 / @as(f64, n)) * md.q * @cos(md.phi * std.math.pi / 180.0 + @as(f64, @floatFromInt(md.m)) * ang);
+            z += @sqrt(2.0 / @as(f64, n)) * md.q * libm.cos(md.phi * std.math.pi / 180.0 + @as(f64, @floatFromInt(md.m)) * ang);
         }
         if (n % 2 == 0) z += @sqrt(1.0 / @as(f64, n)) * q_half * (if (j % 2 == 0) @as(f64, 1.0) else -1.0);
-        pts[j] = .{ 1.45 * @cos(ang), -1.45 * @sin(ang), z };
+        pts[j] = .{ 1.45 * libm.cos(ang), -1.45 * libm.sin(ang), z };
     }
     return pts;
 }
@@ -774,9 +775,9 @@ test "puckering of ideal six-rings" {
     try expectLabel(6, &.{.{ .m = 2, .q = 0.6, .phi = 30 }}, 0.0, .twist_boat, "1S2");
     // Envelope and half-chair: theta 54.7 and 50.8 (Q 0.6).
     const th_e = 54.7 * std.math.pi / 180.0;
-    try expectLabel(6, &.{.{ .m = 2, .q = 0.6 * @sin(th_e), .phi = 0 }}, 0.6 * @cos(th_e), .envelope, "1E");
+    try expectLabel(6, &.{.{ .m = 2, .q = 0.6 * libm.sin(th_e), .phi = 0 }}, 0.6 * libm.cos(th_e), .envelope, "1E");
     const th_h = 50.8 * std.math.pi / 180.0;
-    try expectLabel(6, &.{.{ .m = 2, .q = 0.6 * @sin(th_h), .phi = 30 }}, 0.6 * @cos(th_h), .half_chair, "1H2");
+    try expectLabel(6, &.{.{ .m = 2, .q = 0.6 * libm.sin(th_h), .phi = 30 }}, 0.6 * libm.cos(th_h), .half_chair, "1H2");
     // Flat.
     try expectLabel(6, &.{.{ .m = 2, .q = 0.0, .phi = 0 }}, 0.0, .planar, "");
 }

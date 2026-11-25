@@ -5,6 +5,7 @@
 //! a connected molecule.
 
 const std = @import("std");
+const libm = @import("../libm.zig");
 const ctx_mod = @import("context.zig");
 const props = @import("properties.zig");
 const eigen = @import("eigen.zig");
@@ -65,16 +66,16 @@ fn attributes(ctx: *Context, g: *const Graph, m: []f64, n: usize, with_sm1: bool
     for (w) |x| sp_ad += @abs(x - mean);
     const a = @max(w[imax], 0);
     var sx: f64 = 0;
-    for (w) |x| sx += @exp(x - a);
-    sx += @exp(-a);
+    for (w) |x| sx += libm.exp(x - a);
+    sx += libm.exp(-a);
     var ve1: f64 = 0;
     for (0..n) |i| ve1 += @abs(m[i * n + imax]);
     var vr1: f64 = 0;
-    for (g.bonds) |b| vr1 += std.math.pow(f64, m[b.a * n + imax] * m[b.b * n + imax], -0.5);
+    for (g.bonds) |b| vr1 += libm.pow(m[b.a * n + imax] * m[b.b * n + imax], -0.5);
 
     var k: usize = 0;
     const vals = [_]?f64{
-        sp_abs,                      w[imax], w[imax] - w[imin], sp_ad,                       sp_ad / nf, a + @log(sx),
+        sp_abs,                      w[imax], w[imax] - w[imin], sp_ad,                       sp_ad / nf, a + libm.log(sx),
         trace,                       ve1,     ve1 / nf,          logPositive(0.1 * nf * ve1), vr1,        vr1 / nf,
         logPositive(0.1 * nf * vr1),
     };
@@ -89,7 +90,7 @@ fn attributes(ctx: *Context, g: *const Graph, m: []f64, n: usize, with_sm1: bool
 /// number is NaN.
 fn logPositive(x: f64) ?f64 {
     if (x == 0) return null;
-    return @log(x);
+    return libm.log(x);
 }
 
 fn fragmentsMissing(ctx: *Context, out: []Value) bool {

@@ -10,6 +10,7 @@
 //! again one level down from a sibling it is bonded to.
 
 const std = @import("std");
+const libm = @import("../libm.zig");
 const ctx_mod = @import("context.zig");
 const descriptors = @import("../descriptors.zig");
 
@@ -155,8 +156,8 @@ fn compute(ctx: *Context, out: []Value) Error!void {
     const a = fl(g.n);
     var bond_sum: f64 = 0;
     for (g.bonds) |e| bond_sum += e.asDouble();
-    const log2_a = std.math.log2(a);
-    const log2_b = std.math.log2(bond_sum);
+    const log2_a = libm.log2(a);
+    const log2_b = libm.log2(bond_sum);
     for (0..6) |order| {
         const c = try classes(ctx, g, order);
         var ic: f64 = 0;
@@ -164,7 +165,7 @@ fn compute(ctx: *Context, out: []Value) Error!void {
         var zmic: f64 = 0;
         for (c.sizes, c.rep) |size, r| {
             const p = size / a;
-            const term = p * std.math.log2(p);
+            const term = p * libm.log2(p);
             ic -= term;
             mic -= descriptors.atomMass(v.mol.atoms.items[r]) * term;
             zmic -= size * fl(g.z[r]) * term;

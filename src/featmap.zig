@@ -23,6 +23,7 @@
 //! variable in the `Closest` score mode) see `docs/rdkit-differences.md`.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const features_mod = @import("features.zig");
@@ -248,7 +249,7 @@ pub const FeatMap = struct {
         const params = self.params.get(feat1.family) orelse return error.UnknownFamily;
         if (d2 > params.radius * params.radius) return 0.0;
         var score: f64 = switch (params.profile) {
-            .gaussian => @exp(-d2 / params.width),
+            .gaussian => libm.exp(-d2 / params.width),
             .triangle => blk: {
                 const d = @sqrt(d2);
                 break :blk if (d < params.width) 1.0 - d / params.width else 0.0;
@@ -825,11 +826,11 @@ test "scoring profiles" {
     const probe = [_]Point{ pt("Donor", 1, 0, 0, 0), pt("Aromatic", 1, 0, 0, 0), pt("Acceptor", 0.5, 0, 0, 0), pt("Acceptor", 1.5, 0, 0, 0) };
     var r = try fm.scoreFeats(testing.allocator, &probe);
     defer r.deinit();
-    try testing.expectApproxEqAbs(2.0 * @exp(-1.0), r.feat_scores[0], 1e-12);
+    try testing.expectApproxEqAbs(2.0 * libm.exp(-1.0), r.feat_scores[0], 1e-12);
     try testing.expectApproxEqAbs(0.5, r.feat_scores[1], 1e-12);
     try testing.expectEqual(@as(f64, 3.0), r.feat_scores[2]);
     try testing.expectEqual(@as(f64, 0.0), r.feat_scores[3]);
-    try testing.expectApproxEqAbs(2.0 * @exp(-1.0) + 0.5 + 3.0, r.total, 1e-12);
+    try testing.expectApproxEqAbs(2.0 * libm.exp(-1.0) + 0.5 + 3.0, r.total, 1e-12);
     try testing.expectEqual(@as(usize, 1), r.feat_to_map[0].len);
     try testing.expectError(error.UnknownFamily, fm.addPoint(pt("Hydrophobe", 0, 0, 0, 1)));
 }
@@ -841,8 +842,8 @@ test "score modes" {
     try fm.addPoint(pt("Donor", 0, 0, 0, 1.0));
     try fm.addPoint(pt("Donor", 2, 0, 0, 1.0));
     const probe = [_]Point{pt("Donor", 1.5, 0, 0, 0)};
-    const e_near = @exp(-0.25);
-    const e_far = @exp(-2.25);
+    const e_near = libm.exp(-0.25);
+    const e_far = libm.exp(-2.25);
     fm.score_mode = .all;
     {
         var r = try fm.scoreFeats(testing.allocator, &probe);

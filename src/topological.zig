@@ -19,6 +19,7 @@
 //! All functions expect a sanitized molecule.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
@@ -392,9 +393,9 @@ fn infoEntropy(counts: []const f64) f64 {
     var accum: f64 = 0;
     for (counts) |c| {
         const p = c / total;
-        if (p != 0) accum += -p * @log(p);
+        if (p != 0) accum += -p * libm.log(p);
     }
-    return accum / @log(2.0);
+    return accum / libm.log(2.0);
 }
 
 const ConnectionKey = struct { kind: u8, a: u32, b: u32, c: u32 };
@@ -485,7 +486,7 @@ pub fn bertzCT(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
         // RDKit's placeholder {'a': 1} contributes nothing.
         connection_ie = 0;
     } else {
-        connection_ie = connection_total * (infoEntropy(values.items) + @log(connection_total) / @log(2.0));
+        connection_ie = connection_total * (infoEntropy(values.items) + libm.log(connection_total) / libm.log(2.0));
     }
     var type_counts: std.ArrayList(f64) = .empty;
     for (atom_types) |c| {
@@ -521,9 +522,9 @@ fn coefficientEntropy(values: []const f64) f64 {
     var accum: f64 = 0;
     for (values) |v| {
         const d = v / total;
-        if (d != 0) accum += -d * @log(d);
+        if (d != 0) accum += -d * libm.log(d);
     }
-    return accum / @log(2.0);
+    return accum / libm.log(2.0);
 }
 
 fn absLess(_: void, a: f64, b: f64) bool {

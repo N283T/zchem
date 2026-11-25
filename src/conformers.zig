@@ -9,6 +9,7 @@
 //! the lower triangle row by row, `(1,0), (2,0), (2,1), ...`.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -263,7 +264,7 @@ pub fn boltzmannWeights(allocator: Allocator, values: []const f64, temperature: 
     var sum: f64 = 0;
     const kt = boltzmann_constant * temperature;
     for (values, out) |e, *w| {
-        w.* = if (kt > 0) @exp(-(e - min) / kt) else if (e == min) 1.0 else 0.0;
+        w.* = if (kt > 0) libm.exp(-(e - min) / kt) else if (e == min) 1.0 else 0.0;
         sum += w.*;
     }
     for (out) |*w| w.* /= sum;
@@ -939,9 +940,9 @@ test "Boltzmann weights" {
     const w = try boltzmannWeights(testing.allocator, &.{ 0.0, 1.0, 2.0 }, 300.0);
     defer testing.allocator.free(w);
     const kt = boltzmann_constant * 300.0;
-    const z = 1.0 + @exp(-1.0 / kt) + @exp(-2.0 / kt);
+    const z = 1.0 + libm.exp(-1.0 / kt) + libm.exp(-2.0 / kt);
     try testing.expectApproxEqAbs(1.0 / z, w[0], 1e-12);
-    try testing.expectApproxEqAbs(@exp(-1.0 / kt) / z, w[1], 1e-12);
+    try testing.expectApproxEqAbs(libm.exp(-1.0 / kt) / z, w[1], 1e-12);
     var sum: f64 = 0;
     for (w) |x| sum += x;
     try testing.expectApproxEqAbs(@as(f64, 1.0), sum, 1e-12);

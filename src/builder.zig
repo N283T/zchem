@@ -7,6 +7,7 @@
 //! sanitization and stereo clean-up.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const valence = @import("valence.zig");
@@ -362,7 +363,7 @@ test "ring atoms coordinating a metal carry no chirality" {
     var coords: [7]Coord = undefined;
     for (0..5) |i| {
         const angle = @as(f64, @floatFromInt(i)) * 2.0 * std.math.pi / 5.0;
-        coords[i] = .{ 1.2 * @cos(angle), 1.2 * @sin(angle), 0 };
+        coords[i] = .{ 1.2 * libm.cos(angle), 1.2 * libm.sin(angle), 0 };
     }
     coords[5] = .{ 0, 0, 1.7 };
     coords[6] = .{ 2.7, 0, 0 };

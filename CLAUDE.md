@@ -18,6 +18,12 @@ uv run --with ruff ruff check scripts && uv run --with ruff ruff format --check 
 InChI library into the `zchem` module; without it `zchem.inchi` returns
 `error.InchiNotAvailable`. Both test runs must pass.
 
+Linux: `zig build test-bin -Dtarget=aarch64-linux-musl` installs the unit
+tests as `zig-out/bin/zchem-test` without running them (`-Dtest-filter=TEXT`
+keeps the tests whose names contain TEXT, for `test` too);
+`scripts/check_linux.py` (see "Validation") runs them in a container and
+compares command output with the macOS build. Windows has not been run.
+
 Zig 0.16: `std.ArrayList` is unmanaged (pass the allocator to every call),
 I/O goes through `std.Io` and `main` takes `std.process.Init`.
 
@@ -129,6 +135,12 @@ and excerpts); read the diff afterwards.
 - `src/forcefield/detmath.zig` — sin, cos, exp and log that give the same
   bits on every platform; the embedder and UFF use these, not `@sin` and
   friends, so that a seed means the same coordinates everywhere
+- `src/libm.zig` — `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `pow`:
+  Zig's compiler_rt functions (musl's), so that results do not depend on
+  the C library (on macOS the builtins call libSystem's, which rounds
+  differently now and then). Everything outside `detmath.zig` uses these
+  instead of `@exp`, `@log`, `@sin`, `@cos`, `@log2`, `@log10` and
+  `std.math.pow`/`log2`/`log10`; `scripts/check_linux.py` reports a stray one
 - `src/embed.zig` — 3D coordinates (`embed.embed`, `zchem embed`): distance
   bounds, triangle smoothing, metric-matrix embedding in 4D, minimization
   with chirality constraints, a 3D stage with chair and staggered torsions,
@@ -1117,6 +1129,29 @@ fingerprints and SVG drawings of a few hundred molecules of
 must be identical. It also checks every error path and that memory does not
 grow over 10,000 parse/free cycles. `ZCHEM_WASM=path` tests another build
 (`-Dwasm-profile=small`, `-Dwasm-mordred`).
+
+```bash
+uv run scripts/check_linux.py work/ccd_openeye.smi --inchi ~/ghq/github.com/IUPAC-InChI/InChI
+```
+
+Linux, from macOS with Docker (colima): cross-compiles the unit tests
+(ReleaseSafe, with and without InChI) and the CLI (ReleaseFast) for
+`aarch64-linux-musl` and `x86_64-linux-musl`, runs the tests in an
+`alpine` container (x86_64 under emulation; skipped when Docker cannot run
+it) and compares `canon`, `desc`, `desc --rdkit`, `mordred`, `fp` (three
+types), `sascore`, `embed` (default and `--torsions etkdg_v3`) and `inchi`
+on 1,000 sampled molecules (300 for x86_64, `--x86-sample`) between the
+macOS and the Linux build. Every test must pass and every output must be
+identical ("check passed"); about 45 minutes, most of it builds and
+emulation (`--fast` leaves out `embed`, `--skip-build` reuses the
+binaries). Known: under emulation the x86_64 tests without InChI (no libc,
+Zig's own threads) hang in a thread-pool test, which the script reports
+without failing; with InChI they pass. Zig code gives the same bits
+everywhere because nothing calls the C library's math functions (`src/libm.zig`, `detmath.zig`) and Zig does
+not contract multiply-adds on its own; the `@mulAdd` of Gasteiger charges
+and AUTOCORR2D is exact on x86_64 without FMA too (a slower software
+`fma`). A difference to RDKit on x86_64 there is RDKit's (see the issue
+about FMA ties), not zchem's.
 
 ```bash
 zig build -Doptimize=ReleaseFast -Dinchi=$HOME/ghq/github.com/IUPAC-InChI/InChI

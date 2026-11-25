@@ -29,6 +29,7 @@
 //! probe is moved only by `Result.apply`.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const alignment = @import("align.zig");
@@ -259,7 +260,7 @@ const FuncData = struct {
         const v = self.values(prb, ref);
         const d2 = sqDist(self.ref_pos[ref], self.prb_pos[prb]);
         const coeff: f64 = if (self.prb == .mmff) charge_coeff else crippen_coeff;
-        return (scoring_alpha + (1.0 + coeff * @abs(v[1] + v[0])) / (1.0 + @abs(v[1] - v[0]))) * @exp(-scoring_beta * d2);
+        return (scoring_alpha + (1.0 + coeff * @abs(v[1] + v[0])) / (1.0 + @abs(v[1] - v[0]))) * libm.exp(-scoring_beta * d2);
     }
 };
 

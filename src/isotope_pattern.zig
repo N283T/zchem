@@ -8,6 +8,7 @@
 //! peaks a spectrometer of a given resolution cannot separate.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const element = @import("element.zig");
 const formula_mod = @import("formula.zig");
@@ -127,7 +128,7 @@ const Enumerator = struct {
             const s2 = s + c;
             const a2 = a_sum + m.a;
             const rest: f64 = @floatFromInt(self.n - s2);
-            const marginal = self.lf[self.n] - self.lf[self.n - s2] + acc2 + rest * @log(1.0 - a2);
+            const marginal = self.lf[self.n] - self.lf[self.n - s2] + acc2 + rest * libm.log(1.0 - a2);
             const below = marginal < self.log_cut;
             if (below) {
                 if (cf > mode) break;
@@ -138,7 +139,7 @@ const Enumerator = struct {
                 if (self.out.items.len >= self.cap) return error.TooManyPeaks;
                 try self.out.append(self.allocator, .{
                     .mass = mass2 + rest * self.major_mass,
-                    .prob = @exp(marginal),
+                    .prob = libm.exp(marginal),
                 });
             } else {
                 try self.rec(j + 1, s2, acc2, mass2, a2);
@@ -180,19 +181,19 @@ fn elementTerms(allocator: Allocator, z: u8, n: u32, cut: f64, cap: usize) Error
     defer allocator.free(minors);
     for (minors, isos.items[0 .. k - 1]) |*mi, iso| {
         const a = iso.abundance / total;
-        mi.* = .{ .mass = iso.mass, .a = a, .log_a = @log(a) };
+        mi.* = .{ .mass = iso.mass, .a = a, .log_a = libm.log(a) };
     }
     const lf = try allocator.alloc(f64, n + 1);
     defer allocator.free(lf);
     lf[0] = 0;
-    for (1..n + 1) |i| lf[i] = lf[i - 1] + @log(@as(f64, @floatFromInt(i)));
+    for (1..n + 1) |i| lf[i] = lf[i - 1] + libm.log(@as(f64, @floatFromInt(i)));
     var en: Enumerator = .{
         .allocator = allocator,
         .n = n,
         .minors = minors,
         .major_mass = isos.items[k - 1].mass,
         .lf = lf,
-        .log_cut = @log(cut),
+        .log_cut = libm.log(cut),
         .out = &out,
         .cap = cap,
     };
@@ -371,7 +372,7 @@ test "methane fine structure" {
     try testing.expectApproxEqAbs(1.0, total, 1e-12);
     // Sorted, monoisotopic peak first.
     try testing.expectApproxEqAbs(16.0313, p.peaks[0].mz, 1e-4);
-    try testing.expectApproxEqAbs(0.9893 * std.math.pow(f64, 0.999885, 4), p.peaks[0].intensity, 1e-9);
+    try testing.expectApproxEqAbs(0.9893 * libm.pow(0.999885, 4), p.peaks[0].intensity, 1e-9);
     for (p.peaks[1..], p.peaks[0 .. p.peaks.len - 1]) |b, a| try testing.expect(b.mz > a.mz);
 }
 

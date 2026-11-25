@@ -15,6 +15,7 @@
 //! definition of Ertl's polar surface that `dclv` also uses.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
@@ -79,7 +80,7 @@ pub fn testPoints(allocator: Allocator, n: u32) Allocator.Error![]Coord {
     var z: f64 = 1.0 - dz / 2.0;
     for (pts) |*p| {
         const r = @sqrt(1.0 - z * z);
-        p.* = .{ @cos(long) * r, @sin(long) * r, z };
+        p.* = .{ libm.cos(long) * r, libm.sin(long) * r, z };
         z -= dz;
         long += dlong;
     }
