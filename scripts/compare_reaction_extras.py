@@ -46,16 +46,17 @@ Part mrv (Marvin reactions, `zchem rxn convert --from|--to mrv`):
     files_smarts  RDKit's MarvinParse test files that hold a reaction (the
                   inputs and RDKit's own expected outputs), read by zchem,
                   written as SMARTS, read by RDKit, against RDKit's reading
-                  of the file through its own SMARTS; `sgroup` counts the
-                  files with a contracted superatom S-group, which zchem
-                  does not read (it must fail cleanly)
+                  of the file through its own SMARTS (the files with a
+                  contracted superatom S-group, `PdPPh3`, `NaOH`, ..., are
+                  read as RDKit reads them: the superatom is expanded)
     files_smiles  the same through reaction SMILES (compared as RDKit's
                   ReactionToSmiles, the parentheses RDKit writes around
                   agents left out)
     files_mrv     the files read and written by zchem and read by RDKit;
                   `text` counts documents identical to RDKit's
                   ReactionToMrvBlock of its own reading (the others have
-                  data S-groups, which zchem does not write)
+                  S-groups, which zchem does not write: RDKit writes a
+                  superatom as one, and data S-groups as such)
     rd_smarts_smarts, rd_smiles_smarts, rd_rxn_smarts
                   reactions from reaction SMARTS (those RDKit can write),
                   SMILES and RXN files, written by RDKit as Marvin
@@ -569,12 +570,6 @@ def mrv_read_tally(args, eq: Equivalence, name: str, blocks: list[str], labels: 
         ref = rd_read_mrv(block)
         if ref is None:
             continue
-        if 'role="SuperatomSgroup"' in block:
-            # S-groups (contracted superatoms) are not read.
-            res = zchem_rxn(args.zchem, ["convert", "--from", "mrv", "--to", "smarts"], block, tmp)
-            smarts.add("sgroup" if res.returncode != 0 else "differ", f"{label}: S-group read")
-            smiles.add("sgroup")
-            continue
         for tally, to in ((smarts, "smarts"), (smiles, "smiles")):
             res = zchem_rxn(args.zchem, ["convert", "--from", "mrv", "--to", to], block, tmp)
             out = res.stdout.rstrip("\n")
@@ -667,9 +662,6 @@ def part_mrv(args, eq: Equivalence, smarts_list, smiles_list, rxn_blocks, mrv_fi
         for name, block in mrv_files:
             ref = rd_read_mrv(block)
             if ref is None:
-                continue
-            if 'role="SuperatomSgroup"' in block:
-                t.add("sgroup")
                 continue
             res = zchem_rxn(args.zchem, ["convert", "--from", "mrv", "--to", "mrv"], block, tmp)
             docs = mrv_documents(res.stdout)

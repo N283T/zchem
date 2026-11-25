@@ -15,6 +15,8 @@ const usage =
     \\       zchem match --generic [--smiles] PATTERN [options] [SMILES-FILE]
     \\
     \\Reads FILE.mol (V2000 or V3000, with MDL query features) as a query
+    \\(a Marvin or ChemDraw document works too: its first molecule, with
+    \\query bonds and atoms)
     \\and searches the molecules of SMILES-FILE (default standard input).
     \\With --generic, an atom labelled with a generic group (RDKit's names:
     \\ARY, ALK, CYC, ... as an atom symbol or a SUP S-group) only matches
@@ -45,6 +47,7 @@ fn readQuery(init: std.process.Init, path: []const u8, stderr: *Io.Writer) !?mq.
         try stderr.print("zchem: cannot read '{s}': {s}\n", .{ path, @errorName(err) });
         return null;
     };
+    if (isXml(text)) return readXmlQuery(init, path, text, stderr);
     var diag: mq.Diagnostic = .{};
     return mq.parseQueryMol(init.gpa, text, .{ .diagnostic = &diag }) catch |err| switch (err) {
         error.OutOfMemory => return err,
@@ -56,6 +59,50 @@ fn readQuery(init: std.process.Init, path: []const u8, stderr: *Io.Writer) !?mq.
             return null;
         },
     };
+}
+
+fn isXml(text: []const u8) bool {
+    return std.mem.startsWith(u8, std.mem.trimStart(u8, text, " \t\r\n"), "<");
+}
+
+/// The queries of a Marvin or ChemDraw document: one for each molecule of a
+/// CDXML document, the first molecule of a Marvin one. The caller
+/// deinitializes them and frees the slice.
+fn readXmlQueries(init: std.process.Init, path: []const u8, text: []const u8, stderr: *Io.Writer) !?[]mq.QueryMol {
+    var jdiag: zchem.json.Diagnostic = .{};
+    const gpa = init.gpa;
+    const result: anyerror![]mq.QueryMol = blk: {
+        if (std.mem.indexOf(u8, text, "<CDXML") != null) break :blk zchem.cdxml.parseQueries(gpa, text, .{ .diagnostic = &jdiag });
+        const one = zchem.mrv.parseQuery(gpa, text, .{ .diagnostic = &jdiag }) catch |err| break :blk err;
+        const all = gpa.alloc(mq.QueryMol, 1) catch |err| {
+            var q = one;
+            q.deinit();
+            break :blk err;
+        };
+        all[0] = one;
+        break :blk all;
+    };
+    return result catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            try stderr.print("zchem: {s}: {s}", .{ path, @errorName(err) });
+            if (jdiag.message.len > 0) try stderr.print(": {s}", .{jdiag.message});
+            try stderr.writeByte('\n');
+            return null;
+        },
+    };
+}
+
+/// A Marvin or ChemDraw document as the query (its first molecule).
+fn readXmlQuery(init: std.process.Init, path: []const u8, text: []const u8, stderr: *Io.Writer) !?mq.QueryMol {
+    const all = try readXmlQueries(init, path, text, stderr) orelse return null;
+    defer init.gpa.free(all);
+    if (all.len == 0) {
+        try stderr.print("zchem: {s}: no molecule\n", .{path});
+        return null;
+    }
+    for (all[1..]) |*q| q.deinit();
+    return all[0];
 }
 
 /// A SMARTS (or SMILES) pattern with an optional CXSMILES block whose atom
@@ -103,8 +150,25 @@ fn readPattern(init: std.process.Init, text: []const u8, as_smiles: bool, stderr
     return .{ .query = query, .labels = labels };
 }
 
-/// `zchem smarts --from-mol FILE`: the SMARTS of a query Mol block.
+/// `zchem smarts --from-mol FILE`: the SMARTS of a query Mol block (or of
+/// each molecule of a Marvin or ChemDraw document).
 pub fn smartsFromMol(init: std.process.Init, path: []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
+    const text_in = Io.Dir.cwd().readFileAlloc(init.io, path, init.arena.allocator(), .unlimited) catch |err| {
+        try stderr.print("zchem: cannot read '{s}': {s}\n", .{ path, @errorName(err) });
+        return 1;
+    };
+    if (isXml(text_in)) {
+        // A document: one line for each molecule.
+        const all = try readXmlQueries(init, path, text_in, stderr) orelse return 1;
+        defer init.gpa.free(all);
+        for (all) |*q| {
+            defer q.deinit();
+            const text = try zchem.writeSmarts(init.gpa, &q.query);
+            defer init.gpa.free(text);
+            try stdout.print("{s}\n", .{text});
+        }
+        return 0;
+    }
     var qm = try readQuery(init, path, stderr) orelse return 1;
     defer qm.deinit();
     const text = try zchem.writeSmarts(init.gpa, &qm.query);

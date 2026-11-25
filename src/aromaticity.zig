@@ -98,7 +98,7 @@ pub fn countElectrons(mol: *const Mol, atom: AtomIdx) i32 {
     // A bond-order query adds nothing to the valence but counts towards the
     // degree (RDKit's `isBondOrderQuery` in `countAtomElec`).
     for (mol.bondsOf(atom)) |bi| {
-        if (mol.bonds.items[bi].query == .order) degree += 1;
+        if (mol.bonds.items[bi].query == .order and mol.bonds.items[bi].order == .zero) degree += 1;
     }
     if (degree > 3) return -1;
 
