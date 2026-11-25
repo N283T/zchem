@@ -191,6 +191,12 @@ record of an SD file: the fingerprint, a tab and the record name.
   atoms in whole angstroms (RDKit's `use2D=False`): unfolded pair codes,
   or `code:count` with `--format counts`.
 
+Consecutive records with the same name can be the conformers of one molecule
+(as the `e3fp` package reads an SD file): `--first N` keeps the first N of
+them, and `--conformers union` writes one line per molecule, the union of the
+bit identifiers of its conformers (with `--format counts` their counts added
+up). This works for every type except `electroshape`.
+
 ```console
 $ zchem fp --type e3fp conf.sdf | awk -F'\t' '{ n = split($1, a, ","); print (n > 5 ? "many bits" : "few bits"), $2 }'
 many bits anthranilic_acid

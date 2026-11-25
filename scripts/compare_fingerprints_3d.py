@@ -22,6 +22,11 @@ Tests (see `--only`):
   for the same conformer (SD read the way e3fp reads it, hydrogens
   removed): unfolded and folded bits, counts, and the options of the
   package. Needs the `e3fp` and `mmh3` packages.
+- e3fp_conformers: molecules with several conformers, written as
+  consecutive records of one name; `--first N` and `--conformers union`
+  against `fprints_from_mol(mol, {"first": N})` of the e3fp package, whose
+  per-conformer fingerprints are united (bits) or added (counts) here, as
+  the package has no fingerprint of a whole molecule.
 - electroshape: `zchem fp --type electroshape` against
   `oddt.shape.electroshape` (ODDT 0.7, `shape.py` taken from the PyPI
   source distribution; it is loaded alone, as the package does not build
@@ -254,6 +259,151 @@ E3FP_CASES = [
 ]
 
 
+def embed_conformers(smi: str, max_heavy: int, n_confs: int):
+    """Mol blocks of up to `n_confs` conformers (ETKDG, fixed seed) of a
+    molecule with hydrogens, or None."""
+    mol = Chem.MolFromSmiles(smi)
+    if mol is None or mol.GetNumHeavyAtoms() > max_heavy or mol.GetNumHeavyAtoms() < 2:
+        return None
+    if any(a.GetAtomicNum() not in ORGANIC for a in mol.GetAtoms()):
+        return None
+    if len(Chem.GetMolFrags(mol)) > 1:
+        return None
+    mh = Chem.AddHs(mol)
+    ps = AllChem.ETKDGv3()
+    ps.randomSeed = SEED
+    ps.maxIterations = 50
+    ids = list(AllChem.EmbedMultipleConfs(mh, n_confs, ps))
+    if len(ids) < 2:
+        return None
+    return [Chem.MolToMolBlock(mh, confId=i) for i in ids]
+
+
+def make_multi_sdf(smiles: list[str], limit: int, max_heavy: int, jobs: int, path: Path) -> list[int]:
+    """Writes molecules with 2 to 4 conformers, one record per conformer, all
+    named `molN`; returns the number of records of each molecule."""
+    sizes: list[int] = []
+    start = 0
+    with multiprocessing.Pool(jobs) as pool, path.open("w") as fh:
+        while len(sizes) < limit and start < len(smiles):
+            batch = smiles[start : start + max(2 * (limit - len(sizes)), 64)]
+            start += len(batch)
+            for blocks in pool.map(
+                functools.partial(embed_conformers, max_heavy=max_heavy, n_confs=4), batch, chunksize=4
+            ):
+                if blocks is None or len(sizes) >= limit:
+                    continue
+                for block in blocks:
+                    fh.write(f"mol{len(sizes)}\n" + block.split("\n", 1)[1] + "$$$$\n")
+                sizes.append(len(blocks))
+    return sizes
+
+
+def e3fp_conformers_reference(args):
+    """For each molecule (given by its first record and its conformer count)
+    the fingerprints of its conformers, the package's way."""
+    sdf, groups, params, counts, first = args
+    from e3fp.pipeline import fprints_from_mol
+
+    sup = Chem.SDMolSupplier(str(sdf), removeHs=True)
+    out = []
+    for begin, size in groups:
+        try:
+            mol = Chem.Mol(sup[begin])
+            mol.RemoveAllConformers()
+            for i in range(begin, begin + size):
+                mol.AddConformer(sup[i].GetConformer(), assignId=True)
+            fps = fprints_from_mol(mol, {"first": first, "counts": counts, **params})
+            if counts:
+                out.append([sorted((int(k), int(v)) for k, v in fp.counts.items()) for fp in fps])
+            else:
+                out.append([sorted(int(x) for x in fp.indices) for fp in fps])
+        except Exception as exc:  # noqa: BLE001
+            out.append(("error", repr(exc)[:100]))
+    return out
+
+
+E3FP_CONFORMER_CASES = [
+    # name, zchem options, e3fp parameters, counts, first, union
+    ("e3fp_conf_each", [], {}, False, -1, False),
+    ("e3fp_conf_first2", ["--first", "2"], {}, False, 2, False),
+    ("e3fp_conf_union", ["--conformers", "union"], {}, False, -1, True),
+    ("e3fp_conf_union_counts", ["--conformers", "union"], {}, True, -1, True),
+    (
+        "e3fp_conf_union_first3_4096_counts",
+        ["--conformers", "union", "--first", "3", "--size", "4096"],
+        {"bits": 4096},
+        True,
+        3,
+        True,
+    ),
+    (
+        "e3fp_conf_union_first1_level3",
+        ["--conformers", "union", "--first", "1", "--level", "3"],
+        {"level": 3},
+        False,
+        1,
+        True,
+    ),
+]
+
+
+def test_e3fp_conformers(args, smiles: list[str], pool) -> int:
+    sdf = args.out / f"{args.stem}.multi.sdf"
+    if args.reuse and sdf.exists() and (args.out / f"{args.stem}.multi.sizes").exists():
+        sizes = [int(x) for x in (args.out / f"{args.stem}.multi.sizes").read_text().split()]
+    else:
+        sizes = make_multi_sdf(smiles, max(args.limit // 4, 50), args.max_heavy, args.jobs, sdf)
+        (args.out / f"{args.stem}.multi.sizes").write_text(" ".join(map(str, sizes)))
+    print(f"molecules with conformers: {len(sizes)} ({sum(sizes)} records)")
+    starts = [sum(sizes[:i]) for i in range(len(sizes))]
+    groups = list(zip(starts, sizes))
+    chunks = [groups[i : i + 10] for i in range(0, len(groups), 10)]
+    total_bad = 0
+    for name, zargs, params, counts, first, union in E3FP_CONFORMER_CASES:
+        ref = [
+            x
+            for part in pool.map(e3fp_conformers_reference, [(sdf, c, params, counts, first) for c in chunks])
+            for x in part
+        ]
+        z = run_zchem(
+            args.zchem,
+            ["--type", "e3fp", *zargs, *(["--format", "counts"] if counts else [])],
+            sdf,
+        )
+
+        def text(items, counts=counts):
+            return ",".join(f"{k}:{v}" for k, v in items) if counts else ",".join(str(k) for k in items)
+
+        want: list[str] = []
+        errors = 0
+        skip_groups = set()
+        for gi, r in enumerate(ref):
+            if isinstance(r, tuple):
+                errors += 1
+                skip_groups.add(gi)
+                # Keep the line count: zchem still writes lines for it.
+                want += [None] * (1 if union else min(sizes[gi], first if first > 0 else sizes[gi]))
+            elif union:
+                merged: dict[int, int] = {}
+                for fp in r:
+                    for item in fp:
+                        k, v = item if counts else (item, 1)
+                        merged[k] = merged.get(k, 0) + v
+                want.append(text(sorted(merged.items()) if counts else sorted(merged)))
+            else:
+                want += [text(fp) for fp in r]
+        bad = []
+        if len(z) != len(want):
+            bad.append((-1, f"{len(z)} lines", f"{len(want)} lines"))
+        else:
+            for i, (a, w) in enumerate(zip(z, want)):
+                if w is not None and a != w:
+                    bad.append((i, a[:300], w[:300]))
+        total_bad += report(name, len(groups) - errors, bad, args.out, args.stem, f"   ref_error {errors}")
+    return total_bad
+
+
 def e3fp_reference(args):
     sdf, indices, params, counts = args
     from e3fp.pipeline import fprints_from_mol
@@ -429,7 +579,7 @@ def main() -> int:
     ap.add_argument("file", type=Path)
     ap.add_argument("--limit", type=int, default=1000, help="molecules (conformers) to compare")
     ap.add_argument("--max-heavy", type=int, default=40)
-    ap.add_argument("--only", default="pharm3d,e3fp,electroshape,map4c")
+    ap.add_argument("--only", default="pharm3d,e3fp,e3fp_conformers,electroshape,map4c")
     ap.add_argument(
         "--zchem",
         default=str(Path(__file__).resolve().parent.parent / "zig-out" / "bin" / "zchem"),
@@ -462,6 +612,8 @@ def main() -> int:
             total += test_pharm3d(args, sdf, n, pool)
         if "e3fp" in only:
             total += test_e3fp(args, sdf, n, pool)
+        if "e3fp_conformers" in only:
+            total += test_e3fp_conformers(args, smiles, pool)
         if "electroshape" in only:
             total += test_electroshape(args, sdf, n)
         if "map4c" in only:
