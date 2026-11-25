@@ -602,7 +602,8 @@ C[C@H](N)c1ccccc1.O=C(O)C1CCCCC1
 
 `reacting-atoms` writes template atom indices, comma-separated, templates
 separated by `;`. `rxn convert` also reads and writes MDL RXN (V2000 and
-V3000) and RD files, and can move unmapped templates to the agents
+V3000) and RD files, reads the reaction steps of ChemDraw documents
+(`--from cdxml`), and can move unmapped templates to the agents
 (`--remove-unmapped T`), drop agents, or run `SanitizeRxn` (`--sanitize`).
 The fingerprints are RDKit's reaction fingerprints, bit-identical to its
 defaults.

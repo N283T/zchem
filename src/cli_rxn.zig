@@ -56,9 +56,11 @@ pub const usage_text =
     \\
     \\Reactions are read as reaction SMARTS, one per line (the text after the
     \\first blank is a name), unless --from says otherwise:
-    \\  --from smarts|smiles|rxn|rdf
+    \\  --from smarts|smiles|rxn|rdf|cdxml
     \\                  rxn: the input is one RXN block (V2000 or V3000);
-    \\                  rdf: an RD file with any number of reactions
+    \\                  rdf: an RD file with any number of reactions;
+    \\                  cdxml: a ChemDraw XML document, one reaction per
+    \\                  step of its reaction schemes
     \\
     \\Molecules are read as OpenSMILES; --smiles-dialect rdkit reads them as
     \\RDKit writes them (see zchem --help).
@@ -126,7 +128,7 @@ pub const usage_text =
     \\
 ;
 
-const Format = enum { smarts, smiles, rxn, rdf };
+const Format = enum { smarts, smiles, rxn, rdf, cdxml };
 
 const Input = struct {
     from: Format = .smarts,
@@ -232,9 +234,31 @@ const Context = struct {
                     try sink.reaction(self, &item);
                 }
             },
+            .cdxml => try forEachCdxmlReaction(self, text, sink),
         }
     }
 };
+
+/// The reactions of a CDXML document, one per step of its schemes.
+fn forEachCdxmlReaction(self: *Context, text: []const u8, sink: anytype) !void {
+    var diag: zchem.json.Diagnostic = .{};
+    const rxns = zchem.cdxml.parseReactions(self.gpa, text, .{ .diagnostic = &diag }) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            self.failures += 1;
+            try self.stderr.print("zchem rxn: cdxml: {s}", .{@errorName(err)});
+            if (diag.message.len > 0) try self.stderr.print(": {s}", .{diag.message});
+            try self.stderr.writeByte('\n');
+            return;
+        },
+    };
+    defer self.gpa.free(rxns);
+    for (rxns, 0..) |rxn, k| {
+        var item: Item = .{ .rxn = rxn, .line = k + 1 };
+        defer if (item.rxn) |*r| r.deinit();
+        try sink.reaction(self, &item);
+    }
+}
 
 fn nameOf(line: []const u8) []const u8 {
     const t = std.mem.trim(u8, line, " \t");
@@ -770,7 +794,7 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         const arg = args[i];
         const value: ?[]const u8 = if (i + 1 < args.len) args[i + 1] else null;
         if (std.mem.eql(u8, arg, "--from")) {
-            input.from = parseFormat(value orelse "") orelse return usage(stderr, "--from needs smarts, smiles, rxn or rdf");
+            input.from = parseFormat(value orelse "") orelse return usage(stderr, "--from needs smarts, smiles, rxn, rdf or cdxml");
             i += 1;
         } else if (std.mem.eql(u8, arg, "--to")) {
             convert.to = std.meta.stringToEnum(OutFormat, value orelse "") orelse return usage(stderr, "unknown --to format");

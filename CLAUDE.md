@@ -218,12 +218,15 @@ and excerpts); read the diff afterwards.
   deepening in canonical order, b-matching per conjugated system; capped
   by `max_steps`), `determineBonds` on a `Mol`, `clearResonanceStereo`
 - `src/xml.zig`, `src/cdxml.zig`, `src/mrv.zig`, `src/sequence.zig` — a small
-  XML reader, ChemDraw CDXML (read; nicknames expanded), Marvin MRV (read,
-  write) and peptide/nucleic acid sequences, FASTA and HELM (read and write;
-  the residue of each atom is a side table, `sequence.AtomInfo`);
+  XML reader, ChemDraw CDXML (read; nicknames expanded; ChemDraw's CIP
+  labels and `NeedsClean` hydrogen counts as RDKit's ChemDraw-library
+  reader, `External/ChemDraw`, reads them; `cdxml.parseReactions`, one
+  reaction per scheme step, `zchem rxn convert --from cdxml`), Marvin MRV
+  (read, write) and peptide/nucleic acid sequences, FASTA and HELM (read
+  and write; the residue of each atom is a side table, `sequence.AtomInfo`);
   `zchem convert --in cdxml|mrv|seq|fasta|helm`, `--out mrv|seq|fasta|helm`;
   `scripts/compare_more_formats.py` (`--only cdxml,mrv,seq`) compares them
-  with RDKit, see `docs/rdkit-differences.md`
+  with RDKit (CDXML: molecules and reactions), see `docs/rdkit-differences.md`
 - `src/xyz.zig`, `src/mol2.zig`, `src/pdb.zig` — XYZ (frames; bonds from
   `determine_bonds`), Tripos Mol2 and PDB small-molecule readers and
   writers; each has a `Reader` for files with several records and is

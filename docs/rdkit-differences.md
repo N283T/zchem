@@ -4275,28 +4275,67 @@ from the same SMILES in the same atom order.
   are zero-order bonds.
 - **CDXML**: the Python wheel used as the oracle is built with the ChemDraw
   library (`Chem.HasChemDrawCDXSupport()`), so `MolsFromCDXMLFile` is not the
-  open `CDXMLParser.cpp` that zchem follows, and the two differ. Of the 75
-  files in RDKit's `test_data/CDXML`, 59 agree completely (every molecule,
-  by InChI), 6 have query bonds (an error in zchem), one has a different
-  number of molecules (below), and 9 differ in 51 of 388 molecules: 45 only
-  in stereo and 6 in hydrogen counts of label atoms. The ChemDraw library takes tetrahedral stereo from the atom
-  stereo labels (`AS="R"` with `Geometry="Tetrahedral"`) of drawings that
-  have no wedges (`chemdraw_template2`, `7`, `8`, parts of `1`, `4`, `5`
-  and `9`); zchem, like the open parser, reads only wedges, hashes and wavy
-  bonds. For atoms with a text label the library takes some hydrogen counts
-  from the label (a `B` with `NumHydrogens="0"` is BH3, a `D` stays
-  `[2H]`) and keeps others (radicals in `atrop1`): zchem takes the count
-  unless the atom has a label, and then drops it, except for hydrogen
-  atoms. Other differences from the ChemDraw reader: a bond order that is not
-  a number is a single bond there, as in zchem (the open parser drops the
-  fragment); `bad-cdxml.cdxml` has one `A`/`Q` fragment that RDKit leaves out
-  and zchem reads with a dummy atom. Query atoms (`A`, `Q`, `X`, `M`, `MH`,
-  element lists) become dummy atoms (the first element of an element list)
-  and query bonds (`any`, `1 2`, `Topology`, 6 files) are an error.
-  Reactions (`scheme`), and so the atom maps of reaction steps, are not
-  read. A nickname's fragment is joined as `replaceFragments` and `molzip`
-  do; the coordinates of the joined fragment are the ones in the file, as
-  in RDKit.
+  open `CDXMLParser.cpp` that zchem started from but the reader in
+  `External/ChemDraw` (RDKit's code on top of the ChemDraw library), which
+  zchem follows where the two differ. Of the 75 files in RDKit's
+  `test_data/CDXML`, 61 agree completely (every molecule, by InChI), 6 have
+  query bonds (an error in zchem), one has a different number of molecules
+  (below), two differ in their one molecule (query atoms, below), and 5
+  differ in 37 of 388 molecules (`rd_drops_cip`), all in stereo, all for
+  the reason given next. Before zchem read the CIP labels and the
+  `NeedsClean` hydrogen counts, 9 files differed in 51 molecules.
+  - *CIP labels.* ChemDraw often marks a centre only with its CIP label
+    (`AS="R"` with `Geometry="Tetrahedral"`) and draws no wedge
+    (`chemdraw_template1`, `2`, `4`, `7`, `9`). Like the ChemDraw reader
+    (`checkChemDrawTetrahedralGeometries`), zchem gives every such centre
+    without a configuration from the drawing a first guess and inverts it
+    when the CIP labeler gives the other letter, centre after centre with
+    the labels recomputed each time. RDKit starts from a tag read from the
+    clockwise order of the atom's `BondOrdering` in the plane
+    (`getChirality`); once one atom got such a tag, a later atom whose tag
+    cannot be read that way, because a bond made when a nickname was joined
+    has no CDX id, gets none at all, so its label is lost and labels that
+    depend on it may come out otherwise. Which labels survive depends on
+    the order of the atoms in the file, so zchem uses every label: in the
+    37 molecules zchem's molecule carries as many CIP labels as the
+    drawing, RDKit's fewer (the script checks this). A port of RDKit's
+    rule gave 0 differences on these files.
+  - *Hydrogens.* The ChemDraw reader takes `NumHydrogens` as it is, except
+    on an element atom ChemDraw marks `NeedsClean` with a count of zero and
+    no radical: that one gets its hydrogens from its valence (a `B` drawn
+    that way is BH3, a `D` stays `[2H]`). zchem does the same; it reads
+    `Radical` too.
+  - Other differences from the ChemDraw reader: a bond order that is not a
+    number is a single bond there, as in zchem (the open parser drops the
+    fragment); `bad-cdxml.cdxml` has one `A`/`Q` fragment that RDKit leaves
+    out and zchem reads with a dummy atom. Query atoms (`A`, `Q`, `X`, `M`,
+    `MH`, element lists) become dummy atoms (the first element of an
+    element list, with implicit hydrogens: RDKit's query atom has none, so
+    `element-list` and `qatom_notlist` differ) and query bonds (`any`,
+    `1 2`, `Topology`, 6 files) are an error. A nickname's fragment is
+    joined as `replaceFragments` and `molzip` do; the coordinates of the
+    joined fragment are the ones in the file, as in RDKit.
+  - *Reactions* (`cdxml.parseReactions`, `zchem rxn convert --from cdxml`;
+    RDKit's `ReactionsFromCDXMLFile`): one reaction per step of a scheme,
+    reactants, products and agents from the step's lists (a group of
+    fragments is one template), atom maps from the pairs of
+    `ReactionStepAtomMap`; templates are read as RDKit reads them for
+    reactions (no sanitization, hydrogen atoms kept, stereo from the
+    wedges, the CIP labels and `NeedsClean` not applied) and have no
+    implicit properties. The 15 files with schemes have 104 steps with
+    molecules; zchem's reaction of every one has the templates of the step
+    as drawn, read from RDKit's molecules (`rxn_differ` 0). Only 8 of
+    RDKit's own reactions are the steps as drawn, and zchem's are identical
+    to those, atom maps included; the other 96 (`rxn_rd_quirk`) are
+    deliberate differences, reproduced exactly by a model of RDKit's code in
+    the script (`rxn_rd_model` 0): RDKit gives each molecule the role (and
+    atom maps) of the last step that names it, so a molecule in several
+    steps is only in the last, with a reactant role winning over the
+    others; it never clears its templates between reactions, so each
+    reaction also holds the templates of the ones before it, joined to
+    those with the same index; and the ChemDraw reader drops the objects
+    above the arrow (a copy of the step loses them), so only those below
+    are agents (the open parser takes both, as zchem does).
 
 ## Query Mol blocks
 

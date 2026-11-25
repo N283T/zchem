@@ -12,7 +12,15 @@ Sections (`--only` picks some; the default is all):
          found under --rdkit-src): zchem's molecules against
          `MolsFromCDXMLFile`: the number of molecules, and the InChI of each,
          in order. Files RDKit cannot read are counted apart (`rd_fail`);
-         `fail` is a file RDKit reads and zchem does not.
+         `fail` is a file RDKit reads and zchem does not; `rd_drops_cip`
+         are molecules where RDKit's ChemDraw reader loses CIP labels of
+         the drawing. Then the reactions: `zchem rxn convert --from cdxml`
+         (one reaction per scheme step) against each step as drawn, read
+         with RDKit's molecules (`rxn_differ`, `rxn_stereo`), and against
+         `ReactionsFromCDXMLFile` where RDKit's reaction is the step as
+         drawn (`rxn_rd_*`); the others are `rxn_rd_quirk`, and a model of
+         RDKit's assembly has to reproduce RDKit's reactions
+         (`rxn_rd_model`).
   mrv    RDKit writes `MolToMrvBlock` for the molecules of the input (ordinary
          organic molecules; 2D coordinates, and 3D for a subset); zchem reads
          the block (`read`: InChI against RDKit's reading), writes it back
@@ -41,11 +49,12 @@ import random
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 
 from rdkit import Chem, RDLogger
-from rdkit.Chem import AllChem, rdDepictor
+from rdkit.Chem import AllChem, rdCIPLabeler, rdDepictor
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -456,6 +465,48 @@ def mrv_section(args: argparse.Namespace, rep: Report) -> None:
 # CDXML
 
 
+CIP_LETTERS = {"R", "S", "r", "s"}
+
+
+def cdxml_fragments(path: Path) -> list[ET.Element]:
+    """The top-level fragments of a CDXML document, in document order."""
+    out: list[ET.Element] = []
+
+    def walk(node: ET.Element) -> None:
+        for c in node:
+            if c.tag == "fragment":
+                out.append(c)
+            elif c.tag != "scheme":
+                walk(c)
+
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError:
+        return []
+    for page in root.findall("page"):
+        walk(page)
+    return out
+
+
+def drawn_cip_labels(frag: ET.Element) -> int:
+    """Atoms ChemDraw labels R, S, r or s (`AS` with `Geometry="Tetrahedral"`)."""
+    return sum(
+        1
+        for n in frag.iter("n")
+        if n.get("Geometry") == "Tetrahedral"
+        and n.get("AS") in CIP_LETTERS
+        and n.get("NodeType") != "ExternalConnectionPoint"
+    )
+
+
+def cip_label_count(mol: Chem.Mol | None) -> int:
+    if mol is None:
+        return -1
+    mol = Chem.Mol(mol)
+    rdCIPLabeler.AssignCIPLabels(mol)
+    return sum(1 for a in mol.GetAtoms() if a.HasProp("_CIPCode") and a.GetProp("_CIPCode") in CIP_LETTERS)
+
+
 def cdxml_section(args: argparse.Namespace, rep: Report) -> None:
     zchem = args.zchem
     ddir = Path(args.rdkit_src) / "Code/GraphMol/test_data/CDXML"
@@ -492,16 +543,246 @@ def cdxml_section(args: argparse.Namespace, rep: Report) -> None:
             # Without the stereo layers: a difference in the graph or the
             # hydrogens, not only in the stereo.
             graph = [i for i in bad if strip_stereo(inchi_of_smiles(zs[i])) != strip_stereo(ref_inchis[i])]
-            rep.add(
-                "differ_graph" if graph else "differ_stereo",
-                f"{f.name}: molecules {bad} (graph {graph})",
-            )
+            # Stereo differences where zchem's molecule carries every CIP
+            # label of the drawing and RDKit's fewer: RDKit's ChemDraw
+            # reader loses the labels of atoms next to a joined nickname
+            # once another atom took its tag from the bond ordering (see
+            # "CDXML" in docs/rdkit-differences.md).
+            # RDKit keeps the id of each molecule's fragment.
+            frags = {fr.get("id"): fr for fr in cdxml_fragments(f)}
+            dropped = []
+            for i in bad:
+                frag = frags.get(str(ref[i].GetPropsAsDict().get("CDX_FRAG_ID")))
+                if i not in graph and frag is not None:
+                    want = drawn_cip_labels(frag)
+                    if cip_label_count(Chem.MolFromSmiles(zs[i])) == want > cip_label_count(ref[i]):
+                        dropped.append(i)
+            stereo = [i for i in bad if i not in graph and i not in dropped]
+            if graph:
+                rep.add("differ_graph", f"{f.name}: molecules {graph}")
+            if stereo:
+                rep.add("differ_stereo", f"{f.name}: molecules {stereo}")
+            if dropped:
+                rep.add("rd_drops_cip", f"{f.name}: molecules {dropped}")
             rep.counts["molecules_total"] += len(zs)
             rep.counts["molecules_differ"] += len(bad)
-            rep.counts["molecules_stereo_only"] += len([i for i in bad if i not in graph])
+            rep.counts["molecules_stereo_only"] += len(stereo)
+            rep.counts["molecules_rd_drops_cip"] += len(dropped)
             continue
         rep.add("checked")
         rep.counts["molecules_total"] += len(zs)
+
+
+# Reactions: a reaction is compared as, per role, the sorted list of its
+# templates, each the InChI of the template (with and without the stereo
+# layers) and its atoms with their map numbers.
+
+ROLES = ("reactants", "agents", "products")
+
+
+def template_key(smiles_parts: list[str]) -> tuple[str, str, tuple[tuple[str, int], ...]]:
+    mols = [Chem.MolFromSmiles(s) for s in smiles_parts]
+    if any(m is None for m in mols):
+        return ("?", "?", ())
+    key = inchi_of_smiles(".".join(smiles_parts)) or "?"
+    maps = tuple(sorted((a.GetSymbol(), a.GetAtomMapNum()) for m in mols for a in m.GetAtoms() if a.GetAtomMapNum()))
+    return (key, strip_stereo(key) or "?", maps)
+
+
+Reaction = dict[str, list[tuple[str, str, tuple[tuple[str, int], ...]]]]
+
+
+def reaction_of(templates: dict[str, list[list[str]]]) -> Reaction:
+    # Reaction SMILES writes an agent of several fragments without
+    # parentheses, so agents are compared fragment by fragment.
+    agents = [[p] for t in templates["agents"] for s in t for p in s.split(".")]
+    return {role: sorted(template_key(t) for t in (agents if role == "agents" else templates[role])) for role in ROLES}
+
+
+def split_top(text: str, sep: str) -> list[str]:
+    """Splits at `sep` outside parentheses."""
+    parts, depth, start = [], 0, 0
+    for i, c in enumerate(text):
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == sep and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return parts
+
+
+def zchem_reaction(line: str) -> Reaction:
+    sections = line.strip().split(">")
+    templates: dict[str, list[list[str]]] = {}
+    for role, section in zip(ROLES, sections):
+        out = []
+        for t in split_top(section, ".") if section else []:
+            if t.startswith("(") and t.endswith(")"):
+                t = t[1:-1]
+            out.append(t.split("."))
+        templates[role] = out
+    return reaction_of(templates)
+
+
+def rdkit_reaction_templates(rxn) -> Reaction:  # noqa: ANN001 - rdChemReactions.ChemicalReaction
+    templates: dict[str, list[list[str]]] = {"reactants": [], "agents": [], "products": []}
+    for role, get in (("reactants", rxn.GetReactants), ("agents", rxn.GetAgents), ("products", rxn.GetProducts)):
+        for t in get():
+            templates[role].append(Chem.MolToSmiles(t).split("."))
+    return reaction_of(templates)
+
+
+def cdxml_steps(path: Path) -> tuple[list[tuple[int, int, dict[str, list[int]]]], dict[int, list[int]]]:
+    """The steps of the reaction schemes in document order, and the
+    fragments of each group (nested groups included)."""
+    steps: list[tuple[int, int, dict[str, list[int]]]] = []
+    groups: dict[int, list[int]] = {}
+
+    def ints(text: str | None) -> list[int]:
+        return [int(t) for t in (text or "").split()]
+
+    def walk(node: ET.Element, stack: list[int]) -> None:
+        for c in node:
+            if c.tag == "fragment":
+                for g in stack:
+                    groups.setdefault(g, []).append(int(c.get("id", "0")))
+            elif c.tag == "scheme":
+                for s in c.findall("step"):
+                    steps.append(
+                        (
+                            int(c.get("id", "0")),
+                            int(s.get("id", "0")),
+                            {
+                                "reactants": ints(s.get("ReactionStepReactants")),
+                                "agents": ints(s.get("ReactionStepObjectsAboveArrow"))
+                                + ints(s.get("ReactionStepObjectsBelowArrow")),
+                                "agents_below": ints(s.get("ReactionStepObjectsBelowArrow")),
+                                "products": ints(s.get("ReactionStepProducts")),
+                            },
+                        )
+                    )
+            elif c.tag == "group":
+                walk(c, [*stack, int(c.get("id", "0"))])
+            else:
+                walk(c, stack)
+
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError:
+        return [], {}
+    for page in root.findall("page"):
+        walk(page, [])
+    return steps, groups
+
+
+def cdxml_reactions(args: argparse.Namespace, rep: Report) -> None:
+    """zchem's reactions (one per step) against the steps as drawn, read
+    with RDKit's molecules, and RDKit's own `ReactionsFromCDXMLFile`."""
+    from rdkit.Chem import rdChemReactions
+
+    ddir = Path(args.rdkit_src) / "Code/GraphMol/test_data/CDXML"
+    for f in sorted(ddir.rglob("*.cdxml")):
+        steps, groups = cdxml_steps(f)
+        if not steps:
+            continue
+        try:
+            rd_rxns = rdChemReactions.ReactionsFromCDXMLFile(str(f))
+            # What RDKit's reactions are made from: its molecules, as read
+            # for reactions (no sanitization, hydrogens kept).
+            rd_mols = Chem.MolsFromCDXMLFile(str(f), sanitize=False, removeHs=False)
+        except Exception as e:  # noqa: BLE001
+            rep.add("rxn_rd_fail", f"{f.name}: {e}")
+            continue
+        by_frag = {m.GetIntProp("CDX_FRAG_ID"): m for m in rd_mols if m.HasProp("CDX_FRAG_ID")}
+
+        # The steps as drawn: every object of a step that is a molecule (or a
+        # group of them), above and below the arrow.
+        drawn: list[tuple[tuple[int, int], Reaction]] = []
+        for scheme, step, lists in steps:
+            templates: dict[str, list[list[str]]] = {}
+            for role in ROLES:
+                out = []
+                for entry in lists[role]:
+                    members = [by_frag[i] for i in groups.get(entry, [entry]) if i in by_frag]
+                    if members:
+                        out.append([Chem.MolToSmiles(m) for m in members])
+                templates[role] = out
+            if any(templates[r] for r in ROLES):
+                drawn.append(((scheme, step), reaction_of(templates)))
+
+        # RDKit's model: each molecule in the last step that names it, a
+        # reactant role first, templates carried over from one reaction to
+        # the next, agents only below the arrow. It has to reproduce RDKit's
+        # reactions exactly (`rxn_rd_model`), so that `rxn_rd_quirk` below
+        # only counts those effects.
+        keyed: dict[tuple[int, int], list[Chem.Mol]] = {}
+        for m in rd_mols:
+            if m.HasProp("CDX_SCHEME_ID") and m.HasProp("CDX_STEP_ID"):
+                keyed.setdefault((m.GetIntProp("CDX_SCHEME_ID"), m.GetIntProp("CDX_STEP_ID")), []).append(m)
+        acc: dict[str, dict[int, list[str]]] = {r: {} for r in ROLES}
+        model: list[tuple[tuple[int, int], Reaction]] = []
+        for key in sorted(keyed):
+            for m in keyed[key]:
+                for role, prop in (
+                    ("reactants", "CDX_REAGENT_ID"),
+                    ("agents", "CDX_AGENT_ID"),
+                    ("products", "CDX_PRODUCT_ID"),
+                ):
+                    if m.HasProp(prop):
+                        acc[role].setdefault(m.GetIntProp(prop), []).append(Chem.MolToSmiles(m))
+                        break
+            model.append((key, reaction_of({r: [acc[r][i] for i in sorted(acc[r])] for r in ROLES})))
+        rd = [rdkit_reaction_templates(r) for r in rd_rxns]
+        if len(model) != len(rd):
+            rep.add("rxn_rd_model", f"{f.name}: {len(model)} reactions in the model, RDKit {len(rd)}")
+        else:
+            for k, ((_, m), r) in enumerate(zip(model, rd)):
+                if m != r:
+                    rep.add("rxn_rd_model", f"{f.name}: reaction {k}")
+
+        rc, out, err = run(
+            args.zchem, ["rxn", "convert", "--from", "cdxml", "--to", "smiles", "--no-canonical"], f.read_text()
+        )
+        if rc not in (0, 2) or "cdxml:" in err:
+            rep.add("rxn_fail", f"{f.name}: {err.strip()[:120]}")
+            continue
+        zs = [zchem_reaction(line) for line in out.splitlines()]
+        if len(zs) != len(drawn):
+            rep.add("rxn_count", f"{f.name}: zchem {len(zs)} as drawn {len(drawn)}")
+            continue
+
+        def compare(z: Reaction, ref: Reaction, maps: bool) -> str:
+            for role in ROLES:
+                if [t[1] for t in z[role]] != [t[1] for t in ref[role]]:
+                    return "differ"
+            for role in ROLES:
+                if [t[0] for t in z[role]] != [t[0] for t in ref[role]]:
+                    return "stereo"
+            if maps and any(z[role] != ref[role] for role in ROLES):
+                return "maps"
+            return "same"
+
+        rd_by_key = {key: r for (key, _), r in zip(model, rd)}
+        for (key, d), z in zip(drawn, zs):
+            rep.counts["rxn_steps"] += 1
+            # Against the step as drawn (maps are RDKit's, the last step's).
+            res = compare(z, d, maps=False)
+            if res != "same":
+                rep.add(f"rxn_{res}", f"{f.name}: step {key[1]}")
+            r = rd_by_key.get(key)
+            if r is None:
+                rep.add("rxn_rd_quirk", f"{f.name}: step {key[1]} (no RDKit reaction)")
+            elif compare(r, d, maps=False) != "same":
+                rep.add("rxn_rd_quirk", f"{f.name}: step {key[1]}")
+            else:
+                res = compare(z, r, maps=True)
+                if res == "same":
+                    rep.add("rxn_rd_same")
+                else:
+                    rep.add(f"rxn_rd_{res}", f"{f.name}: step {key[1]}")
 
 
 def main() -> int:
@@ -547,7 +828,28 @@ def main() -> int:
     if "cdxml" in only:
         rep = Report("cdxml")
         cdxml_section(args, rep)
-        rep.show(args.brief, ["checked", "rd_fail", "unsupported", "fail", "count", "differ_stereo", "differ_graph"])
+        rep.show(
+            args.brief,
+            ["checked", "rd_fail", "unsupported", "fail", "count", "differ_stereo", "differ_graph", "rd_drops_cip"],
+        )
+        rep = Report("cdxml reactions")
+        cdxml_reactions(args, rep)
+        rep.show(
+            args.brief,
+            [
+                "rxn_steps",
+                "rxn_fail",
+                "rxn_count",
+                "rxn_differ",
+                "rxn_stereo",
+                "rxn_rd_model",
+                "rxn_rd_quirk",
+                "rxn_rd_same",
+                "rxn_rd_differ",
+                "rxn_rd_stereo",
+                "rxn_rd_maps",
+            ],
+        )
     return 0
 
 
