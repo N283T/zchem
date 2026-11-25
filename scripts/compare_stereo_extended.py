@@ -631,14 +631,20 @@ def check_atrop_roundtrip(
     return key
 
 
-def check_atrop_files(zchem: str, data: Path, rng: random.Random, out: list[str], counts: dict[str, int]) -> None:
+def check_atrop_files(zchem: str, data: Path, rng: random.Random, out: list[str], counts: dict[str, int]) -> list[str]:
+    """Returns zchem's canonical CXSMILES (no coordinates) of every file
+    molecule that keeps a mark there, for the embedding check."""
     files = sorted(p for p in data.iterdir() if p.suffix in (".sdf", ".mol") and ".expected" not in p.name)
+    texts = []
     for path in files:
         supplier = Chem.SDMolSupplier(str(path), removeHs=True)
         for k, ref in enumerate(supplier):
             if ref is None:
                 continue
             check_atrop_roundtrip(zchem, f"{path.name}#{k}", ref, out, counts, rng)
+            texts.append(Chem.MolToCXSmiles(no_conf(ref)))
+    zc = zchem_lines(zchem, ["canon", "--cx"], "".join(f"{t}\n" for t in texts))
+    return [z for z in zc if "wU:" in z or "wD:" in z]
 
 
 # Hindered biaryls and N-aryl amides; atoms 1 and 2 (mapped) form the axis.
@@ -716,11 +722,9 @@ def mirrored(m: Chem.Mol) -> Chem.Mol:
     return c
 
 
-def check_atrop_generated(
-    zchem: str, rng: random.Random, out: list[str], counts: dict[str, int]
-) -> list[tuple[str, tuple, bool]]:
-    """Returns (zchem canonical CXSMILES without coordinates, RDKit key,
-    real) for the embedding check."""
+def check_atrop_generated(zchem: str, rng: random.Random, out: list[str], counts: dict[str, int]) -> list[str]:
+    """Returns zchem's canonical CXSMILES without coordinates of the real
+    ones, for the embedding check."""
     marked = []
     for ci, (smi, real) in enumerate(BIARYLS):
         made = marked_conformer(smi, 7 + ci)
@@ -732,7 +736,7 @@ def check_atrop_generated(
         outs = []
         for config, m in enumerate((m3, mirrored(m3))):
             name = f"gen{ci}.{config} {smi}"
-            key = check_atrop_roundtrip(zchem, name + " 3d", m, out, counts, rng)
+            check_atrop_roundtrip(zchem, name + " 3d", m, out, counts, rng)
             m2 = Chem.Mol(m)
             AllChem.Compute2DCoords(m2)
             for b, ob in zip(m2.GetBonds(), m.GetBonds()):
@@ -746,7 +750,7 @@ def check_atrop_generated(
                 counts["atrop_real"] += 1
                 out.append(f"atrop_real\t{name}\t{zc}\texpected {real}")
             if real:
-                marked.append((zc, key, real))
+                marked.append(zc)
         if real and outs[0] == outs[1]:
             counts["atrop_distinct"] += 1
             out.append(f"atrop_distinct\t{smi}\t{outs[0]}")
@@ -755,30 +759,44 @@ def check_atrop_generated(
 
 def check_atrop_embed(
     zchem: str,
-    marked: list[tuple[str, tuple, bool]],
+    marked: list[str],
     out: list[str],
     counts: dict[str, int],
+    prefix: str = "atrop_embed",
 ) -> None:
     """`zchem embed` of a marked molecule: RDKit reads the atropisomer from
-    the 3D structure (wedge markers on the bond) and must find the input's."""
-    text = "".join(f"{zc} m{i}\n" for i, (zc, _, _) in enumerate(marked))
-    blocks = zchem_blocks(zchem, ["embed"], text)
+    the 3D structure (wedge markers on the bond) and must find the input's.
+    Also counts the molecules zchem finds no conformer for (`_zfail`), the attempts
+    of distance geometry (`_attempts`) and the conformers whose UFF
+    optimization never kept the stereo (`_unoptimized`)."""
+    text = "".join(f"{zc} m{i}\n" for i, zc in enumerate(marked))
+    p = subprocess.run([zchem, "embed", "--verbose"], input=text, capture_output=True, text=True)
+    blocks = [b + "$$$$\n" for b in p.stdout.split("$$$$\n") if b.strip()]
+    for line in p.stderr.splitlines():
+        m = re.match(r"line \d+: attempts (\d+) .*optimized (\w+)", line)
+        if m:
+            counts[f"{prefix}_attempts"] += int(m.group(1))
+            counts[f"{prefix}_unoptimized"] += m.group(2) != "true"
     by_name = {}
     for b in blocks:
         by_name[b.splitlines()[0].strip()] = b
-    for i, (zc, _, _) in enumerate(marked):
-        counts["atrop_embed_checked"] += 1
+    for i, zc in enumerate(marked):
+        counts[f"{prefix}_checked"] += 1
         # The marks zchem was given, as RDKit reads them (RDKit's own text
         # may have added a mark on an amide bond, which zchem keeps).
         key = atrop_key(Chem.MolFromSmiles(zc))
         b = by_name.get(f"m{i}")
-        back = Chem.MolFromMolBlock(b) if b else None
+        if b is None:
+            counts[f"{prefix}_zfail"] += 1
+            out.append(f"{prefix}_zfail\t{zc}")
+            continue
+        back = Chem.MolFromMolBlock(b)
         got = atrop_key(back) if back is not None else None
         # Marks only: RDKit's canonical SMILES of a molecule with several
         # atropisomers depends on how it read them.
         if got is None or got[1] != key[1]:
-            counts["atrop_embed"] += 1
-            out.append(f"atrop_embed\t{zc}\t{key[1]}\t{got[1] if got else None}")
+            counts[prefix] += 1
+            out.append(f"{prefix}\t{zc}\t{key[1]}\t{got[1] if got else None}")
 
 
 def main() -> None:
@@ -832,13 +850,22 @@ def main() -> None:
             "atrop_distinct",
             "atrop_embed_checked",
             "atrop_embed",
+            "atrop_embed_zfail",
+            "atrop_embed_attempts",
+            "atrop_embed_unoptimized",
+            "atrop_embed_files_checked",
+            "atrop_embed_files",
+            "atrop_embed_files_zfail",
+            "atrop_embed_files_attempts",
+            "atrop_embed_files_unoptimized",
         ),
         0,
     )
     if "atrop" in parts:
-        check_atrop_files(args.zchem, args.atrop_data, rng, out, atrop_counts)
+        from_files = check_atrop_files(args.zchem, args.atrop_data, rng, out, atrop_counts)
         marked = check_atrop_generated(args.zchem, rng, out, atrop_counts)
         check_atrop_embed(args.zchem, marked, out, atrop_counts)
+        check_atrop_embed(args.zchem, from_files, out, atrop_counts, "atrop_embed_files")
     for line in out:
         print(line)
     if "allene" in parts:
