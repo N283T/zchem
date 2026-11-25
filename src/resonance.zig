@@ -159,6 +159,22 @@ const CE = struct {
         return out;
     }
 
+    /// Makes `self` a copy of `other`, a structure of the same group, in
+    /// the memory `self` already has.
+    fn copyFrom(self: *CE, a: Allocator, other: *const CE) Error!void {
+        const atoms = self.atoms;
+        const bonds = self.bonds;
+        var stack = self.stack;
+        @memcpy(atoms, other.atoms);
+        @memcpy(bonds, other.bonds);
+        stack.clearRetainingCapacity();
+        try stack.appendSlice(a, other.stack.items);
+        self.* = other.*;
+        self.atoms = atoms;
+        self.bonds = bonds;
+        self.stack = stack;
+    }
+
     fn decr(self: *CE, d: u32) void {
         // RDKit throws here; the walk never asks for more than there is.
         self.curr -%= d;
@@ -422,7 +438,11 @@ const Store = struct {
     fn store(self: *Store, a: Allocator, ce: *CE) Error!bool {
         const fp = try ce.fingerprint(a);
         const gop = try self.fps.getOrPut(a, fp);
-        if (gop.found_existing) return false;
+        if (gop.found_existing) {
+            // The last allocation of an arena: given back.
+            a.free(fp);
+            return false;
+        }
         try self.items.append(a, ce);
         return true;
     }
@@ -494,9 +514,15 @@ fn enumerateNonBonded(a: Allocator, g: *const Group, ce: *CE, store: *Store) Err
             v |= @as(u64, 1) << @intCast(k);
         }
         if (num_comb > 1 << 20) return;
+        // A structure the store did not keep is reused for the next.
+        var spare: ?*CE = null;
         var c: u64 = 0;
         while (c < num_comb) : (c += 1) {
-            const copy = try ce.clone(a);
+            const copy = if (spare) |sp| blk: {
+                spare = null;
+                try sp.copyFrom(a, ce);
+                break :blk sp;
+            } else try ce.clone(a);
             var vc = v;
             for (ai_vec.items) |i| {
                 var e = Group.needed(copy.atoms[i]);
@@ -505,7 +531,7 @@ fn enumerateNonBonded(a: Allocator, g: *const Group, ce: *CE, store: *Store) Err
                 copy.atoms[i].nb = @truncate(e);
                 vc >>= 1;
             }
-            _ = try store.assignAndStore(a, g, copy);
+            if (!try store.assignAndStore(a, g, copy)) spare = copy;
             // RDKit's `updateV`: next combination with the same bit count.
             const t = (v | (v -% 1)) +% 1;
             v = t | ((((t & (~t +% 1)) / (v & (~v +% 1))) >> 1) -% 1);
@@ -572,14 +598,22 @@ fn buildGroup(a: Allocator, g: *const Group, mol: *const Mol, max_structs: usize
 
     var seen_tmp: std.StringHashMapUnmanaged(void) = .empty;
     var ce_stack: std.ArrayList(*CE) = .empty;
+    // The structure before a bond is set, for the other orders of that
+    // bond; one buffer for every step.
+    const copy = try base.clone(a);
+    const fp = try a.alloc(u8, na);
     // RDKit starts the walk at the group's first atom only, and what it
     // finds can depend on that choice (a diazo ketone has two structures
     // or none depending on the atom order); starting from every atom in
     // turn makes the result independent of the atom order.
+    // Structures whose walk is over, reused for new walks.
+    var done: std.ArrayList(*CE) = .empty;
     walks: for (0..na) |first| {
-        try ce_stack.append(a, try base.clone(a));
+        try ce_stack.append(a, try reuse(a, &done, &base));
         try Group.pushStack(ce_stack.items[ce_stack.items.len - 1], a, @intCast(first));
         while (ce_stack.pop()) |start| {
+            // Nothing keeps `start` once its walk is over.
+            defer done.append(a, start) catch {};
             var ce: ?*CE = start;
             while (ce) |c| {
                 const ai0 = Group.popStack(c) orelse break;
@@ -613,7 +647,7 @@ fn buildGroup(a: Allocator, g: *const Group, mol: *const Mol, max_structs: usize
                 const allowed = allowed_per[0] & allowed_per[1];
                 var any = false;
                 var forked = false;
-                const copy = try c.clone(a);
+                try copy.copyFrom(a, c);
                 const last = [2]bool{ c.atoms[ai[0]].has(AtomFlag.last_bond), c.atoms[ai[1]].has(AtomFlag.last_bond) };
                 for (0..3) |k| {
                     const t: u3 = @intCast(k * 2);
@@ -626,7 +660,7 @@ fn buildGroup(a: Allocator, g: *const Group, mol: *const Mol, max_structs: usize
                         any = true;
                         var target: *CE = c;
                         if (forked) {
-                            target = try copy.clone(a);
+                            target = try reuse(a, &done, copy);
                             try ce_stack.append(a, target);
                         }
                         forked = true;
@@ -640,15 +674,22 @@ fn buildGroup(a: Allocator, g: *const Group, mol: *const Mol, max_structs: usize
             }
             const c = ce orelse continue;
             // Arrangements with the same valences count once.
-            var fp = try a.alloc(u8, na);
             for (c.atoms, 0..) |ae, i| fp[i] = ae.tv & 0x0f;
             const gop = try seen_tmp.getOrPut(a, fp);
             if (gop.found_existing) continue;
+            gop.key_ptr.* = try a.dupe(u8, fp);
             try enumerateNonBonded(a, g, c, &store);
             if (store.items.items.len >= max_structs) break :walks;
         }
     }
     return store.kept(a, g);
+}
+
+/// A copy of `ce` in a structure of `done`, or a new one.
+fn reuse(a: Allocator, done: *std.ArrayList(*CE), ce: *const CE) Error!*CE {
+    const out = done.pop() orelse return ce.clone(a);
+    try out.copyFrom(a, ce);
+    return out;
 }
 
 fn orderOf(order: mol_mod.BondOrder) u8 {
@@ -784,10 +825,16 @@ pub fn enumerate(allocator: Allocator, mol: *Mol, options: Options) Error!Result
     @memset(pick, 0);
     var empty_group = false;
     for (per_group) |lst| empty_group = empty_group or lst.len == 0;
+    // One combination's molecule and its perception, dropped before the
+    // next; a new structure is copied to `allocator`.
+    var scratch_arena = std.heap.ArenaAllocator.init(allocator);
+    defer scratch_arena.deinit();
+    const scratch = scratch_arena.allocator();
     var count: usize = 0;
     if (!empty_group) while (count < options.max_structs) {
         count += 1;
-        var m = try kek.clone(allocator);
+        _ = scratch_arena.reset(.retain_capacity);
+        var m = try kek.clone(scratch);
         var ok = true;
         var metrics: Metrics = .{};
         for (groups, per_group, pick) |*g, lst, p| {
@@ -810,18 +857,21 @@ pub fn enumerate(allocator: Allocator, mol: *Mol, options: Options) Error!Result
             metrics.same_dist += ce.metrics.same_dist;
             metrics.opp_dist += ce.metrics.opp_dist;
         }
-        if (ok) ok = try finishForm(allocator, &m, mol);
+        if (ok) ok = try finishForm(scratch, &m, mol);
         if (ok) {
-            const text = try smiles_writer.write(allocator, &m, .{});
-            if ((try seen.getOrPut(a, try a.dupe(u8, text))).found_existing) {
-                allocator.free(text);
-                m.deinit();
-            } else {
-                try mols.append(allocator, m);
-                try texts.append(allocator, text);
+            const text = try smiles_writer.write(scratch, &m, .{});
+            const gop = try seen.getOrPut(a, text);
+            if (!gop.found_existing) {
+                gop.key_ptr.* = try a.dupe(u8, text);
+                try mols.ensureUnusedCapacity(allocator, 1);
+                try texts.ensureUnusedCapacity(allocator, 1);
+                const owned_text = try allocator.dupe(u8, text);
+                errdefer allocator.free(owned_text);
+                mols.appendAssumeCapacity(try m.clone(allocator));
+                texts.appendAssumeCapacity(owned_text);
                 try keys.append(a, metrics);
             }
-        } else m.deinit();
+        }
         // Next combination.
         var k: usize = 0;
         while (k < pick.len) : (k += 1) {

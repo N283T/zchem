@@ -110,8 +110,13 @@ pub fn fragmentMol(allocator: Allocator, mol: *Mol, options: Options) Error!Resu
 
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     defer seen.deinit(allocator);
+    // What one cut set takes, dropped before the next; results and keys
+    // are copied to `a`.
+    var scratch = std.heap.ArenaAllocator.init(allocator);
+    defer scratch.deinit();
     var state: State = .{
         .allocator = allocator,
+        .scratch = &scratch,
         .arena = a,
         .mol = mol,
         .options = options,
@@ -143,6 +148,7 @@ const BondOrderCtx = struct {
 
 const State = struct {
     allocator: Allocator,
+    scratch: *std.heap.ArenaAllocator,
     arena: Allocator,
     mol: *Mol,
     options: Options,
@@ -166,7 +172,8 @@ const State = struct {
 
     /// RDKit's `addResult`.
     fn addResult(self: *State) Error!void {
-        const allocator = self.allocator;
+        _ = self.scratch.reset(.retain_capacity);
+        const allocator = self.scratch.allocator();
         const mol = self.mol;
         const selected = self.selected[0..self.n_selected];
         const n = mol.numAtoms();
@@ -261,7 +268,7 @@ const State = struct {
             }
         }
         if (self.seen.contains(key.items)) return;
-        try self.seen.put(allocator, try self.arena.dupe(u8, key.items), {});
+        try self.seen.put(self.allocator, try self.arena.dupe(u8, key.items), {});
 
         for (chains_edit.mol.atoms.items) |*at| {
             if (at.atomic_num == 0 and at.atom_map != 0) at.atom_map = relabel[at.atom_map];

@@ -191,6 +191,29 @@ fn deleteBonds(gpa: Allocator, mol: *const Mol, bonds: []const BondIdx, ftype: F
     }
 }
 
+/// `deleteBonds` for `fragmentation`, adding a new text to `found`.
+const Cutter = struct {
+    gpa: Allocator,
+    scratch: *std.heap.ArenaAllocator,
+    found: *std.StringHashMapUnmanaged(void),
+    mol: *const Mol,
+    hac: usize,
+
+    /// Whether the cut gave a text.
+    fn cut(self: *Cutter, bonds: []const BondIdx, ftype: FragType) Allocator.Error!bool {
+        _ = self.scratch.reset(.retain_capacity);
+        const text = (try deleteBonds(self.scratch.allocator(), self.mol, bonds, ftype, self.hac)) orelse return false;
+        const gop = try self.found.getOrPut(self.gpa, text);
+        if (!gop.found_existing) {
+            gop.key_ptr.* = self.gpa.dupe(u8, text) catch |err| {
+                self.found.removeByPtr(gop.key_ptr);
+                return err;
+            };
+        }
+        return true;
+    }
+};
+
 /// The parts of a molecule Fraggle compares, sorted (RDKit's
 /// `generate_fraggle_fragmentation`). The caller owns the strings and the
 /// slice (`freeFragmentation`).
@@ -227,22 +250,17 @@ pub fn fragmentation(gpa: Allocator, mol: *Mol) Allocator.Error![][]u8 {
         while (it.next()) |k| gpa.free(k.*);
         found.deinit(gpa);
     }
-    const add = struct {
-        fn run(g: Allocator, set: *std.StringHashMapUnmanaged(void), text: []u8) Allocator.Error!void {
-            const gop = try set.getOrPut(g, text);
-            if (gop.found_existing) g.free(text);
-        }
-    }.run;
-
+    // Each cut works in `scratch`, dropped before the next; new texts are
+    // copied to `gpa`.
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    var cutter: Cutter = .{ .gpa = gpa, .scratch = &scratch, .found = &found, .mol = mol, .hac = hac };
     for (acyclic.items, 0..) |b1, i| for (acyclic.items[i + 1 ..]) |b2| {
-        if (try deleteBonds(gpa, mol, &.{ b1, b2 }, .acyclic, hac)) |f| try add(gpa, &found, f);
+        _ = try cutter.cut(&.{ b1, b2 }, .acyclic);
     };
     for (cyclic.items, 0..) |b1, i| for (cyclic.items[i + 1 ..]) |b2| {
-        const f = (try deleteBonds(gpa, mol, &.{ b1, b2 }, .cyclic, hac)) orelse continue;
-        try add(gpa, &found, f);
-        for (acyclic.items) |ab| {
-            if (try deleteBonds(gpa, mol, &.{ b1, b2, ab }, .cyclic_acyclic, hac)) |g| try add(gpa, &found, g);
-        }
+        if (!try cutter.cut(&.{ b1, b2 }, .cyclic)) continue;
+        for (acyclic.items) |ab| _ = try cutter.cut(&.{ b1, b2, ab }, .cyclic_acyclic);
     };
 
     const out = try gpa.alloc([]u8, found.count());
@@ -366,14 +384,19 @@ pub const Query = struct {
         errdefer gpa.free(subs);
         const modified = try gpa.alloc([fp_words]u64, parts.len);
         errdefer gpa.free(modified);
+        // Each part's molecule and fingerprints in `scratch`, dropped
+        // before the next part.
+        var scratch_state: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch_state.deinit();
         for (parts, 0..) |part, i| {
-            var m = root_mod.parseSmiles(gpa, part, .{}) catch |err| switch (err) {
+            _ = scratch_state.reset(.retain_capacity);
+            const scratch = scratch_state.allocator();
+            var m = root_mod.parseSmiles(scratch, part, .{}) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return error.UnreadableFragment,
             };
-            defer m.deinit();
-            try fp_rdkit.bits(gpa, &m, fp_options, fp_bits, &subs[i]);
-            try atomContribFp(gpa, &prepared, &subs[i], options.tversky_threshold, &modified[i]);
+            try fp_rdkit.bits(scratch, &m, fp_options, fp_bits, &subs[i]);
+            try atomContribFp(scratch, &prepared, &subs[i], options.tversky_threshold, &modified[i]);
         }
         return .{ .gpa = gpa, .prepared = prepared, .parts = parts, .subs_fp = subs, .modified_fp = modified, .options = options };
     }
@@ -394,8 +417,11 @@ pub const Query = struct {
         var best: f64 = 0;
         var best_index: ?usize = null;
         var altered: [fp_words]u64 = undefined;
+        var scratch: std.heap.ArenaAllocator = .init(self.gpa);
+        defer scratch.deinit();
         for (self.parts, 0..) |_, i| {
-            try atomContribFp(self.gpa, &ref, &self.subs_fp[i], self.options.tversky_threshold, &altered);
+            _ = scratch.reset(.retain_capacity);
+            try atomContribFp(scratch.allocator(), &ref, &self.subs_fp[i], self.options.tversky_threshold, &altered);
             const sim = @max(fingerprint.tanimoto(&self.modified_fp[i], &altered), rdkit_sim);
             if (sim > best) {
                 best = sim;
