@@ -7,6 +7,7 @@
 //! disconnected molecule has a radius of 1e8 and an enormous Wiener index.
 
 const std = @import("std");
+const libm = @import("../libm.zig");
 const ctx_mod = @import("context.zig");
 const topological = @import("../topological.zig");
 
@@ -167,14 +168,14 @@ fn molecularDistanceEdge(ctx: *Context, out: []Value) Error!void {
                 const vj = t.g.degree(@intCast(j));
                 if (!((vi == s.v1 and vj == s.v2) or (vj == s.v1 and vi == s.v2))) continue;
                 n += 1;
-                log_sum += @log(t.dist(i, j));
+                log_sum += libm.log(t.dist(i, j));
             }
         }
         if (n == 0) {
             o.* = missing_zero_div;
             continue;
         }
-        const dx = @exp(log_sum / (2.0 * fl(n)));
+        const dx = libm.exp(log_sum / (2.0 * fl(n)));
         o.* = Value.float(fl(n) / (dx * dx));
     }
 }
@@ -268,7 +269,7 @@ fn vertexAdjacency(ctx: *Context, out: []Value) Error!void {
     const g = &(try ctx.view(false, false)).graph;
     var m: usize = 0;
     for (g.bonds) |b| m += @intFromBool(g.z[b.a] != 1 and g.z[b.b] != 1);
-    out[0] = if (m == 0) missing_zero_div else Value.of(1 + std.math.log2(fl(m)));
+    out[0] = if (m == 0) missing_zero_div else Value.of(1 + libm.log2(fl(m)));
 }
 
 // ---------------------------------------------------------------------------
@@ -318,14 +319,14 @@ fn walkCount(ctx: *Context, out: []Value) Error!void {
     }
     var t: f64 = fl(n);
     for (1..11) |k| {
-        const w = if (k == 1) 0.5 * total[1] else @log(total[k] + 1);
+        const w = if (k == 1) 0.5 * total[1] else libm.log(total[k] + 1);
         out[k - 1] = Value.of(w);
         t += w;
     }
     out[10] = Value.of(t);
     var ts: f64 = fl(n);
     for (2..11) |k| {
-        const w = @log(trace[k] + 1);
+        const w = libm.log(trace[k] + 1);
         out[11 + k - 2] = Value.of(w);
         ts += w;
     }

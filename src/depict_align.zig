@@ -15,6 +15,7 @@
 //! reference (`matchStructure` finds the pairs).
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const depict = @import("depict.zig");
@@ -173,8 +174,8 @@ pub fn straighten(mol: *Mol) f64 {
         const dy = coords[b.end][1] - coords[b.begin][1];
         if (dx * dx + dy * dy < 1e-12) continue;
         const theta = std.math.atan2(dy, dx);
-        sx += @cos(12 * theta);
-        sy += @sin(12 * theta);
+        sx += libm.cos(12 * theta);
+        sy += libm.sin(12 * theta);
     }
     if (sx * sx + sy * sy < 1e-9) return 0;
     // Rotating by `a` adds 12a to the phase; bring it to zero.
@@ -190,8 +191,8 @@ pub fn straighten(mol: *Mol) f64 {
     const n: f64 = @floatFromInt(coords.len);
     cx /= n;
     cy /= n;
-    const cs = @cos(angle);
-    const sn = @sin(angle);
+    const cs = libm.cos(angle);
+    const sn = libm.sin(angle);
     for (coords) |*c| {
         const x = c[0] - cx;
         const y = c[1] - cy;

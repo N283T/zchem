@@ -16,6 +16,7 @@
 //! ported.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
@@ -330,7 +331,7 @@ pub fn rdf(allocator: Allocator, mol: *const Mol, out: *[rdf_len]f64) Error!void
         for (0..n -| 1) |j| {
             for (j + 1..n) |k| {
                 const diff = r - d3[j * n + k];
-                const p = @exp(-100 * (diff * diff));
+                const p = libm.exp(-100 * (diff * diff));
                 // The first set is the unit weight: u_j u_k p = p exactly.
                 inline for (0..7) |t| {
                     acc[t] += if (t == 0) p else sets[t][j] * sets[t][k] * p;
@@ -356,7 +357,7 @@ pub fn morse(allocator: Allocator, mol: *const Mol, out: *[morse_len]f64) Error!
         var acc = [_]f64{0} ** 7;
         for (0..n -| 1) |j| {
             for (j + 1..n) |k| {
-                const p = if (i == 0) 1.0 else @sin(s * d3[j * n + k]) / (s * d3[j * n + k]);
+                const p = if (i == 0) 1.0 else libm.sin(s * d3[j * n + k]) / (s * d3[j * n + k]);
                 inline for (0..7) |t| {
                     acc[t] += if (t == 0) p else sets[t][j] * sets[t][k] * p;
                 }
@@ -474,17 +475,17 @@ fn whimBlock(allocator: Allocator, w: []const f64, xc: []const Coord, th: f64) A
         }
         var gammainv: f64 = 1.0;
         if (ns == 0) {
-            gammainv = 1.0 - (na / nf) * @log(1.0 / nf) / @log(2.0);
+            gammainv = 1.0 - (na / nf) * libm.log(1.0 / nf) / libm.log(2.0);
         }
         if (ns > 0) {
-            gammainv = 1.0 - ((ns / nf) * @log(ns / nf) / @log(2.0) + (na / nf) * @log(1.0 / nf) / @log(2.0));
+            gammainv = 1.0 - ((ns / nf) * libm.log(ns / nf) / libm.log(2.0) + (na / nf) * libm.log(1.0 / nf) / libm.log(2.0));
         }
         gamma[i] = 1.0 / gammainv;
     }
     out[14] = gamma[0];
     out[15] = gamma[1];
     out[16] = gamma[2];
-    out[17] = std.math.pow(f64, gamma[0] * gamma[1] * gamma[2], 1.0 / 3.0);
+    out[17] = libm.pow(gamma[0] * gamma[1] * gamma[2], 1.0 / 3.0);
     return out;
 }
 
@@ -765,9 +766,9 @@ pub fn getaway(allocator: Allocator, mol: *const Mol, precision: u32, out: *[get
     defer clus.deinit(allocator);
     try clusterArray2(allocator, heavy_lev.items, &clus);
     const num_heavy: f64 = @floatFromInt(heavy_lev.items.len);
-    const ith0 = num_heavy * @log(num_heavy) / @log(2.0);
+    const ith0 = num_heavy * libm.log(num_heavy) / libm.log(2.0);
     var ith = ith0;
-    for (clus.items) |cl| ith -= cl * @log(cl) / @log(2.0);
+    for (clus.items) |cl| ith -= cl * libm.log(cl) / libm.log(2.0);
     out[0] = round3(ith);
     out[1] = round3(ith / ith0);
 
@@ -776,12 +777,12 @@ pub fn getaway(allocator: Allocator, mol: *const Mol, precision: u32, out: *[get
     var hic: f64 = 0;
     for (0..n) |i| {
         const hii = h[i * n + i];
-        hic -= hii / dim * @log(hii / dim) / @log(2.0);
+        hic -= hii / dim * libm.log(hii / dim) / libm.log(2.0);
     }
     out[2] = round3(hic);
     var hgm: f64 = 1.0;
     for (0..n) |i| hgm = hgm * h[i * n + i];
-    hgm = 100.0 * std.math.pow(f64, hgm, 1.0 / @as(f64, @floatFromInt(n)));
+    hgm = 100.0 * libm.pow(hgm, 1.0 / @as(f64, @floatFromInt(n)));
     out[3] = round3(hgm);
 
     const vsr = try allocator.alloc(f64, n);
@@ -937,7 +938,7 @@ pub fn coulombMatrix(allocator: Allocator, mol: *const Mol) Error![]f64 {
     defer allocator.free(d);
     for (0..n) |i| {
         const zi: f64 = @floatFromInt(mol.atoms.items[i].atomic_num);
-        m[i * n + i] = 0.5 * std.math.pow(f64, zi, 2.4);
+        m[i * n + i] = 0.5 * libm.pow(zi, 2.4);
         for (0..i) |j| {
             const zj: f64 = @floatFromInt(mol.atoms.items[j].atomic_num);
             const v = zi * zj / d[i * n + j];
@@ -1061,7 +1062,7 @@ test "Coulomb matrix" {
     defer m.deinit();
     const c = try coulombMatrix(testing.allocator, &m);
     defer testing.allocator.free(c);
-    try testing.expectApproxEqAbs(0.5 * std.math.pow(f64, 6.0, 2.4), c[0], 1e-12);
+    try testing.expectApproxEqAbs(0.5 * libm.pow(6.0, 2.4), c[0], 1e-12);
     try testing.expectApproxEqAbs(6.0 / (0.629 * @sqrt(3.0)), c[1], 1e-12);
     try testing.expectEqual(c[1], c[5]);
 }

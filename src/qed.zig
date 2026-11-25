@@ -13,6 +13,7 @@
 //! molecule and the compiled Crippen model for the logP.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const smarts = @import("smarts.zig");
@@ -207,8 +208,8 @@ pub const weights_max: Weights = .{ 0.50, 0.25, 0.00, 0.50, 0.00, 0.50, 0.25, 1.
 pub const weights_none: Weights = .{ 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
 
 fn ads(x: f64, p: Ads) f64 {
-    const exp1 = 1 + @exp(-1 * (x - p.c + p.d / 2) / p.e);
-    const exp2 = 1 + @exp(-1 * (x - p.c - p.d / 2) / p.f);
+    const exp1 = 1 + libm.exp(-1 * (x - p.c + p.d / 2) / p.e);
+    const exp2 = 1 + libm.exp(-1 * (x - p.c - p.d / 2) / p.f);
     const dx = p.a + p.b / exp1 * (1 - 1 / exp2);
     return dx / p.dmax;
 }
@@ -219,10 +220,10 @@ pub fn fromProperties(properties: Properties, weights: Weights) f64 {
     var t: f64 = 0;
     var total: f64 = 0;
     for (values, ads_parameters, weights) |x, p, w| {
-        t += w * @log(ads(x, p));
+        t += w * libm.log(ads(x, p));
         total += w;
     }
-    return @exp(t / total);
+    return libm.exp(t / total);
 }
 
 /// `[$([A;R][!a])]`, whose matches `properties` deletes before counting

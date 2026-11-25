@@ -40,6 +40,7 @@
 //! (V is 0).
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const canon = @import("canon.zig");
@@ -150,7 +151,7 @@ pub fn complexity(allocator: Allocator, mol: *Mol) Allocator.Error!?f64 {
         const e: u32 = @intCast(n_keys + @intFromBool(std.mem.indexOfScalar(u32, keys[0..n_keys], own_key) == null));
         const s: u32 = if (a.chiral_tag != .none or unspecified[i]) 2 else 1;
         const term = @as(f64, @floatFromInt(n_classes * e * s)) *
-            std.math.log2(@as(f64, @floatFromInt(@as(u32, v) * bond_index)));
+            libm.log2(@as(f64, @floatFromInt(@as(u32, v) * bond_index)));
         total += if (class_size[class[i]] == 1) term else term / 2;
         any = true;
     }

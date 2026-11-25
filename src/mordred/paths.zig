@@ -9,6 +9,7 @@
 //! set comes up once.
 
 const std = @import("std");
+const libm = @import("../libm.zig");
 const ctx_mod = @import("context.zig");
 const element = @import("../element.zig");
 
@@ -409,10 +410,10 @@ fn pathCount(ctx: *Context, out: []Value) Error!void {
         total += count[k];
         total_pi += pi[k];
         if (k >= 2) out[k - 2] = Value.of(count[k]);
-        out[10 + k - 1] = Value.of(@log(pi[k] + 1));
+        out[10 + k - 1] = Value.of(libm.log(pi[k] + 1));
     }
     out[9] = Value.of(total);
-    out[20] = Value.of(@log(total_pi + 1));
+    out[20] = Value.of(libm.log(total_pi + 1));
 }
 
 // ---------------------------------------------------------------------------

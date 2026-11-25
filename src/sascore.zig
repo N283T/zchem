@@ -16,6 +16,7 @@
 //! `Model` decodes the table once; it is immutable afterwards.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const fingerprint = @import("fingerprint.zig");
@@ -131,18 +132,18 @@ pub const Model = struct {
             if (in_sssr and ring.len > 8) macrocycle = true;
         }
 
-        const size_penalty = std.math.pow(f64, atoms, 1.005) - atoms;
-        const stereo_penalty = std.math.log10(@as(f64, @floatFromInt(n_chiral)) + 1);
-        const spiro_penalty = std.math.log10(@as(f64, @floatFromInt(n_spiro)) + 1);
-        const bridge_penalty = std.math.log10(@as(f64, @floatFromInt(n_bridgehead)) + 1);
+        const size_penalty = libm.pow(atoms, 1.005) - atoms;
+        const stereo_penalty = libm.log10(@as(f64, @floatFromInt(n_chiral)) + 1);
+        const spiro_penalty = libm.log10(@as(f64, @floatFromInt(n_spiro)) + 1);
+        const bridge_penalty = libm.log10(@as(f64, @floatFromInt(n_bridgehead)) + 1);
         // RDKit's form: log10(2) for any number of macrocycles, not the
         // paper's log10(n + 1).
-        const macrocycle_penalty: f64 = if (macrocycle) std.math.log10(2.0) else 0;
+        const macrocycle_penalty: f64 = if (macrocycle) libm.log10(2.0) else 0;
         const features = 0.0 - size_penalty - stereo_penalty - spiro_penalty - bridge_penalty - macrocycle_penalty;
 
         var density: f64 = 0;
         const n_bits: f64 = @floatFromInt(fp.items.len);
-        if (atoms > n_bits) density = @log(atoms / n_bits) * 0.5;
+        if (atoms > n_bits) density = libm.log(atoms / n_bits) * 0.5;
 
         return .{ .fragments = fragments, .features = features, .density = density };
     }
@@ -163,7 +164,7 @@ pub fn scale(raw: f64) f64 {
     const min = -4.0;
     const max = 2.5;
     var score = 11.0 - (raw - min + 1) / (max - min) * 9.0;
-    if (score > 8.0) score = 8.0 + @log(score + 1.0 - 9.0);
+    if (score > 8.0) score = 8.0 + libm.log(score + 1.0 - 9.0);
     if (score > 10.0) {
         score = 10.0;
     } else if (score < 1.0) {

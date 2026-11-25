@@ -20,6 +20,7 @@
 //! Positions are the molecule's single coordinate set (`Mol.coords`).
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const mol_mod = @import("mol.zig");
 const align_mod = @import("align.zig");
 
@@ -466,8 +467,8 @@ pub fn angleDeg(mol: *const Mol, i: AtomIdx, j: AtomIdx, k: AtomIdx) Error!f64 {
 /// Rotation matrix of `angle` about the unit vector `axis`
 /// (`Transform3D::SetRotation(angle, axis)`).
 fn rotation(angle: f64, axis: Coord) [3][3]f64 {
-    const c = @cos(angle);
-    const s = @sin(angle);
+    const c = libm.cos(angle);
+    const s = libm.sin(angle);
     const t = 1 - c;
     const x = axis[0];
     const y = axis[1];

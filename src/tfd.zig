@@ -25,6 +25,7 @@
 //! sets of distances in different orders round alike in both.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const fingerprint = @import("fingerprint.zig");
@@ -307,7 +308,7 @@ pub fn torsionLists(allocator: Allocator, mol: *Mol, options: Options) Allocator
     for (info.atom_rings) |ring| {
         const num = ring.len;
         const nf: f64 = @floatFromInt(num);
-        const max_dev: f64 = if (num >= 14) 180.0 else 180.0 * @exp(-0.025 * (nf - 14.0) * (nf - 14.0));
+        const max_dev: f64 = if (num >= 14) 180.0 else 180.0 * libm.exp(-0.025 * (nf - 14.0) * (nf - 14.0));
         const quartets = try arena.alloc([4]AtomIdx, num);
         for (quartets, 0..) |*q, i| q.* = .{ ring[i], ring[(i + 1) % num], ring[(i + 2) % num], ring[(i + 3) % num] };
         try torsions.append(arena, .{ .quartets = quartets, .max_dev = max_dev, .ring = true });
@@ -529,7 +530,7 @@ pub fn torsionWeights(allocator: Allocator, mol: *Mol, options: WeightOptions) E
     }
     if (dmax == 0) return error.NoCentralBond;
     const dmax2 = dmax / 2.0;
-    const beta = -@log(0.1) / (dmax2 * dmax2);
+    const beta = -libm.log(0.1) / (dmax2 * dmax2);
 
     const bonds = try bondsForTorsions(arena, mol, options.ignore_colinear_bonds);
     const info = try mol.ringInfo();
@@ -542,7 +543,7 @@ pub fn torsionWeights(allocator: Allocator, mol: *Mol, options: WeightOptions) E
     }.f;
     for (bonds, 0..) |tb, i| {
         const d: f64 = if ((tb.a1 == aid1 and tb.a2 == aid2) or (tb.a1 == aid2 and tb.a2 == aid1)) 0 else nearest(dist, n, aid1, aid2, tb.a1, tb.a2);
-        weights[i] = @exp(-beta * (d * d));
+        weights[i] = libm.exp(-beta * (d * d));
     }
     for (info.bond_rings, 0..) |ring, r| {
         var sum: f64 = 0;
@@ -552,7 +553,7 @@ pub fn torsionWeights(allocator: Allocator, mol: *Mol, options: WeightOptions) E
         }
         const num: f64 = @floatFromInt(ring.len);
         const w = sum / num;
-        weights[bonds.len + r] = @exp(-beta * (w * w)) * (num / 2.0);
+        weights[bonds.len + r] = libm.exp(-beta * (w * w)) * (num / 2.0);
     }
     return weights;
 }

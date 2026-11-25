@@ -11,6 +11,7 @@
 //! der Waals radii plus a solvent radius of 1.4.
 
 const std = @import("std");
+const libm = @import("../libm.zig");
 const ctx_mod = @import("context.zig");
 const props = @import("properties.zig");
 const simple = @import("simple.zig");
@@ -291,7 +292,7 @@ fn morseCompute(ctx: *Context, out: []Value) Error!void {
             for (0..n) |j| {
                 sinc[i * n + j] = if (i == j) 0 else if (k == 0) 1 else blk: {
                     const sr = fl(k) * d[i * n + j];
-                    break :blk @sin(sr) / sr;
+                    break :blk libm.sin(sr) / sr;
                 };
             }
         }

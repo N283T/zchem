@@ -42,6 +42,7 @@
 //! sanitization. Metals have no states.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
@@ -195,7 +196,7 @@ fn pruneDiagonals(allocator: Allocator, n: usize, coords: []const Coord, pairs: 
         try adj[pr[0]].append(allocator, pr[1]);
         try adj[pr[1]].append(allocator, pr[0]);
     }
-    const cos_max = @cos(max_triangle_angle * std.math.pi / 180.0);
+    const cos_max = libm.cos(max_triangle_angle * std.math.pi / 180.0);
     var w: usize = 0;
     for (pairs.items) |pr| {
         const a = pr[0];

@@ -36,6 +36,7 @@
 //! crowded drawing instead of a long wait.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 
@@ -103,7 +104,7 @@ fn dist(a: Vec, b: Vec) f64 {
 }
 
 fn unit(angle: f64) Vec {
-    return .{ @cos(angle), @sin(angle) };
+    return .{ libm.cos(angle), libm.sin(angle) };
 }
 
 fn angleOf(v: Vec) f64 {
@@ -111,8 +112,8 @@ fn angleOf(v: Vec) f64 {
 }
 
 fn rotated(v: Vec, angle: f64) Vec {
-    const c = @cos(angle);
-    const s = @sin(angle);
+    const c = libm.cos(angle);
+    const s = libm.sin(angle);
     return .{ v[0] * c - v[1] * s, v[0] * s + v[1] * c };
 }
 
@@ -508,7 +509,7 @@ const Layout = struct {
 
     fn placePolygon(self: *Layout, ring: []const AtomIdx, center: Vec, start: f64) void {
         const count: f64 = @floatFromInt(ring.len);
-        const radius = 0.5 / @sin(pi / count);
+        const radius = 0.5 / libm.sin(pi / count);
         for (ring, 0..) |a, i| {
             if (self.local[a]) continue;
             const angle = start + tau * @as(f64, @floatFromInt(i)) / count;
@@ -534,7 +535,7 @@ const Layout = struct {
                 out[0] = vadd(a, .{ step * side, 0 });
                 return;
             }
-            const radius = 0.5 * step / @sin(pi / segments);
+            const radius = 0.5 * step / libm.sin(pi / segments);
             const center = vadd(a, .{ 0, radius * side });
             const start = angleOf(vsub(a, center));
             for (out, 1..) |*p, i| {
@@ -545,11 +546,11 @@ const Layout = struct {
         // The chord of `segments` steps on a circle of radius 1/u grows as u
         // falls; find the u that gives `d` by bisection.
         var lo: f64 = 0;
-        var hi: f64 = 2.0 * @sin(pi / segments) / step;
+        var hi: f64 = 2.0 * libm.sin(pi / segments) / step;
         for (0..60) |_| {
             const u = 0.5 * (lo + hi);
             const half = segments * std.math.asin(@min(1.0, 0.5 * step * u));
-            const c = 2.0 * @sin(half) / u;
+            const c = 2.0 * libm.sin(half) / u;
             if (c > d) lo = u else hi = u;
         }
         const radius = 2.0 / (lo + hi);
@@ -557,7 +558,7 @@ const Layout = struct {
         const half = 0.5 * segments * step_angle;
         const normal = vscale(Vec{ -chord[1], chord[0] }, side / d);
         const mid = vscale(vadd(a, b), 0.5);
-        const center = vsub(mid, vscale(normal, radius * @cos(half)));
+        const center = vsub(mid, vscale(normal, radius * libm.cos(half)));
         const start = angleOf(vsub(a, center));
         for (out, 1..) |*p, i| {
             p.* = vadd(center, vscale(unit(start - side * step_angle * @as(f64, @floatFromInt(i))), radius));
@@ -909,7 +910,7 @@ const Layout = struct {
                 const s = ring[at];
                 const slot = (try self.freeSlots(s, self.sys_of[s], 1))[0];
                 const size: f64 = @floatFromInt(ring.len);
-                const radius = 0.5 / @sin(pi / size);
+                const radius = 0.5 / libm.sin(pi / size);
                 const center = vadd(self.pos[s], vscale(unit(slot), radius));
                 const start = slot + pi - tau * @as(f64, @floatFromInt(at)) / size;
                 self.placePolygon(ring, center, start);
@@ -1340,7 +1341,7 @@ const Layout = struct {
         for (dirs) |d| {
             if (d - lowest > 1e-9) spacing = @min(spacing, d - lowest);
         }
-        const chord = 2.0 * @sin(0.5 * spacing);
+        const chord = 2.0 * libm.sin(0.5 * spacing);
         const levels: usize = if (m < 2 or chord >= 0.6) 1 else if (chord >= 0.3) 2 else 3;
         for (todo, dirs) |u, angle| {
             const rank: usize = @intFromFloat(@round((angle - lowest) / spacing));
