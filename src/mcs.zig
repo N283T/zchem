@@ -288,8 +288,8 @@ const Graph = struct {
             g.bond_in_ring[i] = info.bond_in_ring[old];
             var raw: u32 = switch (options.bond_compare) {
                 .any => 0,
-                .order_exact => @intFromEnum(bond.order),
-                .order => @intFromEnum(if (bond.order == .aromatic) BondOrder.single else bond.order),
+                .order_exact => @backingInt(bond.order),
+                .order => @backingInt(if (bond.order == .aromatic) BondOrder.single else bond.order),
             };
             if (ring_bonds) raw = raw * 2 + @intFromBool(g.bond_in_ring[i]);
             g.bond_label[i] = raw;
@@ -1610,17 +1610,17 @@ const SmartsWriter = struct {
         var any = false;
         var direction_kept = true;
         const q_forward = q.donor[b] == from;
-        seen[@intFromEnum(q.order[b])] = true;
+        seen[@backingInt(q.order[b])] = true;
         for (s.graphs, s.best.maps) |*t, map| {
             const m = map orelse continue;
             const tb = t.bondBetween(m[from], m[to]).?;
-            seen[@intFromEnum(t.order[tb])] = true;
+            seen[@backingInt(t.order[tb])] = true;
             if (t.order[tb] == .dative and (t.donor[tb] == m[from]) != q_forward) direction_kept = false;
         }
-        if (seen[@intFromEnum(BondOrder.zero)]) any = true;
-        if (seen[@intFromEnum(BondOrder.dative)]) {
+        if (seen[@backingInt(BondOrder.zero)]) any = true;
+        if (seen[@backingInt(BondOrder.dative)]) {
             const only_dative = for (seen, 0..) |on, o| {
-                if (on and o != @intFromEnum(BondOrder.dative)) break false;
+                if (on and o != @backingInt(BondOrder.dative)) break false;
             } else true;
             if (closure or !only_dative or !direction_kept) any = true;
         }
@@ -1633,9 +1633,9 @@ const SmartsWriter = struct {
             try self.out.appendSlice(arena, bondSymbol(first, q_forward));
             n_prims = 1;
             for (seen, 0..) |on, o| {
-                if (!on or o == @intFromEnum(first)) continue;
+                if (!on or o == @backingInt(first)) continue;
                 try self.out.append(arena, ',');
-                try self.out.appendSlice(arena, bondSymbol(@enumFromInt(o), q_forward));
+                try self.out.appendSlice(arena, bondSymbol(@fromBackingInt(@intCast(o)), q_forward));
                 n_prims += 1;
             }
         }

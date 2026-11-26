@@ -176,7 +176,7 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
         w.byte(@bitCast(AtomBits{
             .no_implicit = a.no_implicit,
             .is_aromatic = a.is_aromatic,
-            .chiral_tag = @intFromEnum(a.chiral_tag),
+            .chiral_tag = @backingInt(a.chiral_tag),
         }));
         w.byte(a.radical_electrons);
         w.byte(@bitCast(a.explicit_valence));
@@ -186,10 +186,10 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
         w.idx(b.begin);
         w.idx(b.end);
         w.int(u16, @bitCast(BondBits{
-            .order = @intFromEnum(b.order),
+            .order = @backingInt(b.order),
             .is_aromatic = b.is_aromatic,
-            .dir = @intFromEnum(b.dir),
-            .stereo = @intFromEnum(b.stereo),
+            .dir = @backingInt(b.dir),
+            .stereo = @backingInt(b.stereo),
         }));
         if (b.stereo != .none) {
             w.idx(b.stereo_atoms[0]);
@@ -213,7 +213,7 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
     if (flags.stereo_groups) {
         w.idx(@intCast(mol.stereo_groups.items.len));
         for (mol.stereo_groups.items) |g| {
-            w.byte(@intFromEnum(g.kind));
+            w.byte(@backingInt(g.kind));
             w.int(u32, g.id);
             w.idx(@intCast(g.atoms.len));
             for (g.atoms) |a| w.idx(a);
@@ -224,7 +224,7 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
         for (bonds, 0..) |b, i| {
             if (b.atrop == .none) continue;
             w.idx(@intCast(i));
-            w.byte(@intFromEnum(b.atrop));
+            w.byte(@backingInt(b.atrop));
         }
     }
     if (flags.nontetrahedral) {
@@ -232,7 +232,7 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
         for (atoms, 0..) |a, i| {
             if (a.nontet.shape == .none) continue;
             w.idx(@intCast(i));
-            w.byte(@intFromEnum(a.nontet.shape));
+            w.byte(@backingInt(a.nontet.shape));
             w.byte(a.nontet.perm);
         }
     }
@@ -449,7 +449,7 @@ pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
             if (b.atrop != .none) return error.Corrupt;
             const mark = try r.byte();
             if (mark != 1 and mark != 2) return error.Corrupt;
-            b.atrop = @enumFromInt(mark);
+            b.atrop = @fromBackingInt(@intCast(mark));
         }
     }
 

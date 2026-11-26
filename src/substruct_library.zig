@@ -383,8 +383,8 @@ pub const Library = struct {
             }
         }.run;
         putInt(&out, u32, version);
-        putInt(&out, u8, @intFromEnum(self.holder));
-        putInt(&out, u8, @intFromEnum(self.parse.smiles_dialect));
+        putInt(&out, u8, @backingInt(self.holder));
+        putInt(&out, u8, @backingInt(self.parse.smiles_dialect));
         putInt(&out, u16, 0);
         putInt(&out, u32, self.n_bits);
         putInt(&out, u32, 0);

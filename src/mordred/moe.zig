@@ -88,8 +88,8 @@ fn compute(ctx: *Context, out: []Value) Error!void {
         k += 1;
     }
     const estate = try rdkitEStateIndices(ctx);
-    var by_estate = [_]f64{0} ** (estate_bins.len + 1);
-    var by_vsa = [_]f64{0} ** (vsa_bins.len + 1);
+    var by_estate: [estate_bins.len + 1]f64 = @splat(0);
+    var by_vsa: [vsa_bins.len + 1]f64 = @splat(0);
     for (estate, labute.atoms) |e, a| {
         by_estate[bisectRight(&estate_bins, e)] += a;
         by_vsa[bisectRight(&vsa_bins, a)] += e;

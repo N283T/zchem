@@ -1,12 +1,9 @@
 .{
     .name = .guide_app,
     .version = "0.0.0",
-    .fingerprint = 0x7a1f8b3c5d2e4f60,
-    .minimum_zig_version = "0.16.0",
-    // region: zon
-    .dependencies = .{
-        .zchem = .{ .path = "../zchem" },
-    },
-    // endregion
+    .fingerprint = 0x43636d59928ca5ea,
+    .minimum_zig_version = "0.17.1",
+    // `zig fetch --save=zchem PATH` adds zchem here.
+    .dependencies = .{},
     .paths = .{ "build.zig", "build.zig.zon", "src" },
 }

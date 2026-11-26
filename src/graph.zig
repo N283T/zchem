@@ -360,7 +360,7 @@ fn discriminator(mol: *const Mol, bonds: []const BondIdx, use_bond_order: bool) 
             var v1 = invar[s1];
             var v2 = invar[s2];
             if (use_bond_order) {
-                const t: u64 = @intFromEnum(b.order);
+                const t: u64 = @backingInt(b.order);
                 v1 = std.hash.Wyhash.hash(t, std.mem.asBytes(&v1));
                 v2 = std.hash.Wyhash.hash(t, std.mem.asBytes(&v2));
             }

@@ -540,7 +540,7 @@ test "plan visits every atom once and links back to placed atoms" {
 
     try testing.expectEqual(@as(usize, 6), p.plan.len);
     try testing.expectEqual(o, p.plan[0].atom);
-    var seen = [_]bool{false} ** 6;
+    var seen: [6]bool = @splat(false);
     var n_closures: usize = 0;
     var n_roots: usize = 0;
     for (p.plan) |step| {

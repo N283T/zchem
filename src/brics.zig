@@ -68,12 +68,12 @@ pub const Environment = enum(u8) {
 
     /// The SMARTS pattern of the environment.
     pub fn smarts(self: Environment) []const u8 {
-        return environment_smarts[@intFromEnum(self)];
+        return environment_smarts[@backingInt(self)];
     }
 
     /// The number the dummy atoms of this environment are labelled with.
     pub fn label(self: Environment) u16 {
-        return environment_labels[@intFromEnum(self)];
+        return environment_labels[@backingInt(self)];
     }
 };
 
@@ -291,7 +291,7 @@ pub const Brics = struct {
         for (0..bond_types.len) |step| {
             const ti = if (precedence == .first) step else bond_types.len - 1 - step;
             const t = bond_types[ti];
-            if (!env_ok[@intFromEnum(t.a)] or !env_ok[@intFromEnum(t.b)]) continue;
+            if (!env_ok[@backingInt(t.a)] or !env_ok[@backingInt(t.b)]) continue;
             var matches = try target.allMatches(scratch, &self.bonds[ti], .{ .uniquify = false, .max_matches = std.math.maxInt(usize) });
             found.clearRetainingCapacity();
             for (0..matches.len()) |k| {

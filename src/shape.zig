@@ -102,7 +102,7 @@ pub const Grid = struct {
     }
 
     pub fn maxVal(self: *const Grid) u32 {
-        return (@as(u32, 1) << @intFromEnum(self.bits)) - 1;
+        return (@as(u32, 1) << @backingInt(self.bits)) - 1;
     }
 
     /// Index of the grid point closest to `p`, null outside the grid.

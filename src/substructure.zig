@@ -882,7 +882,7 @@ test "a search can be interrupted" {
             return false;
         }
     };
-    var mol = try root.parseSmiles(testing.allocator, "C." ** 60 ++ "C", .{});
+    var mol = try root.parseSmiles(testing.allocator, repeat("C.", 60) ++ "C", .{});
     defer mol.deinit();
     var query = try root.parseSmarts(testing.allocator, "C.C.C.C.C.C", .{});
     defer query.deinit();
@@ -1037,4 +1037,14 @@ test "AtomTest classifies atoms by recursive environments" {
         }
         try testing.expectEqualSlices(AtomIdx, c.atoms, found.items);
     }
+}
+
+/// `text` written `n` times (the `**` operator before Zig 0.17).
+fn repeat(comptime text: []const u8, comptime n: usize) *const [text.len * n]u8 {
+    const repeated = comptime blk: {
+        var out: [text.len * n]u8 = undefined;
+        for (0..n) |i| @memcpy(out[i * text.len ..][0..text.len], text);
+        break :blk out;
+    };
+    return &repeated;
 }

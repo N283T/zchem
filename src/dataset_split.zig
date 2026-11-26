@@ -468,7 +468,7 @@ test "balanced scaffold split fills sets and keeps groups whole" {
     const b = try assign(testing.allocator, items, .{ .method = .scaffold_balanced, .seed = 1 });
     defer testing.allocator.free(b);
     try testing.expectEqualSlices(u8, a, b);
-    var by_group = [_]u8{255} ** 100;
+    var by_group: [100]u8 = @splat(255);
     for (groups.items, a) |gr, s| {
         if (by_group[gr] == 255) by_group[gr] = s;
         try testing.expectEqual(by_group[gr], s);

@@ -297,7 +297,7 @@ pub fn autocorr3d(allocator: Allocator, mol: *const Mol, out: *[autocorr3d_len]f
     const sets = [8][]const f64{ weights.u, weights.m, weights.v, weights.e, weights.p, weights.i, weights.s, weights.r };
     const pairs: f64 = @floatFromInt(n * (n -% 1));
     for (sets, 0..) |w, t| {
-        var acc = [_]f64{0} ** 10;
+        var acc: [10]f64 = @splat(0);
         for (0..n) |j| {
             for (0..n) |k| {
                 const lag = topo[j * n + k];
@@ -327,7 +327,7 @@ pub fn rdf(allocator: Allocator, mol: *const Mol, out: *[rdf_len]f64) Error!void
     const sets = [7][]const f64{ weights.u, weights.m, weights.v, weights.e, weights.p, weights.i, weights.s };
     for (0..30) |i| {
         const r = 1.0 + @as(f64, @floatFromInt(i)) * 0.5;
-        var acc = [_]f64{0} ** 7;
+        var acc: [7]f64 = @splat(0);
         for (0..n -| 1) |j| {
             for (j + 1..n) |k| {
                 const diff = r - d3[j * n + k];
@@ -354,7 +354,7 @@ pub fn morse(allocator: Allocator, mol: *const Mol, out: *[morse_len]f64) Error!
     const sets = [7][]const f64{ weights.u, weights.m, weights.v, weights.e, weights.p, weights.i, weights.s };
     for (0..32) |i| {
         const s: f64 = @floatFromInt(i);
-        var acc = [_]f64{0} ** 7;
+        var acc: [7]f64 = @splat(0);
         for (0..n -| 1) |j| {
             for (j + 1..n) |k| {
                 const p = if (i == 0) 1.0 else libm.sin(s * d3[j * n + k]) / (s * d3[j * n + k]);
@@ -815,14 +815,14 @@ pub fn getaway(allocator: Allocator, mol: *const Mol, precision: u32, out: *[get
     var h_k: [7][9]f64 = undefined;
     var r_k: [7][8]f64 = undefined;
     var r_p: [7][8]f64 = undefined;
-    var hats_t = [_]f64{0} ** 7;
-    var h_t = [_]f64{0} ** 7;
-    var r_t = [_]f64{0} ** 7;
+    var hats_t: [7]f64 = @splat(0);
+    var h_t: [7]f64 = @splat(0);
+    var r_t: [7]f64 = @splat(0);
     for (0..7) |t| {
-        hats_k[t] = [_]f64{0} ** 9;
-        h_k[t] = [_]f64{0} ** 9;
-        r_k[t] = [_]f64{0} ** 8;
-        r_p[t] = [_]f64{0} ** 8;
+        hats_k[t] = @as([9]f64, @splat(0));
+        h_k[t] = @as([9]f64, @splat(0));
+        r_k[t] = @as([8]f64, @splat(0));
+        r_p[t] = @as([8]f64, @splat(0));
     }
 
     // Distance 0: the atoms themselves, where the leverage is positive.

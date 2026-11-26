@@ -521,7 +521,7 @@ fn writeBonds(mol: *const Mol) Allocator.Error!void {
     try result.append(gpa, '[');
     for (mol.bonds.items, 0..) |b, i| {
         if (i > 0) try result.append(gpa, ',');
-        try print("{{\"begin\":{d},\"end\":{d},\"order\":{d},\"is_aromatic\":{}}}", .{ b.begin, b.end, @intFromEnum(b.order), b.is_aromatic });
+        try print("{{\"begin\":{d},\"end\":{d},\"order\":{d},\"is_aromatic\":{}}}", .{ b.begin, b.end, @backingInt(b.order), b.is_aromatic });
     }
     try result.append(gpa, ']');
 }
@@ -1992,7 +1992,7 @@ export fn zchem_mol_filter_matches(handle: *Mol, sets: u32) i32 {
         result.append(gpa, '[') catch |e| break :blk e;
         var first = true;
         inline for (comptime std.enums.values(zchem.filter_catalog.Id)) |id| {
-            if (sets & (@as(u32, 1) << @intFromEnum(id)) != 0) {
+            if (sets & (@as(u32, 1) << @backingInt(id)) != 0) {
                 const slot = FilterSlot(id).lazy.get() catch |e| break :blk e;
                 var found = slot.catalog.matches(gpa, handle) catch |e| break :blk e;
                 defer found.deinit();

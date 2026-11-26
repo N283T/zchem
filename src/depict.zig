@@ -325,7 +325,7 @@ const Layout = struct {
                     const b = mol.bonds.items[bi];
                     // Which bonds of an aromatic ring are the double ones
                     // is an accident of atom order.
-                    const order: u64 = if (b.is_aromatic) @intFromEnum(mol_mod.BondOrder.aromatic) else @intFromEnum(b.order);
+                    const order: u64 = if (b.is_aromatic) @backingInt(mol_mod.BondOrder.aromatic) else @backingInt(b.order);
                     sum +%= mix(cur[b.other(@intCast(i))] +% order *% 0x2545f4914f6cdd1d);
                 }
                 next[i] = sum;

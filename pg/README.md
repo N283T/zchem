@@ -24,7 +24,7 @@ SELECT id FROM fps ORDER BY fp <%> morganbv_fp('OC(=O)c1ccccc1O') LIMIT 10;
 
 ## Build and install
 
-PostgreSQL 17 or later with its server headers, and Zig 0.16. Only
+PostgreSQL 17 or later with its server headers, and Zig 0.17. Only
 PostgreSQL 18 is tested.
 
 ```bash

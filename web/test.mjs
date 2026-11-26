@@ -97,6 +97,8 @@ const examples = [ASPIRIN, CAFFEINE, "C[C@H](N)C(=O)O", "C/C=C/C", "c1ccncc1", "
 await test("every export of the module is one the wrapper (and these tests) use", () => {
   const exported = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(wasmPath)))
     .map((e) => e.name)
+    // Zig 0.17's linker exports the stack pointer global with -rdynamic.
+    .filter((name) => name !== "__stack_pointer")
     .sort();
   const wrapped = [
     "memory",

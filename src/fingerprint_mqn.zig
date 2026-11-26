@@ -29,7 +29,7 @@ pub const size = 42;
 
 /// The 42 counts of a sanitized molecule.
 pub fn compute(mol: *Mol) Allocator.Error![size]u32 {
-    var res = [_]u32{0} ** size;
+    var res: [size]u32 = @splat(0);
     const info = try mol.ringInfo();
 
     for (mol.atoms.items, 0..) |a, i| {

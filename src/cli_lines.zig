@@ -6,7 +6,7 @@
 //! (`Split.blank`); `rest` is what follows, separating whitespace included.
 //! Messages about the line go to `log`.
 //!
-//! A handler that declares `const thread_safe = true` (its `line` takes
+//! A handler that declares `pub const thread_safe = true` (its `line` takes
 //! `*const` and writes only to `out` and `log`) runs on `threads` workers
 //! when `threads` is not 1: `zchem.parallel.streamLines` writes each line's
 //! output and messages in input order, so the output, standard error and
@@ -93,7 +93,7 @@ fn parallel(init: std.process.Init, reader: *Io.Reader, stdout: *Io.Writer, stde
     const Handler = @TypeOf(handler.*);
     comptime {
         // Concurrent calls must not be able to change the handler.
-        const self_type = @typeInfo(@TypeOf(Handler.line)).@"fn".params[0].type.?;
+        const self_type = @typeInfo(@TypeOf(Handler.line)).@"fn".param_types[0].?;
         if (self_type != *const Handler) @compileError(@typeName(Handler) ++ ".line must take *const");
     }
     const gpa = init.gpa;

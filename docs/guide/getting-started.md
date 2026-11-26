@@ -9,7 +9,7 @@ runs, so what you see here is what the code at this commit does.
 
 ## Build
 
-zchem needs Zig 0.16 and nothing else.
+zchem needs Zig 0.17 and nothing else.
 
 ```bash
 zig build                          # debug build: zig-out/bin/zchem
@@ -99,17 +99,23 @@ for what you need, you do not have to write any Zig.
 
 ## Use the library from a Zig project
 
-zchem is a Zig package that exports one module, `zchem`. In a project next
-to a checkout of this repository, `build.zig.zon` names it as a path
-dependency (use `zig fetch --save` with a URL or tarball instead if you get
-zchem that way):
+zchem is a Zig package that exports one module, `zchem`. `zig fetch`
+adds it to your project's `build.zig.zon`, from a checkout of this
+repository (`zig fetch --save=zchem ../zchem`), a tarball or a
+`git+https://` URL. It writes an entry with the package hash:
 
-<!-- zig: examples/dependency/build.zig.zon#zon -->
 ```zig
 .dependencies = .{
-    .zchem = .{ .path = "../zchem" },
+    .zchem = .{
+        .url = "../zchem",
+        .hash = "zchem-0.1.0-dev-...",
+    },
 },
 ```
+
+Zig 0.17 refuses a `.path` dependency outside the project's own directory,
+so a checkout next to the project goes through `zig fetch` too; run it
+again after updating the checkout, since the hash covers the contents.
 
 and `build.zig` hands the module to your executable:
 
@@ -127,12 +133,12 @@ const exe = b.addExecutable(.{
 });
 ```
 
-The complete project is `docs/guide/examples/dependency`; `check-docs`
-copies it, points the dependency at this checkout and runs it:
+The complete project is `docs/guide/examples/dependency`. `check-docs`
+copies it, fetches this checkout (`$ZCHEM_ROOT`) and runs it:
 
 ```console
-$ cd dependency && zig build run 2>&1 | tail -1
- ^
+$ cd dependency && zig fetch --save=zchem "$ZCHEM_ROOT" && zig build run 2>&1 | tail -1
+C[C@H](N)C(=O)O
 ```
 
 ## The shape of the API

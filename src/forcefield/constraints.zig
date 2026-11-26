@@ -407,8 +407,8 @@ test "constraint gradients agree with finite differences" {
     pos[3] += 0.4;
     pos[10] -= 0.3;
     pos[13] += 0.5;
-    var grad = [_]f64{0} ** 15;
-    var fd = [_]f64{0} ** 15;
+    var grad: [15]f64 = @splat(0);
+    var fd: [15]f64 = @splat(0);
     set.addGradient(&pos, &grad);
     finiteDifference(&set, &pos, &fd);
     try testing.expect(set.energy(&pos) > 0);
@@ -423,7 +423,7 @@ test "fixed atoms have no gradient and bad input is refused" {
     try set.addDistance(gpa, &pos, 0, 1, true, 1.0, 1.0, 10.0);
     try set.addFixed(gpa, 3, 1);
     pos[3] = 3.0;
-    var grad = [_]f64{0} ** 9;
+    var grad: [9]f64 = @splat(0);
     set.addGradient(&pos, &grad);
     try testing.expectEqual(@as(f64, 0), grad[3]);
     try testing.expect(grad[0] != 0);

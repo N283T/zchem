@@ -472,7 +472,7 @@ fn acceptsElement(q: *const Query, e: ExprIdx, z: u8) bool {
 const ElementSet = std.StaticBitSet(max_z + 1);
 
 fn setOf(zs: []const u8, negate: bool) ElementSet {
-    var s = ElementSet.initEmpty();
+    var s = ElementSet.empty;
     for (zs) |z| s.set(z);
     if (negate) s.toggleAll();
     return s;
@@ -541,7 +541,7 @@ fn atomSmarts(a: Allocator, q: *const Query, e: ExprIdx) Allocator.Error![]const
 fn describeAtom(a: Allocator, q: *const Query, e: ExprIdx, atom: *mol_mod.Atom, info: *AtomInfo, v3000: bool) Allocator.Error!void {
     var conj: std.ArrayList(ExprIdx) = .empty;
     try collectConjuncts(q, e, &conj, a);
-    var set = ElementSet.initFull();
+    var set = ElementSet.full;
     var charge: ?i32 = null;
     var isotope: ?i32 = null;
     var radicals: ?i32 = null;
@@ -551,7 +551,7 @@ fn describeAtom(a: Allocator, q: *const Query, e: ExprIdx, atom: *mol_mod.Atom, 
     var ok = true;
     for (conj.items) |c| {
         if (elementOnly(q, c)) {
-            var s = ElementSet.initEmpty();
+            var s = ElementSet.empty;
             for (0..max_z + 1) |z| {
                 if (acceptsElement(q, c, @intCast(z))) s.set(z);
             }
@@ -700,7 +700,7 @@ fn describeBond(a: Allocator, q: *const Query, e: ExprIdx, bond: *mol_mod.Bond, 
     var conj: std.ArrayList(ExprIdx) = .empty;
     try collectBondConjuncts(q, e, &conj, a);
     const orders = [_]mol_mod.BondOrder{ .single, .double, .triple, .aromatic, .dative, .zero };
-    var accepted = [_]bool{true} ** orders.len;
+    var accepted: [orders.len]bool = @splat(true);
     var topology: u8 = 0;
     for (conj.items) |c| {
         switch (q.bond_exprs[c]) {

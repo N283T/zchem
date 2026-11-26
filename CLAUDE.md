@@ -28,8 +28,12 @@ keeps the tests whose names contain TEXT, for `test` too);
 `scripts/check_linux.py` (see "Validation") runs them in a container and
 compares command output with the macOS build. Windows has not been run.
 
-Zig 0.16: `std.ArrayList` is unmanaged (pass the allocator to every call),
-I/O goes through `std.Io` and `main` takes `std.process.Init`.
+Zig 0.17: `std.ArrayList` is unmanaged (pass the allocator to every call),
+I/O goes through `std.Io` and `main` takes `std.process.Init`. There is no
+`**` (use `@splat`), `@typeInfo` lists fields as `field_names` /
+`field_types`, and `@hasDecl` sees only `pub` declarations, so an optional
+hook a generic function looks for (`begin`, `thread_safe`, `after`) must be
+`pub` or it is silently skipped.
 
 CI (`.github/workflows/ci.yml`) only runs when started by hand, to save
 Actions minutes while the repository is private. Before merging, run locally
@@ -60,7 +64,8 @@ and excerpts); read the diff afterwards.
   `convert`, `ccd`, `standardize`, `tautomers`, `react`, `scaffold`,
   `depict`, `mcs`; `fp --type morgan|pattern|rdkit|maccs|atompair|torsion`,
   `--features`, `--chirality`). A line command whose handler is stateless
-  declares `const thread_safe = true` and is listed in
+  declares `pub const thread_safe = true` (`@hasDecl` sees only public
+  declarations) and is listed in
   `Cli.threaded_commands` (then `--threads` works; the commands in
   `src/cli_*.zig` use the same loop through `src/cli_lines.zig`; commands
   that hold their input in memory, or fold molecules into a summary, use

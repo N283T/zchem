@@ -348,7 +348,7 @@ pub fn ligandHash(mol: *const Mol, atom: AtomIdx, bond: BondIdx) ?u64 {
     }
     // The donor atom: how it is bonded to the centre.
     const donor_side: u64 = if (centre_bond.order == .dative) (if (centre_bond.begin == atoms[0]) 1 else 2) else 0;
-    h[0] = mix(h[0], mix(@intFromEnum(centre_bond.order), donor_side));
+    h[0] = mix(h[0], mix(@backingInt(centre_bond.order), donor_side));
     var pairs: [16]u64 = undefined;
     for (0..n) |_| {
         for (atoms[0..n], 0..) |a, i| {
@@ -359,7 +359,7 @@ pub fn ligandHash(mol: *const Mol, atom: AtomIdx, bond: BondIdx) ?u64 {
                 const u = mol.neighbor(a, bi);
                 const j = std.mem.indexOfScalar(AtomIdx, atoms[0..n], u).?;
                 const side: u64 = if (b.order == .dative) (if (b.begin == a) 1 else 2) else 0;
-                pairs[k] = mix(h[j], mix(@intFromEnum(b.order), side));
+                pairs[k] = mix(h[j], mix(@backingInt(b.order), side));
                 k += 1;
             }
             std.mem.sort(u64, pairs[0..k], {}, std.sort.asc(u64));
@@ -584,7 +584,7 @@ pub fn fromPositions(mol: *const Mol, coords: []const Coord, atom: AtomIdx) ?Ste
     const count = bonds.len;
 
     // pair[i]: 1 + the neighbour opposite neighbour i, or 0.
-    var pair = [_]u8{0} ** 6;
+    var pair: [6]u8 = @splat(0);
     var pairs: usize = 0;
     for (0..count) |i| {
         for (i + 1..count) |j| {
@@ -823,9 +823,9 @@ test "non-tetrahedral marks carried to a molecule without some atoms" {
     defer m.deinit();
     for (0..m.numAtoms()) |gone_atom| {
         if (gone_atom == 1) continue;
-        var remove = [_]bool{false} ** 7;
+        var remove: [7]bool = @splat(false);
         remove[gone_atom] = true;
-        var gone = [_]bool{false} ** 6;
+        var gone: [6]bool = @splat(false);
         gone[m.bondBetween(1, @intCast(gone_atom)).?] = true;
         const want = dropPositions(&m, 1, &gone);
         var out = try root.scaffold.withoutAtoms(testing.allocator, &m, &remove);

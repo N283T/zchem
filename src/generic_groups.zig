@@ -83,7 +83,7 @@ pub const Group = enum(u8) {
 
     /// The short label (`ARY`).
     pub fn abbreviation(self: Group) []const u8 {
-        return names[2 * @intFromEnum(self) + 1];
+        return names[2 * @backingInt(self) + 1];
     }
 };
 
@@ -105,7 +105,7 @@ pub const names = [_][]const u8{
 };
 
 comptime {
-    std.debug.assert(names.len == 2 * @typeInfo(Group).@"enum".fields.len);
+    std.debug.assert(names.len == 2 * @typeInfo(Group).@"enum".field_names.len);
 }
 
 pub fn isLabel(text: []const u8) bool {
@@ -115,7 +115,7 @@ pub fn isLabel(text: []const u8) bool {
 /// The group of a label, long or short form, or null.
 pub fn fromLabel(text: []const u8) ?Group {
     for (names, 0..) |l, i| {
-        if (std.mem.eql(u8, l, text)) return @enumFromInt(i / 2);
+        if (std.mem.eql(u8, l, text)) return @fromBackingInt(@intCast(i / 2));
     }
     return null;
 }

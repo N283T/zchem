@@ -208,9 +208,6 @@ def check_file(md, args, env, caps, stats):
                 if not src.exists():
                     src = ROOT / "zig-out" / "wasm" / name
                 shutil.copy(src, work / name)
-        # Example projects name this checkout as `../zchem`.
-        for zon in work.rglob("build.zig.zon"):
-            zon.write_text(zon.read_text().replace('"../zchem"', f'"{ROOT}"'))
         for b in blocks:
             where = f"{md.relative_to(ROOT)}:{b.start}"
             if b.kind == "zig":

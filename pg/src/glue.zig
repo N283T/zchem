@@ -152,7 +152,7 @@ fn setError(comptime fmt: []const u8, args: anytype) void {
 }
 
 fn status(s: Status) c_int {
-    return @intFromEnum(s);
+    return @backingInt(s);
 }
 
 fn oom() c_int {

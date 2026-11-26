@@ -27,7 +27,7 @@ through; `zchem --help` lists them all.
 
 ## Build
 
-Requires Zig 0.16.
+Requires Zig 0.17.
 
 ```bash
 zig build                          # debug build, binary in zig-out/bin/zchem
