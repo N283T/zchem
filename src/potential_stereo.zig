@@ -47,7 +47,7 @@ const no_atom = std.math.maxInt(u32);
 const State = enum(u32) { none, unknown, possible, ccw, cw, stereo, specified };
 
 fn stateCode(s: State, discriminator: u32) u64 {
-    return (@as(u64, @intFromEnum(s)) << 32) | discriminator;
+    return (@as(u64, @backingInt(s)) << 32) | discriminator;
 }
 
 const AtomType = enum { tetrahedral, other };
@@ -353,7 +353,7 @@ fn resetLabel(p: *Perception, bi: BondIdx) Allocator.Error!void {
     try l.append(p.allocator, bondSymbol(p.mol.bonds.items[bi]));
     // RDKit's symbol does not tell a dative from a zero-order bond; its
     // bond type, compared next, does.
-    try l.append(p.allocator, @intFromEnum(p.mol.bonds.items[bi].order));
+    try l.append(p.allocator, @backingInt(p.mol.bonds.items[bi].order));
 }
 
 fn appendLabel(p: *Perception, bi: BondIdx, comptime fmt: []const u8, args: anytype) Allocator.Error!void {

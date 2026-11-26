@@ -205,8 +205,8 @@ fn topologicalCharge(ctx: *Context, out: []Value) Error!void {
             }
         }
     }
-    var raw = [_]f64{0} ** 11;
-    var count = [_]f64{0} ** 11;
+    var raw: [11]f64 = @splat(0);
+    var count: [11]f64 = @splat(0);
     // Lower triangle, row by row as numpy's mask flattens it.
     const ct_abs = try allocator.alloc(f64, n * n);
     for (0..n) |i| {
@@ -287,8 +287,8 @@ fn walkCount(ctx: *Context, out: []Value) Error!void {
     const n = g.n;
     const allocator = ctx.allocator;
     // Sum of all entries of A^k: propagate the all-ones vector.
-    var total = [_]f64{0} ** 11;
-    var trace = [_]f64{0} ** 11;
+    var total: [11]f64 = @splat(0);
+    var trace: [11]f64 = @splat(0);
     const cur = try allocator.alloc(f64, n);
     const next = try allocator.alloc(f64, n);
     @memset(cur, 1);

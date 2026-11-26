@@ -39,19 +39,19 @@ pub fn compute(allocator: Allocator, mol: *const Mol, out: *[len]f64) Allocator.
     const w = [6][]const f64{ weights.m, weights.v, weights.e, weights.p, weights.i, weights.s };
     const nf: f64 = @floatFromInt(n);
 
-    var wmean = [_]f64{0} ** 6;
+    var wmean: [6]f64 = @splat(0);
     for (0..n) |i| {
         for (0..6) |t| wmean[t] += w[t][i] / nf;
     }
-    var ssd = [_]f64{0} ** 6;
+    var ssd: [6]f64 = @splat(0);
     for (0..n) |i| {
         for (0..6) |t| ssd[t] = @mulAdd(f64, w[t][i] - wmean[t], w[t][i] - wmean[t], ssd[t]);
     }
 
-    var plain = [_]f64{0} ** 48;
-    var abs_dev = [_]f64{0} ** 48;
-    var moran = [_]f64{0} ** 48;
-    var geary = [_]f64{0} ** 48;
+    var plain: [48]f64 = @splat(0);
+    var abs_dev: [48]f64 = @splat(0);
+    var moran: [48]f64 = @splat(0);
+    var geary: [48]f64 = @splat(0);
     for (0..8) |k| {
         var pairs: u32 = 0;
         const lag: f64 = @floatFromInt(k + 1);

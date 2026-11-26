@@ -128,7 +128,7 @@ const Enumerator = struct {
             }
             t = if (!has3) .path else if (has2) .path_cluster else .cluster;
         }
-        const ti = @intFromEnum(t);
+        const ti = @backingInt(t);
         self.result.count[ti] += 1;
         for (0..2) |p| {
             var c: f64 = 1;
@@ -222,7 +222,7 @@ pub fn chiSums(ctx: *Context, order: usize, props: [2][]const f64) Error!ChiSums
 }
 
 const ChiCache = struct {
-    sums: [8]?ChiSums = .{null} ** 8,
+    sums: [8]?ChiSums = @splat(null),
     props: [2][]const f64,
     /// `dv` is undefined for some atom: every dv descriptor fails.
     dv_error: bool,
@@ -319,7 +319,7 @@ fn chiValue(ctx: *Context, cache: *ChiCache, comptime s: ChiSpec) Error!Value {
         count = p.len;
     } else {
         const sums = try sumsOf(ctx, s.order);
-        const ti = @intFromEnum(s.t);
+        const ti = @backingInt(s.t);
         if (sums.bad[s.prop][ti]) return .{ .missing = .undefined };
         x = sums.sum[s.prop][ti];
         count = sums.count[ti];
@@ -339,7 +339,7 @@ pub const kappa_shape_index: Family = .{ .name = "KappaShapeIndex", .names = &.{
 fn kappaCompute(ctx: *Context, out: []Value) Error!void {
     const a = fl(ctx.mol.numAtoms());
     for (1..4) |order| {
-        const p = fl((try sumsOf(ctx, order)).count[@intFromEnum(ChiType.path)]);
+        const p = fl((try sumsOf(ctx, order)).count[@backingInt(ChiType.path)]);
         if (p == 0) {
             out[order - 1] = .{ .missing = .division_by_zero };
             continue;
@@ -391,8 +391,8 @@ const PathWalker = struct {
 
 fn pathCount(ctx: *Context, out: []Value) Error!void {
     const g = &(try ctx.view(false, false)).graph;
-    var count = [_]f64{0} ** 11;
-    var pi = [_]f64{0} ** 11;
+    var count: [11]f64 = @splat(0);
+    var pi: [11]f64 = @splat(0);
     const on_path = try ctx.allocator.alloc(bool, g.n);
     @memset(on_path, false);
     var walker: PathWalker = .{ .g = g, .on_path = on_path, .start = 0, .count = &count, .pi = &pi };
@@ -452,7 +452,7 @@ fn molecularId(ctx: *Context, out: []Value) Error!void {
     }
     const g = &(try ctx.view(false, false)).graph;
     const visited = try ctx.allocator.alloc(bool, g.n);
-    var sums = [_]f64{0} ** 6;
+    var sums: [6]f64 = @splat(0);
     for (0..g.n) |i| {
         @memset(visited, false);
         var s: IdSearch = .{ .g = g, .visited = visited };

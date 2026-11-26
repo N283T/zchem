@@ -403,7 +403,7 @@ pub const BoundsMatrix = struct {
     }
 
     pub fn pairKind(self: *const BoundsMatrix, i: usize, j: usize) PairKind {
-        return @enumFromInt(self.kinds[i * self.n + j]);
+        return @fromBackingInt(@intCast(self.kinds[i * self.n + j]));
     }
 
     /// Sets both bounds of a pair and marks it `restrained`: the embedder
@@ -514,7 +514,7 @@ pub fn boundsMatrix(allocator: Allocator, mol: *const Mol, options: BoundsOption
     var tier = options.tier;
     while (!try buildBounds(arena, &topo, &frag, &bounds, tier, options.smooth)) {
         if (tier == .relaxed) return error.EmbedFailed;
-        tier = @enumFromInt(@intFromEnum(tier) + 1);
+        tier = @fromBackingInt(@intCast(@backingInt(tier) + 1));
     }
     return .{
         .allocator = allocator,
@@ -2686,7 +2686,7 @@ fn loosestNeeded(scratch: Allocator, topo: *const Topology, frag: *const Fragmen
             if (triangleSmooth(bounds, x.tolerance())) return tier;
         } else if (try buildBounds(scratch, topo, frag, bounds, tier, true)) return tier;
         if (tier == .relaxed) return null;
-        tier = @enumFromInt(@intFromEnum(tier) + 1);
+        tier = @fromBackingInt(@intCast(@backingInt(tier) + 1));
     }
 }
 
@@ -2738,7 +2738,7 @@ fn embedFragment(
         // attempts the chairs go, after half of them everything but the
         // marked double bonds.
         const wanted: Tier = if (tries >= limit / 2 and tries > 0) .relaxed else if (tries >= limit / 4 and tries > 0) .standard else tier;
-        if (loosen and @intFromEnum(wanted) > @intFromEnum(tier)) {
+        if (loosen and @backingInt(wanted) > @backingInt(tier)) {
             tier = try loosestNeeded(scratch, topo, frag, &bounds, wanted, extra) orelse {
                 diag.failed_bounds += 1;
                 return false;
@@ -4022,7 +4022,7 @@ test "triangle smoothing tightens and detects contradictions" {
         1.4, 0,   1.5,
         0,   1.4, 0,
     };
-    var kind = [_]u8{0} ** 9;
+    var kind: [9]u8 = @splat(0);
     var bounds: Bounds = .{ .n = 3, .v = &v, .kind = &kind };
     try testing.expect(triangleSmooth(&bounds, 0.0));
     try testing.expectApproxEqAbs(@as(f64, 3.0), bounds.upper(0, 2).*, 1e-12);

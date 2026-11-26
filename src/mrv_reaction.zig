@@ -410,7 +410,7 @@ fn marvinMol(
     // (rings closed at an atom free theirs first).
     const digit = try a.alloc(u32, n_bonds);
     @memset(digit, 0);
-    var used = [_]bool{false} ** 100;
+    var used: [100]bool = @splat(false);
     for (0..n_atoms) |atom| {
         for (t.mol.bonds.items, closure, 0..) |b, c, i| {
             if (c and @max(b.begin, b.end) == atom) used[digit[i]] = false;

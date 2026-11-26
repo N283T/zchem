@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) void {
 
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run.addArgs(args);
+    run.addPassthruArgs();
     b.step("run", "Run zchem").dependOn(&run.step);
 
     const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this text") orelse &.{};
@@ -53,7 +53,7 @@ fn addGuide(
     library: *std.Build.Module,
     exe: *std.Build.Step.Compile,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
 ) void {
     // `-Dguide=NAME` runs only `docs/guide/examples/zig/NAME.zig`.
     const only = b.option([]const u8, "guide", "Run one guide example (a file name without .zig) instead of all");
@@ -67,12 +67,12 @@ fn addGuide(
     b.step("test-guide", "Compile and run the Zig examples of the user guide").dependOn(&b.addRunArtifact(examples).step);
 
     const step = b.step("check-docs", "Run every example of the user guide (scripts/check_guide.py)");
-    const python = b.findProgram(&.{"python3"}, &.{}) catch {
+    const python = b.findProgram(.{ .names = &.{"python3"} }) orelse {
         step.dependOn(&b.addFail("check-docs needs python3 on PATH").step);
         return;
     };
     const run = b.addSystemCommand(&.{ python, "scripts/check_guide.py", "--bin" });
-    run.addDirectoryArg(exe.getEmittedBinDirectory());
+    run.addDirectoryArg2(exe.getEmittedBinDirectory(), .{});
     run.setCwd(b.path("."));
     // The C, Python and JavaScript examples need the libraries installed.
     for ([_][]const u8{ "lib", "wasm" }) |name| {
@@ -87,7 +87,7 @@ fn addGuide(
 /// holds `INCHI-1-SRC`) into a static library linked into the `zchem`
 /// module. Without the option nothing of it is built, and `zchem.inchi`
 /// returns `error.InchiNotAvailable` (`zchem.inchi.available` is false).
-fn addInchi(b: *std.Build, library: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*std.Build.Step.Compile {
+fn addInchi(b: *std.Build, library: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) ?*std.Build.Step.Compile {
     const source = b.option([]const u8, "inchi", "Path to an IUPAC InChI source tree (1.07.x) to build zchem.inchi with");
     const options = b.addOptions();
     options.addOption(bool, "inchi", source != null);
@@ -138,7 +138,7 @@ const inchi_api_files = [_][]const u8{
 /// `zig build lib`: `libzchem` as a static and a shared library with the C
 /// interface of `include/zchem.h`. `zig build test-c` runs `capi/test.c`
 /// against the static one.
-fn addCLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, inchi_library: ?*std.Build.Step.Compile) void {
+fn addCLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, inchi_library: ?*std.Build.Step.Compile) void {
     const step = b.step("lib", "Build libzchem (C interface) and install it with include/zchem.h");
     var static: ?*std.Build.Step.Compile = null;
     // `c_api.zig` includes `root.zig` by path, so it needs its own options:
@@ -185,7 +185,7 @@ fn addPgExtension(
     b: *std.Build,
     library: *std.Build.Module,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
 ) void {
     const step = b.step("pg", "Build the PostgreSQL extension (needs -Dpg-config)");
     const pg_config = b.option([]const u8, "pg-config", "pg_config of the PostgreSQL to build the extension for") orelse {
@@ -227,11 +227,11 @@ fn addPgExtension(
 /// fingerprints, standardization and 3D embedding; `-Dwasm-mordred` adds
 /// mordred's 2D descriptors. `zig build test-wasm` runs `web/test.mjs` with
 /// Node against the build.
-fn addWasm(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
+fn addWasm(b: *std.Build, optimize: std.lang.Optimize) void {
     const Profile = enum { full, small };
     const profile = b.option(Profile, "wasm-profile", "Features of the wasm build: full (default) or small") orelse .full;
     const mordred = b.option(bool, "wasm-mordred", "Include mordred's 2D descriptors in the wasm build") orelse false;
-    const wasm_optimize: std.builtin.OptimizeMode = if (b.user_input_options.contains("optimize")) optimize else .ReleaseSmall;
+    const wasm_optimize: std.lang.Optimize = if (b.user_input_options.contains("optimize")) optimize else .small;
     const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
 
     const options = b.addOptions();
@@ -258,7 +258,7 @@ fn addWasm(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
     step.dependOn(&install.step);
 
     const test_step = b.step("test-wasm", "Build the wasm module and run web/test.mjs with Node");
-    const node = b.findProgram(&.{"node"}, &.{}) catch {
+    const node = b.findProgram(.{ .names = &.{"node"} }) orelse {
         test_step.dependOn(&b.addSystemCommand(&.{ "echo", "test-wasm: node is not on PATH, skipping the wasm tests" }).step);
         return;
     };

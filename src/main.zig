@@ -334,13 +334,13 @@ const Cli = struct {
     ///
     ///     fn molecule(handler, allocator, mol: *zchem.Mol, line: Line, out: *Io.Writer) !void
     ///     fn failed(handler, line: Line, out: *Io.Writer) !void
-    ///     fn begin(handler, out: *Io.Writer) !void   (optional)
+    ///     pub fn begin(handler, out: *Io.Writer) !void   (optional)
     ///
     /// `failed` writes the placeholder for a line that did not parse; the
     /// reason goes to standard error here. `begin` runs once the input is
     /// open. Messages about a line go to `line.log`. Returns the exit status.
     ///
-    /// A handler that declares `const thread_safe = true` runs on
+    /// A handler that declares `pub const thread_safe = true` runs on
     /// `--threads` workers (`forEachLineParallel`): its `molecule` and
     /// `failed` take `*const` and write only to `out` and `line.log`.
     fn forEachLine(self: *Cli, path: ?[]const u8, parse_options: zchem.ParseOptions, handler: anytype) !u8 {
@@ -403,7 +403,7 @@ const Cli = struct {
         const Handler = @TypeOf(handler.*);
         comptime {
             // Concurrent calls must not be able to change the handler.
-            const self_type = @typeInfo(@TypeOf(Handler.molecule)).@"fn".params[0].type.?;
+            const self_type = @typeInfo(@TypeOf(Handler.molecule)).@"fn".param_types[0].?;
             if (self_type != *const Handler) @compileError(@typeName(Handler) ++ ".molecule must take *const");
         }
         const gpa = self.init.gpa;
@@ -526,7 +526,7 @@ fn moleculeEnd(text: []const u8) usize {
 // ---------------------------------------------------------------------------
 
 const Canon = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     options: zchem.WriteOptions = .{},
     /// `--atoms-field`: the fragment's atoms are the first field after the
@@ -575,7 +575,7 @@ const Canon = struct {
 const Inchi = struct {
     /// The IUPAC library is reentrant from 1.07.2 on (see `src/inchi.zig`);
     /// `inchiCommand` keeps an older one on one thread.
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     options: zchem.inchi.Options = .{},
     key: bool = false,
@@ -660,7 +660,7 @@ const Depict = struct {
 /// `Depict` for a command that draws every molecule on its own
 /// (`Command.threadSafe`), which `--threads` can spread over threads.
 const DepictShared = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     cmd: *const depict_cli.Command,
 
@@ -883,7 +883,7 @@ fn smartsCommand(cli: *Cli) !u8 {
 }
 
 const Abbreviate = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     defs: []const zchem.abbreviations.Definition = &.{},
     max_coverage: f64 = 0.4,
@@ -954,12 +954,12 @@ const desc_header = "smiles\tformula\tmol_weight\texact_mass\tformal_charge\thea
 const desc_columns = std.mem.count(u8, desc_header, "\t") - 1;
 
 const Desc = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     crippen: zchem.crippen.Model,
     qed: zchem.qed.Model,
 
-    fn begin(_: *const Desc, out: *Io.Writer) !void {
+    pub fn begin(_: *const Desc, out: *Io.Writer) !void {
         try out.writeAll(desc_header);
     }
 
@@ -1018,11 +1018,11 @@ const Desc = struct {
 };
 
 const RdkitDesc = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     calculator: zchem.rdkit_descriptors.Calculator,
 
-    fn begin(_: *const RdkitDesc, out: *Io.Writer) !void {
+    pub fn begin(_: *const RdkitDesc, out: *Io.Writer) !void {
         try out.writeAll("smiles");
         for (zchem.rdkit_descriptors.names) |name| try out.print("\t{s}", .{name});
         try out.writeAll("\tname\n");
@@ -1073,11 +1073,11 @@ fn desc(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Mordred = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     calculator: zchem.mordred.Calculator,
 
-    fn begin(_: *const Mordred, out: *Io.Writer) !void {
+    pub fn begin(_: *const Mordred, out: *Io.Writer) !void {
         try out.writeAll("smiles");
         for (zchem.mordred.names) |name| try out.print("\t{s}", .{name});
         try out.writeAll("\tname\n");
@@ -1173,7 +1173,7 @@ fn mordred3D(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Cip = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     fn molecule(self: *const Cip, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const labels = try zchem.cip.assign(allocator, m, .{});
@@ -1247,7 +1247,7 @@ const FpOptions = struct {
 };
 
 const Fp = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     options: FpOptions = .{},
     format: Format = .hex,
@@ -1803,7 +1803,7 @@ fn fp(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Sim = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     /// The fingerprint type and its options, as for `fp`.
     fp: Fp = .{},
@@ -2921,7 +2921,7 @@ fn ccd(cli: *Cli) !u8 {
                 failures += 1;
                 // The block name is the best label a block that cannot be
                 // read has.
-                const start = (std.ascii.indexOfIgnoreCase(text, "data_") orelse 0) + 5;
+                const start = (std.ascii.findIgnoreCase(text, "data_") orelse 0) + 5;
                 const end = std.mem.indexOfAnyPos(u8, text, @min(start, text.len), " \t\r\n") orelse text.len;
                 const label = text[@min(start, text.len)..end];
                 try cli.stderr.print("{s}: {s}", .{ label, @errorName(err) });
@@ -2967,7 +2967,7 @@ fn ccd(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Standardize = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     uncharger: zchem.standardize.Uncharger,
     normalizer: ?zchem.standardize.Normalizer = null,
@@ -3148,7 +3148,7 @@ fn standardize(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Tautomers = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     enumerator: zchem.tautomer.TautomerEnumerator,
 
@@ -3332,7 +3332,7 @@ fn react(cli: *Cli) !u8 {
 }
 
 const Scaffold = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     generic: bool = false,
 
@@ -3370,13 +3370,13 @@ fn scaffold(cli: *Cli) !u8 {
 }
 
 const MolHash = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     functions: []const zchem.molhash.Function,
     options: zchem.molhash.Options = .{},
     header: bool = false,
 
-    fn begin(self: *const MolHash, out: *Io.Writer) !void {
+    pub fn begin(self: *const MolHash, out: *Io.Writer) !void {
         if (!self.header) return;
         try out.writeAll("smiles");
         for (self.functions) |f| try out.print("\t{s}", .{f.name()});
@@ -3432,7 +3432,7 @@ fn molhashCommand(cli: *Cli) !u8 {
 }
 
 const RegHash = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     model: zchem.molhash.Model,
     options: zchem.reghash.Options = .{},
@@ -3690,7 +3690,7 @@ fn writeList(comptime T: type, out: *Io.Writer, values: []const T, comptime fmt:
 const Embed = struct {
     // The random generator starts from `options.seed` for every molecule,
     // so a conformer does not depend on which thread embeds it.
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     options: zchem.embed.Options = .{},
     verbose: bool = false,
@@ -4882,7 +4882,7 @@ fn mcs(cli: *Cli) !u8 {
 // ---------------------------------------------------------------------------
 
 const Filter = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     catalog: *const zchem.filter_catalog.Catalog,
 
@@ -4938,7 +4938,7 @@ fn filterCommand(cli: *Cli) !u8 {
 }
 
 const Features = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     factory: *const zchem.features.Factory,
     family: ?[]const u8,
@@ -4990,13 +4990,13 @@ fn featuresCommand(cli: *Cli) !u8 {
 }
 
 const Rules = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     crippen: zchem.crippen.Model,
 
     const rule_names = std.enums.values(zchem.rules.Rule);
 
-    fn begin(_: *const Rules, out: *Io.Writer) !void {
+    pub fn begin(_: *const Rules, out: *Io.Writer) !void {
         try out.writeAll("smiles");
         for (rule_names) |r| try out.print("\t{s}", .{@tagName(r)});
         try out.writeAll("\tname\n");
@@ -5035,11 +5035,11 @@ fn rulesCommand(cli: *Cli) !u8 {
 }
 
 const SaScore = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     model: *const zchem.sascore.Model,
 
-    fn begin(_: *const SaScore, out: *Io.Writer) !void {
+    pub fn begin(_: *const SaScore, out: *Io.Writer) !void {
         try out.writeAll("smiles\tsa_score\tname\n");
     }
 
@@ -5192,7 +5192,7 @@ fn writeSpaced(out: *Io.Writer, list: []const []const u8) !void {
 }
 
 const Brics = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     brics: zchem.brics.Brics,
     options: zchem.brics.DecomposeOptions = .{},
@@ -5241,7 +5241,7 @@ fn bricsCommand(cli: *Cli) !u8 {
 }
 
 const Recap = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     recap: zchem.recap.Recap,
     options: zchem.recap.Options = .{},
@@ -5280,7 +5280,7 @@ fn recapCommand(cli: *Cli) !u8 {
 }
 
 const Stereoisomers = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     options: zchem.stereoisomers.Options = .{},
 
@@ -5321,7 +5321,7 @@ fn stereoisomersCommand(cli: *Cli) !u8 {
 const ReplaceMode = enum { core, sidechains, delete, substructs };
 
 const Replace = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     mode: ReplaceMode,
     query: *const zchem.Query,
@@ -5538,7 +5538,7 @@ fn rgdCommand(cli: *Cli) !u8 {
 // Matched molecular pairs
 
 const Mmpa = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     options: zchem.mmpa.Options,
 
@@ -5586,7 +5586,7 @@ fn mmpaCommand(cli: *Cli) !u8 {
 // Resonance structures
 
 const Resonance = struct {
-    const thread_safe = true;
+    pub const thread_safe = true;
 
     options: zchem.resonance.Options,
 

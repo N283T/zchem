@@ -94,10 +94,11 @@ const Invariant = struct {
     group: u64,
 
     fn order(a: Invariant, b: Invariant) std.math.Order {
-        inline for (std.meta.fields(Invariant)) |f| {
-            const x = @field(a, f.name);
-            const y = @field(b, f.name);
-            if (f.type == bool) {
+        const info = @typeInfo(Invariant).@"struct";
+        inline for (info.field_names, info.field_types) |name, T| {
+            const x = @field(a, name);
+            const y = @field(b, name);
+            if (T == bool) {
                 if (x != y) return if (y) .lt else .gt;
             } else {
                 if (x != y) return std.math.order(x, y);
@@ -348,7 +349,7 @@ const Ranker = struct {
         const bonds = self.mol.bonds.items;
         const ks = self.keysOf(atom);
         for (self.mol.bondsOf(a), 0..) |bi, k| {
-            ks[k] = (@as(u64, self.of(bonds[bi].other(a))) << 8) | @intFromEnum(bonds[bi].order);
+            ks[k] = (@as(u64, self.of(bonds[bi].other(a))) << 8) | @backingInt(bonds[bi].order);
         }
         if (ks.len <= 8) {
             std.sort.insertion(u64, ks, {}, std.sort.asc(u64));
@@ -1168,7 +1169,7 @@ fn groupKeys(allocator: Allocator, mol: *const Mol, info: *const RingInfo, optio
     errdefer allocator.free(key);
     @memset(key, 0);
     for (mol.stereo_groups.items) |g| {
-        for (g.atoms) |a| key[a] = @as(u64, @intFromEnum(g.kind)) + 1;
+        for (g.atoms) |a| key[a] = @as(u64, @backingInt(g.kind)) + 1;
     }
     const seen = try allocator.alloc(bool, n);
     defer allocator.free(seen);
@@ -1195,7 +1196,7 @@ fn groupKeys(allocator: Allocator, mol: *const Mol, info: *const RingInfo, optio
             members.clearRetainingCapacity();
             for (g.atoms) |a| try members.append(allocator, class[a]);
             std.mem.sort(u32, members.items, {}, std.sort.asc(u32));
-            var h = std.hash.Wyhash.init(@intFromEnum(g.kind));
+            var h = std.hash.Wyhash.init(@backingInt(g.kind));
             h.update(std.mem.sliceAsBytes(members.items));
             // Never 0, which marks atoms outside any group.
             const value = h.final() | 1;
@@ -1496,7 +1497,7 @@ const Reference = struct {
                 const ks = self.keysOf(i);
                 for (self.mol.bondsOf(@intCast(i)), 0..) |bi, k| {
                     const nbr = bonds[bi].other(@intCast(i));
-                    ks[k] = (@as(u64, self.class[nbr]) << 8) | @intFromEnum(bonds[bi].order);
+                    ks[k] = (@as(u64, self.class[nbr]) << 8) | @backingInt(bonds[bi].order);
                 }
                 std.mem.sort(u64, ks, {}, std.sort.asc(u64));
             }

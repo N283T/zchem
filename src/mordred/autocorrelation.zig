@@ -70,9 +70,9 @@ pub fn propertyVector(ctx: *Context, g: *const Graph, p: Prop) Error!?[]f64 {
 }
 
 const Sums = struct {
-    ats: [9]f64 = .{0} ** 9,
-    atsc: [9]f64 = .{0} ** 9,
-    geary: [9]f64 = .{0} ** 9,
+    ats: [9]f64 = @splat(0),
+    atsc: [9]f64 = @splat(0),
+    geary: [9]f64 = @splat(0),
     c2: f64 = 0,
 };
 
@@ -82,7 +82,7 @@ fn compute(ctx: *Context, out: []Value) Error!void {
     const n = g.n;
     const d = try view.distances(ctx.allocator);
     // Pairs i < j by lag.
-    var count = [_]f64{0} ** 9;
+    var count: [9]f64 = @splat(0);
     count[0] = fl(n);
     for (0..n) |i| {
         for (i + 1..n) |j| {
@@ -91,7 +91,7 @@ fn compute(ctx: *Context, out: []Value) Error!void {
         }
     }
 
-    var sums: [props.all_props.len]?Sums = .{null} ** props.all_props.len;
+    var sums: [props.all_props.len]?Sums = @splat(null);
     for (props.all_props, 0..) |p, pi| {
         const w = try propertyVector(ctx, g, p) orelse continue;
         var mean: f64 = 0;
@@ -122,7 +122,7 @@ fn compute(ctx: *Context, out: []Value) Error!void {
     // ATS, AATS
     for ([_]bool{ false, true }) |averaged| {
         for (plain_props) |p| {
-            const s = sums[@intFromEnum(p)];
+            const s = sums[@backingInt(p)];
             for (0..9) |l| {
                 out[k] = if (s) |v| blk: {
                     if (!averaged) break :blk Value.of(v.ats[l]);
@@ -135,7 +135,7 @@ fn compute(ctx: *Context, out: []Value) Error!void {
     // ATSC, AATSC
     for ([_]bool{ false, true }) |averaged| {
         for (charge_props) |p| {
-            const s = sums[@intFromEnum(p)];
+            const s = sums[@backingInt(p)];
             for (0..9) |l| {
                 out[k] = if (s) |v| blk: {
                     if (!averaged) break :blk Value.of(v.atsc[l]);
@@ -147,7 +147,7 @@ fn compute(ctx: *Context, out: []Value) Error!void {
     }
     // MATS
     for (charge_props) |p| {
-        const s = sums[@intFromEnum(p)];
+        const s = sums[@backingInt(p)];
         for (1..9) |l| {
             out[k] = if (s) |v| blk: {
                 if (count[l] == 0 or v.c2 == 0) break :blk zero_div;
@@ -158,7 +158,7 @@ fn compute(ctx: *Context, out: []Value) Error!void {
     }
     // GATS
     for (charge_props) |p| {
-        const s = sums[@intFromEnum(p)];
+        const s = sums[@backingInt(p)];
         for (1..9) |l| {
             out[k] = if (s) |v| blk: {
                 if (n <= 1) break :blk Value{ .missing = .undefined };

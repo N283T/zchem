@@ -401,7 +401,7 @@ pub fn fromMol(allocator: Allocator, mol: *const Mol, options: Options) Error!Re
 /// InChIKey of an InChI string (standard or not).
 pub fn keyFromInchi(allocator: Allocator, inchi_text: []const u8) Error!Key {
     if (!available) return error.InchiNotAvailable;
-    const z = try allocator.dupeZ(u8, inchi_text);
+    const z = try allocator.dupeSentinel(u8, inchi_text, 0);
     defer allocator.free(z);
     var buf: [32]u8 = @splat(0);
     if (c.GetINCHIKeyFromINCHI(z.ptr, 0, 0, &buf, null, null) != 0) return error.InchiFailed;
@@ -488,7 +488,7 @@ fn tagFromParity(m: *const Mol, center: AtomIdx, nbrs: [4]AtomIdx, parity: i8) ?
 /// `allocator` and perceived like the output of any reader.
 pub fn toMol(allocator: Allocator, inchi_text: []const u8, options: ToMolOptions) ToMolError!Mol {
     if (!available) return error.InchiNotAvailable;
-    const z = try allocator.dupeZ(u8, inchi_text);
+    const z = try allocator.dupeSentinel(u8, inchi_text, 0);
     defer allocator.free(z);
     var no_options = [_:0]u8{};
     var input: c.InputINCHI = .{ .szInChI = z.ptr, .szOptions = &no_options };

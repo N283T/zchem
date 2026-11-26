@@ -146,8 +146,10 @@ pub fn build(
         var aps: std.ArrayList([]const u32) = .empty;
         for (slot.features.items) |fi| {
             if (features[fi].info) |x| try items.append(arena, x);
-            if (features[fi].path) |p| try ps.append(arena, p);
-            try aps.append(arena, features[fi].atoms);
+            // Copies: the features may live in memory the caller frees
+            // before the output is read.
+            if (features[fi].path) |p| try ps.append(arena, try arena.dupe(u32, p));
+            try aps.append(arena, try arena.dupe(u32, features[fi].atoms));
         }
         if (items.items.len > 0) try info.append(arena, .{ .bit = f.bit, .items = items.items });
         if (ps.items.len > 0) try paths.append(arena, .{ .bit = f.bit, .paths = ps.items });

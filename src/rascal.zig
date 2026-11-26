@@ -594,7 +594,7 @@ fn bondLabels(
             const l2 = atomLabel(side.mol, bond.end, options);
             const hi = @max(l1, l2);
             const lo = @min(l1, l2);
-            const type_code: u64 = if (options.ignore_bond_orders) 0 else @as(u64, @intFromEnum(bond.order)) + 1;
+            const type_code: u64 = if (options.ignore_bond_orders) 0 else @as(u64, @backingInt(bond.order)) + 1;
             const key: u64 = (@as(u64, hi) << 40) | (@as(u64, lo) << 16) | type_code;
             const gop = try map.getOrPut(arena, key);
             if (!gop.found_existing) gop.value_ptr.* = @intCast(map.count() - 1);
@@ -1211,13 +1211,13 @@ const Search = struct {
 };
 
 fn calcLowerBound(s1: *const Side, s2: *const Side, sim_thresh: f64) u32 {
-    var present = [_]bool{false} ** 256;
+    var present: [256]bool = @splat(false);
     var max_no: u32 = 0;
     for (s1.mol.atoms.items) |a| {
         present[a.atomic_num] = true;
         max_no = @max(max_no, a.atomic_num);
     }
-    var in2 = [_]bool{false} ** 256;
+    var in2: [256]bool = @splat(false);
     for (s2.mol.atoms.items) |a| {
         if (a.atomic_num < max_no) in2[a.atomic_num] = true;
     }

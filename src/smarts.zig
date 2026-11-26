@@ -953,10 +953,10 @@ test "patterns that would nest too deeply are rejected" {
         if (case.tail.len != 0) for (0..case.n) |_| try text.appendSlice(a, case.tail);
         try testing.expectError(error.InvalidSmarts, parse(a, text.items, null));
     }
-    try testing.expectError(error.InvalidSmarts, parse(a, "C" ++ "!" ** 40 ++ "-C", null));
+    try testing.expectError(error.InvalidSmarts, parse(a, "C" ++ repeat("!", 40) ++ "-C", null));
 
     // What people write is far below the limits.
-    var q = try parse(a, "[$([$([$(C)])])]" ++ "[!!!C;" ++ "C,N," ** 100 ++ "O]", null);
+    var q = try parse(a, "[$([$([$(C)])])]" ++ "[!!!C;" ++ repeat("C,N,", 100) ++ "O]", null);
     q.deinit();
 }
 
@@ -1197,4 +1197,14 @@ test "diagnostic position" {
     try testing.expectError(error.InvalidSmarts, parse(testing.allocator, "CC[Qq]", &diag));
     try testing.expectEqual(@as(usize, 3), diag.pos);
     try testing.expect(diag.message.len > 0);
+}
+
+/// `text` written `n` times (the `**` operator before Zig 0.17).
+fn repeat(comptime text: []const u8, comptime n: usize) *const [text.len * n]u8 {
+    const repeated = comptime blk: {
+        var out: [text.len * n]u8 = undefined;
+        for (0..n) |i| @memcpy(out[i * text.len ..][0..text.len], text);
+        break :blk out;
+    };
+    return &repeated;
 }

@@ -536,7 +536,7 @@ pub fn build(
 
     // Layout.
     var h: Header = .{
-        .kind = @intFromEnum(spec.kind),
+        .kind = @backingInt(spec.kind),
         .radius = spec.radius,
         .flags = (if (spec.features) Header.flag_features else 0) |
             (if (spec.chirality) Header.flag_chirality else 0) |
@@ -722,7 +722,7 @@ const Temps = struct {
             .strings => self.strings.?,
         };
         const m = try file.createMemoryMap(self.io, .{ .len = len, .protection = .{ .read = true } });
-        self.maps[@intFromEnum(which)] = m;
+        self.maps[@backingInt(which)] = m;
         return m.memory;
     }
 

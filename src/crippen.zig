@@ -310,7 +310,7 @@ const ElementSet = std.StaticBitSet(256);
 fn possibleElements(q: *const Query, expr: query_mod.ExprIdx) ElementSet {
     switch (q.atom_exprs[expr]) {
         .element, .aliphatic_element, .aromatic_element => |z| {
-            var set = ElementSet.initEmpty();
+            var set = ElementSet.empty;
             set.set(z);
             return set;
         },
@@ -325,7 +325,7 @@ fn possibleElements(q: *const Query, expr: query_mod.ExprIdx) ElementSet {
             set.setUnion(possibleElements(q, c[1]));
             return set;
         },
-        else => return ElementSet.initFull(),
+        else => return ElementSet.full,
     }
 }
 

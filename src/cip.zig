@@ -770,7 +770,7 @@ const constitutional_rules = all_rules[0..3];
 /// reference sorter it belongs to (see `RefSorter`).
 fn sorterOf(rule: *const Rule) []const Rule {
     std.debug.assert(!rule.stand_in);
-    return all_rules[0 .. @intFromEnum(rule.kind) + 1];
+    return all_rules[0 .. @backingInt(rule.kind) + 1];
 }
 
 /// Rules 1a to just before `kind`, followed by a stand-in for `kind` that
@@ -781,7 +781,7 @@ const RefSorter = struct {
 
     fn init(kind: RuleKind, ref: Desc) RefSorter {
         var out: RefSorter = .{};
-        const n = @intFromEnum(kind);
+        const n = @backingInt(kind);
         @memcpy(out.buf[0..n], all_rules[0..n]);
         out.buf[n] = .{ .kind = kind, .ref = ref, .stand_in = true };
         out.len = n + 1;
@@ -1002,7 +1002,7 @@ const Rules = struct {
     /// that has any: R, S, or both when they tie.
     fn referenceDescriptors(self: Rules, scratch: Allocator, node: u32, out: *[2]Desc) Error!usize {
         const g = self.g;
-        const sorter = sorterOf(&all_rules[@intFromEnum(RuleKind.r4b)]);
+        const sorter = sorterOf(&all_rules[@backingInt(RuleKind.r4b)]);
         // Sets of equivalent nodes, sphere by sphere.
         var level: std.ArrayList([]const u32) = .empty;
         try level.append(scratch, try scratch.dupe(u32, &.{node}));

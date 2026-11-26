@@ -98,7 +98,7 @@ fn withoutHydrogenAtoms(allocator: Allocator, mol: *const Mol) Allocator.Error!M
 
 fn calcHeavy(allocator: Allocator, crippen_model: *const crippen.Model, mol: *Mol) Error![8]f64 {
     const n = mol.numAtoms();
-    if (n == 0) return [_]f64{0} ** 8;
+    if (n == 0) return @as([8]f64, @splat(0));
 
     const burden = try allocator.alloc(f64, n * n);
     defer allocator.free(burden);

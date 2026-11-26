@@ -32,7 +32,7 @@ pub const Layer = enum {
     tautomer_hash,
 };
 
-const n_layers = @typeInfo(Layer).@"enum".fields.len;
+const n_layers = @typeInfo(Layer).@"enum".field_names.len;
 
 /// Which layers go into the hash (`HashScheme`). The layers are hashed in
 /// the order of the lists below, which is RDKit's.
@@ -68,7 +68,7 @@ pub const Layers = struct {
     }
 
     pub fn get(self: *const Layers, layer: Layer) []const u8 {
-        return self.text[@intFromEnum(layer)];
+        return self.text[@backingInt(layer)];
     }
 
     /// The SHA1 of the layers of `scheme`, as 40 hexadecimal digits.
@@ -103,20 +103,20 @@ pub fn getMolLayers(allocator: Allocator, model: *const molhash.Model, mol: *con
         .cx = true,
         .cx_fields = .{ .coords = false, .stereo_groups = true, .radicals = false },
     });
-    out.text[@intFromEnum(Layer.canonical_smiles)] = smiles;
+    out.text[@backingInt(Layer.canonical_smiles)] = smiles;
     done += 1;
-    out.text[@intFromEnum(Layer.escape)] = try allocator.dupe(u8, options.escape orelse "");
+    out.text[@backingInt(Layer.escape)] = try allocator.dupe(u8, options.escape orelse "");
     done += 1;
-    out.text[@intFromEnum(Layer.formula)] = try model.hash(allocator, &work, .mol_formula, .{});
+    out.text[@backingInt(Layer.formula)] = try model.hash(allocator, &work, .mol_formula, .{});
     done += 1;
 
-    out.text[@intFromEnum(Layer.sgroup_data)] = try allocator.dupe(u8, "[]");
+    out.text[@backingInt(Layer.sgroup_data)] = try allocator.dupe(u8, "[]");
     done += 1;
 
     // The hashes see the molecule without any hydrogen atoms, also those
     // that define the geometry of a double bond (which then has none).
     try removeDefiningHs(&work);
-    out.text[@intFromEnum(Layer.tautomer_hash)] = if (work.numAtoms() == 0)
+    out.text[@backingInt(Layer.tautomer_hash)] = if (work.numAtoms() == 0)
         try allocator.dupe(u8, empty_tautomer_hash)
     else
         try model.hash(allocator, &work, tautomer_func, with_groups);
@@ -124,9 +124,9 @@ pub fn getMolLayers(allocator: Allocator, model: *const molhash.Model, mol: *con
 
     // Without any stereo.
     removeStereochemistry(&work);
-    out.text[@intFromEnum(Layer.no_stereo_smiles)] = try model.hash(allocator, &work, .canonical_smiles, .{});
+    out.text[@backingInt(Layer.no_stereo_smiles)] = try model.hash(allocator, &work, .canonical_smiles, .{});
     done += 1;
-    out.text[@intFromEnum(Layer.no_stereo_tautomer_hash)] = try model.hash(allocator, &work, tautomer_func, .{});
+    out.text[@backingInt(Layer.no_stereo_tautomer_hash)] = try model.hash(allocator, &work, tautomer_func, .{});
     done += 1;
     return out;
 }

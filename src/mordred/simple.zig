@@ -83,7 +83,7 @@ pub const atom_count: Family = .{
 fn atomCount(ctx: *Context, out: []Value) Error!void {
     const m = ctx.mol;
     var n_atoms: u32 = 0;
-    var by_element = [_]u32{0} ** 256;
+    var by_element: [256]u32 = @splat(0);
     var n_x: u32 = 0;
     for (m.atoms.items) |a| {
         n_atoms += 1 + a.totalHs();
@@ -163,7 +163,7 @@ fn carbonTypes(ctx: *Context, out: []Value) Error!void {
     const conjugated = try ctx.allocator.alloc(bool, m.numBonds());
     stereo.findConjugatedBonds(m, conjugated);
     // counts[sp][carbon neighbours], sp 1 to 3.
-    var counts = [_][5]u32{[_]u32{0} ** 5} ** 4;
+    var counts: [4][5]u32 = @splat(@splat(0));
     for (m.atoms.items, 0..) |a, i| {
         if (a.atomic_num != 6) continue;
         const idx: u32 = @intCast(i);

@@ -555,7 +555,7 @@ fn writeMolecule(allocator: Allocator, out: *Io.Writer, mol: *const Mol, name: ?
             };
             try out.print("{{\"type\":\"{s}\"", .{kind_name});
             if (g.kind != .absolute) {
-                const slot = @intFromEnum(g.kind);
+                const slot = @backingInt(g.kind);
                 counts[slot] += 1;
                 try out.print(",\"id\":{d}", .{if (g.id != 0) g.id else counts[slot]});
             }

@@ -18,13 +18,13 @@ zig build test-wasm                 # build, then node web/test.mjs (skipped wit
 The step builds for `wasm32-freestanding` and uses `ReleaseSmall` unless
 `-Doptimize` is given. The other build steps are not affected.
 
-Sizes (ReleaseSmall, Zig 0.16):
+Sizes (ReleaseSmall, Zig 0.17.1; Zig 0.16 gave 892, 2,410 and 2,540 KB):
 
 | Build                        | raw       | gzip -9   |
 |------------------------------|-----------|-----------|
-| `small`                      |   892 KB  |   349 KB  |
-| `full` (default)             | 2,410 KB  |   864 KB  |
-| `full` + mordred             | 2,540 KB  |   907 KB  |
+| `small`                      |   917 KB  |   360 KB  |
+| `full` (default)             | 2,466 KB  |   892 KB  |
+| `full` + mordred             | 2,590 KB  |   933 KB  |
 
 (Reactions, MCS, BRICS, RECAP, the filter catalogs, MMFF, SD files and the
 other formats added about 400 KB to `full`, which was 1,583 KB before; the

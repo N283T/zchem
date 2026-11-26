@@ -107,7 +107,7 @@ pub const Properties = struct {
 
 /// The criteria of one rule a molecule fails.
 pub const Verdict = struct {
-    failed: std.EnumSet(Criterion) = .initEmpty(),
+    failed: std.EnumSet(Criterion) = .empty,
     /// Whether the molecule passes the rule: no failed criterion, except
     /// for the rule of five, which allows one.
     passes: bool = true,

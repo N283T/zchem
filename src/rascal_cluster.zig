@@ -751,8 +751,8 @@ test "proximity graph index" {
 // clusters for these molecules.
 test "clusters of a small set" {
     const mols = try readMols(&.{
-        "c1ccccc1CCN", "c1ccccc1CCO", "c1ccccc1CCCN", "c1ccccc1CCS",
-        "CCCCCCCCCC",  "CCCCCCCCCO", "OC(=O)C1CCCC1",
+        "c1ccccc1CCN", "c1ccccc1CCO", "c1ccccc1CCCN",  "c1ccccc1CCS",
+        "CCCCCCCCCC",  "CCCCCCCCCO",  "OC(=O)C1CCCC1",
     });
     defer freeMols(mols);
     var res = try cluster(testing.allocator, mols, .{}, null);

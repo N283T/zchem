@@ -449,12 +449,12 @@ test "legacy labels agree with RDKit" {
     // Atom 3 needs the labels to refine the ranks: its two branches differ
     // only by the configuration of their centres.
     try expectLabels("C[C@H](O)[C@@H](O)[C@@H](C)O", &.{ n, .s, n, .r, n, .r, n, n }, &.{ b, b, b, b, b, b, b });
-    try expectLabels("OC[C@@H](O)[C@@H](O)[C@H](O)[C@H](O)CO", &.{ n, n, .r, n, .r, n, .r, n, .r, n, n, n }, &(.{b} ** 11));
+    try expectLabels("OC[C@@H](O)[C@@H](O)[C@H](O)[C@H](O)CO", &.{ n, n, .r, n, .r, n, .r, n, .r, n, n, n }, &@as([11]BondLabel, @splat(b)));
     // Isotopes, a sulfoxide, a ring.
     try expectLabels("[2H][C@](C)(O)F", &.{ n, .s, n, n, n }, &.{ b, b, b, b });
-    try expectLabels("C[S@](=O)c1ccccc1", &.{ n, .r, n, n, n, n, n, n, n }, &(.{b} ** 9));
-    try expectLabels("C[C@H]1C[C@@H]1C", &.{ n, .s, n, .s, n }, &(.{b} ** 5));
+    try expectLabels("C[S@](=O)c1ccccc1", &.{ n, .r, n, n, n, n, n, n, n }, &@as([9]BondLabel, @splat(b)));
+    try expectLabels("C[C@H]1C[C@@H]1C", &.{ n, .s, n, .s, n }, &@as([5]BondLabel, @splat(b)));
     // Ring stereo keeps its marks but gets no labels.
-    try expectLabels("O[C@H]1CC[C@@H](O)CC1", &(.{n} ** 8), &(.{b} ** 8));
+    try expectLabels("O[C@H]1CC[C@@H](O)CC1", &@as([8]AtomLabel, @splat(n)), &@as([8]BondLabel, @splat(b)));
     try expectLabels("CCO", &.{ n, n, n }, &.{ b, b });
 }

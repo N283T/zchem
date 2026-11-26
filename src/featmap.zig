@@ -425,13 +425,11 @@ pub fn parse(allocator: Allocator, text: []const u8, diag: ?*ParseDiagnostic) Er
             const rest = l[eq + 1 ..];
             const val = std.mem.trim(u8, if (std.mem.indexOfScalar(u8, rest, '=')) |e2| rest[0..e2] else rest, " \t\r\n");
             if (eqlIgnoreCase(keyword, "scoremode")) {
-                fm.score_mode = inline for (std.meta.fields(ScoreMode)) |f| {
-                    const v: ScoreMode = @enumFromInt(f.value);
+                fm.score_mode = for (std.enums.values(ScoreMode)) |v| {
                     if (std.mem.eql(u8, v.name(), val)) break v;
                 } else return P.fail(diag, &reader, "ScoreMode not recognized");
             } else if (eqlIgnoreCase(keyword, "dirscoremode")) {
-                fm.dir_score_mode = inline for (std.meta.fields(DirScoreMode)) |f| {
-                    const v: DirScoreMode = @enumFromInt(f.value);
+                fm.dir_score_mode = for (std.enums.values(DirScoreMode)) |v| {
                     if (std.mem.eql(u8, v.name(), val)) break v;
                 } else return P.fail(diag, &reader, "DirScoreMode not recognized");
             } else return P.fail(diag, &reader, "unrecognized keyword");
@@ -523,8 +521,7 @@ fn parseParamBlock(fm: *FeatMap, reader: *Reader, diag: ?*ParseDiagnostic) Error
                     } else if (std.mem.eql(u8, name, "width")) {
                         param.width = parseFloat(val) orelse return fail(diag, reader, "bad number");
                     } else if (std.mem.eql(u8, name, "profile")) {
-                        param.profile = inline for (std.meta.fields(Profile)) |f| {
-                            const v: Profile = @enumFromInt(f.value);
+                        param.profile = for (std.enums.values(Profile)) |v| {
                             if (std.mem.eql(u8, v.name(), val)) break v;
                         } else return fail(diag, reader, "Profile not recognized");
                     } else return fail(diag, reader, "FeatMapParam option not recognized");

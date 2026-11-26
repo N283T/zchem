@@ -102,7 +102,7 @@ const Tree = struct {
 };
 
 fn bondToken(e: Graph.Edge) u32 {
-    return @as(u32, @intFromEnum(e.order)) + 1;
+    return @as(u32, @backingInt(e.order)) + 1;
 }
 
 fn lessTrail(_: void, a: []const u32, b: []const u32) bool {

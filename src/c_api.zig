@@ -38,14 +38,14 @@ const MolHandle = struct {
     }
 
     fn setName(self: *MolHandle, name: []const u8) Allocator.Error!void {
-        const copy = try gpa.dupeZ(u8, name);
+        const copy = try gpa.dupeSentinel(u8, name, 0);
         if (self.name) |old| gpa.free(old);
         self.name = copy;
     }
 
     /// Replaces the value of the field called `key`, or adds the field.
     fn setProp(self: *MolHandle, key: []const u8, value: []const u8) Allocator.Error!void {
-        const v = try gpa.dupeZ(u8, value);
+        const v = try gpa.dupeSentinel(u8, value, 0);
         errdefer gpa.free(v);
         for (self.props.items) |*p| {
             if (std.mem.eql(u8, p.name, key)) {
@@ -54,7 +54,7 @@ const MolHandle = struct {
                 return;
             }
         }
-        const k = try gpa.dupeZ(u8, key);
+        const k = try gpa.dupeSentinel(u8, key, 0);
         errdefer gpa.free(k);
         try self.props.append(gpa, .{ .name = k, .value = v });
     }
@@ -406,7 +406,7 @@ export fn zchem_mol_bond(handle: *const MolHandle, index: u32, out: *CBond) c_in
     out.* = .{
         .begin = b.begin,
         .end = b.end,
-        .order = @intFromEnum(b.order),
+        .order = @backingInt(b.order),
         .is_aromatic = @intFromBool(b.is_aromatic),
     };
     return 0;
@@ -1558,7 +1558,7 @@ export fn zchem_mol_filter_matches(handle: *MolHandle, sets: c_int) ?[*:0]u8 {
     const arena = arena_state.allocator();
     var lines: std.ArrayList([]const u8) = .empty;
     inline for (comptime std.enums.values(zchem.filter_catalog.Id)) |id| {
-        if (sets & (@as(c_int, 1) << @intFromEnum(id)) != 0) {
+        if (sets & (@as(c_int, 1) << @backingInt(id)) != 0) {
             const set = FilterSet(id).shared.get() catch {
                 oom();
                 return null;

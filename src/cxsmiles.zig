@@ -1048,7 +1048,7 @@ fn appendGroups(allocator: Allocator, block: *std.ArrayList(u8), mol: *const Mol
     }
     std.mem.sort(Entry, entries.items, {}, struct {
         fn lessThan(_: void, x: Entry, y: Entry) bool {
-            if (x.kind != y.kind) return @intFromEnum(x.kind) < @intFromEnum(y.kind);
+            if (x.kind != y.kind) return @backingInt(x.kind) < @backingInt(y.kind);
             return x.first < y.first;
         }
     }.lessThan);

@@ -1544,7 +1544,7 @@ const Writer = struct {
     /// Ring-closure bonds at each atom, in the order they are written.
     ring_bonds: []std.ArrayList(u32),
     digit_of: std.AutoHashMapUnmanaged(u32, u32) = .empty,
-    used_digits: [100]bool = [_]bool{false} ** 100,
+    used_digits: [100]bool = @as([100]bool, @splat(false)),
 
     const none: u32 = std.math.maxInt(u32);
 

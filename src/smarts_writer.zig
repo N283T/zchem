@@ -76,7 +76,7 @@ const Level = enum(u2) {
     semi,
 
     fn atMost(self: Level, other: Level) bool {
-        return @intFromEnum(self) <= @intFromEnum(other);
+        return @backingInt(self) <= @backingInt(other);
     }
 };
 

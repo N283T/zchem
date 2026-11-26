@@ -279,8 +279,8 @@ test "every pattern of every built-in set parses" {
     };
     defer catalog.deinit();
     const expected = [_]usize{ 16, 55, 409, 105, 180, 50, 55, 105, 180, 166, 116, 91, 57 };
-    var counts = [_]usize{0} ** 13;
-    for (catalog.entries) |e| counts[@intFromEnum(e.catalog)] += 1;
+    var counts: [13]usize = @splat(0);
+    for (catalog.entries) |e| counts[@backingInt(e.catalog)] += 1;
     try testing.expectEqualSlices(usize, &expected, &counts);
 }
 

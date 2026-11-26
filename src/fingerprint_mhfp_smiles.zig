@@ -1886,7 +1886,7 @@ pub fn writeFragment(arena: Allocator, frag: *Mol, options: FragmentOptions, out
             .trans => 3,
         };
         if (options.parent_stereo) |ps| {
-            for (bond_stereo, ps.parent_bond) |*st, pb| st.* = @intFromEnum(ps.stereo[pb]);
+            for (bond_stereo, ps.parent_bond) |*st, pb| st.* = @backingInt(ps.stereo[pb]);
         }
         chirality = .{ .bond_stereo = bond_stereo };
     }

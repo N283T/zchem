@@ -111,8 +111,8 @@ pub const Vsa = struct {
 /// contributions of the atoms.
 pub fn vsa(estate: []const f64, labute_atoms: []const f64) Vsa {
     var out: Vsa = .{
-        .estate_vsa = [_]f64{0} ** (estate_bins.len + 1),
-        .vsa_estate = [_]f64{0} ** (vsa_bins.len + 1),
+        .estate_vsa = @as([estate_bins.len + 1]f64, @splat(0)),
+        .vsa_estate = @as([vsa_bins.len + 1]f64, @splat(0)),
     };
     for (estate, labute_atoms) |e, v| {
         out.estate_vsa[bisectRight(&estate_bins, e)] += v;
