@@ -82,6 +82,15 @@ const Args = struct {
         return std.fmt.parseFloat(f64, text) catch self.fail("invalid value '{s}' for {s}", .{ text, option });
     }
 
+    /// `--time-limit`: seconds, 0 (no limit) up to 1e9 (about 30 years),
+    /// so that the deadline in nanoseconds fits.
+    fn timeLimit(self: *Args, option: []const u8) Error!f64 {
+        const text = try self.value(option);
+        const v = std.fmt.parseFloat(f64, text) catch return self.fail("invalid value '{s}' for {s}", .{ text, option });
+        if (!(v >= 0 and v <= 1e9)) return self.fail("invalid value '{s}' for {s} (seconds, 0 to 1e9)", .{ text, option });
+        return v;
+    }
+
     fn dialect(self: *Args, option: []const u8) Error!zchem.smiles_parser.Dialect {
         const text = try self.value(option);
         return std.meta.stringToEnum(zchem.smiles_parser.Dialect, text) orelse
@@ -208,7 +217,7 @@ fn runRascal(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writ
         } else if (std.mem.eql(u8, arg, "--max-steps")) {
             options.max_steps = try a.int(u64, arg);
         } else if (std.mem.eql(u8, arg, "--time-limit")) {
-            time_limit = try a.float(arg);
+            time_limit = try a.timeLimit(arg);
         } else if (std.mem.eql(u8, arg, "--canonical")) {
             options.canonical_order = true;
         } else if (std.mem.eql(u8, arg, "--threads")) {
@@ -403,7 +412,7 @@ fn runRascalCluster(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *
         } else if (std.mem.eql(u8, arg, "--max-steps")) {
             options.search.max_steps = try a.int(u64, arg);
         } else if (std.mem.eql(u8, arg, "--time-limit")) {
-            time_limit = try a.float(arg);
+            time_limit = try a.timeLimit(arg);
         } else if (std.mem.eql(u8, arg, "--canonical")) {
             options.search.canonical_order = true;
         } else if (std.mem.eql(u8, arg, "--threads")) {

@@ -191,7 +191,7 @@ fn forEachRecord(init: std.process.Init, a: *Args, path: []const u8, context: an
     var file: Io.File = .stdin();
     var close_file = false;
     if (!std.mem.eql(u8, path, "-")) {
-        file = Io.Dir.cwd().openFile(io, path, .{}) catch |err| return a.fail("cannot open '{s}': {t}", .{ path, err });
+        file = @import("cli_common.zig").openInput(io, path) catch |err| return a.fail("cannot open '{s}': {t}", .{ path, err });
         close_file = true;
     }
     defer if (close_file) file.close(io);
@@ -243,6 +243,12 @@ fn parseBounds(a: *Args, arena: Allocator, text: []const u8, n: usize) ![]const 
         try out.append(arena, .{ .i = i, .j = j, .lo = lo, .hi = hi });
     }
     return out.items;
+}
+
+/// A bond-count bound of `--bounds2d`: a whole number.
+fn bound2D(a: *Args, v: f64) Args.Error!i64 {
+    if (!std.math.isFinite(v) or v != @floor(v) or @abs(v) > 1e15) return a.fail("invalid bond-count bound {d} in --bounds2d (a whole number)", .{v});
+    return @intFromFloat(v);
 }
 
 const MatchContext = struct {
@@ -332,8 +338,8 @@ fn match(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         try p.setUpperBound(b.i, b.j, b.hi);
     };
     if (bounds2d_text) |t| for (try parseBounds(a, arena, t, families.len)) |b| {
-        try p.setLowerBound2D(b.i, b.j, @intFromFloat(b.lo));
-        try p.setUpperBound2D(b.i, b.j, @intFromFloat(b.hi));
+        try p.setLowerBound2D(b.i, b.j, try bound2D(a, b.lo));
+        try p.setUpperBound2D(b.i, b.j, try bound2D(a, b.hi));
     };
 
     try stdout.writeAll("record\tname\tmatches\tassignments\n");
@@ -530,8 +536,8 @@ fn embedCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         try p.setUpperBound(b.i, b.j, b.hi);
     };
     if (bounds2d_text) |t| for (try parseBounds(a, arena, t, families.len)) |b| {
-        try p.setLowerBound2D(b.i, b.j, @intFromFloat(b.lo));
-        try p.setUpperBound2D(b.i, b.j, @intFromFloat(b.hi));
+        try p.setLowerBound2D(b.i, b.j, try bound2D(a, b.lo));
+        try p.setUpperBound2D(b.i, b.j, try bound2D(a, b.hi));
     };
     var handler: EmbedHandler = .{
         .factory = &factory,
