@@ -288,10 +288,32 @@ pub fn structuralSizes(params: Params) struct { reactants: u32, agents: u32 } {
     return .{ .reactants = final, .agents = params.fp_size - 2 * final };
 }
 
+/// Whether every part `structuralFingerprint` fingerprints can be folded
+/// at its size (`structuralSizes`): atom pairs and torsions are folded
+/// with count simulation, which needs more bits than count bounds
+/// (`fingerprint.validFoldSize`). The agents' part counts only when
+/// `include_agents`. A part of size 0 is left out.
+pub fn validStructuralSize(params: Params) bool {
+    if (params.fp_size == 0) return false;
+    const sizes = structuralSizes(params);
+    const bounds: ?[]const u32 = switch (params.fp_type) {
+        .atom_pair, .topological_torsion => &fingerprint.default_count_bounds,
+        else => null,
+    };
+    if (sizes.reactants > 0 and !fingerprint.validFoldSize(sizes.reactants, bounds)) return false;
+    if (params.include_agents and sizes.agents > 0 and !fingerprint.validFoldSize(sizes.agents, bounds)) return false;
+    return true;
+}
+
 /// RDKit's `CreateStructuralFingerprintForReaction`: the reactants' bits
 /// (OR of their templates), then the products', then the agents' when
-/// there is room for them.
+/// there is room for them. Without `include_agents` an odd size leaves one
+/// bit for the agents, which stays empty: RDKit fingerprints the agents
+/// into it anyway (see "Reaction files, utilities, fingerprints and
+/// enumeration" in `docs/rdkit-differences.md`).
+/// `error.InvalidFingerprintSize` unless `validStructuralSize(params)`.
 pub fn structuralFingerprint(gpa: Allocator, rxn: *const ChemicalReaction, params: Params) Error!BitVector {
+    if (!validStructuralSize(params)) return error.InvalidFingerprintSize;
     const sizes = structuralSizes(params);
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -308,6 +330,7 @@ pub fn structuralFingerprint(gpa: Allocator, rxn: *const ChemicalReaction, param
     };
     for (parts) |part| {
         if (part.size == 0) continue;
+        if (part.role == .agent and !params.include_agents) break;
         const own = try a.alloc(u64, fingerprint.wordCount(part.size));
         @memset(own, 0);
         for (rxn.templatesConst(part.role)) |*t| try templateBits(a, t, part.size, params.fp_type, own);
@@ -331,6 +354,29 @@ test "structural fingerprint sizes" {
     const no_agents = structuralSizes(.{ .include_agents = false, .bit_ratio_agents = 0.2, .non_agent_weight = 1, .agent_weight = 1, .fp_size = 4096, .fp_type = .pattern });
     try testing.expectEqual(@as(u32, 2048), no_agents.reactants);
     try testing.expectEqual(@as(u32, 0), no_agents.agents);
+}
+
+test "structural fingerprint: every part size is checked, agents left out are not fingerprinted" {
+    var rxn = try rio.parseSmiles(testing.allocator, "CC(=O)O.OCC>[H+]>CC(=O)OCC", null);
+    defer rxn.deinit();
+    var p = default_structural;
+    p.fp_type = .atom_pair;
+    // 20 bits: 8 per side, 4 for the agents, too few for count simulation.
+    p.fp_size = 20;
+    try testing.expect(!validStructuralSize(p));
+    try testing.expectError(error.InvalidFingerprintSize, structuralFingerprint(testing.allocator, &rxn, p));
+    // Without agents an odd size leaves an empty bit for them.
+    p.fp_size = 4095;
+    p.include_agents = false;
+    try testing.expect(validStructuralSize(p));
+    var fp = try structuralFingerprint(testing.allocator, &rxn, p);
+    defer fp.deinit();
+    try testing.expectEqual(@as(usize, 4095), fp.n_bits);
+    try testing.expect(!fp.isSet(4094));
+    p.fp_size = 9;
+    try testing.expect(!validStructuralSize(p));
+    p.fp_size = 10;
+    try testing.expect(validStructuralSize(p));
 }
 
 test "difference fingerprint: a reaction that changes nothing is empty" {

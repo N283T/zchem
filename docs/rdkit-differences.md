@@ -2070,6 +2070,14 @@ structure of 4 products of the kind described above.
   count-identical. Morgan and RDKit path fingerprints of templates are
   not: zchem has no bond type for RDKit's `UNSPECIFIED` (`~`, `@`), and the
   path fingerprint does not treat query atoms and bonds as RDKit does.
+- **Structural fingerprint sizes.** Each part is folded at its own size
+  (reactants and products half of what is left after the agents' share),
+  and with atom pairs and torsions every part needs at least 5 bits for
+  count simulation. RDKit raises in the middle of a reaction whose part is
+  too small; zchem checks every part before it starts (`zchem rxn fp`
+  names the smallest size that works). Without agents (`--no-agents`,
+  `include_agents = false`) an odd size leaves one bit for the agents:
+  RDKit fingerprints the agents into it anyway, zchem leaves it empty.
 - **Enumeration.** `EvenSamplePairsStrategy` is not implemented. The other
   strategies use RDKit's generator and agree step by step.
 - **Molfile query features** read: atom lists, `A`, `Q`, `X`, `M` (and the

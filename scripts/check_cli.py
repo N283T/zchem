@@ -146,6 +146,17 @@ def checks(zchem: Path) -> None:
         result = run(zchem, ["pharm3d", "match", "--features", "Donor,Acceptor", "--bounds2d", bound, "in.sdf"])
         expect(f"pharm3d match --bounds2d {bound}", result, 1, "--bounds2d")
 
+    # Structural reaction fingerprints: every part must be large enough.
+    Path("r.smi").write_text("CC(=O)O.OCC>[H+]>CC(=O)OCC\n")
+    for options in (["--size", "20"], ["--size", "4095", "--no-agents"], ["--size", "9", "--no-agents"]):
+        for fp_type in ("atompair", "torsion"):
+            command = ["rxn", "fp", "--structural", "--fp-type", fp_type, *options, "r.smi"]
+            result = run(zchem, command)
+            if options[1] == "4095":
+                check(" ".join(command), result.returncode == 0 and result.stdout.strip() != "", result.stderr)
+            else:
+                expect(" ".join(command), result, 1, "the smallest --size above")
+
     # The commands with their own line loop read CXSMILES blocks.
     line = "c1ccccc1C[C@H](O)CC |o1:7| nm\n"
     for command in (["rings"], ["ifg"], ["scaffold-tree"], ["aromaticity", "--model", "mdl"], ["graph", "rings"]):

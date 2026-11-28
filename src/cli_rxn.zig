@@ -99,7 +99,9 @@ pub const usage_text =
     \\Options for fp (defaults: RDKit's ReactionFingerprintParams for each):
     \\  --structural    Structural fingerprint (default: difference)
     \\  --fp-type atompair|torsion|morgan|rdkit|pattern
-    \\  --size N        Number of bits
+    \\  --size N        Number of bits (structural atompair and torsion:
+    \\                  every part, reactants, products and agents, needs
+    \\                  at least 5)
     \\  --no-agents     Leave the agents out
     \\  --bit-ratio F   Share of the structural fingerprint for agents
     \\  --weights N,M   Weights of reactants and products, and of agents,
@@ -673,8 +675,8 @@ const Fingerprint = struct {
             var fp = rfp.structuralFingerprint(ctx.gpa, rxn, p) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 error.UnsupportedFingerprintType => return self.unsupported(ctx),
-                // `run` rejects such sizes first.
-                error.InvalidFingerprintSize => return error.InvalidFingerprintSize,
+                // `run` rejects such sizes first (`validStructuralSize`).
+                error.InvalidFingerprintSize => unreachable,
             };
             defer fp.deinit();
             var first = true;
@@ -688,7 +690,9 @@ const Fingerprint = struct {
             var fp = rfp.differenceFingerprint(ctx.gpa, rxn, p) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 error.UnsupportedFingerprintType => return self.unsupported(ctx),
-                error.InvalidFingerprintSize => return error.InvalidFingerprintSize,
+                // Counts are folded without count simulation, and `run`
+                // refuses a size of 0.
+                error.InvalidFingerprintSize => unreachable,
             };
             defer fp.deinit();
             for (fp.items, 0..) |e, k| {
@@ -946,6 +950,7 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             i += 1;
         } else if (std.mem.eql(u8, arg, "--bit-ratio")) {
             fp.bit_ratio = std.fmt.parseFloat(f64, value orelse "") catch return usage(stderr, "--bit-ratio needs a number");
+            if (!(fp.bit_ratio.? >= 0) or std.math.isInf(fp.bit_ratio.?)) return usage(stderr, "--bit-ratio needs a number of at least 0");
             i += 1;
         } else if (std.mem.eql(u8, arg, "--weights")) {
             const v = value orelse "";
@@ -963,11 +968,24 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     }
     if (positional.items.len > 0) input.path = positional.items[0];
     if (std.mem.eql(u8, command, "fp") and fp.structural) {
-        // Atom pairs and torsions are folded with count simulation.
-        const p = fp.params();
-        const simulated = p.fp_type == .atom_pair or p.fp_type == .topological_torsion;
-        if (simulated and !zchem.fingerprint.validFoldSize(p.fp_size, &zchem.fingerprint.default_count_bounds)) {
-            return usage(stderr, "--size must be at least 5 for the structural atompair and torsion fingerprints");
+        // Each part (reactants, products, agents) is folded at its own
+        // size; atom pairs and torsions need more bits than count bounds.
+        var p = fp.params();
+        if (!rfp.validStructuralSize(p)) {
+            const wanted = p.fp_size;
+            const sizes = rfp.structuralSizes(p);
+            try stderr.print("zchem rxn: --size {d} gives parts of {d} bits (reactants, products) and {d} (agents); " ++
+                "atompair and torsion need at least 5 bits in every part", .{ wanted, sizes.reactants, sizes.agents });
+            // The part sizes do not grow evenly with the size (the agents'
+            // share is rounded to even), so look for the next one that works.
+            while (p.fp_size < std.math.maxInt(u32)) {
+                p.fp_size += 1;
+                if (rfp.validStructuralSize(p)) break;
+            }
+            if (rfp.validStructuralSize(p)) {
+                try stderr.print(": the smallest --size above {d} that works for these options is {d}\n", .{ wanted, p.fp_size });
+            } else try stderr.writeAll("\n");
+            return 1;
         }
     }
     if (std.mem.eql(u8, command, "convert")) {
