@@ -738,7 +738,9 @@ pub const commands = [_]Entry{
         \\Options, applied in this order:
         \\  --fragments         Write the fragments as separate molecules, in
         \\                      input order, joined by "."; the options below
-        \\                      then apply to each fragment on its own
+        \\                      then apply to each fragment on its own. With
+        \\                      --cx the fragments are written together as one
+        \\                      canonical CXSMILES (in canonical order)
         \\  --cleanup           RDKit's Cleanup: hydrogens removed, metals
         \\                      disconnected, normalized (one place at a
         \\                      time), reionized, stereo cleaned up

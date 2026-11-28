@@ -3049,9 +3049,14 @@ const Standardize = struct {
             const smiles = try allocator.alloc([]const u8, frags.len);
             for (frags, smiles) |*frag, *text| {
                 self.apply(allocator, frag) catch |err| return self.report(err, line, out);
-                text.* = try zchem.writeSmiles(allocator, frag, .{ .cx = self.cx });
+                if (!self.cx) text.* = try zchem.writeSmiles(allocator, frag, .{});
             }
-            for (smiles, 0..) |text, i| {
+            if (self.cx) {
+                // One CXSMILES for all of them: a block per fragment would
+                // stand in the middle of the line, its atom numbers wrong.
+                var joined = try zchem.standardize.joinFragments(allocator, frags);
+                try out.writeAll(try zchem.writeSmiles(allocator, &joined, .{ .cx = true }));
+            } else for (smiles, 0..) |text, i| {
                 if (i > 0) try out.writeByte('.');
                 try out.writeAll(text);
             }
