@@ -990,7 +990,9 @@ uv run scripts/compare_molfile.py --brief work/ccd_openeye.smi
 
 RDKit writes each molecule as a 2D Mol block (and a 3D one for a subset);
 zchem reads it and writes it back. `read_fail`, `write_fail` and `write_inchi`
-must stay at 0. `cage` (136 in 2D, 7 in 3D) counts molecules whose only
+must stay at 0, except `write_inchi` 1 in 3D (IG5, a 19-nor vitamin D whose
+two exocyclic double bonds on the A ring have a configuration only as a
+pair: "Molfile: cis/trans labels RDKit keeps but does not write"). `cage` (136 in 2D, 7 in 3D) counts molecules whose only
 difference is bridgehead marks of an achiral cage zchem drops ("Cage
 bridgeheads" in `docs/rdkit-differences.md`), `cage_inchi` (1, ZQH) those
 of them whose InChI still differs. The other columns are explained in the script and their known
@@ -1005,10 +1007,13 @@ hydrogens and writes XYZ and PDB blocks; zchem writes Mol2 from RDKit's Mol
 blocks, Open Babel (`uv run --with openbabel-wheel`) writes a second Mol2;
 zchem reads all back, judged by InChI against the embedded molecule.
 `self` must stay at 1 and `fail` at 0 (XYZ) and 1 (the others); the `diff`
-columns (34 XYZ, 11 PDB and Mol2, 24 and 26 for PDB without CONECT orders
-or without CONECT) and the cross table against RDKit's `DetermineBonds`
-(`z_right` 301, `rd_right` 15) are explained in `docs/rdkit-differences.md`
-("Bonds from 3D coordinates; XYZ, Mol2 and PDB files"). About five
+columns (40 XYZ, 17 PDB and Mol2, 30 and 32 for PDB without CONECT orders
+or without CONECT; `diff_stereo` 22 and 16) and the cross table against
+RDKit's `DetermineBonds` (`z_right` 300, `rd_right` 20, `both_wrong` 20)
+are explained in `docs/rdkit-differences.md` ("Bonds from 3D coordinates;
+XYZ, Mol2 and PDB files"). `cage` (14 in every format, 13 of `rd_right`
+and 1 of `both_wrong`) are the bridgehead marks of achiral cages RDKit
+reads from the geometry and zchem drops ("Cage bridgeheads"). About five
 minutes.
 
 ```bash

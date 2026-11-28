@@ -1259,6 +1259,23 @@ regard it as a stereo bond. zchem reads the drawn geometry as given when a
 second such bond across the ring makes the pair a real cis/trans
 relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
 
+The converse happens when RDKit flags one bond of such a pair "either" and
+writes the other plain. IG5 (a 19-nor vitamin D with a 2-alkylidene A ring,
+`...C=C3C[C@H](C(=CCCO)[C@@H](C3)O)O`) has an exocyclic double bond at C2
+and one at C5; the two ring paths between them differ only by the
+configurations of C1 and C3, which a twofold axis through C2 and C5 maps
+onto each other, so each bond alone has no configuration and only the pair
+has (zchem keeps `C/C=C1/C[C@@H](O)/C(=C/CCO)[C@H](O)C1` and its `/C(=C\`
+isomer apart, and drops a mark on one bond of the two). The SMILES leaves
+both unspecified; RDKit regards only the C2 bond as a stereo bond and writes
+it "either" in its 3D block, the C5 bond plain. zchem reads the block with
+the C2 bond unknown, so it drops the geometry of the C5 bond as well and
+writes that bond "either" too. InChI given RDKit's block reads the C5
+bond's geometry (`/b23-15-`), given zchem's block or the SMILES it reports
+it unknown (`/b23-15?`). This is the one 3D `write_inchi` entry of
+`scripts/compare_molfile.py` (and one of its 3D `read_inchi` entries);
+RDKit's own round trip of its block keeps `23-15-`.
+
 ### Molfile: smaller points
 
 - Charge code 4 in the V2000 atom block is read as a doublet radical, as
@@ -2639,23 +2656,27 @@ S, Cl, Br, I; 96 more cannot be embedded) gives, by InChI against the
 embedded molecule:
 
 ```
-format           n   fail   diff  diff_const  resonance  diff_stereo
-xyz           3904      0     34          18         16           16
-xyz_rdkit     3904    154    166         154        151           12
-pdb           3904      0     11           1          1           10
-pdb_conect    3904      1     24          14          1           10
-pdb_bare      3904      1     26          16          1           10
-mol2          3904      1     11           1          1           10
-mol2_ob       3904      1     11           1          1           10
-xyz cross: z_right 301, rd_right 15, both_wrong 19; self 1
+format           n   fail   diff  diff_const  resonance  diff_stereo  cage
+xyz           3904      0     40          18         16           22    14
+xyz_rdkit     3904    154    166         154        151           12     0
+pdb           3904      0     17           1          1           16    14
+pdb_conect    3904      1     30          14          1           16    14
+pdb_bare      3904      1     32          16          1           16    14
+mol2          3904      1     17           1          1           16    14
+mol2_ob       3904      1     17           1          1           16    14
+xyz cross: z_right 300, rd_right 20 (cage 13), both_wrong 20 (cage 1); self 1
 ```
 
-- `diff_stereo` 10 in every format: cage bridgeheads (adamantanes,
-  bicyclo[2.2.2]octanes) and a nitrogen mark, as for any reading from 3D
-  (see the cage atoms under known gaps), a vitamin D triene and a spiro
-  borate. The six more for XYZ are double bonds of a neutral
+- `diff_stereo` 16 in every format, 14 of them `cage`: bridgeheads of
+  achiral cages (adamantanes, bicyclo[2.2.2]octanes, an
+  8-oxa-3-azabicyclo[3.2.1]octane), which RDKit reads from the geometry
+  and zchem drops ("Cage bridgeheads"; one of them also has a nitrogen
+  mark RDKit does not read from 3D). The other two are a vitamin D triene
+  and a spiro borate. The six more for XYZ are double bonds of a neutral
   resonance form (a thiazolium ylide written as a carbanion, a cyanine)
-  whose geometry then gives them E/Z.
+  whose geometry then gives them E/Z. (The run before zchem dropped the
+  marks of achiral cages had `diff_stereo` 10, `diff` 6 lower, `rd_right`
+  15 and `z_right` 301: the extra entries are this class.)
 - `resonance`: another resonance form of the same species (same atoms,
   hydrogens and net charge): protonated cytosines and imidazoles with the
   charge on another nitrogen, quinoid iminium phenolates written by the
@@ -2679,9 +2700,9 @@ xyz cross: z_right 301, rd_right 15, both_wrong 19; self 1
   squaramides) taken for a bond leaves an atom with no valid valence. Of
   its 166 differences, 151 are charges placed elsewhere, nearly all a
   thiophene or thiazole sulfur made a cation next to a carboxylate or
-  amide oxygen made an anion. zchem is right and RDKit wrong on 301
-  molecules, the reverse on 15 (the cage, resonance and perchlorate cases
-  above).
+  amide oxygen made an anion. zchem is right and RDKit wrong on 300
+  molecules, the reverse on 20: 13 cage bridgehead cases, and the
+  resonance, perchlorate, vitamin D and borate cases above.
 
 ### Fragmentation and stereoisomers
 
