@@ -78,7 +78,16 @@ SELECT count(*) FROM compounds WHERE mol_warnings(m) = '{}';   -- the clean ones
 casts, `mol_from_*`, `is_valid_*`, `pg_input_is_valid`). The setting only
 decides what is refused: a molecule both settings accept is stored as the
 same bytes. A dump of a database with marked molecules must be restored with
-the setting off. Such molecules are searched, indexed, drawn and described
+the setting off. The text form keeps `over_valence` and `not_kekulized`, but
+not `aromatic_outside_ring`: such an atom is stored aliphatic, so `cc` is
+written `CC` and a dump and restore (or `m::text::mol`) gives the same
+molecule with `mol_warnings` `{}`. The casts, `mol_in` and the
+`mol_from_*` functions are IMMUTABLE, so that they can be used in expression
+indexes and generated columns: a call with a constant argument may be
+evaluated once when a query is planned, and a cached plan (a prepared
+statement, a PL/pgSQL function) then keeps the answer of the setting in
+force at that time. The `try_` and `is_valid_` functions, whose result
+depends on the setting, are STABLE and follow it. Such molecules are searched, indexed, drawn and described
 like any other; functions that build a new molecule and check it again
 (`mol_uncharge`, `mol_normalize`, the parents, tautomers, generic
 scaffolds) can raise an error on one, so filter with `mol_warnings` first
@@ -268,8 +277,14 @@ fingerprint and Crippen tables.
   the function fails with "out of memory". After a first call it holds
   some tens of kilobytes, after mordred descriptors about 3 MB, and it does not grow
   with the number of rows.
-- The stored form carries a version number; a later version of the
-  extension that changes it will need the values rewritten
-  (`UPDATE t SET m = m::text::mol`).
+- The stored form carries a version number, and a library refuses values
+  of any other version ("stored molecule is damaged or was written by
+  another version of zchem"), `m::text` included. A later version of the
+  extension that changes the form therefore cannot convert values in
+  place unless it says it still reads the old form; plan for a dump with
+  the old version and a restore with the new one (the values are read
+  again from SMILES, see the first point above), or keep
+  `mol_to_cxsmiles(m)` in a text column and rebuild the `mol` column from
+  it after the upgrade.
 - Not there yet: tautomer-insensitive search,
   count fingerprints (`sfp`), molecule aggregates such as an MCS.

@@ -121,6 +121,10 @@ CREATE CAST (bytea AS bfp) WITHOUT FUNCTION;
 -- Conversion. The casts and the functions without `try_` raise an error on
 -- text that is not a valid molecule; the `try_` functions return NULL.
 -- `pg_input_is_valid(text, 'mol')` works as for any type.
+-- What they accept follows zchem.strict_input. A molecule both settings
+-- accept is the same, so the readers that raise are IMMUTABLE (usable in
+-- expression indexes and generated columns); the `try_` and `is_valid_`
+-- functions return a different value under each setting and are STABLE.
 
 CREATE FUNCTION mol_from_smiles(text) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
@@ -129,11 +133,11 @@ CREATE FUNCTION mol_from_smiles(text) RETURNS mol
 CREATE FUNCTION mol_from_rdkit_smiles(text) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION try_mol_from_smiles(text) RETURNS mol
-    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+    AS 'MODULE_PATHNAME' LANGUAGE C STABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION mol_from_ctab(text) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION try_mol_from_ctab(text) RETURNS mol
-    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+    AS 'MODULE_PATHNAME' LANGUAGE C STABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION qmol_from_smarts(text) RETURNS qmol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 10;
 -- A component of the wwPDB Chemical Component Dictionary (or a file in its
@@ -146,7 +150,7 @@ CREATE FUNCTION qmol_from_smarts(text) RETURNS qmol
 CREATE FUNCTION mol_from_ccd(cif text) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
 CREATE FUNCTION try_mol_from_ccd(cif text) RETURNS mol
-    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
+    AS 'MODULE_PATHNAME' LANGUAGE C STABLE STRICT PARALLEL SAFE COST 200;
 CREATE FUNCTION mol_from_ccd(
         atom_id text[], type_symbol text[], charge integer[] DEFAULT NULL,
         bond_atom_1 text[] DEFAULT NULL, bond_atom_2 text[] DEFAULT NULL,
@@ -162,7 +166,7 @@ CREATE FUNCTION try_mol_from_ccd(
         ideal_x float8[] DEFAULT NULL, ideal_y float8[] DEFAULT NULL, ideal_z float8[] DEFAULT NULL,
         model_x float8[] DEFAULT NULL, model_y float8[] DEFAULT NULL, model_z float8[] DEFAULT NULL)
     RETURNS mol
-    AS 'MODULE_PATHNAME', 'try_mol_from_ccd_columns' LANGUAGE C IMMUTABLE PARALLEL SAFE COST 200;
+    AS 'MODULE_PATHNAME', 'try_mol_from_ccd_columns' LANGUAGE C STABLE PARALLEL SAFE COST 200;
 -- What reading accepted that zchem.strict_input = on refuses:
 -- over_valence, not_kekulized, aromatic_outside_ring. Empty when nothing.
 CREATE FUNCTION mol_warnings(mol) RETURNS text[]
@@ -192,9 +196,9 @@ CREATE FUNCTION mol_to_svg(mol, mol) RETURNS text
     AS 'MODULE_PATHNAME', 'mol_to_svg_mol' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 2000;
 
 CREATE FUNCTION is_valid_smiles(text) RETURNS boolean
-    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+    AS 'MODULE_PATHNAME' LANGUAGE C STABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION is_valid_ctab(text) RETURNS boolean
-    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
+    AS 'MODULE_PATHNAME' LANGUAGE C STABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION is_valid_smarts(text) RETURNS boolean
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 10;
 
