@@ -156,11 +156,12 @@ uv run scripts/compare_formats.py molecules.smi
 ```
 
 On 3,904 molecules of the CCD (904 of them charged), zchem's XYZ reading
-has the InChI of the embedded molecule for all but 34 (16 of them another
-resonance form, 16 stereo at cage atoms and resonance-dependent double
-bonds) and never depends on the atom order but for one sulfuranide;
-RDKit's `DetermineBonds` fails on 154 and differs on 166 more. PDB and
-Mol2 reading differ on 11.
+has the InChI of the embedded molecule for all but 40 (16 of them another
+resonance form, 22 stereo: 14 at the bridgeheads of achiral cages, which
+zchem drops, and resonance-dependent double bonds) and never depends on the
+atom order but for one sulfuranide; RDKit's `DetermineBonds` fails on 154
+and differs on 166 more. PDB and Mol2 reading differ on 17, 14 of them the
+same cage bridgeheads.
 
 `scripts/compare_cxsmiles.py` gives every molecule random enhanced stereo
 groups (ABS, OR, AND over a subset of its stereocentres), has RDKit write it
@@ -208,7 +209,9 @@ uv run scripts/compare_depict_align.py molecules.smi
 On 4,243 ordinary organic molecules in 400 scaffold groups (CCD): all but 2
 sit on the reference (those two have a stereo double bond in the scaffold
 that the reference draws the other way round and are drawn on their own
-instead), no InChI changes, and 12 blocks (aromaticity in rhodamine-like
+instead), no InChI changes except two that lose the marks on the
+bridgeheads of an achiral cage ("Cage bridgeheads" in the differences
+document), and 12 blocks (aromaticity in rhodamine-like
 cations) are not matched by RDKit at all.
 
 `scripts/compare_embed.py` tests the force field and the 3D coordinates:
@@ -305,7 +308,9 @@ neighbour its configuration was stored against: RDKit's result there
 depends on the order in which the reactant's atoms or the templates are
 written, zchem's does not; 3 pairs where RDKit gives different products
 for different atom orders of the reactant; and 38 where RDKit cannot
-sanitize its own product. No pair differs otherwise, and no zchem result
+sanitize its own product; 7 pairs whose products carry marks on the
+bridgeheads of an achiral cage (a norbornene, an oxabicycle, a
+diazabicycloheptane) that RDKit keeps and zchem drops. No pair differs otherwise, and no zchem result
 depends on the atom order. The normalizer gives the same molecule as
 RDKit's for 51,231 of 51,233 inputs (the CCD and 2,003 charged or
 denormalized forms); in the other two a transform fits at competing places
