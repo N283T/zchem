@@ -2443,6 +2443,14 @@ const ConvertWriter = struct {
                     try reportFailure(log, "record", number, err, .{ .message = "PDB needs coordinates (see zchem embed)" }, name);
                     return false;
                 },
+                error.CoordinateOutOfRange => {
+                    try reportFailure(log, "record", number, err, .{ .message = "a coordinate does not fit the PDB columns (-999.999 to 9999.999)" }, name);
+                    return false;
+                },
+                error.TooManyAtoms => {
+                    try reportFailure(log, "record", number, err, .{ .message = "PDB serial numbers stop at 99999 atoms" }, name);
+                    return false;
+                },
                 else => return err,
             },
         }

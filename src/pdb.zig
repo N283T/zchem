@@ -392,14 +392,33 @@ pub const Reader = struct {
 pub const WriteError = error{
     /// The molecule has no coordinates.
     NoCoordinates,
+    /// A coordinate does not fit the 8 columns of the format (at least
+    /// -999.999 and at most 9999.999 after rounding).
+    CoordinateOutOfRange,
+    /// More atoms than the 5-column serial numbers can count (99,999).
+    TooManyAtoms,
 } || std.Io.Writer.Error || Allocator.Error;
+
+/// The most atoms a PDB file can number.
+pub const max_atoms: usize = 99_999;
+
+fn fitsColumns(x: f64) bool {
+    // `{d:>8.3}` takes 8 columns from -999.999 to 9999.999.
+    return x > -999.9995 and x < 9999.9995;
+}
 
 /// Writes one molecule as `HETATM` records of a residue `UNL`, with
 /// `CONECT` records that list a double bond twice and a triple bond three
 /// times (aromatic bonds are kekulized), as RDKit does, and `END`. Atoms
 /// are written as they are: hydrogens kept only as counts are left out.
+/// Nothing is written for a molecule whose atoms or coordinates do not fit
+/// the fixed columns.
 pub fn write(allocator: Allocator, out: *std.Io.Writer, m: *const Mol, name: []const u8) WriteError!void {
     const coords = m.coords orelse return error.NoCoordinates;
+    if (m.numAtoms() > max_atoms) return error.TooManyAtoms;
+    for (coords) |c| {
+        if (!fitsColumns(c[0]) or !fitsColumns(c[1]) or (m.coords_3d and !fitsColumns(c[2]))) return error.CoordinateOutOfRange;
+    }
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -438,7 +457,7 @@ pub fn write(allocator: Allocator, out: *std.Io.Writer, m: *const Mol, name: []c
             charge[1] = if (a.formal_charge > 0) '+' else '-';
         }
         try out.print("HETATM{d:>5} {s} UNL     1    {d:>8.3}{d:>8.3}{d:>8.3}  1.00  0.00          {s:>2}{s}\n", .{
-            (i + 1) % 100000, padded, c[0], c[1], if (m.coords_3d) c[2] else 0.0, el, charge,
+            i + 1, padded, c[0], c[1], if (m.coords_3d) c[2] else 0.0, el, charge,
         });
     }
     // CONECT: every bond from both ends, repeated by its order.
@@ -456,8 +475,8 @@ pub fn write(allocator: Allocator, out: *std.Io.Writer, m: *const Mol, name: []c
         }
         var k: usize = 0;
         while (k < list.items.len) : (k += 4) {
-            try out.print("CONECT{d:>5}", .{(i + 1) % 100000});
-            for (list.items[k..@min(k + 4, list.items.len)]) |o| try out.print("{d:>5}", .{(o + 1) % 100000});
+            try out.print("CONECT{d:>5}", .{i + 1});
+            for (list.items[k..@min(k + 4, list.items.len)]) |o| try out.print("{d:>5}", .{o + 1});
             try out.writeByte('\n');
         }
     }
@@ -465,12 +484,12 @@ pub fn write(allocator: Allocator, out: *std.Io.Writer, m: *const Mol, name: []c
 }
 
 /// `write` into a string owned by the caller.
-pub fn writeAlloc(allocator: Allocator, m: *const Mol, name: []const u8) (error{NoCoordinates} || Allocator.Error)![]u8 {
+pub fn writeAlloc(allocator: Allocator, m: *const Mol, name: []const u8) (error{ NoCoordinates, CoordinateOutOfRange, TooManyAtoms } || Allocator.Error)![]u8 {
     var aw: std.Io.Writer.Allocating = .init(allocator);
     defer aw.deinit();
     write(allocator, &aw.writer, m, name) catch |err| switch (err) {
         error.WriteFailed, error.OutOfMemory => return error.OutOfMemory,
-        error.NoCoordinates => return error.NoCoordinates,
+        error.NoCoordinates, error.CoordinateOutOfRange, error.TooManyAtoms => |e| return e,
     };
     return aw.toOwnedSlice();
 }
@@ -554,4 +573,21 @@ test "charges and elements" {
     var diag: Diagnostic = .{};
     try testing.expectError(error.InvalidPdb, parse(testing.allocator, "HETATM    1  C1  UNL     1      -1.167  abc  -0.507\n", .{}, &diag));
     try testing.expectEqual(@as(?usize, 1), diag.line);
+}
+
+test "coordinates that do not fit the columns are refused" {
+    // Audit: -1234.000 took nine columns and the file could not be read back.
+    var m = Mol.init(testing.allocator);
+    defer m.deinit();
+    _ = try m.addAtom(.{ .atomic_num = 8 });
+    try m.setCoords(&.{.{ -1234.0, 0, 0 }}, true);
+    try testing.expectError(error.CoordinateOutOfRange, writeAlloc(testing.allocator, &m, ""));
+    try m.setCoords(&.{.{ 12345.0, 0, 0 }}, true);
+    try testing.expectError(error.CoordinateOutOfRange, writeAlloc(testing.allocator, &m, ""));
+    try m.setCoords(&.{.{ -999.999, 9999.999, 0 }}, true);
+    const text = try writeAlloc(testing.allocator, &m, "");
+    defer testing.allocator.free(text);
+    var back = try parse(testing.allocator, text, .{}, null);
+    defer back.deinit();
+    try testing.expectEqual(@as(f64, -999.999), back.coords.?[0][0]);
 }
