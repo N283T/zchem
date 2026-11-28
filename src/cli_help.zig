@@ -116,6 +116,7 @@ const overview_head =
     \\Usage:
     \\  zchem COMMAND [options] [FILE]
     \\  zchem COMMAND --help    (or zchem help COMMAND): the command's options
+    \\  zchem --version         the version
     \\
 ;
 

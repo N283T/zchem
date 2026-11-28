@@ -14,7 +14,7 @@ const Query = zchem.Query;
 const fp = zchem.fingerprint;
 
 const gpa = std.heap.c_allocator;
-const version = "0.1.0";
+const version: [:0]const u8 = zchem.version;
 
 /// A data field of an SD file record (`zchem_mol_set_prop`).
 const Prop = struct { name: [:0]u8, value: [:0]u8 };

@@ -517,6 +517,39 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
+## rdchiral
+
+`src/reaction_template.zig` (template extraction) and
+`src/reaction_retro.zig` (template application) are ports of
+[rdchiral](https://github.com/connorcoley/rdchiral) (Coley, Green and
+Jensen, J. Chem. Inf. Model. 2019, 59, 2529): `template_extractor.py`,
+`main.py`, `chiral.py`, `bonds.py`, `clean.py` and `initialization.py`,
+function by function. rdchiral is distributed under the MIT License:
+
+```
+MIT License
+
+Copyright (c) 2017 Connor Coley
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## DeepSMILES
 
 `src/deepsmiles.zig` is a port of the

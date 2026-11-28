@@ -1338,6 +1338,6 @@ export fn zpg_fingerprint(
 }
 
 export fn zpg_version(out: *Bytes) void {
-    const text = "0.1.0";
+    const text = zchem.version;
     out.* = .{ .ptr = text, .len = text.len };
 }

@@ -1,5 +1,11 @@
 const std = @import("std");
 
+comptime {
+    // One version: `src/version.zig` is what the code reports.
+    if (!std.mem.eql(u8, @import("build.zig.zon").version, @import("src/version.zig").string))
+        @compileError("build.zig.zon and src/version.zig name different versions");
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});

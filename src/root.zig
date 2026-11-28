@@ -25,6 +25,9 @@
 
 const std = @import("std");
 
+/// The version of zchem, e.g. "0.1.0".
+pub const version = @import("version.zig").string;
+
 pub const element = @import("element.zig");
 pub const mol = @import("mol.zig");
 pub const smiles_parser = @import("smiles_parser.zig");

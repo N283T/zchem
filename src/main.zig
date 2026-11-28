@@ -65,6 +65,10 @@ fn run(init: std.process.Init) !u8 {
         try cli_help.writeOverview(stdout);
         return 0;
     }
+    if (std.mem.eql(u8, name, "--version") or std.mem.eql(u8, name, "version")) {
+        try stdout.print("zchem {s}\n", .{zchem.version});
+        return 0;
+    }
     if (std.mem.eql(u8, name, "featurize")) return @import("cli_featurize.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "split")) return @import("cli_split.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "sdf")) return @import("cli_sdf.zig").run(init, args[2..], stdout, stderr);
@@ -82,7 +86,6 @@ fn run(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, name, "efficiency")) return @import("cli_models.zig").efficiency(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rules") and args.len > 2 and std.mem.eql(u8, args[2], "--all")) return @import("cli_models.zig").rulesAll(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
-    if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "fp") and @import("cli_fp3d.zig").selects(args[2..])) return @import("cli_fp3d.zig").run(init, args[2..], stdout, stderr);
