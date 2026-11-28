@@ -1244,7 +1244,8 @@ export fn zchem_mol_fingerprint(handle: *MolHandle, kind_and_flags: c_int, param
             }
             fp.rdkit.bits(a, mol, .{ .max_path = param }, n_bits, words) catch |e| switch (e) {
                 error.OutOfMemory => return failOom(),
-                error.InvalidOptions => unreachable, // checked above
+                // Checked above; a size of 0 never gets here and there is no count simulation.
+                error.InvalidOptions, error.InvalidFingerprintSize => unreachable,
             };
         },
         .pattern => {

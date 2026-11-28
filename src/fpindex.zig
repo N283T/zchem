@@ -87,6 +87,8 @@ pub const Spec = struct {
         const chiral_kind = s.kind == .morgan or s.kind == .atompair or s.kind == .torsion;
         if (s.chirality and !chiral_kind) return error.InvalidSpec;
         if (!s.count_simulation and s.kind != .atompair and s.kind != .torsion) return error.InvalidSpec;
+        const simulated = s.count_simulation and (s.kind == .atompair or s.kind == .torsion);
+        if (simulated and !fingerprint.validFoldSize(s.n_bits, &fingerprint.default_count_bounds)) return error.InvalidSpec;
         return s;
     }
 
@@ -143,7 +145,7 @@ pub const Generator = struct {
     }
 
     /// The fingerprint of `mol` into `out` (`spec.words()` words).
-    pub fn compute(self: *const Generator, allocator: Allocator, mol: *Mol, out: []u64) Allocator.Error!void {
+    pub fn compute(self: *const Generator, allocator: Allocator, mol: *Mol, out: []u64) fingerprint.FoldError!void {
         const s = self.spec;
         std.debug.assert(out.len == s.words());
         const n: usize = s.n_bits;
@@ -1477,6 +1479,15 @@ test "index tables: ids, SMILES, lines, popcount order" {
         if (i > 0) try testing.expect(fingerprint.popCount(index.fingerprintAt(i - 1)) <= fingerprint.popCount(index.fingerprintAt(i)));
     }
     try testing.expect(!seen[3] and !seen[5] and !seen[16]);
+}
+
+test "spec sizes for count simulation" {
+    for ([_]Kind{ .atompair, .torsion }) |kind| {
+        try testing.expectError(error.InvalidSpec, (Spec{ .kind = kind, .n_bits = 4 }).normalized());
+        _ = try (Spec{ .kind = kind, .n_bits = 5 }).normalized();
+        _ = try (Spec{ .kind = kind, .n_bits = 1, .count_simulation = false }).normalized();
+    }
+    _ = try (Spec{ .kind = .morgan, .n_bits = 1 }).normalized();
 }
 
 test "fromBytes rejects damaged files" {

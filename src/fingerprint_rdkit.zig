@@ -31,6 +31,11 @@ const hashCombine = fingerprint.hashCombine;
 /// Longest subgraph `Options.max_path` may ask for.
 pub const max_path_limit = 16;
 
+/// The largest `bits_per_feature` the command line accepts: each bit is a
+/// random draw per subgraph, so a huge value only costs time (RDKit sets
+/// no limit).
+pub const max_bits_per_feature = 1024;
+
 pub const Options = struct {
     /// Smallest and largest subgraph, in bonds. RDKit's defaults.
     min_path: u32 = 1,
@@ -55,14 +60,15 @@ pub const default_size = 2048;
 
 /// The errors of the functions that take user `Options`: allocation, or
 /// options `validate` rejects.
-pub const Error = Allocator.Error || error{InvalidOptions};
+pub const Error = Allocator.Error || error{InvalidOptions} || fingerprint.SizeError;
 
-/// For a caller whose options are constants (or passed `validate`): only
+/// For a caller whose options and size are constants (or passed `validate`
+/// and `fingerprint.validFoldSize`): only
 /// running out of memory remains, `catch |e| return fp_rdkit.validOnly(e)`.
 pub fn validOnly(err: Error) Allocator.Error {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.InvalidOptions => unreachable,
+        error.InvalidOptions, error.InvalidFingerprintSize => unreachable,
     };
 }
 
@@ -412,15 +418,19 @@ const CountSink = struct {
 /// Computes the fingerprint of the sanitized molecule folded into `n_bits`
 /// bits (RDKit `RDKFingerprint(mol, fpSize=n_bits)`). `words` must hold
 /// `fingerprint.wordCount(n_bits)` words and is overwritten.
+/// `error.InvalidFingerprintSize` when `n_bits` is 0 or too small for
+/// count simulation (`fingerprint.validFoldSize`), `error.InvalidOptions`
+/// for path lengths `validate` rejects.
 pub fn bits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize, words: []u64) Error!void {
     try validate(options);
-    std.debug.assert(n_bits > 0 and words.len == fingerprint.wordCount(n_bits));
+    if (!fingerprint.validFoldSize(n_bits, options.count_bounds)) return error.InvalidFingerprintSize;
+    std.debug.assert(words.len == fingerprint.wordCount(n_bits));
     @memset(words, 0);
     if (options.count_bounds) |bounds| {
         var sink: CodeSink = .{ .allocator = allocator };
         defer sink.list.deinit(allocator);
         try enumerate(allocator, mol, options, &sink);
-        fingerprint.foldCodes(sink.list.items, n_bits, bounds, words);
+        try fingerprint.foldCodes(sink.list.items, n_bits, bounds, words);
         return;
     }
     var sink: BitSink = .{ .words = words, .n_bits = n_bits };
@@ -739,4 +749,18 @@ test "twister follows boost" {
         var rng = Twister.init(c.seed);
         for (c.draws) |expected| try testing.expectEqual(expected, rng.draw());
     }
+}
+
+test "count simulation needs more bits than count bounds" {
+    var m = try parseSmiles(testing.allocator, "CCO", .{});
+    defer m.deinit();
+    var words: [1]u64 = undefined;
+    const simulated: Options = .{ .count_bounds = &fingerprint.default_count_bounds };
+    for (1..5) |n| {
+        try testing.expectError(error.InvalidFingerprintSize, bits(testing.allocator, &m, simulated, n, &words));
+        try testing.expectError(error.InvalidFingerprintSize, additionalOutput(testing.allocator, &m, simulated, n));
+    }
+    try testing.expectError(error.InvalidFingerprintSize, bits(testing.allocator, &m, .{}, 0, words[0..0]));
+    try bits(testing.allocator, &m, simulated, 5, &words);
+    try bits(testing.allocator, &m, .{}, 1, &words);
 }

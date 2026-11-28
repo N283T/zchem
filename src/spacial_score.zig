@@ -62,7 +62,8 @@ fn potentialStereoBond(mol: *const Mol, class: []const u32, begin: AtomIdx, end:
     return true;
 }
 
-/// SPS of a sanitized molecule; `normalize` divides by the heavy atoms.
+/// SPS of a sanitized molecule; `normalize` divides by the heavy atoms
+/// (NaN without any, where RDKit raises a division by zero).
 pub fn spacialScore(allocator: Allocator, mol: *Mol, normalize: bool) Allocator.Error!f64 {
     var set = try relevant_cycles.ofMol(allocator, mol);
     defer set.deinit();
@@ -121,6 +122,7 @@ pub fn spacialScoreWith(allocator: Allocator, mol: *Mol, set: *const relevant_cy
         score += hybridization * stereo_term * ring_term * degree * degree;
     }
     if (!normalize) return score;
+    if (heavy == 0) return std.math.nan(f64);
     return score / @as(f64, @floatFromInt(heavy));
 }
 
@@ -138,4 +140,12 @@ test "spacial score of simple molecules" {
     var benzene = try parseSmiles(testing.allocator, "c1ccccc1", .{});
     defer benzene.deinit();
     try testing.expectApproxEqAbs(48.0, try spacialScore(testing.allocator, &benzene, false), 1e-12);
+}
+
+test "normalized spacial score is NaN without heavy atoms" {
+    for ([_][]const u8{ "[H][H]", "[2H][2H]", "**", "[*:1][*:2]", "*1***1", "*", "[H+]" }) |smiles| {
+        var m = try parseSmiles(testing.allocator, smiles, .{});
+        defer m.deinit();
+        try testing.expect(std.math.isNan(try spacialScore(testing.allocator, &m, true)));
+    }
 }

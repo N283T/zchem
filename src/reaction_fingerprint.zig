@@ -69,7 +69,7 @@ pub const Error = error{
     /// allows atom pairs, torsions and Morgan for the difference
     /// fingerprint).
     UnsupportedFingerprintType,
-} || Allocator.Error;
+} || fingerprint.SizeError || Allocator.Error;
 
 /// A sparse signed count vector: `(index, value)` with value non-zero, in
 /// index order.

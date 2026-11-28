@@ -30,8 +30,11 @@ pub const usage_text =
     \\and -o FILE.
     \\
     \\dedupe: molecules with the same key are duplicates.
-    \\  --key K         smiles (canonical, with stereo; default), nostereo,
-    \\                  inchikey (needs a build with -Dinchi), tautomer
+    \\  --key K         smiles (canonical, with stereo; default), nostereo
+    \\                  (canonical without stereo and isotopes, RDKit's
+    \\                  isomericSmiles=False: labelled compounds merge with
+    \\                  their unlabelled forms), inchikey (needs a build
+    \\                  with -Dinchi), tautomer
     \\                  (RDKit's HetAtomTautomerv2 hash), parent (charge
     \\                  parent: largest fragment, neutralized), fragment
     \\                  (largest fragment)

@@ -193,7 +193,9 @@ per CPU), keep the text after the SMILES of each line, write to `-o FILE` or
 standard output, report lines that cannot be read on standard error and end
 with exit status 2 if there were any.
 
-**dedupe** keys (`--key`): `smiles` (canonical with stereo), `nostereo`,
+**dedupe** keys (`--key`): `smiles` (canonical with stereo), `nostereo`
+(canonical without stereo and without isotopes, RDKit's
+`isomericSmiles=False`: `[13CH3]O` and `CO` are duplicates),
 `inchikey` (only when zchem was built with `-Dinchi=PATH`), `tautomer`
 (RDKit's `HetAtomTautomerv2` molecular hash, which merges tautomers that move
 mobile hydrogens between heteroatoms, not keto-enol), `parent` (RDKit's

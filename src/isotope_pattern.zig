@@ -19,7 +19,14 @@ pub const Error = error{
     /// The fine structure has more than `max_fine_peaks` peaks: raise
     /// `min_probability`.
     TooManyPeaks,
+    /// More than `max_element_atoms` atoms of an element with several
+    /// natural isotopes.
+    TooManyAtoms,
 } || formula_mod.Error;
+
+/// The most atoms of one element with several natural isotopes a pattern
+/// takes (the enumeration keeps a table of ln k! up to the count).
+pub const max_element_atoms = 1_000_000;
 
 pub const Peak = struct {
     mz: f64,
@@ -175,6 +182,7 @@ fn elementTerms(allocator: Allocator, z: u8, n: u32, cut: f64, cap: usize) Error
         try out.append(allocator, .{ .mass = isos.items[0].mass * @as(f64, @floatFromInt(n)), .prob = 1.0 });
         return out;
     }
+    if (n > max_element_atoms) return error.TooManyAtoms;
     std.mem.sort(element.Isotope, isos.items, {}, lessAbundant);
     const k = isos.items.len;
     const minors = try allocator.alloc(Minor, k - 1);
@@ -411,4 +419,10 @@ test "explicit isotopes and limits" {
     try testing.expectEqual(@as(usize, 2), p.peaks.len);
     try testing.expectApproxEqAbs(186.0835, p.peaks[0].mz, 1e-3);
     try testing.expectError(error.TooManyPeaks, patternOf("C200H300N50O60S2", .{ .max_fine_peaks = 1000 }));
+    // Element counts are bounded (a u32 count used to overflow `n + 1`).
+    try testing.expectError(error.TooManyAtoms, patternOf("C4294967295", .{}));
+    try testing.expectError(error.TooManyAtoms, patternOf("C1000001", .{}));
+    // A monoisotopic element needs no table.
+    var p2 = try patternOf("F4294967295", .{});
+    p2.deinit();
 }

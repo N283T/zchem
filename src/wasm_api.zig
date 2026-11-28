@@ -1203,7 +1203,8 @@ fn fingerprintInto(a: Allocator, mol: *Mol, t: FingerprintType, chirality: bool,
             }
             fp.rdkit.bits(a, mol, .{ .max_path = param }, n_bits, words) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.InvalidOptions => unreachable, // checked above
+                // Checked above; a size of 0 never gets here and there is no count simulation.
+                error.InvalidOptions, error.InvalidFingerprintSize => unreachable,
             };
         },
         .pattern => try (try pattern_generator.get()).bits(a, mol, n_bits, words),
