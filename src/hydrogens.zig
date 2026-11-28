@@ -8,6 +8,7 @@ const allene = @import("allene.zig");
 const atrop = @import("atrop.zig");
 const nontetrahedral = @import("nontetrahedral.zig");
 const element = @import("element.zig");
+const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
 const topological = @import("topological.zig");
 
@@ -58,6 +59,23 @@ pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
     return removeSelected(mol, remove, origin);
 }
 
+/// The implicit hydrogens an organic-subset atom will get that a SMILES
+/// writer spells out as a bracket count: those of an atom whose valence is
+/// not its default one (`[H]/S=C(/C)N` is written `[H]/[SH]=C(/C)N`).
+/// Read back, they are explicit hydrogens and count as a second hydrogen on
+/// the end, so they count here too. The implicit hydrogen of an end at its
+/// default valence (`[H]/C=C/F`) stays implicit in the text and is not
+/// counted, as on reading it back.
+fn spelledOutImplicitHs(mol: *const Mol, idx: AtomIdx) usize {
+    const atom = mol.atoms.items[idx];
+    if (atom.no_implicit or atom.atomic_num == 0 or mol.isAromaticAtom(idx)) return 0;
+    const explicit = valence.calcExplicit(mol, idx, false) catch return 0;
+    const implicit = valence.calcImplicit(mol, idx, explicit, false) catch return 0;
+    if (implicit <= 0) return 0;
+    if (@as(i32, explicit) + implicit == element.defaultValence(atom.atomic_num)) return 0;
+    return @intCast(implicit);
+}
+
 /// Removes the hydrogen atoms marked in `remove` (one entry per atom, each
 /// marked atom a hydrogen with exactly one bond, single or of order zero),
 /// recording those on single bonds as hydrogen counts on their neighbours,
@@ -94,7 +112,7 @@ pub fn removeSelected(mol: *Mol, remove: []bool, origin: ?[]AtomIdx) Allocator.E
             }
             // No other substituent. With a second hydrogen on this end
             // (`[H]/C([H])=C/F`) there is no geometry to keep.
-            var hydrogens: usize = mol.atoms.items[end].explicit_hs;
+            var hydrogens: usize = mol.atoms.items[end].explicit_hs + spelledOutImplicitHs(mol, end);
             for (mol.bondsOf(end)) |obi| {
                 if (obi != bi and mol.atoms.items[mol.neighbor(end, obi)].atomic_num == 1) hydrogens += 1;
             }
@@ -568,6 +586,33 @@ test "two hydrogens on a double bond end leave no stereo" {
     try removeHs(&m);
     try testing.expectEqual(@as(u32, 3), m.numAtoms());
     try testing.expectEqual(mol_mod.BondStereo.none, m.bonds.items[0].stereo);
+}
+
+test "a hydrogen reference next to a spelled-out implicit hydrogen leaves no stereo" {
+    const root = @import("root.zig");
+    // The S gets an implicit hydrogen that is written as [SH]: two
+    // hydrogens on the end, read either way.
+    const cases = [_][2][]const u8{
+        .{ "[H]/S=C(/C)\\N", "CC(N)=[SH2]" },
+        .{ "[H]/[SH]=C(/C)N", "CC(N)=[SH2]" },
+        // An end at its default valence keeps its implicit hydrogen
+        // implicit in the text, and the mark as before.
+        .{ "[H]/C=C/F", "[H]/C=C/F" },
+        .{ "[H]/N=C(\\N)C", "[H]/N=C(/C)N" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("smiles: {s}\n", .{case[0]});
+        var m = try root.parseSmiles(testing.allocator, case[0], .{});
+        defer m.deinit();
+        const out = try root.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(out);
+        try testing.expectEqualStrings(case[1], out);
+        var again = try root.parseSmiles(testing.allocator, out, .{});
+        defer again.deinit();
+        const twice = try root.writeSmiles(testing.allocator, &again, .{});
+        defer testing.allocator.free(twice);
+        try testing.expectEqualStrings(out, twice);
+    }
 }
 
 test "chirality survives hydrogen removal" {

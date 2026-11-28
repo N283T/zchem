@@ -188,12 +188,16 @@ const canon_options =
     \\  --shuffle SEED  Write atoms in a pseudo-random order (for testing)
     \\  --cx            Write CXSMILES: coordinates, radicals and enhanced
     \\                  stereo groups in a |...| block after the SMILES
-    \\  --kekule        Kekule form: no aromatic atoms (kekuleSmiles)
+    \\  --kekule        Kekule form: no aromatic atoms (kekuleSmiles); a
+    \\                  molecule without one (--lenient) stays aromatic,
+    \\                  with a warning on standard error
     \\  --all-bonds-explicit, --all-hs-explicit
     \\                  Write every bond symbol / every hydrogen count
     \\  --rooted-at N   Start at atom N (0-based)
     \\  --atoms-field   Write only the atoms listed in the first field after
     \\                  the SMILES, comma-separated (MolFragmentToSmiles)
+    \\                  A line whose --rooted-at or --atoms-field index is no
+    \\                  atom fails (exit status 2)
     \\  --atom-order    Follow the SMILES by a tab and the input index of each
     \\                  atom written, in output order
     \\--shuffle is RDKit's doRandom: a random traversal, the same for a seed.

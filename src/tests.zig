@@ -676,6 +676,27 @@ test "lenient molecules do not depend on the atom order" {
     }
 }
 
+test "lenient output reads back as itself" {
+    // A dummy atom in a ring without a Kekule structure keeps its aromatic
+    // bonds.
+    const inputs = [_][]const u8{
+        "c1c*c[CH]c1",
+        "Cc1c[*]c[C@@H]c1",
+    };
+    for (inputs) |smi| {
+        errdefer std.debug.print("input: {s}\n", .{smi});
+        var m = try zchem.parseSmiles(testing.allocator, smi, .{ .lenient = true });
+        defer m.deinit();
+        const first = try zchem.writeSmiles(testing.allocator, &m, .{ .cx = true });
+        defer testing.allocator.free(first);
+        var again = try zchem.parseSmiles(testing.allocator, first, .{ .lenient = true });
+        defer again.deinit();
+        const second = try zchem.writeSmiles(testing.allocator, &again, .{ .cx = true });
+        defer testing.allocator.free(second);
+        try testing.expectEqualStrings(first, second);
+    }
+}
+
 test "a link between rings does not join their aromatic systems" {
     for ([_][]const u8{ "c1ccccc1c1cccc1", "c1ccccc1-c1cccc1", "c1cccc1c1ccccc1" }) |smi| {
         var m = try zchem.parseSmiles(testing.allocator, smi, .{ .lenient = true });
