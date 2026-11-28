@@ -479,11 +479,27 @@ pub const CleanupOptions = struct {
 
 /// `cleanup` with options.
 pub fn cleanupWith(allocator: Allocator, mol: *Mol, options: CleanupOptions) Allocator.Error!void {
+    const grouped = hasOrAndGroup(mol);
     try cleanupMarks(allocator, mol, options);
     if (mol.stereo_groups.items.len != 0) {
         try mol.pruneStereoGroups();
+        // An OR or AND group turns the cage rule off (`leaveOutGrouped`).
+        // When every such group named only atoms that lost their marks,
+        // judge again without them, as the molecule written and read back
+        // would be: a group that is dropped must not change the result.
+        if (grouped and !hasOrAndGroup(mol)) {
+            try cleanupMarks(allocator, mol, options);
+            try mol.pruneStereoGroups();
+        }
         try mol.completeAtropStereoGroups();
     }
+}
+
+fn hasOrAndGroup(mol: *const Mol) bool {
+    for (mol.stereo_groups.items) |g| {
+        if (g.kind != .absolute) return true;
+    }
+    return false;
 }
 
 fn cleanupMarks(allocator: Allocator, mol: *Mol, options: CleanupOptions) Allocator.Error!void {
@@ -994,5 +1010,21 @@ test "cage bridgeheads with OR and AND groups" {
             defer testing.allocator.free(out);
             try testing.expectEqualStrings(first, out);
         }
+    }
+
+    // A group whose atoms lose their marks (or never had any) is dropped,
+    // and leaves the cage rule as it would be without it.
+    const dropped = [_][2][]const u8{
+        .{ "CN1[C@@H]4CC[C@H]1CC(N)C4.C[C@H](C)C |&1:11|", "CC(C)C.CN1C2CCC1CC(N)C2" },
+        .{ "CN1[C@@H]4CC[C@H]1CC(N)C4 |&1:0|", "CN1C2CCC1CC(N)C2" },
+        .{ "CN1[C@@H]4CC[C@H]1CC(N)C4 |o1:0|", "CN1C2CCC1CC(N)C2" },
+    };
+    for (dropped) |case| {
+        errdefer std.debug.print("smiles: {s}\n", .{case[0]});
+        var m = try root.parseSmiles(testing.allocator, case[0], .{});
+        defer m.deinit();
+        const out = try root.writeSmiles(testing.allocator, &m, .{ .cx = true });
+        defer testing.allocator.free(out);
+        try testing.expectEqualStrings(case[1], out);
     }
 }
