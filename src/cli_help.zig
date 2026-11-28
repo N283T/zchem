@@ -1310,7 +1310,10 @@ pub const commands = [_]Entry{
         .summary = "USR similarity of two tables written by usr",
         .text =
         \\Read two tables written by usr and write the USR similarity of each
-        \\pair of lines.
+        \\pair of lines. A pair that cannot be compared (no numbers, USR
+        \\against USRCAT) is reported on standard error and written as an
+        \\empty line, and so are files of different lengths; the exit status
+        \\is then 2.
         \\
         ,
     },

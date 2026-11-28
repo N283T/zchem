@@ -4490,18 +4490,43 @@ fn usrScoreCommand(cli: *Cli) !u8 {
     var it0 = std.mem.splitScalar(u8, tables[0], '\n');
     var it1 = std.mem.splitScalar(u8, tables[1], '\n');
     var failures: usize = 0;
-    while (it0.next()) |l0| {
-        const l1 = it1.next() orelse break;
+    var line_no: usize = 0;
+    while (true) {
+        const n0 = it0.next();
+        const n1 = it1.next();
+        if (n0 == null and n1 == null) break;
+        line_no += 1;
+        const l0 = std.mem.trimEnd(u8, n0 orelse "", "\r");
+        const l1 = std.mem.trimEnd(u8, n1 orelse "", "\r");
         if (l0.len == 0 and l1.len == 0) continue;
+        if (l0.len == 0 or l1.len == 0) {
+            if (n0 == null or n1 == null) {
+                // One file ended: the rest of the other has nothing to pair.
+                const longer = if (n0 == null) cli.positional[1] else cli.positional[0];
+                try cli.stderr.print("zchem usrscore: line {d}: '{s}' has more lines than the other file\n", .{ line_no, longer });
+                failures += 1;
+                break;
+            }
+            try cli.stderr.print("zchem usrscore: line {d}: empty in '{s}'\n", .{ line_no, if (l0.len == 0) cli.positional[0] else cli.positional[1] });
+            failures += 1;
+            try cli.stdout.writeByte('\n');
+            continue;
+        }
         var v0: std.ArrayList(f64) = .empty;
         defer v0.deinit(gpa);
         var v1: std.ArrayList(f64) = .empty;
         defer v1.deinit(gpa);
-        if (parseNumbers(gpa, l0, &v0) and parseNumbers(gpa, l1, &v1)) {
-            if (zchem.usr.score(v0.items, v1.items, null)) |s| {
-                try cli.stdout.print("{d:.8}\n", .{s});
-                continue;
-            } else |_| {}
+        const ok0 = parseNumbers(gpa, l0, &v0);
+        const ok1 = parseNumbers(gpa, l1, &v1);
+        if (!ok0 or !ok1) {
+            try cli.stderr.print("zchem usrscore: line {d}: no descriptor numbers in '{s}'\n", .{ line_no, if (!ok0) cli.positional[0] else cli.positional[1] });
+        } else if (v0.items.len != v1.items.len) {
+            try cli.stderr.print("zchem usrscore: line {d}: {d} numbers against {d} (USR and USRCAT?)\n", .{ line_no, v0.items.len, v1.items.len });
+        } else if (zchem.usr.score(v0.items, v1.items, null)) |s| {
+            try cli.stdout.print("{d:.8}\n", .{s});
+            continue;
+        } else |err| {
+            try cli.stderr.print("zchem usrscore: line {d}: {t}\n", .{ line_no, err });
         }
         failures += 1;
         try cli.stdout.writeByte('\n');
