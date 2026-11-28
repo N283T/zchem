@@ -35,7 +35,11 @@ pub fn build(b: *std.Build) void {
 
     const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this text") orelse &.{};
     const tests = b.addTest(.{ .root_module = library, .filters = test_filters });
-    b.step("test", "Run library tests").dependOn(&b.addRunArtifact(tests).step);
+    const test_step = b.step("test", "Run library tests and the command line tool's own tests");
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+    // The tests in `src/main.zig` and the `src/cli_*.zig` files it imports.
+    const cli_tests = b.addTest(.{ .root_module = exe.root_module, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(cli_tests).step);
     // The test executable as a file, to run on another machine: with
     // `-Dtarget=aarch64-linux-musl` it runs in a Linux container
     // (`scripts/check_linux.py`).

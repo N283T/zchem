@@ -199,12 +199,12 @@ const Input = struct {
         self.close_file = false;
         self.file = .stdin();
         if (!std.mem.eql(u8, path, "-")) {
-            self.file = Io.Dir.cwd().openFile(init.io, path, .{}) catch |err| {
-                gpa.destroy(self);
+            // `errdefer gpa.destroy(self)` frees `self` on this error too.
+            self.file = Io.Dir.cwd().openFile(init.io, path, .{}) catch |err|
                 return a.fail("cannot open '{s}': {t}", .{ path, err });
-            };
             self.close_file = true;
         }
+        errdefer if (self.close_file) self.file.close(init.io);
         self.buffer = try gpa.alloc(u8, 1024 * 1024);
         self.reader = self.file.readerStreaming(init.io, self.buffer);
         return self;
@@ -888,4 +888,15 @@ fn constrainCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         }
     }
     return status;
+}
+
+test "Input.open reports a missing file and frees once" {
+    const cli_common = @import("cli_common.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var buffer: [256]u8 = undefined;
+    var stderr: Io.Writer = .fixed(&buffer);
+    var a: Args = .{ .args = &.{}, .stderr = &stderr, .command = "conformers" };
+    try std.testing.expectError(error.Usage, Input.open(cli_common.testInit(&arena), &a, "no/such/file.sdf"));
+    try std.testing.expectEqualStrings("zchem conformers: cannot open 'no/such/file.sdf': FileNotFound\n", stderr.buffered());
 }

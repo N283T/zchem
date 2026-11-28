@@ -5645,3 +5645,32 @@ fn resonanceCommand(cli: *Cli) !u8 {
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     return cli.forEachLine(path, .{}, &handler);
 }
+
+test {
+    // `zig build test` runs the tests of the command line files too.
+    _ = @import("cli_batch.zig");
+    _ = @import("cli_build.zig");
+    _ = @import("cli_common.zig");
+    _ = @import("cli_conformers.zig");
+    _ = @import("cli_dataset.zig");
+    _ = @import("cli_dataset_util.zig");
+    _ = @import("cli_desc3d_more.zig");
+    _ = @import("cli_embed.zig");
+    _ = @import("cli_encodings.zig");
+    _ = @import("cli_featurize.zig");
+    _ = @import("cli_fp3d.zig");
+    _ = @import("cli_graph.zig");
+    _ = @import("cli_help.zig");
+    _ = @import("cli_index.zig");
+    _ = @import("cli_lines.zig");
+    _ = @import("cli_models.zig");
+    _ = @import("cli_ms.zig");
+    _ = @import("cli_pharm3d.zig");
+    _ = @import("cli_query.zig");
+    _ = @import("cli_rascal.zig");
+    _ = @import("cli_rxn.zig");
+    _ = @import("cli_scaffold_tree.zig");
+    _ = @import("cli_sdf.zig");
+    _ = @import("cli_split.zig");
+    _ = @import("depict_cli.zig");
+}
