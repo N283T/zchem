@@ -51,6 +51,10 @@ fn run(init: std.process.Init) !u8 {
 
     const code = dispatch(init, stdout, stderr) catch |err| {
         if (err == error.WriteFailed and brokenPipe(&stdout_writer)) return broken_pipe_status;
+        // Keep the output written before the error, standard error first as
+        // below; a failure to write it changes nothing about the error.
+        stderr.flush() catch {};
+        stdout.flush() catch {};
         return err;
     };
     // What is still buffered: a failure here must not leave exit status 0.

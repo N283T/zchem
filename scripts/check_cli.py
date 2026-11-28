@@ -112,6 +112,19 @@ def checks(zchem: Path) -> None:
     for command in (["canon", "adir"], ["convert", "adir"], ["dataset", "stats", "adir"], ["ifg", "adir"]):
         expect(" ".join(command) + " (directory)", run(zchem, command), 1, "'adir'")
 
+    # Output written before an error is kept (desc3d writes its header,
+    # then cannot read a directory as standard input).
+    fd = os.open("adir", os.O_RDONLY)
+    try:
+        result = subprocess.run([str(zchem), "desc3d"], stdin=fd, capture_output=True, text=True, timeout=60)
+    finally:
+        os.close(fd)
+    check(
+        "desc3d keeps its header when reading fails",
+        result.returncode == 1 and result.stdout.startswith("PMI1\t") and "ReadFailed" in result.stderr,
+        f"exit {result.returncode}, stdout {result.stdout[:80]!r}, stderr {result.stderr[:200]!r}",
+    )
+
     # Closed standard output: no output, and not exit status 0.
     result = subprocess.run(
         f"echo CCO | '{zchem}' canon >&-",
