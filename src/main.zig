@@ -3764,7 +3764,11 @@ const Embed = struct {
             error.OutOfMemory => return err,
             error.EmbedFailed => {
                 line.failures.* += 1;
-                try line.log.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
+                if (diag.invalid_constraints) {
+                    try line.log.print("line {d}: the constraints do not fit the molecule (an atom it does not have, an empty range or a bounds matrix of another size): {s}\n", .{ line.number, line.smiles });
+                } else {
+                    try line.log.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
+                }
                 return;
             },
         };
@@ -3806,7 +3810,11 @@ const Embed = struct {
             error.OutOfMemory => return err,
             error.EmbedFailed => {
                 line.failures.* += 1;
-                try line.log.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
+                if (diag.invalid_constraints) {
+                    try line.log.print("line {d}: the constraints do not fit the molecule (an atom it does not have, an empty range or a bounds matrix of another size): {s}\n", .{ line.number, line.smiles });
+                } else {
+                    try line.log.print("line {d}: no conformer after {d} attempt(s): {s}\n", .{ line.number, diag.attempts, line.smiles });
+                }
                 return;
             },
         };
@@ -3864,6 +3872,9 @@ const Embed = struct {
 };
 
 /// `zchem embed`: a 3D conformer of each SMILES, as an SD file.
+/// The most conformers `zchem embed --conformers` asks for.
+const max_embed_conformers = 100_000;
+
 fn embedCommand(cli: *Cli) !u8 {
     var handler: Embed = .{};
     var core_path: ?[]const u8 = null;
@@ -3883,6 +3894,7 @@ fn embedCommand(cli: *Cli) !u8 {
             handler.verbose = true;
         } else if (std.mem.eql(u8, option, "--conformers")) {
             handler.options.conformers = try cli.intValue(u32, "number of conformers", option);
+            if (handler.options.conformers > max_embed_conformers) return cli.fail("--conformers is at most {d}", .{max_embed_conformers});
         } else if (std.mem.eql(u8, option, "--max-attempts")) {
             handler.options.max_attempts = try cli.intValue(u32, "number of attempts", option);
         } else if (std.mem.eql(u8, option, "--max-iters")) {

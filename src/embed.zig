@@ -3395,7 +3395,7 @@ pub fn embedMultiple(allocator: Allocator, mol: *const Mol, options: Options, mu
         var fallback_rmsd: f64 = 0;
         var spoiled: u32 = 0;
         var r: u32 = 0;
-        while (list.items.len < wanted and spoiled < max_spoiled + wanted) : (r += 1) {
+        while (list.items.len < wanted and spoiled < max_spoiled +| wanted) : (r += 1) {
             switch (try run.round(r)) {
                 .failed => break,
                 .unoptimized => {

@@ -1069,7 +1069,7 @@ pub const commands = [_]Entry{
         \\                    seed gives the same coordinates
         \\  --no-optimize     Write the result of distance geometry as it is
         \\  --conformers N    Generate N conformers and write the one with the
-        \\                    lowest UFF energy (default 1)
+        \\                    lowest UFF energy (default 1, at most 100000)
         \\  --max-iters N     Iterations of the UFF optimization (default 1000)
         \\  --force-field NAME
         \\                    uff (default), mmff94 or mmff94s: the force field
