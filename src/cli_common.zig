@@ -42,17 +42,50 @@ pub fn endRow(out: *Io.Writer, rest: []const u8) Io.Writer.Error!void {
 
 /// Whether `output` names a file that already exists and is the same file
 /// as `input`: creating `output` would empty the input before it is read.
-/// The same file is the same inode, size and modification time (`Io.File.Stat`
-/// has no device number); "-" (standard input or output) and paths that
-/// cannot be looked at (an output that does not exist yet) are never the
-/// same. Only regular files count: `/dev/null` as both is harmless.
+/// The same file is the same device and inode (Linux and macOS; elsewhere
+/// the same resolved path, as `Io.File.Stat` has no device number); "-"
+/// (standard input or output) and paths that cannot be looked at (an
+/// output that does not exist yet) are never the same. Only regular files
+/// count: `/dev/null` as both is harmless.
 pub fn sameFile(io: Io, input: []const u8, output: []const u8) bool {
     if (std.mem.eql(u8, input, "-") or std.mem.eql(u8, output, "-")) return false;
     const cwd = Io.Dir.cwd();
     const a = cwd.statFile(io, input, .{}) catch return false;
     const b = cwd.statFile(io, output, .{}) catch return false;
     if (a.kind != .file or b.kind != .file) return false;
-    return a.inode == b.inode and a.size == b.size and a.mtime.nanoseconds == b.mtime.nanoseconds;
+    if (comptime has_file_id) {
+        const id_a = fileId(input) orelse return false;
+        const id_b = fileId(output) orelse return false;
+        return id_a.dev == id_b.dev and id_a.ino == id_b.ino;
+    }
+    var buffers: [2][Io.Dir.max_path_bytes]u8 = undefined;
+    const len_a = cwd.realPathFile(io, input, &buffers[0]) catch return false;
+    const len_b = cwd.realPathFile(io, output, &buffers[1]) catch return false;
+    return std.mem.eql(u8, buffers[0][0..len_a], buffers[1][0..len_b]);
+}
+
+const builtin = @import("builtin");
+const has_file_id = builtin.os.tag == .linux or builtin.os.tag.isDarwin();
+
+/// The device and inode of the file `path` names (symbolic links
+/// followed), null when it cannot be looked at.
+fn fileId(path: []const u8) ?struct { dev: u64, ino: u64 } {
+    var buffer: [Io.Dir.max_path_bytes:0]u8 = undefined;
+    if (path.len >= buffer.len or std.mem.indexOfScalar(u8, path, 0) != null) return null;
+    @memcpy(buffer[0..path.len], path);
+    buffer[path.len] = 0;
+    const z: [*:0]const u8 = &buffer;
+    if (builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        var st: linux.Statx = undefined;
+        const rc = linux.statx(linux.AT.FDCWD, z, 0, .{ .INO = true }, &st);
+        if (linux.errno(rc) != .SUCCESS) return null;
+        return .{ .dev = (@as(u64, st.dev_major) << 32) | st.dev_minor, .ino = st.ino };
+    } else {
+        var st: std.c.Stat = undefined;
+        if (std.c.fstatat(std.c.AT.FDCWD, z, &st, 0) != 0) return null;
+        return .{ .dev = @bitCast(@as(i64, st.dev)), .ino = st.ino };
+    }
 }
 
 /// Writes the message for an output file that is one of the inputs.
@@ -100,6 +133,12 @@ test "sameFile" {
     try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&dotted, "{s}/./a.smi", .{dir})));
     try std.testing.expect(!sameFile(io, a, "-"));
     try std.testing.expect(!sameFile(io, a, "no/such/file.smi"));
+    // A hard link and a symbolic link name the same file.
+    try tmp.dir.hardLink("a.smi", tmp.dir, "hard.smi", io, .{});
+    try tmp.dir.symLink(io, "a.smi", "soft.smi", .{});
+    var linked: [Io.Dir.max_path_bytes]u8 = undefined;
+    try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&linked, "{s}/hard.smi", .{dir})));
+    try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&linked, "{s}/soft.smi", .{dir})));
     try std.testing.expectError(error.IsDir, openInput(io, dir));
 }
 
