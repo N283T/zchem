@@ -581,6 +581,9 @@ fn copyChild(p: *Prep, g: *Group, suffix: []const u8) (ParseError || Allocator.E
     return out;
 }
 
+/// The most atoms a molecule may have after a MultipleSgroup is expanded.
+pub const max_multiple_atoms: usize = 10_000;
+
 fn expandMultiple(p: *Prep, g: *Group) (ParseError || Allocator.Error)!void {
     if (g.is_expanded) return;
     const a = p.a;
@@ -618,6 +621,12 @@ fn expandMultiple(p: *Prep, g: *Group) (ParseError || Allocator.Error)!void {
     var last_atom: *Atom = actual.atoms.items[highest];
 
     const copy_count: usize = @intCast(cleanNumber(i32, g.title).?);
+    // Not RDKit: the copies make the molecule grow without bound (and the
+    // insertions take quadratic time), so a group may expand to at most
+    // `max_multiple_atoms` atoms in all.
+    if (copy_count > 1 and (copy_count - 1) * g.parent_atoms.items.len + actual.atoms.items.len > max_multiple_atoms) {
+        return p.err(std.fmt.comptimePrint("MultipleSgroup expands the molecule to more than {d} atoms", .{max_multiple_atoms}));
+    }
     if (g.bonds_outside.items.len == 2) connector_atoms[1] = original_connectors.items[1];
 
     var copy_index: usize = 2;

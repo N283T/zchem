@@ -4029,6 +4029,13 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   each takes 300 MB at radius 8 and 1.1 GB at radius 10, and twice as much
   with every round until the environments meet. RDKit keeps a bit per bond
   for every atom, and for every environment, whatever the size.
+- **Marvin multiple groups** (`MultipleSgroup`, whose `title` is the number
+  of copies) may expand a molecule to at most 10,000 atoms
+  (`mrv_sgroup.max_multiple_atoms`); a larger count is an error ("MultipleSgroup
+  expands the molecule to more than 10000 atoms"). Each copy is inserted
+  into the atom lists after the previous one, as RDKit does, which takes
+  quadratic time: without a bound a title of 10^8 in a file of a few hundred
+  bytes runs until memory is gone. RDKit has no such limit.
 
 
 ### Chemical features, drug-likeness rules and the SA score

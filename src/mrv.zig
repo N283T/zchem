@@ -147,7 +147,8 @@ fn number(comptime T: type, text: []const u8) ?T {
     if (text.len == 0 or !std.mem.eql(u8, std.mem.trim(u8, text, " \t\r\n"), text)) return null;
     return switch (@typeInfo(T)) {
         .int => std.fmt.parseInt(T, text, 10) catch null,
-        else => std.fmt.parseFloat(T, text) catch null,
+        // Not finite: no position (and the writers could not write one).
+        else => if (std.fmt.parseFloat(T, text)) |v| (if (std.math.isFinite(v)) v else null) else |_| null,
     };
 }
 
@@ -501,7 +502,7 @@ fn buildMolecule(allocator: Allocator, options: ReadOptions, molecule: *const xm
             star[i] = true;
         } else if (std.mem.eql(u8, symbol, "R")) {
             if (a.rgroup < 0) return fail(options, "Expected an R group atom to have an rgroupRef designation");
-            atom.isotope = @intCast(a.rgroup);
+            atom.isotope = std.math.cast(u16, a.rgroup) orelse return fail(options, "rgroupRef out of range");
             rgroup[i] = a.rgroup;
         } else if (symbol.len <= 2 and symbol.len > 0) {
             var buf: [2]u8 = undefined;
@@ -663,9 +664,19 @@ pub fn parse(allocator: Allocator, text: []const u8, options: ReadOptions) (Pars
     for (doc.root.children) |*mdoc| {
         if (!std.mem.eql(u8, mdoc.name, "MDocument")) continue;
         const molecule = if (mdoc.child("MChemicalStruct")) |s| s.child("molecule") else null;
-        var m = if (molecule) |node| try buildMolecule(allocator, options, node, null) else Mol.init(allocator);
+        var diag: json.Diagnostic = .{};
+        var mol_options = options;
+        if (options.keep_failures) mol_options.diagnostic = &diag;
+        var failure: ?json.Failure = null;
+        var m = if (molecule) |node| buildMolecule(allocator, mol_options, node, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => if (options.keep_failures) blk: {
+                failure = .{ .err = err, .message = diag.message };
+                break :blk Mol.init(allocator);
+            } else return err,
+        } else Mol.init(allocator);
         errdefer m.deinit();
-        try entries.append(allocator, .{ .mol = m });
+        try entries.append(allocator, .{ .mol = m, .failure = failure });
     }
     if (entries.items.len == 0) try entries.append(allocator, .{ .mol = Mol.init(allocator) });
     return .{ .allocator = allocator, .entries = try entries.toOwnedSlice(allocator) };
@@ -1361,4 +1372,40 @@ test "repeat units are kept as features" {
     var result = try @import("mol_enumerator.zig").enumerate(testing.allocator, &raw, .{}, null);
     defer result.deinit();
     try testing.expectEqual(@as(usize, 2), result.mols.len);
+}
+
+test "values out of range are errors, a bad molecule can be skipped" {
+    var diag: json.Diagnostic = .{};
+    // Audit: rgroupRef was cast to the u16 isotope unchecked.
+    try testing.expectError(error.BadFormat, parse(testing.allocator,
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="R" rgroupRef="70000" x2="0" y2="0"/>
+        \\<atom id="a2" elementType="C" x2="1" y2="0"/></atomArray><bondArray><bond id="b1" atomRefs2="a1 a2" order="1"/></bondArray></molecule></MChemicalStruct></MDocument></cml>
+    , .{ .diagnostic = &diag }));
+    try testing.expectEqualStrings("rgroupRef out of range", diag.message);
+    // Audit: NaN and infinite positions were kept and written as "nan".
+    try testing.expectError(error.BadFormat, parse(testing.allocator,
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="C" x2="nan" y2="0"/>
+        \\</atomArray></molecule></MChemicalStruct></MDocument></cml>
+    , .{}));
+    try testing.expectError(error.BadFormat, parse(testing.allocator,
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="C" x2="0" y2="inf"/>
+        \\</atomArray></molecule></MChemicalStruct></MDocument></cml>
+    , .{}));
+    // Audit: the copy count was unbounded (quadratic time).
+    const multiple =
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="C" x2="0" y2="0"/><atom id="a2" elementType="O" x2="1" y2="0"/>
+        \\</atomArray><bondArray><bond id="b1" atomRefs2="a1 a2" order="1"/></bondArray>
+        \\<molecule id="sg1" role="MultipleSgroup" molID="m2" atomRefs="a1 a2" title="100000000"/></molecule></MChemicalStruct></MDocument>
+    ;
+    try testing.expectError(error.BadFormat, parse(testing.allocator, multiple ++ "</cml>", .{ .diagnostic = &diag }));
+    try testing.expectEqualStrings("MultipleSgroup expands the molecule to more than 10000 atoms", diag.message);
+    // With `keep_failures` the next document is read.
+    var doc = try parse(testing.allocator, multiple ++
+        \\<MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="N"/></atomArray></molecule></MChemicalStruct></MDocument></cml>
+    , .{ .keep_failures = true });
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 2), doc.entries.len);
+    try testing.expectEqual(error.BadFormat, doc.entries[0].failure.?.err);
+    try testing.expect(doc.entries[1].failure == null);
+    try testing.expectEqual(@as(u32, 1), doc.entries[1].mol.numAtoms());
 }

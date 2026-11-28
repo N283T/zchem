@@ -2792,10 +2792,12 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     };
                     defer gpa.free(text);
                     var jdiag: zchem.json.Diagnostic = .{};
+                    // A molecule that fails is reported and left out below.
+                    const doc_options: zchem.json.ReadOptions = .{ .sanitize = parse_options.sanitize, .keep_failures = true, .diagnostic = &jdiag };
                     json_doc = (switch (from) {
-                        .cdxml => zchem.cdxml.parse(gpa, text, .{ .diagnostic = &jdiag }),
-                        .mrv => zchem.mrv.parse(gpa, text, .{ .diagnostic = &jdiag }),
-                        else => zchem.json.parse(gpa, text, .{ .diagnostic = &jdiag }),
+                        .cdxml => zchem.cdxml.parse(gpa, text, doc_options),
+                        .mrv => zchem.mrv.parse(gpa, text, doc_options),
+                        else => zchem.json.parse(gpa, text, doc_options),
                     }) catch |err| switch (err) {
                         error.OutOfMemory => return err,
                         else => {
@@ -2810,6 +2812,11 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 if (json_next >= json_doc.?.entries.len) break;
                 const entry = &json_doc.?.entries[json_next];
                 json_next += 1;
+                if (entry.failure) |f| {
+                    failures += 1;
+                    try reportFailure(stderr, "molecule", number, f.err, .{ .message = f.message }, entry.name orelse "");
+                    continue;
+                }
                 mol = &entry.mol;
                 name = entry.name orelse "";
             },
