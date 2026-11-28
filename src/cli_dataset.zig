@@ -297,7 +297,7 @@ fn dedupe(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     }
     try output.close();
     closed = true;
-    try a.stderr.print("zchem dedupe: {d} lines, {d} readable, {d} groups, {d} duplicates", .{ n, readable, n_groups, readable - n_groups });
+    try a.stderr.print("zchem dataset dedupe: {d} lines, {d} readable, {d} groups, {d} duplicates", .{ n, readable, n_groups, readable - n_groups });
     if (policy == .aggregate) try a.stderr.print(", {d} groups dropped for disagreeing values, {d} for having no value", .{ dropped_disagree, dropped_no_value });
     try a.stderr.writeByte('\n');
     return if (failures > 0) 2 else 0;
@@ -480,7 +480,7 @@ fn filter(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     }
     try output.close();
     closed = true;
-    try a.stderr.print("zchem filter: kept {d} of {d} lines ({d} unreadable)\n", .{ kept, n, failures });
+    try a.stderr.print("zchem dataset filter: kept {d} of {d} lines ({d} unreadable)\n", .{ kept, n, failures });
     return if (failures > 0) 2 else 0;
 }
 

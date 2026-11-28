@@ -34,7 +34,7 @@ pub const LoadError = error{
 
 /// Reads the reference of `--core`.
 pub fn loadCore(gpa: Allocator, io: Io, path: []const u8, smarts: ?[]const u8, stderr: *Io.Writer) LoadError!Core {
-    const file = Io.Dir.cwd().openFile(io, path, .{}) catch |err| {
+    const file = @import("cli_common.zig").openInput(io, path) catch |err| {
         try stderr.print("zchem embed: cannot open '{s}': {t}\n", .{ path, err });
         return error.BadCore;
     };

@@ -497,7 +497,7 @@ pub fn boundsMatrix(allocator: Allocator, mol: *const Mol, options: BoundsOption
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const n = work.numAtoms();
+    const n: usize = work.numAtoms();
     const topo = try buildTopology(arena, &work);
     const atoms = try arena.alloc(AtomIdx, n);
     const local = try arena.alloc(u32, n);

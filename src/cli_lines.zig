@@ -51,7 +51,7 @@ pub fn forEachLine(init: std.process.Init, stdout: *Io.Writer, stderr: *Io.Write
     var close_file = false;
     if (options.path) |p| {
         if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| {
+            file = @import("cli_common.zig").openInput(io, p) catch |err| {
                 try stderr.print("zchem {s}: cannot open '{s}': {s}\n", .{ options.name, p, @errorName(err) });
                 return 1;
             };
@@ -67,7 +67,10 @@ pub fn forEachLine(init: std.process.Init, stdout: *Io.Writer, stderr: *Io.Write
 
     const Handler = @TypeOf(handler.*);
     if (comptime @hasDecl(Handler, "thread_safe") and Handler.thread_safe) {
-        if (options.threads != 1) return parallel(init, reader, stdout, stderr, options, handler);
+        if (options.threads != 1) return parallel(init, reader, stdout, stderr, options, handler) catch |err| switch (err) {
+            error.ReadFailed => readFailed(stderr, options, file_reader.err),
+            else => err,
+        };
     }
 
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -80,13 +83,23 @@ pub fn forEachLine(init: std.process.Init, stdout: *Io.Writer, stderr: *Io.Write
                 try stderr.print("zchem {s}: line {d} is too long\n", .{ options.name, number + 1 });
                 return 1;
             },
-            else => return err,
+            error.ReadFailed => return readFailed(stderr, options, file_reader.err),
         } orelse break;
         number += 1;
         _ = arena.reset(.retain_capacity);
         if (!try oneLine(arena.allocator(), handler, options.split, number, raw, stdout, stderr)) failures += 1;
     }
     return if (failures > 0) 2 else 0;
+}
+
+/// Reports an input that could not be read; returns the exit status.
+fn readFailed(stderr: *Io.Writer, options: Options, err: ?Io.File.Reader.Error) Io.Writer.Error!u8 {
+    const p = options.path orelse "-";
+    const name = if (std.mem.eql(u8, p, "-")) "standard input" else p;
+    if (err) |e| {
+        try stderr.print("zchem {s}: cannot read '{s}': {s}\n", .{ options.name, name, @errorName(e) });
+    } else try stderr.print("zchem {s}: cannot read '{s}'\n", .{ options.name, name });
+    return 1;
 }
 
 fn parallel(init: std.process.Init, reader: *Io.Reader, stdout: *Io.Writer, stderr: *Io.Writer, options: Options, handler: anytype) !u8 {

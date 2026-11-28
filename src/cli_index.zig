@@ -183,7 +183,7 @@ fn build(init: std.process.Init, a: *Args, stderr: *Io.Writer) !u8 {
     var file: Io.File = .stdin();
     var close_file = false;
     if (input) |p| if (!std.mem.eql(u8, p, "-")) {
-        file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
+        file = @import("cli_common.zig").openInput(io, p) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
         close_file = true;
     };
     defer if (close_file) file.close(io);
@@ -434,7 +434,7 @@ fn search(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writer)
         var close_file = false;
         const p = queries_path.?;
         if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
+            file = @import("cli_common.zig").openInput(io, p) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
             close_file = true;
         }
         defer if (close_file) file.close(io);

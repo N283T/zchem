@@ -5,6 +5,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const zchem = @import("zchem");
+const cli_common = @import("cli_common.zig");
 
 pub const Error = error{Usage} || Io.Writer.Error;
 
@@ -13,6 +14,9 @@ pub const Args = struct {
     next: usize = 0,
     stderr: *Io.Writer,
     command: []const u8,
+    /// The input file `Input.open` opened, which `Output.create` refuses to
+    /// write.
+    input: ?[]const u8 = null,
 
     pub fn fail(self: *Args, comptime fmt: []const u8, values: anytype) Error {
         try self.stderr.print("zchem {s}: " ++ fmt ++ "\n", .{self.command} ++ values);
@@ -80,9 +84,10 @@ pub const Input = struct {
         var file: Io.File = .stdin();
         var owned = false;
         if (path) |p| if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(init.io, p, .{}) catch |err|
+            file = cli_common.openInput(init.io, p) catch |err|
                 return a.fail("cannot open '{s}': {t}", .{ p, err });
             owned = true;
+            a.input = p;
         };
         errdefer if (owned) file.close(init.io);
         const buffer = try init.gpa.alloc(u8, 4 * 1024 * 1024);
@@ -116,6 +121,10 @@ pub const Output = struct {
         errdefer init.gpa.destroy(self);
         self.* = .{ .gpa = init.gpa, .io = init.io, .file = null, .buffer = &.{}, .writer = undefined, .stdout = stdout };
         if (path) |p| if (!std.mem.eql(u8, p, "-")) {
+            if (a.input) |input| if (cli_common.sameFile(init.io, input, p)) {
+                try cli_common.reportSameFile(a.stderr, a.command, p);
+                return error.Usage;
+            };
             const file = Io.Dir.cwd().createFile(init.io, p, .{}) catch |err|
                 return a.fail("cannot create '{s}': {t}", .{ p, err });
             self.file = file;

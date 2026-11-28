@@ -40,6 +40,69 @@ pub fn endRow(out: *Io.Writer, rest: []const u8) Io.Writer.Error!void {
     try out.writeByte('\n');
 }
 
+/// Whether `output` names a file that already exists and is the same file
+/// as `input`: creating `output` would empty the input before it is read.
+/// The same file is the same inode, size and modification time (`Io.File.Stat`
+/// has no device number); "-" (standard input or output) and paths that
+/// cannot be looked at (an output that does not exist yet) are never the
+/// same. Only regular files count: `/dev/null` as both is harmless.
+pub fn sameFile(io: Io, input: []const u8, output: []const u8) bool {
+    if (std.mem.eql(u8, input, "-") or std.mem.eql(u8, output, "-")) return false;
+    const cwd = Io.Dir.cwd();
+    const a = cwd.statFile(io, input, .{}) catch return false;
+    const b = cwd.statFile(io, output, .{}) catch return false;
+    if (a.kind != .file or b.kind != .file) return false;
+    return a.inode == b.inode and a.size == b.size and a.mtime.nanoseconds == b.mtime.nanoseconds;
+}
+
+/// Writes the message for an output file that is one of the inputs.
+pub fn reportSameFile(stderr: *Io.Writer, command: []const u8, output: []const u8) Io.Writer.Error!void {
+    try stderr.print("zchem {s}: the output file '{s}' is an input file; writing it would destroy the input\n", .{ command, output });
+}
+
+/// Opens an input file for reading; a directory is refused with
+/// `error.IsDir` (opening one succeeds, and only the first read fails).
+pub fn openInput(io: Io, path: []const u8) !Io.File {
+    const file = try Io.Dir.cwd().openFile(io, path, .{});
+    errdefer file.close(io);
+    const st = try file.stat(io);
+    if (st.kind == .directory) return error.IsDir;
+    return file;
+}
+
+/// A `std.process.Init` for tests of command code: the testing allocator
+/// and `Io`, the given arena; no arguments or environment.
+pub fn testInit(arena: *std.heap.ArenaAllocator) std.process.Init {
+    return .{
+        .minimal = undefined,
+        .arena = arena,
+        .gpa = std.testing.allocator,
+        .io = std.testing.io,
+        .environ_map = undefined,
+        .preopens = undefined,
+    };
+}
+
+test "sameFile" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.smi", .data = "CCO\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.smi", .data = "CCO\n" });
+    var buffer: [3][Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(io, &buffer[0]);
+    const dir = buffer[0][0..dir_len];
+    const a = try std.fmt.bufPrint(&buffer[1], "{s}/a.smi", .{dir});
+    const b = try std.fmt.bufPrint(&buffer[2], "{s}/b.smi", .{dir});
+    try std.testing.expect(sameFile(io, a, a));
+    try std.testing.expect(!sameFile(io, a, b));
+    var dotted: [Io.Dir.max_path_bytes]u8 = undefined;
+    try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&dotted, "{s}/./a.smi", .{dir})));
+    try std.testing.expect(!sameFile(io, a, "-"));
+    try std.testing.expect(!sameFile(io, a, "no/such/file.smi"));
+    try std.testing.expectError(error.IsDir, openInput(io, dir));
+}
+
 test "name column" {
     var buffer: [64]u8 = undefined;
     var out: Io.Writer = .fixed(&buffer);

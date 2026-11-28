@@ -95,6 +95,8 @@ fn fields(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             io_args.out_path = try a.value(arg);
         } else if (util.isOption(arg)) {
             return a.fail("unknown option '{s}'", .{arg});
+        } else if (io_args.path != null) {
+            return a.fail("more than one input file", .{});
         } else io_args.path = arg;
     }
     const input = try util.Input.open(init, a, io_args.path);
@@ -174,6 +176,8 @@ fn toTable(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             keep_hs = true;
         } else if (util.isOption(arg)) {
             return a.fail("unknown option '{s}'", .{arg});
+        } else if (io_args.path != null) {
+            return a.fail("more than one input file", .{});
         } else io_args.path = arg;
     }
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -277,6 +281,8 @@ fn fromTable(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             dialect = try a.dialect(arg);
         } else if (util.isOption(arg)) {
             return a.fail("unknown option '{s}'", .{arg});
+        } else if (io_args.path != null) {
+            return a.fail("more than one input file", .{});
         } else io_args.path = arg;
     }
     const smiles_spec = smiles_column orelse return a.fail("--smiles-column is required", .{});
@@ -359,6 +365,8 @@ fn splitFile(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             per_file = try a.int(usize, arg);
         } else if (util.isOption(arg)) {
             return a.fail("unknown option '{s}'", .{arg});
+        } else if (io_args.path != null) {
+            return a.fail("more than one input file", .{});
         } else io_args.path = arg;
     }
     if (per_file == 0) return a.fail("--records N (at least 1) is required", .{});

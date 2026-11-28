@@ -143,10 +143,14 @@ const overview_rules =
     \\input. Writers of records (convert, embed, depict, SD output) and
     \\commands that write any number of lines per molecule (react, mmpa,
     \\protonate --sites, rings, ifg, ...) leave the molecule out. A usage
-    \\error (unknown option, bad value) has exit status 1.
+    \\error (unknown option, bad value) has exit status 1, and so has output
+    \\that cannot be written (a full disk, a closed standard output) and an
+    \\output file (-o) that is one of the input files. When the reader of a
+    \\pipe goes away (zchem ... | head), the command stops quietly with exit
+    \\status 141, as if killed by SIGPIPE.
     \\FILE defaults to standard input ("-").
     \\
-    \\Option for every command that reads SMILES (all but ccd, uff and mmff):
+    \\Option for every command that reads SMILES (their help lists it):
     \\  --smiles-dialect D  opensmiles (default) or rdkit. Use rdkit for
     \\                      SMILES written by RDKit: it reads a stereocentre
     \\                      with three neighbours, a lone pair and exactly one
@@ -654,6 +658,8 @@ pub const commands = [_]Entry{
             \\                  for torsion and rdkit) instead of the fingerprint
             \\  --minhash M     map4: mhfp (default) or tmap, the MinHash of the
             \\                  map4 package (TMAP's)
+            \\  --shingles      map4: write the shingles instead of the MinHash,
+            \\                  separated by the byte 0x1f
             \\  --format FMT    hex     bit vector as hexadecimal, bit 0 first (default)
             \\                  bits    comma-separated list of the bits that are set
             \\                  counts  unfolded count fingerprint as CODE:COUNT,...
@@ -1295,6 +1301,9 @@ pub const commands = [_]Entry{
         \\
         \\Options:
         \\  --cat           Write USRCAT (60 numbers)
+        \\  --classes       Write the atoms of each USRCAT feature class instead
+        \\                  (one column per class, atom numbers from 0 separated
+        \\                  by commas)
         \\
         ,
     },

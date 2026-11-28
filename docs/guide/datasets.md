@@ -72,7 +72,7 @@ OC(=O)c1ccccc1O	salicylic_acid_again	4.0	5	1
 CCO	ethanol	1.0	8	0
 C[Hg]Cl	methylmercury	6.0	9	0
 zchem dataset: line 7 cannot be read
-zchem dedupe: 9 lines, 8 readable, 6 groups, 2 duplicates
+zchem dataset dedupe: 9 lines, 8 readable, 6 groups, 2 duplicates
 $ zchem dataset dedupe --key parent --policy aggregate --column 3 --agg mean dataset_messy.smi 2>&1
 CC(=O)Oc1ccccc1C(=O)O	aspirin	5
 CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen	5.5
@@ -81,7 +81,7 @@ OC(=O)c1ccccc1O	salicylic_acid	3.9
 CCO	ethanol	1
 C[Hg]Cl	methylmercury	6
 zchem dataset: line 7 cannot be read
-zchem dedupe: 9 lines, 8 readable, 6 groups, 2 duplicates, 0 groups dropped for disagreeing values, 0 for having no value
+zchem dataset dedupe: 9 lines, 8 readable, 6 groups, 2 duplicates, 0 groups dropped for disagreeing values, 0 for having no value
 ```
 
 `filter` keeps the lines that satisfy every condition: `--desc NAME=A:B`
@@ -104,7 +104,7 @@ OC(=O)c1ccccc1O	salicylic_acid	3.8
 OC(=O)c1ccccc1O	salicylic_acid_again	4.0
 CCO	ethanol	1.0
 zchem dataset: line 7 cannot be read
-zchem filter: kept 7 of 9 lines (1 unreadable)
+zchem dataset filter: kept 7 of 9 lines (1 unreadable)
 $ zchem dataset sort --column 3 --reverse dataset_messy.smi 2>/dev/null | head -3
 C[Hg]Cl	methylmercury	6.0
 CC(C)Cc1ccc(cc1)[C@H](C)C(=O)O	ibuprofen	5.5
