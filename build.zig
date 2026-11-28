@@ -89,6 +89,14 @@ fn addGuide(
         if (b.top_level_steps.get(name)) |top| run.step.dependOn(&top.step);
     }
     step.dependOn(&run.step);
+
+    // `zig build test-cli`: the command line tool's handling of its input
+    // and output files, exit statuses and messages (scripts/check_cli.py).
+    const cli_step = b.step("test-cli", "Check the command line tool's exit statuses and messages (scripts/check_cli.py)");
+    const cli_run = b.addSystemCommand(&.{ python, "scripts/check_cli.py", "--bin" });
+    cli_run.addDirectoryArg2(exe.getEmittedBinDirectory(), .{});
+    cli_run.setCwd(b.path("."));
+    cli_step.dependOn(&cli_run.step);
 }
 
 /// `-Dinchi=PATH`: InChI and InChIKey (`zchem.inchi`) through the IUPAC InChI

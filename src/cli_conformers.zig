@@ -8,6 +8,7 @@ const zchem = @import("zchem");
 
 const conformers = zchem.conformers;
 const parallel = zchem.parallel;
+const cli_common = @import("cli_common.zig");
 
 pub const usage_text =
     \\Usage:
@@ -200,7 +201,7 @@ const Input = struct {
         self.file = .stdin();
         if (!std.mem.eql(u8, path, "-")) {
             // `errdefer gpa.destroy(self)` frees `self` on this error too.
-            self.file = Io.Dir.cwd().openFile(init.io, path, .{}) catch |err|
+            self.file = cli_common.openInput(init.io, path) catch |err|
                 return a.fail("cannot open '{s}': {t}", .{ path, err });
             self.close_file = true;
         }
@@ -226,9 +227,14 @@ const Output = struct {
     io: Io,
     stdout: *Io.Writer,
 
-    fn open(init: std.process.Init, a: *Args, path: ?[]const u8, stdout: *Io.Writer) !Output {
+    /// `input` is the file being read, which `path` must not be.
+    fn open(init: std.process.Init, a: *Args, path: ?[]const u8, input: []const u8, stdout: *Io.Writer) !Output {
         var self: Output = .{ .gpa = init.gpa, .io = init.io, .stdout = stdout };
         if (path) |p| {
+            if (cli_common.sameFile(init.io, input, p)) {
+                try cli_common.reportSameFile(a.stderr, a.command, p);
+                return error.Usage;
+            }
             const file = Io.Dir.cwd().createFile(init.io, p, .{}) catch |err| return a.fail("cannot create '{s}': {t}", .{ p, err });
             self.file = file;
             self.buffer = try init.gpa.alloc(u8, 64 * 1024);
@@ -243,10 +249,22 @@ const Output = struct {
 
     fn close(self: *Output) !void {
         if (self.file) |f| {
+            self.file = null;
+            defer {
+                f.close(self.io);
+                self.gpa.free(self.buffer);
+            }
             try self.writer.interface.flush();
-            f.close(self.io);
-            self.gpa.free(self.buffer);
         }
+    }
+
+    /// `close` at the end of a command: a failure is reported and is a
+    /// failure of the command.
+    fn finish(self: *Output, a: *Args) Args.Error!void {
+        self.close() catch {
+            const err: anyerror = self.writer.err orelse error.WriteFailed;
+            return a.fail("cannot write the output: {t}", .{err});
+        };
     }
 };
 
@@ -299,9 +317,9 @@ fn clusterCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     defer input.close();
     var pool = try parallel.Pool.init(gpa, init.io, threads);
     defer pool.deinit();
-    var output = try Output.open(init, a, output_path, stdout);
+    var output = try Output.open(init, a, output_path, path, stdout);
     defer output.close() catch {};
-    var matrix_out = try Output.open(init, a, matrix_path, stdout);
+    var matrix_out = try Output.open(init, a, matrix_path, path, stdout);
     defer matrix_out.close() catch {};
 
     var reader = conformers.SetReader.init(gpa, &input.reader.interface);
@@ -383,6 +401,8 @@ fn clusterCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             try conformers.writeSdf(gpa, output.out(), set, .{ .name = named.name, .clusters = assigned, .order = order });
         }
     }
+    try output.finish(a);
+    try matrix_out.finish(a);
     return status;
 }
 
@@ -418,7 +438,7 @@ fn boltzmannCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const gpa = init.gpa;
     var input = try Input.open(init, a, path);
     defer input.close();
-    var output = try Output.open(init, a, output_path, stdout);
+    var output = try Output.open(init, a, output_path, path, stdout);
     defer output.close() catch {};
     var reader = conformers.SetReader.init(gpa, &input.reader.interface);
     defer reader.deinit();
@@ -469,6 +489,7 @@ fn boltzmannCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             try conformers.writeSdf(gpa, output.out(), set, .{ .name = named.name, .weights = full, .order = keep });
         }
     }
+    try output.finish(a);
     return status;
 }
 
@@ -539,7 +560,7 @@ fn torsionScanRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const gpa = init.gpa;
     var input = try Input.open(init, a, path);
     defer input.close();
-    var output = try Output.open(init, a, output_path, stdout);
+    var output = try Output.open(init, a, output_path, path, stdout);
     defer output.close() catch {};
     var reader = zchem.SdfReader.init(gpa, &input.reader.interface, .{ .remove_hs = false });
     defer reader.deinit();
@@ -597,6 +618,7 @@ fn torsionScanRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             }
         }
     }
+    try output.finish(a);
     return status;
 }
 
@@ -655,7 +677,7 @@ fn rotorSearchRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const path = input_path orelse return a.fail("missing input file", .{});
     var input = try Input.open(init, a, path);
     defer input.close();
-    var output = try Output.open(init, a, output_path, stdout);
+    var output = try Output.open(init, a, output_path, path, stdout);
     defer output.close() catch {};
     var status: u8 = 0;
     var number: usize = 0;
@@ -692,6 +714,7 @@ fn rotorSearchRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             else => return err,
         };
     }
+    try output.finish(a);
     return status;
 }
 
@@ -803,7 +826,7 @@ fn constrainCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const path = input_path orelse return a.fail("missing input file", .{});
     var input = try Input.open(init, a, path);
     defer input.close();
-    var output = try Output.open(init, a, output_path, stdout);
+    var output = try Output.open(init, a, output_path, path, stdout);
     defer output.close() catch {};
     var reader = zchem.SdfReader.init(gpa, &input.reader.interface, .{ .remove_hs = false });
     defer reader.deinit();
@@ -887,11 +910,11 @@ fn constrainCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             try writer.write(&record.mol, record.name, &.{});
         }
     }
+    try output.finish(a);
     return status;
 }
 
 test "Input.open reports a missing file and frees once" {
-    const cli_common = @import("cli_common.zig");
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var buffer: [256]u8 = undefined;

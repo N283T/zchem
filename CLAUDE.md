@@ -9,6 +9,7 @@ zig build
 zig build test --summary all
 zig build test --summary all -Dinchi=$HOME/ghq/github.com/IUPAC-InChI/InChI
 zig build test-c
+zig build test-cli
 zig build lib -Doptimize=ReleaseSafe && (cd python && uv run pytest)
 zig build test-wasm
 uv run --with ruff ruff check scripts && uv run --with ruff ruff format --check scripts
@@ -21,6 +22,13 @@ InChI library into the `zchem` module; without it `zchem.inchi` returns
 also installs `libinchi.a`, which `libzchem.a` needs; `zig build test-c
 -Dinchi=PATH` and the Python tests then run the InChI checks); the wasm
 module never has InChI.
+
+`zig build test` also runs the tests in `src/main.zig` and the `src/cli_*.zig`
+files (the `test` block at the end of `main.zig` imports them).
+`zig build test-cli` runs `scripts/check_cli.py` on the debug binary: exit
+statuses, messages and files around the command line tool's input and
+output (an output file that is an input file, closed standard output,
+broken pipes, unreadable inputs, option values out of range).
 
 Linux: `zig build test-bin -Dtarget=aarch64-linux-musl` installs the unit
 tests as `zig-out/bin/zchem-test` without running them (`-Dtest-filter=TEXT`

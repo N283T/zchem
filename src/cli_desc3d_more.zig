@@ -133,7 +133,7 @@ const Input = struct {
         self.file = .stdin();
         if (path) |p| {
             if (!std.mem.eql(u8, p, "-")) {
-                self.file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| {
+                self.file = @import("cli_common.zig").openInput(io, p) catch |err| {
                     try stderr.print("zchem {s}: cannot open '{s}': {s}\n", .{ name, p, @errorName(err) });
                     return false;
                 };
