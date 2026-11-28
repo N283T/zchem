@@ -136,6 +136,37 @@ CREATE FUNCTION try_mol_from_ctab(text) RETURNS mol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;
 CREATE FUNCTION qmol_from_smarts(text) RETURNS qmol
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 10;
+-- A component of the wwPDB Chemical Component Dictionary (or a file in its
+-- format): the text of one data block, or the chem_comp_atom and
+-- chem_comp_bond columns as arrays in the same row order (atoms named by
+-- atom_id; NULL charges and coordinates are missing values). Stereo comes
+-- from the ideal coordinates when every atom has them, else from the model
+-- ones, as in `zchem ccd`. Like every reader, they follow
+-- zchem.strict_input.
+CREATE FUNCTION mol_from_ccd(cif text) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
+CREATE FUNCTION try_mol_from_ccd(cif text) RETURNS mol
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 200;
+CREATE FUNCTION mol_from_ccd(
+        atom_id text[], type_symbol text[], charge integer[] DEFAULT NULL,
+        bond_atom_1 text[] DEFAULT NULL, bond_atom_2 text[] DEFAULT NULL,
+        value_order text[] DEFAULT NULL,
+        ideal_x float8[] DEFAULT NULL, ideal_y float8[] DEFAULT NULL, ideal_z float8[] DEFAULT NULL,
+        model_x float8[] DEFAULT NULL, model_y float8[] DEFAULT NULL, model_z float8[] DEFAULT NULL)
+    RETURNS mol
+    AS 'MODULE_PATHNAME', 'mol_from_ccd_columns' LANGUAGE C IMMUTABLE PARALLEL SAFE COST 200;
+CREATE FUNCTION try_mol_from_ccd(
+        atom_id text[], type_symbol text[], charge integer[] DEFAULT NULL,
+        bond_atom_1 text[] DEFAULT NULL, bond_atom_2 text[] DEFAULT NULL,
+        value_order text[] DEFAULT NULL,
+        ideal_x float8[] DEFAULT NULL, ideal_y float8[] DEFAULT NULL, ideal_z float8[] DEFAULT NULL,
+        model_x float8[] DEFAULT NULL, model_y float8[] DEFAULT NULL, model_z float8[] DEFAULT NULL)
+    RETURNS mol
+    AS 'MODULE_PATHNAME', 'try_mol_from_ccd_columns' LANGUAGE C IMMUTABLE PARALLEL SAFE COST 200;
+-- What reading accepted that zchem.strict_input = on refuses:
+-- over_valence, not_kekulized, aromatic_outside_ring. Empty when nothing.
+CREATE FUNCTION mol_warnings(mol) RETURNS text[]
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 10;
 
 CREATE FUNCTION mol_to_smiles(mol, canonical boolean DEFAULT true, isomeric boolean DEFAULT true) RETURNS text
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100;

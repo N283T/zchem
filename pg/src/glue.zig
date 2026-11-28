@@ -215,29 +215,164 @@ fn loadFailure(err: error{ Failed, OutOfMemory }) c_int {
     };
 }
 
-export fn zpg_mol_from_smiles(text: [*]const u8, len: usize, out: *Bytes) c_int {
+// Every reader takes `strict` (`zchem.strict_input`): without it, what
+// sanitization rejects is kept as written and marked on the atoms
+// (`ParseOptions.lenient`); syntax errors fail either way.
+
+export fn zpg_mol_from_smiles(text: [*]const u8, len: usize, strict: c_int, out: *Bytes) c_int {
     const a = scratch();
     var diag: zchem.Diagnostic = .{};
-    const mol = zchem.parseSmiles(a, text[0..len], .{ .diagnostic = &diag }) catch |err|
+    const mol = zchem.parseSmiles(a, text[0..len], .{ .diagnostic = &diag, .lenient = strict == 0 }) catch |err|
         return inputFailure(err, "SMILES", diag);
     return emitMol(&mol, out);
 }
 
 /// SMILES as RDKit writes them: see `smiles_parser.Dialect`.
-export fn zpg_mol_from_rdkit_smiles(text: [*]const u8, len: usize, out: *Bytes) c_int {
+export fn zpg_mol_from_rdkit_smiles(text: [*]const u8, len: usize, strict: c_int, out: *Bytes) c_int {
     const a = scratch();
     var diag: zchem.Diagnostic = .{};
-    const mol = zchem.parseSmiles(a, text[0..len], .{ .diagnostic = &diag, .smiles_dialect = .rdkit }) catch |err|
+    const mol = zchem.parseSmiles(a, text[0..len], .{ .diagnostic = &diag, .smiles_dialect = .rdkit, .lenient = strict == 0 }) catch |err|
         return inputFailure(err, "SMILES", diag);
     return emitMol(&mol, out);
 }
 
-export fn zpg_mol_from_ctab(text: [*]const u8, len: usize, out: *Bytes) c_int {
+export fn zpg_mol_from_ctab(text: [*]const u8, len: usize, strict: c_int, out: *Bytes) c_int {
     const a = scratch();
     var diag: zchem.Diagnostic = .{};
-    const mol = zchem.parseMolfile(a, text[0..len], .{ .diagnostic = &diag }) catch |err|
+    const mol = zchem.parseMolfile(a, text[0..len], .{ .diagnostic = &diag, .lenient = strict == 0 }) catch |err|
         return inputFailure(err, "Molfile", diag);
     return emitMol(&mol, out);
+}
+
+fn ccdFailure(err: anyerror, cdiag: zchem.ccd.Diagnostic, bdiag: zchem.builder.Diagnostic, names: ?[]const zchem.ccd.Atom) c_int {
+    if (err == error.OutOfMemory) return oom();
+    if (cdiag.message.len != 0) {
+        if (cdiag.value.len != 0) {
+            setError("invalid component: {s} '{s}'", .{ cdiag.message, cdiag.value });
+        } else if (cdiag.line) |line| {
+            setError("invalid component: {s} (line {d})", .{ cdiag.message, line });
+        } else {
+            setError("invalid component: {s}", .{cdiag.message});
+        }
+    } else if (bdiag.atom) |atom| {
+        const name = if (names) |n| n[atom].name else "";
+        setError("invalid component: {s} (atom {s})", .{ if (bdiag.message.len != 0) bdiag.message else @errorName(err), name });
+    } else if (bdiag.bond) |bond| {
+        setError("invalid component: {s} (bond {d})", .{ if (bdiag.message.len != 0) bdiag.message else @errorName(err), bond + 1 });
+    } else {
+        setError("invalid component: {s}", .{if (bdiag.message.len != 0) bdiag.message else @errorName(err)});
+    }
+    return status(.invalid_input);
+}
+
+fn emitComponent(a: Allocator, comp: *const zchem.ccd.Component, strict: c_int, out: *Bytes) c_int {
+    var bdiag: zchem.builder.Diagnostic = .{};
+    const mol = comp.toMol(a, .{ .lenient = strict == 0, .diagnostic = &bdiag }) catch |err|
+        return ccdFailure(err, .{}, bdiag, comp.atoms);
+    return emitMol(&mol, out);
+}
+
+/// One data block of a file in the wwPDB Chemical Component Dictionary
+/// format (`ccd.parseBlock`).
+export fn zpg_mol_from_ccd(text: [*]const u8, len: usize, strict: c_int, out: *Bytes) c_int {
+    const a = scratch();
+    var cdiag: zchem.ccd.Diagnostic = .{};
+    const comp = zchem.ccd.parseBlock(a, text[0..len], &cdiag) catch |err|
+        return ccdFailure(err, cdiag, .{}, null);
+    return emitComponent(a, &comp, strict, out);
+}
+
+/// A text column handed over from C: one pointer and length per row, a null
+/// pointer for SQL NULL.
+const TextColumn = extern struct {
+    ptr: [*]const ?[*]const u8,
+    lens: [*]const usize,
+};
+
+/// A number column: values, and whether each is present.
+fn NumberColumn(comptime T: type) type {
+    return extern struct {
+        values: [*]const T,
+        present: [*]const bool,
+    };
+}
+
+fn textColumn(a: Allocator, col: TextColumn, n: usize, what: []const u8) error{ Failed, OutOfMemory }![]const []const u8 {
+    const out = try a.alloc([]const u8, n);
+    for (out, 0..) |*o, i| {
+        const p = col.ptr[i] orelse {
+            setError("invalid component: {s} {d} is NULL", .{ what, i + 1 });
+            return error.Failed;
+        };
+        o.* = p[0..col.lens[i]];
+    }
+    return out;
+}
+
+fn columnFailure(err: error{ Failed, OutOfMemory }) c_int {
+    return switch (err) {
+        error.OutOfMemory => oom(),
+        error.Failed => status(.invalid_input),
+    };
+}
+
+fn numberColumn(comptime T: type, a: Allocator, col: ?*const NumberColumn(T), n: usize) Allocator.Error!?[]const ?T {
+    const c = col orelse return null;
+    const out = try a.alloc(?T, n);
+    for (out, 0..) |*o, i| o.* = if (c.present[i]) c.values[i] else null;
+    return out;
+}
+
+/// A component from its `chem_comp_atom` and `chem_comp_bond` columns
+/// (`ccd.fromColumns`). Atom columns have `n_atoms` rows, bond columns
+/// `n_bonds`; a null charge or coordinate column is absent.
+export fn zpg_mol_from_ccd_columns(
+    n_atoms: usize,
+    atom_id: TextColumn,
+    type_symbol: TextColumn,
+    charge: ?*const NumberColumn(i32),
+    ideal: ?*const [3]NumberColumn(f64),
+    model: ?*const [3]NumberColumn(f64),
+    n_bonds: usize,
+    bond_atom_1: TextColumn,
+    bond_atom_2: TextColumn,
+    value_order: TextColumn,
+    strict: c_int,
+    out: *Bytes,
+) c_int {
+    const a = scratch();
+    const Coords = ?[3][]const ?f64;
+    const coords = struct {
+        fn get(al: Allocator, set: ?*const [3]NumberColumn(f64), n: usize) Allocator.Error!Coords {
+            const s3 = set orelse return null;
+            var xyz: [3][]const ?f64 = undefined;
+            for (&xyz, s3) |*dst, *c| dst.* = (try numberColumn(f64, al, c, n)).?;
+            return xyz;
+        }
+    }.get;
+    const cols: zchem.ccd.Columns = .{
+        .atom_id = textColumn(a, atom_id, n_atoms, "atom_id") catch |err| return columnFailure(err),
+        .type_symbol = textColumn(a, type_symbol, n_atoms, "type_symbol") catch |err| return columnFailure(err),
+        .charge = numberColumn(i32, a, charge, n_atoms) catch return oom(),
+        .ideal = coords(a, ideal, n_atoms) catch return oom(),
+        .model = coords(a, model, n_atoms) catch return oom(),
+        .bond_atom_1 = textColumn(a, bond_atom_1, n_bonds, "bond_atom_1") catch |err| return columnFailure(err),
+        .bond_atom_2 = textColumn(a, bond_atom_2, n_bonds, "bond_atom_2") catch |err| return columnFailure(err),
+        .value_order = textColumn(a, value_order, n_bonds, "value_order") catch |err| return columnFailure(err),
+    };
+    var cdiag: zchem.ccd.Diagnostic = .{};
+    const comp = zchem.ccd.fromColumns(a, cols, &cdiag) catch |err|
+        return ccdFailure(err, cdiag, .{}, null);
+    return emitComponent(a, &comp, strict, out);
+}
+
+/// What lenient reading accepted (`mol.AtomWarnings`), as bits: 1 over
+/// valence, 2 not kekulized, 4 aromatic outside a ring.
+export fn zpg_mol_warnings(ptr: [*]const u8, len: usize, out: *u32) c_int {
+    const a = scratch();
+    const mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    out.* = @as(u8, @bitCast(mol.warnings()));
+    return status(.ok);
 }
 
 /// What of a molecule its text form carries beyond plain SMILES.

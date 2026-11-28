@@ -210,3 +210,19 @@ test "InChI is optional" {
     }
     // endregion
 }
+
+test "lenient reading keeps what sanitization rejects" {
+    const allocator = std.testing.allocator;
+
+    // region: lenient
+    // Five bonds on a carbon: refused by default, kept with .lenient.
+    try std.testing.expectError(error.InvalidValence, zchem.parseSmiles(allocator, "CC(C)(C)(C)C", .{}));
+    var mol = try zchem.parseSmiles(allocator, "CC(C)(C)(C)C", .{ .lenient = true });
+    defer mol.deinit();
+
+    const warnings = mol.warnings(); // every atom's marks together
+    try std.testing.expect(warnings.over_valence);
+    try std.testing.expect(mol.atoms.items[1].warnings.over_valence);
+    try std.testing.expect(!mol.atoms.items[0].warnings.any());
+    // endregion
+}

@@ -310,7 +310,9 @@ and excerpts); read the diff afterwards.
   in `src/cli_build.zig` (`brics-build`, `molzip`, `enumerate`)
 - `scripts/compare_build.py` — differential test of those three against RDKit
 - `src/ccd.zig` — components in the wwPDB Chemical Component Dictionary
-  format (minimal CIF reading, `Component.toMol`)
+  format (minimal CIF reading, `Component.toMol`; `fromColumns` builds one
+  from the atom and bond columns a database holds, `parseBlock` goes
+  through it)
 - `src/inchi.zig` — InChI, InChIKey and InChI to molecule through the IUPAC
   library (`fromMol`, `keyFromInchi`, `toMol`; `available` is false without
   `-Dinchi`), after RDKit's `External/INCHI-API/inchi.cpp`: stereo as 0D
@@ -393,10 +395,18 @@ and excerpts); read the diff afterwards.
   client, browsers and Node `worker_threads`) run embedding and the like off
   the main thread
 - `pg/` — PostgreSQL extension (`mol`, `qmol`, `bfp` types, substructure and
-  similarity operators, GiST indexes); see `pg/README.md`. `pg/src/zchem_pg.c`
+  similarity operators, GiST indexes); see `pg/README.md`. Input is lenient
+  by default (`zchem.strict_input`, `mol_warnings`); `mol_from_ccd` builds
+  CCD components from a block or from table columns. `pg/src/zchem_pg.c`
   is the only code that calls the server, `pg/src/glue.zig` the only code it
   calls
-- `src/sanitize.zig` — clean-up and the sanitization pipeline
+- `src/sanitize.zig` — clean-up and the sanitization pipeline;
+  `Options.lenient` (`ParseOptions.lenient` and the other readers' options,
+  `--lenient` on the line commands and `ccd`) keeps what the checks reject
+  (over valence, no Kekule structure per aromatic system, aromatic outside a
+  ring) and marks it in `Atom.warnings` (`Mol.warnings()`, serialized in
+  spare atom bits). A molecule strict sanitization accepts must come out
+  byte-identical, with no warnings
 - `src/query.zig` — `Query`: query graph with atom/bond expression trees,
   matching order, and `fromMol` (molecule used as a pattern)
 - `src/smarts.zig` — SMARTS reader (RDKit's dialect)

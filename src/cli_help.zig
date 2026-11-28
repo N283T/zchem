@@ -68,6 +68,7 @@ pub fn find(name: []const u8) ?*const Entry {
 pub const Common = struct {
     dialect: bool = true,
     threads: bool = false,
+    lenient: bool = false,
     output: bool = false,
 };
 
@@ -79,10 +80,13 @@ pub fn writeCommand(out: *Io.Writer, entry: *const Entry, common: Common) Io.Wri
     while (lines.next()) |line| try out.print("  {s}\n", .{line});
     try out.writeAll("\n");
     if (entry.text) |text| try out.writeAll(text) else try out.print("{s}\n", .{entry.summary});
-    if (common.dialect or common.threads or common.output) {
+    if (common.dialect or common.threads or common.lenient or common.output) {
         try out.writeAll("\nCommon options (see zchem --help):\n");
         if (common.dialect) try out.writeAll("  --smiles-dialect D  opensmiles (default) or rdkit\n");
         if (common.threads) try out.writeAll("  --threads N         Process lines on N threads (0: one per CPU; default 1)\n");
+        if (common.lenient) try out.writeAll("  --lenient           Keep molecules sanitization rejects (over valence,\n" ++
+            "                      no Kekule structure, aromatic outside a ring) as\n" ++
+            "                      written instead of reporting them\n");
         if (common.output) try out.writeAll("  -o, --output FILE   Write to FILE instead of standard output\n");
     }
 }
@@ -333,7 +337,7 @@ pub const commands = [_]Entry{
         \\                  or best (default: ideal, else model, else none)
         \\  --keep-invalid  Write a component that fails the valence checks as
         \\                  its bare graph (no aromaticity, no stereo) instead
-        \\                  of an empty SMILES
+        \\                  of an empty SMILES; --lenient (below) keeps both
         \\  --no-isomeric, --no-canonical   As for canon
         \\
         \\The input is CIF text. Decompress a .gz file first:

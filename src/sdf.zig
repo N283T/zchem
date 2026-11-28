@@ -87,6 +87,7 @@ pub const ReadOptions = struct {
     /// See `molfile.ParseOptions`.
     sanitize: bool = true,
     remove_hs: bool = true,
+    lenient: bool = false,
 };
 
 /// Reads an SD file record by record.
@@ -176,6 +177,7 @@ pub const Reader = struct {
         try molfile.perceiveWithFeatures(self.allocator, &raw, .{
             .sanitize = self.options.sanitize,
             .remove_hs = self.options.remove_hs,
+            .lenient = self.options.lenient,
             .diagnostic = &self.diagnostic,
         });
 

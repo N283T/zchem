@@ -27,8 +27,9 @@
 //! u32   number of bonds
 //! atoms, 9 bytes each:
 //!   u8 atomic number, i8 formal charge, u16 isotope, u8 explicit hydrogens,
-//!   u8 bits (1 no implicit, 2 aromatic, 4|8 chiral tag), u8 radical
-//!   electrons, i8 explicit valence, i8 implicit hydrogens
+//!   u8 bits (1 no implicit, 2 aromatic, 4|8 chiral tag, 16|32|64
+//!   warnings: over valence, not kekulized, aromatic outside a ring), u8
+//!   radical electrons, i8 explicit valence, i8 implicit hydrogens
 //! bonds:
 //!   idx begin, idx end,
 //!   u16 bits (0-3 order, 4 aromatic, 5-6 direction, 7-8 stereo),
@@ -54,7 +55,9 @@
 //! flag are rejected by older readers (an unknown flag) instead of being
 //! misread. Flag 64 (atropisomers) was added the same way: molecules
 //! without atropisomer marks serialize to the same bytes as before, and so
-//! was flag 128 (non-tetrahedral stereo).
+//! was flag 128 (non-tetrahedral stereo). The warning bits of an atom
+//! (`mol.AtomWarnings`, from lenient sanitization) came later still: they
+//! are 0 for a molecule a strict sanitization accepts.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -85,7 +88,10 @@ const AtomBits = packed struct(u8) {
     no_implicit: bool,
     is_aromatic: bool,
     chiral_tag: u2,
-    _reserved: u4 = 0,
+    over_valence: bool = false,
+    not_kekulized: bool = false,
+    aromatic_outside_ring: bool = false,
+    _reserved: u1 = 0,
 };
 
 const BondBits = packed struct(u16) {
@@ -177,6 +183,9 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
             .no_implicit = a.no_implicit,
             .is_aromatic = a.is_aromatic,
             .chiral_tag = @backingInt(a.chiral_tag),
+            .over_valence = a.warnings.over_valence,
+            .not_kekulized = a.warnings.not_kekulized,
+            .aromatic_outside_ring = a.warnings.aromatic_outside_ring,
         }));
         w.byte(a.radical_electrons);
         w.byte(@bitCast(a.explicit_valence));
@@ -326,6 +335,11 @@ pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
             .radical_electrons = raw[6],
             .explicit_valence = @bitCast(raw[7]),
             .implicit_hs = @bitCast(raw[8]),
+            .warnings = .{
+                .over_valence = bits.over_valence,
+                .not_kekulized = bits.not_kekulized,
+                .aromatic_outside_ring = bits.aromatic_outside_ring,
+            },
         });
         mol.adjacency.appendAssumeCapacity(.empty);
     }

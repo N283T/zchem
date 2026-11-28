@@ -567,3 +567,135 @@ test "ring polyols: every stereoisomer keeps its own canonical form" {
         try testing.expectEqual(e[1], seen.count());
     }
 }
+
+fn lenientCanon(smiles: []const u8, warnings: ?*zchem.mol.AtomWarnings) ![]u8 {
+    var m = try zchem.parseSmiles(testing.allocator, smiles, .{ .lenient = true });
+    defer m.deinit();
+    if (warnings) |w| w.* = m.warnings();
+    return zchem.writeSmiles(testing.allocator, &m, .{});
+}
+
+test "lenient reading keeps what strict reading rejects" {
+    const cases = [_]struct { []const u8, []const u8, zchem.mol.AtomWarnings }{
+        // Five bonds on a carbon: as written, without hydrogens.
+        .{ "CC(C)(C)(C)C", "CC(C)(C)(C)C", .{ .over_valence = true } },
+        .{ "FN(F)(F)(F)F", "FN(F)(F)(F)F", .{ .over_valence = true } },
+        // No Kekule structure: left aromatic.
+        .{ "c1cccc1", "c1cccc1", .{ .not_kekulized = true } },
+        .{ "c1ccnc1", "c1ccnc1", .{ .not_kekulized = true } },
+        // Only the broken system stays as written; the benzene, here in its
+        // Kekule form, is perceived as usual.
+        .{ "C1=CC=CC=C1c1ccnc1", "c1cc(cn1)-c1ccccc1", .{ .not_kekulized = true } },
+        // Aromatic outside a ring: aliphatic.
+        .{ "cc", "CC", .{ .aromatic_outside_ring = true } },
+        .{ "c1ccccc1o", "Oc1ccccc1", .{ .aromatic_outside_ring = true } },
+        .{ "c1ccccc1c1CC1", "c1ccc(cc1)C1CC1", .{ .aromatic_outside_ring = true } },
+        // Both at once.
+        .{ "C(C)(C)(C)(C)c1cccc1", "CC(C)(C)(C)c1cccc1", .{ .over_valence = true, .not_kekulized = true } },
+        // The other systems keep their hydrogens.
+        .{ "C1=CNC=C1.c1cccc1", "c1cc[nH]c1.c1cccc1", .{ .not_kekulized = true } },
+        .{ "c1cc[nH]c1.c1cccc1", "c1cc[nH]c1.c1cccc1", .{ .not_kekulized = true } },
+    };
+    for (cases) |case| {
+        if (zchem.parseSmiles(testing.allocator, case[0], .{})) |strict| {
+            var m = strict;
+            m.deinit();
+            std.debug.print("strict reading accepts {s}\n", .{case[0]});
+            return error.TestUnexpectedResult;
+        } else |_| {}
+        var w: zchem.mol.AtomWarnings = .{};
+        const got = try lenientCanon(case[0], &w);
+        defer testing.allocator.free(got);
+        testing.expectEqualStrings(case[1], got) catch |err| {
+            std.debug.print("input: {s}\n", .{case[0]});
+            return err;
+        };
+        try testing.expectEqual(case[2], w);
+        // The output reads back, leniently, as the same molecule.
+        var again_w: zchem.mol.AtomWarnings = .{};
+        const again = try lenientCanon(got, &again_w);
+        defer testing.allocator.free(again);
+        try testing.expectEqualStrings(got, again);
+        try testing.expectEqual(if (case[2].aromatic_outside_ring) zchem.mol.AtomWarnings{} else case[2], again_w);
+    }
+}
+
+test "lenient reading marks the atoms it accepted" {
+    var m = try zchem.parseSmiles(testing.allocator, "OC(C)(C)(C)(C)c1ccccc1-c1cccc1", .{ .lenient = true });
+    defer m.deinit();
+    for (m.atoms.items, 0..) |a, i| {
+        try testing.expectEqual(i == 1, a.warnings.over_valence);
+        try testing.expectEqual(i >= 12, a.warnings.not_kekulized);
+        try testing.expectEqual(i >= 6, a.is_aromatic);
+    }
+    // The cyclopentadienyl carbons keep a hydrogen each, as written.
+    try testing.expectEqual(@as(u8, 0), m.atoms.items[12].totalHs());
+    try testing.expectEqual(@as(u8, 1), m.atoms.items[13].totalHs());
+}
+
+test "lenient reading changes nothing a strict one accepts" {
+    const inputs = [_][]const u8{
+        "CCO",              "c1ccccc1O",   "C[C@H](N)C(=O)O",
+        "c1ccc2[nH]ccc2c1", "CN(=O)=O",    "[OH2][Ca+2]",
+        "C/C=C/C",          "[Fe]1(C=C1)", "c1cc[n+](cc1)[O-]",
+        "O=C1C=CC(=O)C=C1", "C1=CC=CC=C1", "[CH3][CH2]",
+    };
+    for (inputs) |smi| {
+        var strict = try zchem.parseSmiles(testing.allocator, smi, .{});
+        defer strict.deinit();
+        var lenient = try zchem.parseSmiles(testing.allocator, smi, .{ .lenient = true });
+        defer lenient.deinit();
+        try testing.expect(!lenient.warnings().any());
+        const a = try zchem.serialize.write(testing.allocator, &strict);
+        defer testing.allocator.free(a);
+        const b = try zchem.serialize.write(testing.allocator, &lenient);
+        defer testing.allocator.free(b);
+        try testing.expectEqualSlices(u8, a, b);
+    }
+}
+
+test "lenient molecules do not depend on the atom order" {
+    const groups = [_][]const []const u8{
+        &.{ "c1ccccc1-c1cccc1", "c1cccc1-c1ccccc1", "c1ccc(cc1)-c1cccc1", "C1=CC=CC=C1c1cccc1", "c1ccccc1c1cccc1" },
+        &.{ "C1=CNC=C1.c1cccc1", "c1cccc1.c1cc[nH]c1" },
+        &.{ "c1ccccc1c1CC1", "c1ccccc1-c1CC1", "C1CC1c1ccccc1" },
+        &.{ "CC(C)(C)(C)C", "C(C)(C)(C)(C)C", "C(C(C)(C)(C)C)" },
+        &.{ "c1ccnc1CC(C)(C)(C)(C)", "C(C)(C)(C)(C)Cc1nccc1", "C(C(C)(C)(C)C)c1cccn1" },
+    };
+    for (groups) |inputs| {
+        const first = try lenientCanon(inputs[0], null);
+        defer testing.allocator.free(first);
+        for (inputs[1..]) |smi| {
+            const got = try lenientCanon(smi, null);
+            defer testing.allocator.free(got);
+            testing.expectEqualStrings(first, got) catch |err| {
+                std.debug.print("inputs: {s} vs {s}\n", .{ inputs[0], smi });
+                return err;
+            };
+        }
+    }
+}
+
+test "a link between rings does not join their aromatic systems" {
+    for ([_][]const u8{ "c1ccccc1c1cccc1", "c1ccccc1-c1cccc1", "c1cccc1c1ccccc1" }) |smi| {
+        var m = try zchem.parseSmiles(testing.allocator, smi, .{ .lenient = true });
+        defer m.deinit();
+        var n: usize = 0;
+        for (m.atoms.items) |a| n += @intFromBool(a.warnings.not_kekulized);
+        testing.expectEqual(@as(usize, 5), n) catch |err| {
+            std.debug.print("input: {s}\n", .{smi});
+            return err;
+        };
+    }
+}
+
+test "atom warnings survive serialization" {
+    var m = try zchem.parseSmiles(testing.allocator, "CC(C)(C)(C)(C)c1cccc1", .{ .lenient = true });
+    defer m.deinit();
+    const bytes = try zchem.serialize.write(testing.allocator, &m);
+    defer testing.allocator.free(bytes);
+    var back = try zchem.serialize.read(testing.allocator, bytes);
+    defer back.deinit();
+    for (m.atoms.items, back.atoms.items) |a, b| try testing.expectEqual(a.warnings, b.warnings);
+    try testing.expect(back.warnings().over_valence and back.warnings().not_kekulized);
+}

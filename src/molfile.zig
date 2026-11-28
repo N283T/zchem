@@ -1093,6 +1093,8 @@ pub const ParseOptions = struct {
     sanitize: bool = true,
     /// Fold ordinary explicit hydrogen atoms into hydrogen counts.
     remove_hs: bool = true,
+    /// See `sanitize.Options.lenient`.
+    lenient: bool = false,
     diagnostic: ?*Diagnostic = null,
 };
 
@@ -1105,6 +1107,7 @@ pub fn perceive(allocator: Allocator, raw: *Raw, options: ParseOptions) sanitize
     var message: []const u8 = "";
     builder.perceive(allocator, &raw.mol, .{
         .remove_hs = options.remove_hs,
+        .lenient = options.lenient,
         .wedges = raw.wedges,
         .atom = &atom,
         .message = &message,
@@ -1127,6 +1130,7 @@ pub fn perceiveWithFeatures(allocator: Allocator, raw: *Raw, options: ParseOptio
     var message: []const u8 = "";
     builder.perceive(allocator, &raw.mol, .{
         .remove_hs = options.remove_hs,
+        .lenient = options.lenient,
         .wedges = raw.wedges,
         .origin = origin,
         .atom = &atom,

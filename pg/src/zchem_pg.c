@@ -63,12 +63,41 @@ enum
 extern void zpg_error(ZBytes *out);
 extern void zpg_version(ZBytes *out);
 extern size_t zpg_signature_bytes(void);
-extern int	zpg_mol_from_smiles(const char *text, size_t len, ZBytes *out);
-extern int	zpg_mol_from_rdkit_smiles(const char *text, size_t len, ZBytes *out);
+extern int	zpg_mol_from_smiles(const char *text, size_t len, int strict, ZBytes *out);
+extern int	zpg_mol_from_rdkit_smiles(const char *text, size_t len, int strict, ZBytes *out);
+extern int	zpg_mol_from_ccd(const char *text, size_t len, int strict, ZBytes *out);
+extern int	zpg_mol_warnings(const uint8 *mol, size_t len, uint32 *out);
 extern int	zpg_mol_fragments(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_tautomers(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_cip(const uint8 *mol, size_t len, ZBytes *out);
-extern int	zpg_mol_from_ctab(const char *text, size_t len, ZBytes *out);
+extern int	zpg_mol_from_ctab(const char *text, size_t len, int strict, ZBytes *out);
+
+/* Columns of a component's atom and bond tables (glue.zig's TextColumn and
+ * NumberColumn): one entry per row, NULL text or present = false for SQL
+ * NULL. */
+typedef struct ZTextColumn
+{
+	const char **ptr;
+	const size_t *lens;
+} ZTextColumn;
+
+typedef struct ZIntColumn
+{
+	const int32 *values;
+	const bool *present;
+} ZIntColumn;
+
+typedef struct ZFloatColumn
+{
+	const double *values;
+	const bool *present;
+} ZFloatColumn;
+
+extern int	zpg_mol_from_ccd_columns(size_t n_atoms, ZTextColumn atom_id, ZTextColumn type_symbol,
+									 const ZIntColumn *charge, const ZFloatColumn *ideal,
+									 const ZFloatColumn *model, size_t n_bonds,
+									 ZTextColumn bond_atom_1, ZTextColumn bond_atom_2,
+									 ZTextColumn value_order, int strict, ZBytes *out);
 extern int	zpg_mol_to_smiles(const uint8 *mol, size_t len, int canonical, int isomeric, int cx, ZBytes *out);
 extern int	zpg_reaction_check(const char *text, size_t len, uint32 *n_reactants);
 extern int	zpg_react(const char *text, size_t text_len, const uint8 *a, size_t a_len,
@@ -107,6 +136,7 @@ zpg_interrupt_pending(void)
 /* --- settings ----------------------------------------------------------- */
 
 static bool zchem_do_chiral_sss = false;
+static bool zchem_strict_input = false;
 static double zchem_tanimoto_threshold = 0.5;
 static double zchem_dice_threshold = 0.5;
 
@@ -119,6 +149,13 @@ _PG_init(void)
 							 "Substructure search takes the stereochemistry of the pattern into account.",
 							 NULL,
 							 &zchem_do_chiral_sss,
+							 false,
+							 PGC_USERSET, 0, NULL, NULL, NULL);
+	DefineCustomBoolVariable("zchem.strict_input",
+							 "Molecules that fail the valence and aromaticity checks are refused.",
+							 "Off: they are kept as written and their atoms marked (mol_warnings). "
+							 "Syntax errors are refused either way.",
+							 &zchem_strict_input,
 							 false,
 							 PGC_USERSET, 0, NULL, NULL, NULL);
 	DefineCustomRealVariable("zchem.tanimoto_threshold",
@@ -244,7 +281,7 @@ to_cstring(ZBytes bytes)
 
 /* --- mol: input and output ---------------------------------------------- */
 
-typedef int (*MolReader) (const char *text, size_t len, ZBytes *out);
+typedef int (*MolReader) (const char *text, size_t len, int strict, ZBytes *out);
 
 /*
  * Reads a molecule. Text that is not a valid molecule is a soft error when
@@ -256,7 +293,7 @@ read_mol(FunctionCallInfo fcinfo, MolReader reader, const char *text, size_t len
 		 bool null_on_invalid, Datum *result)
 {
 	ZBytes		out;
-	int			status = reader(text, len, &out);
+	int			status = reader(text, len, zchem_strict_input, &out);
 
 	if (status == ZPG_INVALID_INPUT)
 	{
@@ -389,6 +426,268 @@ try_mol_from_ctab(PG_FUNCTION_ARGS)
 	if (!read_mol(fcinfo, zpg_mol_from_ctab, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), true, &result))
 		PG_RETURN_NULL();
 	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(mol_from_ccd);
+Datum
+mol_from_ccd(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_ccd, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), false, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+PG_FUNCTION_INFO_V1(try_mol_from_ccd);
+Datum
+try_mol_from_ccd(PG_FUNCTION_ARGS)
+{
+	text	   *input = PG_GETARG_TEXT_PP(0);
+	Datum		result;
+
+	if (!read_mol(fcinfo, zpg_mol_from_ccd, VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), true, &result))
+		PG_RETURN_NULL();
+	PG_RETURN_DATUM(result);
+}
+
+/*
+ * A column argument of mol_from_ccd_columns. A NULL argument is an absent
+ * column (n = -1); otherwise the array is flattened, and its length must be
+ * `expected` when that is not -1.
+ */
+static int
+column_arg(FunctionCallInfo fcinfo, int arg, Oid type, const char *name, int expected,
+		   const char *against, Datum **values, bool **nulls)
+{
+	ArrayType  *arr;
+	int			n;
+
+	if (PG_ARGISNULL(arg))
+	{
+		*values = NULL;
+		*nulls = NULL;
+		return -1;
+	}
+	arr = PG_GETARG_ARRAYTYPE_P(arg);
+	if (ARR_ELEMTYPE(arr) != type)
+		ereport(ERROR, (errcode(ERRCODE_DATATYPE_MISMATCH),
+						errmsg("%s has the wrong element type", name)));
+	deconstruct_array_builtin(arr, type, values, nulls, &n);
+	if (expected >= 0 && n != expected)
+		ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+						errmsg("%s has %d entries and %s %d", name, n, against, expected)));
+	return n;
+}
+
+static ZTextColumn
+text_column(Datum *values, bool *nulls, int n)
+{
+	ZTextColumn col;
+	const char **ptr = palloc0(sizeof(char *) * Max(n, 1));
+	size_t	   *lens = palloc0(sizeof(size_t) * Max(n, 1));
+
+	for (int i = 0; i < n; i++)
+	{
+		if (nulls[i])
+			continue;
+		ptr[i] = VARDATA_ANY(DatumGetPointer(values[i]));
+		lens[i] = VARSIZE_ANY_EXHDR(DatumGetPointer(values[i]));
+	}
+	col.ptr = ptr;
+	col.lens = lens;
+	return col;
+}
+
+static ZFloatColumn
+float_column(Datum *values, bool *nulls, int n)
+{
+	ZFloatColumn col;
+	double	   *v = palloc0(sizeof(double) * Max(n, 1));
+	bool	   *present = palloc0(sizeof(bool) * Max(n, 1));
+
+	for (int i = 0; i < n; i++)
+	{
+		present[i] = !nulls[i];
+		if (!nulls[i])
+			v[i] = DatumGetFloat8(values[i]);
+	}
+	col.values = v;
+	col.present = present;
+	return col;
+}
+
+/*
+ * Reads a set of three coordinate columns starting at argument `arg`: all
+ * three, or none.
+ */
+static bool
+coord_columns(FunctionCallInfo fcinfo, int arg, const char *names[3], int n_atoms, ZFloatColumn out[3])
+{
+	int			given = 0;
+
+	for (int k = 0; k < 3; k++)
+		given += !PG_ARGISNULL(arg + k);
+	if (given == 0)
+		return false;
+	if (given != 3)
+		ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+						errmsg("%s, %s and %s go together", names[0], names[1], names[2])));
+	for (int k = 0; k < 3; k++)
+	{
+		Datum	   *values;
+		bool	   *nulls;
+
+		column_arg(fcinfo, arg + k, FLOAT8OID, names[k], n_atoms, "atom_id", &values, &nulls);
+		out[k] = float_column(values, nulls, n_atoms);
+	}
+	return true;
+}
+
+/*
+ * mol_from_ccd(atom_id, type_symbol, charge, bond_atom_1, bond_atom_2,
+ * value_order, ideal_x, ideal_y, ideal_z, model_x, model_y, model_z): a
+ * component from its chem_comp_atom and chem_comp_bond columns. Not
+ * STRICT: only atom_id and type_symbol are required.
+ */
+static Datum
+ccd_columns(FunctionCallInfo fcinfo, bool null_on_invalid)
+{
+	static const char *ideal_names[3] = {"ideal_x", "ideal_y", "ideal_z"};
+	static const char *model_names[3] = {"model_x", "model_y", "model_z"};
+	Datum	   *values;
+	bool	   *nulls;
+	int			n_atoms;
+	int			n_bonds;
+	ZTextColumn atom_id,
+				type_symbol,
+				bond_atom_1,
+				bond_atom_2,
+				value_order;
+	ZIntColumn	charge;
+	bool		has_charge = false;
+	ZFloatColumn ideal[3],
+				model[3];
+	bool		has_ideal,
+				has_model;
+	ZBytes		out;
+	int			status;
+
+	if (PG_ARGISNULL(0) || PG_ARGISNULL(1))
+		PG_RETURN_NULL();
+	n_atoms = column_arg(fcinfo, 0, TEXTOID, "atom_id", -1, NULL, &values, &nulls);
+	atom_id = text_column(values, nulls, n_atoms);
+	column_arg(fcinfo, 1, TEXTOID, "type_symbol", n_atoms, "atom_id", &values, &nulls);
+	type_symbol = text_column(values, nulls, n_atoms);
+	if (column_arg(fcinfo, 2, INT4OID, "charge", n_atoms, "atom_id", &values, &nulls) >= 0)
+	{
+		int32	   *v = palloc0(sizeof(int32) * Max(n_atoms, 1));
+		bool	   *present = palloc0(sizeof(bool) * Max(n_atoms, 1));
+
+		for (int i = 0; i < n_atoms; i++)
+		{
+			present[i] = !nulls[i];
+			if (!nulls[i])
+				v[i] = DatumGetInt32(values[i]);
+		}
+		charge.values = v;
+		charge.present = present;
+		has_charge = true;
+	}
+	/*
+	 * No bond columns: no bonds. A row with all three bond columns NULL is
+	 * no bond either: array_agg over a left join gives one for a component
+	 * without bonds.
+	 */
+	{
+		Datum	   *bv[3];
+		bool	   *bn[3];
+		static const char *bond_names[3] = {"bond_atom_1", "bond_atom_2", "value_order"};
+		int			n = column_arg(fcinfo, 3, TEXTOID, bond_names[0], -1, NULL, &bv[0], &bn[0]);
+		int			kept = 0;
+
+		for (int k = 1; k < 3; k++)
+		{
+			if (column_arg(fcinfo, 3 + k, TEXTOID, bond_names[k], Max(n, 0), bond_names[0], &bv[k], &bn[k]) < 0 && n > 0)
+				ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+								errmsg("%s is missing", bond_names[k])));
+		}
+		if (n < 0)
+			n = 0;
+		for (int i = 0; i < n; i++)
+		{
+			if (bn[0][i] && bn[1][i] && bn[2][i])
+				continue;
+			for (int k = 0; k < 3; k++)
+			{
+				bv[k][kept] = bv[k][i];
+				bn[k][kept] = bn[k][i];
+			}
+			kept++;
+		}
+		n_bonds = kept;
+		bond_atom_1 = text_column(bv[0], bn[0], n_bonds);
+		bond_atom_2 = text_column(bv[1], bn[1], n_bonds);
+		value_order = text_column(bv[2], bn[2], n_bonds);
+	}
+	has_ideal = coord_columns(fcinfo, 6, ideal_names, n_atoms, ideal);
+	has_model = coord_columns(fcinfo, 9, model_names, n_atoms, model);
+
+	status = zpg_mol_from_ccd_columns(n_atoms, atom_id, type_symbol,
+									  has_charge ? &charge : NULL,
+									  has_ideal ? ideal : NULL,
+									  has_model ? model : NULL,
+									  n_bonds, bond_atom_1, bond_atom_2, value_order,
+									  zchem_strict_input, &out);
+	if (status == ZPG_INVALID_INPUT)
+	{
+		ZBytes		msg;
+
+		if (null_on_invalid)
+			PG_RETURN_NULL();
+		zpg_error(&msg);
+		ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+						errmsg("%.*s", (int) msg.len, (const char *) msg.ptr)));
+	}
+	if (status != ZPG_OK)
+		zpg_raise(status);
+	PG_RETURN_POINTER(to_varlena(out));
+}
+
+PG_FUNCTION_INFO_V1(mol_from_ccd_columns);
+Datum
+mol_from_ccd_columns(PG_FUNCTION_ARGS)
+{
+	return ccd_columns(fcinfo, false);
+}
+
+PG_FUNCTION_INFO_V1(try_mol_from_ccd_columns);
+Datum
+try_mol_from_ccd_columns(PG_FUNCTION_ARGS)
+{
+	return ccd_columns(fcinfo, true);
+}
+
+/* Bits of zpg_mol_warnings, in order. */
+static const char *const warning_names[] = {"over_valence", "not_kekulized", "aromatic_outside_ring"};
+
+PG_FUNCTION_INFO_V1(mol_warnings);
+Datum
+mol_warnings(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	uint32		bits;
+	Datum		values[lengthof(warning_names)];
+	int			n = 0;
+
+	ZPG_CHECK(zpg_mol_warnings(V_DATA(mol), V_LEN(mol), &bits));
+	for (int i = 0; i < (int) lengthof(warning_names); i++)
+	{
+		if (bits & (1u << i))
+			values[n++] = CStringGetTextDatum(warning_names[i]);
+	}
+	PG_RETURN_ARRAYTYPE_P(construct_array_builtin(values, n, TEXTOID));
 }
 
 PG_FUNCTION_INFO_V1(mol_to_smiles);
@@ -585,7 +884,7 @@ is_valid_smiles(PG_FUNCTION_ARGS)
 {
 	text	   *input = PG_GETARG_TEXT_PP(0);
 	ZBytes		out;
-	int			status = zpg_mol_from_smiles(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), &out);
+	int			status = zpg_mol_from_smiles(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), zchem_strict_input, &out);
 
 	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
 		zpg_raise(status);
@@ -598,7 +897,7 @@ is_valid_ctab(PG_FUNCTION_ARGS)
 {
 	text	   *input = PG_GETARG_TEXT_PP(0);
 	ZBytes		out;
-	int			status = zpg_mol_from_ctab(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), &out);
+	int			status = zpg_mol_from_ctab(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), zchem_strict_input, &out);
 
 	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
 		zpg_raise(status);

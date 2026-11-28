@@ -54,6 +54,73 @@ returns NULL, and `pg_input_is_valid(text, 'mol')` works as for built-in
 types. The same goes for Molfiles (`mol_from_ctab`, `try_mol_from_ctab`,
 `mol_to_ctab`).
 
+### Molecules that fail sanitization
+
+A database should hold every record of its source, so by default what the
+valence and aromaticity checks reject is stored anyway, as written: an atom
+with more bonds than its element allows (no hydrogens are added to it), an
+aromatic system without a Kekulé structure (left aromatic; the molecule's
+other rings are perceived as usual), an aromatic atom that can be in no
+aromatic system (outside every ring, or a `c` in a ring of aliphatic atoms;
+read as aliphatic). Syntax errors are refused either way.
+`mol_warnings(m)` says what was accepted, `{}` for nothing:
+
+```sql
+SELECT m, mol_warnings(m) FROM (VALUES ('CC(C)(C)(C)C'::mol), ('c1ccnc1'), ('CCO')) t(m);
+--       m       |  mol_warnings
+-- CC(C)(C)(C)C  | {over_valence}
+-- c1ccnc1       | {not_kekulized}
+-- CCO           | {}
+SELECT count(*) FROM compounds WHERE mol_warnings(m) = '{}';   -- the clean ones
+```
+
+`SET zchem.strict_input = on` refuses them instead, in every reader (the
+casts, `mol_from_*`, `is_valid_*`, `pg_input_is_valid`). The setting only
+decides what is refused: a molecule both settings accept is stored as the
+same bytes. A dump of a database with marked molecules must be restored with
+the setting off. Such molecules are searched, indexed, drawn and described
+like any other; functions that build a new molecule and check it again
+(`mol_uncharge`, `mol_normalize`, the parents, tautomers, generic
+scaffolds) can raise an error on one, so filter with `mol_warnings` first
+when a query must not stop. On the CCD's OpenEye SMILES this keeps 222
+molecules the checks reject (all over a valence); on the CACTVS SMILES 195,
+while 170 strings there use CACTVS's own `|` bond notation and stay refused.
+
+### Chemical components
+
+`mol_from_ccd` builds a component of the wwPDB Chemical Component Dictionary
+from its atom and bond tables, as `zchem ccd` does: hydrogens as listed,
+stereo from the ideal coordinates (the model ones when the ideal set is
+incomplete). It takes the text of one data block, or the columns of
+`chem_comp_atom` and `chem_comp_bond` as arrays in the same row order (named
+arguments; `charge` and the coordinates are optional, NULL entries are
+missing values, and a bond row with all three columns NULL is no bond, which
+is what a left join gives a component without bonds). `try_mol_from_ccd`
+returns NULL where `mol_from_ccd` raises an error, for loading a whole
+dictionary in one statement:
+
+```sql
+CREATE TABLE component AS
+SELECT a.comp_id,
+       try_mol_from_ccd(atom_id => a.ids, type_symbol => a.symbols, charge => a.charges,
+                        bond_atom_1 => b.a1, bond_atom_2 => b.a2, value_order => b.orders,
+                        ideal_x => a.xi, ideal_y => a.yi, ideal_z => a.zi,
+                        model_x => a.x, model_y => a.y, model_z => a.z) AS m
+FROM (SELECT comp_id, array_agg(atom_id ORDER BY ord) ids, array_agg(type_symbol ORDER BY ord) symbols,
+             array_agg(charge ORDER BY ord) charges,
+             array_agg(pdbx_model_cartn_x_ideal ORDER BY ord) xi, ...,
+             array_agg(model_cartn_x ORDER BY ord) x, ...
+      FROM chem_comp_atom GROUP BY comp_id) a
+LEFT JOIN (SELECT comp_id, array_agg(atom_id_1 ORDER BY ord) a1, array_agg(atom_id_2 ORDER BY ord) a2,
+                  array_agg(value_order ORDER BY ord) orders
+           FROM chem_comp_bond GROUP BY comp_id) b USING (comp_id);
+```
+
+On the CCD of 2026-02-28 this builds all 49,612 components that have atoms
+(214 marked `over_valence`; 215 with `zchem.strict_input = on`) and gives
+exactly the molecules of `zchem ccd --lenient`; the statement takes about 6
+seconds (Apple M-series, two parallel workers).
+
 ## Operators
 
 | Operator | Meaning |
@@ -72,7 +139,8 @@ used as a pattern. Stereochemistry of the pattern counts only with
 ## Functions
 
 - Conversion: `mol_from_smiles`, `try_mol_from_smiles`,
-  `mol_from_rdkit_smiles` (SMILES written by RDKit), `mol_to_smiles(mol,
+  `mol_from_rdkit_smiles` (SMILES written by RDKit), `mol_from_ccd`,
+  `try_mol_from_ccd` (CCD components), `mol_warnings`, `mol_to_smiles(mol,
   canonical, isomeric)`, `mol_from_ctab`, `try_mol_from_ctab`,
   `mol_to_ctab(mol, v3000)`, `mol_embed(mol, seed)` (a 3D conformer with
   explicit hydrogens as a Mol block), `mol_to_svg(mol [, qmol | mol])` (a drawing,
@@ -142,7 +210,7 @@ that index scans return exactly what sequential scans return.
 pixi run -- ./test/run.sh --keep psql -X -v file=$PWD/../work/ccd_openeye.smi -f test/ccd_check.sql
 ```
 
-On the 49,318 CCD molecules zchem accepts (Apple M-series, one core): parse
+On the 49,318 CCD molecules zchem's strict reading accepts (Apple M-series, one core): parse
 and store 0.9 s, substructure index 3.4 s (31 MB), 300 molecule patterns
 against all rows 100 s sequentially and 2.3 s through the index, 200
 similarity searches 1.0 s sequentially and 0.5 s through the index; all
@@ -193,5 +261,5 @@ fingerprint and Crippen tables.
 - The stored form carries a version number; a later version of the
   extension that changes it will need the values rewritten
   (`UPDATE t SET m = m::text::mol`).
-- Not there yet: tautomer and reaction support,
+- Not there yet: tautomer-insensitive search,
   count fingerprints (`sfp`), molecule aggregates such as an MCS.

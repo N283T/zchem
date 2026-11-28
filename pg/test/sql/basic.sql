@@ -7,11 +7,15 @@ SELECT mol_from_smiles('OC(=O)C'), mol_to_smiles('OCC'::mol, canonical => false)
 SELECT mol_to_smiles('F/C=C/F'::mol, isomeric => false);
 SELECT ''::mol;
 
--- Invalid input.
+-- Invalid input. Syntax errors are refused; what fails the valence and
+-- aromaticity checks only with zchem.strict_input (lenient.sql has the rest).
 SELECT 'C1CC'::mol;
+SET zchem.strict_input = on;
 SELECT 'C(C)(C)(C)(C)C'::mol;
 SELECT mol_from_smiles('c1cccc1');
 SELECT try_mol_from_smiles('c1cccc1') IS NULL AS is_null, try_mol_from_smiles('CCO');
+SELECT is_valid_smiles('c1cccc1'), pg_input_is_valid('C(C)(C)(C)(C)C', 'mol');
+RESET zchem.strict_input;
 SELECT is_valid_smiles('CCO'), is_valid_smiles('CC('), is_valid_smarts('[#6;R]'), is_valid_smarts('[#6');
 SELECT pg_input_is_valid('CCO', 'mol'), pg_input_is_valid('CC(', 'mol'), pg_input_is_valid('[C', 'qmol');
 SELECT message FROM pg_input_error_info('CC(C', 'mol');
