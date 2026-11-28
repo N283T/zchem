@@ -1080,7 +1080,7 @@ pub const commands = [_]Entry{
         \\                    seed gives the same coordinates
         \\  --no-optimize     Write the result of distance geometry as it is
         \\  --conformers N    Generate N conformers and write the one with the
-        \\                    lowest UFF energy (default 1)
+        \\                    lowest UFF energy (default 1, at most 100000)
         \\  --max-iters N     Iterations of the UFF optimization (default 1000)
         \\  --force-field NAME
         \\                    uff (default), mmff94 or mmff94s: the force field
@@ -1202,7 +1202,9 @@ pub const commands = [_]Entry{
         .text =
         \\Set bond lengths and angles or dihedrals (degrees) of the records of an
         \\SD file, atoms numbered from 0. The far side of the bond moves, as in
-        \\RDKit.
+        \\RDKit. A record whose atoms of an angle are on one line, or whose end
+        \\atom of a dihedral lies on its axis, fails (Collinear) and is not
+        \\written.
         \\
         \\Options (repeatable):
         \\  --length I J A
@@ -1292,6 +1294,9 @@ pub const commands = [_]Entry{
         \\  --no-reorder    As RDKit's arguments
         \\  --orient        Put each molecule on its principal axes first
         \\
+        \\A pair whose grid would have more than 2^27 points (a tiny spacing,
+        \\or molecules far apart) fails with GridTooLarge.
+        \\
         ,
     },
     .{
@@ -1319,7 +1324,10 @@ pub const commands = [_]Entry{
         .summary = "USR similarity of two tables written by usr",
         .text =
         \\Read two tables written by usr and write the USR similarity of each
-        \\pair of lines.
+        \\pair of lines. A pair that cannot be compared (no numbers, USR
+        \\against USRCAT) is reported on standard error and written as an
+        \\empty line, and so are files of different lengths; the exit status
+        \\is then 2.
         \\
         ,
     },

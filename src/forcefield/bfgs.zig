@@ -49,7 +49,27 @@ pub const Result = struct {
     iterations: u32,
     /// Function value at the final position.
     value: f64,
+
+    /// Whether the minimizer reached a minimum: `.converged` with a finite
+    /// value. A bad search direction (RDKit raises for it) or a NaN or
+    /// infinite energy is not.
+    pub fn converged(self: Result) bool {
+        return self.status == .converged and std.math.isFinite(self.value);
+    }
 };
+
+/// Whether a bond of `terms` (anything with fields `i` and `j`) has its
+/// two atoms at the same position in the flat coordinates `pos`. There the
+/// force fields' gradients are guarded to zero, so a minimizer would stop
+/// at once and call it a minimum.
+pub fn bondCollapsed(terms: anytype, pos: []const f64) bool {
+    for (terms) |t| {
+        const a = pos[3 * @as(usize, t.i) ..][0..3];
+        const b = pos[3 * @as(usize, t.j) ..][0..3];
+        if (a[0] == b[0] and a[1] == b[1] and a[2] == b[2]) return true;
+    }
+    return false;
+}
 
 /// RDKit's `calcGradient` functor: scales the gradient by 0.1, and further
 /// down until its largest component is at most 10. Returns the scale.
@@ -319,4 +339,24 @@ test "a point that is already a minimum converges at once" {
     const result = try minimize(testing.allocator, Rosenbrock{}, &x, .{});
     try testing.expect(result.status != .max_iterations);
     try testing.expectApproxEqAbs(@as(f64, 1.0), x[0], 1e-9);
+}
+
+test "a NaN energy is not reported as converged" {
+    const NanField = struct {
+        pub fn energy(_: @This(), _: []const f64) f64 {
+            return std.math.nan(f64);
+        }
+        pub fn gradient(_: @This(), _: []const f64, g: []f64) f64 {
+            @memset(g, std.math.nan(f64));
+            return 1.0;
+        }
+    };
+    inline for (.{ Method.bfgs, Method.lbfgs }) |method| {
+        var x = [_]f64{ 1.0, 2.0 };
+        const result = try minimize(testing.allocator, NanField{}, &x, .{ .method = method });
+        try testing.expect(!result.converged());
+    }
+    var y = [_]f64{ -1.2, 1.0 };
+    const ok = try minimize(testing.allocator, Rosenbrock{}, &y, .{ .max_iterations = 500, .gradient_tolerance = 1e-8 });
+    try testing.expect(ok.converged());
 }

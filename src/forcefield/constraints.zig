@@ -140,7 +140,16 @@ pub const Error = Allocator.Error || error{
     /// The lower bound is above the upper one, or an angle is outside 0 to
     /// 180 degrees.
     BadBounds,
+    /// A bound, force constant or displacement that is NaN or infinite (or
+    /// a negative force constant or displacement).
+    BadValue,
+    /// The same atom twice in one constraint.
+    RepeatedAtoms,
 };
+
+fn checkValues(values: []const f64) Error!void {
+    for (values) |v| if (!std.math.isFinite(v)) return error.BadValue;
+}
 
 /// RDKit's `computeDihedralTerm`: how far the angle is from the allowed
 /// range, in degrees, signed.
@@ -193,6 +202,9 @@ pub const Set = struct {
     pub fn addDistance(self: *Set, allocator: Allocator, pos: []const f64, i: u32, j: u32, relative: bool, min: f64, max: f64, k: f64) Error!void {
         try checkAtom(pos, i);
         try checkAtom(pos, j);
+        if (i == j) return error.RepeatedAtoms;
+        try checkValues(&.{ min, max, k });
+        if (k < 0) return error.BadValue;
         if (max < min) return error.BadBounds;
         var lo = min;
         var hi = max;
@@ -210,6 +222,9 @@ pub const Set = struct {
         try checkAtom(pos, i);
         try checkAtom(pos, j);
         try checkAtom(pos, k_atom);
+        if (i == j or i == k_atom or j == k_atom) return error.RepeatedAtoms;
+        try checkValues(&.{ min_deg, max_deg, k });
+        if (k < 0) return error.BadValue;
         if (min_deg > max_deg) return error.BadBounds;
         var lo = min_deg;
         var hi = max_deg;
@@ -231,6 +246,9 @@ pub const Set = struct {
         try checkAtom(pos, j);
         try checkAtom(pos, k_atom);
         try checkAtom(pos, l);
+        if (i == j or i == k_atom or i == l or j == k_atom or j == l or k_atom == l) return error.RepeatedAtoms;
+        try checkValues(&.{ min_deg, max_deg, k });
+        if (k < 0) return error.BadValue;
         if (min_deg > max_deg) return error.BadBounds;
         var lo = min_deg;
         var hi = max_deg;
@@ -254,6 +272,8 @@ pub const Set = struct {
     /// (energy 0.5 k d^2 beyond).
     pub fn addPosition(self: *Set, allocator: Allocator, pos: []const f64, i: u32, max_displacement: f64, k: f64) Error!void {
         try checkAtom(pos, i);
+        try checkValues(&.{ max_displacement, k });
+        if (max_displacement < 0 or k < 0) return error.BadValue;
         try self.items.append(allocator, .{ .position = .{ .i = i, .origin = at(pos, i), .max_displacement = max_displacement, .k = k } });
     }
 
@@ -430,6 +450,16 @@ test "fixed atoms have no gradient and bad input is refused" {
     try testing.expectError(error.BadAtom, set.addFixed(gpa, 3, 3));
     try testing.expectError(error.BadBounds, set.addDistance(gpa, &pos, 0, 1, false, 2.0, 1.0, 1.0));
     try testing.expectError(error.BadAtom, set.addPosition(gpa, &pos, 5, 0.0, 1.0));
+    const nan = std.math.nan(f64);
+    try testing.expectError(error.BadValue, set.addDistance(gpa, &pos, 0, 1, false, 1.0, nan, 1.0));
+    try testing.expectError(error.BadValue, set.addDistance(gpa, &pos, 0, 1, false, nan, 2.0, 1.0));
+    try testing.expectError(error.BadValue, set.addDistance(gpa, &pos, 0, 1, false, 1.0, 2.0, nan));
+    try testing.expectError(error.RepeatedAtoms, set.addDistance(gpa, &pos, 1, 1, false, 1.0, 2.0, 1.0));
+    try testing.expectError(error.RepeatedAtoms, set.addAngle(gpa, &pos, 0, 1, 0, false, 90.0, 100.0, 1.0));
+    try testing.expectError(error.BadValue, set.addAngle(gpa, &pos, 0, 1, 2, false, nan, 100.0, 1.0));
+    try testing.expectError(error.RepeatedAtoms, set.addTorsion(gpa, &pos, 2, 0, 1, 0, false, 0.0, 10.0, 1.0));
+    try testing.expectError(error.BadValue, set.addPosition(gpa, &pos, 0, nan, 1.0));
+    try testing.expectError(error.BadValue, set.addPosition(gpa, &pos, 0, -1.0, 1.0));
 }
 
 test "a torsion range may wrap around 180 degrees" {

@@ -38,6 +38,13 @@ pub const Error = error{
     BondsInRing,
     IdenticalPositions,
     NoConvergence,
+    /// The atoms of an angle or dihedral are on one line, so the rotation
+    /// axis is undefined (RDKit: "Cannot normalize a zero length vector").
+    Collinear,
+    /// The same atom given twice in an angle or dihedral.
+    RepeatedAtoms,
+    /// A NaN or infinite value to set (or a bond length not above 0).
+    BadValue,
 } || Allocator.Error;
 
 fn coordsOf(mol: *const Mol) Error![]Coord {
@@ -438,6 +445,7 @@ pub fn bondLength(mol: *const Mol, i: AtomIdx, j: AtomIdx) Error!f64 {
 /// atoms on the side of `j` move.
 pub fn setBondLength(allocator: Allocator, mol: *Mol, i: AtomIdx, j: AtomIdx, value: f64) Error!void {
     const pos = try coordsOf(mol);
+    if (!std.math.isFinite(value) or !(value > 0)) return error.BadValue;
     if (mol.bondBetween(i, j) == null) return error.NotBonded;
     if (try bondInRing(mol, i, j)) return error.BondInRing;
     const v0 = sub(pos[i], pos[j]);
@@ -501,6 +509,8 @@ fn normalized(v: Coord) Coord {
 /// the atoms on the side of `k` rotate about the normal of the plane.
 pub fn setAngleRad(allocator: Allocator, mol: *Mol, i: AtomIdx, j: AtomIdx, k: AtomIdx, value: f64) Error!void {
     const pos = try coordsOf(mol);
+    if (!std.math.isFinite(value)) return error.BadValue;
+    if (i == j or i == k or j == k) return error.RepeatedAtoms;
     if (mol.bondBetween(j, i) == null or mol.bondBetween(j, k) == null) return error.NotBonded;
     if (try bondInRing(mol, j, i) and try bondInRing(mol, j, k)) return error.BondsInRing;
     const r_ji = sub(pos[i], pos[j]);
@@ -509,7 +519,10 @@ pub fn setAngleRad(allocator: Allocator, mol: *Mol, i: AtomIdx, j: AtomIdx, k: A
     if (lengthSq(r_jk) <= 1e-16) return error.IdenticalPositions;
     const delta = value - angleBetween(r_ji, r_jk);
     const origin = pos[j];
-    const axis = normalized(cross(r_ji, r_jk));
+    const normal = cross(r_ji, r_jk);
+    // RDKit's `Point3D::normalize` refuses a vector shorter than this.
+    if (!(@sqrt(lengthSq(normal)) >= 1e-16)) return error.Collinear;
+    const axis = normalized(normal);
     const moved = try sideAtoms(allocator, mol, j, k);
     defer allocator.free(moved);
     rotateAbout(pos, moved, origin, delta, axis);
@@ -551,9 +564,13 @@ pub fn dihedralDeg(mol: *const Mol, i: AtomIdx, j: AtomIdx, k: AtomIdx, l: AtomI
 /// side of `k` rotate about it.
 pub fn setDihedralRad(allocator: Allocator, mol: *Mol, i: AtomIdx, j: AtomIdx, k: AtomIdx, l: AtomIdx, value: f64) Error!void {
     const pos = try coordsOf(mol);
+    if (!std.math.isFinite(value)) return error.BadValue;
+    if (i == j or i == k or i == l or j == k or j == l or k == l) return error.RepeatedAtoms;
     if (mol.bondBetween(j, k) == null) return error.NotBonded;
     if (try bondInRing(mol, j, k)) return error.BondInRing;
     const d = try dihedralOf(pos, i, j, k, l);
+    // An end atom on the axis j-k: the dihedral is undefined (NaN).
+    if (!std.math.isFinite(d.value)) return error.Collinear;
     const delta = value - d.value;
     const origin = pos[j];
     const axis = normalized(sub(pos[k], pos[j]));
@@ -627,4 +644,25 @@ test "dihedral setter reaches the requested angle and keeps lengths" {
     try setBondLength(testing.allocator, &m, 1, 2, 2.0);
     try testing.expectApproxEqAbs(@as(f64, 2.0), try bondLength(&m, 1, 2), 1e-9);
     try testing.expectError(error.NotBonded, setBondLength(testing.allocator, &m, 0, 2, 1.0));
+}
+
+test "setters refuse collinear atoms, repeated atoms and non-finite values" {
+    const c: mol_mod.Atom = .{ .atomic_num = 6 };
+    // Atoms 0-1-2 on one line, 3 off it.
+    var m = try threeD(testing.allocator, &.{ c, c, c, c }, &.{ .{ 0, 1 }, .{ 1, 2 }, .{ 2, 3 } }, &.{
+        .{ 0, 0, 0 }, .{ 1.5, 0, 0 }, .{ 3.0, 0, 0 }, .{ 3.5, 1.4, 0 },
+    });
+    defer m.deinit();
+    const before = try testing.allocator.dupe(Coord, m.coords.?);
+    defer testing.allocator.free(before);
+    try testing.expectError(error.Collinear, setAngleDeg(testing.allocator, &m, 0, 1, 2, 120.0));
+    try testing.expectError(error.Collinear, setDihedralDeg(testing.allocator, &m, 0, 1, 2, 3, 60.0));
+    try testing.expectError(error.RepeatedAtoms, setAngleDeg(testing.allocator, &m, 2, 1, 2, 90.0));
+    try testing.expectError(error.RepeatedAtoms, setDihedralDeg(testing.allocator, &m, 3, 2, 1, 2, 60.0));
+    try testing.expectError(error.BadValue, setBondLength(testing.allocator, &m, 0, 1, std.math.nan(f64)));
+    try testing.expectError(error.BadValue, setBondLength(testing.allocator, &m, 0, 1, 0.0));
+    try testing.expectError(error.BadValue, setAngleDeg(testing.allocator, &m, 1, 2, 3, std.math.inf(f64)));
+    try testing.expectError(error.BadValue, setDihedralDeg(testing.allocator, &m, 0, 1, 2, 3, std.math.nan(f64)));
+    // Nothing moved.
+    try testing.expectEqualSlices(Coord, before, m.coords.?);
 }

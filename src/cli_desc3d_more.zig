@@ -22,7 +22,8 @@ pub const usage_text =
     \\            of Dragon-style names: the values, then the name. Hydrogens
     \\            of an SD file are atoms and count, as in RDKit.
     \\              --threshold X  WHIM symmetry threshold (default 0.001)
-    \\              --precision N  GETAWAY significant digits (default 2)
+    \\              --precision N  GETAWAY significant digits (default 2; more
+    \\                             than 17 count as 17)
     \\              --add-hs       autocorr2d: add hydrogens as atoms first
     \\sasa        Shrake-Rupley solvent accessible surface area with RDKit's
     \\            periodic-table van der Waals radii: total, polar (N, O and
@@ -70,12 +71,16 @@ const Args = struct {
                 self.kind = std.meta.stringToEnum(Kind, v) orelse return @as(?u8, try self.fail("unknown type '{s}'", .{v}));
             } else if (std.mem.eql(u8, arg, "--threshold")) {
                 self.threshold = (try self.float(arg)) orelse return 1;
+                if (!(self.threshold >= 0 and std.math.isFinite(self.threshold)))
+                    return @as(?u8, try self.fail("--threshold needs a number of 0 or more", .{}));
             } else if (std.mem.eql(u8, arg, "--precision")) {
                 self.precision = (try self.uint(arg)) orelse return 1;
             } else if (std.mem.eql(u8, arg, "--points")) {
                 self.points = (try self.uint(arg)) orelse return 1;
             } else if (std.mem.eql(u8, arg, "--probe")) {
                 self.probe = (try self.float(arg)) orelse return 1;
+                if (!(self.probe >= 0 and std.math.isFinite(self.probe)))
+                    return @as(?u8, try self.fail("--probe needs a radius of 0 or more", .{}));
             } else if (std.mem.eql(u8, arg, "--add-hs")) {
                 self.add_hs = true;
             } else if (std.mem.eql(u8, arg, "--per-atom")) {
