@@ -2947,6 +2947,13 @@ named by its side chain.
 - Labels are numbered in the order of zchem's canonical SMILES of the side
   chains (RDKit: its own canonical order), so `[*:1]` and `[*:2]` can be
   swapped, on core and side chains alike.
+- Dummy atoms of the input (`[*:2]C`, an R-group fragment) keep their map
+  numbers, and the cut labels are numbered from one above the largest of
+  them: `[*:2]C` gives `C[*:3].[*:2][*:3]`. RDKit renumbers every mapped
+  dummy as if it were a cut point, so input and cut labels collide
+  (`[*:1]C` gives `C[*:1].[*:1][*:1]`, `[*:2]C` gives `C[*:2].[*:1][*:2]`),
+  and it raises `map::at` on `[*:5]CC(C[*:6])c1ccccc1`. Molecules without
+  mapped dummies are numbered as before.
 - The remaining differences are stereo marks on phosphorus and sulfur
   (`stereo`): marks RDKit writes on tetrahedral P and S of phosphates and
   sulfinic acids, which the two toolkits read back differently.

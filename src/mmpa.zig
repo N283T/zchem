@@ -21,7 +21,10 @@
 //! are numbered 1, 2, ... in the order of the side chains' canonical SMILES
 //! and the core takes the same numbers, as RDKit does with its own
 //! canonical order; so a result can carry its labels in a different order
-//! than RDKit's (`[*:1]`/`[*:2]` swapped on core and chains alike). See
+//! than RDKit's (`[*:1]`/`[*:2]` swapped on core and chains alike).
+//! Dummy atoms of the input keep their map numbers, and the cut labels
+//! start above the largest of them (`[*:2]C` gives `C[*:3].[*:2][*:3]`;
+//! RDKit relabels input dummies as if they were cut points). See
 //! "Matched molecular pairs" in `docs/rdkit-differences.md`.
 
 const std = @import("std");
@@ -108,6 +111,14 @@ pub fn fragmentMol(allocator: Allocator, mol: *Mol, options: Options) Error!Resu
     defer allocator.free(ranks);
     std.mem.sort(BondIdx, bonds.items, BondOrderCtx{ .mol = mol, .ranks = ranks }, BondOrderCtx.less);
 
+    // Dummy atoms of the input keep their map numbers; the cut labels are
+    // numbered above the largest of them, so the two cannot be confused.
+    var label_offset: u32 = 0;
+    for (mol.atoms.items) |at| {
+        if (at.atomic_num == 0) label_offset = @max(label_offset, at.atom_map);
+    }
+    if (label_offset > std.math.maxInt(u32) - 16) return .{ .arena = arena, .items = out.items };
+
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     defer seen.deinit(allocator);
     // What one cut set takes, dropped before the next; results and keys
@@ -123,6 +134,7 @@ pub fn fragmentMol(allocator: Allocator, mol: *Mol, options: Options) Error!Resu
         .bonds = bonds.items,
         .out = &out,
         .seen = &seen,
+        .label_offset = label_offset,
     };
     try state.cuts(0);
     return .{ .arena = arena, .items = out.items };
@@ -157,6 +169,9 @@ const State = struct {
     seen: *std.StringHashMapUnmanaged(void),
     selected: [16]BondIdx = undefined,
     n_selected: usize = 0,
+    /// Cut labels are `label_offset + 1`, ...: above the map numbers of
+    /// the input's own dummy atoms.
+    label_offset: u32 = 0,
 
     /// RDKit's `processCuts`.
     fn cuts(self: *State, start: usize) Error!void {
@@ -189,7 +204,7 @@ const State = struct {
         for (selected, 1..) |bi, label| {
             drop[bi] = true;
             const b = mol.bonds.items[bi];
-            const dummy: mol_mod.Atom = .{ .atomic_num = 0, .atom_map = @intCast(label) };
+            const dummy: mol_mod.Atom = .{ .atomic_num = 0, .atom_map = self.label_offset + @as(u32, @intCast(label)) };
             try cut_list.append(allocator, .{ .bond = bi, .atom = b.begin, .dummy = dummy });
             try cut_list.append(allocator, .{ .bond = bi, .atom = b.end, .dummy = dummy });
         }
@@ -239,7 +254,8 @@ const State = struct {
 
         // Labels in the order of the side chains' canonical SMILES.
         var group: [17]u32 = undefined;
-        const relabel = try chainOrder(allocator, &chains_edit.mol, selected.len, group[0 .. selected.len + 1]);
+        const off = self.label_offset;
+        const relabel = try chainOrder(allocator, &chains_edit.mol, selected.len, off, group[0 .. selected.len + 1]);
         defer allocator.free(relabel);
 
         // Duplicates: the same pieces joined the same way, whatever the
@@ -249,7 +265,7 @@ const State = struct {
         var key: std.ArrayList(u8) = .empty;
         defer key.deinit(allocator);
         {
-            const chains_plain = try withoutMaps(allocator, &chains_edit.mol);
+            const chains_plain = try withoutMaps(allocator, &chains_edit.mol, off);
             defer allocator.free(chains_plain);
             try key.appendSlice(allocator, chains_plain);
             try key.append(allocator, '|');
@@ -257,8 +273,8 @@ const State = struct {
                 var copy = try c.mol.clone(allocator);
                 defer copy.deinit();
                 for (copy.atoms.items) |*at| {
-                    if (at.atomic_num == 0 and at.atom_map != 0) {
-                        at.isotope = @intCast(group[at.atom_map]);
+                    if (at.atomic_num == 0 and at.atom_map > off) {
+                        at.isotope = @intCast(group[at.atom_map - off]);
                         at.atom_map = 0;
                     }
                 }
@@ -271,11 +287,11 @@ const State = struct {
         try self.seen.put(self.allocator, try self.arena.dupe(u8, key.items), {});
 
         for (chains_edit.mol.atoms.items) |*at| {
-            if (at.atomic_num == 0 and at.atom_map != 0) at.atom_map = relabel[at.atom_map];
+            if (at.atomic_num == 0 and at.atom_map > off) at.atom_map = off + relabel[at.atom_map - off];
         }
         if (core_edit) |*c| {
             for (c.mol.atoms.items) |*at| {
-                if (at.atomic_num == 0 and at.atom_map != 0) at.atom_map = relabel[at.atom_map];
+                if (at.atomic_num == 0 and at.atom_map > off) at.atom_map = off + relabel[at.atom_map - off];
             }
         }
         const chains_text = try self.arena.dupe(u8, try smiles_writer.write(allocator, &chains_edit.mol, .{}));
@@ -284,20 +300,22 @@ const State = struct {
     }
 };
 
-/// Canonical SMILES with the atom maps of dummies cleared.
-fn withoutMaps(allocator: Allocator, m: *const Mol) Error![]u8 {
+/// Canonical SMILES with the cut labels (map numbers above `off`) of
+/// dummies cleared.
+fn withoutMaps(allocator: Allocator, m: *const Mol, off: u32) Error![]u8 {
     var copy = try m.clone(allocator);
     defer copy.deinit();
     for (copy.atoms.items) |*at| {
-        if (at.atomic_num == 0) at.atom_map = 0;
+        if (at.atomic_num == 0 and at.atom_map > off) at.atom_map = 0;
     }
     return smiles_writer.write(allocator, &copy, .{});
 }
 
 /// New label of each old label (index = old label): side chains ordered by
 /// their canonical SMILES without labels, then by their labels, numbered
-/// from 1 as they come.
-fn chainOrder(allocator: Allocator, chains: *const Mol, n_labels: usize, group: []u32) Error![]u32 {
+/// from 1 as they come. Labels are cut labels less `off`; map numbers up
+/// to `off` belong to the input's dummies and are left alone.
+fn chainOrder(allocator: Allocator, chains: *const Mol, n_labels: usize, off: u32, group: []u32) Error![]u32 {
     const map = try allocator.alloc(u32, n_labels + 1);
     @memset(map, 0);
     const comp = try rgroup.components(allocator, chains);
@@ -318,8 +336,8 @@ fn chainOrder(allocator: Allocator, chains: *const Mol, n_labels: usize, group: 
         defer e.deinit();
         var label: u32 = std.math.maxInt(u32);
         for (e.mol.atoms.items) |*at| {
-            if (at.atomic_num == 0 and at.atom_map != 0) {
-                label = @min(label, at.atom_map);
+            if (at.atomic_num == 0 and at.atom_map > off) {
+                label = @min(label, at.atom_map - off);
                 at.atom_map = 0;
             }
         }
@@ -504,4 +522,53 @@ fn canonical(a: Allocator, smiles: []const u8) ![]u8 {
     var m = try root.parseSmiles(a, smiles, .{});
     defer m.deinit();
     return smiles_writer.write(a, &m, .{});
+}
+
+test "dummy atoms of the input keep their map numbers" {
+    const a = testing.allocator;
+    // RDKit relabels these dummies as if they were cut points
+    // (`[*:1]C` gives `C[*:1].[*:1][*:1]`) or raises; here the cut labels
+    // are numbered above the input's.
+    {
+        var m = try root.parseSmiles(a, "[*:2]C", .{});
+        defer m.deinit();
+        var res = try fragmentMol(a, &m, .{});
+        defer res.deinit();
+        try testing.expectEqual(@as(usize, 1), res.items.len);
+        try testing.expect(res.items[0].core == null);
+        const want = try canonical(a, "C[*:3].[*:2][*:3]");
+        defer a.free(want);
+        try testing.expectEqualStrings(want, res.items[0].chains);
+    }
+    for ([_][]const u8{ "[*:1]C", "[*:7]CC[*:1]", "[*:3]CC", "[*:2]CC.N", "C[*:2]", "[*:2]CCc1ccccc1", "[*:5]CC(C[*:6])c1ccccc1" }) |smiles| {
+        var m = try root.parseSmiles(a, smiles, .{});
+        defer m.deinit();
+        var input_maps: u32 = 0;
+        var off: u32 = 0;
+        for (m.atoms.items) |at| if (at.atomic_num == 0) {
+            input_maps += 1;
+            off = @max(off, at.atom_map);
+        };
+        var res = try fragmentMol(a, &m, .{});
+        defer res.deinit();
+        try testing.expect(res.items.len > 0);
+        for (res.items) |f| {
+            // Every input dummy is there once, with its own number.
+            var all: std.ArrayList(u8) = .empty;
+            defer all.deinit(a);
+            try all.appendSlice(a, f.chains);
+            if (f.core) |c| {
+                try all.append(a, '.');
+                try all.appendSlice(a, c);
+            }
+            var pieces = try root.parseSmiles(a, all.items, .{});
+            defer pieces.deinit();
+            var seen_input: u32 = 0;
+            for (pieces.atoms.items) |at| {
+                if (at.atomic_num != 0) continue;
+                if (at.atom_map <= off) seen_input += 1 else try testing.expect(at.atom_map <= off + 3);
+            }
+            try testing.expectEqual(input_maps, seen_input);
+        }
+    }
 }

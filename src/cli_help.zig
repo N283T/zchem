@@ -955,7 +955,8 @@ pub const commands = [_]Entry{
         \\Matched molecular pair fragmentation (RDKit's FragmentMol): one line
         \\per way of cutting one to three acyclic single bonds, core and side
         \\chains with [*:n] attachment points, tab-separated, then the name. The
-        \\core is empty for a single cut.
+        \\core is empty for a single cut. Dummy atoms of the input keep their map
+        \\numbers; the attachment points are then numbered above the largest.
         \\
         \\Options:
         \\  --min-cuts N        Fewest bonds cut (default 1)
