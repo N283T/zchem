@@ -671,6 +671,8 @@ const Fingerprint = struct {
             var fp = rfp.structuralFingerprint(ctx.gpa, rxn, p) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 error.UnsupportedFingerprintType => return self.unsupported(ctx),
+                // `run` rejects such sizes first.
+                error.InvalidFingerprintSize => return error.InvalidFingerprintSize,
             };
             defer fp.deinit();
             var first = true;
@@ -684,6 +686,7 @@ const Fingerprint = struct {
             var fp = rfp.differenceFingerprint(ctx.gpa, rxn, p) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 error.UnsupportedFingerprintType => return self.unsupported(ctx),
+                error.InvalidFingerprintSize => return error.InvalidFingerprintSize,
             };
             defer fp.deinit();
             for (fp.items, 0..) |e, k| {
@@ -942,6 +945,14 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         }
     }
     if (positional.items.len > 0) input.path = positional.items[0];
+    if (std.mem.eql(u8, command, "fp") and fp.structural) {
+        // Atom pairs and torsions are folded with count simulation.
+        const p = fp.params();
+        const simulated = p.fp_type == .atom_pair or p.fp_type == .topological_torsion;
+        if (simulated and !zchem.fingerprint.validFoldSize(p.fp_size, &zchem.fingerprint.default_count_bounds)) {
+            return usage(stderr, "--size must be at least 5 for the structural atompair and torsion fingerprints");
+        }
+    }
     if (std.mem.eql(u8, command, "convert")) {
         try ctx.forEachReaction(input, &convert);
         if (convert.to == .mrv and convert.started) try stdout.writeAll(mrv_reaction.footer ++ "\n");

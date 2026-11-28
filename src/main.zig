@@ -1739,7 +1739,9 @@ const Fp = struct {
             if (o.min_path < 1 or o.min_path > o.max_path or o.max_path > zchem.fingerprint.rdkit.max_path_limit) {
                 return cli.fail("need 1 <= --min-path <= --max-path <= {d}", .{zchem.fingerprint.rdkit.max_path_limit});
             }
-            if (o.bits_per_feature < 1) return cli.fail("--bits-per-feature must be at least 1", .{});
+            if (o.bits_per_feature < 1 or o.bits_per_feature > zchem.fingerprint.rdkit.max_bits_per_feature) {
+                return cli.fail("--bits-per-feature must be between 1 and {d}", .{zchem.fingerprint.rdkit.max_bits_per_feature});
+            }
         }
         if (self.ext.shingles and self.kind != .map4) {
             return cli.fail("--shingles applies to map4 only", .{});
@@ -1749,6 +1751,12 @@ const Fp = struct {
         }
         if (!self.count_simulation and self.kind != .atompair and self.kind != .torsion) {
             return cli.fail("--no-count-simulation does not apply to {s} fingerprints", .{kind_name});
+        }
+        const simulated = ((self.kind == .atompair or self.kind == .torsion) and self.count_simulation) or
+            ((self.kind == .morgan or self.kind == .rdkit) and self.ext.count_simulation);
+        const bounds = &zchem.fingerprint.default_count_bounds;
+        if (simulated and !zchem.fingerprint.validFoldSize(self.options.size, bounds)) {
+            return cli.fail("--size must be at least {d} with count simulation (--no-count-simulation for atompair and torsion)", .{bounds.len + 1});
         }
         if (given.format and isValueList(self.kind)) {
             return cli.fail("--format does not apply to {s} fingerprints", .{kind_name});

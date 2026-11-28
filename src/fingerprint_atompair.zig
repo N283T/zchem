@@ -264,14 +264,16 @@ fn hashedCodes(allocator: Allocator, mol: *Mol, options: Options) Allocator.Erro
 /// Folded atom-pair fingerprint (`GetFingerprint` with `fpSize = n_bits`),
 /// with count simulation unless `options.count_bounds` is null. `words`
 /// must hold `fingerprint.wordCount(n_bits)` words and is overwritten.
-pub fn bits(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize, words: []u64) Allocator.Error!void {
+/// `error.InvalidFingerprintSize` when `n_bits` is too small for count
+/// simulation (`fingerprint.validFoldSize`).
+pub fn bits(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize, words: []u64) fingerprint.FoldError!void {
     var codes = try hashedCodes(allocator, mol, options);
     defer codes.deinit(allocator);
-    fingerprint.foldCodes(codes.items, n_bits, options.count_bounds, words);
+    try fingerprint.foldCodes(codes.items, n_bits, options.count_bounds, words);
 }
 
 /// Folded atom-pair fingerprint of a size fixed at compile time.
-pub fn bitVector(comptime n_bits: usize, allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!fingerprint.BitVector(n_bits) {
+pub fn bitVector(comptime n_bits: usize, allocator: Allocator, mol: *Mol, options: Options) fingerprint.FoldError!fingerprint.BitVector(n_bits) {
     var out: fingerprint.BitVector(n_bits) = .{};
     try bits(allocator, mol, options, n_bits, &out.words);
     return out;
@@ -304,7 +306,7 @@ pub fn counts(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error
 /// RDKit's `AdditionalOutput` of the folded fingerprint (`n_bits` bits,
 /// count simulation with `options.count_bounds`) or, with `n_bits` 0, of
 /// the unfolded one: `bit_info` holds the two atoms of each pair.
-pub fn additionalOutput(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize) Allocator.Error!output.Output {
+pub fn additionalOutput(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize) fingerprint.FoldError!output.Output {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -439,4 +441,18 @@ test "folded atom pairs agree with RDKit" {
         try testing.expectEqual(e[0], item.code);
         try testing.expectEqual(e[1], item.count);
     }
+}
+
+test "count simulation needs more bits than count bounds" {
+    var m = try parseSmiles(testing.allocator, "CCO", .{});
+    defer m.deinit();
+    var words: [1]u64 = undefined;
+    for (1..5) |n| {
+        try testing.expectError(error.InvalidFingerprintSize, bits(testing.allocator, &m, .{}, n, &words));
+        try testing.expectError(error.InvalidFingerprintSize, additionalOutput(testing.allocator, &m, .{}, n));
+    }
+    try bits(testing.allocator, &m, .{}, 5, &words);
+    try bits(testing.allocator, &m, .{ .count_bounds = null }, 1, &words);
+    var table = try additionalOutput(testing.allocator, &m, .{}, 5);
+    table.deinit();
 }

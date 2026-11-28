@@ -31,6 +31,11 @@ const hashCombine = fingerprint.hashCombine;
 /// Longest subgraph `Options.max_path` may ask for.
 pub const max_path_limit = 16;
 
+/// The largest `bits_per_feature` the command line accepts: each bit is a
+/// random draw per subgraph, so a huge value only costs time (RDKit sets
+/// no limit).
+pub const max_bits_per_feature = 1024;
+
 pub const Options = struct {
     /// Smallest and largest subgraph, in bonds. RDKit's defaults.
     min_path: u32 = 1,
@@ -390,14 +395,17 @@ const CountSink = struct {
 /// Computes the fingerprint of the sanitized molecule folded into `n_bits`
 /// bits (RDKit `RDKFingerprint(mol, fpSize=n_bits)`). `words` must hold
 /// `fingerprint.wordCount(n_bits)` words and is overwritten.
-pub fn bits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize, words: []u64) Allocator.Error!void {
-    std.debug.assert(n_bits > 0 and words.len == fingerprint.wordCount(n_bits));
+/// `error.InvalidFingerprintSize` when `n_bits` is 0 or too small for
+/// count simulation (`fingerprint.validFoldSize`).
+pub fn bits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize, words: []u64) fingerprint.FoldError!void {
+    if (!fingerprint.validFoldSize(n_bits, options.count_bounds)) return error.InvalidFingerprintSize;
+    std.debug.assert(words.len == fingerprint.wordCount(n_bits));
     @memset(words, 0);
     if (options.count_bounds) |bounds| {
         var sink: CodeSink = .{ .allocator = allocator };
         defer sink.list.deinit(allocator);
         try enumerate(allocator, mol, options, &sink);
-        fingerprint.foldCodes(sink.list.items, n_bits, bounds, words);
+        try fingerprint.foldCodes(sink.list.items, n_bits, bounds, words);
         return;
     }
     var sink: BitSink = .{ .words = words, .n_bits = n_bits };
@@ -426,7 +434,7 @@ const CodeSink = struct {
 /// `bit_paths` holds its bonds (ascending, RDKit lists them in the order it
 /// walked them), `atoms_per_bit` and `atom_to_bits` its atoms, and
 /// `atom_counts` counts a subgraph once per bit. `bit_info` stays empty.
-pub fn additionalOutput(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize) Allocator.Error!output.Output {
+pub fn additionalOutput(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize) fingerprint.FoldError!output.Output {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -497,7 +505,7 @@ pub fn atomBits(allocator: Allocator, mol: *const Mol, options: Options, n_bits:
 }
 
 /// Fingerprint of a size fixed at compile time.
-pub fn bitVector(comptime n_bits: usize, allocator: Allocator, mol: *const Mol, options: Options) Allocator.Error!fingerprint.BitVector(n_bits) {
+pub fn bitVector(comptime n_bits: usize, allocator: Allocator, mol: *const Mol, options: Options) fingerprint.FoldError!fingerprint.BitVector(n_bits) {
     var out: fingerprint.BitVector(n_bits) = .{};
     try bits(allocator, mol, options, n_bits, &out.words);
     return out;
@@ -694,4 +702,18 @@ test "twister follows boost" {
         var rng = Twister.init(c.seed);
         for (c.draws) |expected| try testing.expectEqual(expected, rng.draw());
     }
+}
+
+test "count simulation needs more bits than count bounds" {
+    var m = try parseSmiles(testing.allocator, "CCO", .{});
+    defer m.deinit();
+    var words: [1]u64 = undefined;
+    const simulated: Options = .{ .count_bounds = &fingerprint.default_count_bounds };
+    for (1..5) |n| {
+        try testing.expectError(error.InvalidFingerprintSize, bits(testing.allocator, &m, simulated, n, &words));
+        try testing.expectError(error.InvalidFingerprintSize, additionalOutput(testing.allocator, &m, simulated, n));
+    }
+    try testing.expectError(error.InvalidFingerprintSize, bits(testing.allocator, &m, .{}, 0, words[0..0]));
+    try bits(testing.allocator, &m, simulated, 5, &words);
+    try bits(testing.allocator, &m, .{}, 1, &words);
 }

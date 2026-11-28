@@ -1266,15 +1266,35 @@ pub const Metric = enum {
 /// RDKit's count bounds for count simulation (`countBounds` default).
 pub const default_count_bounds = [_]u32{ 1, 2, 4, 8 };
 
+/// The size error of the folded fingerprints: `n_bits` is 0, or count
+/// simulation is on and `n_bits` is not larger than the number of count
+/// bounds (RDKit raises "Count bounds size is >= fingerprint size"; with
+/// the default bounds the smallest size is 5).
+pub const SizeError = error{InvalidFingerprintSize};
+
+/// `SizeError` and running out of memory: what the folded fingerprints
+/// that take their size from the caller return.
+pub const FoldError = Allocator.Error || SizeError;
+
+/// Whether a fingerprint of `n_bits` bits can be folded with
+/// `count_bounds` (null: no count simulation).
+pub fn validFoldSize(n_bits: usize, count_bounds: ?[]const u32) bool {
+    if (n_bits == 0) return false;
+    const bounds = count_bounds orelse return true;
+    return bounds.len > 0 and bounds.len < n_bits;
+}
+
 /// Folds hashed feature codes into `n_bits` bits, as RDKit's fingerprint
 /// generators do in `GetFingerprint`. Without `count_bounds` each code sets
 /// bit `code % n_bits`. With them (count simulation) the codes are folded
 /// into `n_bits / count_bounds.len` slots, and a slot that holds `n` codes
 /// sets bit `slot * count_bounds.len + i` for every `i` with
 /// `n >= count_bounds[i]`. The codes are reordered; `words` must hold
-/// `wordCount(n_bits)` words and is overwritten.
-pub fn foldCodes(codes: []u32, n_bits: usize, count_bounds: ?[]const u32, words: []u64) void {
-    std.debug.assert(n_bits > 0 and words.len == wordCount(n_bits));
+/// `wordCount(n_bits)` words and is overwritten. `error.InvalidFingerprintSize`
+/// unless `validFoldSize(n_bits, count_bounds)`.
+pub fn foldCodes(codes: []u32, n_bits: usize, count_bounds: ?[]const u32, words: []u64) SizeError!void {
+    if (!validFoldSize(n_bits, count_bounds)) return error.InvalidFingerprintSize;
+    std.debug.assert(words.len == wordCount(n_bits));
     @memset(words, 0);
     const bounds = count_bounds orelse {
         for (codes) |code| {
@@ -1283,7 +1303,6 @@ pub fn foldCodes(codes: []u32, n_bits: usize, count_bounds: ?[]const u32, words:
         }
         return;
     };
-    std.debug.assert(bounds.len > 0 and bounds.len < n_bits);
     const slots = n_bits / bounds.len;
     for (codes) |*code| code.* = @intCast(code.* % slots);
     std.mem.sort(u32, codes, {}, std.sort.asc(u32));
@@ -1862,11 +1881,24 @@ test "count simulation" {
     var words: [1]u64 = undefined;
     // Four slots of four bits: slot 1 holds one code, slot 2 three.
     var codes = [_]u32{ 5, 2, 6, 10 };
-    foldCodes(&codes, 16, &default_count_bounds, &words);
+    try foldCodes(&codes, 16, &default_count_bounds, &words);
     try testing.expectEqual(@as(u64, 0b0000_0011_0001_0000), words[0]);
     var plain = [_]u32{ 5, 2, 6, 10 };
-    foldCodes(&plain, 16, null, &words);
+    try foldCodes(&plain, 16, null, &words);
     try testing.expectEqual(@as(u64, (1 << 5) | (1 << 2) | (1 << 6) | (1 << 10)), words[0]);
+}
+
+test "count simulation needs more bits than count bounds" {
+    var words: [1]u64 = undefined;
+    var codes = [_]u32{ 5, 2, 6, 10 };
+    for (0..5) |n| {
+        try testing.expectError(error.InvalidFingerprintSize, foldCodes(&codes, n, &default_count_bounds, words[0..wordCount(n)]));
+    }
+    try testing.expectError(error.InvalidFingerprintSize, foldCodes(&codes, 0, null, words[0..0]));
+    try testing.expectError(error.InvalidFingerprintSize, foldCodes(&codes, 8, &.{}, &words));
+    try foldCodes(&codes, 5, &default_count_bounds, &words);
+    try foldCodes(&codes, 1, null, &words);
+    try testing.expectEqual(@as(u64, 1), words[0]);
 }
 
 test "similarity of empty fingerprints is zero" {

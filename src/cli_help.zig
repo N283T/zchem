@@ -198,7 +198,8 @@ const canon_options =
 
 const fp_sim_options =
     \\  --radius N      Radius of the Morgan atom environments (default 2)
-    \\  --size N        Number of bits (default 2048)
+    \\  --size N        Number of bits (default 2048; at least 5 with count
+    \\                  simulation, the default of atompair and torsion)
     \\  --features      Feature Morgan (FCFP): start from donor, acceptor,
     \\                  aromatic, halogen, basic and acidic atom features
     \\  --chirality     Include R/S and E/Z (RDKit's includeChirality, which
@@ -213,7 +214,7 @@ const rdkit_path_options =
     \\                  minPath and maxPath; default 1 and 7, at most 16)
     \\  --bits-per-feature N
     \\                  rdkit: bits set per subgraph (numBitsPerFeature,
-    \\                  default 2)
+    \\                  default 2, at most 1024)
     \\  --no-hs         rdkit: leave out bonds to hydrogen atoms of the
     \\                  graph (useHs=False)
     \\  --no-bond-types rdkit: hash connectivity only (useBondOrder=False)
