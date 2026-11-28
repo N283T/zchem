@@ -33,6 +33,7 @@ pub const usage_text =
     \\--smiles or --formula the text is read as SMILES when it holds any of
     \\= # @ / \ % :, and otherwise as a formula, falling back to SMILES when
     \\that fails; an ambiguous string such as CCO is a formula (use --smiles).
+    \\Brackets nest at most 256 deep.
     \\Without INPUT, lines are read from standard input (a SMILES line ends
     \\at the first blank). formula and adducts take --threads N: the inputs
     \\are processed on N threads (0: one per CPU; default 1), with the same
@@ -50,8 +51,10 @@ pub const usage_text =
     \\             molecule; --charge overrides the charge. Intensities are
     \\             relative to the base peak (--normalize sum: sum 1,
     \\             probability: as computed). --min-probability prunes the
-    \\             fine structure (default 1e-12), --min-abundance drops
-    \\             peaks below that fraction of the base peak.
+    \\             fine structure (default 1e-12; above 0, at most 1),
+    \\             --min-abundance drops peaks below that fraction of the
+    \\             base peak. At most 1,000,000 atoms of an element with
+    \\             several isotopes; --charge from -1000 to 1000.
     \\adducts      The common electrospray adducts of the molecule (--mode
     \\             pos, the default, or neg) as adduct, ion formula, charge
     \\             and m/z.
@@ -106,6 +109,41 @@ fn numberValue(ctx: *Ctx, comptime T: type, option: []const u8) Failure!T {
         return error.Usage;
     };
 }
+
+/// A finite number of `option` (not NaN or infinite) for which `ok` holds;
+/// `what` says which numbers are accepted.
+fn floatValue(ctx: *Ctx, option: []const u8, comptime what: []const u8, comptime ok: fn (f64) bool) Failure!f64 {
+    const v = try numberValue(ctx, f64, option);
+    if (!std.math.isFinite(v) or !ok(v)) {
+        ctx.stderr.print("zchem {s}: {s} must be " ++ what ++ "\n", .{ ctx.name, option }) catch {};
+        return error.Usage;
+    }
+    return v;
+}
+
+fn isPositive(v: f64) bool {
+    return v > 0;
+}
+
+fn isNonNegative(v: f64) bool {
+    return v >= 0;
+}
+
+fn isAny(_: f64) bool {
+    return true;
+}
+
+fn isProbability(v: f64) bool {
+    return v > 0 and v <= 1;
+}
+
+fn isFraction(v: f64) bool {
+    return v >= 0 and v <= 1;
+}
+
+/// The largest charge `isotopes --charge` takes: removing more electrons
+/// than that could leave a negative mass.
+const max_charge = 1000;
 
 fn unknownOption(ctx: *Ctx, arg: []const u8) Failure {
     ctx.stderr.print("zchem {s}: unknown option '{s}'\n", .{ ctx.name, arg }) catch {};
@@ -287,15 +325,20 @@ fn isotopesCommand(ctx: *Ctx) !u8 {
         } else if (std.mem.eql(u8, arg, "--adduct")) {
             adduct_text = try needValue(ctx, arg);
         } else if (std.mem.eql(u8, arg, "--resolution")) {
-            options.resolution = try numberValue(ctx, f64, arg);
+            options.resolution = try floatValue(ctx, arg, "a positive number", isPositive);
         } else if (std.mem.eql(u8, arg, "--bin-width")) {
-            options.bin_width = try numberValue(ctx, f64, arg);
+            options.bin_width = try floatValue(ctx, arg, "a positive number", isPositive);
         } else if (std.mem.eql(u8, arg, "--charge")) {
-            options.charge = try numberValue(ctx, i32, arg);
+            const z = try numberValue(ctx, i32, arg);
+            if (@abs(z) > max_charge) {
+                _ = try ctx.fail("--charge must be between -{d} and {d}", .{ max_charge, max_charge });
+                return error.Usage;
+            }
+            options.charge = z;
         } else if (std.mem.eql(u8, arg, "--min-abundance")) {
-            options.min_abundance = try numberValue(ctx, f64, arg);
+            options.min_abundance = try floatValue(ctx, arg, "between 0 and 1", isFraction);
         } else if (std.mem.eql(u8, arg, "--min-probability")) {
-            options.min_probability = try numberValue(ctx, f64, arg);
+            options.min_probability = try floatValue(ctx, arg, "above 0 and at most 1", isProbability);
         } else if (std.mem.eql(u8, arg, "--max-peaks")) {
             options.max_peaks = try numberValue(ctx, usize, arg);
         } else if (std.mem.eql(u8, arg, "--normalize")) {
@@ -321,10 +364,6 @@ fn isotopesCommand(ctx: *Ctx) !u8 {
     }
     const text = input orelse {
         _ = try ctx.fail("an input is needed", .{});
-        return error.Usage;
-    };
-    if (options.resolution) |r| if (r <= 0) {
-        _ = try ctx.fail("--resolution must be positive", .{});
         return error.Usage;
     };
     var arena_state = std.heap.ArenaAllocator.init(ctx.init.gpa);
@@ -441,9 +480,9 @@ fn searchCommand(ctx: *Ctx) !u8 {
     var sort: search.Sort = .ppm;
     while (ctx.value()) |arg| {
         if (std.mem.eql(u8, arg, "--mass")) {
-            mass = try numberValue(ctx, f64, arg);
+            mass = try floatValue(ctx, arg, "a positive number", isPositive);
         } else if (std.mem.eql(u8, arg, "--ppm")) {
-            ppm = try numberValue(ctx, f64, arg);
+            ppm = try floatValue(ctx, arg, "a number of at least 0", isNonNegative);
         } else if (std.mem.eql(u8, arg, "--elements")) {
             elements_text = try needValue(ctx, arg);
         } else if (std.mem.eql(u8, arg, "--halogens")) {
@@ -451,9 +490,9 @@ fn searchCommand(ctx: *Ctx) !u8 {
         } else if (std.mem.eql(u8, arg, "--rules")) {
             all_rules = true;
         } else if (std.mem.eql(u8, arg, "--rdbe-min")) {
-            rules.rdbe_min = try numberValue(ctx, f64, arg);
+            rules.rdbe_min = try floatValue(ctx, arg, "a number", isAny);
         } else if (std.mem.eql(u8, arg, "--rdbe-max")) {
-            rules.rdbe_max = try numberValue(ctx, f64, arg);
+            rules.rdbe_max = try floatValue(ctx, arg, "a number", isAny);
         } else if (std.mem.eql(u8, arg, "--lewis")) {
             rules.lewis = true;
         } else if (std.mem.eql(u8, arg, "--senior")) {
@@ -473,7 +512,7 @@ fn searchCommand(ctx: *Ctx) !u8 {
         } else if (std.mem.eql(u8, arg, "--pattern")) {
             pattern_text = try needValue(ctx, arg);
         } else if (std.mem.eql(u8, arg, "--pattern-tolerance")) {
-            tolerance = try numberValue(ctx, f64, arg);
+            tolerance = try floatValue(ctx, arg, "a positive number", isPositive);
         } else if (std.mem.eql(u8, arg, "--sort")) {
             const v = try needValue(ctx, arg);
             sort = std.meta.stringToEnum(search.Sort, v) orelse {

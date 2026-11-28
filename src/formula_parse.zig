@@ -26,6 +26,8 @@ const Parser = struct {
     allocator: Allocator,
     text: []const u8,
     pos: usize = 0,
+    /// Brackets open at `pos`.
+    depth: u32 = 0,
 
     fn peek(self: *const Parser) ?u8 {
         return if (self.pos < self.text.len) self.text[self.pos] else null;
@@ -156,9 +158,12 @@ const Parser = struct {
                 self.pos += 1;
                 try f.addAtoms(sym.z, a, std.math.mul(u32, inner, try self.count()) catch return error.Overflow);
             } else if (c == '(' or c == '[' or c == '{') {
+                if (self.depth >= formula_mod.max_nesting) return error.NestingTooDeep;
                 self.pos += 1;
+                self.depth += 1;
                 var inner = try self.sequence(closer(c));
                 defer inner.deinit();
+                self.depth -= 1;
                 if (close == 0 and f.entries.items.len == 0 and self.chargeFollows()) {
                     try f.add(&inner);
                     f.charge += try self.charge();

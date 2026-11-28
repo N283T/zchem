@@ -30,7 +30,12 @@ pub const Error = error{
     NegativeCount,
     /// A molecule with dummy atoms has no formula.
     DummyAtom,
+    /// Brackets nested deeper than `max_nesting`.
+    NestingTooDeep,
 } || Allocator.Error;
+
+/// The deepest nesting of brackets a formula may have.
+pub const max_nesting = 256;
 
 pub const Entry = struct {
     atomic_num: u8,
@@ -399,6 +404,28 @@ test "parse errors" {
             return error.TestUnexpectedResult;
         } else |_| {}
     }
+}
+
+fn nestedFormula(depth: usize, inner: []const u8) ![]u8 {
+    const text = try testing.allocator.alloc(u8, 2 * depth + inner.len);
+    @memset(text[0..depth], '(');
+    @memcpy(text[depth..][0..inner.len], inner);
+    @memset(text[depth + inner.len ..], ')');
+    return text;
+}
+
+test "bracket nesting is limited" {
+    // 60,000 levels used to overflow the stack.
+    for ([_]usize{ max_nesting + 1, 60_000 }) |depth| {
+        const text = try nestedFormula(depth, "C");
+        defer testing.allocator.free(text);
+        try testing.expectError(error.NestingTooDeep, Formula.parse(testing.allocator, text));
+    }
+    const ok = try nestedFormula(max_nesting, "CH4");
+    defer testing.allocator.free(ok);
+    var f = try Formula.parse(testing.allocator, ok);
+    defer f.deinit();
+    try testing.expectEqual(@as(u32, 4), f.elementCount(1));
 }
 
 test "masses" {

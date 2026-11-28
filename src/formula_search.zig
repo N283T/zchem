@@ -27,6 +27,9 @@ pub const Error = error{
     InvalidRanges,
     /// More than 32 elements.
     TooManyElements,
+    /// The mass is not positive and finite, or the tolerance not finite
+    /// and at least 0.
+    InvalidMass,
 } || formula_mod.Error || isotope_pattern.Error || adduct_mod.Error;
 
 pub const ElementRange = struct {
@@ -215,14 +218,19 @@ const Search = struct {
         const lower = (self.lo - mass - rest_max) / m;
         if (upper < 0) return;
         var c_min: u32 = r.min;
+        const max_f: f64 = @floatFromInt(r.max);
         if (lower > @as(f64, @floatFromInt(c_min))) {
-            if (lower > @as(f64, @floatFromInt(r.max)) + 1) return;
-            c_min = @max(c_min, @as(u32, @intFromFloat(@floor(@max(lower, 0)))));
+            if (lower > max_f + 1) return;
+            // Clamped: `lower` up to `r.max + 1` would not fit a u32 for
+            // the largest maximum.
+            c_min = @max(c_min, @as(u32, @intFromFloat(@min(@floor(@max(lower, 0)), max_f))));
         }
-        const c_max: u32 = @intFromFloat(@min(@floor(upper), @as(f64, @floatFromInt(r.max))));
+        const c_max: u32 = @intFromFloat(@min(@floor(upper), max_f));
         if (c_min > c_max) return;
-        var c = c_min;
-        while (c <= c_max) : (c += 1) {
+        // In u64: `c_max` can be the largest u32.
+        var c64: u64 = c_min;
+        while (c64 <= c_max) : (c64 += 1) {
+            const c: u32 = @intCast(c64);
             const mass2 = mass + @as(f64, @floatFromInt(c)) * m;
             self.counts[level] = c;
             if (level + 1 == self.ranges.len) {
@@ -355,6 +363,7 @@ fn ppmOf(mass: f64, target: f64) f64 {
 /// Formulas within `ppm` parts per million of the monoisotopic (neutral)
 /// mass `target`, best first.
 pub fn search(allocator: Allocator, target: f64, ppm: f64, options: Options) Error!Result {
+    if (!std.math.isFinite(target) or target <= 0 or !std.math.isFinite(ppm) or ppm < 0) return error.InvalidMass;
     if (options.elements.len == 0 or options.elements.len > max_elements) return error.TooManyElements;
     const ranges = try allocator.dupe(ElementRange, options.elements);
     defer allocator.free(ranges);
@@ -535,6 +544,30 @@ test "ranges" {
     try testing.expectError(error.InvalidRanges, parseRanges(testing.allocator, "C5-2"));
     try testing.expectError(error.InvalidRanges, parseRanges(testing.allocator, "Zz1"));
     try testing.expectError(error.InvalidRanges, parseRanges(testing.allocator, "C1C2"));
+}
+
+test "counts up to the largest u32" {
+    // The loop counter and the lower count used to overflow here.
+    const max = std.math.maxInt(u32);
+    const ranges = [_]ElementRange{.{ .atomic_num = 6, .min = max, .max = max }};
+    var r = try search(testing.allocator, 51539607540, 1, .{ .elements = &ranges });
+    defer r.deinit();
+    try testing.expectEqual(@as(usize, 1), r.candidates.len);
+    try testing.expectEqual(@as(u32, max), r.candidates[0].formula.elementCount(6));
+    const wide = [_]ElementRange{.{ .atomic_num = 6, .min = 0, .max = max }};
+    // Lower count exactly max + 1 (12 is carbon's mass, no tolerance).
+    var w = try search(testing.allocator, 12 * (@as(f64, @floatFromInt(max)) + 1), 0, .{ .elements = &wide });
+    defer w.deinit();
+    try testing.expectEqual(@as(usize, 0), w.candidates.len);
+}
+
+test "mass and tolerance must be finite" {
+    const nan = std.math.nan(f64);
+    try testing.expectError(error.InvalidMass, search(testing.allocator, nan, 5, .{}));
+    try testing.expectError(error.InvalidMass, search(testing.allocator, 180, nan, .{}));
+    try testing.expectError(error.InvalidMass, search(testing.allocator, -5, 5, .{}));
+    try testing.expectError(error.InvalidMass, search(testing.allocator, 180, -1, .{}));
+    try testing.expectError(error.InvalidMass, search(testing.allocator, std.math.inf(f64), 5, .{}));
 }
 
 test "isotope pattern score" {

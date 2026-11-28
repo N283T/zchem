@@ -44,6 +44,8 @@ programs are in `scripts/compare_ms.py`.
   `+`, `-`, `2+`, `+2`, `^2-` or after a space (`SO4 2-`). Digits directly
   after a symbol are a count, so `SO42-` is S, O42 and a charge of 1-; write
   `SO4 2-` or `SO4-2`.
+- Brackets nest at most `formula.max_nesting` (256) deep
+  (`error.NestingTooDeep`).
 - On the command line a text that holds `=#@/\%:` is read as SMILES,
   anything else as a formula, with SMILES as the fall-back; `CCO` is the
   formula C2O (use `--smiles`).
@@ -59,7 +61,9 @@ product only gets smaller, so no peak above the threshold is lost. Peaks
 whose masses differ by less than 1e-8 are merged. The fine structure of a
 large molecule is huge (millions of peaks for a protein at the default);
 `max_fine_peaks` stops that with `error.TooManyPeaks`, and a larger
-`min_probability` is the remedy.
+`min_probability` is the remedy. An element with several natural isotopes
+may have at most `max_element_atoms` (1,000,000) atoms, `error.TooManyAtoms`
+otherwise (the enumeration keeps a table of ln k! up to the count).
 
 A **centroided** pattern merges what a spectrometer cannot separate: with
 `resolution` R (or a fixed `bin_width`), starting from the most intense peak
