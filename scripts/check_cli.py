@@ -155,9 +155,17 @@ def checks(zchem: Path) -> None:
         expect(f"rascal --time-limit {value}", result, 1, "--time-limit")
     result = run(zchem, ["rascal-cluster", "--time-limit", "1e308", "in.smi"])
     expect("rascal-cluster --time-limit 1e308", result, 1, "--time-limit")
-    for bound in ("0-1:1e30-2", "0-1:0-inf", "0-1:0.5-2"):
+    # Infinity is out of range; 1e30 and 0.5 are finite but no bond count.
+    for bound, message in (
+        ("0-1:1e30-2", "(a whole number)"),
+        ("0-1:0-inf", "--bounds2d bound '0-1:0-inf': needs 0 <= LOW <= HIGH"),
+        ("0-1:0.5-2", "(a whole number)"),
+    ):
         result = run(zchem, ["pharm3d", "match", "--features", "Donor,Acceptor", "--bounds2d", bound, "in.sdf"])
-        expect(f"pharm3d match --bounds2d {bound}", result, 1, "--bounds2d")
+        expect(f"pharm3d match --bounds2d {bound}", result, 1, message)
+        check(f"pharm3d match --bounds2d {bound} names the option", "--bounds2d" in result.stderr, result.stderr)
+    result = run(zchem, ["pharm3d", "match", "--features", "Donor,Acceptor", "--bounds", "0-1:0-inf", "in.sdf"])
+    expect("pharm3d match --bounds 0-1:0-inf", result, 1, "--bounds bound '0-1:0-inf'")
 
     # Count simulation needs 5 bits, unfolded counts take any size.
     for kind in ("atompair", "torsion"):
