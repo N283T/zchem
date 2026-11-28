@@ -204,7 +204,8 @@ pub const PickOptions = struct {
 /// owns the returned slice, which starts with the first picks. Follows
 /// RDKit's `MaxMinPicker::lazyPick`, which avoids most distance evaluations
 /// by remembering a bound per item, and returns what the exhaustive
-/// algorithm would.
+/// algorithm would. A `pick_size` of 0 without first picks gives no
+/// picks (RDKit returns its random first pick even then).
 pub fn maxMinPick(allocator: Allocator, distance: Distance, pool_size: u32, pick_size: u32, options: PickOptions) PickError![]u32 {
     if (pool_size == 0) return error.EmptyPool;
     if (pool_size < pick_size) return error.PickSizeTooLarge;
@@ -221,6 +222,7 @@ pub fn maxMinPick(allocator: Allocator, distance: Distance, pool_size: u32, pick
     var picked: u32 = 0;
     var pick: u32 = 0;
     if (options.first_picks.len == 0) {
+        if (pick_size == 0) return picks.toOwnedSlice(allocator);
         var rng = Mt19937.init(options.seed);
         pick = rng.uniformInt(pool_size - 1);
         picks.appendAssumeCapacity(pick);
@@ -487,6 +489,17 @@ test "maxMinPick first picks and threshold" {
     try testing.expectError(error.PickSizeTooLarge, maxMinPick(testing.allocator, line.distance(), 7, 8, .{}));
     try testing.expectError(error.EmptyPool, maxMinPick(testing.allocator, line.distance(), 0, 0, .{}));
     try testing.expectError(error.FirstPickOutOfRange, maxMinPick(testing.allocator, line.distance(), 7, 2, .{ .first_picks = &.{9} }));
+}
+
+test "maxMinPick of no items gives no picks" {
+    const line: Line = .{ .xs = &.{ 0, 1, 2 } };
+    const none = try maxMinPick(testing.allocator, line.distance(), 3, 0, .{});
+    defer testing.allocator.free(none);
+    try testing.expectEqual(@as(usize, 0), none.len);
+    // Given first picks are still returned, as RDKit does.
+    const first = try maxMinPick(testing.allocator, line.distance(), 3, 0, .{ .first_picks = &.{1} });
+    defer testing.allocator.free(first);
+    try testing.expectEqualSlices(u32, &.{1}, first);
 }
 
 test "maxMinPick random first pick depends on the seed only" {

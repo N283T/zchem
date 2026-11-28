@@ -391,7 +391,7 @@ pub const Featurizer = struct {
             },
             .rdkitfp => {
                 const words = try allocator.alloc(u64, fingerprint.wordCount(b.size));
-                try fingerprint.rdkit.bits(allocator, mol, .{}, b.size, words);
+                fingerprint.rdkit.bits(allocator, mol, .{}, b.size, words) catch |e| return fingerprint.rdkit.validOnly(e);
                 expandBits(words, out);
             },
             .pattern => {
