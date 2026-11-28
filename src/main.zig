@@ -3696,6 +3696,13 @@ fn uffCommand(cli: *Cli) !u8 {
         const pos = try uff.flatten(allocator, mol.coords.?);
         if (optimize) {
             const result = try field.minimize(allocator, pos, .{ .max_iterations = max_iterations });
+            // Not converged: out of steps (no message; --max-iters goes on)
+            // or a failed minimization, which more steps do not help.
+            if (result.failure()) |failure| {
+                try cli.stderr.print("record {d}: optimization failed: {s}", .{ number, failure.describe() });
+                if (record.name.len > 0) try cli.stderr.print(": {s}", .{record.name});
+                try cli.stderr.writeByte('\n');
+            }
             for (mol.coords.?, 0..) |*c, i| c.* = pos[3 * i ..][0..3].*;
             const energy_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{field.energy(pos)});
             const fields = [_]zchem.SdfField{
@@ -3803,6 +3810,13 @@ fn mmffCommand(cli: *Cli) !u8 {
         const pos = try mmff.flatten(allocator, mol.coords.?);
         if (optimize) {
             const result = try field.minimize(allocator, pos, .{ .max_iterations = max_iterations });
+            // Not converged: out of steps (no message; --max-iters goes on)
+            // or a failed minimization, which more steps do not help.
+            if (result.failure()) |failure| {
+                try cli.stderr.print("record {d}: optimization failed: {s}", .{ number, failure.describe() });
+                if (record.name.len > 0) try cli.stderr.print(": {s}", .{record.name});
+                try cli.stderr.writeByte('\n');
+            }
             for (mol.coords.?, 0..) |*c, i| c.* = pos[3 * i ..][0..3].*;
             const energy_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{field.energy(pos)});
             const fields = [_]zchem.SdfField{

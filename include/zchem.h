@@ -170,7 +170,10 @@ int zchem_mol_add_hs(zchem_mol *mol);
 int zchem_mol_uff_energy(zchem_mol *mol, double *out);
 /* Moves the atoms to a nearby minimum of the UFF energy. Returns 0 when
  * converged, 1 when max_iterations were not enough (call again to go on),
- * -1 on error; *energy (may be NULL) receives the final energy. */
+ * -1 on error or when the minimization failed (no descent direction, as
+ * with atoms piled on one point, or a NaN energy; calling again does not
+ * help, zchem_last_error says which). *energy (may be NULL) receives the
+ * final energy, also when the minimization failed. */
 int zchem_mol_uff_optimize(zchem_mol *mol, uint32_t max_iterations, double *energy);
 
 /* --- maximum common substructure ----------------------------------------- */
@@ -658,7 +661,8 @@ enum { ZCHEM_MMFF94 = 0, ZCHEM_MMFF94S = 1 };
  * coordinates. 0 on success; -1 when the molecule has no coordinates or
  * MMFF has no parameters for it. */
 int zchem_mol_mmff_energy(zchem_mol *mol, int variant, double *out);
-/* As zchem_mol_uff_optimize with MMFF. */
+/* As zchem_mol_uff_optimize with MMFF: 0 converged, 1 out of steps, -1
+ * error or failed minimization. */
 int zchem_mol_mmff_optimize(zchem_mol *mol, int variant, uint32_t max_iterations, double *energy);
 
 #define ZCHEM_RMS_HEAVY_ATOMS 1 /* match without hydrogens */

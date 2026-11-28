@@ -185,6 +185,14 @@ def test_embed_and_uff() -> None:
     energy = conformer.uff_energy()
     converged, relaxed = conformer.uff_optimize()
     assert converged
+    # Atoms piled on one point: a failed minimization raises.
+    atoms = [f"    0.0000    0.0000    0.0000 {e}   0  0  0  0  0  0  0  0  0  0  0  0" for e in "CCO"]
+    header = ["", "  zchem             3D", "", "  3  2  0  0  0  0  0  0  0  0999 V2000"]
+    piled = Mol.from_molblock("\n".join([*header, *atoms, "  1  2  1  0", "  2  3  1  0", "M  END", ""]))
+    with pytest.raises(ZchemError, match="no descent direction"):
+        piled.uff_optimize()
+    with pytest.raises(ZchemError, match="MMFF optimization failed"):
+        piled.mmff_optimize()
     assert relaxed <= energy + 1e-6
     assert Mol.from_molblock(conformer.to_molblock()).to_smiles() == "C[C@H](N)C(=O)O"
     rough = alanine.embed(seed=7, optimize=False)

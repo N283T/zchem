@@ -553,7 +553,7 @@ export fn zchem_mol_uff_optimize(handle: *MolHandle, max_iterations: u32, energy
     if (!handle.mol.coords_3d) return uffError(error.NoCoordinates);
     const done = zchem.forcefield.uff.optimize(gpa, &handle.mol, .{ .max_iterations = max_iterations }) catch |err| return uffError(err);
     if (energy) |e| e.* = done.energy;
-    return if (done.converged) 0 else 1;
+    return optimizeStatus("UFF", done.converged, done.failure);
 }
 
 export fn zchem_mol_add_hs(handle: *MolHandle) c_int {
@@ -1794,7 +1794,16 @@ export fn zchem_mol_mmff_optimize(handle: *MolHandle, variant: c_int, max_iterat
     }
     const done = zchem.forcefield.mmff.optimize(gpa, &handle.mol, .{ .max_iterations = max_iterations, .field = .{ .variant = v } }) catch |err| return mmffError(err);
     if (energy) |e| e.* = done.energy;
-    return if (done.converged) 0 else 1;
+    return optimizeStatus("MMFF", done.converged, done.failure);
+}
+
+/// 0 converged, 1 out of steps (calling again continues), -1 failed.
+fn optimizeStatus(field: []const u8, converged: bool, failure: ?zchem.forcefield.bfgs.Failure) c_int {
+    if (failure) |f| {
+        setError("{s} optimization failed: {s}", .{ field, f.describe() });
+        return -1;
+    }
+    return if (converged) 0 else 1;
 }
 
 fn alignError(err: zchem.alignment.Error) c_int {

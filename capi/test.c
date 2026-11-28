@@ -262,6 +262,12 @@ static void test_embed(void) {
     CHECK(zchem_mol_coords(conformer, xyz) == 3);
     CHECK(zchem_mol_uff_energy(conformer, &again) == 0 && fabs(again - energy) < 1e-6);
     CHECK(zchem_mol_uff_optimize(conformer, 200, &again) == 0 && again <= energy + 1e-6);
+    /* Atoms piled on one point: a failed minimization (-1), not "call again" (1). */
+    const char *piled_block = "\n  zchem             3D\n\n  3  2  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  1  0\n  2  3  1  0\nM  END\n";
+    zchem_mol *piled = zchem_mol_from_molblock(piled_block, strlen(piled_block));
+    CHECK(piled && zchem_mol_uff_optimize(piled, 200, NULL) == -1 && strstr(zchem_last_error(), "no descent direction"));
+    CHECK(piled && zchem_mol_mmff_optimize(piled, ZCHEM_MMFF94, 200, NULL) == -1 && strstr(zchem_last_error(), "MMFF optimization failed"));
+    zchem_mol_free(piled);
     /* The stereo survives the trip through a 3D Mol block. */
     char *block = zchem_mol_to_molblock(conformer, 0);
     zchem_mol *back = block ? zchem_mol_from_molblock(block, strlen(block)) : NULL;

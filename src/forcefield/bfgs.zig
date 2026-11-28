@@ -56,6 +56,30 @@ pub const Result = struct {
     pub fn converged(self: Result) bool {
         return self.status == .converged and std.math.isFinite(self.value);
     }
+
+    /// Why the minimization failed, or null when it converged or only ran
+    /// out of steps (`.max_iterations`: calling again continues).
+    pub fn failure(self: Result) ?Failure {
+        if (!std.math.isFinite(self.value)) return .not_finite;
+        if (self.status == .bad_direction) return .bad_direction;
+        return null;
+    }
+};
+
+/// A minimization that stopped without a minimum; more steps do not help.
+pub const Failure = enum {
+    /// The search direction stopped being a descent direction, or the
+    /// geometry is degenerate (bonded atoms at one point).
+    bad_direction,
+    /// The energy is NaN or infinite.
+    not_finite,
+
+    pub fn describe(self: Failure) []const u8 {
+        return switch (self) {
+            .bad_direction => "no descent direction (a degenerate geometry, such as atoms at one point)",
+            .not_finite => "the energy is not a finite number",
+        };
+    }
 };
 
 /// Whether a bond of `terms` (anything with fields `i` and `j`) has its

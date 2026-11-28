@@ -1556,7 +1556,7 @@ export fn zchem_mol_uff_optimize(handle: *Mol, max_iterations: u32) i32 {
         return -1;
     };
     last_energy = finished.energy;
-    return if (finished.converged) 0 else 1;
+    return optimizeStatus("UFF", finished.converged, finished.failure);
 }
 
 // ---------------------------------------------------------------------------
@@ -2160,7 +2160,16 @@ export fn zchem_mol_mmff_optimize(handle: *Mol, variant: u32, max_iterations: u3
         return -1;
     };
     last_energy = finished.energy;
-    return if (finished.converged) 0 else 1;
+    return optimizeStatus("MMFF", finished.converged, finished.failure);
+}
+
+/// 0 converged, 1 out of steps (calling again continues), -1 failed.
+fn optimizeStatus(field: []const u8, converged: bool, failure: ?zchem.forcefield.bfgs.Failure) i32 {
+    if (failure) |f| {
+        setError("{s} optimization failed: {s}", .{ field, f.describe() });
+        return -1;
+    }
+    return if (converged) 0 else 1;
 }
 
 fn alignError(err: zchem.alignment.Error) void {

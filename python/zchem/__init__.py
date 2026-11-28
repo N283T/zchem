@@ -894,7 +894,10 @@ class Mol:
 
     def uff_optimize(self, *, max_iterations: int = 200) -> tuple[bool, float]:
         """Moves the atoms to a nearby minimum of the UFF energy, in place.
-        Returns whether it converged and the final energy."""
+        Returns whether it converged (False: `max_iterations` were not enough,
+        calling again goes on) and the final energy. Raises `ZchemError` when
+        the minimization fails (no descent direction, as with atoms piled on
+        one point, or a NaN energy), where more steps would not help."""
         out = ctypes.c_double()
         status = lib.zchem_mol_uff_optimize(self._handle, max_iterations, ctypes.byref(out))
         _check(status)
@@ -909,7 +912,10 @@ class Mol:
 
     def mmff_optimize(self, *, variant: str = "mmff94", max_iterations: int = 200) -> tuple[bool, float]:
         """Moves the atoms to a nearby minimum of the MMFF energy, in place.
-        Returns whether it converged and the final energy."""
+        Returns whether it converged (False: `max_iterations` were not enough,
+        calling again goes on) and the final energy. Raises `ZchemError` when
+        the minimization fails (no descent direction, as with atoms piled on
+        one point, or a NaN energy), where more steps would not help."""
         out = ctypes.c_double()
         status = lib.zchem_mol_mmff_optimize(self._handle, _mmff_variant(variant), max_iterations, ctypes.byref(out))
         _check(status)

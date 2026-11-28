@@ -463,6 +463,10 @@ await test("embed (3D), uffEnergy, uffOptimize", () => {
   assert.equal(typeof r.converged, "boolean");
   assert.throws(() => mol.uffEnergy(), /no 3D coordinates/);
   assert.throws(() => mol.uffOptimize(), /no 3D coordinates/);
+  // Atoms piled on one point: a failed minimization throws.
+  const piled = own(Mol.fromMolblock("\n  zchem             3D\n\n  3  2  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  1  0\n  2  3  1  0\nM  END\n"));
+  assert.throws(() => piled.uffOptimize(), /no descent direction/);
+  assert.throws(() => piled.mmffOptimize(), /MMFF optimization failed/);
   const chiral = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
   const c3 = own(chiral.embed({ conformers: 2 }));
   assert.equal(own(Mol.fromMolblock(c3.toMolblock())).toSmiles(), "C[C@H](N)C(=O)O");

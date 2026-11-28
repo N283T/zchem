@@ -1144,7 +1144,11 @@ pub const commands = [_]Entry{
         \\Options:
         \\  --optimize        Write the records with their geometry optimized as
         \\                    an SD file, with the fields UFF_ENERGY and
-        \\                    UFF_CONVERGED, instead of the table
+        \\                    UFF_CONVERGED, instead of the table. UFF_CONVERGED
+        \\                    is 0 when --max-iters were not enough, and when
+        \\                    the minimization failed (no descent direction,
+        \\                    as with atoms piled on one point, or a NaN
+        \\                    energy), which a message reports
         \\  --max-iters N     Iterations of the optimization (default 200)
         \\
         ,
@@ -1169,7 +1173,11 @@ pub const commands = [_]Entry{
         \\  --interfragment   Non-bonded terms between fragments too
         \\  --optimize        Write the records with their geometry optimized as
         \\                    an SD file, with the fields MMFF_ENERGY and
-        \\                    MMFF_CONVERGED, instead of the table
+        \\                    MMFF_CONVERGED, instead of the table. MMFF_CONVERGED
+        \\                    is 0 when --max-iters were not enough, and when
+        \\                    the minimization failed (no descent direction,
+        \\                    as with atoms piled on one point, or a NaN
+        \\                    energy), which a message reports
         \\  --max-iters N     Iterations of the optimization (default 200)
         \\
         ,
