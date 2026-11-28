@@ -354,7 +354,8 @@ fn wrapMol(mol: Mol) ?*Mol {
 }
 
 /// Flags: 1 reads the SMILES as RDKit writes it (lone-pair centres with a
-/// ring-closure digit), 2 skips sanitization.
+/// ring-closure digit), 2 skips sanitization, 4 reads leniently (what the
+/// checks reject is kept and marked; `ParseOptions.lenient`).
 export fn zchem_mol_from_smiles(text: [*]const u8, len: usize, flags: u32) ?*Mol {
     clearError();
     var diag: zchem.Diagnostic = .{};
@@ -362,6 +363,7 @@ export fn zchem_mol_from_smiles(text: [*]const u8, len: usize, flags: u32) ?*Mol
         .diagnostic = &diag,
         .smiles_dialect = if (flags & 1 != 0) .rdkit else .opensmiles,
         .sanitize = flags & 2 == 0,
+        .lenient = flags & 4 != 0,
     }) catch |err| {
         inputError(err, "SMILES", diag);
         return null;
@@ -372,8 +374,39 @@ export fn zchem_mol_from_smiles(text: [*]const u8, len: usize, flags: u32) ?*Mol
 export fn zchem_mol_from_molblock(text: [*]const u8, len: usize, flags: u32) ?*Mol {
     clearError();
     var diag: zchem.Diagnostic = .{};
-    const mol = zchem.parseMolfile(gpa, text[0..len], .{ .diagnostic = &diag, .sanitize = flags & 2 == 0 }) catch |err| {
+    const mol = zchem.parseMolfile(gpa, text[0..len], .{ .diagnostic = &diag, .sanitize = flags & 2 == 0, .lenient = flags & 4 != 0 }) catch |err| {
         inputError(err, "Molfile", diag);
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+/// A component in the wwPDB Chemical Component Dictionary format, from the
+/// text of one data block; flags 4 reads leniently.
+export fn zchem_mol_from_ccd(text: [*]const u8, len: usize, flags: u32) ?*Mol {
+    clearError();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var cdiag: zchem.ccd.Diagnostic = .{};
+    const comp = zchem.ccd.parseBlock(arena.allocator(), text[0..len], &cdiag) catch |err| {
+        if (err == error.OutOfMemory) {
+            oom();
+        } else if (cdiag.value.len != 0) {
+            setError("invalid component: {s} '{s}'", .{ cdiag.message, cdiag.value });
+        } else {
+            setError("invalid component: {s}", .{if (cdiag.message.len != 0) cdiag.message else @errorName(err)});
+        }
+        return null;
+    };
+    var bdiag: zchem.builder.Diagnostic = .{};
+    const mol = comp.toMol(gpa, .{ .lenient = flags & 4 != 0, .diagnostic = &bdiag }) catch |err| {
+        if (err == error.OutOfMemory) {
+            oom();
+        } else if (bdiag.atom) |atom| {
+            setError("invalid component: {s} (atom {s})", .{ if (bdiag.message.len != 0) bdiag.message else @errorName(err), comp.atoms[atom].name });
+        } else {
+            setError("invalid component: {s}", .{if (bdiag.message.len != 0) bdiag.message else @errorName(err)});
+        }
         return null;
     };
     return wrapMol(mol);
@@ -499,10 +532,10 @@ fn writeAtoms(mol: *const Mol) Allocator.Error!void {
     try result.append(gpa, '[');
     for (mol.atoms.items, 0..) |a, i| {
         if (i > 0) try result.append(gpa, ',');
-        try print("{{\"atomic_num\":{d},\"formal_charge\":{d},\"isotope\":{d},\"hydrogens\":{d},\"radical_electrons\":{d},\"is_aromatic\":{},\"degree\":{d},\"atom_map\":{d}}}", .{
+        try print("{{\"atomic_num\":{d},\"formal_charge\":{d},\"isotope\":{d},\"hydrogens\":{d},\"radical_electrons\":{d},\"is_aromatic\":{},\"degree\":{d},\"atom_map\":{d},\"warnings\":{d}}}", .{
             a.atomic_num,            a.formal_charge,     a.isotope,
             a.totalHs(),             a.radical_electrons, a.is_aromatic,
-            mol.degree(@intCast(i)), a.atom_map,
+            mol.degree(@intCast(i)), a.atom_map,          @as(u8, @bitCast(a.warnings)),
         });
     }
     try result.append(gpa, ']');
@@ -1789,7 +1822,8 @@ export fn zchem_mols_from_sdf(text: [*]const u8, len: usize, flags: u32) i32 {
         return -1;
     }
     var input: std.Io.Reader = .fixed(text[0..len]);
-    var reader = zchem.SdfReader.init(gpa, &input, .{});
+    // Flags: 1 skips records that cannot be read, 4 reads leniently.
+    var reader = zchem.SdfReader.init(gpa, &input, .{ .lenient = flags & 4 != 0 });
     defer reader.deinit();
     var count: i32 = 0;
     var bad: u32 = 0;

@@ -23,7 +23,12 @@ Handles are opaque (`zchem_mol *`, `zchem_query *`, `zchem_reaction *`),
 strings come back `malloc`ed and are released with `zchem_free`, and an error
 is a NULL or negative return plus `zchem_last_error()`. SMILES, SMARTS and
 Molfile text are passed with their length, so they need not be
-NUL-terminated.
+NUL-terminated. `zchem_mol_from_smiles_flags`, `zchem_mol_from_molblock_flags`,
+`zchem_mol_from_ccd` and `zchem_mols_from_sdf` take `ZCHEM_READ_LENIENT` to keep
+what the valence and aromaticity checks reject ("Molecules sanitization
+rejects" in [reading-and-writing.md](reading-and-writing.md));
+`zchem_mol_warnings` and `zchem_mol_atom_warnings` say what was accepted. In
+Python and JavaScript the readers take `lenient=True` / `{lenient: true}`.
 
 <!-- file: examples/c/hello.c#c_mol -->
 ```c

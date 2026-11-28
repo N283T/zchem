@@ -412,6 +412,7 @@ pub fn parseMolfile(allocator: std.mem.Allocator, text: []const u8, options: Par
     return molfile.parse(allocator, text, .{
         .sanitize = options.sanitize,
         .remove_hs = options.remove_hs,
+        .lenient = options.lenient,
         .diagnostic = &mdiag,
     }) catch |err| {
         if (options.diagnostic) |d| d.* = .{ .line = mdiag.line, .atom = mdiag.atom, .message = mdiag.message };

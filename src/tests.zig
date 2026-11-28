@@ -689,6 +689,17 @@ test "a link between rings does not join their aromatic systems" {
     }
 }
 
+test "lenient Molfiles" {
+    var m = try zchem.parseSmiles(testing.allocator, "CC(C)(C)(C)C", .{ .lenient = true });
+    defer m.deinit();
+    const block = try zchem.writeMolfile(testing.allocator, &m, .{});
+    defer testing.allocator.free(block);
+    try testing.expectError(error.InvalidValence, zchem.parseMolfile(testing.allocator, block, .{}));
+    var back = try zchem.parseMolfile(testing.allocator, block, .{ .lenient = true });
+    defer back.deinit();
+    try testing.expect(back.atoms.items[1].warnings.over_valence);
+}
+
 test "atom warnings survive serialization" {
     var m = try zchem.parseSmiles(testing.allocator, "CC(C)(C)(C)(C)c1cccc1", .{ .lenient = true });
     defer m.deinit();

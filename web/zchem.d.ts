@@ -10,6 +10,9 @@ export class ZchemError extends Error {
 export const FEATURE_FULL: 1;
 export const FEATURE_MORDRED: 2;
 
+/** What lenient reading can accept (`Mol.warnings`, `Atom.warnings`). */
+export type ReadWarning = "over_valence" | "not_kekulized" | "aromatic_outside_ring";
+export const READ_WARNINGS: readonly ReadWarning[];
 export const BondOrder: Readonly<{ ZERO: 0; SINGLE: 1; DOUBLE: 2; TRIPLE: 3; QUADRUPLE: 4; AROMATIC: 5; DATIVE: 6 }>;
 
 export const FingerprintType: Readonly<{
@@ -100,6 +103,8 @@ export interface Atom {
   isAromatic: boolean;
   degree: number;
   atomMap: number;
+  /** What lenient reading accepted at this atom; `[]` for nothing. */
+  warnings: ReadWarning[];
 }
 
 export interface Bond {
@@ -286,8 +291,12 @@ export type MmffVariant = "mmff94" | "mmff94s" | "MMFF94" | "MMFF94s";
 export class Mol {
   private constructor(handle: number);
   /** Reads SMILES, or CXSMILES with an extension block. */
-  static fromSmiles(smiles: string, options?: { rdkitDialect?: boolean; sanitize?: boolean }): Mol;
-  static fromMolblock(block: string, options?: { sanitize?: boolean }): Mol;
+  static fromSmiles(smiles: string, options?: { rdkitDialect?: boolean; sanitize?: boolean; lenient?: boolean }): Mol;
+  static fromMolblock(block: string, options?: { sanitize?: boolean; lenient?: boolean }): Mol;
+  /** A wwPDB Chemical Component Dictionary component from the text of one data block. */
+  static fromCcd(text: string, options?: { lenient?: boolean }): Mol;
+  /** What lenient reading accepted anywhere in the molecule; `[]` for nothing. */
+  readonly warnings: ReadWarning[];
   /** Reads what `toBytes` wrote (a pickle of the molecule). Not for untrusted input. */
   static fromBytes(bytes: Uint8Array): Mol;
   /** The first molecule of a Marvin document (full build). */
@@ -462,7 +471,7 @@ export interface McsResult {
 export function findMcs(mols: Iterable<Mol>, options?: McsOptions): McsResult;
 
 /** The molecules of an SD file, with their names and data fields, and how many records were skipped (`skipBad`); full build. */
-export function readSdf(text: string, options?: { skipBad?: boolean }): { mols: Mol[]; skipped: number };
+export function readSdf(text: string, options?: { skipBad?: boolean; lenient?: boolean }): { mols: Mol[]; skipped: number };
 
 /** The molecules as SD file records, with their names and data fields (full build). */
 export function writeSdf(mols: Iterable<Mol>): string;

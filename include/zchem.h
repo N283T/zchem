@@ -44,6 +44,32 @@ zchem_mol *zchem_mol_from_smiles(const char *smiles, size_t len);
 zchem_mol *zchem_mol_from_rdkit_smiles(const char *smiles, size_t len);
 /* Reads an MDL Molfile (V2000 or V3000); coordinates are kept. */
 zchem_mol *zchem_mol_from_molblock(const char *text, size_t len);
+/* Flags of the readers that take them. ZCHEM_READ_LENIENT keeps what the
+ * valence and aromaticity checks reject, as written, and marks the atoms
+ * (zchem_mol_warnings): an atom over its valence gets no hydrogens, an
+ * aromatic system without a Kekule structure stays aromatic, an aromatic
+ * atom that can be in no aromatic system is read as aliphatic. Syntax errors
+ * fail either way, and a molecule the checks accept comes out the same.
+ * ZCHEM_READ_RDKIT_SMILES is the dialect of zchem_mol_from_rdkit_smiles. */
+#define ZCHEM_READ_LENIENT 2
+#define ZCHEM_READ_RDKIT_SMILES 4
+zchem_mol *zchem_mol_from_smiles_flags(const char *smiles, size_t len, int flags);
+zchem_mol *zchem_mol_from_molblock_flags(const char *text, size_t len, int flags);
+/* A component of the wwPDB Chemical Component Dictionary (or a file in its
+ * format) from the text of one data block, built from its atom and bond
+ * tables as zchem ccd does. flags: ZCHEM_READ_LENIENT. */
+zchem_mol *zchem_mol_from_ccd(const char *text, size_t len, int flags);
+/* Bits of what lenient reading accepted; 0 when nothing (and always after a
+ * strict reading). */
+enum {
+    ZCHEM_WARN_OVER_VALENCE = 1,
+    ZCHEM_WARN_NOT_KEKULIZED = 2,
+    ZCHEM_WARN_AROMATIC_OUTSIDE_RING = 4
+};
+/* The warnings of every atom together. */
+int zchem_mol_warnings(const zchem_mol *mol);
+/* The warnings of one atom; -1 when the index is out of range. */
+int zchem_mol_atom_warnings(const zchem_mol *mol, uint32_t index);
 /* Reads what zchem_mol_to_bytes wrote. Not for untrusted input: the bytes
  * are checked for consistency, not for chemistry. */
 zchem_mol *zchem_mol_from_bytes(const uint8_t *bytes, size_t len);
@@ -375,8 +401,9 @@ char *zchem_mol_to_text(zchem_mol *mol, int format);
 /* Every record of an SD file as a molecule, with its name (first line) and
  * data fields (see "names and data fields" below). Returns their number, or
  * -1 with the first bad record in the message. With ZCHEM_SDF_SKIP_BAD a record that cannot be read is skipped
- * instead and counted in *skipped (may be NULL). *out receives a malloc'ed
- * array of handles as zchem_mol_fragments gives. */
+ * instead and counted in *skipped (may be NULL); with ZCHEM_READ_LENIENT the
+ * records are read leniently. *out receives a malloc'ed array of handles as
+ * zchem_mol_fragments gives. */
 #define ZCHEM_SDF_SKIP_BAD 1
 long zchem_mols_from_sdf(const char *text, size_t len, int flags, zchem_mol ***out, size_t *skipped);
 /* The molecules as SD file records, with their names and data fields (a

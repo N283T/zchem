@@ -94,7 +94,10 @@ groups included), `toBytes()` / `Mol.fromBytes()` (a pickle of the molecule:
 `registrationHash()`, `registrationLayers()`, `stereoisomers()`,
 `stereoisomerCount()`, `protonationStates()`, `resonanceStructures()`,
 `mmpa()`, `toSelfies()` / `Mol.fromSelfies()` and `toDeepsmiles()` /
-`Mol.fromDeepsmiles()`;
+`Mol.fromDeepsmiles()`, `Mol.fromCcd(text)` (a CCD component); `fromSmiles`,
+`fromMolblock`, `fromCcd` and `readSdf` take `{lenient: true}` to keep what
+the valence and aromaticity checks reject, marked in `mol.warnings` and
+`atom.warnings` (names of `READ_WARNINGS`);
 `Reaction` (`new Reaction(smarts)`, `numReactants`, `numProducts`,
 `run([reactants])`), `findMcs(mols, options)`, `readSdf(text, {skipBad})`,
 `writeSdf(mols)`, `readCdxml(text)`, `readMrv(text)`,
