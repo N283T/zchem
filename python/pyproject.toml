@@ -16,7 +16,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["zchem"]
-# The shared library, when it was copied next to the package (zig build python).
+# The shared library, when it was copied next to the package by hand. Without
+# it this backend builds a wheel that cannot load; release wheels (with the
+# library and a platform tag) come from scripts/build_wheels.py.
 artifacts = ["zchem/libzchem.*", "zchem/zchem.dll"]
 
 [tool.ruff]

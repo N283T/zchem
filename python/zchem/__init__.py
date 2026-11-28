@@ -374,6 +374,14 @@ def _mmff_variant(name: str) -> int:
         raise ValueError(f"unknown MMFF variant {name!r}; one of {', '.join(_MMFF_VARIANTS)}") from None
 
 
+def _unsigned(value: int, name: str, bits: int = 32) -> int:
+    """`value` for an unsigned C parameter: ctypes would wrap a negative or too
+    large number silently."""
+    if not 0 <= value < 1 << bits:
+        raise ValueError(f"{name} must be between 0 and {(1 << bits) - 1}, not {value}")
+    return value
+
+
 def _check(status: int) -> None:
     if status < 0:
         raise ZchemError(last_error())
@@ -684,11 +692,13 @@ class Mol:
         sets no limit (more than 62 elements need one)."""
         flags = (0 if only_unassigned else 1) | (0 if unique else 2)
         handles = ctypes.POINTER(ctypes.c_void_p)()
-        count = lib.zchem_mol_stereoisomers(self._handle, flags, max_isomers or 0, ctypes.byref(handles))
+        limit = _unsigned(max_isomers or 0, "max_isomers")
+        count = lib.zchem_mol_stereoisomers(self._handle, flags, limit, ctypes.byref(handles))
         return _take_mols(handles, count)
 
     def stereoisomer_count(self, *, only_unassigned: bool = True) -> int:
-        """An upper bound on the number of stereoisomers: two to the number of stereo elements."""
+        """An upper bound on the number of stereoisomers: two to the number of stereo
+        elements, saturated at 2**64 - 1 from 64 elements on."""
         out = ctypes.c_uint64()
         _check(lib.zchem_mol_stereoisomer_count(self._handle, 0 if only_unassigned else 1, ctypes.byref(out)))
         return out.value
@@ -704,6 +714,7 @@ class Mol:
         """Protonation states between two pH values (Dimorphite-DL 2.1.0): canonical
         SMILES. `precision` is the width of a pKa range in standard deviations."""
         status = ctypes.c_int()
+        max_variants = _unsigned(max_variants, "max_variants")
         text = take_string(
             lib.zchem_mol_protonation_states(
                 self._handle, min_ph, max_ph, precision, max_variants, ctypes.byref(status)
@@ -728,6 +739,7 @@ class Mol:
             | (8 if unconstrained_anions else 0)
         )
         handles = ctypes.POINTER(ctypes.c_void_p)()
+        max_structs = _unsigned(max_structs, "max_structs")
         count = lib.zchem_mol_resonance_structures(self._handle, flags, max_structs, ctypes.byref(handles))
         return _take_mols(handles, count)
 
@@ -771,6 +783,8 @@ class Mol:
         return lib.zchem_mol_num_bonds(self._handle)
 
     def atom(self, index: int) -> Atom:
+        if not 0 <= index < self.num_atoms:
+            raise IndexError(f"atom index {index} out of range")
         raw = _CAtom()
         if lib.zchem_mol_atom(self._handle, index, ctypes.byref(raw)) < 0:
             raise IndexError(last_error())
@@ -788,6 +802,8 @@ class Mol:
         )
 
     def bond(self, index: int) -> Bond:
+        if not 0 <= index < self.num_bonds:
+            raise IndexError(f"bond index {index} out of range")
         raw = _CBond()
         if lib.zchem_mol_bond(self._handle, index, ctypes.byref(raw)) < 0:
             raise IndexError(last_error())
@@ -861,6 +877,8 @@ class Mol:
         Distance geometry followed by UFF; the same seed gives the same
         coordinates, and of several `conformers` the one of lowest UFF
         energy is returned. Raises ZchemError when none is found."""
+        seed = _unsigned(seed, "seed", 64)
+        conformers = _unsigned(conformers, "conformers")
         return Mol(lib.zchem_mol_embed(self._handle, seed, conformers, 0 if optimize else 1, None))
 
     def add_hs(self) -> None:
@@ -919,6 +937,7 @@ class Mol:
         without BRICS bonds gives itself. `all_nodes` also returns every
         intermediate fragment; `single_pass` cuts one bond at a time."""
         flags = (1 if all_nodes else 0) | (2 if single_pass else 0)
+        min_fragment_size = _unsigned(min_fragment_size, "min_fragment_size")
         return _lines(take_string(lib.zchem_mol_brics(self._handle, flags, min_fragment_size)))
 
     def recap(self, *, all_children: bool = False, min_fragment_size: int = 0) -> list[str]:
@@ -926,6 +945,7 @@ class Mol:
         hierarchy, or with `all_children` every fragment below the molecule;
         sorted SMILES, empty when the molecule cannot be cut."""
         flags = 1 if all_children else 0
+        min_fragment_size = _unsigned(min_fragment_size, "min_fragment_size")
         return _lines(take_string(lib.zchem_mol_recap(self._handle, flags, min_fragment_size)))
 
     def filter_matches(self, sets: FilterSet = FilterSet.PAINS) -> list[tuple[str, str]]:
@@ -1047,10 +1067,10 @@ class Mol:
         n_bits: int = 2048,
         chirality: bool = False,
     ) -> Fingerprint:
-        """`radius` applies to Morgan and feature Morgan, `max_path` to the RDKit
-        fingerprint; MACCS keys are 167 bits. `chirality` hashes stereo into Morgan,
+        """`radius` applies to Morgan and feature Morgan, `max_path` (1 to 16) to
+        the RDKit fingerprint; MACCS keys are 167 bits. `chirality` hashes stereo into Morgan,
         feature Morgan, atom-pair and torsion fingerprints as RDKit's includeChirality does."""
-        size = lib.zchem_fingerprint_bytes(int(kind), n_bits)
+        size = lib.zchem_fingerprint_bytes(int(kind), _unsigned(n_bits, "n_bits"))
         if size == 0:
             raise ValueError(f"unsupported fingerprint size: {n_bits} bits")
         param = {
@@ -1058,6 +1078,7 @@ class Mol:
             FingerprintType.FEATURE_MORGAN: radius,
             FingerprintType.RDKIT: max_path,
         }.get(kind, 0)
+        param = _unsigned(param, "max_path" if kind == FingerprintType.RDKIT else "radius")
         buffer = (ctypes.c_uint8 * size)()
         flags = 0x100 if chirality else 0
         _check(lib.zchem_mol_fingerprint(self._handle, int(kind) | flags, param, n_bits, buffer))
@@ -1189,6 +1210,8 @@ def max_min_pick(fingerprints: Sequence[Fingerprint], count: int, *, seed: int =
     """Indices of `count` diverse fingerprints (RDKit's MaxMinPicker, distance
     1 - Tanimoto): the first from a generator seeded with `seed`, each next the
     one farthest from the picks so far."""
+    count = _unsigned(count, "count", 64)
+    seed = _unsigned(seed, "seed")
     data, size = _packed(fingerprints)
     out = (ctypes.c_uint32 * max(count, 1))()
     picked = lib.zchem_max_min_pick(data, len(fingerprints), size, count, seed, out)

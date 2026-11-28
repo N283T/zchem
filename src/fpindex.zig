@@ -155,7 +155,7 @@ pub const Generator = struct {
                 .feature_patterns = self.features,
                 .include_chirality = s.chirality,
             }, n, out),
-            .rdkit => try fingerprint.rdkit.bits(allocator, mol, .{}, n, out),
+            .rdkit => fingerprint.rdkit.bits(allocator, mol, .{}, n, out) catch |e| return fingerprint.rdkit.validOnly(e),
             .pattern => try self.pattern.?.bits(allocator, mol, n, out),
             .maccs => @memcpy(out, &(try self.maccs.?.bits(allocator, mol)).words),
             .atompair => try fingerprint.atom_pair.bits(allocator, mol, .{ .include_chirality = s.chirality, .count_bounds = bounds }, n, out),

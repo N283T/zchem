@@ -134,6 +134,7 @@ export interface MolblockOptions {
 }
 
 export interface SvgOptions {
+  /** Pixels, positive and at most 100000 (as `height`); other values throw. */
   width?: number;
   height?: number;
   /** Text under the drawing. */
@@ -141,7 +142,9 @@ export interface SvgOptions {
   /** A SMARTS pattern (every atom of every match) or atom indices. */
   highlight?: string | ArrayLike<number>;
   highlightColor?: string;
+  /** Positive, at most 10000. */
   bondLength?: number;
+  /** Non-negative, at most 10000. */
   padding?: number;
   /** Fill of the whole drawing; transparent by default. */
   background?: string;
@@ -175,7 +178,7 @@ export interface MatchesOptions extends MatchOptions {
 export interface FingerprintOptions {
   /** Morgan and feature Morgan; default 2. */
   radius?: number;
-  /** RDKit fingerprint; default 7. */
+  /** RDKit fingerprint, 1 to 16; default 7. */
   maxPath?: number;
   /** Default 2048; MACCS keys are always 167 bits. */
   nBits?: number;
@@ -401,7 +404,7 @@ export class Mol {
   registrationLayers(options?: RegistrationHashOptions): Record<string, string>;
   /** The stereoisomers, sorted by canonical SMILES; `maxIsomers: null` for no limit. The caller frees them. */
   stereoisomers(options?: { onlyUnassigned?: boolean; unique?: boolean; maxIsomers?: number | null }): Mol[];
-  /** Two to the number of stereo elements. */
+  /** Two to the number of stereo elements (saturated at 2^64 - 1 from 64 elements on). */
   stereoisomerCount(options?: { onlyUnassigned?: boolean }): number;
   /** Protonation states between two pH values (Dimorphite-DL). */
   protonationStates(minPh?: number, maxPh?: number, options?: { precision?: number; maxVariants?: number }): ProtonationStates;

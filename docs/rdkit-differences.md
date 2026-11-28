@@ -2431,7 +2431,8 @@ RDKit 2026.09.2 first). Every pattern parses.
   RDKit's generator, so the same seed gives the same first pick; this was
   checked with five seeds and with given first picks. RDKit's negative seed
   ("seed from the system") does not exist: the seed is a `u32` and defaults
-  to 0, which keeps the library deterministic.
+  to 0, which keeps the library deterministic. Asked for no picks (and given
+  no first picks), zchem returns none; RDKit returns its random first pick.
 - `PickOptions.threshold` is RDKit's `LazyPickWithThreshold` without the
   returned final threshold.
 - Butina follows `ClusterData` (distance data): neighbours are items with

@@ -192,7 +192,7 @@ fn templateBits(a: Allocator, t: *const Template, n_bits: usize, fp_type: Finger
         .atom_pair => try atom_pair.bits(a, &p.mol, .{ .pi_electrons = p.pi }, n_bits, own),
         .topological_torsion => try torsion.bits(a, &p.mol, .{ .pi_electrons = p.pi }, n_bits, own),
         .morgan => try fingerprint.morganBits(a, &p.mol, .{ .radius = 2 }, n_bits, own),
-        .rdkit => try rdkit_fp.bits(a, &p.mol, .{ .min_path = 1, .max_path = 7 }, n_bits, own),
+        .rdkit => rdkit_fp.bits(a, &p.mol, .{ .min_path = 1, .max_path = 7 }, n_bits, own) catch |e| return rdkit_fp.validOnly(e),
         .pattern => try patternBits(a, t, &p.mol, n_bits, own),
     }
     for (words, own) |*w, o| w.* |= o;

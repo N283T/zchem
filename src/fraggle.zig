@@ -291,8 +291,8 @@ const Prepared = struct {
     fn init(gpa: Allocator, mol: *Mol) Allocator.Error!Prepared {
         var p: Prepared = .{ .mol = mol, .fp = undefined, .atom_bits = try gpa.alloc(u64, fp_words * mol.numAtoms()) };
         errdefer gpa.free(p.atom_bits);
-        try fp_rdkit.bits(gpa, mol, fp_options, fp_bits, &p.fp);
-        try fp_rdkit.atomBits(gpa, mol, fp_options, fp_bits, p.atom_bits);
+        fp_rdkit.bits(gpa, mol, fp_options, fp_bits, &p.fp) catch |e| return fp_rdkit.validOnly(e);
+        fp_rdkit.atomBits(gpa, mol, fp_options, fp_bits, p.atom_bits) catch |e| return fp_rdkit.validOnly(e);
         _ = try mol.ringInfo();
         return p;
     }
@@ -350,7 +350,7 @@ fn atomContribFp(gpa: Allocator, p: *Prepared, subs_fp: *const [fp_words]u64, th
             a.no_implicit = true;
         } else a.atomic_num = 21;
     }
-    try fp_rdkit.bits(gpa, &copy, fp_options, fp_bits, out);
+    fp_rdkit.bits(gpa, &copy, fp_options, fp_bits, out) catch |e| return fp_rdkit.validOnly(e);
 }
 
 pub const Result = struct {
@@ -395,7 +395,7 @@ pub const Query = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return error.UnreadableFragment,
             };
-            try fp_rdkit.bits(scratch, &m, fp_options, fp_bits, &subs[i]);
+            fp_rdkit.bits(scratch, &m, fp_options, fp_bits, &subs[i]) catch |e| return fp_rdkit.validOnly(e);
             try atomContribFp(scratch, &prepared, &subs[i], options.tversky_threshold, &modified[i]);
         }
         return .{ .gpa = gpa, .prepared = prepared, .parts = parts, .subs_fp = subs, .modified_fp = modified, .options = options };

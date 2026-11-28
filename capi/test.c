@@ -174,6 +174,8 @@ static void test_fingerprints(void) {
     CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_MACCS, 0, 0, keys) == 0);
     CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 7, 2048, a) == 0);
     CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 0, 2048, a) == -1);
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 16, 2048, a) == 0);
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 17, 2048, a) == -1 && strstr(zchem_last_error(), "16"));
 
     /* Screening: the acid matches and passes, benzene has no oxygen bits. */
     zchem_query *acid = smarts("c1ccccc1C(=O)[OH]");
@@ -501,6 +503,7 @@ static void test_picking(void) {
     uint32_t again[3];
     CHECK(zchem_max_min_pick(fps, N, BYTES, 3, 7, again) == 3 && memcmp(picks, again, sizeof picks) == 0);
     CHECK(zchem_max_min_pick(fps, N, BYTES, 7, 7, picks) == -1 && strlen(zchem_last_error()) > 0);
+    CHECK(zchem_max_min_pick(fps, N, BYTES, 0, 7, picks) == 0);
 
     uint32_t cluster_of[N], centroids[N];
     long clusters = zchem_butina_cluster(fps, N, BYTES, 0.8, 0, cluster_of, centroids);
@@ -554,6 +557,10 @@ static void test_names_and_fields(void) {
     CHECK(zchem_mol_set_name(m, "a\nb", 3) == -1 && strstr(zchem_last_error(), "line break"));
     CHECK(zchem_mol_set_prop(m, "a>b", 3, "x", 1) == -1 && strstr(zchem_last_error(), "line break"));
     CHECK(zchem_mol_set_prop(m, "", 0, "x", 1) == -1);
+    /* A NUL would cut the NUL-terminated name, value or SD text. */
+    CHECK(zchem_mol_set_name(m, "a\0b", 3) == -1 && strstr(zchem_last_error(), "NUL"));
+    CHECK(zchem_mol_set_prop(m, "a\0b", 3, "x", 1) == -1 && strstr(zchem_last_error(), "NUL"));
+    CHECK(zchem_mol_set_prop(m, "X", 1, "x\0y", 3) == -1 && strstr(zchem_last_error(), "NUL"));
     CHECK(strcmp(zchem_mol_name(m), "ethanol") == 0 && zchem_mol_num_props(m) == 2);
 
     zchem_mol *copy = zchem_mol_clone(m);
@@ -573,6 +580,15 @@ static void test_names_and_fields(void) {
     for (long i = 0; i < n; i++) zchem_mol_free(read[i]);
     zchem_free(read);
     zchem_free(sdf);
+    /* An SD record with a NUL in a field is a bad record. */
+    static const char nul_sdf[] = "\n     zchem\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n"
+                                  "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+                                  "M  END\n>  <F>\nva\0lue\n\n$$$$\n";
+    size_t skipped = 0;
+    read = NULL;
+    CHECK(zchem_mols_from_sdf(nul_sdf, sizeof nul_sdf - 1, 0, &read, NULL) == -1 && strstr(zchem_last_error(), "record 1") &&
+          strstr(zchem_last_error(), "NUL"));
+    CHECK(zchem_mols_from_sdf(nul_sdf, sizeof nul_sdf - 1, ZCHEM_SDF_SKIP_BAD, &read, &skipped) == 0 && skipped == 1);
     zchem_mol_clear_props(copy);
     CHECK(zchem_mol_num_props(copy) == 0 && strcmp(zchem_mol_name(copy), "ethanol") == 0);
     zchem_mol_free(copy);
