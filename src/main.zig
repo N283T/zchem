@@ -1839,7 +1839,9 @@ const Fp = struct {
         const simulated = ((self.kind == .atompair or self.kind == .torsion) and self.count_simulation) or
             ((self.kind == .morgan or self.kind == .rdkit) and self.ext.count_simulation);
         const bounds = &zchem.fingerprint.default_count_bounds;
-        if (simulated and !zchem.fingerprint.validFoldSize(self.options.size, bounds)) {
+        // Unfolded counts are never folded; the additional output is.
+        const folded = self.format != .counts or self.ext.additional != null;
+        if (simulated and folded and !zchem.fingerprint.validFoldSize(self.options.size, bounds)) {
             return cli.fail("--size must be at least {d} with count simulation (--no-count-simulation for atompair and torsion)", .{bounds.len + 1});
         }
         if (given.format and isValueList(self.kind)) {
@@ -1992,10 +1994,12 @@ fn sim(cli: *Cli) !u8 {
     if (given.format or handler.fp.ext.active() or handler.fp.ext.shingles) {
         return cli.fail("--format, --additional, --shingles and the generator options are for fp only", .{});
     }
-    try handler.fp.check(cli, given);
     if (handler.use_counts and !Fp.hasCounts(kind)) {
         return cli.fail("{s} fingerprints have no count form (--counts: morgan, rdkit, atompair, torsion)", .{@tagName(kind)});
     }
+    // `--counts` compares unfolded counts, which `check` knows by the format.
+    if (handler.use_counts) handler.fp.format = .counts;
+    try handler.fp.check(cli, given);
     if (!handler.use_counts and !Fp.hasBits(kind)) {
         return cli.fail("{s} fingerprints are not bit vectors; sim compares morgan, pattern, rdkit, maccs, atompair, torsion, layered and secfp", .{@tagName(kind)});
     }

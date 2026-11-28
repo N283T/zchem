@@ -1212,6 +1212,10 @@ export fn zchem_mol_fingerprint(handle: *MolHandle, kind_and_flags: c_int, param
         setError("fingerprint size must be between 1 and {d} bits", .{max_fp_bits});
         return -1;
     }
+    if ((t == .atom_pair or t == .torsion) and !fp.validFoldSize(n_bits, &fp.default_count_bounds)) {
+        setError("fingerprint size must be at least {d} bits for atom-pair and torsion fingerprints", .{fp.default_count_bounds.len + 1});
+        return -1;
+    }
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1235,8 +1239,15 @@ export fn zchem_mol_fingerprint(handle: *MolHandle, kind_and_flags: c_int, param
                 .include_chirality = chirality,
             }, n_bits, words) catch return failOom();
         },
-        .atom_pair => fp.atom_pair.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch return failOom(),
-        .torsion => fp.torsion.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch return failOom(),
+        // The size was checked above.
+        .atom_pair => fp.atom_pair.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch |e| switch (e) {
+            error.OutOfMemory => return failOom(),
+            error.InvalidFingerprintSize => unreachable,
+        },
+        .torsion => fp.torsion.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch |e| switch (e) {
+            error.OutOfMemory => return failOom(),
+            error.InvalidFingerprintSize => unreachable,
+        },
         .rdkit => {
             if (param == 0 or param > fp.rdkit.max_path_limit) {
                 setError("path length must be between 1 and {d}", .{fp.rdkit.max_path_limit});

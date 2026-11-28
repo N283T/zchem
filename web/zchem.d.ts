@@ -180,7 +180,7 @@ export interface FingerprintOptions {
   radius?: number;
   /** RDKit fingerprint, 1 to 16; default 7. */
   maxPath?: number;
-  /** Default 2048; MACCS keys are always 167 bits. */
+  /** Default 2048; MACCS keys are always 167 bits; atom pairs and torsions need at least 5. */
   nBits?: number;
   chirality?: boolean;
 }

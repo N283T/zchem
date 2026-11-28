@@ -1163,6 +1163,10 @@ fn fingerprint(handle: *Mol, kind_and_flags: u32, param: u32, n_bits: u32) i32 {
         setError("fingerprint size must be between 1 and {d} bits", .{max_fp_bits});
         return -1;
     }
+    if ((t == .atom_pair or t == .torsion) and !fp.validFoldSize(n_bits, &fp.default_count_bounds)) {
+        setError("fingerprint size must be at least {d} bits for atom-pair and torsion fingerprints", .{fp.default_count_bounds.len + 1});
+        return -1;
+    }
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();

@@ -350,6 +350,9 @@ await test("fingerprints, Tanimoto, Dice, subset, hex", () => {
   assert.throws(() => a.fingerprint(99), /unknown fingerprint type/);
   assert.throws(() => a.fingerprint(FingerprintType.RDKIT, { maxPath: 0 }), /path length/);
   assert.throws(() => a.fingerprint(FingerprintType.RDKIT, { maxPath: 17 }), /between 1 and 16/);
+  assert.throws(() => a.fingerprint(FingerprintType.ATOM_PAIR, { nBits: 4 }), /at least 5 bits/);
+  assert.throws(() => a.fingerprint(FingerprintType.TORSION, { nBits: 4 }), /at least 5 bits/);
+  assert.equal(a.fingerprint(FingerprintType.ATOM_PAIR, { nBits: 5 }).length, 5);
   assert.ok(a.fingerprint(FingerprintType.RDKIT, { maxPath: 16 }).popcount() > 0);
   assert.throws(() => fa.bit(2048), RangeError);
 });

@@ -240,6 +240,11 @@ def test_more_fingerprints() -> None:
     alanine = Mol.from_smiles("C[C@H](N)C(=O)O")
     assert alanine.fingerprint() != alanine.fingerprint(chirality=True)
     assert alanine.fingerprint(chirality=True) != Mol.from_smiles("C[C@@H](N)C(=O)O").fingerprint(chirality=True)
+    # Count simulation needs at least 5 bits.
+    for kind in (FingerprintType.ATOM_PAIR, FingerprintType.TORSION):
+        with pytest.raises(ZchemError, match="at least 5 bits"):
+            aspirin.fingerprint(kind, n_bits=4)
+        assert aspirin.fingerprint(kind, n_bits=5).popcount() > 0
 
 
 def test_reactions() -> None:

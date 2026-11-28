@@ -355,8 +355,8 @@ typedef enum zchem_fingerprint_type {
     ZCHEM_FP_RDKIT = 1,   /* param: longest path in bonds, 1 to 16 (RDKit: 7) */
     ZCHEM_FP_PATTERN = 2, /* param unused */
     ZCHEM_FP_MACCS = 3,   /* param and n_bits unused; 167 bits */
-    ZCHEM_FP_ATOM_PAIR = 4,      /* param unused */
-    ZCHEM_FP_TORSION = 5,        /* param unused */
+    ZCHEM_FP_ATOM_PAIR = 4,      /* param unused; n_bits at least 5 */
+    ZCHEM_FP_TORSION = 5,        /* param unused; n_bits at least 5 */
     ZCHEM_FP_FEATURE_MORGAN = 6, /* param: radius (2 = FCFP4) */
     /* Or into a Morgan, feature Morgan, atom-pair or torsion type to hash
      * stereo the way RDKit's includeChirality does. */
@@ -367,7 +367,10 @@ typedef enum zchem_fingerprint_type {
  * for MACCS keys. 0 if n_bits is not acceptable. */
 size_t zchem_fingerprint_bytes(zchem_fingerprint_type type, uint32_t n_bits);
 /* Writes the fingerprint into out, zchem_fingerprint_bytes(type, n_bits)
- * bytes: bit i is bit i % 8 of byte i / 8. 0 on success. */
+ * bytes: bit i is bit i % 8 of byte i / 8. 0 on success. Atom-pair and
+ * torsion fingerprints are folded with count simulation (four bits per
+ * slot, RDKit's countSimulation) and need at least 5 bits: -1 with an
+ * error message below that. */
 int zchem_mol_fingerprint(zchem_mol *mol, int type, uint32_t param,
                           uint32_t n_bits, uint8_t *out);
 /* Bits every molecule matching the query has in its pattern fingerprint of

@@ -176,6 +176,10 @@ static void test_fingerprints(void) {
     CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 0, 2048, a) == -1);
     CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 16, 2048, a) == 0);
     CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_RDKIT, 17, 2048, a) == -1 && strstr(zchem_last_error(), "16"));
+    /* Atom pairs and torsions need 5 bits for count simulation. */
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_ATOM_PAIR, 0, 4, a) == -1 && strstr(zchem_last_error(), "at least 5 bits"));
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_TORSION, 0, 1, a) == -1 && strstr(zchem_last_error(), "at least 5 bits"));
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_ATOM_PAIR, 0, 5, a) == 0);
 
     /* Screening: the acid matches and passes, benzene has no oxygen bits. */
     zchem_query *acid = smarts("c1ccccc1C(=O)[OH]");

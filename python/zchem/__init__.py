@@ -1069,7 +1069,9 @@ class Mol:
     ) -> Fingerprint:
         """`radius` applies to Morgan and feature Morgan, `max_path` (1 to 16) to
         the RDKit fingerprint; MACCS keys are 167 bits. `chirality` hashes stereo into Morgan,
-        feature Morgan, atom-pair and torsion fingerprints as RDKit's includeChirality does."""
+        feature Morgan, atom-pair and torsion fingerprints as RDKit's includeChirality does.
+        Atom-pair and torsion fingerprints need `n_bits` of at least 5 (count simulation);
+        a smaller size raises `ZchemError`."""
         size = lib.zchem_fingerprint_bytes(int(kind), _unsigned(n_bits, "n_bits"))
         if size == 0:
             raise ValueError(f"unsupported fingerprint size: {n_bits} bits")
