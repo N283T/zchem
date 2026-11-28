@@ -125,22 +125,24 @@ pub fn parseFrame(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) Pa
     const n = parseCount(count_line) orelse return fail(diag, line_no, "atom count is not a number");
     line_no += 1;
     const comment = std.mem.trimEnd(u8, lines.next() orelse return fail(diag, line_no, "missing comment line"), "\r");
-    var frame: Frame = .{
-        .atomic_nums = try allocator.alloc(u8, n),
-        .coords = &.{},
-        .comment = &.{},
-    };
-    errdefer allocator.free(frame.atomic_nums);
-    frame.coords = try allocator.alloc(Coord, n);
-    errdefer allocator.free(frame.coords);
-    for (0..n) |i| {
+    // Grown as atom lines are read: the count alone must not decide how
+    // much memory is taken.
+    var atomic_nums: std.ArrayList(u8) = .empty;
+    defer atomic_nums.deinit(allocator);
+    var coords: std.ArrayList(Coord) = .empty;
+    defer coords.deinit(allocator);
+    for (0..n) |_| {
         line_no += 1;
         const l = lines.next() orelse return fail(diag, line_no, "fewer atom lines than the count says");
         const parsed = parseAtomLine(l) orelse return fail(diag, line_no, "atom line needs an element and three coordinates");
-        frame.atomic_nums[i] = parsed[0];
-        frame.coords[i] = parsed[1];
+        try atomic_nums.append(allocator, parsed[0]);
+        try coords.append(allocator, parsed[1]);
     }
-    frame.comment = try allocator.dupe(u8, comment);
+    var frame: Frame = .{ .atomic_nums = &.{}, .coords = &.{}, .comment = try allocator.dupe(u8, comment) };
+    errdefer allocator.free(frame.comment);
+    frame.atomic_nums = try atomic_nums.toOwnedSlice(allocator);
+    errdefer allocator.free(frame.atomic_nums);
+    frame.coords = try coords.toOwnedSlice(allocator);
     return frame;
 }
 
@@ -248,23 +250,27 @@ pub const Reader = struct {
         };
         const name = try self.allocator.dupe(u8, std.mem.trimEnd(u8, comment_line, "\r"));
         errdefer self.allocator.free(name);
-        const z = try self.allocator.alloc(u8, n);
-        defer self.allocator.free(z);
-        const coords = try self.allocator.alloc(Coord, n);
-        defer self.allocator.free(coords);
+        // Grown as atom lines are read: the count alone must not decide how
+        // much memory is taken.
+        var z: std.ArrayList(u8) = .empty;
+        defer z.deinit(self.allocator);
+        var coords: std.ArrayList(Coord) = .empty;
+        defer coords.deinit(self.allocator);
         var bad: ?usize = null;
-        for (0..n) |i| {
+        for (0..n) |_| {
             const l = try self.line() orelse {
                 self.at_end = true;
                 return fail(&self.diagnostic, self.lines_read + 1, "fewer atom lines than the count says");
             };
             if (parseAtomLine(l)) |p| {
-                z[i] = p[0];
-                coords[i] = p[1];
+                if (bad == null) {
+                    try z.append(self.allocator, p[0]);
+                    try coords.append(self.allocator, p[1]);
+                }
             } else if (bad == null) bad = self.lines_read;
         }
         if (bad) |b| return fail(&self.diagnostic, b, "atom line needs an element and three coordinates");
-        const m = try toMol(self.allocator, z, coords, self.options, &self.diagnostic);
+        const m = try toMol(self.allocator, z.items, coords.items, self.options, &self.diagnostic);
         return .{ .mol = m, .name = name, .allocator = self.allocator };
     }
 };
@@ -359,4 +365,19 @@ test "format errors" {
     try testing.expectError(error.InvalidXyz, parse(testing.allocator, "1\nx\nQq 0 0 0\n", .{}, &diag));
     try testing.expectEqual(@as(?usize, 3), diag.line);
     try testing.expectError(error.InvalidXyz, parse(testing.allocator, "one\n", .{}, &diag));
+}
+
+test "a huge atom count takes no memory before the atoms are there" {
+    // Audit: the count was allocated for up front (2.5 GB for this text).
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const text = "100000000\n\nC 0 0 0";
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.InvalidXyz, parseFrame(fba.allocator(), text, &diag));
+    try testing.expectEqualStrings("fewer atom lines than the count says", diag.message);
+    fba.reset();
+    var input: std.Io.Reader = .fixed(text);
+    var reader = Reader.init(fba.allocator(), &input, .{});
+    try testing.expectError(error.InvalidXyz, reader.next());
+    try testing.expectEqualStrings("fewer atom lines than the count says", reader.diagnostic.message);
 }

@@ -143,6 +143,11 @@ const Context = struct {
     query_mode: bool = false,
     /// Ids of the groups the current node is in, innermost last.
     groups: std.ArrayList(u32) = .empty,
+    /// Why the last fragment `buildMolecule` left out failed sanitization.
+    last_failure: ?json.Failure = null,
+    /// With `options.keep_failures`: fragments left out because they do not
+    /// sanitize, each with the number of molecules read before it.
+    failed: std.ArrayList(struct { at: usize, failure: json.Failure }) = .empty,
 };
 
 /// What reactions are made of: where each molecule came from and the
@@ -302,6 +307,10 @@ fn parseAtomNode(ctx: *Context, frag: *Fragment, node: *const Node, external_att
             var it = std.mem.tokenizeAny(u8, value, " \t\r\n");
             while (it.next()) |t| {
                 coords[@min(n, 2)] = parseDouble(t) orelse break;
+                if (!std.math.isFinite(coords[@min(n, 2)])) {
+                    ctx.unsupported = "atom position is not finite";
+                    return error.Skip;
+                }
                 n += 1;
             }
             if (n == 2) atom.pos = .{ coords[0], coords[1] };
@@ -797,6 +806,7 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
             // RDKit leaves the fragment out.
             else => {
                 m.deinit();
+                ctx.last_failure = .{ .err = err, .message = builder.sanitizeMessage(err) };
                 return null;
             },
         };
@@ -904,7 +914,12 @@ fn visit(allocator: Allocator, ctx: *Context, node: *const Node, bond_length: f6
                 if (!try molzip(ctx, &frag)) continue;
             }
             frag.id = if (child.attr("id")) |t| @intCast(@max(stoi(t) orelse 0, 0)) else 0;
-            if (try buildMolecule(allocator, ctx, &frag, bond_length)) |m| {
+            ctx.last_failure = null;
+            const built = try buildMolecule(allocator, ctx, &frag, bond_length);
+            if (built == null and ctx.options.keep_failures) {
+                if (ctx.last_failure) |f| try ctx.failed.append(ctx.arena, .{ .at = mols.items.len, .failure = f });
+            }
+            if (built) |m| {
                 try mols.append(allocator, m);
                 if (ctx.meta) |meta| {
                     for (ctx.groups.items) |g| {
@@ -958,12 +973,23 @@ pub fn parse(allocator: Allocator, text: []const u8, options: ReadOptions) (Pars
     defer arena_state.deinit();
     var ctx: Context = .{ .arena = arena_state.allocator(), .options = options };
     var mols = try readMolecules(allocator, &ctx, text);
-    const entries = allocator.alloc(json.Entry, mols.items.len) catch |err| {
+    const entries = allocator.alloc(json.Entry, mols.items.len + ctx.failed.items.len) catch |err| {
         for (mols.items) |*m| m.deinit();
         mols.deinit(allocator);
         return err;
     };
-    for (mols.items, entries) |m, *e| e.* = .{ .mol = m };
+    // The fragments that failed go where they were in the document.
+    var k: usize = 0;
+    var f: usize = 0;
+    for (entries) |*e| {
+        if (f < ctx.failed.items.len and ctx.failed.items[f].at == k) {
+            e.* = .{ .mol = Mol.init(allocator), .failure = ctx.failed.items[f].failure };
+            f += 1;
+        } else {
+            e.* = .{ .mol = mols.items[k] };
+            k += 1;
+        }
+    }
     mols.deinit(allocator);
     return .{ .allocator = allocator, .entries = entries };
 }
@@ -1291,4 +1317,29 @@ test "a reaction scheme" {
     const smiles = try reaction_io.writeSmiles(testing.allocator, &rxns[0], .{ .canonical = false });
     defer testing.allocator.free(smiles);
     try testing.expectEqualStrings("O[CH3:1].(N.Cl)>[NaH]>N[CH3:1]", smiles);
+}
+
+test "non-finite positions are errors, fragments that do not sanitize can be reported" {
+    var diag: json.Diagnostic = .{};
+    try testing.expectError(error.BadFormat, parse(testing.allocator,
+        \\<CDXML BondLength="14.4"><page id="1"><fragment id="2"><n id="3" p="nan 0" Element="6"/><n id="4" p="14 0" Element="8"/><b id="5" B="3" E="4"/></fragment></page></CDXML>
+    , .{ .diagnostic = &diag }));
+    try testing.expectEqualStrings("atom position is not finite", diag.message);
+    const text =
+        \\<CDXML BondLength="14.4"><page id="1">
+        \\<fragment id="2"><n id="3" p="0 0"/><n id="4" p="14 0" Element="9"/><n id="5" p="-14 0" Element="9"/><n id="6" p="0 14" Element="9"/>
+        \\<n id="7" p="0 -14" Element="9"/><n id="8" p="10 10" Element="9"/>
+        \\<b id="9" B="3" E="4"/><b id="10" B="3" E="5"/><b id="11" B="3" E="6"/><b id="12" B="3" E="7"/><b id="13" B="3" E="8"/></fragment>
+        \\<fragment id="20"><n id="21" p="50 0" Element="8"/></fragment></page></CDXML>
+    ;
+    // RDKit leaves the fragment out.
+    var plain = try parse(testing.allocator, text, .{});
+    defer plain.deinit();
+    try testing.expectEqual(@as(usize, 1), plain.entries.len);
+    var doc = try parse(testing.allocator, text, .{ .keep_failures = true });
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 2), doc.entries.len);
+    try testing.expectEqual(error.InvalidValence, doc.entries[0].failure.?.err);
+    try testing.expect(doc.entries[1].failure == null);
+    try testing.expectEqual(@as(u8, 8), doc.entries[1].mol.atoms.items[0].atomic_num);
 }
