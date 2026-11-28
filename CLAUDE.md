@@ -1554,7 +1554,10 @@ complexes of `fp_bits`). For timings:
   spots are marked "Deliberately not RDKit" and listed in
   `docs/rdkit-differences.md`.
 - In `pg/`, Zig code never calls PostgreSQL and never lets an error cross
-  into C: PostgreSQL's `longjmp` would skip `defer`s. Glue functions return a
+  into C: PostgreSQL's `longjmp` would skip `defer`s. The exceptions are C
+  functions written never to raise: `zpg_mem_alloc`/`zpg_mem_free` (all
+  Zig memory comes from the `zchem` memory context), the interrupt flag and
+  the panic hook. Glue functions return a
   status and a buffer; the C side copies and raises. A change to
   `serialize.zig`'s layout needs a new version number, since stored values
   outlive the code. An optional addition can instead go behind a new flag

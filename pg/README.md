@@ -228,6 +228,11 @@ is deliberate: PostgreSQL raises errors with `longjmp`, which must not
 unwind through Zig code, so the Zig side never calls the server and the C
 side raises every error.
 
+The one exception is memory: `glue.zig` allocates from the `zchem` memory
+context through `zpg_mem_alloc` and `zpg_mem_free` in `zchem_pg.c`, which
+are written never to raise (`MCXT_ALLOC_NO_OOM`, and sizes the server would
+refuse are refused first), so out of memory is an ordinary Zig error.
+
 Per-backend caches in `glue.zig` keep the compiled pattern of the running
 scan, the last canonical SMILES used for comparisons, and the compiled
 fingerprint and Crippen tables.
@@ -256,8 +261,13 @@ fingerprint and Crippen tables.
   After an upgrade of the extension that changes canonical SMILES, btree
   and hash indexes on `mol` columns must be rebuilt (`REINDEX`), as after a
   collation change.
-- Working memory of the chemistry code comes from `malloc`, outside
-  PostgreSQL's memory accounting.
+- The chemistry code's memory (its caches and the working memory of each
+  call) is a memory context of its own, `zchem`, under `TopMemoryContext`:
+  `SELECT * FROM pg_backend_memory_contexts WHERE name = 'zchem'` shows
+  what a session holds. Its allocations never raise; when memory runs out
+  the function fails with "out of memory". After a first call it holds
+  some tens of kilobytes, after mordred descriptors about 3 MB, and it does not grow
+  with the number of rows.
 - The stored form carries a version number; a later version of the
   extension that changes it will need the values rewritten
   (`UPDATE t SET m = m::text::mol`).

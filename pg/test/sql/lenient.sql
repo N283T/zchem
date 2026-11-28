@@ -208,3 +208,11 @@ SELECT try_mol_from_ccd('{C1}', '{QQ}') IS NULL AS is_null;
 SELECT mol_from_ccd('{C1,C2}', '{C,C}', bond_atom_1 => '{C1}', bond_atom_2 => '{C3}', value_order => '{SING}');
 SELECT mol_from_ccd('{C1}', '{C}', ideal_x => '{0}');
 SELECT mol_from_ccd(NULL, '{C}') IS NULL AS is_null;
+
+-- The extension's memory is a context of its own, and does not grow with use.
+SELECT mol_amw('c1ccccc1O'::mol) > 0 AS warm;
+SELECT total_bytes AS before FROM pg_backend_memory_contexts WHERE name = 'zchem' \gset
+SELECT count(mol_to_smiles(m)) + count(morganbv_fp(m)) + count(mol_cip(m)) + count(mol_from_ccd('{C1,O1}', '{C,O}', bond_atom_1 => '{C1}', bond_atom_2 => '{O1}', value_order => '{SING}'))
+FROM (SELECT ('CC(C)(C)(C)C' || repeat('C', i % 40))::mol AS m FROM generate_series(1, 5000) i) t;
+SELECT name, level, total_bytes > 0 AS holds_memory, total_bytes <= :before + 4 * 1024 * 1024 AS bounded
+FROM pg_backend_memory_contexts WHERE name = 'zchem';
