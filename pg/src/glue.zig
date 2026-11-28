@@ -521,7 +521,8 @@ export fn zpg_mol_embed(ptr: [*]const u8, len: usize, seed: u64, out: *Bytes) c_
 export fn zpg_mol_to_svg(
     ptr: [*]const u8,
     len: usize,
-    query_ptr: [*]const u8,
+    // Null with `query_len` 0: no pattern to highlight.
+    query_ptr: ?[*]const u8,
     query_len: usize,
     kind: c_int,
     out: *Bytes,
@@ -534,7 +535,7 @@ export fn zpg_mol_to_svg(
             setError("unknown pattern kind", .{});
             return status(.corrupt);
         };
-        const query = query_cache.get(query_kind, query_ptr[0..query_len]) catch |err| switch (err) {
+        const query = query_cache.get(query_kind, query_ptr.?[0..query_len]) catch |err| switch (err) {
             error.Unsupported => return status(.unsupported),
             error.Failed, error.OutOfMemory => |e| return loadFailure(e),
         };
@@ -871,7 +872,8 @@ export fn zpg_react(
     text_len: usize,
     a_ptr: [*]const u8,
     a_len: usize,
-    b_ptr: [*]const u8,
+    // Null with `b_len` 0 for one reactant.
+    b_ptr: ?[*]const u8,
     b_len: usize,
     count: *u32,
     out: *Bytes,
@@ -889,7 +891,7 @@ export fn zpg_react(
     var first = loadMol(a, a_ptr, a_len) catch |err| return loadFailure(err);
     var second: Mol = undefined;
     var mols: [2]*Mol = .{ &first, &second };
-    if (given == 2) second = loadMol(a, b_ptr, b_len) catch |err| return loadFailure(err);
+    if (given == 2) second = loadMol(a, b_ptr.?, b_len) catch |err| return loadFailure(err);
 
     var sets = reaction.runReactants(a, mols[0..given], .{ .max_products = max_counted_matches }) catch |err| switch (err) {
         error.OutOfMemory => return oom(),
@@ -1271,12 +1273,18 @@ export fn zpg_fingerprint(
         setError("fingerprint size must be a multiple of 8 between 8 and {d} bits", .{max_fp_bits});
         return status(.unsupported);
     }
+    const fp = zchem.fingerprint;
+    // The path of the RDKit-path walker lives in an array of
+    // `max_path_limit` entries.
+    if (fp_kind == .rdkit and (param < 1 or param > fp.rdkit.max_path_limit)) {
+        setError("path length must be between 1 and {d}", .{fp.rdkit.max_path_limit});
+        return status(.unsupported);
+    }
     if (param < 0 or param > 32) {
-        setError("fingerprint radius or path length must be between 0 and 32", .{});
+        setError("fingerprint radius must be between 0 and 32", .{});
         return status(.unsupported);
     }
     var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
-    const fp = zchem.fingerprint;
 
     if (fp_kind == .maccs) {
         if (maccs_generator == null) maccs_generator = fp.maccs.Generator.init(gpa) catch return oom();
@@ -1321,10 +1329,6 @@ export fn zpg_fingerprint(
         },
         .torsion => fp.torsion.bits(a, &mol, .{}, bits, words) catch return oom(),
         .rdkit => {
-            if (param < 1) {
-                setError("path length must be at least 1", .{});
-                return status(.unsupported);
-            }
             fp.rdkit.bits(a, &mol, .{ .max_path = @intCast(param) }, bits, words) catch return oom();
         },
         .pattern => {
