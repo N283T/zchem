@@ -23,7 +23,10 @@ b) Graph utilities: topological and bond-order distance matrices, 3D distance
    `FindAtomEnvironmentOfRadiusN`.
 c) Symmetry: the partition of the atoms by `CanonicalRankAtoms(breakTies=False)`
    against zchem's symmetry classes (the toolkits' refinements can differ in
-   power: counted, with examples), and the number of automorphisms against
+   power: counted, every one printed; `cage` counts the molecules where
+   RDKit's partition without the marks on the bridgeheads of an achiral
+   cage, which zchem drops, is zchem's: "Cage bridgeheads" in
+   docs/rdkit-differences.md), and the number of automorphisms against
    `len(GetSubstructMatches(m, m, uniquify=False, maxMatches=cap))`.
 
     uv run scripts/compare_aromaticity_graph.py work/ccd_openeye.smi
@@ -41,6 +44,8 @@ from collections import Counter
 import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -442,7 +447,7 @@ def check_symmetry(zchem, mols, text, report):
     print("\n== c) symmetry classes and automorphisms")
     rows, _ = run(zchem, ["graph", "symmetry"], text)
     z = by_name(rows)
-    same = coarser = finer = other = 0
+    same = coarser = finer = other = cage = 0
     examples = []
     for i, (smi, m) in enumerate(mols):
         zc = [int(x) for x in z[i][0].split()]
@@ -450,6 +455,12 @@ def check_symmetry(zchem, mols, text, report):
         pz, pr = part(zc), part(rc)
         if pz == pr:
             same += 1
+        elif any(
+            part(list(Chem.CanonicalRankAtoms(v, breakTies=False))) == pz for v in cage_variants(m, keep_order=True)
+        ):
+            # RDKit's partition of the molecule without the marks on the
+            # bridgeheads of an achiral cage, which zchem drops.
+            cage += 1
         else:
             # zchem finer: every zchem class lies inside an RDKit class.
             z_in_r = all(any(g <= h for h in pr) for g in pz)
@@ -460,9 +471,10 @@ def check_symmetry(zchem, mols, text, report):
                 coarser += 1
             else:
                 other += 1
-            if len(examples) < 5:
-                examples.append(smi)
-    print(f"classes      n={len(mols)} same={same} zchem_finer={finer} zchem_coarser={coarser} crossing={other}")
+            examples.append(smi)
+    print(
+        f"classes      n={len(mols)} same={same} cage={cage} zchem_finer={finer} zchem_coarser={coarser} crossing={other}"
+    )
     for e in examples:
         print(f"    differs: {e}")
     report["sym_same"] = same
