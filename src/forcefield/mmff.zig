@@ -2480,8 +2480,12 @@ pub const OptimizeOptions = struct {
 pub const OptimizeResult = struct {
     /// False when `max_iterations` were not enough (calling again
     /// continues from the coordinates reached), or when the minimizer
-    /// stopped without a minimum (bad search direction, NaN energy).
+    /// stopped without a minimum (`failure` says why).
     converged: bool,
+    /// Set when the minimization failed: no descent direction (atoms piled
+    /// on one point and the like) or a NaN energy. Calling again does not
+    /// help. Null when it converged or only ran out of steps.
+    failure: ?bfgs.Failure = null,
     iterations: u32,
     /// Energy at the final coordinates, in kcal/mol.
     energy: f64,
@@ -2501,6 +2505,7 @@ pub fn optimize(allocator: Allocator, mol: *Mol, options: OptimizeOptions) Error
     for (mol.coords.?, 0..) |*c, i| c.* = pos[3 * i ..][0..3].*;
     return .{
         .converged = result.converged(),
+        .failure = result.failure(),
         .iterations = result.iterations,
         .energy = field.energy(pos),
     };
@@ -2695,7 +2700,22 @@ test "atoms piled on one point do not count as a minimum" {
     try m.setCoords(zeros, true);
     const r = try optimize(testing.allocator, &m, .{});
     try testing.expect(!r.converged);
+    try testing.expect(r.failure != null);
     try m.setCoords(zeros, true);
     const u = try uff.optimize(testing.allocator, &m, .{});
     try testing.expect(!u.converged);
+    try testing.expect(u.failure != null);
+    // Running out of steps is not a failure.
+    var ok = try root.parseSmiles(testing.allocator, "CCO", .{});
+    defer ok.deinit();
+    try hydrogens.addHs(&ok);
+    const coords = try testing.allocator.alloc(Coord, ok.numAtoms());
+    defer testing.allocator.free(coords);
+    for (coords, 0..) |*c, i| {
+        const x: f64 = @floatFromInt(i);
+        c.* = .{ x, 0.3 * x * x, 0.1 * x };
+    }
+    try ok.setCoords(coords, true);
+    const one = try uff.optimize(testing.allocator, &ok, .{ .max_iterations = 1 });
+    try testing.expect(!one.converged and one.failure == null);
 }

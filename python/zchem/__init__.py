@@ -894,7 +894,10 @@ class Mol:
 
     def uff_optimize(self, *, max_iterations: int = 200) -> tuple[bool, float]:
         """Moves the atoms to a nearby minimum of the UFF energy, in place.
-        Returns whether it converged and the final energy."""
+        Returns whether it converged (False: `max_iterations` were not enough,
+        calling again goes on) and the final energy. Raises `ZchemError` when
+        the minimization fails (no descent direction, as with atoms piled on
+        one point, or a NaN energy), where more steps would not help."""
         out = ctypes.c_double()
         status = lib.zchem_mol_uff_optimize(self._handle, max_iterations, ctypes.byref(out))
         _check(status)
@@ -909,7 +912,10 @@ class Mol:
 
     def mmff_optimize(self, *, variant: str = "mmff94", max_iterations: int = 200) -> tuple[bool, float]:
         """Moves the atoms to a nearby minimum of the MMFF energy, in place.
-        Returns whether it converged and the final energy."""
+        Returns whether it converged (False: `max_iterations` were not enough,
+        calling again goes on) and the final energy. Raises `ZchemError` when
+        the minimization fails (no descent direction, as with atoms piled on
+        one point, or a NaN energy), where more steps would not help."""
         out = ctypes.c_double()
         status = lib.zchem_mol_mmff_optimize(self._handle, _mmff_variant(variant), max_iterations, ctypes.byref(out))
         _check(status)
@@ -1069,7 +1075,9 @@ class Mol:
     ) -> Fingerprint:
         """`radius` applies to Morgan and feature Morgan, `max_path` (1 to 16) to
         the RDKit fingerprint; MACCS keys are 167 bits. `chirality` hashes stereo into Morgan,
-        feature Morgan, atom-pair and torsion fingerprints as RDKit's includeChirality does."""
+        feature Morgan, atom-pair and torsion fingerprints as RDKit's includeChirality does.
+        Atom-pair and torsion fingerprints need `n_bits` of at least 5 (count simulation);
+        a smaller size raises `ZchemError`."""
         size = lib.zchem_fingerprint_bytes(int(kind), _unsigned(n_bits, "n_bits"))
         if size == 0:
             raise ValueError(f"unsupported fingerprint size: {n_bits} bits")

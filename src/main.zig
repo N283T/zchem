@@ -51,6 +51,10 @@ fn run(init: std.process.Init) !u8 {
 
     const code = dispatch(init, stdout, stderr) catch |err| {
         if (err == error.WriteFailed and brokenPipe(&stdout_writer)) return broken_pipe_status;
+        // Keep the output written before the error, standard error first as
+        // below; a failure to write it changes nothing about the error.
+        stderr.flush() catch {};
+        stdout.flush() catch {};
         return err;
     };
     // What is still buffered: a failure here must not leave exit status 0.
@@ -1835,7 +1839,9 @@ const Fp = struct {
         const simulated = ((self.kind == .atompair or self.kind == .torsion) and self.count_simulation) or
             ((self.kind == .morgan or self.kind == .rdkit) and self.ext.count_simulation);
         const bounds = &zchem.fingerprint.default_count_bounds;
-        if (simulated and !zchem.fingerprint.validFoldSize(self.options.size, bounds)) {
+        // Unfolded counts are never folded; the additional output is.
+        const folded = self.format != .counts or self.ext.additional != null;
+        if (simulated and folded and !zchem.fingerprint.validFoldSize(self.options.size, bounds)) {
             return cli.fail("--size must be at least {d} with count simulation (--no-count-simulation for atompair and torsion)", .{bounds.len + 1});
         }
         if (given.format and isValueList(self.kind)) {
@@ -1988,10 +1994,12 @@ fn sim(cli: *Cli) !u8 {
     if (given.format or handler.fp.ext.active() or handler.fp.ext.shingles) {
         return cli.fail("--format, --additional, --shingles and the generator options are for fp only", .{});
     }
-    try handler.fp.check(cli, given);
     if (handler.use_counts and !Fp.hasCounts(kind)) {
         return cli.fail("{s} fingerprints have no count form (--counts: morgan, rdkit, atompair, torsion)", .{@tagName(kind)});
     }
+    // `--counts` compares unfolded counts, which `check` knows by the format.
+    if (handler.use_counts) handler.fp.format = .counts;
+    try handler.fp.check(cli, given);
     if (!handler.use_counts and !Fp.hasBits(kind)) {
         return cli.fail("{s} fingerprints are not bit vectors; sim compares morgan, pattern, rdkit, maccs, atompair, torsion, layered and secfp", .{@tagName(kind)});
     }
@@ -3688,6 +3696,13 @@ fn uffCommand(cli: *Cli) !u8 {
         const pos = try uff.flatten(allocator, mol.coords.?);
         if (optimize) {
             const result = try field.minimize(allocator, pos, .{ .max_iterations = max_iterations });
+            // Not converged: out of steps (no message; --max-iters goes on)
+            // or a failed minimization, which more steps do not help.
+            if (result.failure()) |failure| {
+                try cli.stderr.print("record {d}: optimization failed: {s}", .{ number, failure.describe() });
+                if (record.name.len > 0) try cli.stderr.print(": {s}", .{record.name});
+                try cli.stderr.writeByte('\n');
+            }
             for (mol.coords.?, 0..) |*c, i| c.* = pos[3 * i ..][0..3].*;
             const energy_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{field.energy(pos)});
             const fields = [_]zchem.SdfField{
@@ -3795,6 +3810,13 @@ fn mmffCommand(cli: *Cli) !u8 {
         const pos = try mmff.flatten(allocator, mol.coords.?);
         if (optimize) {
             const result = try field.minimize(allocator, pos, .{ .max_iterations = max_iterations });
+            // Not converged: out of steps (no message; --max-iters goes on)
+            // or a failed minimization, which more steps do not help.
+            if (result.failure()) |failure| {
+                try cli.stderr.print("record {d}: optimization failed: {s}", .{ number, failure.describe() });
+                if (record.name.len > 0) try cli.stderr.print(": {s}", .{record.name});
+                try cli.stderr.writeByte('\n');
+            }
             for (mol.coords.?, 0..) |*c, i| c.* = pos[3 * i ..][0..3].*;
             const energy_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{field.energy(pos)});
             const fields = [_]zchem.SdfField{
@@ -4599,8 +4621,8 @@ fn usrScoreCommand(cli: *Cli) !u8 {
             return cli.fail("cannot read '{s}': {s}", .{ path, @errorName(err) });
         read += 1;
     }
-    var it0 = std.mem.splitScalar(u8, tables[0], '\n');
-    var it1 = std.mem.splitScalar(u8, tables[1], '\n');
+    var it0 = tableLines(tables[0]);
+    var it1 = tableLines(tables[1]);
     var failures: usize = 0;
     var line_no: usize = 0;
     while (true) {
@@ -4644,6 +4666,27 @@ fn usrScoreCommand(cli: *Cli) !u8 {
         try cli.stdout.writeByte('\n');
     }
     return if (failures > 0) 2 else 0;
+}
+
+/// The lines of a table; a final line break ends the last line and does
+/// not start another, and an empty file has no lines.
+fn tableLines(text: []const u8) std.mem.SplitIterator(u8, .scalar) {
+    const body = if (std.mem.endsWith(u8, text, "\n")) text[0 .. text.len - 1] else text;
+    var it = std.mem.splitScalar(u8, body, '\n');
+    if (text.len == 0) it.index = null;
+    return it;
+}
+
+test tableLines {
+    var it = tableLines("a\nb\n");
+    try std.testing.expectEqualStrings("a", it.next().?);
+    try std.testing.expectEqualStrings("b", it.next().?);
+    try std.testing.expect(it.next() == null);
+    it = tableLines("");
+    try std.testing.expect(it.next() == null);
+    it = tableLines("\n");
+    try std.testing.expectEqualStrings("", it.next().?);
+    try std.testing.expect(it.next() == null);
 }
 
 /// The leading tab-separated numbers of a line, as many as make whole

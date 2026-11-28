@@ -180,7 +180,7 @@ export interface FingerprintOptions {
   radius?: number;
   /** RDKit fingerprint, 1 to 16; default 7. */
   maxPath?: number;
-  /** Default 2048; MACCS keys are always 167 bits. */
+  /** Default 2048; MACCS keys are always 167 bits; atom pairs and torsions need at least 5. */
   nBits?: number;
   chirality?: boolean;
 }
@@ -370,9 +370,14 @@ export class Mol {
   /** A 3D conformer with explicit hydrogens; `energy` is its UFF energy (NaN without optimization). */
   embed(options?: EmbedOptions): Mol & { energy: number };
   uffEnergy(): number;
+  /**
+   * The coordinates change in place. `converged` is false when `maxIterations` were not
+   * enough (calling again goes on); throws `ZchemError` when the minimization fails (no
+   * descent direction, as with atoms piled on one point, or a NaN energy).
+   */
   uffOptimize(options?: { maxIterations?: number }): { converged: boolean; energy: number };
   mmffEnergy(options?: { variant?: MmffVariant }): number;
-  /** The coordinates change in place. */
+  /** As `uffOptimize` with MMFF. */
   mmffOptimize(options?: { variant?: MmffVariant; maxIterations?: number }): { converged: boolean; energy: number };
   /** Smallest RMSD over every mapping of this molecule's atoms onto `reference` (RDKit's GetBestRMS); this molecule stays put. */
   bestRms(reference: Mol, options?: { heavyAtomsOnly?: boolean }): number;

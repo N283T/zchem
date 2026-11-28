@@ -112,6 +112,19 @@ def checks(zchem: Path) -> None:
     for command in (["canon", "adir"], ["convert", "adir"], ["dataset", "stats", "adir"], ["ifg", "adir"]):
         expect(" ".join(command) + " (directory)", run(zchem, command), 1, "'adir'")
 
+    # Output written before an error is kept (desc3d writes its header,
+    # then cannot read a directory as standard input).
+    fd = os.open("adir", os.O_RDONLY)
+    try:
+        result = subprocess.run([str(zchem), "desc3d"], stdin=fd, capture_output=True, text=True, timeout=60)
+    finally:
+        os.close(fd)
+    check(
+        "desc3d keeps its header when reading fails",
+        result.returncode == 1 and result.stdout.startswith("PMI1\t") and "ReadFailed" in result.stderr,
+        f"exit {result.returncode}, stdout {result.stdout[:80]!r}, stderr {result.stderr[:200]!r}",
+    )
+
     # Closed standard output: no output, and not exit status 0.
     result = subprocess.run(
         f"echo CCO | '{zchem}' canon >&-",
@@ -142,9 +155,37 @@ def checks(zchem: Path) -> None:
         expect(f"rascal --time-limit {value}", result, 1, "--time-limit")
     result = run(zchem, ["rascal-cluster", "--time-limit", "1e308", "in.smi"])
     expect("rascal-cluster --time-limit 1e308", result, 1, "--time-limit")
-    for bound in ("0-1:1e30-2", "0-1:0-inf", "0-1:0.5-2"):
+    # Infinity is out of range; 1e30 and 0.5 are finite but no bond count.
+    for bound, message in (
+        ("0-1:1e30-2", "(a whole number)"),
+        ("0-1:0-inf", "--bounds2d bound '0-1:0-inf': needs 0 <= LOW <= HIGH"),
+        ("0-1:0.5-2", "(a whole number)"),
+    ):
         result = run(zchem, ["pharm3d", "match", "--features", "Donor,Acceptor", "--bounds2d", bound, "in.sdf"])
-        expect(f"pharm3d match --bounds2d {bound}", result, 1, "--bounds2d")
+        expect(f"pharm3d match --bounds2d {bound}", result, 1, message)
+        check(f"pharm3d match --bounds2d {bound} names the option", "--bounds2d" in result.stderr, result.stderr)
+    result = run(zchem, ["pharm3d", "match", "--features", "Donor,Acceptor", "--bounds", "0-1:0-inf", "in.sdf"])
+    expect("pharm3d match --bounds 0-1:0-inf", result, 1, "--bounds bound '0-1:0-inf'")
+
+    # Count simulation needs 5 bits, unfolded counts take any size.
+    for kind in ("atompair", "torsion"):
+        result = run(zchem, ["fp", "--type", kind, "--size", "4"], stdin="CCCO\n")
+        expect(f"fp --type {kind} --size 4", result, 1, "at least 5")
+        result = run(zchem, ["fp", "--type", kind, "--size", "4", "--format", "counts"], stdin="CCCO\n")
+        check(
+            f"fp --type {kind} --size 4 --format counts", result.returncode == 0 and ":" in result.stdout, result.stderr
+        )
+
+    # Structural reaction fingerprints: every part must be large enough.
+    Path("r.smi").write_text("CC(=O)O.OCC>[H+]>CC(=O)OCC\n")
+    for options in (["--size", "20"], ["--size", "4095", "--no-agents"], ["--size", "9", "--no-agents"]):
+        for fp_type in ("atompair", "torsion"):
+            command = ["rxn", "fp", "--structural", "--fp-type", fp_type, *options, "r.smi"]
+            result = run(zchem, command)
+            if options[1] == "4095":
+                check(" ".join(command), result.returncode == 0 and result.stdout.strip() != "", result.stderr)
+            else:
+                expect(" ".join(command), result, 1, "the smallest --size above")
 
     # The commands with their own line loop read CXSMILES blocks.
     line = "c1ccccc1C[C@H](O)CC |o1:7| nm\n"
@@ -160,6 +201,14 @@ def checks(zchem: Path) -> None:
     for command in (["ifg"], ["rings"], ["scaffold-tree"], ["aromaticity", "--model", "mdl"]):
         result = run(zchem, command, stdin="CCO\n\n\nCC((\n")
         expect(" ".join(command) + " names line 4", result, 2, "line 4: ")
+
+    # usrscore: a final line break is not a line.
+    table = run(zchem, ["usr", "in.sdf"]).stdout
+    Path("usr_b.tsv").write_text(table)
+    Path("usr_a.tsv").write_text(table.splitlines(keepends=True)[0])
+    result = run(zchem, ["usrscore", "usr_a.tsv", "usr_b.tsv"])
+    expect("usrscore with a shorter first file", result, 2, "'usr_b.tsv' has more lines")
+    check("usrscore says nothing of empty lines", "empty in" not in result.stderr, result.stderr)
 
     # Help and arguments.
     for sub in ("convert", "roles", "fp"):

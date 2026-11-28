@@ -170,7 +170,10 @@ int zchem_mol_add_hs(zchem_mol *mol);
 int zchem_mol_uff_energy(zchem_mol *mol, double *out);
 /* Moves the atoms to a nearby minimum of the UFF energy. Returns 0 when
  * converged, 1 when max_iterations were not enough (call again to go on),
- * -1 on error; *energy (may be NULL) receives the final energy. */
+ * -1 on error or when the minimization failed (no descent direction, as
+ * with atoms piled on one point, or a NaN energy; calling again does not
+ * help, zchem_last_error says which). *energy (may be NULL) receives the
+ * final energy, also when the minimization failed. */
 int zchem_mol_uff_optimize(zchem_mol *mol, uint32_t max_iterations, double *energy);
 
 /* --- maximum common substructure ----------------------------------------- */
@@ -355,8 +358,8 @@ typedef enum zchem_fingerprint_type {
     ZCHEM_FP_RDKIT = 1,   /* param: longest path in bonds, 1 to 16 (RDKit: 7) */
     ZCHEM_FP_PATTERN = 2, /* param unused */
     ZCHEM_FP_MACCS = 3,   /* param and n_bits unused; 167 bits */
-    ZCHEM_FP_ATOM_PAIR = 4,      /* param unused */
-    ZCHEM_FP_TORSION = 5,        /* param unused */
+    ZCHEM_FP_ATOM_PAIR = 4,      /* param unused; n_bits at least 5 */
+    ZCHEM_FP_TORSION = 5,        /* param unused; n_bits at least 5 */
     ZCHEM_FP_FEATURE_MORGAN = 6, /* param: radius (2 = FCFP4) */
     /* Or into a Morgan, feature Morgan, atom-pair or torsion type to hash
      * stereo the way RDKit's includeChirality does. */
@@ -367,7 +370,10 @@ typedef enum zchem_fingerprint_type {
  * for MACCS keys. 0 if n_bits is not acceptable. */
 size_t zchem_fingerprint_bytes(zchem_fingerprint_type type, uint32_t n_bits);
 /* Writes the fingerprint into out, zchem_fingerprint_bytes(type, n_bits)
- * bytes: bit i is bit i % 8 of byte i / 8. 0 on success. */
+ * bytes: bit i is bit i % 8 of byte i / 8. 0 on success. Atom-pair and
+ * torsion fingerprints are folded with count simulation (four bits per
+ * slot, RDKit's countSimulation) and need at least 5 bits: -1 with an
+ * error message below that. */
 int zchem_mol_fingerprint(zchem_mol *mol, int type, uint32_t param,
                           uint32_t n_bits, uint8_t *out);
 /* Bits every molecule matching the query has in its pattern fingerprint of
@@ -655,7 +661,8 @@ enum { ZCHEM_MMFF94 = 0, ZCHEM_MMFF94S = 1 };
  * coordinates. 0 on success; -1 when the molecule has no coordinates or
  * MMFF has no parameters for it. */
 int zchem_mol_mmff_energy(zchem_mol *mol, int variant, double *out);
-/* As zchem_mol_uff_optimize with MMFF. */
+/* As zchem_mol_uff_optimize with MMFF: 0 converged, 1 out of steps, -1
+ * error or failed minimization. */
 int zchem_mol_mmff_optimize(zchem_mol *mol, int variant, uint32_t max_iterations, double *energy);
 
 #define ZCHEM_RMS_HEAVY_ATOMS 1 /* match without hydrogens */

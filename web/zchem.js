@@ -810,7 +810,11 @@ export class Mol {
     return api().zchem_last_energy();
   }
 
-  /** `{converged, energy}`; the coordinates change in place. */
+  /**
+   * `{converged, energy}`; the coordinates change in place. `converged` is
+   * false when `maxIterations` were not enough (calling again goes on);
+   * throws when the minimization fails (no descent direction, a NaN energy).
+   */
   uffOptimize({ maxIterations = 200 } = {}) {
     const status = check(api().zchem_mol_uff_optimize(this._h(), maxIterations));
     return { converged: status === 0, energy: api().zchem_last_energy() };
@@ -822,7 +826,7 @@ export class Mol {
     return api().zchem_last_energy();
   }
 
-  /** `{converged, energy}`; the coordinates change in place. */
+  /** As `uffOptimize` with MMFF. */
   mmffOptimize({ variant = "mmff94", maxIterations = 200 } = {}) {
     const status = check(api().zchem_mol_mmff_optimize(this._h(), mmffVariant(variant), maxIterations));
     return { converged: status === 0, energy: api().zchem_last_energy() };

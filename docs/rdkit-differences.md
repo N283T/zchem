@@ -2070,6 +2070,14 @@ structure of 4 products of the kind described above.
   count-identical. Morgan and RDKit path fingerprints of templates are
   not: zchem has no bond type for RDKit's `UNSPECIFIED` (`~`, `@`), and the
   path fingerprint does not treat query atoms and bonds as RDKit does.
+- **Structural fingerprint sizes.** Each part is folded at its own size
+  (reactants and products half of what is left after the agents' share),
+  and with atom pairs and torsions every part needs at least 5 bits for
+  count simulation. RDKit raises in the middle of a reaction whose part is
+  too small; zchem checks every part before it starts (`zchem rxn fp`
+  names the smallest size that works). Without agents (`--no-agents`,
+  `include_agents = false`) an odd size leaves one bit for the agents:
+  RDKit fingerprints the agents into it anyway, zchem leaves it empty.
 - **Enumeration.** `EvenSamplePairsStrategy` is not implemented. The other
   strategies use RDKit's generator and agree step by step.
 - **Molfile query features** read: atom lists, `A`, `Q`, `X`, `M` (and the
@@ -4087,6 +4095,12 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   large for a 64-bit number is read as the largest one, so the limit
   decides. RDKit builds whatever the counts say (and wraps such a count
   around).
+- **PDB output** (`pdb.write`, `zchem convert --out pdb`) refuses a
+  molecule of more than 99,999 atoms (`max_atoms`, what the 5-column serial
+  numbers can count) or with a coordinate outside -999.999 to 9999.999
+  after rounding (the 8 columns of `x`, `y`, `z`): such a record is
+  reported and left out, and nothing of it is written. RDKit does not
+  check, and numbers that need more columns shift the ones after them.
 
 
 ### Chemical features, drug-likeness rules and the SA score
