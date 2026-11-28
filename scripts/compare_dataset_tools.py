@@ -12,7 +12,10 @@
 
 It first writes `WORK/organic.smi`, the ordinary organic molecules of the
 input (RDKit reads them; elements H B C N O F Si P S Cl Br I Se; at most 60
-heavy atoms; no charged-metal anything), one `SMILES<TAB>name` per line.
+heavy atoms; no charged-metal anything), one `SMILES<TAB>name` per line,
+leaving out the inputs whose marks on the bridgeheads of an achiral cage
+zchem drops ("Cage bridgeheads" in docs/rdkit-differences.md: RDKit's
+InChI and stereocentre counts keep them).
 
 featurize  The matrix of every block against RDKit and against the existing
            commands (`zchem fp`, `desc`, `desc --rdkit`, `mordred`); the
@@ -53,6 +56,8 @@ from rdkit.Chem import (
     rdReducedGraphs,
 )
 
+from compare_rdkit import cage_input_texts
+
 RDLogger.DisableLog("rdApp.*")
 
 ALLOWED = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 34, 35, 53}
@@ -77,13 +82,14 @@ def run(zchem: str, args: list[str], ok_codes=(0,), **kw) -> subprocess.Complete
     return proc
 
 
-def prepare(src: Path, work: Path) -> Path:
-    """The organic subset of `src`, written to work/organic.smi."""
-    out = work / "organic.smi"
+def prepare(zchem: str, src: Path, work: Path) -> Path:
+    """The organic subset of `src` without cage inputs, written to
+    work/organic_nocage.smi."""
+    out = work / "organic_nocage.smi"
     if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
         return out
-    n = 0
-    with src.open() as fh, out.open("w") as dst:
+    rows: list[tuple[str, str]] = []
+    with src.open() as fh:
         for line in fh:
             parts = line.split()
             if len(parts) < 2:
@@ -93,9 +99,13 @@ def prepare(src: Path, work: Path) -> Path:
                 continue
             if any(a.GetAtomicNum() not in ALLOWED for a in m.GetAtoms()):
                 continue
-            dst.write(f"{parts[0]}\t{parts[1]}\n")
-            n += 1
-    print(f"prepare: {n} organic molecules in {out}")
+            rows.append((parts[0], parts[1]))
+    cages = cage_input_texts(zchem, [smi for smi, _ in rows])
+    with out.open("w") as dst:
+        for i, (smi, name) in enumerate(rows):
+            if i not in cages:
+                dst.write(f"{smi}\t{name}\n")
+    print(f"prepare: {len(rows) - len(cages)} organic molecules in {out} ({len(cages)} cage inputs left out)")
     return out
 
 
@@ -1677,6 +1687,28 @@ def filter_checks(zchem: str, organic: Path, work: Path) -> None:
 # sdf
 
 
+def rdkit_opened_double_bonds(want: str, got: str) -> bool:
+    """`got` is `want` with some E/Z of the /b layer turned into `?`: RDKit
+    reading a SMILES drops the configuration of a double bond whose ends
+    are tied through branches of opposite configuration (vitamin D's A ring,
+    "Fragmentation and stereoisomers" in docs/rdkit-differences.md), which
+    it keeps when it reads the same structure from a Molfile."""
+    wl, gl = want.split("/"), got.split("/")
+    if len(wl) != len(gl):
+        return False
+    opened = False
+    for w, g in zip(wl, gl):
+        if w == g:
+            continue
+        if not (w.startswith("b") and g.startswith("b")):
+            return False
+        wb, gb = w[1:].split(","), g[1:].split(",")
+        if len(wb) != len(gb) or any(x[:-1] != y[:-1] or (x != y and y[-1] != "?") for x, y in zip(wb, gb)):
+            return False
+        opened = True
+    return opened
+
+
 def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
     print("sdf")
     from rdkit.Chem import rdDepictor
@@ -1707,6 +1739,10 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
         writer.write(m)
     writer.close()
     n = len(rows)
+    # The structure each record holds is RDKit's reading of it: the 2D
+    # coordinates give a configuration to double bonds the SMILES left open.
+    for e, m in zip(expected, Chem.SDMolSupplier(str(src))):
+        e["inchi"] = Chem.MolToInchi(m)
 
     # fields
     proc = run(zchem, ["sdf", "fields", src])
@@ -1731,9 +1767,13 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
         str(header),
     )
     bad = 0
+    opened = 0
     for e, row in zip(expected, lines[1:]):
         cells = dict(zip(header, row + [""] * (len(header) - len(row))))
-        if Chem.MolToInchi(Chem.MolFromSmiles(cells["smiles"])) != Chem.MolToInchi(Chem.MolFromSmiles(e["smiles"])):
+        got_inchi = Chem.MolToInchi(Chem.MolFromSmiles(cells["smiles"]))
+        if rdkit_opened_double_bonds(e["inchi"], got_inchi):
+            opened += 1
+        elif got_inchi != e["inchi"]:
             bad += 1
         if cells["name"] != e["name"]:
             bad += 1
@@ -1743,7 +1783,7 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
     check(
         bad == 0 and len(lines) == n + 1,
         "sdf to-table: structures (InChI), names and fields equal the input",
-        f"{bad} cells differ",
+        f"{bad} cells differ; {opened} double bonds RDKit's SMILES reading leaves open",
     )
     chosen = fdir / "chosen.tsv"
     run(
@@ -1800,7 +1840,7 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
     for e, m in zip(expected, got_mols):
         if m.GetProp("_Name") != e["name"]:
             bad += 1
-        if Chem.MolToInchi(m) != Chem.MolToInchi(Chem.MolFromSmiles(e["smiles"])):
+        if Chem.MolToInchi(m) != e["inchi"]:
             bad += 1
         props = {k: m.GetProp(k) for k in m.GetPropNames()}
         if props != e["props"]:
@@ -1814,7 +1854,7 @@ def sdf_checks(zchem: str, organic: Path, work: Path) -> None:
             flat += 1
     check(
         bad == 0,
-        "sdf from-table: names, structures and data fields equal the table's",
+        "sdf from-table: names, structures (the input records') and data fields equal the table's",
         f"{bad} differ",
     )
     check(flat == 0, "sdf from-table: 2D coordinates by default")
@@ -1929,7 +1969,7 @@ def main() -> None:
     ap.add_argument("--throughput", action="store_true")
     args = ap.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
-    organic = prepare(args.input, args.work)
+    organic = prepare(args.zchem, args.input, args.work)
     only = set(args.only.split(","))
     if "featurize" in only:
         featurize_checks(args.zchem, organic, args.work, args.sample, args.throughput)
