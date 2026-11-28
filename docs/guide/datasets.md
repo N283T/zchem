@@ -51,7 +51,8 @@ zchem dataset: line 7 cannot be read
 ```
 
 `dedupe` finds duplicates by a key: `smiles` (canonical, with stereo; the
-default), `nostereo`, `fragment` (largest fragment), `parent` (largest
+default), `nostereo` (without stereo and isotopes), `fragment` (largest
+fragment), `parent` (largest
 fragment, neutralized), `tautomer` (RDKit's tautomer hash) or `inchikey` (a
 build with InChI). The policy says what happens to a group of duplicates:
 `first` keeps its first line, `flag` keeps every line and adds the line
