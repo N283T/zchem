@@ -140,11 +140,53 @@ static bool zchem_strict_input = false;
 static double zchem_tanimoto_threshold = 0.5;
 static double zchem_dice_threshold = 0.5;
 
+/* --- memory for the glue ---------------------------------------------- */
+
+/*
+ * Everything the Zig side allocates, its caches and the scratch memory of
+ * each call, comes from this context: it shows up in
+ * pg_backend_memory_contexts and pg_log_backend_memory_contexts, and counts
+ * towards the backend's memory like the server's own.
+ */
+static MemoryContext zchem_memory = NULL;
+
+void	   *zpg_mem_alloc(size_t size, size_t alignment);
+void		zpg_mem_free(void *ptr);
+
+/*
+ * Called by Zig, so it must never raise. With MCXT_ALLOC_NO_OOM an
+ * allocation returns NULL when memory runs out; the one check that still
+ * raises is on the request size, so sizes it would refuse are refused here
+ * first. MCXT_ALLOC_HUGE lifts the 1 GB limit of ordinary requests.
+ */
+void *
+zpg_mem_alloc(size_t size, size_t alignment)
+{
+	const int	flags = MCXT_ALLOC_HUGE | MCXT_ALLOC_NO_OOM;
+
+	if (size == 0)
+		size = 1;
+	/* MemoryContextAllocAligned asks for up to alignment + 1 extra bytes. */
+	if (alignment > MaxAllocHugeSize / 2 || size > MaxAllocHugeSize - alignment - 1)
+		return NULL;
+	if (alignment <= MAXIMUM_ALIGNOF)
+		return MemoryContextAllocExtended(zchem_memory, size, flags);
+	return MemoryContextAllocAligned(zchem_memory, size, alignment, flags);
+}
+
+/* pfree raises only on a pointer it did not hand out: a bug, like a panic. */
+void
+zpg_mem_free(void *ptr)
+{
+	pfree(ptr);
+}
+
 void		_PG_init(void);
 
 void
 _PG_init(void)
 {
+	zchem_memory = AllocSetContextCreate(TopMemoryContext, "zchem", ALLOCSET_DEFAULT_SIZES);
 	DefineCustomBoolVariable("zchem.do_chiral_sss",
 							 "Substructure search takes the stereochemistry of the pattern into account.",
 							 NULL,

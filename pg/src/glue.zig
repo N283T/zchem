@@ -1,7 +1,9 @@
 //! C interface between the PostgreSQL extension (`zchem_pg.c`) and zchem.
 //!
 //! PostgreSQL reports errors with `longjmp`, which would skip Zig's
-//! `defer`s, so nothing here calls into the server. Every function takes
+//! `defer`s, so nothing here calls into the server, except through the
+//! few functions of `zchem_pg.c` that never raise (memory, the interrupt
+//! flag, the panic that ends the backend). Every function takes
 //! plain bytes, returns a status, and leaves a variable-length result in a
 //! buffer owned by this module (`Bytes`, valid until the next call). The C
 //! side copies it into server memory and raises the error, if any, itself.
@@ -16,7 +18,38 @@ const Allocator = std.mem.Allocator;
 const Mol = zchem.Mol;
 const Query = zchem.Query;
 
-const gpa = std.heap.c_allocator;
+/// Memory from the server's `zchem` memory context (`zpg_mem_alloc` in
+/// `zchem_pg.c`), not from `malloc`: what the extension holds is visible
+/// to the server's memory accounting.
+const gpa: Allocator = .{ .ptr = undefined, .vtable = &server_vtable };
+
+extern fn zpg_mem_alloc(size: usize, alignment: usize) ?[*]u8;
+extern fn zpg_mem_free(ptr: [*]u8) void;
+
+const server_vtable: Allocator.VTable = .{
+    .alloc = serverAlloc,
+    .resize = serverResize,
+    .remap = serverRemap,
+    .free = serverFree,
+};
+
+fn serverAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+    return zpg_mem_alloc(len, alignment.toByteUnits());
+}
+
+/// A chunk keeps its size: shrinking is free, growing is a new allocation
+/// (`repalloc` could raise).
+fn serverResize(_: *anyopaque, memory: []u8, _: std.mem.Alignment, new_len: usize, _: usize) bool {
+    return new_len <= memory.len;
+}
+
+fn serverRemap(_: *anyopaque, memory: []u8, _: std.mem.Alignment, new_len: usize, _: usize) ?[*]u8 {
+    return if (new_len <= memory.len) memory.ptr else null;
+}
+
+fn serverFree(_: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void {
+    zpg_mem_free(memory.ptr);
+}
 
 /// A failed safety check (a bug in zchem) ends this backend with a FATAL
 /// error. The default handler would abort the process, which makes the
