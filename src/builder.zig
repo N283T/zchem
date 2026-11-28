@@ -77,6 +77,8 @@ pub const Options = struct {
     sanitize: bool = true,
     /// Fold ordinary hydrogen atoms into hydrogen counts.
     remove_hs: bool = true,
+    /// See `sanitize.Options.lenient`.
+    lenient: bool = false,
     /// Receives, for each atom of the molecule, its row in the atom table.
     /// The rows of hydrogens that were folded away are absent. The caller
     /// owns the slice, allocated with the allocator given to `build`.
@@ -111,6 +113,8 @@ pub fn sanitizeMessage(err: sanitize_mod.SanitizeError) []const u8 {
 
 pub const PerceiveOptions = struct {
     remove_hs: bool = true,
+    /// See `sanitize.Options.lenient`: nothing but memory can then fail.
+    lenient: bool = false,
     /// Stereo marks of a drawing, one per bond: chirality is read from them
     /// when the coordinates are 2D, and wavy bonds switch stereo off.
     wedges: ?[]const Wedge = null,
@@ -133,12 +137,8 @@ pub fn perceive(allocator: Allocator, m: *Mol, options: PerceiveOptions) sanitiz
     // to them are still there: a wedge often sits on the bond to a hydrogen,
     // and in 3D the hydrogen is the fourth corner of the tetrahedron.
     if (m.numAtoms() > 0 and m.coords != null) {
-        var vdiag: valence.Diagnostic = .{};
-        valence.update(m, false, &vdiag) catch |err| {
-            if (options.atom) |a| a.* = vdiag.atom;
-            if (options.message) |msg| msg.* = sanitizeMessage(err);
-            return err;
-        };
+        // Not strict: this cannot fail.
+        valence.update(m, false, null) catch unreachable;
         if (m.coords_3d) {
             coord_stereo.assignChiralTagsFrom3D(m, options.wedges);
         } else if (options.wedges) |w| {
@@ -151,7 +151,7 @@ pub fn perceive(allocator: Allocator, m: *Mol, options: PerceiveOptions) sanitiz
 
     if (options.remove_hs) _ = try hydrogens.removeHsTracked(m, options.origin);
     var sdiag: sanitize_mod.Diagnostic = .{};
-    sanitize_mod.sanitize(allocator, m, &sdiag) catch |err| {
+    sanitize_mod.sanitizeWith(allocator, m, .{ .lenient = options.lenient }, &sdiag) catch |err| {
         if (options.atom) |a| a.* = sdiag.atom;
         if (options.message) |msg| msg.* = sanitizeMessage(err);
         return err;
@@ -258,6 +258,7 @@ pub fn build(allocator: Allocator, atoms: []const AtomSpec, bonds: []const BondS
         var message: []const u8 = "";
         perceive(allocator, &m, .{
             .remove_hs = options.remove_hs,
+            .lenient = options.lenient,
             .coords_known = if (partial) options.coords_known else null,
             .origin = origin,
             .atom = &atom,

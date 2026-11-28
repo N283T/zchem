@@ -258,6 +258,17 @@ pub const Options = struct {
     /// Fail on an atom with more bonds than its valences allow (RDKit:
     /// `SANITIZE_PROPERTIES`).
     check_valence: bool = true,
+    /// Accept what a strict sanitization rejects, as written, and mark it
+    /// on the atoms (`mol_mod.AtomWarnings`) instead of failing: an atom
+    /// over its valence, an aromatic system that has no Kekule structure
+    /// (left aromatic; the molecule's other systems are perceived as
+    /// usual), an aromatic atom that can be in no aromatic system: outside
+    /// every ring, or without an aromatic or multiple bond (read as
+    /// aliphatic).
+    /// For collections that must hold every record a source has, right or
+    /// wrong. Only memory can then fail. A molecule a strict sanitization
+    /// accepts comes out the same either way, with no warnings.
+    lenient: bool = false,
 };
 
 pub fn sanitize(allocator: Allocator, mol: *Mol, diag: ?*Diagnostic) SanitizeError!void {
@@ -265,8 +276,234 @@ pub fn sanitize(allocator: Allocator, mol: *Mol, diag: ?*Diagnostic) SanitizeErr
 }
 
 /// `sanitize` with steps left out, for intermediates that are sanitized
-/// again later.
+/// again later, or lenient (`Options.lenient`).
 pub fn sanitizeWith(allocator: Allocator, mol: *Mol, options: Options, diag: ?*Diagnostic) SanitizeError!void {
+    for (mol.atoms.items) |*a| a.warnings = .{};
+    if (!options.lenient) return sanitizeSteps(allocator, mol, options, diag);
+
+    // A molecule the strict steps accept must come out exactly as they
+    // leave it, so they run first on a copy of the state they change.
+    const atoms = try allocator.dupe(mol_mod.Atom, mol.atoms.items);
+    defer allocator.free(atoms);
+    const bonds = try allocator.dupe(mol_mod.Bond, mol.bonds.items);
+    defer allocator.free(bonds);
+    sanitizeSteps(allocator, mol, options, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidValence, error.CannotKekulize, error.AromaticOutsideRing => {
+            @memcpy(mol.atoms.items, atoms);
+            @memcpy(mol.bonds.items, bonds);
+            // The strict steps may have cached rings with dative bonds
+            // that are single bonds again.
+            mol.invalidateRings();
+            try sanitizeLenient(allocator, mol, options);
+        },
+    };
+}
+
+/// Valences without the strict check, each atom that fails it marked.
+fn lenientValence(mol: *Mol) void {
+    for (mol.atoms.items, 0..) |*a, i| {
+        const idx: AtomIdx = @intCast(i);
+        a.warnings.over_valence = false;
+        valence.updateAtom(mol, idx, true) catch {
+            a.warnings.over_valence = true;
+            // Not strict, this cannot fail.
+            valence.updateAtom(mol, idx, false) catch unreachable;
+        };
+    }
+}
+
+fn sanitizeLenient(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error!void {
+    if (options.clean_up) cleanUp(mol);
+    try cleanUpOrganometallics(allocator, mol);
+    const info = try mol.ringInfo();
+    // A link between aromatic rings is a single bond (kekulization makes it
+    // one), and the valences must say so from the start, or the hydrogens
+    // of its ends depend on whether it was written.
+    for (mol.bonds.items, 0..) |*b, k| {
+        if (b.order != .aromatic or info.isBondInRing(@intCast(k))) continue;
+        b.order = .single;
+        b.is_aromatic = false;
+    }
+    // An aromatic atom outside every ring, or one with neither an aromatic
+    // nor a multiple bond (a `c` in a ring of aliphatic atoms), can be part
+    // of no aromatic system: it is read as aliphatic.
+    for (mol.atoms.items, 0..) |*a, i| {
+        if (!a.is_aromatic) continue;
+        const idx: AtomIdx = @intCast(i);
+        var in_system = info.isAtomInRing(idx);
+        if (in_system) {
+            in_system = false;
+            for (mol.bondsOf(idx)) |bi| {
+                switch (mol.bonds.items[bi].order) {
+                    .aromatic, .double, .triple, .quadruple => in_system = true,
+                    else => {},
+                }
+            }
+        }
+        if (in_system) continue;
+        a.is_aromatic = false;
+        a.warnings.aromatic_outside_ring = true;
+    }
+    lenientValence(mol);
+
+    const atoms = try allocator.dupe(mol_mod.Atom, mol.atoms.items);
+    defer allocator.free(atoms);
+    const bonds = try allocator.dupe(mol_mod.Bond, mol.bonds.items);
+    defer allocator.free(bonds);
+    var unkekulized: ?[]bool = null;
+    defer if (unkekulized) |u| allocator.free(u);
+    kekulize.kekulize(allocator, mol, info) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.CannotKekulize, error.AromaticOutsideRing => {
+            unkekulized = try kekulizeWhatCan(allocator, mol, info, atoms, bonds);
+        },
+    };
+    lenientValence(mol);
+    valence.assignRadicals(mol);
+    _ = try aromaticity.perceive(allocator, mol, info);
+    // Before the restoring below: it compares the hydrogens of the Kekule
+    // form with those of the aromatic one.
+    adjustHs(mol);
+
+    // The systems without a Kekule structure go back to how they were
+    // written. Their atoms keep the radical counts of the input: the
+    // assignment needs the Kekule form. Only their valences change: every
+    // bond restored joins two of their atoms.
+    if (unkekulized) |u| {
+        for (mol.atoms.items, atoms, u) |*a, before, bad| {
+            if (!bad) continue;
+            a.* = before;
+            a.warnings.not_kekulized = true;
+        }
+        for (mol.bonds.items, bonds, 0..) |*b, before, k| {
+            if (before.order != .aromatic or !info.isBondInRing(@intCast(k))) continue;
+            if (!u[before.begin] or !u[before.end]) continue;
+            b.* = before;
+            b.is_aromatic = true;
+        }
+        for (mol.atoms.items, u, 0..) |*a, bad, i| {
+            if (!bad) continue;
+            const idx: AtomIdx = @intCast(i);
+            a.warnings.over_valence = false;
+            valence.updateAtom(mol, idx, true) catch {
+                a.warnings.over_valence = true;
+                valence.updateAtom(mol, idx, false) catch unreachable;
+            };
+        }
+    }
+}
+
+/// Kekulizes the aromatic systems (atoms joined by aromatic bonds) that
+/// have a Kekule structure, after `kekulize.kekulize` failed on the whole
+/// molecule, and returns which atoms are in the others. The systems are
+/// independent: each is tried with the others written as plain single
+/// bonds. The molecule is left kekulized with the failed systems in that
+/// placeholder form; `atoms` and `bonds` are its state before.
+fn kekulizeWhatCan(
+    allocator: Allocator,
+    mol: *Mol,
+    info: *const @import("rings.zig").RingInfo,
+    atoms: []const mol_mod.Atom,
+    bonds: []const mol_mod.Bond,
+) Allocator.Error![]bool {
+    const n = atoms.len;
+    const none = std.math.maxInt(u32);
+    // Union-find over aromatic atoms.
+    const parent = try allocator.alloc(u32, n);
+    defer allocator.free(parent);
+    for (parent, 0..) |*p, i| p.* = if (atoms[i].is_aromatic) @intCast(i) else none;
+    const find = struct {
+        fn f(p: []u32, x: u32) u32 {
+            var r = x;
+            while (p[r] != r) r = p[r];
+            var y = x;
+            while (p[y] != r) {
+                const next = p[y];
+                p[y] = r;
+                y = next;
+            }
+            return r;
+        }
+    }.f;
+    // Systems are joined by ring bonds only: a link between two rings
+    // (`c1ccccc1c1ccccc1`) is a single bond, whichever way it is written.
+    for (bonds, 0..) |b, k| {
+        if (b.order != .aromatic or !info.isBondInRing(@intCast(k))) continue;
+        if (parent[b.begin] == none or parent[b.end] == none) continue;
+        const ra = find(parent, b.begin);
+        const rb = find(parent, b.end);
+        if (ra != rb) parent[@max(ra, rb)] = @min(ra, rb);
+    }
+    const comp = try allocator.alloc(u32, n);
+    defer allocator.free(comp);
+    for (comp, 0..) |*c, i| c.* = if (parent[i] == none) none else find(parent, @intCast(i));
+
+    const bad = try allocator.alloc(bool, n);
+    errdefer allocator.free(bad);
+    @memset(bad, false);
+    const tried = try allocator.alloc(bool, n);
+    defer allocator.free(tried);
+    @memset(tried, false);
+
+    const Mask = struct {
+        /// Writes the systems `drop` selects as single bonds.
+        fn apply(m: *Mol, a0: []const mol_mod.Atom, b0: []const mol_mod.Bond, c: []const u32, ctx: anytype) void {
+            @memcpy(m.atoms.items, a0);
+            @memcpy(m.bonds.items, b0);
+            for (m.atoms.items, c) |*a, ci| {
+                if (ci != none and ctx.drop(ci)) a.is_aromatic = false;
+            }
+            for (m.bonds.items) |*b| {
+                if (b.order != .aromatic) continue;
+                const ci = if (c[b.begin] != none) c[b.begin] else c[b.end];
+                if (ci == none or !ctx.drop(ci)) continue;
+                b.order = .single;
+                b.is_aromatic = false;
+            }
+            for (0..m.numAtoms()) |i| valence.updateAtom(m, @intCast(i), false) catch unreachable;
+        }
+    };
+
+    for (comp) |root| {
+        if (root == none or tried[root]) continue;
+        tried[root] = true;
+        Mask.apply(mol, atoms, bonds, comp, struct {
+            keep: u32,
+            fn drop(self: @This(), ci: u32) bool {
+                return ci != self.keep;
+            }
+        }{ .keep = root });
+        kekulize.kekulize(allocator, mol, info) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.CannotKekulize, error.AromaticOutsideRing => {
+                for (bad, comp) |*b, ci| b.* = b.* or ci == root;
+            },
+        };
+    }
+
+    const Bad = struct {
+        bad: []const bool,
+        fn drop(self: @This(), ci: u32) bool {
+            return self.bad[ci];
+        }
+    };
+    // `bad` is indexed by atom; a system's root is one of its atoms, so the
+    // root's entry says for the whole system.
+    Mask.apply(mol, atoms, bonds, comp, Bad{ .bad = bad });
+    kekulize.kekulize(allocator, mol, info) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // Each system kekulizes alone, so together they must; should that
+        // ever fail, every system is left as written.
+        error.CannotKekulize, error.AromaticOutsideRing => {
+            for (bad, comp) |*b, ci| b.* = ci != none;
+            Mask.apply(mol, atoms, bonds, comp, Bad{ .bad = bad });
+        },
+    };
+    return bad;
+}
+
+fn sanitizeSteps(allocator: Allocator, mol: *Mol, options: Options, diag: ?*Diagnostic) SanitizeError!void {
     if (options.clean_up) cleanUp(mol);
     try cleanUpOrganometallics(allocator, mol);
     var vdiag: valence.Diagnostic = .{};

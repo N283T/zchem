@@ -188,6 +188,7 @@ fn writeHelp(out: *Io.Writer, name: []const u8) Io.Writer.Error!void {
     try cli_help.writeCommand(out, entry, .{
         .dialect = !isOneOf(name, &no_dialect),
         .threads = isOneOf(name, &Cli.threaded_commands),
+        .lenient = isOneOf(name, &Cli.lenient_commands),
         .output = isOneOf(name, &Cli.file_output_commands),
     });
 }
@@ -217,6 +218,8 @@ const Cli = struct {
     /// `--threads` (0: one per CPU), which `nextOption` handles for the
     /// commands in `threaded_commands`.
     threads: usize = 1,
+    /// `--lenient` (`ParseOptions.lenient`), for `lenient_commands`.
+    lenient: bool = false,
 
     /// `-o FILE` (commands in `file_output_commands`): standard output is
     /// redirected to FILE once the options are read.
@@ -229,6 +232,10 @@ const Cli = struct {
 
     /// Commands whose line handler declares `thread_safe`.
     const threaded_commands = [_][]const u8{ "canon", "desc", "mordred", "cip", "fp", "sim", "standardize", "scaffold", "molhash", "filter", "features", "rules", "sascore", "tautomers", "reghash", "brics", "recap", "stereoisomers", "replace", "resonance", "mmpa", "abbreviate", "inchi", "match", "embed", "depict" };
+
+    /// Commands that take `--lenient`: the threaded ones read their lines
+    /// through `forEachLine` (`match` reads the option itself), and `ccd`.
+    const lenient_commands = threaded_commands ++ [_][]const u8{"ccd"};
 
     const Error = error{ Usage, Help } || Io.Writer.Error;
 
@@ -247,6 +254,11 @@ const Cli = struct {
                 const text = if (self.next_arg < self.args.len) self.args[self.next_arg] else null;
                 self.dialect = try dialectValue(self.stderr, self.name, text) orelse return error.Usage;
                 self.next_arg += 1;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--lenient")) {
+                if (!isOneOf(self.name, &lenient_commands)) return self.unknownOption(arg);
+                self.lenient = true;
                 continue;
             }
             if (std.mem.eql(u8, arg, "--threads")) {
@@ -367,6 +379,7 @@ const Cli = struct {
 
         var options = parse_options;
         options.smiles_dialect = self.dialect;
+        options.lenient = options.lenient or self.lenient;
         const Handler = @TypeOf(handler.*);
         if (comptime @hasDecl(Handler, "thread_safe") and Handler.thread_safe) {
             if (self.threads != 1) return self.forEachLineParallel(reader, options, handler);
@@ -1951,6 +1964,7 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
     var as_smiles = false;
     var tautomer_patterns = false;
     var dialect: SmilesDialect = .opensmiles;
+    var lenient = false;
     var timing = false;
     var threads: usize = 1;
     var pattern_file: ?[]const u8 = null;
@@ -1978,6 +1992,8 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
         } else if (std.mem.eql(u8, arg, dialect_option)) {
             i += 1;
             dialect = try dialectValue(stderr, "match", if (i < args.len) args[i] else null) orelse return 1;
+        } else if (std.mem.eql(u8, arg, "--lenient")) {
+            lenient = true;
         } else if (std.mem.eql(u8, arg, "--chirality")) {
             options.use_chirality = true;
         } else if (std.mem.eql(u8, arg, "--no-uniquify")) {
@@ -2088,6 +2104,7 @@ fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, s
         .count = count,
         .invert = invert,
         .dialect = dialect,
+        .lenient = lenient,
         .io = init.io,
         .timing = if (timing) &timing_totals else null,
     };
@@ -2111,6 +2128,8 @@ const MatchLines = struct {
     count: bool,
     invert: bool,
     dialect: SmilesDialect,
+    /// `--lenient`: for the molecules, not the patterns.
+    lenient: bool,
     io: Io,
     /// `--timing`: totals over all lines, added to atomically by the
     /// workers (only what is reported on standard error depends on them).
@@ -2125,7 +2144,7 @@ const MatchLines = struct {
         // The SMILES and the rest are adjacent parts of the line.
         const text = smiles.ptr[0 .. smiles.len + rest.len];
         var diag: zchem.Diagnostic = .{};
-        var m = zchem.parseSmiles(allocator, smiles, .{ .smiles_dialect = self.dialect, .diagnostic = &diag }) catch |err| switch (err) {
+        var m = zchem.parseSmiles(allocator, smiles, .{ .smiles_dialect = self.dialect, .lenient = self.lenient, .diagnostic = &diag }) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
                 try log.print("line {d}: {s}", .{ line_no, @errorName(err) });
@@ -2934,7 +2953,7 @@ fn ccd(cli: *Cli) !u8 {
             },
         };
         var bdiag: zchem.builder.Diagnostic = .{};
-        if (comp.toMol(allocator, .{ .coords = coords, .diagnostic = &bdiag })) |built| {
+        if (comp.toMol(allocator, .{ .coords = coords, .lenient = cli.lenient, .diagnostic = &bdiag })) |built| {
             var m = built;
             try cli.stdout.writeAll(try zchem.writeSmiles(allocator, &m, write_options));
         } else |err| switch (err) {

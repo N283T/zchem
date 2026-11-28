@@ -243,6 +243,11 @@ pub const ParseOptions = struct {
     /// read faithfully (RDKit's `strictCXSMILES`, also on by default).
     /// Without it, such fields are skipped and a malformed block is ignored.
     strict_cx: bool = true,
+    /// Accept what sanitization rejects (an atom over its valence, an
+    /// aromatic system without a Kekule structure, an aromatic atom outside
+    /// a ring) and mark it on the atoms instead; see
+    /// `sanitize.Options.lenient`. Syntax errors still fail.
+    lenient: bool = false,
     diagnostic: ?*Diagnostic = null,
 };
 
@@ -309,7 +314,7 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
     if (applied.wedges) |w| cxsmiles.applyWavyBonds(&m, w);
     if (options.remove_hs) try hydrogens.removeHs(&m);
     var sdiag: sanitize_mod.Diagnostic = .{};
-    sanitize_mod.sanitize(allocator, &m, &sdiag) catch |err| {
+    sanitize_mod.sanitizeWith(allocator, &m, .{ .lenient = options.lenient }, &sdiag) catch |err| {
         if (options.diagnostic) |d| d.* = .{
             .atom = sdiag.atom,
             .message = switch (err) {

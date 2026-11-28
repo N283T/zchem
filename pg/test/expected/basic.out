@@ -30,9 +30,11 @@ SELECT ''::mol;
  
 (1 row)
 
--- Invalid input.
+-- Invalid input. Syntax errors are refused; what fails the valence and
+-- aromaticity checks only with zchem.strict_input (lenient.sql has the rest).
 SELECT 'C1CC'::mol;
 ERROR:  invalid SMILES: unclosed ring (position 5) at character 8
+SET zchem.strict_input = on;
 SELECT 'C(C)(C)(C)(C)C'::mol;
 ERROR:  invalid SMILES: atom has more bonds than its valence allows (atom 1) at character 8
 SELECT mol_from_smiles('c1cccc1');
@@ -43,6 +45,13 @@ SELECT try_mol_from_smiles('c1cccc1') IS NULL AS is_null, try_mol_from_smiles('C
  t       | CCO
 (1 row)
 
+SELECT is_valid_smiles('c1cccc1'), pg_input_is_valid('C(C)(C)(C)(C)C', 'mol');
+ is_valid_smiles | pg_input_is_valid 
+-----------------+-------------------
+ f               | f
+(1 row)
+
+RESET zchem.strict_input;
 SELECT is_valid_smiles('CCO'), is_valid_smiles('CC('), is_valid_smarts('[#6;R]'), is_valid_smarts('[#6');
  is_valid_smiles | is_valid_smiles | is_valid_smarts | is_valid_smarts 
 -----------------+-----------------+-----------------+-----------------

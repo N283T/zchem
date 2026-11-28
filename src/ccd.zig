@@ -114,6 +114,8 @@ pub const Component = struct {
         coords: ?CoordSource = null,
         sanitize: bool = true,
         remove_hs: bool = true,
+        /// See `sanitize.Options.lenient`.
+        lenient: bool = false,
         /// Receives, for each atom of the molecule, its index in `atoms`;
         /// see `builder.Options.rows`.
         rows: ?*[]AtomIdx = null,
@@ -156,6 +158,7 @@ pub const Component = struct {
             .hydrogens = .complete,
             .sanitize = options.sanitize,
             .remove_hs = options.remove_hs,
+            .lenient = options.lenient,
             .rows = options.rows,
             .diagnostic = options.diagnostic,
         });
@@ -336,17 +339,6 @@ fn atomSpecOf(symbol: []const u8) ?builder.AtomSpec {
     return .{ .atomic_num = z };
 }
 
-fn coordOf(table: *const Table, names: [3][]const u8, row: usize) error{InvalidCoordinate}!?Coord {
-    var c: Coord = undefined;
-    for (names, 0..) |name, k| {
-        const col = table.find(name) orelse return null;
-        if (row >= col.len or isMissing(col[row])) return null;
-        c[k] = std.fmt.parseFloat(f64, col[row].text) catch return error.InvalidCoordinate;
-        if (!std.math.isFinite(c[k])) return error.InvalidCoordinate;
-    }
-    return c;
-}
-
 fn bondOrderOf(text: []const u8) ?mol_mod.BondOrder {
     const names = [_]struct { []const u8, mol_mod.BondOrder }{
         .{ "SING", .single },    .{ "DOUB", .double },   .{ "TRIP", .triple },
@@ -358,6 +350,116 @@ fn bondOrderOf(text: []const u8) ?mol_mod.BondOrder {
     return null;
 }
 
+/// The columns of a component's `chem_comp_atom` and `chem_comp_bond`
+/// categories, as a program that has read them some other way (a database,
+/// another CIF parser) holds them. Every atom column has one entry per atom,
+/// every bond column one per bond; null entries and null columns are
+/// missing values. Texts are as the dictionary writes them.
+pub const Columns = struct {
+    /// `chem_comp.id`; empty when unknown.
+    id: []const u8 = "",
+    atom_id: []const []const u8,
+    type_symbol: []const []const u8,
+    charge: ?[]const ?i32 = null,
+    /// `pdbx_model_Cartn_{x,y,z}_ideal`; an atom needs all three.
+    ideal: ?[3][]const ?f64 = null,
+    /// `model_Cartn_{x,y,z}`.
+    model: ?[3][]const ?f64 = null,
+    bond_atom_1: []const []const u8 = &.{},
+    bond_atom_2: []const []const u8 = &.{},
+    value_order: []const []const u8 = &.{},
+};
+
+fn failWith(d: ?*Diagnostic, err: ParseError, value: []const u8, message: []const u8) ParseError {
+    if (d) |dd| dd.* = .{ .value = value, .message = message };
+    return err;
+}
+
+/// Builds a component from its columns. Names are slices of the input,
+/// which has to outlive the component.
+pub fn fromColumns(allocator: Allocator, cols: Columns, diag: ?*Diagnostic) ParseError!Component {
+    const n = cols.atom_id.len;
+    if (n == 0) return failWith(diag, error.NoAtoms, "", "chem_comp_atom has no rows");
+    const uneven = "columns of one category differ in length";
+    var lengths_ok = cols.type_symbol.len == n and (cols.charge == null or cols.charge.?.len == n);
+    for ([_]?[3][]const ?f64{ cols.ideal, cols.model }) |set| {
+        if (set) |xyz| {
+            for (xyz) |c| lengths_ok = lengths_ok and c.len == n;
+        }
+    }
+    const n_bonds = cols.bond_atom_1.len;
+    lengths_ok = lengths_ok and cols.bond_atom_2.len == n_bonds and cols.value_order.len == n_bonds;
+    if (!lengths_ok) return failWith(diag, error.InvalidCif, "", uneven);
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const atoms = try allocator.alloc(Atom, n);
+    errdefer allocator.free(atoms);
+    var index: std.StringHashMapUnmanaged(AtomIdx) = .empty;
+    try index.ensureTotalCapacity(arena, @intCast(n));
+    for (atoms, 0..) |*atom, row| {
+        const symbol = cols.type_symbol[row];
+        var spec = atomSpecOf(symbol) orelse
+            return failWith(diag, error.UnknownElement, symbol, "unknown element symbol");
+        if (cols.charge) |col| {
+            if (col[row]) |c| spec.formal_charge = std.math.cast(i8, c) orelse
+                return failWith(diag, error.InvalidCharge, cols.atom_id[row], "invalid formal charge");
+        }
+        var pos: [2]?Coord = .{ null, null };
+        for ([_]?[3][]const ?f64{ cols.ideal, cols.model }, &pos) |set, *dst| {
+            const xyz = set orelse continue;
+            const x = xyz[0][row] orelse continue;
+            const y = xyz[1][row] orelse continue;
+            const z = xyz[2][row] orelse continue;
+            if (!std.math.isFinite(x) or !std.math.isFinite(y) or !std.math.isFinite(z))
+                return failWith(diag, error.InvalidCoordinate, cols.atom_id[row], "invalid coordinate");
+            dst.* = .{ x, y, z };
+        }
+        atom.* = .{ .name = cols.atom_id[row], .spec = spec, .ideal = pos[0], .model = pos[1] };
+        const entry = index.getOrPutAssumeCapacity(atom.name);
+        if (entry.found_existing) return failWith(diag, error.DuplicateAtomName, atom.name, "atom name used twice");
+        entry.value_ptr.* = @intCast(row);
+    }
+
+    const bonds = try allocator.alloc(builder.BondSpec, n_bonds);
+    errdefer allocator.free(bonds);
+    for (bonds, 0..) |*bond, row| {
+        const a = index.get(cols.bond_atom_1[row]) orelse
+            return failWith(diag, error.UnknownAtomName, cols.bond_atom_1[row], "bond to an atom that is not in the atom table");
+        const b = index.get(cols.bond_atom_2[row]) orelse
+            return failWith(diag, error.UnknownAtomName, cols.bond_atom_2[row], "bond to an atom that is not in the atom table");
+        const order = bondOrderOf(cols.value_order[row]) orelse
+            return failWith(diag, error.UnknownBondOrder, cols.value_order[row], "unknown bond order");
+        bond.* = .{ .begin = a, .end = b, .order = order };
+    }
+    return .{ .allocator = allocator, .id = cols.id, .atoms = atoms, .bonds = bonds };
+}
+
+/// The texts of a column, `null` where the value is missing.
+fn texts(arena: Allocator, col: []const Token) Allocator.Error![]const []const u8 {
+    const out = try arena.alloc([]const u8, col.len);
+    for (col, out) |t, *o| o.* = t.text;
+    return out;
+}
+
+fn floats(arena: Allocator, table: *const Table, names: [3][]const u8, rows: usize, diag: ?*Diagnostic) ParseError!?[3][]const ?f64 {
+    var out: [3][]?f64 = undefined;
+    for (names, &out) |name, *dst| {
+        const col = (table.findRows(name, rows) catch |err|
+            return failWith(diag, err, "", "columns of one category differ in length")) orelse return null;
+        dst.* = try arena.alloc(?f64, rows);
+        for (col, dst.*) |t, *v| {
+            v.* = if (isMissing(t)) null else std.fmt.parseFloat(f64, t.text) catch
+                return failWith(diag, error.InvalidCoordinate, t.text, "invalid coordinate");
+            if (v.*) |x| if (!std.math.isFinite(x))
+                return failWith(diag, error.InvalidCoordinate, t.text, "invalid coordinate");
+        }
+    }
+    return .{ out[0], out[1], out[2] };
+}
+
 /// Parses the text of one data block. The component's names are slices of
 /// `text`, which has to outlive it.
 pub fn parseBlock(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) ParseError!Component {
@@ -367,12 +469,6 @@ pub fn parseBlock(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) Pa
 
     var block_name: []const u8 = "";
     const table = try readTable(arena, text, &block_name, diag);
-    const fail = struct {
-        fn f(d: ?*Diagnostic, err: ParseError, value: []const u8, message: []const u8) ParseError {
-            if (d) |dd| dd.* = .{ .value = value, .message = message };
-            return err;
-        }
-    }.f;
 
     var id = block_name;
     if (table.find("_chem_comp.id")) |col| {
@@ -380,65 +476,49 @@ pub fn parseBlock(allocator: Allocator, text: []const u8, diag: ?*Diagnostic) Pa
     }
 
     const names = table.find("_chem_comp_atom.atom_id") orelse
-        return fail(diag, error.NoAtoms, "", "no chem_comp_atom category");
-    if (names.len == 0) return fail(diag, error.NoAtoms, "", "chem_comp_atom has no rows");
+        return failWith(diag, error.NoAtoms, "", "no chem_comp_atom category");
+    if (names.len == 0) return failWith(diag, error.NoAtoms, "", "chem_comp_atom has no rows");
     const uneven = "columns of one category differ in length";
     const symbols = (table.findRows("_chem_comp_atom.type_symbol", names.len) catch |err|
-        return fail(diag, err, "", uneven)) orelse
-        return fail(diag, error.MissingColumn, "", "no chem_comp_atom.type_symbol");
-    const charges = table.findRows("_chem_comp_atom.charge", names.len) catch |err|
-        return fail(diag, err, "", uneven);
-
-    const atoms = try allocator.alloc(Atom, names.len);
-    errdefer allocator.free(atoms);
-    var index: std.StringHashMapUnmanaged(AtomIdx) = .empty;
-    try index.ensureTotalCapacity(arena, @intCast(names.len));
-    for (atoms, 0..) |*atom, row| {
-        var spec = atomSpecOf(symbols[row].text) orelse
-            return fail(diag, error.UnknownElement, symbols[row].text, "unknown element symbol");
-        if (charges) |col| {
-            if (!isMissing(col[row])) {
-                spec.formal_charge = std.fmt.parseInt(i8, col[row].text, 10) catch
-                    return fail(diag, error.InvalidCharge, col[row].text, "invalid formal charge");
-            }
+        return failWith(diag, err, "", uneven)) orelse
+        return failWith(diag, error.MissingColumn, "", "no chem_comp_atom.type_symbol");
+    var charges: ?[]const ?i32 = null;
+    if (table.findRows("_chem_comp_atom.charge", names.len) catch |err| return failWith(diag, err, "", uneven)) |col| {
+        const c = try arena.alloc(?i32, col.len);
+        for (col, c) |t, *v| {
+            v.* = if (isMissing(t)) null else std.fmt.parseInt(i8, t.text, 10) catch
+                return failWith(diag, error.InvalidCharge, t.text, "invalid formal charge");
         }
-        const ideal = coordOf(&table, .{
+        charges = c;
+    }
+    var cols: Columns = .{
+        .id = id,
+        .atom_id = try texts(arena, names),
+        .type_symbol = try texts(arena, symbols),
+        .charge = charges,
+        .ideal = try floats(arena, &table, .{
             "_chem_comp_atom.pdbx_model_Cartn_x_ideal",
             "_chem_comp_atom.pdbx_model_Cartn_y_ideal",
             "_chem_comp_atom.pdbx_model_Cartn_z_ideal",
-        }, row) catch |err| return fail(diag, err, names[row].text, "invalid ideal coordinate");
-        const model = coordOf(&table, .{
+        }, names.len, diag),
+        .model = try floats(arena, &table, .{
             "_chem_comp_atom.model_Cartn_x",
             "_chem_comp_atom.model_Cartn_y",
             "_chem_comp_atom.model_Cartn_z",
-        }, row) catch |err| return fail(diag, err, names[row].text, "invalid model coordinate");
-        atom.* = .{ .name = names[row].text, .spec = spec, .ideal = ideal, .model = model };
-        const entry = index.getOrPutAssumeCapacity(atom.name);
-        if (entry.found_existing) return fail(diag, error.DuplicateAtomName, atom.name, "atom name used twice");
-        entry.value_ptr.* = @intCast(row);
-    }
-
-    var bonds: []builder.BondSpec = &.{};
-    errdefer allocator.free(bonds);
+        }, names.len, diag),
+    };
     if (table.find("_chem_comp_bond.atom_id_1")) |first| {
         const second = (table.findRows("_chem_comp_bond.atom_id_2", first.len) catch |err|
-            return fail(diag, err, "", uneven)) orelse
-            return fail(diag, error.MissingColumn, "", "no chem_comp_bond.atom_id_2");
+            return failWith(diag, err, "", uneven)) orelse
+            return failWith(diag, error.MissingColumn, "", "no chem_comp_bond.atom_id_2");
         const orders = (table.findRows("_chem_comp_bond.value_order", first.len) catch |err|
-            return fail(diag, err, "", uneven)) orelse
-            return fail(diag, error.MissingColumn, "", "no chem_comp_bond.value_order");
-        bonds = try allocator.alloc(builder.BondSpec, first.len);
-        for (bonds, 0..) |*bond, row| {
-            const a = index.get(first[row].text) orelse
-                return fail(diag, error.UnknownAtomName, first[row].text, "bond to an atom that is not in the atom table");
-            const b = index.get(second[row].text) orelse
-                return fail(diag, error.UnknownAtomName, second[row].text, "bond to an atom that is not in the atom table");
-            const order = bondOrderOf(orders[row].text) orelse
-                return fail(diag, error.UnknownBondOrder, orders[row].text, "unknown bond order");
-            bond.* = .{ .begin = a, .end = b, .order = order };
-        }
+            return failWith(diag, err, "", uneven)) orelse
+            return failWith(diag, error.MissingColumn, "", "no chem_comp_bond.value_order");
+        cols.bond_atom_1 = try texts(arena, first);
+        cols.bond_atom_2 = try texts(arena, second);
+        cols.value_order = try texts(arena, orders);
     }
-    return .{ .allocator = allocator, .id = id, .atoms = atoms, .bonds = bonds };
+    return fromColumns(allocator, cols, diag);
 }
 
 /// Splits CIF text arriving line by line into data blocks.
@@ -611,6 +691,87 @@ test "single atom written without loops, quoted names" {
     try testing.expectEqualStrings("C5\"", comp2.atoms[1].name);
     try testing.expectEqual(CoordSource.none, comp2.bestCoords());
     try expectSmiles("[2H][C]=O", &comp2, .{});
+}
+
+test "component from columns" {
+    var from_cif = try parseBlock(testing.allocator, ala, null);
+    defer from_cif.deinit();
+    // The same tables, as a database would hand them over.
+    const n = from_cif.atoms.len;
+    const ids = try testing.allocator.alloc([]const u8, n);
+    defer testing.allocator.free(ids);
+    const symbols = try testing.allocator.alloc([]const u8, n);
+    defer testing.allocator.free(symbols);
+    var xyz: [3][]?f64 = undefined;
+    for (&xyz) |*c| c.* = try testing.allocator.alloc(?f64, n);
+    defer for (xyz) |c| testing.allocator.free(c);
+    for (from_cif.atoms, 0..) |a, i| {
+        ids[i] = a.name;
+        symbols[i] = element.symbol(a.spec.atomic_num);
+        for (0..3) |k| xyz[k][i] = a.ideal.?[k];
+    }
+    const nb = from_cif.bonds.len;
+    const b1 = try testing.allocator.alloc([]const u8, nb);
+    defer testing.allocator.free(b1);
+    const b2 = try testing.allocator.alloc([]const u8, nb);
+    defer testing.allocator.free(b2);
+    const orders = try testing.allocator.alloc([]const u8, nb);
+    defer testing.allocator.free(orders);
+    for (from_cif.bonds, 0..) |b, i| {
+        b1[i] = ids[b.begin];
+        b2[i] = ids[b.end];
+        orders[i] = if (b.order == .double) "DOUB" else "sing";
+    }
+    var comp = try fromColumns(testing.allocator, .{
+        .atom_id = ids,
+        .type_symbol = symbols,
+        .ideal = .{ xyz[0], xyz[1], xyz[2] },
+        .bond_atom_1 = b1,
+        .bond_atom_2 = b2,
+        .value_order = orders,
+    }, null);
+    defer comp.deinit();
+    try expectSmiles("C[C@H](N)C(=O)O", &comp, .{});
+    // Without coordinates: no stereo.
+    var flat = try fromColumns(testing.allocator, .{
+        .atom_id = ids,
+        .type_symbol = symbols,
+        .bond_atom_1 = b1,
+        .bond_atom_2 = b2,
+        .value_order = orders,
+    }, null);
+    defer flat.deinit();
+    try expectSmiles("CC(N)C(=O)O", &flat, .{});
+
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.InvalidCif, fromColumns(testing.allocator, .{
+        .atom_id = ids,
+        .type_symbol = symbols[1..],
+    }, &diag));
+    try testing.expectError(error.UnknownAtomName, fromColumns(testing.allocator, .{
+        .atom_id = ids,
+        .type_symbol = symbols,
+        .bond_atom_1 = &.{"N"},
+        .bond_atom_2 = &.{"XX"},
+        .value_order = &.{"SING"},
+    }, &diag));
+    try testing.expectEqualStrings("XX", diag.value);
+}
+
+test "a component over its valences builds leniently" {
+    var comp = try fromColumns(testing.allocator, .{
+        .atom_id = &.{ "C1", "F1", "F2", "F3", "F4", "F5" },
+        .type_symbol = &.{ "C", "F", "F", "F", "F", "F" },
+        .bond_atom_1 = &.{ "C1", "C1", "C1", "C1", "C1" },
+        .bond_atom_2 = &.{ "F1", "F2", "F3", "F4", "F5" },
+        .value_order = &.{ "SING", "SING", "SING", "SING", "SING" },
+    }, null);
+    defer comp.deinit();
+    try testing.expectError(error.InvalidValence, comp.toMol(testing.allocator, .{}));
+    var m = try comp.toMol(testing.allocator, .{ .lenient = true });
+    defer m.deinit();
+    try testing.expect(m.atoms.items[0].warnings.over_valence);
+    try expectSmiles("FC(F)(F)(F)F", &comp, .{ .lenient = true });
 }
 
 test "errors in a block" {

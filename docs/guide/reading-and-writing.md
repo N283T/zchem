@@ -11,6 +11,48 @@ needed are folded into counts, the molecule is sanitized (valences,
 aromaticity) and stereo is cleaned up. `.sanitize = false` stops after the
 first step and gives the bare graph.
 
+## Molecules sanitization rejects
+
+An atom with more bonds than its element allows, an aromatic ring that has
+no Kekulé structure (`c1ccnc1`, a pyrrole without its hydrogen) or an
+aromatic atom outside every ring make sanitization fail, and the molecule is
+refused. A collection that has to hold every record of its source, right or
+wrong, reads with `--lenient` (`.lenient = true` in Zig) instead: such
+molecules are kept as written and the atoms marked. An atom over its valence
+gets no hydrogens, an aromatic system without a Kekulé structure stays
+aromatic (the molecule's other rings are perceived as usual), and an aromatic
+atom that can be in no aromatic system (outside every ring, or a `c` in a
+ring of aliphatic atoms) is read as aliphatic. Syntax errors are still errors.
+
+```console
+$ printf 'CC(C)(C)(C)C pentamethyl\nc1ccnc1 pyrrole_without_h\nC1CC broken\n' | zchem canon --lenient 2>errors.txt
+CC(C)(C)(C)C pentamethyl
+c1ccnc1 pyrrole_without_h
+ broken
+$ cat errors.txt
+line 3: InvalidSmiles at position 5: unclosed ring: C1CC
+```
+
+A molecule that strict reading accepts comes out the same either way. The
+marks are on the atoms (`Atom.warnings`, `Mol.warnings()` for all of them)
+and travel with them, through `serialize` too. What then reads the molecule
+works on it as on any other: search, descriptors, fingerprints, drawing.
+Operations that build a new molecule and sanitize it again (standardization,
+tautomers, BRICS, generic scaffolds) can still refuse it.
+
+<!-- zig: examples/zig/io_formats.zig#lenient -->
+```zig
+// Five bonds on a carbon: refused by default, kept with .lenient.
+try std.testing.expectError(error.InvalidValence, zchem.parseSmiles(allocator, "CC(C)(C)(C)C", .{}));
+var mol = try zchem.parseSmiles(allocator, "CC(C)(C)(C)C", .{ .lenient = true });
+defer mol.deinit();
+
+const warnings = mol.warnings(); // every atom's marks together
+try std.testing.expect(warnings.over_valence);
+try std.testing.expect(mol.atoms.items[1].warnings.over_valence);
+try std.testing.expect(!mol.atoms.items[0].warnings.any());
+```
+
 ## SMILES and CXSMILES
 
 Every line command reads one SMILES per line and copies what follows the

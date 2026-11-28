@@ -120,6 +120,33 @@ pub const AtropStereo = enum(u2) {
     }
 };
 
+/// What lenient sanitization (`sanitize.Options.lenient`) accepted at an
+/// atom instead of rejecting the molecule. Every sanitization starts by
+/// clearing them, so they describe the last one, and a strict one leaves
+/// none. They are derived, like the valences: they take no part in
+/// canonical ranking or comparison.
+pub const AtomWarnings = packed struct(u8) {
+    /// More bonds than any valence of the element allows; kept as written,
+    /// without implicit hydrogens.
+    over_valence: bool = false,
+    /// Aromatic, in an aromatic system that has no Kekule structure; kept
+    /// aromatic as written, its radical count not assigned.
+    not_kekulized: bool = false,
+    /// Written aromatic where it can be in no aromatic system: outside
+    /// every ring, or without an aromatic or multiple bond (a `c` in a
+    /// ring of aliphatic atoms); read as aliphatic.
+    aromatic_outside_ring: bool = false,
+    _reserved: u5 = 0,
+
+    pub fn any(self: AtomWarnings) bool {
+        return @as(u8, @bitCast(self)) != 0;
+    }
+
+    pub fn merge(self: AtomWarnings, other: AtomWarnings) AtomWarnings {
+        return @bitCast(@as(u8, @bitCast(self)) | @as(u8, @bitCast(other)));
+    }
+};
+
 pub const Atom = struct {
     atomic_num: u8 = 0,
     formal_charge: i8 = 0,
@@ -143,6 +170,8 @@ pub const Atom = struct {
     explicit_valence: i8 = -1,
     /// Hydrogens implied by the valence model; -1 until computed.
     implicit_hs: i8 = -1,
+    /// Set by lenient sanitization; see `AtomWarnings`.
+    warnings: AtomWarnings = .{},
 
     pub fn totalHs(self: Atom) u8 {
         const implicit: u8 = if (self.implicit_hs > 0) @intCast(self.implicit_hs) else 0;
@@ -490,6 +519,14 @@ pub const Mol = struct {
 
     pub fn numBonds(self: *const Mol) u32 {
         return @intCast(self.bonds.items.len);
+    }
+
+    /// The warnings of every atom together: what lenient sanitization
+    /// accepted anywhere in the molecule (see `AtomWarnings`).
+    pub fn warnings(self: *const Mol) AtomWarnings {
+        var all: AtomWarnings = .{};
+        for (self.atoms.items) |a| all = all.merge(a.warnings);
+        return all;
     }
 
     pub fn addAtom(self: *Mol, atom: Atom) Allocator.Error!AtomIdx {
