@@ -467,7 +467,15 @@ def part_b(args, smiles: list[str], rng: random.Random) -> int:
             tied = ties(pair, zsim)
             if canon_parts_key(zfrag) in tied:
                 bad = "fragment tie"
-            elif canon_parts_key(zfrag) in cage_keys(tied | {canon_parts_key(rfrag)}):
+            elif canon_parts_key(zfrag) in cage_keys(tied | {canon_parts_key(rfrag)}) or any(
+                canon_parts_key(zfrag) in ties((Chem.MolToSmiles(q), Chem.MolToSmiles(t)), zsim)
+                for q in [Chem.MolFromSmiles(pair[0]), *cage_variants(Chem.MolFromSmiles(pair[0]))]
+                for t in [Chem.MolFromSmiles(pair[1]), *cage_variants(Chem.MolFromSmiles(pair[1]))]
+            ):
+                # The same part with the marks on the bridgeheads of an
+                # achiral cage removed, or a tie of the pair without them
+                # (a cut through the cage leaves atoms that were
+                # bridgeheads).
                 bad = "fragment cage"
             else:
                 bad = "fragment"
