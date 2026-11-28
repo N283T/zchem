@@ -405,6 +405,9 @@ pub const SetReader = struct {
     allocator: Allocator,
     reader: sdf.Reader,
     pending: ?sdf.Record = null,
+    /// A record after the first of a set that could not be read: it ends
+    /// the set, and the next call returns it.
+    pending_error: ?sdf.Reader.Error = null,
 
     pub fn init(allocator: Allocator, input: *Io.Reader) SetReader {
         return .{ .allocator = allocator, .reader = sdf.Reader.init(allocator, input, .{ .remove_hs = false }) };
@@ -416,6 +419,10 @@ pub const SetReader = struct {
     }
 
     fn take(self: *SetReader) sdf.Reader.Error!?sdf.Record {
+        if (self.pending_error) |err| {
+            self.pending_error = null;
+            return err;
+        }
         if (self.pending) |p| {
             self.pending = null;
             return p;
@@ -434,7 +441,9 @@ pub const SetReader = struct {
 
     /// The next set, or null at the end of the file. A record that cannot
     /// be read is an error (the reader continues with the one after it on
-    /// the next call).
+    /// the next call); one inside a set ends the set there, and the call
+    /// after the one that returns the set returns the error
+    /// (`reader.record_no` is then that record's number).
     pub fn next(self: *SetReader) (Error || sdf.Reader.Error)!?Named {
         var first = (try self.take()) orelse return null;
         defer first.deinit();
@@ -445,7 +454,8 @@ pub const SetReader = struct {
             for (list.items) |c| gpa.free(c.coords);
             list.deinit(gpa);
         }
-        try list.append(gpa, .{ .coords = try gpa.dupe(Coord, coords0), .energy = energyOf(&first), .converged = true, .round = 0 });
+        try list.ensureUnusedCapacity(gpa, 1);
+        list.appendAssumeCapacity(.{ .coords = try gpa.dupe(Coord, coords0), .energy = energyOf(&first), .converged = true, .round = 0 });
         var mol = try first.mol.clone(gpa);
         errdefer mol.deinit();
         mol.clearCoords();
@@ -455,7 +465,10 @@ pub const SetReader = struct {
         while (true) {
             var record = (self.reader.next() catch |err| switch (err) {
                 error.OutOfMemory, error.ReadFailed, error.StreamTooLong => return err,
-                else => continue,
+                else => {
+                    self.pending_error = err;
+                    break;
+                },
             }) orelse break;
             if (!sameTopology(&mol, &record.mol) or record.mol.coords == null) {
                 self.pending = record;
@@ -1058,6 +1071,40 @@ test "SD files round trip with energies" {
     for (set.conformers, named.set.conformers) |a, b| {
         try testing.expectApproxEqAbs(a.energy.?, b.energy.?, 1e-5);
     }
+    try testing.expect((try reader.next()) == null);
+}
+
+test "an unreadable record inside a set ends it and is reported" {
+    const gpa = testing.allocator;
+    var m = try root.parseSmiles(gpa, "CCO", .{});
+    defer m.deinit();
+    var set = try embed.embedMultiple(gpa, &m, .{}, .{ .num_conformers = 3 });
+    defer set.deinit();
+    try testing.expectEqual(@as(usize, 3), set.conformers.len);
+    var buffer: Io.Writer.Allocating = .init(gpa);
+    defer buffer.deinit();
+    try writeSdf(gpa, &buffer.writer, &set, .{ .name = "ethanol" });
+    // Record 2 of 3 replaced by one the reader rejects.
+    const text = buffer.written();
+    const end1 = (std.mem.indexOf(u8, text, "$$$$\n") orelse return error.TestUnexpectedResult) + 5;
+    const end2 = (std.mem.indexOfPos(u8, text, end1, "$$$$\n") orelse return error.TestUnexpectedResult) + 5;
+    const bad = try std.mem.concat(gpa, u8, &.{ text[0..end1], "garbage\n\n\nnot a counts line\nM  END\n$$$$\n", text[end2..] });
+    defer gpa.free(bad);
+    var input: Io.Reader = .fixed(bad);
+    var reader = SetReader.init(gpa, &input);
+    defer reader.deinit();
+    var first = (try reader.next()).?;
+    defer first.deinit();
+    try testing.expectEqual(@as(usize, 1), first.set.conformers.len);
+    if (reader.next()) |result| {
+        var r = result;
+        if (r) |*n| n.deinit();
+        return error.TestUnexpectedResult;
+    } else |_| {}
+    try testing.expectEqual(@as(usize, 2), reader.reader.record_no);
+    var rest = (try reader.next()).?;
+    defer rest.deinit();
+    try testing.expectEqual(@as(usize, 1), rest.set.conformers.len);
     try testing.expect((try reader.next()) == null);
 }
 
