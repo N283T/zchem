@@ -4036,6 +4036,13 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   each takes 300 MB at radius 8 and 1.1 GB at radius 10, and twice as much
   with every round until the environments meet. RDKit keeps a bit per bond
   for every atom, and for every environment, whatever the size.
+- **Enumeration** (`mol_enumerator`, `zchem enumerate`) refuses a
+  molecule description of which one product would have more than 10,000
+  atoms (`max_atoms`), checked before it is built: a repeat unit with the
+  count `1000000` or a link node repeated 5,000 times. A repeat count too
+  large for a 64-bit number is read as the largest one, so the limit
+  decides. RDKit builds whatever the counts say (and wraps such a count
+  around).
 
 
 ### Chemical features, drug-likeness rules and the SA score
@@ -4708,6 +4715,12 @@ Differences and remarks:
   so its canonical text often names other atoms than it should and RDKit
   cannot read it back. The comparison writes with `canonical=False`.
   RDKit's writer has no `m:` field; the script adds it.
+- The features are checked whichever reader made them: a link node with
+  `min < 1` or `max < min` is an error (RDKit: "bad counts in LINKNODE";
+  the CXSMILES reader used to give a product without the atom, or overflow
+  for `LN:1:3.1`), an `Sg:` field whose head and tail crossing bonds are
+  the same bond is an error (RDKit fails a self-bond precondition), and so
+  is a product of more than 10,000 atoms (see "Limits on large input").
 - Without crossing bonds in an `Sg:` field, the bonds leaving the first
   and the last atom of the list are the head and tail (RDKit's
   `setupUnmarkedPolymerSGroup`). Writing the fields back is not
