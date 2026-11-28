@@ -352,7 +352,7 @@ long zchem_reaction_run(const zchem_reaction *reaction, zchem_mol *const *reacta
 
 typedef enum zchem_fingerprint_type {
     ZCHEM_FP_MORGAN = 0,  /* param: radius (2 = ECFP4) */
-    ZCHEM_FP_RDKIT = 1,   /* param: longest path in bonds (RDKit: 7) */
+    ZCHEM_FP_RDKIT = 1,   /* param: longest path in bonds, 1 to 16 (RDKit: 7) */
     ZCHEM_FP_PATTERN = 2, /* param unused */
     ZCHEM_FP_MACCS = 3,   /* param and n_bits unused; 167 bits */
     ZCHEM_FP_ATOM_PAIR = 4,      /* param unused */
@@ -400,8 +400,9 @@ zchem_mol *zchem_mol_from_text(const char *text, size_t len, int format);
 char *zchem_mol_to_text(zchem_mol *mol, int format);
 /* Every record of an SD file as a molecule, with its name (first line) and
  * data fields (see "names and data fields" below). Returns their number, or
- * -1 with the first bad record in the message. With ZCHEM_SDF_SKIP_BAD a record that cannot be read is skipped
- * instead and counted in *skipped (may be NULL); with ZCHEM_READ_LENIENT the
+ * -1 with the first bad record in the message (a record whose name or
+ * fields hold a NUL is a bad record). With ZCHEM_SDF_SKIP_BAD a record that
+ * cannot be read is skipped instead and counted in *skipped (may be NULL); with ZCHEM_READ_LENIENT the
  * records are read leniently. *out receives a malloc'ed array of handles as
  * zchem_mol_fragments gives. */
 #define ZCHEM_SDF_SKIP_BAD 1
@@ -415,8 +416,9 @@ enum {
     ZCHEM_DOC_MRV = 1    /* Marvin document */
 };
 /* Every molecule of a ChemDraw or Marvin document (a molecule with a name in
- * the document gets it). Returns their number (0 for an empty document), or
- * -1. *out receives a malloc'ed array of handles as for zchem_mols_from_sdf. */
+ * the document gets it; a name with a NUL is refused, -1). Returns their
+ * number (0 for an empty CDXML document; a Marvin document without an
+ * MDocument gives one empty molecule, as RDKit's reader does), or -1. *out receives a malloc'ed array of handles as for zchem_mols_from_sdf. */
 long zchem_mols_from_document(const char *text, size_t len, int format, zchem_mol ***out);
 
 /* --- names and data fields ------------------------------------------------- */
@@ -425,8 +427,9 @@ long zchem_mols_from_document(const char *text, size_t len, int format, zchem_mo
  * an SD file have: zchem_mols_from_sdf and zchem_mols_from_document fill
  * them, zchem_mols_to_sdf writes them, zchem_mol_clone copies them. Other
  * functions that make a molecule do not carry them over. Texts are
- * NUL-terminated copies and cannot hold a NUL; a name or field name cannot
- * hold a line break, a field name not '>' either (-1). Empty lines of a
+ * NUL-terminated copies, so a name, field name or value with a NUL is
+ * refused (-1); a name or field name cannot hold a line break, a field name
+ * not '>' either (-1). Empty lines of a
  * field value are lost in an SD file. */
 int zchem_mol_set_name(zchem_mol *mol, const char *name, size_t len);
 /* "" when there is no name. Valid until the name is set again or the molecule
@@ -563,7 +566,8 @@ enum {
  * for zchem_mol_fragments. max_isomers 0 is no limit; more than 62 stereo
  * elements need one. A molecule without stereo elements gives a copy. */
 long zchem_mol_stereoisomers(const zchem_mol *mol, int flags, uint32_t max_isomers, zchem_mol ***out);
-/* 2 to the number of stereo elements (GetStereoisomerCount). 0 on success. */
+/* 2 to the number of stereo elements (GetStereoisomerCount), UINT64_MAX
+ * from 64 elements on (saturated). 0 on success. */
 int zchem_mol_stereoisomer_count(const zchem_mol *mol, int flags, uint64_t *out);
 
 enum {
@@ -633,7 +637,7 @@ char *zchem_mol_mmpa(zchem_mol *mol, uint32_t min_cuts, uint32_t max_cuts, uint3
  * is 1 - Tanimoto. */
 /* MaxMin picking (RDKit's MaxMinPicker): n_pick indices into out, the first
  * from a Mersenne Twister seeded with seed, each next the one farthest from
- * the picks so far. Returns n_pick, or -1. */
+ * the picks so far. Returns n_pick (0 for an n_pick of 0), or -1. */
 long zchem_max_min_pick(const uint8_t *fps, size_t n, size_t bytes, size_t n_pick, uint32_t seed, uint32_t *out);
 /* Butina clustering (RDKit's Butina.ClusterData): items within cutoff
  * (distance <= cutoff) are neighbours. cluster_of receives, for each of the
