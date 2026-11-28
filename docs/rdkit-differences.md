@@ -1037,9 +1037,10 @@ toolkits differ:
   after them are read) and the others end the block. `LN:`, `m:` and `Sg:n`
   are read for enumeration and conversion by
   `mol_enumerator.rawFromCxsmiles` and `parseSmilesWithFeatures` (see
-  "Building, joining and enumerating"). Atom labels and values (`$...$`,
-  `$_AV:`) are skipped: a `Mol` has no per-atom text. RDKit turns some
-  labels into query atoms or R-group numbers.
+  "Building, joining and enumerating"). Atom labels (`$...$`) are read
+  into `Mol.atom_labels` and written back by `canon --cx`; they take no
+  part in canonical ranking. Atom values (`$_AV:`) are skipped. RDKit
+  turns some labels into query atoms or R-group numbers.
 - **Ring double bonds** `c:`, `t:` and `ctu:` are read past and ignored,
   the `/` and `\` of the SMILES decide. RDKit does not apply them either in
   the cases tested (`C1CCCCCC=CCCC1 |t:7|` loses the mark there too).
