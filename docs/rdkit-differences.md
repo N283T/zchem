@@ -4095,6 +4095,12 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   large for a 64-bit number is read as the largest one, so the limit
   decides. RDKit builds whatever the counts say (and wraps such a count
   around).
+- **PDB output** (`pdb.write`, `zchem convert --out pdb`) refuses a
+  molecule of more than 99,999 atoms (`max_atoms`, what the 5-column serial
+  numbers can count) or with a coordinate outside -999.999 to 9999.999
+  after rounding (the 8 columns of `x`, `y`, `z`): such a record is
+  reported and left out, and nothing of it is written. RDKit does not
+  check, and numbers that need more columns shift the ones after them.
 
 
 ### Chemical features, drug-likeness rules and the SA score

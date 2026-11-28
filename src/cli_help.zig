@@ -326,7 +326,9 @@ pub const commands = [_]Entry{
         \\them; for SD output the others are
         \\drawn in 2D, with wedge bonds for their stereocentres. Stereo that the
         \\drawing cannot show is reported on standard error. With --no-coords
-        \\all atoms are written at the origin, without stereo. Records that fail
+        \\all atoms are written at the origin, without stereo. PDB output
+        \\takes at most 99,999 atoms and coordinates from -999.999 to 9999.999
+        \\(the fixed columns of the format). Records that fail
         \\are reported on standard error and left out; the exit status is 2 if
         \\any failed.
         \\
@@ -1337,10 +1339,11 @@ pub const commands = [_]Entry{
         .summary = "USR similarity of two tables written by usr",
         .text =
         \\Read two tables written by usr and write the USR similarity of each
-        \\pair of lines. A pair that cannot be compared (no numbers, USR
-        \\against USRCAT) is reported on standard error and written as an
-        \\empty line, and so are files of different lengths; the exit status
-        \\is then 2.
+        \\pair of lines. A pair that cannot be compared (no numbers, an empty
+        \\line, USR against USRCAT) is reported on standard error and written
+        \\as an empty line. When one file has more lines than the other, that
+        \\is reported and the command stops at the end of the shorter one.
+        \\The exit status is then 2.
         \\
         ,
     },

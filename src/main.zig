@@ -4621,8 +4621,8 @@ fn usrScoreCommand(cli: *Cli) !u8 {
             return cli.fail("cannot read '{s}': {s}", .{ path, @errorName(err) });
         read += 1;
     }
-    var it0 = std.mem.splitScalar(u8, tables[0], '\n');
-    var it1 = std.mem.splitScalar(u8, tables[1], '\n');
+    var it0 = tableLines(tables[0]);
+    var it1 = tableLines(tables[1]);
     var failures: usize = 0;
     var line_no: usize = 0;
     while (true) {
@@ -4666,6 +4666,27 @@ fn usrScoreCommand(cli: *Cli) !u8 {
         try cli.stdout.writeByte('\n');
     }
     return if (failures > 0) 2 else 0;
+}
+
+/// The lines of a table; a final line break ends the last line and does
+/// not start another, and an empty file has no lines.
+fn tableLines(text: []const u8) std.mem.SplitIterator(u8, .scalar) {
+    const body = if (std.mem.endsWith(u8, text, "\n")) text[0 .. text.len - 1] else text;
+    var it = std.mem.splitScalar(u8, body, '\n');
+    if (text.len == 0) it.index = null;
+    return it;
+}
+
+test tableLines {
+    var it = tableLines("a\nb\n");
+    try std.testing.expectEqualStrings("a", it.next().?);
+    try std.testing.expectEqualStrings("b", it.next().?);
+    try std.testing.expect(it.next() == null);
+    it = tableLines("");
+    try std.testing.expect(it.next() == null);
+    it = tableLines("\n");
+    try std.testing.expectEqualStrings("", it.next().?);
+    try std.testing.expect(it.next() == null);
 }
 
 /// The leading tab-separated numbers of a line, as many as make whole

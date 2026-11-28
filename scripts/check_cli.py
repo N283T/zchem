@@ -192,6 +192,14 @@ def checks(zchem: Path) -> None:
         result = run(zchem, command, stdin="CCO\n\n\nCC((\n")
         expect(" ".join(command) + " names line 4", result, 2, "line 4: ")
 
+    # usrscore: a final line break is not a line.
+    table = run(zchem, ["usr", "in.sdf"]).stdout
+    Path("usr_b.tsv").write_text(table)
+    Path("usr_a.tsv").write_text(table.splitlines(keepends=True)[0])
+    result = run(zchem, ["usrscore", "usr_a.tsv", "usr_b.tsv"])
+    expect("usrscore with a shorter first file", result, 2, "'usr_b.tsv' has more lines")
+    check("usrscore says nothing of empty lines", "empty in" not in result.stderr, result.stderr)
+
     # Help and arguments.
     for sub in ("convert", "roles", "fp"):
         result = run(zchem, ["rxn", sub, "--help"])
