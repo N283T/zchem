@@ -1281,6 +1281,9 @@ pub const commands = [_]Entry{
         \\  --no-reorder    As RDKit's arguments
         \\  --orient        Put each molecule on its principal axes first
         \\
+        \\A pair whose grid would have more than 2^27 points (a tiny spacing,
+        \\or molecules far apart) fails with GridTooLarge.
+        \\
         ,
     },
     .{

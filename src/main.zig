@@ -4525,10 +4525,13 @@ fn shapeCommand(cli: *Cli) !u8 {
             metric = std.meta.stringToEnum(Metric, text) orelse return cli.fail("unknown metric '{s}'", .{text});
         } else if (std.mem.eql(u8, option, "--alpha")) {
             alpha = try cli.floatValue("alpha", option);
+            if (!(alpha >= 0 and std.math.isFinite(alpha))) return cli.fail("--alpha needs a number of 0 or more", .{});
         } else if (std.mem.eql(u8, option, "--beta")) {
             beta = try cli.floatValue("beta", option);
+            if (!(beta >= 0 and std.math.isFinite(beta))) return cli.fail("--beta needs a number of 0 or more", .{});
         } else if (std.mem.eql(u8, option, "--spacing")) {
             options.grid_spacing = try cli.floatValue("grid spacing", option);
+            if (!(options.grid_spacing > 0 and std.math.isFinite(options.grid_spacing))) return cli.fail("--spacing needs a number above 0", .{});
         } else if (std.mem.eql(u8, option, "--bits")) {
             const n = try cli.intValue(u8, "number of bits", option);
             options.bits = switch (n) {
@@ -4541,8 +4544,10 @@ fn shapeCommand(cli: *Cli) !u8 {
             };
         } else if (std.mem.eql(u8, option, "--vdw-scale")) {
             options.vdw_scale = try cli.floatValue("scale", option);
+            if (!(options.vdw_scale >= 0 and std.math.isFinite(options.vdw_scale))) return cli.fail("--vdw-scale needs a number of 0 or more", .{});
         } else if (std.mem.eql(u8, option, "--step")) {
             options.step_size = try cli.floatValue("step size", option);
+            if (!(options.step_size > 0 and std.math.isFinite(options.step_size))) return cli.fail("--step needs a number above 0", .{});
         } else if (std.mem.eql(u8, option, "--max-layers")) {
             options.max_layers = try cli.intValue(i32, "number of layers", option);
         } else if (std.mem.eql(u8, option, "--with-hs")) {
@@ -4600,14 +4605,13 @@ fn shapeCommand(cli: *Cli) !u8 {
             .tversky => zchem.shape.tverskyIndex(gpa, &ref.?.mol, &probe.?.mol, alpha, beta, options),
             .protrude => zchem.shape.protrudeDist(gpa, &ref.?.mol, &probe.?.mol, options),
         };
-        const value = result catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            else => {
-                failures += 1;
-                try reportFailure(cli.stderr, "record", ref_input.number, err, .{}, name);
-                try cli.stdout.print("\t{s}\n", .{name});
-                continue;
-            },
+        // Out of memory too is a failure of the record (the grids are by far
+        // the largest allocation): the next pair may fit.
+        const value = result catch |err| {
+            failures += 1;
+            try reportFailure(cli.stderr, "record", ref_input.number, err, .{}, name);
+            try cli.stdout.print("\t{s}\n", .{name});
+            continue;
         };
         try cli.stdout.print("{d:.8}\t{s}\n", .{ value, name });
     }

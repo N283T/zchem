@@ -45,6 +45,11 @@ pub const Error = error{
     NoCoordinates,
     GridMismatch,
     BadGrid,
+    /// More grid points than `max_grid_points`: a tiny spacing, or
+    /// molecules far apart.
+    GridTooLarge,
+    /// A step size not above 0 or a van der Waals scale below 0 (or NaN).
+    BadOptions,
     CenterOutside,
 } || mol_transforms.Error || Allocator.Error;
 
@@ -60,6 +65,11 @@ pub const ValueType = enum(u5) {
 /// Padding RDKit adds around the conformers when it sizes a grid
 /// (`computeConfBox`'s default).
 pub const default_padding = 2.5;
+
+/// The largest grid `Grid.init` makes (2^27 points, 256 MiB of values):
+/// far more than a molecule needs at any sensible spacing (a box of
+/// 100 Angstrom at 0.2 Angstrom has 1.25e8 points).
+pub const max_grid_points: f64 = 134217728;
 
 /// A box of grid points holding small integers (`UniformGrid3D`). Point
 /// (x, y, z) is at index `z * nx * ny + y * nx + x` and at the position
@@ -77,8 +87,18 @@ pub const Grid = struct {
     /// (0, 0, 0): the centre of the box when null.
     pub fn init(allocator: Allocator, dims: Coord, spacing: f64, bits: ValueType, offset: ?Coord) Error!Grid {
         if (!(dims[0] > 0 and dims[1] > 0 and dims[2] > 0 and spacing > 0)) return error.BadGrid;
+        if (!std.math.isFinite(spacing)) return error.BadGrid;
+        // The counts in floating point first: a tiny spacing or far-apart
+        // (or huge) coordinates would overflow the integers.
+        var counts: [3]f64 = undefined;
+        var total_f: f64 = 1;
+        for (0..3) |a| {
+            counts[a] = @floor(dims[a] / spacing + 0.5);
+            total_f *= counts[a];
+        }
+        if (!(total_f <= max_grid_points)) return error.GridTooLarge;
         var num: [3]u32 = undefined;
-        for (0..3) |a| num[a] = @intFromFloat(@floor(dims[a] / spacing + 0.5));
+        for (0..3) |a| num[a] = @intFromFloat(counts[a]);
         const total = @as(usize, num[0]) * num[1] * num[2];
         const data = try allocator.alloc(u16, total);
         @memset(data, 0);
@@ -294,6 +314,8 @@ fn coordsOf(mol: *const Mol) Error![]const Coord {
 /// `EncodeShape`: puts a sphere at every atom of the molecule (after the
 /// optional transform) on the grid. The molecule must have coordinates.
 pub fn encodeShape(mol: *const Mol, grid: *Grid, trans: ?Transform, options: Options) Error!void {
+    if (!(options.step_size > 0 and std.math.isFinite(options.step_size))) return error.BadOptions;
+    if (!(options.vdw_scale >= 0 and std.math.isFinite(options.vdw_scale))) return error.BadOptions;
     const coords = try coordsOf(mol);
     for (mol.atoms.items, coords) |a, c| {
         if (a.atomic_num == 1 and options.ignore_hs) continue;
@@ -449,6 +471,22 @@ test "sphere occupancy layers" {
     try testing.expectEqual(@as(?u32, 0), g.valueAt(.{ 1.5, 0, 0 }));
     try testing.expectEqual(@as(?u32, 0), g.valueAt(.{ 3, 0, 0 }));
     try testing.expect(g.valueAt(.{ 20, 0, 0 }) == null);
+}
+
+test "grid size is bounded and bad options are refused" {
+    try testing.expectError(error.GridTooLarge, Grid.init(testing.allocator, .{ 10, 10, 10 }, 1e-6, .two_bits, null));
+    try testing.expectError(error.GridTooLarge, Grid.init(testing.allocator, .{ 10, 10, 10 }, 1e-12, .two_bits, null));
+    try testing.expectError(error.GridTooLarge, Grid.init(testing.allocator, .{ 1e300, 10, 10 }, 0.5, .two_bits, null));
+    try testing.expectError(error.BadGrid, Grid.init(testing.allocator, .{ 10, 10, 10 }, std.math.inf(f64), .two_bits, null));
+    var a = try diatomic(testing.allocator, 0);
+    defer a.deinit();
+    var huge = try diatomic(testing.allocator, 1e300);
+    defer huge.deinit();
+    try testing.expectError(error.GridTooLarge, tanimotoDist(testing.allocator, &a, &huge, .{}));
+    try testing.expectError(error.GridTooLarge, tanimotoDist(testing.allocator, &a, &a, .{ .grid_spacing = 1e-6 }));
+    try testing.expectError(error.BadOptions, tanimotoDist(testing.allocator, &a, &a, .{ .step_size = -1 }));
+    try testing.expectError(error.BadOptions, tanimotoDist(testing.allocator, &a, &a, .{ .step_size = 0 }));
+    try testing.expectError(error.BadOptions, tanimotoDist(testing.allocator, &a, &a, .{ .vdw_scale = std.math.nan(f64) }));
 }
 
 fn diatomic(allocator: Allocator, shift: f64) !Mol {
