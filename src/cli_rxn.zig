@@ -815,10 +815,15 @@ fn parseFormat(text: []const u8) ?Format {
 
 /// Entry point: `args` are the arguments after `rxn`.
 pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
-    if (args.len == 0 or std.mem.eql(u8, args[0], "-h") or std.mem.eql(u8, args[0], "--help")) {
-        try (if (args.len == 0) stderr else stdout).writeAll(usage_text);
-        return if (args.len == 0) 1 else 0;
+    if (args.len == 0) {
+        try stderr.writeAll(usage_text);
+        return 1;
     }
+    // `zchem rxn --help` and `zchem rxn SUBCOMMAND ... --help`.
+    for (args) |arg| if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+        try stdout.writeAll(usage_text);
+        return 0;
+    };
     var ctx: Context = .{ .init = init, .gpa = init.gpa, .stdout = stdout, .stderr = stderr };
     const command = args[0];
     var input: Input = .{};
