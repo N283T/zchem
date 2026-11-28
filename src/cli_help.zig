@@ -901,6 +901,8 @@ pub const commands = [_]Entry{
         \\CreateScaffoldNetwork) and write a line per node (node, index, SMILES,
         \\count, number of molecules) and per edge (edge, begin, end, Fragment,
         \\Generic, GenericBond, RemoveAttachment or Initialize), tab-separated.
+        \\A molecule with a fragment that cannot be sanitized (RDKit throws for
+        \\the whole input) is reported with its line number and left out.
         \\
         \\Options:
         \\  --brics         Cut at BRICS bonds
