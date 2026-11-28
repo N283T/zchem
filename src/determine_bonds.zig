@@ -275,6 +275,12 @@ pub const OrderError = error{
     NoBondOrders,
     /// The search did not finish within `max_steps`.
     SearchLimit,
+    /// A bond names an atom outside the problem.
+    InvalidAtomIndex,
+    /// A bond joins an atom to itself.
+    SelfBond,
+    /// Two bonds join the same pair of atoms.
+    DuplicateBond,
 } || Allocator.Error;
 
 pub const Diagnostic = struct {
@@ -658,6 +664,26 @@ pub fn assignOrders(allocator: Allocator, problem: Problem) OrderError!Assignmen
     const n = problem.atomic_nums.len;
     const bonds = problem.bonds;
     const diag = problem.diagnostic;
+
+    // The graph must be simple: ring perception below assumes it.
+    {
+        var seen: std.AutoHashMapUnmanaged(Pair, void) = .empty;
+        for (bonds) |b| {
+            const problem_: ?struct { OrderError, []const u8 } =
+                if (b[0] >= n or b[1] >= n)
+                    .{ error.InvalidAtomIndex, "bond names an atom outside the atom table" }
+                else if (b[0] == b[1])
+                    .{ error.SelfBond, "bond joins an atom to itself" }
+                else if ((try seen.getOrPut(arena, .{ @min(b[0], b[1]), @max(b[0], b[1]) })).found_existing)
+                    .{ error.DuplicateBond, "two bonds join the same atoms" }
+                else
+                    null;
+            if (problem_) |p| {
+                if (diag) |d| d.* = .{ .atom = if (b[0] < n) b[0] else null, .message = p[1] };
+                return p[0];
+            }
+        }
+    }
 
     // Bonds per atom.
     var fixed_sum = try arena.alloc(u32, n);
@@ -1211,4 +1237,12 @@ test "connectivity rules" {
     const ring = try connect(testing.allocator, &.{ 6, 6, 6, 6 }, &square, .{});
     defer testing.allocator.free(ring);
     try testing.expectEqualSlices(Pair, &.{ .{ 0, 1 }, .{ 0, 3 }, .{ 1, 2 }, .{ 2, 3 } }, ring);
+}
+
+test "assignOrders refuses a graph that is not simple" {
+    const z = [_]u8{ 6, 6 };
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.DuplicateBond, assignOrders(testing.allocator, .{ .atomic_nums = &z, .bonds = &.{ .{ 0, 1 }, .{ 1, 0 } }, .diagnostic = &diag }));
+    try testing.expectError(error.SelfBond, assignOrders(testing.allocator, .{ .atomic_nums = &z, .bonds = &.{.{ 1, 1 }} }));
+    try testing.expectError(error.InvalidAtomIndex, assignOrders(testing.allocator, .{ .atomic_nums = &z, .bonds = &.{.{ 0, 2 }} }));
 }
