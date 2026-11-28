@@ -32,7 +32,9 @@ pub const usage_text =
     \\  --use-2d            Apply the --bounds2d limits
     \\  --no-3d             Ignore the 3D distances (records need no
     \\                      coordinates)
-    \\  --limit N           At most N matches per record
+    \\  --limit N           At most N matches per record (default 100000,
+    \\                      0 for all; a record that reaches the limit is
+    \\                      reported on standard error)
     \\  --fdef FILE         Feature definitions (default: RDKit's
     \\                      BaseFeatures.fdef)
     \\
@@ -240,6 +242,7 @@ fn parseBounds(a: *Args, arena: Allocator, text: []const u8, n: usize) ![]const 
         const lo = std.fmt.parseFloat(f64, range[0..d2]) catch return a.fail("bad bound '{s}'", .{item});
         const hi = std.fmt.parseFloat(f64, range[d2 + 1 ..]) catch return a.fail("bad bound '{s}'", .{item});
         if (i >= n or j >= n or i == j) return a.fail("bound '{s}': feature numbers must differ and be below {d}", .{ item, n });
+        if (!std.math.isFinite(lo) or !std.math.isFinite(hi) or lo < 0 or hi < lo) return a.fail("bound '{s}': needs 0 <= LOW <= HIGH", .{item});
         try out.append(arena, .{ .i = i, .j = j, .lo = lo, .hi = hi });
     }
     return out.items;
@@ -265,6 +268,8 @@ fn matchRecord(ctx: *MatchContext, number: usize, record: *zchem.sdf.Record) !vo
     }
     var matches = try pharm3d.getAllPharmacophoreMatches(ctx.gpa, &record.mol, list.items, ctx.pharmacophore, ctx.options);
     defer matches.deinit();
+    if (ctx.options.limit != 0 and matches.items.len >= ctx.options.limit)
+        try ctx.stderr.print("zchem pharm3d: record {d}: stopped at {d} matches (--limit)\n", .{ number, matches.items.len });
     try ctx.out.print("{d}\t{s}\t{d}\t", .{ number, record.name, matches.items.len });
     for (matches.items, 0..) |m, mi| {
         if (mi > 0) try ctx.out.writeByte('|');
@@ -278,6 +283,9 @@ fn matchRecord(ctx: *MatchContext, number: usize, record: *zchem.sdf.Record) !vo
     try ctx.out.writeByte('\n');
 }
 
+/// `pharm3d match`'s default `--limit`.
+const default_match_limit = 100_000;
+
 fn match(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var arena_state = std.heap.ArenaAllocator.init(init.gpa);
     defer arena_state.deinit();
@@ -287,7 +295,9 @@ fn match(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var bounds2d_text: ?[]const u8 = null;
     var fdef: ?[]const u8 = null;
     var input: ?[]const u8 = null;
-    var options: pharm3d.MatchOptions = .{};
+    // The number of assignments grows as a power of the number of features:
+    // a cap keeps one record from filling the memory.
+    var options: pharm3d.MatchOptions = .{ .limit = default_match_limit };
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
