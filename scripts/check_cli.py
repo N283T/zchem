@@ -172,7 +172,9 @@ def checks(zchem: Path) -> None:
         result = run(zchem, ["fp", "--type", kind, "--size", "4"], stdin="CCCO\n")
         expect(f"fp --type {kind} --size 4", result, 1, "at least 5")
         result = run(zchem, ["fp", "--type", kind, "--size", "4", "--format", "counts"], stdin="CCCO\n")
-        check(f"fp --type {kind} --size 4 --format counts", result.returncode == 0 and ":" in result.stdout, result.stderr)
+        check(
+            f"fp --type {kind} --size 4 --format counts", result.returncode == 0 and ":" in result.stdout, result.stderr
+        )
 
     # Structural reaction fingerprints: every part must be large enough.
     Path("r.smi").write_text("CC(=O)O.OCC>[H+]>CC(=O)OCC\n")
