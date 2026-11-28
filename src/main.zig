@@ -4653,7 +4653,11 @@ fn setgeomCommand(cli: *Cli) !u8 {
             else => .dihedral,
         }, .atoms = .{ 0, 0, 0, 0 }, .value = 0 };
         for (0..n_atoms) |k| op.atoms[k] = try cli.intValue(u32, "atom index", option);
+        for (0..n_atoms) |k| for (0..k) |m| if (op.atoms[k] == op.atoms[m])
+            return cli.fail("{s} needs {d} different atoms", .{ option, n_atoms });
         op.value = try cli.floatValue("value", option);
+        if (!std.math.isFinite(op.value)) return cli.fail("{s} needs a finite value", .{option});
+        if (op.kind == .length and !(op.value > 0)) return cli.fail("--length needs a length above 0", .{});
         ops[n_ops] = op;
         n_ops += 1;
     }

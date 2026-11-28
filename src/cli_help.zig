@@ -1191,7 +1191,9 @@ pub const commands = [_]Entry{
         .text =
         \\Set bond lengths and angles or dihedrals (degrees) of the records of an
         \\SD file, atoms numbered from 0. The far side of the bond moves, as in
-        \\RDKit.
+        \\RDKit. A record whose atoms of an angle are on one line, or whose end
+        \\atom of a dihedral lies on its axis, fails (Collinear) and is not
+        \\written.
         \\
         \\Options (repeatable):
         \\  --length I J A
