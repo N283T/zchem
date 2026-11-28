@@ -97,7 +97,7 @@ RDLogger.DisableLog("rdApp.*")
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-DEFAULT_INPUT = "/Users/nagaet/ghq/github.com/N283T/zchem/work/ccd_openeye.smi"
+DEFAULT_INPUT = str(ROOT / "work" / "ccd_openeye.smi")
 ALLOWED = {1, 6, 7, 8, 9, 15, 16, 17, 35, 53}
 FAMILIES = [
     "Donor",

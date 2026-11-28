@@ -763,7 +763,7 @@ await test("non-ASCII and large inputs", () => {
 // Comparison with the native CLI.
 
 function readCorpus() {
-  const candidates = [process.env.ZCHEM_CORPUS, path.join(root, "work/ccd_openeye.smi"), "/Users/nagaet/ghq/github.com/N283T/zchem/work/ccd_openeye.smi"];
+  const candidates = [process.env.ZCHEM_CORPUS, path.join(root, "work/ccd_openeye.smi")];
   for (const file of candidates) {
     if (file && existsSync(file)) return file;
   }
