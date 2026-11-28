@@ -38,6 +38,7 @@ __all__ = [
     "RGroupDecomposition",
     "RGroupRow",
     "Reaction",
+    "ReadWarning",
     "RegHashScheme",
     "ZchemError",
     "__version__",
@@ -285,6 +286,22 @@ class FingerprintType(IntEnum):
     FEATURE_MORGAN = 6
 
 
+class ReadWarning(IntFlag):
+    """What lenient reading (`lenient=True`) accepted that strict reading
+    refuses; empty after a strict reading."""
+
+    OVER_VALENCE = 1
+    """More bonds than the element allows; kept, without hydrogens."""
+    NOT_KEKULIZED = 2
+    """In an aromatic system without a Kekule structure; left aromatic."""
+    AROMATIC_OUTSIDE_RING = 4
+    """Written aromatic where it can be in no aromatic system; read as aliphatic."""
+
+
+_READ_LENIENT = 2
+_READ_RDKIT_SMILES = 4
+
+
 @dataclass(frozen=True)
 class Atom:
     index: int
@@ -296,6 +313,7 @@ class Atom:
     is_aromatic: bool
     degree: int
     atom_map: int
+    warnings: ReadWarning
 
 
 @dataclass(frozen=True)
@@ -432,17 +450,33 @@ class Mol:
             self._handle = None
 
     @classmethod
-    def from_smiles(cls, smiles: str, *, rdkit_dialect: bool = False) -> Mol:
+    def from_smiles(cls, smiles: str, *, rdkit_dialect: bool = False, lenient: bool = False) -> Mol:
         """Reads SMILES. `rdkit_dialect` reads lone-pair stereocentres with a
-        ring-closure digit the way RDKit writes them."""
+        ring-closure digit the way RDKit writes them. `lenient` keeps what
+        the valence and aromaticity checks reject, as written, and marks
+        the atoms (`warnings`); syntax errors still raise."""
         text = smiles.encode()
-        reader = lib.zchem_mol_from_rdkit_smiles if rdkit_dialect else lib.zchem_mol_from_smiles
-        return cls(reader(text, len(text)))
+        flags = (_READ_RDKIT_SMILES if rdkit_dialect else 0) | (_READ_LENIENT if lenient else 0)
+        return cls(lib.zchem_mol_from_smiles_flags(text, len(text), flags))
 
     @classmethod
-    def from_molblock(cls, block: str) -> Mol:
+    def from_molblock(cls, block: str, *, lenient: bool = False) -> Mol:
+        """Reads an MDL Molfile; `lenient` as for `from_smiles`."""
         text = block.encode()
-        return cls(lib.zchem_mol_from_molblock(text, len(text)))
+        return cls(lib.zchem_mol_from_molblock_flags(text, len(text), _READ_LENIENT if lenient else 0))
+
+    @classmethod
+    def from_ccd(cls, cif: str, *, lenient: bool = False) -> Mol:
+        """A component of the wwPDB Chemical Component Dictionary from the
+        text of one data block (atoms, bonds and coordinates, as `zchem ccd`
+        builds it); `lenient` as for `from_smiles`."""
+        text = cif.encode()
+        return cls(lib.zchem_mol_from_ccd(text, len(text), _READ_LENIENT if lenient else 0))
+
+    @property
+    def warnings(self) -> ReadWarning:
+        """What lenient reading accepted anywhere in the molecule."""
+        return ReadWarning(lib.zchem_mol_warnings(self._handle))
 
     @classmethod
     def from_bytes(cls, data: bytes) -> Mol:
@@ -750,6 +784,7 @@ class Mol:
             bool(raw.is_aromatic),
             raw.degree,
             raw.atom_map,
+            ReadWarning(lib.zchem_mol_atom_warnings(self._handle, index)),
         )
 
     def bond(self, index: int) -> Bond:
@@ -1114,16 +1149,18 @@ class Reaction:
             lib.zchem_free(ctypes.cast(products, ctypes.c_void_p))
 
 
-def read_sdf(text: str, *, skip_bad: bool = False) -> tuple[list[Mol], int]:
+def read_sdf(text: str, *, skip_bad: bool = False, lenient: bool = False) -> tuple[list[Mol], int]:
     """The molecules of an SD file, and the number of records skipped.
 
     A record that cannot be read raises `ZchemError` (naming the record)
     unless `skip_bad` is set, in which case it is skipped and counted.
+    `lenient` reads the records as `Mol.from_smiles` does with it.
     Each molecule has the record's name (`Mol.name`) and data fields (`Mol.props`)."""
     data = text.encode()
     handles = ctypes.POINTER(ctypes.c_void_p)()
     skipped = ctypes.c_size_t()
-    count = lib.zchem_mols_from_sdf(data, len(data), 1 if skip_bad else 0, ctypes.byref(handles), ctypes.byref(skipped))
+    flags = (1 if skip_bad else 0) | (_READ_LENIENT if lenient else 0)
+    count = lib.zchem_mols_from_sdf(data, len(data), flags, ctypes.byref(handles), ctypes.byref(skipped))
     _check(count)
     if count == 0:
         return [], skipped.value

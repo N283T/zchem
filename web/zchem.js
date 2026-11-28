@@ -21,6 +21,9 @@ export class ZchemError extends Error {
 export const FEATURE_FULL = 1;
 export const FEATURE_MORDRED = 2;
 
+/** What lenient reading can accept, in the order of the library's warning bits. */
+export const READ_WARNINGS = Object.freeze(["over_valence", "not_kekulized", "aromatic_outside_ring"]);
+
 export const BondOrder = Object.freeze({ ZERO: 0, SINGLE: 1, DOUBLE: 2, TRIPLE: 3, QUADRUPLE: 4, AROMATIC: 5, DATIVE: 6 });
 
 export const FingerprintType = Object.freeze({
@@ -447,14 +450,30 @@ export class Mol {
     molRegistry.register(this, handle, this);
   }
 
-  /** Reads SMILES, or CXSMILES with an extension block. `rdkitDialect`: lone-pair centres as RDKit writes them. */
-  static fromSmiles(smiles, { rdkitDialect = false, sanitize = true } = {}) {
-    const flags = (rdkitDialect ? 1 : 0) | (sanitize ? 0 : 2);
+  /**
+   * Reads SMILES, or CXSMILES with an extension block. `rdkitDialect`: lone-pair centres as RDKit writes them.
+   * `lenient`: what the valence and aromaticity checks reject is kept as written and marked (`warnings`);
+   * syntax errors still throw.
+   */
+  static fromSmiles(smiles, { rdkitDialect = false, sanitize = true, lenient = false } = {}) {
+    const flags = (rdkitDialect ? 1 : 0) | (sanitize ? 0 : 2) | (lenient ? 4 : 0);
     return new Mol(withBytes(smiles, (p, n) => api().zchem_mol_from_smiles(p, n, flags)));
   }
 
-  static fromMolblock(block, { sanitize = true } = {}) {
-    return new Mol(withBytes(block, (p, n) => api().zchem_mol_from_molblock(p, n, sanitize ? 0 : 2)));
+  static fromMolblock(block, { sanitize = true, lenient = false } = {}) {
+    const flags = (sanitize ? 0 : 2) | (lenient ? 4 : 0);
+    return new Mol(withBytes(block, (p, n) => api().zchem_mol_from_molblock(p, n, flags)));
+  }
+
+  /** A wwPDB Chemical Component Dictionary component from the text of one data block; `lenient` as for `fromSmiles`. */
+  static fromCcd(text, { lenient = false } = {}) {
+    return new Mol(withBytes(text, (p, n) => api().zchem_mol_from_ccd(p, n, lenient ? 4 : 0)));
+  }
+
+  /** What lenient reading accepted anywhere in the molecule: names of `READ_WARNINGS`, `[]` for nothing. */
+  get warnings() {
+    const all = new Set(this.atoms().flatMap((a) => a.warnings));
+    return READ_WARNINGS.filter((w) => all.has(w));
   }
 
   /** Reads what `toBytes` wrote (a pickle of the molecule). Not for untrusted input. */
@@ -621,6 +640,7 @@ export class Mol {
       isAromatic: a.is_aromatic,
       degree: a.degree,
       atomMap: a.atom_map,
+      warnings: READ_WARNINGS.filter((_, bit) => (a.warnings >> bit) & 1),
     }));
   }
 
@@ -1109,8 +1129,8 @@ export function findMcs(mols, { atoms, bonds, ringMatchesRingOnly, completeRings
  * `{mols, skipped}`. A record that cannot be read throws (naming the record)
  * unless `skipBad` is set. Each molecule has the record's `name` and `props` (full build).
  */
-export function readSdf(text, { skipBad = false } = {}) {
-  const count = withBytes(text, (p, n) => api().zchem_mols_from_sdf(p, n, skipBad ? 1 : 0));
+export function readSdf(text, { skipBad = false, lenient = false } = {}) {
+  const count = withBytes(text, (p, n) => api().zchem_mols_from_sdf(p, n, (skipBad ? 1 : 0) | (lenient ? 4 : 0)));
   const skipped = api().zchem_last_flag();
   return { mols: molsFromResult(count), skipped };
 }

@@ -53,42 +53,50 @@ Other file formats: `Mol.from_mrv`, `from_pdb`, `from_xyz` and `from_mol2` read 
 first molecule of a Marvin, PDB, XYZ or Mol2 text (XYZ and PDB take bonds,
 orders and stereo from the geometry), `to_mrv`, `to_pdb`, `to_xyz` and
 `to_mol2` write one. `zchem.read_sdf(text)` returns the molecules of an SD
-file and the number of records skipped (`skip_bad=True`); `zchem.write_sdf(mols)`
+file and the number of records skipped (`skip_bad=True`; `lenient=True` as
+below); `zchem.write_sdf(mols)`
 writes one. A record's name and data fields are `mol.name` and `mol.props`
 (a dict; assign to change it, or `mol.set_prop(key, value)`), and
 `write_sdf` writes them. `zchem.read_cdxml(text)` and `zchem.read_mrv(text)`
 return every molecule of a ChemDraw or Marvin document, with its name.
 
+`Mol.from_smiles`, `from_molblock`, `from_ccd` (a component of the wwPDB
+Chemical Component Dictionary, from one data block) and `read_sdf` take
+`lenient=True`: what the valence and aromaticity checks reject is kept as
+written and marked, in `mol.warnings` and `atom.warnings` (`zchem.ReadWarning`:
+`OVER_VALENCE`, `NOT_KEKULIZED`, `AROMATIC_OUTSIDE_RING`). Syntax errors still
+raise.
+
 ```python
-mol.brics()                      # BRICSDecompose: sorted SMILES with [4*]-style dummies
-mol.recap(all_children=True)     # RECAP hierarchy, leaves or every fragment
+mol.brics()  # BRICSDecompose: sorted SMILES with [4*]-style dummies
+mol.recap(all_children=True)  # RECAP hierarchy, leaves or every fragment
 mol.filter_matches(zchem.FilterSet.PAINS | zchem.FilterSet.BRENK)
 # [('PAINS_A', 'ene_five_het_A(201)'), ...]
 
 fps = [m.fingerprint() for m in mols]
-zchem.max_min_pick(fps, 10, seed=42)     # MaxMinPicker on 1 - Tanimoto
-zchem.butina_cluster(fps, 0.35)          # [[centroid, member, ...], ...]
+zchem.max_min_pick(fps, 10, seed=42)  # MaxMinPicker on 1 - Tanimoto
+zchem.butina_cluster(fps, 0.35)  # [[centroid, member, ...], ...]
 
 conformer = mol.embed(seed=42)
-conformer.mmff_optimize(variant="mmff94s")   # or uff_optimize()
-probe.best_rms(conformer)                    # GetBestRMS; align_to() moves the probe
+conformer.mmff_optimize(variant="mmff94s")  # or uff_optimize()
+probe.best_rms(conformer)  # GetBestRMS; align_to() moves the probe
 ```
 
 ```python
-mol.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2)    # rdMolHash
+mol.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2)  # rdMolHash
 mol.registration_hash(zchem.RegHashScheme.STEREO_INSENSITIVE_LAYERS)
-mol.registration_layers()                           # {'canonical_smiles': ..., ...}
+mol.registration_layers()  # {'canonical_smiles': ..., ...}
 mol.stereoisomers(max_isomers=64), mol.stereoisomer_count()
-mol.protonation_states(6.4, 8.4).smiles             # Dimorphite-DL; also .truncated, .fallback
+mol.protonation_states(6.4, 8.4).smiles  # Dimorphite-DL; also .truncated, .fallback
 mol.resonance_structures()
 mol.to_selfies(), zchem.Mol.from_selfies("[C][C][O]")
 mol.to_deepsmiles(), zchem.Mol.from_deepsmiles("cccccc6")
-mol.mmpa()                                          # [(core or None, "chains"), ...]
+mol.mmpa()  # [(core or None, "chains"), ...]
 
-result = zchem.rgroup_decompose("c1ccccc1[*:1]", mols)   # core as SMILES, or core_is_smarts=True
+result = zchem.rgroup_decompose("c1ccccc1[*:1]", mols)  # core as SMILES, or core_is_smarts=True
 result.labels, result.rows[0].groups, result.unmatched
 
-if zchem.inchi_available():                         # a library built with -Dinchi=PATH
+if zchem.inchi_available():  # a library built with -Dinchi=PATH
     mol.to_inchi(), mol.to_inchikey(), zchem.Mol.from_inchi(text)
 ```
 

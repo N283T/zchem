@@ -524,3 +524,60 @@ def test_rgroups_and_mmpa() -> None:
         ether.mmpa(min_cuts=0)
     with pytest.raises(ZchemError, match="two atoms"):
         ether.mmpa(pattern="[#6]")
+
+
+CF5_CIF = """data_CF5
+loop_
+_chem_comp_atom.atom_id
+_chem_comp_atom.type_symbol
+C1 C
+F1 F
+F2 F
+F3 F
+F4 F
+F5 F
+loop_
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+C1 F1 SING
+C1 F2 SING
+C1 F3 SING
+C1 F4 SING
+C1 F5 SING
+"""
+
+
+def test_lenient_reading() -> None:
+    from zchem import ReadWarning
+
+    with pytest.raises(ZchemError, match="valence"):
+        Mol.from_smiles("CC(C)(C)(C)C")
+    five = Mol.from_smiles("CC(C)(C)(C)C", lenient=True)
+    assert five.to_smiles() == "CC(C)(C)(C)C"
+    assert five.warnings == ReadWarning.OVER_VALENCE
+    assert five.atom(1).warnings == ReadWarning.OVER_VALENCE and not five.atom(0).warnings
+    assert Mol.from_smiles("C1=CC=CC=C1c1ccnc1", lenient=True).warnings == ReadWarning.NOT_KEKULIZED
+    assert Mol.from_smiles("cc", lenient=True).warnings == ReadWarning.AROMATIC_OUTSIDE_RING
+    assert not Mol.from_smiles("CCO", lenient=True).warnings
+    with pytest.raises(ZchemError):
+        Mol.from_smiles("C1CC", lenient=True)
+    assert Mol.from_smiles("C[S@+]1CCC(C)C1", rdkit_dialect=True, lenient=True) == Mol.from_smiles(
+        "C[S@+]1CCC(C)C1", rdkit_dialect=True
+    )
+
+    block = five.to_molblock()
+    with pytest.raises(ZchemError):
+        Mol.from_molblock(block)
+    assert Mol.from_molblock(block, lenient=True) == five
+
+    sdf = zchem.write_sdf([five, Mol.from_smiles("CCO")])
+    mols, skipped = zchem.read_sdf(sdf, skip_bad=True)
+    assert len(mols) == 1 and skipped == 1
+    mols, skipped = zchem.read_sdf(sdf, lenient=True)
+    assert [m.warnings for m in mols] == [ReadWarning.OVER_VALENCE, ReadWarning(0)] and skipped == 0
+
+    with pytest.raises(ZchemError, match="atom C1"):
+        Mol.from_ccd(CF5_CIF)
+    cf5 = Mol.from_ccd(CF5_CIF, lenient=True)
+    assert cf5.to_smiles() == "FC(F)(F)(F)F" and cf5.warnings == ReadWarning.OVER_VALENCE

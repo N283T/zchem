@@ -47,6 +47,14 @@ FROM lenient ORDER BY id;
   4 | t    | t
 (4 rows)
 
+-- Molfiles too.
+SELECT mol_from_ctab(mol_to_ctab(m)) = m AS same, mol_warnings(mol_from_ctab(mol_to_ctab(m)))
+FROM lenient WHERE id = 2;
+ same |  mol_warnings  
+------+----------------
+ t    | {over_valence}
+(1 row)
+
 -- Search, descriptors and fingerprints work on them, through the index too.
 SELECT id FROM lenient WHERE m @> 'c1ccccc1' ORDER BY id;
  id 

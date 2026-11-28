@@ -38,6 +38,7 @@ import {
   Fingerprint,
   FingerprintType,
   BondOrder,
+  READ_WARNINGS,
   ZchemError,
   FEATURE_FULL,
   FEATURE_MORDRED,
@@ -104,7 +105,7 @@ await test("every export of the module is one the wrapper (and these tests) use"
     "memory",
     "zchem_alloc", "zchem_free", "zchem_result_ptr", "zchem_result_len", "zchem_error_ptr", "zchem_error_len",
     "zchem_features", "zchem_last_energy", "zchem_last_flag",
-    "zchem_mol_from_smiles", "zchem_mol_from_molblock", "zchem_mol_from_bytes", "zchem_mol_clone", "zchem_mol_free",
+    "zchem_mol_from_smiles", "zchem_mol_from_molblock", "zchem_mol_from_ccd", "zchem_mol_from_bytes", "zchem_mol_clone", "zchem_mol_free",
     "zchem_mol_num_atoms", "zchem_mol_num_bonds", "zchem_mol_to_smiles", "zchem_mol_to_molblock", "zchem_mol_to_bytes",
     "zchem_mol_atoms", "zchem_mol_bonds", "zchem_mol_coords", "zchem_mol_compute_2d_coords", "zchem_mol_add_hs",
     "zchem_mol_cip_labels", "zchem_mol_to_svg", "zchem_mol_descriptors", "zchem_mol_descriptors_rdkit", "zchem_mol_formula",
@@ -130,6 +131,39 @@ await test("every export of the module is one the wrapper (and these tests) use"
 await test("version, features, memory", () => {
   assert.ok(features() >= 0);
   assert.ok(memoryBytes() >= 65536);
+});
+
+await test("lenient reading keeps what the checks reject, marked", () => {
+  assert.throws(() => Mol.fromSmiles("CC(C)(C)(C)C"), /valence/);
+  const five = own(Mol.fromSmiles("CC(C)(C)(C)C", { lenient: true }));
+  assert.equal(five.toSmiles(), "CC(C)(C)(C)C");
+  assert.deepEqual(five.warnings, ["over_valence"]);
+  assert.deepEqual(five.atom(1).warnings, ["over_valence"]);
+  assert.deepEqual(five.atom(0).warnings, []);
+  assert.deepEqual(own(Mol.fromSmiles("C1=CC=CC=C1c1ccnc1", { lenient: true })).warnings, ["not_kekulized"]);
+  assert.deepEqual(own(Mol.fromSmiles("CCO", { lenient: true })).warnings, []);
+  assert.throws(() => Mol.fromSmiles("C1CC", { lenient: true }), ZchemError);
+  assert.deepEqual(READ_WARNINGS, ["over_valence", "not_kekulized", "aromatic_outside_ring"]);
+  const block = five.toMolblock();
+  assert.throws(() => Mol.fromMolblock(block), ZchemError);
+  assert.ok(own(Mol.fromMolblock(block, { lenient: true })).equals(five));
+  const cif = [
+    "data_CF5", "loop_", "_chem_comp_atom.atom_id", "_chem_comp_atom.type_symbol",
+    "C1 C", "F1 F", "F2 F", "F3 F", "F4 F", "F5 F",
+    "loop_", "_chem_comp_bond.atom_id_1", "_chem_comp_bond.atom_id_2", "_chem_comp_bond.value_order",
+    "C1 F1 SING", "C1 F2 SING", "C1 F3 SING", "C1 F4 SING", "C1 F5 SING", "",
+  ].join("\n");
+  assert.throws(() => Mol.fromCcd(cif), /atom C1/);
+  const cf5 = own(Mol.fromCcd(cif, { lenient: true }));
+  assert.equal(cf5.toSmiles(), "FC(F)(F)(F)F");
+  assert.deepEqual(cf5.warnings, ["over_valence"]);
+  if (full) {
+    const sdf = writeSdf([five, own(Mol.fromSmiles("CCO"))]);
+    assert.equal(readSdf(sdf, { skipBad: true }).skipped, 1);
+    const { mols, skipped } = readSdf(sdf, { lenient: true });
+    assert.equal(skipped, 0);
+    assert.deepEqual(mols.map((m) => own(m).warnings), [["over_valence"], []]);
+  }
 });
 
 await test("Mol.fromSmiles, toSmiles and flags", () => {

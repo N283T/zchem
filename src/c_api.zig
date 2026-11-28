@@ -188,10 +188,18 @@ export fn zchem_free(ptr: ?*anyopaque) void {
 // ---------------------------------------------------------------------------
 // Molecules.
 
+/// `ZCHEM_READ_*` flags of the header.
+const read_lenient: c_int = 2;
+const read_rdkit_smiles: c_int = 4;
+
 fn molFromSmiles(text: [*]const u8, len: usize, dialect: zchem.smiles_parser.Dialect) ?*MolHandle {
+    return molFromSmilesWith(text, len, dialect, false);
+}
+
+fn molFromSmilesWith(text: [*]const u8, len: usize, dialect: zchem.smiles_parser.Dialect, lenient: bool) ?*MolHandle {
     clearError();
     var diag: zchem.Diagnostic = .{};
-    const mol = zchem.parseSmiles(gpa, text[0..len], .{ .diagnostic = &diag, .smiles_dialect = dialect }) catch |err| {
+    const mol = zchem.parseSmiles(gpa, text[0..len], .{ .diagnostic = &diag, .smiles_dialect = dialect, .lenient = lenient }) catch |err| {
         inputError(err, "SMILES", diag);
         return null;
     };
@@ -207,13 +215,67 @@ export fn zchem_mol_from_rdkit_smiles(text: [*]const u8, len: usize) ?*MolHandle
 }
 
 export fn zchem_mol_from_molblock(text: [*]const u8, len: usize) ?*MolHandle {
+    return zchem_mol_from_molblock_flags(text, len, 0);
+}
+
+export fn zchem_mol_from_smiles_flags(text: [*]const u8, len: usize, flags: c_int) ?*MolHandle {
+    const dialect: zchem.smiles_parser.Dialect = if (flags & read_rdkit_smiles != 0) .rdkit else .opensmiles;
+    return molFromSmilesWith(text, len, dialect, flags & read_lenient != 0);
+}
+
+export fn zchem_mol_from_molblock_flags(text: [*]const u8, len: usize, flags: c_int) ?*MolHandle {
     clearError();
     var diag: zchem.Diagnostic = .{};
-    const mol = zchem.parseMolfile(gpa, text[0..len], .{ .diagnostic = &diag }) catch |err| {
+    const mol = zchem.parseMolfile(gpa, text[0..len], .{ .diagnostic = &diag, .lenient = flags & read_lenient != 0 }) catch |err| {
         inputError(err, "Molfile", diag);
         return null;
     };
     return wrapMol(mol);
+}
+
+export fn zchem_mol_from_ccd(text: [*]const u8, len: usize, flags: c_int) ?*MolHandle {
+    clearError();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var cdiag: zchem.ccd.Diagnostic = .{};
+    const comp = zchem.ccd.parseBlock(arena.allocator(), text[0..len], &cdiag) catch |err| {
+        if (err == error.OutOfMemory) {
+            oom();
+        } else if (cdiag.value.len != 0) {
+            setError("invalid component: {s} '{s}'", .{ cdiag.message, cdiag.value });
+        } else if (cdiag.line) |line| {
+            setError("invalid component: {s} (line {d})", .{ cdiag.message, line });
+        } else {
+            setError("invalid component: {s}", .{if (cdiag.message.len != 0) cdiag.message else @errorName(err)});
+        }
+        return null;
+    };
+    var bdiag: zchem.builder.Diagnostic = .{};
+    const mol = comp.toMol(gpa, .{ .lenient = flags & read_lenient != 0, .diagnostic = &bdiag }) catch |err| {
+        if (err == error.OutOfMemory) {
+            oom();
+        } else if (bdiag.atom) |atom| {
+            setError("invalid component: {s} (atom {s})", .{ if (bdiag.message.len != 0) bdiag.message else @errorName(err), comp.atoms[atom].name });
+        } else {
+            setError("invalid component: {s}", .{if (bdiag.message.len != 0) bdiag.message else @errorName(err)});
+        }
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+export fn zchem_mol_warnings(handle: *const MolHandle) c_int {
+    clearError();
+    return @as(u8, @bitCast(handle.mol.warnings()));
+}
+
+export fn zchem_mol_atom_warnings(handle: *const MolHandle, index: u32) c_int {
+    clearError();
+    if (index >= handle.mol.numAtoms()) {
+        setError("atom index {d} out of range", .{index});
+        return -1;
+    }
+    return @as(u8, @bitCast(handle.mol.atoms.items[index].warnings));
 }
 
 export fn zchem_mol_from_bytes(bytes: [*]const u8, len: usize) ?*MolHandle {
@@ -1357,7 +1419,7 @@ export fn zchem_mols_from_sdf(text: [*]const u8, len: usize, flags: c_int, out: 
     out.* = null;
     if (skipped) |s| s.* = 0;
     var input: std.Io.Reader = .fixed(text[0..len]);
-    var reader = zchem.SdfReader.init(gpa, &input, .{});
+    var reader = zchem.SdfReader.init(gpa, &input, .{ .lenient = flags & read_lenient != 0 });
     defer reader.deinit();
     var handles: std.ArrayList(?*MolHandle) = .empty;
     defer handles.deinit(gpa);

@@ -787,6 +787,75 @@ static void test_rgroups_and_mmpa(void) {
     zchem_mol_free(ether);
 }
 
+static void test_lenient(void) {
+    const char *five = "CC(C)(C)(C)C";
+    CHECK(zchem_mol_from_smiles_flags(five, strlen(five), 0) == NULL && strstr(zchem_last_error(), "valence"));
+    zchem_mol *m = zchem_mol_from_smiles_flags(five, strlen(five), ZCHEM_READ_LENIENT);
+    CHECK(m != NULL);
+    CHECK(zchem_mol_warnings(m) == ZCHEM_WARN_OVER_VALENCE);
+    CHECK(zchem_mol_atom_warnings(m, 1) == ZCHEM_WARN_OVER_VALENCE && zchem_mol_atom_warnings(m, 0) == 0);
+    CHECK(zchem_mol_atom_warnings(m, 99) == -1 && strstr(zchem_last_error(), "range"));
+    char *smi = zchem_mol_to_smiles(m, 0);
+    CHECK(smi && strcmp(smi, five) == 0);
+    zchem_free(smi);
+
+    const char *pyrrole = "C1=CC=CC=C1c1ccnc1";
+    zchem_mol *p = zchem_mol_from_smiles_flags(pyrrole, strlen(pyrrole), ZCHEM_READ_LENIENT);
+    CHECK(p && zchem_mol_warnings(p) == ZCHEM_WARN_NOT_KEKULIZED);
+    CHECK(p && zchem_mol_atom_warnings(p, 0) == 0);
+    zchem_mol *clean = mol("CCO");
+    CHECK(zchem_mol_warnings(clean) == 0);
+    const char *sulfonium = "C[S@+]1CCC(C)C1";
+    zchem_mol *rd = zchem_mol_from_smiles_flags(sulfonium, strlen(sulfonium), ZCHEM_READ_RDKIT_SMILES);
+    zchem_mol *rd_old = zchem_mol_from_rdkit_smiles(sulfonium, strlen(sulfonium));
+    CHECK(rd && rd_old && zchem_mol_equals(rd, rd_old) == 1);
+
+    /* Molfiles and SD files. */
+    char *block = zchem_mol_to_molblock(m, 0);
+    CHECK(block && zchem_mol_from_molblock(block, strlen(block)) == NULL);
+    zchem_mol *back = block ? zchem_mol_from_molblock_flags(block, strlen(block), ZCHEM_READ_LENIENT) : NULL;
+    CHECK(back && zchem_mol_equals(back, m) == 1 && zchem_mol_warnings(back) == ZCHEM_WARN_OVER_VALENCE);
+    zchem_free(block);
+    zchem_mol *both[2] = {m, clean};
+    char *sdf = zchem_mols_to_sdf(both, 2);
+    zchem_mol **read = NULL;
+    size_t skipped = 0;
+    CHECK(sdf && zchem_mols_from_sdf(sdf, strlen(sdf), ZCHEM_SDF_SKIP_BAD, &read, &skipped) == 1 && skipped == 1);
+    if (read) zchem_mol_free(read[0]);
+    zchem_free(read);
+    read = NULL;
+    CHECK(sdf && zchem_mols_from_sdf(sdf, strlen(sdf), ZCHEM_READ_LENIENT, &read, &skipped) == 2 && skipped == 0);
+    if (read) {
+        CHECK(zchem_mol_warnings(read[0]) == ZCHEM_WARN_OVER_VALENCE && zchem_mol_warnings(read[1]) == 0);
+        zchem_mol_free(read[0]);
+        zchem_mol_free(read[1]);
+    }
+    zchem_free(read);
+    zchem_free(sdf);
+
+    /* A CCD component. */
+    const char *cif =
+        "data_CF5\n"
+        "loop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n"
+        "C1 C\nF1 F\nF2 F\nF3 F\nF4 F\nF5 F\n"
+        "loop_\n_chem_comp_bond.atom_id_1\n_chem_comp_bond.atom_id_2\n_chem_comp_bond.value_order\n"
+        "C1 F1 SING\nC1 F2 SING\nC1 F3 SING\nC1 F4 SING\nC1 F5 SING\n";
+    CHECK(zchem_mol_from_ccd(cif, strlen(cif), 0) == NULL && strstr(zchem_last_error(), "atom C1"));
+    zchem_mol *cf5 = zchem_mol_from_ccd(cif, strlen(cif), ZCHEM_READ_LENIENT);
+    smi = cf5 ? zchem_mol_to_smiles(cf5, 0) : NULL;
+    CHECK(smi && strcmp(smi, "FC(F)(F)(F)F") == 0 && zchem_mol_atom_warnings(cf5, 0) == ZCHEM_WARN_OVER_VALENCE);
+    zchem_free(smi);
+    CHECK(zchem_mol_from_ccd("data_A\n", 7, 0) == NULL && strstr(zchem_last_error(), "chem_comp_atom"));
+
+    zchem_mol_free(cf5);
+    zchem_mol_free(back);
+    zchem_mol_free(rd);
+    zchem_mol_free(rd_old);
+    zchem_mol_free(clean);
+    zchem_mol_free(p);
+    zchem_mol_free(m);
+}
+
 int main(void) {
     CHECK(strlen(zchem_version()) > 0);
     test_conversion();
@@ -809,6 +878,7 @@ int main(void) {
     test_enumerations();
     test_encodings();
     test_rgroups_and_mmpa();
+    test_lenient();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

@@ -19,6 +19,10 @@ RESET zchem.strict_input;
 SELECT id, m::text::mol = m AS same, mol_warnings(m::text::mol) = mol_warnings(m) AS same_warnings
 FROM lenient ORDER BY id;
 
+-- Molfiles too.
+SELECT mol_from_ctab(mol_to_ctab(m)) = m AS same, mol_warnings(mol_from_ctab(mol_to_ctab(m)))
+FROM lenient WHERE id = 2;
+
 -- Search, descriptors and fingerprints work on them, through the index too.
 SELECT id FROM lenient WHERE m @> 'c1ccccc1' ORDER BY id;
 SELECT id FROM lenient WHERE m @> '[CX5]'::qmol ORDER BY id;
