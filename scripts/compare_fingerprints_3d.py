@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["rdkit", "numpy", "scipy", "e3fp", "mapchiral", "mmh3"]
+# dependencies = ["rdkit", "numpy", "scipy", "e3fp", "mmh3"]
 # ///
-"""Differential test of the fingerprints of 3D conformers and of MAP4C.
+"""Differential test of the fingerprints of 3D conformers.
 
 RDKit embeds one conformer with hydrogens (ETKDG, fixed seed) of each
 ordinary organic molecule (H, B, C, N, O, F, Si, P, S, Cl, Br, I; at most
@@ -33,8 +33,9 @@ Tests (see `--only`):
   with current tools), given RDKit's Gasteiger charges (12 iterations;
   ODDT's own default is 50) and float32 coordinates and charges as ODDT
   stores them. Values must agree to 1e-4.
-- map4c: `zchem fp --type map4c` against `mapchiral.encode` (needs the
-  `mapchiral` package), same permutations and seed.
+
+MAP4C is not implemented (see `docs/other-tools-differences.md`), so there
+is no test for it. A `zchem` run that fails stops the script.
 
 Usage:
     uv run scripts/compare_fingerprints_3d.py FILE.smi [--limit N]
@@ -115,12 +116,16 @@ def make_sdf(smiles: list[str], limit: int, max_heavy: int, jobs: int, path: Pat
 
 
 def run_zchem(zchem: str, args: list[str], sdf: Path) -> list[str]:
+    """Output lines of `zchem fp`; exit status 2 (some records failed) is
+    accepted, any other failure, or no output at all, stops the script."""
     proc = subprocess.run([zchem, "fp", *args, str(sdf)], capture_output=True, text=True)
     if proc.returncode not in (0, 2):
         sys.exit(f"zchem fp {' '.join(args)} failed: {proc.stderr[:500]}")
     lines = proc.stdout.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
+    if not lines:
+        sys.exit(f"zchem fp {' '.join(args)} wrote nothing: {proc.stderr[:500]}")
     return [line.split("\t")[0] for line in lines]
 
 
@@ -523,55 +528,6 @@ def test_electroshape(args, sdf: Path, n: int) -> int:
 
 
 # ---------------------------------------------------------------------------
-# MAP4C
-
-
-def map4c_reference(args):
-    (smiles,) = args
-    import mapchiral.mapchiral as mc
-
-    out = []
-    for smi in smiles:
-        mol = Chem.MolFromSmiles(smi)
-        try:
-            out.append(",".join(str(int(x)) for x in mc.encode(mol, max_radius=2, n_permutations=1024, mapping=False)))
-        except Exception:  # noqa: BLE001
-            out.append(None)
-    return out
-
-
-def test_map4c(args, smiles: list[str], pool) -> int:
-    ref = pool.map(map4c_reference, [(smiles[i : i + 50],) for i in range(0, len(smiles), 50)])
-    ref = [x for part in ref for x in part]
-    smi_path = args.out / f"{args.stem}.map4c.smi"
-    smi_path.write_text("\n".join(f"{s} m{i}" for i, s in enumerate(smiles)) + "\n")
-    proc = subprocess.run(
-        [
-            args.zchem,
-            "fp",
-            "--type",
-            "map4c",
-            "--smiles-dialect",
-            "rdkit",
-            str(smi_path),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    z = [line.split("\t")[0].split(" ")[0] for line in proc.stdout.split("\n")[: len(smiles)]]
-    bad = [(i, a[:100], (r or "")[:100]) for i, (a, r) in enumerate(zip(z, ref)) if r is not None and a != r]
-    skipped = sum(r is None for r in ref)
-    return report(
-        "map4c",
-        len(smiles) - skipped,
-        bad,
-        args.out,
-        args.stem,
-        f"   ref_error {skipped}",
-    )
-
-
-# ---------------------------------------------------------------------------
 
 
 def main() -> int:
@@ -579,7 +535,7 @@ def main() -> int:
     ap.add_argument("file", type=Path)
     ap.add_argument("--limit", type=int, default=1000, help="molecules (conformers) to compare")
     ap.add_argument("--max-heavy", type=int, default=40)
-    ap.add_argument("--only", default="pharm3d,e3fp,e3fp_conformers,electroshape,map4c")
+    ap.add_argument("--only", default="pharm3d,e3fp,e3fp_conformers,electroshape")
     ap.add_argument(
         "--zchem",
         default=str(Path(__file__).resolve().parent.parent / "zig-out" / "bin" / "zchem"),
@@ -616,15 +572,6 @@ def main() -> int:
             total += test_e3fp_conformers(args, smiles, pool)
         if "electroshape" in only:
             total += test_electroshape(args, sdf, n)
-        if "map4c" in only:
-            ok = [
-                s
-                for s in smiles
-                if (m := Chem.MolFromSmiles(s)) is not None
-                and all(a.GetAtomicNum() in ORGANIC for a in m.GetAtoms())
-                and 2 <= m.GetNumHeavyAtoms() <= args.max_heavy
-            ]
-            total += test_map4c(args, ok[: args.limit], pool)
     print(f"total mismatches: {total}")
     return 0 if total == 0 else 1
 
