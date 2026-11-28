@@ -45,6 +45,9 @@ generic bond scaffolds, no pruning, attachments only, all fragments kept)
 ("bad any cast"), which breaks every network that prunes; when that
 happens the RDKit side runs in a child process with RDKit 2025.9.1, as
 `compare_scaffold.py` does.
+`network_cage` counts the sets whose nodes differ only by the marks on the
+bridgeheads of an achiral cage, which RDKit keeps and zchem drops ("Cage
+bridgeheads" in docs/rdkit-differences.md); they are not compared further.
 
 Rows behind each count are written to `--out`, one TSV file per check.
 
@@ -67,6 +70,8 @@ from pathlib import Path
 
 from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import AllChem, rdMolDescriptors, rdMolTransforms, rdShapeHelpers
+
+from compare_rdkit import cage_variants
 
 ORGANIC = {1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53}
 FALLBACK_RDKIT = "rdkit==2025.9.1"
@@ -485,6 +490,7 @@ def network_checks(rep, zchem, out, smiles, n_sets, seed):
         "network_failed",
         "network_rdkit_error",
         "network_rdkit_two_spellings",
+        "network_cage",
     ):
         rep.touch(name)
     totals = {"nodes": 0, "edges": 0}
@@ -516,6 +522,17 @@ def network_checks(rep, zchem, out, smiles, n_sets, seed):
                 # spellings (its canonical SMILES of an all-dummy molecule
                 # with single bonds can depend on how it was made).
                 rep.counts["network_rdkit_two_spellings"] += 1
+                continue
+            # RDKit's nodes without the marks on the bridgeheads of an
+            # achiral cage, which zchem drops ("Cage bridgeheads" in
+            # docs/rdkit-differences.md).
+            forms = {
+                r: {canon(Chem.MolToSmiles(v)) for v in cage_variants(Chem.MolFromSmiles(r))}
+                for r in only_r
+                if Chem.MolFromSmiles(r) is not None
+            }
+            if all(forms.get(r, set()) & set(z_names) for r in only_r) and set(only_z) <= set().union(*forms.values()):
+                rep.add("network_cage", f"{label}\trdkit_only={only_r[:3]}\tzchem_only={only_z[:3]}")
                 continue
             rep.add(
                 "network_nodes",
