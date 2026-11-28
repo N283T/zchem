@@ -159,7 +159,7 @@ pub fn environments(allocator: Allocator, mol: *Mol, options: Options) Allocator
         for (from) |a| include[a] = true;
     } else @memset(include, true);
 
-    const words = (n_bonds + 63) / 64;
+    const words: usize = (n_bonds + 63) / 64;
     var neighborhoods = try arena.alloc(u64, n * words);
     @memset(neighborhoods, 0);
     var round = try arena.dupe(u64, neighborhoods);
