@@ -555,11 +555,20 @@ const Canon = struct {
         var options = self.options;
         // A different order for every line.
         if (options.shuffle_seed) |seed| options.shuffle_seed = seed +% line.number *% 0x9E3779B97F4A7C15;
+        if (options.rooted_at_atom) |r| {
+            if (r >= m.numAtoms()) return self.reject(line, out, "--rooted-at atom index out of range");
+        }
         if (self.atoms_from_line) {
             var fields = std.mem.tokenizeAny(u8, line.rest, " \t");
-            options.atoms = try parseIndexList(allocator, fields.next() orelse "", m.numAtoms());
+            options.atoms = parseIndexList(allocator, fields.next() orelse "", m.numAtoms()) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.InvalidAtomList => return self.reject(line, out, "--atoms-field needs atom indices in range, separated by commas"),
+            };
         }
         const result = try zchem.writeSmilesWithOrder(allocator, m, options);
+        if (result.kekule_failed) {
+            try line.log.print("line {d}: warning: no Kekule structure, written with aromatic atoms: {s}\n", .{ line.number, line.smiles });
+        }
         try out.writeAll(result.smiles);
         if (self.atom_order) {
             try out.writeByte('\t');
@@ -571,15 +580,24 @@ const Canon = struct {
         try self.failed(line, out);
     }
 
-    /// Comma-separated atom indices; those out of range are dropped.
-    fn parseIndexList(allocator: std.mem.Allocator, text: []const u8, n: u32) ![]zchem.AtomIdx {
+    /// Comma-separated atom indices, at least one, each below `n`.
+    fn parseIndexList(allocator: std.mem.Allocator, text: []const u8, n: u32) error{ OutOfMemory, InvalidAtomList }![]zchem.AtomIdx {
         var list: std.ArrayList(zchem.AtomIdx) = .empty;
         var it = std.mem.tokenizeScalar(u8, text, ',');
         while (it.next()) |field| {
-            const idx = std.fmt.parseInt(zchem.AtomIdx, field, 10) catch continue;
-            if (idx < n) try list.append(allocator, idx);
+            const idx = std.fmt.parseInt(zchem.AtomIdx, field, 10) catch return error.InvalidAtomList;
+            if (idx >= n) return error.InvalidAtomList;
+            try list.append(allocator, idx);
         }
+        if (list.items.len == 0) return error.InvalidAtomList;
         return list.items;
+    }
+
+    /// A line the options cannot apply to: a message and an empty SMILES.
+    fn reject(self: *const Canon, line: Line, out: *Io.Writer, message: []const u8) !void {
+        line.failures.* += 1;
+        try line.log.print("line {d}: {s}: {s}\n", .{ line.number, message, line.text });
+        try self.failed(line, out);
     }
 
     fn failed(_: *const Canon, line: Line, out: *Io.Writer) !void {
