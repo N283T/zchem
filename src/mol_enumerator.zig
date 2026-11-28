@@ -45,6 +45,14 @@
 //!
 //! Molecules zchem cannot sanitize are counted in `Result.failed` and left
 //! out (RDKit does not sanitize them).
+//!
+//! The features are checked on entry, whichever reader made them: a link
+//! node needs `1 <= min <= max` (RDKit: "bad counts in LINKNODE"), the
+//! crossing bonds of a repeat unit must be different bonds, and no molecule
+//! of the enumeration may have more than `max_atoms` atoms (the largest
+//! repeat counts that `max_per_operation` lets through are checked before
+//! anything is built). Each is `error.CannotEnumerate` with a `Diagnostic`.
+//! A repeat count too large for `usize` is read as the largest one.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -63,6 +71,14 @@ pub const Error = error{
     /// The features cannot be enumerated (RDKit raises): see `Diagnostic`.
     CannotEnumerate,
 } || Allocator.Error;
+
+/// Most atoms one enumerated molecule may have (before hydrogen removal):
+/// a larger one is `error.CannotEnumerate`. Not an RDKit limit; it keeps a
+/// repeat count such as `1000000` from building a molecule of millions of
+/// atoms.
+pub const max_atoms: usize = 10_000;
+
+const too_many_atoms = std.fmt.comptimePrint("an enumerated molecule would have more than {d} atoms", .{max_atoms});
 
 pub const Diagnostic = struct {
     message: []const u8 = "",
@@ -728,7 +744,10 @@ const Context = struct {
         const raw = struct { mol: *const Mol, features: molfile.Features }{ .mol = base, .features = features };
 
         const links = try a.alloc(LinkSpec, raw.features.link_nodes.len);
-        for (raw.features.link_nodes, links) |l, *out| out.* = .{ .min = l.min, .max = l.max, .bonds = try a.dupe([2]u32, l.bonds) };
+        for (raw.features.link_nodes, links) |l, *out| {
+            if (l.min < 1 or l.max < l.min) return self.fail("bad counts in LINKNODE");
+            out.* = .{ .min = l.min, .max = l.max, .bonds = try a.dupe([2]u32, l.bonds) };
+        }
         const srus = try a.alloc(SruSpec, raw.features.sru.len);
         for (raw.features.sru, srus) |s, *out| {
             const bonds = try a.alloc([2]u32, s.bonds.len);
@@ -906,15 +925,23 @@ fn repeatCounts(label: []const u8) [2]usize {
     var i: usize = 0;
     while (i < label.len and std.ascii.isDigit(label[i])) i += 1;
     if (i == 0) return default;
-    const first = std.fmt.parseInt(usize, label[0..i], 10) catch return default;
-    if (i == label.len) return .{ 0, first + 1 };
+    // A count that does not fit is the largest one (`max_atoms` then
+    // decides).
+    const first = std.fmt.parseInt(usize, label[0..i], 10) catch |err| switch (err) {
+        error.Overflow => std.math.maxInt(usize),
+        error.InvalidCharacter => return default,
+    };
+    if (i == label.len) return .{ 0, first +| 1 };
     if (label[i] != '-') return default;
     const rest = label[i + 1 ..];
     if (rest.len == 0) return default;
     for (rest) |c| if (!std.ascii.isDigit(c)) return default;
-    const last = std.fmt.parseInt(usize, rest, 10) catch return default;
+    const last = std.fmt.parseInt(usize, rest, 10) catch |err| switch (err) {
+        error.Overflow => std.math.maxInt(usize),
+        error.InvalidCharacter => return default,
+    };
     if (last < first) return default;
-    return .{ first, last + 1 };
+    return .{ first, last +| 1 };
 }
 
 fn repeatUnits(ctx: *Context, model: Model, out: *std.ArrayList(Model)) Error!bool {
@@ -955,6 +982,14 @@ fn repeatUnits(ctx: *Context, model: Model, out: *std.ArrayList(Model)) Error!bo
         const bonds = try a.alloc([2]u32, s.bonds.len);
         for (s.bonds, bonds) |b, *p| {
             p.* = .{ model.g.indexOfOrig(b[0]) orelse return ctx.fail("S-group bond not found"), model.g.indexOfOrig(b[1]) orelse return ctx.fail("S-group bond not found") };
+            if (!set[p[0]] and !set[p[1]]) return ctx.fail("neither atom in an SRU bond is in the polymer");
+        }
+        // The same bond as head and tail would join a unit to itself
+        // (RDKit: a self-bond precondition violation).
+        for (bonds, 0..) |x, k| {
+            for (bonds[k + 1 ..]) |y| {
+                if ((x[0] == y[0] and x[1] == y[1]) or (x[0] == y[1] and x[1] == y[0])) return ctx.fail("an SRU's crossing bonds must be different bonds");
+            }
         }
         if (bonds.len == 2) {
             try tagAtoms(&g, a, bonds[0], set, index, true, s.connect);
@@ -984,6 +1019,16 @@ fn repeatUnits(ctx: *Context, model: Model, out: *std.ArrayList(Model)) Error!bo
         for (set, not_in) |s, *x| x.* = !s;
         r.* = try g.without(a, not_in);
         for (r.atoms.items) |*at| at.poly = true;
+    }
+    // The largest molecule `variations` can choose, before building any.
+    {
+        var size: usize = frame.atoms.items.len;
+        for (mins, counts, repeats) |m, c, r| {
+            if (c == 0) continue;
+            const units = m +| (@min(c, ctx.max) - 1);
+            size +|= units *| r.atoms.items.len;
+        }
+        if (size > max_atoms) return ctx.fail(too_many_atoms);
     }
 
     const choices = try variations(a, counts, ctx.max);
@@ -1150,7 +1195,7 @@ fn linkNodes(ctx: *Context, model: Model, out: *std.ArrayList(Model)) Error!bool
     for (model.links, counts) |l, *c| {
         if (l.bonds.len != 2) return ctx.fail("only link nodes with 2 bonds are currently supported");
         if (l.bonds[0][0] != l.bonds[1][0]) return ctx.fail("bonds don't start at the same atom for LINKNODE");
-        c.* = l.max - l.min + 1;
+        c.* = @as(usize, l.max - l.min) + 1;
     }
     var tagged = try model.g.clone(a);
     for (tagged.atoms.items) |*atom| atom.tag = atom.orig + 1;
@@ -1206,6 +1251,9 @@ fn applyLink(ctx: *Context, g: *WMol, l: LinkSpec, reps: u32) Error!void {
             try stack.append(a, nb);
         }
     }
+    var region_size: usize = 1;
+    for (region) |r| region_size += @intFromBool(r);
+    if (g.atoms.items.len +| (@as(usize, reps) -| 1) *| region_size > max_atoms) return ctx.fail(too_many_atoms);
     const old_bonds = g.bonds.items.len;
     // Each copy of v stands for v: its bond towards x for v's bond to x,
     // its bond towards y for v's bond to y.
@@ -1267,6 +1315,9 @@ fn toMol(allocator: Allocator, ctx: *Context, g: WMol, base: *const Mol) Error!M
     for (g.bonds.items, index) |b, *out| {
         out.* = none;
         if (b.gone) continue;
+        // Repeat units whose crossing bonds meet at one frame atom (RDKit:
+        // a self-bond precondition violation).
+        if (b.a == b.b) return ctx.fail("an enumerated molecule would bond an atom to itself");
         const bi = try m.addBond(b.a, b.b, b.order);
         m.bonds.items[bi].is_aromatic = b.order == .aromatic;
         out.* = bi;
@@ -1763,4 +1814,38 @@ test "CXSMILES link nodes, position variation and repeat units written" {
 
         try expectSmiles(before, after);
     }
+}
+
+fn expectCannotEnumerate(text: []const u8, message: []const u8) !void {
+    var raw = try rawFromCxsmiles(testing.allocator, text, .{});
+    defer raw.deinit();
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.CannotEnumerate, enumerate(testing.allocator, &raw, .{}, &diag));
+    try testing.expectEqualStrings(message, diag.message);
+}
+
+test "malformed link nodes and repeat units are errors" {
+    // RDKit 2026.09.2 raises "bad counts in LINKNODE" for each of these.
+    try expectCannotEnumerate("OCN |LN:1:3.1|", "bad counts in LINKNODE");
+    try expectCannotEnumerate("OCN |LN:1:0.4294967295|", "bad counts in LINKNODE");
+    try expectCannotEnumerate("OCN |LN:1:0.0|", "bad counts in LINKNODE");
+    try expectCannotEnumerate("OCN |LN:1:0.2|", "bad counts in LINKNODE");
+    // RDKit: a self-bond precondition violation.
+    try expectCannotEnumerate("*CC* |Sg:n:1,2:3:ht:0:0|", "an SRU's crossing bonds must be different bonds");
+    // Too large to build (RDKit tries).
+    try expectCannotEnumerate("*CC* |Sg:n:1,2:1000000-1000000:ht|", too_many_atoms);
+    try expectCannotEnumerate("*CC* |Sg:n:1,2:20000-20000:ht|", too_many_atoms);
+    try expectCannotEnumerate("OCN |LN:1:20000.20000|", too_many_atoms);
+    // Each copy of the link node brings its two methyls.
+    try expectCannotEnumerate("OC(C)(C)N |LN:1:4000.4000.0.4|", too_many_atoms);
+    // The largest count `max_per_operation` lets through is what counts
+    // (with the default 1000, RDKit too gives 1000 molecules here).
+    var raw = try rawFromCxsmiles(testing.allocator, "*CC* |Sg:n:1,2:1-18446744073709551615:ht|", .{});
+    defer raw.deinit();
+    var result = try enumerate(testing.allocator, &raw, .{ .max_per_operation = 3 }, null);
+    defer result.deinit();
+    try testing.expectEqual(@as(usize, 3), result.mols.len);
+    const last = try root.writeSmiles(testing.allocator, &result.mols[2], .{});
+    defer testing.allocator.free(last);
+    try testing.expectEqualStrings("*CCCCCC*", last);
 }

@@ -3156,9 +3156,14 @@ const Standardize = struct {
             const smiles = try allocator.alloc([]const u8, frags.len);
             for (frags, smiles) |*frag, *text| {
                 self.apply(allocator, frag) catch |err| return self.report(err, line, out);
-                text.* = try zchem.writeSmiles(allocator, frag, .{ .cx = self.cx });
+                if (!self.cx) text.* = try zchem.writeSmiles(allocator, frag, .{});
             }
-            for (smiles, 0..) |text, i| {
+            if (self.cx) {
+                // One CXSMILES for all of them: a block per fragment would
+                // stand in the middle of the line, its atom numbers wrong.
+                var joined = try zchem.standardize.joinFragments(allocator, frags);
+                try out.writeAll(try zchem.writeSmiles(allocator, &joined, .{ .cx = true }));
+            } else for (smiles, 0..) |text, i| {
                 if (i > 0) try out.writeByte('.');
                 try out.writeAll(text);
             }
@@ -4875,6 +4880,8 @@ const NetworkInput = struct {
     gpa: std.mem.Allocator,
     mols: std.ArrayList(*zchem.Mol) = .empty,
     names: std.ArrayList([]const u8) = .empty,
+    /// Line number and SMILES of each molecule, for messages.
+    lines: std.ArrayList(struct { number: usize, smiles: []const u8 }) = .empty,
 
     fn molecule(self: *NetworkInput, _: std.mem.Allocator, m: *zchem.Mol, line: Line, _: *Io.Writer) !void {
         const copy = try self.gpa.create(zchem.Mol);
@@ -4886,6 +4893,10 @@ const NetworkInput = struct {
         try self.mols.append(self.gpa, copy);
         errdefer _ = self.mols.pop();
         try self.names.append(self.gpa, name);
+        errdefer self.gpa.free(self.names.pop().?);
+        const smiles = try self.gpa.dupe(u8, line.smiles);
+        errdefer self.gpa.free(smiles);
+        try self.lines.append(self.gpa, .{ .number = line.number, .smiles = smiles });
     }
 
     fn failed(_: *NetworkInput, _: Line, _: *Io.Writer) !void {}
@@ -4898,6 +4909,8 @@ const NetworkInput = struct {
         self.mols.deinit(self.gpa);
         for (self.names.items) |n| self.gpa.free(n);
         self.names.deinit(self.gpa);
+        for (self.lines.items) |l| self.gpa.free(l.smiles);
+        self.lines.deinit(self.gpa);
     }
 };
 
@@ -4955,21 +4968,29 @@ fn networkCommand(cli: *Cli) !u8 {
     var generator = zchem.scaffold_network.Generator.init(gpa, params) catch |err|
         return cli.fail("invalid bond breaker ({s})", .{@errorName(err)});
     defer generator.deinit();
-    const items = try gpa.alloc(zchem.scaffold_network.Generator.Input, input.mols.items.len);
-    defer gpa.free(items);
-    for (items, input.mols.items, input.names.items) |*item, m, name| {
-        item.* = .{ .mol = m, .name = if (name.len > 0) name else null };
-    }
-    var net = generator.create(gpa, items) catch |err|
-        return cli.fail("cannot build the network ({s})", .{@errorName(err)});
+    // One molecule at a time: one whose fragments cannot be sanitized (RDKit
+    // throws for the whole input) is reported and left out.
+    var net = zchem.scaffold_network.Network.init(gpa);
     defer net.deinit();
+    var failures: usize = 0;
+    for (input.mols.items, input.names.items, input.lines.items) |m, name, line| {
+        const item: zchem.scaffold_network.Generator.Input = .{ .mol = m, .name = if (name.len > 0) name else null };
+        generator.update(&net, &.{item}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.NothingIncluded => return cli.fail("cannot build the network ({s})", .{@errorName(err)}),
+            else => {
+                failures += 1;
+                try cli.stderr.print("line {d}: cannot add to the network ({s}): {s}\n", .{ line.number, @errorName(err), line.smiles });
+            },
+        };
+    }
     for (net.nodes.items, 0..) |smi, i| {
         try cli.stdout.print("node\t{d}\t{s}\t{d}\t{d}\n", .{ i, smi, if (i < net.counts.items.len) net.counts.items[i] else 0, net.molCount(i) });
     }
     for (net.edges.items) |e| {
         try cli.stdout.print("edge\t{d}\t{d}\t{s}\n", .{ e.begin, e.end, e.type.name() });
     }
-    return status;
+    return if (failures > 0) 2 else status;
 }
 
 /// Collects the molecules of the whole input.

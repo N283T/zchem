@@ -120,6 +120,8 @@ pub const usage_text =
     \\                  template more than N times
     \\  --sane-partial-products   Drop building blocks whose partial
     \\                  products cannot be sanitized
+    \\                  (--steps, --seed and these two need one of the
+    \\                  strategies; --max-products is for all only)
     \\
     \\Options for extract:
     \\  --details     Tab-separated: template, intra_only and dimer_only
@@ -709,7 +711,7 @@ const Enumerate = struct {
     strategy: ?renum.Strategy = null,
     max_products: usize = 0,
     steps: ?u64 = null,
-    seed: u32 = 1,
+    seed: ?u32 = null,
     reagent_max_matches: ?usize = null,
     sane_partial_products: bool = false,
 
@@ -719,6 +721,16 @@ const Enumerate = struct {
             ctx.failures += 1;
             return ctx.stderr.writeAll("zchem rxn enumerate: --reaction is required\n");
         };
+        // Options of one kind of enumeration are refused with the other,
+        // not ignored.
+        if (self.strategy == null and (self.steps != null or self.seed != null or self.reagent_max_matches != null or self.sane_partial_products)) {
+            ctx.failures += 1;
+            return ctx.stderr.writeAll("zchem rxn enumerate: --steps, --seed, --reagent-max-matches and --sane-partial-products need --strategy cartesian, random or random-all-bbs\n");
+        }
+        if (self.strategy != null and self.max_products != 0) {
+            ctx.failures += 1;
+            return ctx.stderr.writeAll("zchem rxn enumerate: --max-products is for --strategy all; use --steps\n");
+        }
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -774,7 +786,7 @@ const Enumerate = struct {
             .strategy = strategy,
             .reagent_max_match_count = self.reagent_max_matches,
             .sane_partial_products = self.sane_partial_products,
-            .seed = self.seed,
+            .seed = self.seed orelse 1,
         });
         defer e.deinit();
         const steps: u64 = self.steps orelse if (strategy == .cartesian) @as(u64, std.math.maxInt(u64)) else 100;

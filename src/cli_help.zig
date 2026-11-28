@@ -749,7 +749,9 @@ pub const commands = [_]Entry{
         \\Options, applied in this order:
         \\  --fragments         Write the fragments as separate molecules, in
         \\                      input order, joined by "."; the options below
-        \\                      then apply to each fragment on its own
+        \\                      then apply to each fragment on its own. With
+        \\                      --cx the fragments are written together as one
+        \\                      canonical CXSMILES (in canonical order)
         \\  --cleanup           RDKit's Cleanup: hydrogens removed, metals
         \\                      disconnected, normalized (one place at a
         \\                      time), reionized, stereo cleaned up
@@ -910,6 +912,8 @@ pub const commands = [_]Entry{
         \\CreateScaffoldNetwork) and write a line per node (node, index, SMILES,
         \\count, number of molecules) and per edge (edge, begin, end, Fragment,
         \\Generic, GenericBond, RemoveAttachment or Initialize), tab-separated.
+        \\A molecule with a fragment that cannot be sanitized (RDKit throws for
+        \\the whole input) is reported with its line number and left out.
         \\
         \\Options:
         \\  --brics         Cut at BRICS bonds
@@ -966,7 +970,8 @@ pub const commands = [_]Entry{
         \\Matched molecular pair fragmentation (RDKit's FragmentMol): one line
         \\per way of cutting one to three acyclic single bonds, core and side
         \\chains with [*:n] attachment points, tab-separated, then the name. The
-        \\core is empty for a single cut.
+        \\core is empty for a single cut. Dummy atoms of the input keep their map
+        \\numbers; the attachment points are then numbered above the largest.
         \\
         \\Options:
         \\  --min-cuts N        Fewest bonds cut (default 1)

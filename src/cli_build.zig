@@ -45,6 +45,9 @@ pub const usage_text =
     \\             is then the line's. A Marvin document (it starts with `<`)
     \\             is read as its first molecule, whose repeat units are its
     \\             SruSgroup molecules (title: the repeat count).
+    \\             A record whose products would have more than 10000
+    \\             atoms, or with a link node outside 1 <= min <= max, is
+    \\             reported and gives no lines.
     \\
     \\Exit status is 2 when an input line or record failed.
     \\

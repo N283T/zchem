@@ -210,11 +210,28 @@ pub const Generator = struct {
     }
 
     /// `UpdateScaffoldNetwork`: adds molecules to an existing network.
+    /// Each molecule goes in whole or not at all: on an error (a fragment
+    /// that does not sanitize, as RDKit throws) the network holds the
+    /// molecules before it, so a caller can report it and go on with the
+    /// next one.
     pub fn update(self: *const Generator, net: *Network, inputs: []const Input) (Error || error{NothingIncluded})!void {
         if (!self.params.include_scaffolds_with_attachments and !self.params.include_scaffolds_without_attachments) {
             return error.NothingIncluded;
         }
-        for (inputs) |in| try self.addMol(net, in);
+        for (inputs) |in| try self.addMolOrNothing(net, in);
+    }
+
+    /// `addMol`, undone if it fails.
+    fn addMolOrNothing(self: *const Generator, net: *Network, in: Input) Error!void {
+        var journal: std.ArrayList(usize) = .empty;
+        defer journal.deinit(net.allocator);
+        const mark: Network.Mark = .{ .nodes = net.nodes.items.len, .counts = net.counts.items.len, .edges = net.edges.items.len };
+        net.journal = &journal;
+        defer net.journal = null;
+        self.addMol(net, in) catch |err| {
+            net.rollBack(mark, journal.items);
+            return err;
+        };
     }
 
     fn addMol(self: *const Generator, net: *Network, in: Input) Error!void {
@@ -504,6 +521,11 @@ pub const Network = struct {
     edges: std.ArrayList(Edge) = .empty,
     node_index: std.StringHashMapUnmanaged(usize) = .empty,
     edge_set: std.AutoHashMapUnmanaged(Edge, void) = .empty,
+    /// While a molecule is added: the nodes whose count `addNode` raised
+    /// (an index each time), for `rollBack`.
+    journal: ?*std.ArrayList(usize) = null,
+
+    const Mark = struct { nodes: usize, counts: usize, edges: usize };
 
     pub fn init(allocator: Allocator) Network {
         return .{ .allocator = allocator };
@@ -525,7 +547,10 @@ pub const Network = struct {
     /// starts at 0); without, a new node gets no count entry, as in RDKit.
     fn addNode(self: *Network, smiles: []const u8, count: bool) Allocator.Error!usize {
         if (self.node_index.get(smiles)) |idx| {
-            if (count) self.counts.items[idx] += 1;
+            if (count) {
+                if (self.journal) |j| try j.append(self.allocator, idx);
+                self.counts.items[idx] += 1;
+            }
             return idx;
         }
         const owned = try self.allocator.dupe(u8, smiles);
@@ -545,6 +570,23 @@ pub const Network = struct {
         const gop = try self.edge_set.getOrPut(self.allocator, e);
         if (gop.found_existing) return;
         try self.edges.append(self.allocator, e);
+    }
+
+    /// Back to the state at `mark`: nodes, counts and edges added since go,
+    /// the counts raised (`raised`, from the journal) go down again.
+    /// `mol_counts` is only written once a molecule has gone in.
+    fn rollBack(self: *Network, mark: Mark, raised: []const usize) void {
+        for (raised) |idx| {
+            if (idx < mark.counts) self.counts.items[idx] -= 1;
+        }
+        for (self.edges.items[mark.edges..]) |e| _ = self.edge_set.remove(e);
+        self.edges.shrinkRetainingCapacity(mark.edges);
+        for (self.nodes.items[mark.nodes..]) |n| {
+            _ = self.node_index.remove(n);
+            self.allocator.free(n);
+        }
+        self.nodes.shrinkRetainingCapacity(mark.nodes);
+        self.counts.shrinkRetainingCapacity(mark.counts);
     }
 
     /// How many input molecules reached node `i`.
@@ -690,4 +732,33 @@ test "a network needs some kind of scaffold" {
     defer gen.deinit();
     try testing.expectError(error.NothingIncluded, gen.create(testing.allocator, &.{}));
     try testing.expectError(error.BadBondBreaker, Generator.init(testing.allocator, .{ .bond_breakers = &.{"[C:1][C:2]>>[C:1].[C:2].[O]"} }));
+}
+
+test "a molecule that fails leaves the network as it was" {
+    const a = testing.allocator;
+    var gen = try Generator.init(a, .{});
+    defer gen.deinit();
+    var m1 = try parse("c1ccccc1CC1CC1");
+    defer m1.deinit();
+    var m2 = try parse("c1ccc(cc1)CCC1CCNCC1");
+    defer m2.deinit();
+    // An iridium complex (CCD IRQ) whose fragments do not sanitize; RDKit
+    // throws on it too.
+    var bad = try parse("c1c(cc2c(c1F)C3=[N]([Ir+3]245(c6cc(cc(c6C7=CC=CC=[N]47)F)F)[N]8=C(C=CC=C8)C9=[N]5C=C(C=C9)CN1C(=O)CCC1=O)C=CC=C3)F");
+    defer bad.deinit();
+
+    var want = try gen.create(a, &.{ .{ .mol = &m1 }, .{ .mol = &m2 } });
+    defer want.deinit();
+
+    var net = Network.init(a);
+    defer net.deinit();
+    try gen.update(&net, &.{.{ .mol = &m1 }});
+    try testing.expect(std.meta.isError(gen.update(&net, &.{.{ .mol = &bad }})));
+    try gen.update(&net, &.{.{ .mol = &m2 }});
+
+    try testing.expectEqual(want.nodes.items.len, net.nodes.items.len);
+    for (want.nodes.items, net.nodes.items) |x, y| try testing.expectEqualStrings(x, y);
+    try testing.expectEqualSlices(u32, want.counts.items, net.counts.items);
+    try testing.expectEqualSlices(u32, want.mol_counts.items, net.mol_counts.items);
+    try testing.expectEqualSlices(Edge, want.edges.items, net.edges.items);
 }
