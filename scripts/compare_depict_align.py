@@ -23,6 +23,10 @@ per molecule:
   inchi        RDKit reads the block to a molecule whose InChI differs from
                the InChI of the input SMILES
     ..stereo   of those, the ones that differ in the stereo layers only
+  inchi_cage   not counted in `inchi`: the InChI is that of the SMILES
+               without the marks on the bridgeheads of an achiral cage,
+               which zchem drops ("Cage bridgeheads" in
+               docs/rdkit-differences.md; `compare_rdkit.cage_variants`)
   close_atoms  two atoms closer than 0.3 bond lengths, in the aligned
                drawing; `close_default` is the same count for the default
                drawing of the same molecules, for comparison
@@ -47,6 +51,8 @@ from pathlib import Path
 
 import numpy as np
 from rdkit import Chem, RDLogger
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -124,7 +130,7 @@ def main() -> int:
     count = Counter()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    rows = {k: [] for k in ("no_match", "rd_fail", "core", "inchi", "close_atoms")}
+    rows = {k: [] for k in ("no_match", "rd_fail", "core", "inchi", "inchi_cage", "close_atoms")}
     straight_total = straight_ok = 0
     for sc, idx in chosen:
         ref_mol_rd = Chem.MolFromSmiles(sc)
@@ -196,7 +202,16 @@ def main() -> int:
             if from_smiles is not None:
                 ref_inchi = inchi_of(from_smiles)
             got = inchi_of(mol)
-            if ref_inchi is not None and got != ref_inchi:
+            cage = (
+                ref_inchi is not None
+                and got != ref_inchi
+                and got is not None
+                and any(inchi_of(v) == got for v in cage_variants(from_smiles))
+            )
+            if cage:
+                count["inchi_cage"] += 1
+                rows["inchi_cage"].append(f"{i}\t{smiles[i]}\t{got}")
+            elif ref_inchi is not None and got != ref_inchi:
                 count["inchi"] += 1
                 rows["inchi"].append(f"{i}\t{smiles[i]}\t{got}")
                 a = ref_inchi.split("/")
@@ -214,6 +229,7 @@ def main() -> int:
         "core",
         "inchi",
         "inchi_stereo",
+        "inchi_cage",
         "close_atoms",
         "close_default",
     ):
