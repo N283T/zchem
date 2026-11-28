@@ -3580,7 +3580,7 @@ fn uffCommand(cli: *Cli) !u8 {
             const energy_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{field.energy(pos)});
             const fields = [_]zchem.SdfField{
                 .{ .name = "UFF_ENERGY", .value = energy_text },
-                .{ .name = "UFF_CONVERGED", .value = if (result.status != .max_iterations) "1" else "0" },
+                .{ .name = "UFF_CONVERGED", .value = if (result.converged()) "1" else "0" },
             };
             try sdf_writer.write(mol, record.name, &fields);
             continue;
@@ -3687,7 +3687,7 @@ fn mmffCommand(cli: *Cli) !u8 {
             const energy_text = try std.fmt.allocPrint(allocator, "{d:.6}", .{field.energy(pos)});
             const fields = [_]zchem.SdfField{
                 .{ .name = "MMFF_ENERGY", .value = energy_text },
-                .{ .name = "MMFF_CONVERGED", .value = if (result.status != .max_iterations) "1" else "0" },
+                .{ .name = "MMFF_CONVERGED", .value = if (result.converged()) "1" else "0" },
             };
             try sdf_writer.write(mol, record.name, &fields);
             continue;

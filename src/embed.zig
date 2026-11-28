@@ -2985,7 +2985,7 @@ const Run = struct {
         if (self.extra != null and self.extra.?.coord_map.len > 0) {
             self.coord_rmsd = alignToCoordMap(self.extra.?.coord_map, self.optimized);
         }
-        return .{ .optimized = .{ .energy = energy, .converged = result.status != .max_iterations } };
+        return .{ .optimized = .{ .energy = energy, .converged = result.converged() } };
     }
 };
 

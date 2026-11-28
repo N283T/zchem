@@ -482,6 +482,7 @@ fn parseAtoms(a: *Args, text: []const u8) Args.Error![4]u32 {
         n += 1;
     }
     if (n != 4) return a.fail("--atoms needs four atoms: I,J,K,L", .{});
+    for (0..4) |i| for (0..i) |j| if (out[i] == out[j]) return a.fail("--atoms needs four different atoms", .{});
     return out;
 }
 
@@ -533,6 +534,7 @@ fn torsionScanRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const quartet = atoms orelse return a.fail("missing --atoms I,J,K,L", .{});
     const path = input_path orelse return a.fail("missing input file", .{});
     if (!(options.step > 0)) return a.fail("--step must be positive", .{});
+    if (options.force_constant < 0) return a.fail("--force-constant must not be negative", .{});
     if (options.to < options.from) return a.fail("--to is below --from", .{});
     if ((options.to - options.from) / options.step > 100000) return a.fail("too many points", .{});
 
@@ -704,6 +706,7 @@ fn parseFloats(a: *Args, text: []const u8, comptime n: usize, option: []const u8
     while (it.next()) |part| {
         if (k == n) return a.fail("{s} needs {d} values", .{ option, n });
         out[k] = std.fmt.parseFloat(f64, std.mem.trim(u8, part, " ")) catch return a.fail("invalid value '{s}' in {s}", .{ part, option });
+        if (!std.math.isFinite(out[k])) return a.fail("invalid value '{s}' in {s}", .{ part, option });
         k += 1;
     }
     if (k != n) return a.fail("{s} needs {d} values", .{ option, n });
@@ -871,7 +874,7 @@ fn constrainCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         const start = Io.Clock.Timestamp.now(init.io, .awake);
         if (minimize) {
             const r = try field.minimize(gpa, pos, .{ .max_iterations = max_iterations, .method = method });
-            converged = r.status != .max_iterations;
+            converged = r.converged();
             iterations = r.iterations;
         }
         const ms = @as(f64, @floatFromInt(start.untilNow(init.io).raw.nanoseconds)) / 1e6;

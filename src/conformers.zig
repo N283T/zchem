@@ -654,6 +654,9 @@ pub fn dihedralDeg(pos: []const f64, atoms: [4]AtomIdx) f64 {
 
 pub const ScanError = Error || mol_transforms.Error || constraints.Error;
 
+/// The most points a torsion scan takes (`torsion-scan` refuses more).
+pub const max_scan_points = 100001;
+
 /// A relaxed scan of the dihedral `atoms` (bond `atoms[1]-atoms[2]` outside
 /// rings): for every angle from `from` to `to` in steps of `step`, the
 /// atoms beyond the bond are turned to the angle, a torsion constraint
@@ -661,6 +664,14 @@ pub const ScanError = Error || mol_transforms.Error || constraints.Error;
 /// field. `mol` needs 3D coordinates; it is not changed. The constraint is
 /// built at the input geometry, as RDKit does with `MMFFAddTorsionConstraint`.
 pub fn torsionScan(allocator: Allocator, mol: *const Mol, atoms: [4]AtomIdx, options: ScanOptions) ScanError!ScanResult {
+    for (0..4) |i| {
+        if (atoms[i] >= mol.numAtoms()) return error.BadAtom;
+        for (0..i) |j| if (atoms[i] == atoms[j]) return error.RepeatedAtoms;
+    }
+    if (!(options.step > 0 and std.math.isFinite(options.step) and std.math.isFinite(options.from) and
+        std.math.isFinite(options.to) and options.to >= options.from)) return error.BadValue;
+    const points = @floor((options.to - options.from) / options.step + 1e-9) + 1;
+    if (!(points <= max_scan_points)) return error.BadValue;
     var work = try mol.clone(allocator);
     defer work.deinit();
     if (work.coords == null) return error.NoCoordinates;
@@ -668,17 +679,27 @@ pub fn torsionScan(allocator: Allocator, mol: *const Mol, atoms: [4]AtomIdx, opt
     var field = try Field.init(allocator, &work, options.force_field);
     defer field.deinit();
 
-    const count: usize = @intFromFloat(@floor((options.to - options.from) / options.step + 1e-9) + 1);
+    const count: usize = @intFromFloat(points);
+    const angles = try allocator.alloc(f64, count);
+    errdefer allocator.free(angles);
+    const achieved = try allocator.alloc(f64, count);
+    errdefer allocator.free(achieved);
+    const energy_values = try allocator.alloc(f64, count);
+    errdefer allocator.free(energy_values);
+    const converged = try allocator.alloc(bool, count);
+    errdefer allocator.free(converged);
+    const coords = try allocator.alloc(Coord, count * n);
+    errdefer allocator.free(coords);
+    // The errdefers above free the arrays on failure.
     var result: ScanResult = .{
         .allocator = allocator,
         .n_atoms = n,
-        .angles = try allocator.alloc(f64, count),
-        .achieved = try allocator.alloc(f64, count),
-        .energies = try allocator.alloc(f64, count),
-        .converged = try allocator.alloc(bool, count),
-        .coords = try allocator.alloc(Coord, count * n),
+        .angles = angles,
+        .achieved = achieved,
+        .energies = energy_values,
+        .converged = converged,
+        .coords = coords,
     };
-    errdefer result.deinit();
 
     const start = try allocator.dupe(Coord, work.coords.?);
     defer allocator.free(start);
@@ -707,7 +728,7 @@ pub fn torsionScan(allocator: Allocator, mol: *const Mol, atoms: [4]AtomIdx, opt
         result.angles[p] = angle;
         result.achieved[p] = dihedralDeg(pos, atoms);
         result.energies[p] = field.energyWithoutConstraints(pos);
-        result.converged[p] = r.status != .max_iterations;
+        result.converged[p] = r.converged();
         @memcpy(result.coords[p * n ..][0..n], work.coords.?);
     }
     return result;
@@ -807,7 +828,7 @@ pub fn rotorSearchFrom(allocator: Allocator, mol: *const Mol, options: RotorSear
         const coords = try allocator.alloc(Coord, n);
         errdefer allocator.free(coords);
         unflatten(coords, pos);
-        try found.append(allocator, .{ .coords = coords, .energy = e, .converged = r.status != .max_iterations, .round = round });
+        try found.append(allocator, .{ .coords = coords, .energy = e, .converged = r.converged(), .round = round });
         round += 1;
     }
 
@@ -938,7 +959,7 @@ pub fn refine(allocator: Allocator, set: *ConformerSet, options: RefineOptions) 
         });
         unflatten(c.coords, pos);
         c.energy = field.energy(pos);
-        c.converged = r.status != .max_iterations;
+        c.converged = r.converged();
     }
     if (options.sort) sortByEnergy(set);
 }
@@ -1024,6 +1045,9 @@ test "a torsion scan reaches its angles and a rotor search finds minima" {
         if (a == 0.0) eclipsed = e;
     }
     try testing.expect(anti < eclipsed - 1.0);
+    try testing.expectError(error.RepeatedAtoms, torsionScan(gpa, &conf, .{ 3, 0, 1, 0 }, .{}));
+    try testing.expectError(error.BadAtom, torsionScan(gpa, &conf, .{ 0, 1, 2, 99 }, .{}));
+    try testing.expectError(error.BadValue, torsionScan(gpa, &conf, .{ 0, 1, 2, 3 }, .{ .from = std.math.nan(f64) }));
 
     var set = try rotorSearchFrom(gpa, &conf, .{ .prune_rms = 0.2 });
     defer set.deinit();
