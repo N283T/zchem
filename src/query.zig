@@ -60,7 +60,7 @@ pub const AtomProp = enum(u8) {
     hybridization,
     /// 1 when the atom has fewer connections (hydrogens included) than its
     /// valence, else 0: RDKit's `AtomUnsaturated`, the Molfile `UNS`
-    /// query. No SMARTS primitive; written as `$(*=,#,:*)`.
+    /// query. No SMARTS primitive; written as `$(*=,:,#*)`.
     unsaturated,
 };
 

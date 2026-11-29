@@ -649,6 +649,14 @@ def cip_label_count(mol: Chem.Mol | None) -> int:
     return sum(1 for a in mol.GetAtoms() if a.HasProp("_CIPCode") and a.GetProp("_CIPCode") in CIP_LETTERS)
 
 
+# A ChemDraw atom restriction as an attribute of a node (the DTD at the top
+# of a file names them without a value).
+CDX_RESTRICTION = re.compile(
+    r"\b(?:RingBondCount|UnsaturatedBonds|SubstituentsExactly|SubstituentsUpTo|FreeSites|ImplicitHydrogens)"
+    r'="(?!Unspecified"|no")'
+)
+
+
 def cdxml_section(args: argparse.Namespace, rep: Report) -> None:
     zchem = args.zchem
     ddir = Path(args.rdkit_src) / "Code/GraphMol/test_data/CDXML"
@@ -680,24 +688,44 @@ def cdxml_section(args: argparse.Namespace, rep: Report) -> None:
         if len(zs) != len(ref_inchis):
             rep.add("count", f"{f.name}: zchem {len(zs)} rdkit {len(ref_inchis)}")
             continue
+        # As queries. RDKit reads query atoms and bonds always, and
+        # ChemDraw's atom restrictions (ring bonds, substituents,
+        # unsaturation, implicit hydrogens) only with `parseQueries`, which
+        # also makes queries of the atoms next to explicit hydrogen atoms
+        # (`mergeQueryHs`). zchem reads the restrictions and removes the
+        # hydrogens as in a molecule, so a file with restrictions is
+        # compared with RDKit's `parseQueries` reading, any other with the
+        # default one.
+        qref = list(ref)
+        if CDX_RESTRICTION.search(f.read_text(errors="replace")):
+            params = Chem.CDXMLParserParams()
+            params.parseQueries = True
+            try:
+                qref = list(Chem.MolsFromCDXMLFile(str(f), params))
+                rep.add("queries_restricted")
+            except Exception:  # noqa: BLE001
+                qref = []
         query_mols = [
             i
-            for i, m in enumerate(ref)
+            for i, m in enumerate(qref)
             if m.GetNumAtoms() and (any(a.HasQuery() for a in m.GetAtoms()) or has_query_bond(m))
         ]
-        if query_mols and len(ref) == len(ref_inchis):
+        if query_mols and len(qref) == len(ref_inchis):
             rc_q, out_q, err_q = run(zchem, ["smarts", "--from-mol", str(f)], "")
             zq = out_q.splitlines()
-            if rc_q != 0 or len(zq) != len(ref):
-                rep.add("queries_fail", f"{f.name}: {err_q.strip()[:100]} ({len(zq)} lines for {len(ref)} molecules)")
+            if rc_q != 0 or len(zq) != len(qref):
+                rep.add("queries_fail", f"{f.name}: {err_q.strip()[:100]} ({len(zq)} lines for {len(qref)} molecules)")
             else:
                 for i in query_mols:
-                    if norm_smarts(zq[i]) != norm_smarts(Chem.MolToSmarts(ref[i])):
-                        rep.add(
-                            "queries_differ", f"{f.name}: molecule {i}: zchem {zq[i]} rdkit {Chem.MolToSmarts(ref[i])}"
-                        )
-                    else:
+                    rd_smarts = Chem.MolToSmarts(qref[i])
+                    if norm_smarts(zq[i]) == norm_smarts(rd_smarts):
                         rep.add("queries")
+                    elif any(b.HasProp("_MolFileBondEndPts") for b in qref[i].GetBonds()):
+                        # A bond to any of several atoms (variable
+                        # attachment), which zchem reads as drawn.
+                        rep.add("queries_varattach", f"{f.name}: molecule {i}: zchem {zq[i]} rdkit {rd_smarts}")
+                    else:
+                        rep.add("queries_differ", f"{f.name}: molecule {i}: zchem {zq[i]} rdkit {rd_smarts}")
         bad = [i for i, (z, r) in enumerate(zip(zs, ref_inchis)) if inchi_of_smiles(z) != r]
         if bad:
             # Without the stereo layers: a difference in the graph or the
@@ -1016,7 +1044,9 @@ def main() -> int:
                 "differ_graph",
                 "rd_drops_cip",
                 "queries",
+                "queries_restricted",
                 "queries_differ",
+                "queries_varattach",
                 "queries_fail",
             ],
         )

@@ -4678,7 +4678,7 @@ from the same SMILES in the same atom order.
   one has a different number of molecules (below), and 5 differ in 37 of
   394 molecules (`rd_drops_cip`), all in stereo, all for the reason given
   next. Before zchem read the CIP labels and the `NeedsClean` hydrogen
-  counts, 9 files differed in 51 molecules. The 56 molecules with query
+  counts, 9 files differed in 51 molecules. The 57 molecules with query
   atoms or bonds are also compared as queries, 0 differences (below).
   - *CIP labels.* ChemDraw often marks a centre only with its CIP label
     (`AS="R"` with `Geometry="Tetrahedral"`) and draws no wedge
@@ -4723,11 +4723,28 @@ from the same SMILES in the same atom order.
     reader does: `zchem smarts --from-mol FILE.cdxml` is RDKit's `MolToSmarts`
     of each molecule (the script normalizes what the two SMARTS writers
     write differently without meaning: `[Y]` and `[#39]`, the default bond
-    of `SA` bonds, and chirality, which queries do not carry). The ChemDraw
-    reader's other query properties (`RingBondCount`, substituent counts,
-    unsaturation, reaction stereo, variable attachment, link nodes; RDKit
-    reads them only when asked) are not read. Reaction templates keep their
-    query features, and so reactions with query atoms or bonds have them.
+    of `SA` bonds, and chirality, which queries do not carry).
+    `parseQueries` also reads ChemDraw's atom restrictions, which RDKit
+    reads when asked (`CDXMLParserParams.parseQueries`), as RDKit's
+    `applyAtomQueryRestrictions` does: `ImplicitHydrogens` (`h0`),
+    `RingBondCount` (`x0`, `x2`, `x3`, `x{4-}`, and the ring bonds as
+    drawn), `SubstituentsExactly` (`D2`), `SubstituentsUpTo` (`D{0-2}`),
+    `FreeSites` (from the degree as drawn to that many more) and
+    `UnsaturatedBonds` (`$(*=,:,#*)` or its negation). The seven files of
+    `test_data/CDXML/queries` with such a property and one with a spiro
+    carbon give RDKit's SMARTS (`queries_restricted` 8; a range of one
+    value is `D1` here and `D{1-1}` in RDKit). Two things RDKit does with
+    `parseQueries` are left out. It makes queries of the atoms next to
+    explicit hydrogen atoms (`mergeQueryHs`: `[#6&!H0]`); zchem removes
+    those hydrogens as in a molecule, so the script compares a file
+    without restrictions with RDKit's default reading. And an element atom
+    with a restriction has no implicit hydrogens in RDKit; in zchem it
+    keeps them, because sanitization would otherwise make it a radical
+    that the query then asks for. Reaction stereo and reaction change
+    flags, variable attachment (`qvarattach.cdxml`: RDKit's bond to a
+    dummy atom with a list of end points) and link nodes are not read.
+    Reaction templates keep their query features, and so reactions with
+    query atoms or bonds have them.
   - *Reactions* (`cdxml.parseReactions`, `zchem rxn convert --from cdxml`;
     RDKit's `ReactionsFromCDXMLFile`): one reaction per step of a scheme,
     reactants, products and agents from the step's lists (a group of
