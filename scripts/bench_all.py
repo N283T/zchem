@@ -605,6 +605,11 @@ def make_pairs(pool: list[str], n: int) -> Path:
 # ---------------------------------------------------------------- timing
 
 
+# A one-minute load average below this (of 12 cores here) counts as a quiet
+# machine in the generated document.
+QUIET_LOAD = 3.0
+
+
 def load() -> float:
     return os.getloadavg()[0]
 
@@ -1041,13 +1046,19 @@ def render(
     a("- Headline ratio: zchem on **one thread** against RDKit on one thread: `RDKit time / zchem time`. A value below")
     a("  1 means zchem is slower. Scaling is zchem's own all-threads speed-up over its one-thread run (`--threads 0`,")
     a("  all cores), for commands that have `--threads`; it is not a comparison with RDKit.")
-    a(
-        "- The machine was not idle: other jobs were running during the measurements. The load average at the start and end"
-    )
+    if env["load_start"] < QUIET_LOAD:
+        a("- The machine was otherwise idle when the run started. The load average at the start and end")
+    else:
+        a(
+            "- The machine was not idle: other jobs were running during the measurements. The load average at the start and end"
+        )
     a(
         "  of each measurement is in the JSON next to the run (`work/bench/results.json`, not committed); the spread column is"
     )
-    a("  the guard against it. Re-run on a quiet machine before quoting a number elsewhere.")
+    if env["load_start"] < QUIET_LOAD:
+        a("  the guard against anything that started later.")
+    else:
+        a("  the guard against it. Re-run on a quiet machine before quoting a number elsewhere.")
     a("")
     a("## Environment")
     a("")

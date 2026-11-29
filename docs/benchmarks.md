@@ -32,11 +32,11 @@ What is timed (also in each table row's notes):
 
 - Machine: Apple M2 Max, 12 logical cores, 96 GiB
 - OS: Darwin 25.6.0 (macOS 26.6.2)
-- zchem: commit 1cb3ae2, Zig 0.16.0, `zig build -Doptimize=ReleaseFast`
+- zchem: commit 2838b3f, Zig 0.17.1, `zig build -Doptimize=ReleaseFast`
 - RDKit 2026.09.2 (Python 3.13.2, NumPy 2.5.5, mordredcommunity 2.0.7);
   the scaffold row uses RDKit 2025.9.1 because 2026.09.2's `MurckoDecompose` raises
-- Run on 2026-11-24 20:06; load average (1 min) when the run started: 7.1
-- Command: `uv run scripts/bench_all.py --smi work/ccd_openeye.smi ; uv run scripts/bench_all.py --smi work/ccd_openeye.smi --ops mcs ; uv run scripts/bench_all.py --smi work/ccd_openeye.smi --ops embed,mcs ; uv run scripts/bench_all.py --smi work/ccd_openeye.smi --memory ; uv run scripts/bench_all.py --smi work/ccd_openeye.smi --index ; uv run scripts/bench_all.py --smi work/ccd_openeye.smi --ops embed`
+- Run on 2026-11-29 21:27; load average (1 min) when the run started: 3.3
+- Command: `uv run scripts/bench_all.py --smi work/ccd_openeye.smi --inchi-zchem work/inchi/bin/zchem ; uv run scripts/bench_all.py --smi work/ccd_openeye.smi --memory ; uv run scripts/bench_all.py --smi work/ccd_openeye.smi --index`
 
 ## Results
 
@@ -44,31 +44,32 @@ Rates are molecules (or pairs) per second, best of three. Ratio = RDKit time / z
 
 | Operation | N | RDKit /s | zchem 1 thread /s | ratio (1 thread) | zchem all threads /s | scaling | spreads RDKit / z1 / zN |
 |---|---:|---:|---:|---:|---:|---:|---|
-| parse + canonical SMILES | 20000 | 9,121 | 50,921 | 5.58 | 282,544 | 5.5x | 2% / 1% / 7% |
-| descriptors: zchem desc table (92 columns) vs 22 basic RDKit descriptors | 5000 | 2,764 | 3,400 | 1.23 | 24,321 | 7.2x | 1% / 4% / 11% |
-| 217 RDKit descriptors (`desc --rdkit` vs `CalcMolDescriptors`) | 600 | 235 | 1,663 | 7.09 | 11,314 | 6.8x | 1% / 1% / 9% |
-| mordred 2D, 1,613 descriptors (vs mordredcommunity) | 40 | 14 | 389 | 28.56 | 2,017 | 5.2x | 16% / 0% / 20% |
-| fingerprint: morgan (2048 bits) | 20000 | 10,438 | 66,214 | 6.34 | 341,803 | 5.2x | 1% / 2% / 2% |
-| fingerprint: rdkit (2048 bits) | 6000 | 1,259 | 7,812 | 6.21 | 59,171 | 7.6x | 0% / 0% / 19% |
-| fingerprint: pattern (2048 bits) | 10000 | 3,969 | 17,079 | 4.30 | 106,051 | 6.2x | 0% / 2% / 8% |
-| fingerprint: maccs (2048 bits) | 6000 | 1,703 | 7,059 | 4.14 | 58,067 | 8.2x | 0% / 1% / 15% |
-| fingerprint: atompair (2048 bits) | 15000 | 7,601 | 29,274 | 3.85 | 208,952 | 7.1x | 0% / 1% / 4% |
-| fingerprint: torsion (2048 bits) | 15000 | 7,136 | 54,428 | 7.63 | 352,896 | 6.5x | 1% / 0% / 5% |
-| substructure search: aromatic six-ring, c1ccccc1 | 20000 | 13,193 | 72,513 | 5.50 | no `--threads` | - | 5% / 2% |
-| substructure search: carboxylic acid | 20000 | 13,627 | 73,292 | 5.38 | no `--threads` | - | 4% / 1% |
-| substructure search: primary/secondary amine, recursive SMARTS | 20000 | 12,896 | 72,286 | 5.61 | no `--threads` | - | 4% / 0% |
-| substructure search: amide, atoms by atomic number | 20000 | 13,211 | 74,854 | 5.67 | no `--threads` | - | 6% / 2% |
-| standardization clean-up (`standardize --cleanup`) | 3000 | 1,982 | 12,164 | 6.14 | 83,446 | 6.9x | 3% / 2% / 3% |
-| canonical tautomer (`standardize --tautomer`) | 250 | 104 | 252 | 2.41 | 908 | 3.6x | 4% / 0% / 14% |
-| Murcko scaffold | 20000 | 6,716 | 41,568 | 6.19 | 281,944 | 6.8x | 18% / 1% / 13% |
-| BRICS decomposition | 5000 | 479 | 2,879 | 6.01 | 19,736 | 6.9x | 5% / 1% / 8% |
-| stereoisomer enumeration | 2000 | 1,514 | 8,530 | 5.63 | 38,866 | 4.6x | 1% / 3% / 6% |
-| 2D depiction to SVG | 2000 | 1,346 | 12,609 | 9.37 | no `--threads` | - | 1% / 0% |
-| 3D embedding, one conformer + UFF (`embed`) | 300 | 18 | 15 | **0.83 (zchem slower)** | no `--threads` | - | 1% / 1% |
-| UFF optimization from the same start (`uff --optimize`) | 400 | 75 | 106 | 1.42 | no `--threads` | - | 1% / 0% |
-| MMFF94 optimization from the same start (`mmff --optimize`) | 400 | 61 | 82 | 1.35 | no `--threads` | - | 2% / 1% |
-| maximum common substructure, 200 pairs (200 drawn, 193 compared) | 193 | 28 | 124 | 4.46 | no `--threads` | - | 1% / 8% |
-| `featurize` Morgan 2048 matrix (.npy) vs RDKit + NumPy loop | 20000 | 9,781 | 40,153 | 4.11 | 158,177 | 3.9x | 3% / 8% / 7% |
+| parse + canonical SMILES | 20000 | 9,427 | 50,326 | 5.34 | 424,843 | 8.4x | 1% / 0% / 2% |
+| descriptors: zchem desc table (92 columns) vs 22 basic RDKit descriptors | 5000 | 2,933 | 3,556 | 1.21 | 31,898 | 9.0x | 2% / 2% / 0% |
+| 217 RDKit descriptors (`desc --rdkit` vs `CalcMolDescriptors`) | 600 | 244 | 1,682 | 6.90 | 13,758 | 8.2x | 1% / 3% / 4% |
+| mordred 2D, 1,613 descriptors (vs mordredcommunity) | 40 | 14 | 412 | 28.53 | 2,371 | 5.8x | 15% / 0% / 12% |
+| fingerprint: morgan (2048 bits) | 20000 | 10,853 | 66,885 | 6.16 | 522,453 | 7.8x | 2% / 1% / 3% |
+| fingerprint: rdkit (2048 bits) | 6000 | 1,302 | 7,467 | 5.74 | 66,618 | 8.9x | 0% / 2% / 1% |
+| fingerprint: pattern (2048 bits) | 10000 | 4,152 | 17,756 | 4.28 | 151,097 | 8.5x | 1% / 1% / 5% |
+| fingerprint: maccs (2048 bits) | 6000 | 1,770 | 7,527 | 4.25 | 66,008 | 8.8x | 2% / 2% / 1% |
+| fingerprint: atompair (2048 bits) | 15000 | 7,854 | 29,445 | 3.75 | 251,253 | 8.5x | 1% / 1% / 1% |
+| fingerprint: torsion (2048 bits) | 15000 | 7,329 | 53,639 | 7.32 | 404,199 | 7.5x | 1% / 2% / 14% |
+| substructure search: aromatic six-ring, c1ccccc1 | 20000 | 13,385 | 73,267 | 5.47 | no `--threads` | - | 2% / 0% |
+| substructure search: carboxylic acid | 20000 | 13,386 | 74,377 | 5.56 | no `--threads` | - | 2% / 0% |
+| substructure search: primary/secondary amine, recursive SMARTS | 20000 | 13,417 | 73,299 | 5.46 | no `--threads` | - | 3% / 1% |
+| substructure search: amide, atoms by atomic number | 20000 | 13,547 | 74,254 | 5.48 | no `--threads` | - | 3% / 3% |
+| standardization clean-up (`standardize --cleanup`) | 3000 | 2,060 | 12,501 | 6.07 | 98,711 | 7.9x | 2% / 0% / 6% |
+| canonical tautomer (`standardize --tautomer`) | 250 | 110 | 277 | 2.51 | 1,249 | 4.5x | 1% / 2% / 2% |
+| Murcko scaffold | 20000 | 7,246 | 41,607 | 5.74 | 352,523 | 8.5x | 0% / 1% / 4% |
+| BRICS decomposition | 5000 | 491 | 3,062 | 6.24 | 26,961 | 8.8x | 0% / 2% / 2% |
+| stereoisomer enumeration | 2000 | 1,569 | 8,674 | 5.53 | 46,266 | 5.3x | 1% / 0% / 5% |
+| InChI (requires a -Dinchi build) | 5000 | 5,001 | 8,581 | 1.72 | no `--threads` | - | 3% / 0% |
+| 2D depiction to SVG | 2000 | 1,397 | 12,967 | 9.28 | 93,095 | 7.2x | 2% / 0% / 7% |
+| 3D embedding, one conformer + UFF (`embed`) | 300 | 19 | 31 | 1.64 | 252 | 8.1x | 0% / 0% / 2% |
+| UFF optimization from the same start (`uff --optimize`) | 400 | 78 | 161 | 2.07 | no `--threads` | - | 0% / 1% |
+| MMFF94 optimization from the same start (`mmff --optimize`) | 400 | 62 | 118 | 1.91 | no `--threads` | - | 0% / 1% |
+| maximum common substructure, 200 pairs (200 drawn, 193 compared) | 193 | 29 | 106 | 3.66 | no `--threads` | - | 2% / 3% |
+| `featurize` Morgan 2048 matrix (.npy) vs RDKit + NumPy loop | 20000 | 9,788 | 38,423 | 3.93 | 247,370 | 6.4x | 2% / 9% / 1% |
 
 ### What each row times
 
@@ -91,6 +92,7 @@ Rates are molecules (or pairs) per second, best of three. Ratio = RDKit time / z
 - **Murcko scaffold**. zchem timed: start-up, read file, parse, operation, write. RDKit timed: parse, `GetScaffoldForMol`, canonical SMILES (RDKit 2025.9.1 child: 2026.09.2's MurckoDecompose raises).
 - **BRICS decomposition**. zchem timed: start-up, read file, parse, operation, write. RDKit timed: parse, `BRICS.BRICSDecompose`.
 - **stereoisomer enumeration**. zchem timed: start-up, read file, parse, operation, write. RDKit timed: parse, `EnumerateStereoisomers` with default options, canonical SMILES of each. input: the molecules with stereo removed and 1 to 4 unspecified centres.
+- **InChI (requires a -Dinchi build)**. zchem timed: start-up, read file, parse, operation, write. RDKit timed: parse, `MolToInchi`.
 - **2D depiction to SVG**. zchem timed: start-up, read file, parse, operation, write. RDKit timed: parse, `MolDraw2DSVG(300,300)` draw (computes 2D coordinates), `GetDrawingText`.
 - **3D embedding, one conformer + UFF (`embed`)**. zchem timed: start-up, read file, parse, operation, write. RDKit timed: parse, `AddHs`, ETKDGv3 (seed 42), `UFFOptimizeMolecule(maxIters=1000)`. zchem's default torsion preferences are its own, not ETKDG's experimental tables; conformers produced: zchem 300 of 300, RDKit 296 of 300.
 - **UFF optimization from the same start (`uff --optimize`)**. zchem timed: start-up, read SD file, optimize (max 200 iterations), write SD. RDKit timed: read SD file (`removeHs=False`), `UFFOptimizeMolecule(maxIters=200)`.
@@ -100,7 +102,7 @@ Rates are molecules (or pairs) per second, best of three. Ratio = RDKit time / z
 
 ## Where zchem is slower than RDKit
 
-- 3D embedding, one conformer + UFF (`embed`) (0.83)
+No measured, reliable one-thread row has RDKit ahead.
 
 ## Flagged unreliable
 
@@ -113,14 +115,14 @@ Maximum resident set size of the zchem process (`/usr/bin/time -l`), same input 
 | Operation | N | 1 thread (MiB) | all threads (MiB) |
 |---|---:|---:|---:|
 | parse + canonical SMILES | 20000 | 4 | 10 |
-| 217 RDKit descriptors (`desc --rdkit` vs `CalcMolDescriptors`) | 600 | 6 | 19 |
-| mordred 2D, 1,613 descriptors (vs mordredcommunity) | 40 | 14 | 66 |
+| 217 RDKit descriptors (`desc --rdkit` vs `CalcMolDescriptors`) | 600 | 7 | 22 |
+| mordred 2D, 1,613 descriptors (vs mordredcommunity) | 40 | 14 | 61 |
 | fingerprint: morgan (2048 bits) | 20000 | 4 | 11 |
-| standardization clean-up (`standardize --cleanup`) | 3000 | 5 | 10 |
-| canonical tautomer (`standardize --tautomer`) | 250 | 838 | 1946 |
-| BRICS decomposition | 5000 | 97 | 442 |
-| `featurize` Morgan 2048 matrix (.npy) vs RDKit + NumPy loop | 20000 | 24 | 59 |
-| 3D embedding, one conformer + UFF (`embed`) | 300 | 24 | - |
+| standardization clean-up (`standardize --cleanup`) | 3000 | 5 | 11 |
+| canonical tautomer (`standardize --tautomer`) | 250 | 36 | 75 |
+| BRICS decomposition | 5000 | 17 | 72 |
+| `featurize` Morgan 2048 matrix (.npy) vs RDKit + NumPy loop | 20000 | 24 | 39 |
+| 3D embedding, one conformer + UFF (`embed`) | 300 | 26 | 88 |
 
 ## Similarity search
 
@@ -129,16 +131,16 @@ RDKit-made variants), 500 queries, 10 RDKit queries, best of three. See that scr
 
 ```text
 corpus: work/bench/index_corpus.smi (200,000 lines), index 65 MiB, 12 logical CPUs
-build (1 thread)                                                             69,458 lines/s  2.88 s
-build (12 threads)                                                          431,465 lines/s  0.46 s
-search threshold 0.7, 500 queries (1 thread)                              1,385.7 queries/s  
-search threshold 0.7, 500 queries (12 threads)                            9,795.8 queries/s  
-search threshold 0.7, one query, 12 threads (process time incl. open)       164.8 queries/s  6 ms
-search k=10, 500 queries (1 thread)                                         758.1 queries/s  
-search k=10, 500 queries (12 threads)                                     5,550.3 queries/s  
-search k=10, one query, 12 threads (process time incl. open)                158.6 queries/s  6 ms
-RDKit MolFromSmiles + Morgan fingerprint, 50,000 lines (1 thread)             9,771 lines/s  
-RDKit BulkTanimotoSimilarity, threshold 0.7, 10 queries (1 thread)           32.8 queries/s
+build (1 thread)                                                             61,359 lines/s  3.26 s
+build (12 threads)                                                          493,444 lines/s  0.41 s
+search threshold 0.7, 500 queries (1 thread)                              1,441.4 queries/s  
+search threshold 0.7, 500 queries (12 threads)                           12,772.3 queries/s  
+search threshold 0.7, one query, 12 threads (process time incl. open)       174.7 queries/s  6 ms
+search k=10, 500 queries (1 thread)                                         826.4 queries/s  
+search k=10, 500 queries (12 threads)                                     7,230.8 queries/s  
+search k=10, one query, 12 threads (process time incl. open)                154.5 queries/s  6 ms
+RDKit MolFromSmiles + Morgan fingerprint, 50,000 lines (1 thread)             8,979 lines/s  
+RDKit BulkTanimotoSimilarity, threshold 0.7, 10 queries (1 thread)           29.4 queries/s
 ```
 
 ## Not measured
