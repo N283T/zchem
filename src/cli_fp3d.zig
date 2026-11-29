@@ -189,6 +189,8 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
             s.e3fp.level = try a.int(i32, arg);
         } else if (std.mem.eql(u8, arg, "--radius-multiplier")) {
             s.e3fp.radius_multiplier = try a.float(arg);
+            if (!(s.e3fp.radius_multiplier > 0 and std.math.isFinite(s.e3fp.radius_multiplier)))
+                return a.fail("--radius-multiplier needs a number above 0", .{});
         } else if (std.mem.eql(u8, arg, "--no-stereo")) {
             s.e3fp.stereo = false;
         } else if (std.mem.eql(u8, arg, "--no-disconnected")) {
@@ -257,7 +259,7 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
     var file: Io.File = .stdin();
     var close_file = false;
     if (!std.mem.eql(u8, path, "-")) {
-        file = Io.Dir.cwd().openFile(init.io, path, .{}) catch |err| return a.fail("cannot open '{s}': {t}", .{ path, err });
+        file = @import("cli_common.zig").openInput(init.io, path) catch |err| return a.fail("cannot open '{s}': {t}", .{ path, err });
         close_file = true;
     }
     defer if (close_file) file.close(init.io);

@@ -9,6 +9,7 @@ zig build
 zig build test --summary all
 zig build test --summary all -Dinchi=$HOME/ghq/github.com/IUPAC-InChI/InChI
 zig build test-c
+zig build test-cli
 zig build lib -Doptimize=ReleaseSafe && (cd python && uv run pytest)
 zig build test-wasm
 uv run --with ruff ruff check scripts && uv run --with ruff ruff format --check scripts
@@ -21,6 +22,13 @@ InChI library into the `zchem` module; without it `zchem.inchi` returns
 also installs `libinchi.a`, which `libzchem.a` needs; `zig build test-c
 -Dinchi=PATH` and the Python tests then run the InChI checks); the wasm
 module never has InChI.
+
+`zig build test` also runs the tests in `src/main.zig` and the `src/cli_*.zig`
+files (the `test` block at the end of `main.zig` imports them).
+`zig build test-cli` runs `scripts/check_cli.py` on the debug binary: exit
+statuses, messages and files around the command line tool's input and
+output (an output file that is an input file, closed standard output,
+broken pipes, unreadable inputs, option values out of range).
 
 Linux: `zig build test-bin -Dtarget=aarch64-linux-musl` installs the unit
 tests as `zig-out/bin/zchem-test` without running them (`-Dtest-filter=TEXT`
@@ -982,7 +990,9 @@ uv run scripts/compare_molfile.py --brief work/ccd_openeye.smi
 
 RDKit writes each molecule as a 2D Mol block (and a 3D one for a subset);
 zchem reads it and writes it back. `read_fail`, `write_fail` and `write_inchi`
-must stay at 0. `cage` (136 in 2D, 7 in 3D) counts molecules whose only
+must stay at 0, except `write_inchi` 1 in 3D (IG5, a 19-nor vitamin D whose
+two exocyclic double bonds on the A ring have a configuration only as a
+pair: "Molfile: cis/trans labels RDKit keeps but does not write"). `cage` (136 in 2D, 7 in 3D) counts molecules whose only
 difference is bridgehead marks of an achiral cage zchem drops ("Cage
 bridgeheads" in `docs/rdkit-differences.md`), `cage_inchi` (1, ZQH) those
 of them whose InChI still differs. The other columns are explained in the script and their known
@@ -997,10 +1007,13 @@ hydrogens and writes XYZ and PDB blocks; zchem writes Mol2 from RDKit's Mol
 blocks, Open Babel (`uv run --with openbabel-wheel`) writes a second Mol2;
 zchem reads all back, judged by InChI against the embedded molecule.
 `self` must stay at 1 and `fail` at 0 (XYZ) and 1 (the others); the `diff`
-columns (34 XYZ, 11 PDB and Mol2, 24 and 26 for PDB without CONECT orders
-or without CONECT) and the cross table against RDKit's `DetermineBonds`
-(`z_right` 301, `rd_right` 15) are explained in `docs/rdkit-differences.md`
-("Bonds from 3D coordinates; XYZ, Mol2 and PDB files"). About five
+columns (40 XYZ, 17 PDB and Mol2, 30 and 32 for PDB without CONECT orders
+or without CONECT; `diff_stereo` 22 and 16) and the cross table against
+RDKit's `DetermineBonds` (`z_right` 300, `rd_right` 20, `both_wrong` 20)
+are explained in `docs/rdkit-differences.md` ("Bonds from 3D coordinates;
+XYZ, Mol2 and PDB files"). `cage` (14 in every format, 13 of `rd_right`
+and 1 of `both_wrong`) are the bridgehead marks of achiral cages RDKit
+reads from the geometry and zchem drops ("Cage bridgeheads"). About five
 minutes.
 
 ```bash
@@ -1149,7 +1162,9 @@ uv run scripts/compare_shape.py --brief work/ccd_openeye.smi
 RDKit embeds two conformers each, both toolkits read the same SD files.
 `usr`, `usr_score`, `usrcat_score`, `tanimoto_*`, `tversky`, `protrude`,
 `shape_options_*`, `canonicalize*`, `set_*` and `network_*` must stay at 0
-(`network_nodes` at 1 for the `no_flatten` set, `usrcat` at 0 with its
+(`network_nodes` at 1 for the `no_flatten` set, `network_cage` 12 sets
+whose nodes differ only by cage bridgehead marks RDKit keeps,
+`network_rdkit_two_spellings` 4, `usrcat` at 0 with its
 `_hypervalent_s` and `_ill_conditioned` counts informational; see "USR,
 shape comparison, molecule transforms and scaffold networks" in
 `docs/rdkit-differences.md`). The scaffold networks are compared with
@@ -1162,7 +1177,9 @@ uv run scripts/compare_depict_align.py work/ccd_openeye.smi --groups 400 --max-g
 
 Molecules that share a Murcko scaffold are drawn with `zchem depict
 --molfile --align-to SCAFFOLD`. `core` (scaffold atoms not at the reference
-coordinates), `rd_fail` and `inchi` must stay at 0, except that `core` lists
+coordinates), `rd_fail` and `inchi` must stay at 0 (`inchi_cage`, 2 on the
+CCD, 377 and BR7, are InChIs without the cage bridgehead marks zchem
+drops), except that `core` lists
 the molecules whose scaffold has a stereo double bond drawn the other way
 round in the reference (2 on the CCD: they get their own layout, and their
 InChI is right). `no_match` is RDKit not finding the scaffold in the block
@@ -1284,7 +1301,9 @@ identical ("check passed"); about 45 minutes, most of it builds and
 emulation (`--fast` leaves out `embed`, `--skip-build` reuses the
 binaries). Known: under emulation the x86_64 tests without InChI (no libc,
 Zig's own threads) hang in a thread-pool test, which the script reports
-without failing; with InChI they pass. Zig code gives the same bits
+without failing; with InChI they pass. Also under emulation, about one start in a
+hundred of the x86_64 binary dies of a signal before doing anything (any
+revision, `zchem --help` too); the script runs such a command again. Zig code gives the same bits
 everywhere because nothing calls the C library's math functions (`src/libm.zig`, `detmath.zig`) and Zig does
 not contract multiply-adds on its own; the `@mulAdd` of Gasteiger charges
 and AUTOCORR2D is exact on x86_64 without FMA too (a slower software
@@ -1359,7 +1378,9 @@ uv run scripts/compare_reactions.py --brief work/ccd_openeye.smi --rdkit-src ~/g
 ```
 
 Reactions: `differ`, `stereo`, `z_fail`, `self`, `parse` and `validate`
-must stay at 0. `rd_rule`, `rd_order` and `rd_template` are product sets
+must stay at 0; `cage` (7: a norbornene, an oxabicycle and a
+diazabicycloheptane) are product sets that differ only by bridgehead marks
+of an achiral cage RDKit keeps and zchem drops ("Cage bridgeheads"). `rd_rule`, `rd_order` and `rd_template` are product sets
 where RDKit's stereo depends on the order atoms are written in (the script
 checks that this is the only difference), `rd_unreadable` are products RDKit
 cannot sanitize and `self_kekule` products with aromatic bonds on a ring
@@ -1439,6 +1460,10 @@ hour, most of it RDKit. In part a `differ` must only hold the one `default`
 pair whose tie between equal MCESs zchem breaks differently even in RDKit's
 bond order, and `bonds_dependent_without_canonical` the 6 `max_frag_sep2`
 pairs (RDKit's own order dependence); `tie choice` lines are information.
+In part b `similarity differs`, `fragment differs` and `order dependent`
+must stay at 0; `fragment tie differs` (326) is another part of equal
+similarity, `fragment cage differs` (4) one that differs only by the
+bridgehead marks of an achiral cage zchem drops ("Cage bridgeheads").
 In part d `threads_differ` must stay at 0 and `differ` at 2 or less for
 the fuzzy clusters (MCES molecules cut through an aromatic system, whose
 Kekule form is not RDKit's), 0 for Butina's; `MCES tie choice`
@@ -1522,6 +1547,198 @@ complexes of `fp_bits`). For timings:
 `uv run scripts/bench_index.py corpus work/ccd_openeye.smi work/ccd_cactvs.smi -o work/index_corpus.smi`
 (about 2.5 minutes, 1M lines) and
 `uv run scripts/bench_index.py bench work/index_corpus.smi`.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_fingerprints_extra.py work/ccd_openeye.smi
+```
+
+MQN, MAP4, Morgan generator options and the additional output of the
+Morgan, atom-pair, torsion and RDKit-path fingerprints on the 47,492
+organic molecules (more than an hour). Every `differ` must stay at 0 except
+`mqn` (6); the `cage` column (134 cage inputs: 129 for `map4_shingles` and
+`map4`, 112 `morgan_chiral_nobondtypes`, 122 `atompair_from_ignore_chiral`,
+105 `torsion_from_ignore_chiral`, 0 elsewhere) counts inputs whose cage
+bridgehead marks zchem drops, where RDKit given the input without them
+agrees. `map4_tmap` needs `--tmap-python` (see the script). MAP4C is not
+implemented.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_fingerprints_3d.py work/ccd_openeye.smi
+```
+
+E3FP (e3fp 1.2.7), the 3D pharmacophore fingerprints (`gobbi3d`,
+`pharm3d`, against RDKit) and ElectroShape (ODDT) on 1,000 RDKit
+conformers, and E3FP over several conformers of 250 molecules (about half
+an hour). `gobbi3d`, `pharm3d*`, `e3fp_keep_hs` and `electroshape`
+(`max_abs_diff` below 1e-4) must stay at 0. Every other `e3fp_*` line is 1
+and the conformer lines are 4 (`e3fp_conf_each`), 2 (`first2`) and 1: one
+sulfoximine whose N-H RDKit's `RemoveHs` keeps (see "E3FP" in
+`docs/other-tools-differences.md`), so `total mismatches` is 20. A `zchem`
+run that fails stops the script.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_aromaticity_graph.py work/ccd_openeye.smi
+```
+
+Aromaticity models, distance matrices, paths, subgraphs, environments,
+symmetry classes and automorphisms on 8,000 organic molecules (about five
+minutes; `--only a,b,c`). Every `mismatch`, `zchem_finer`,
+`zchem_coarser`, `crossing` and automorphism `differ` must stay at 0, the
+models `equal` except `mmff94` (1 `kekule_dependent`, 6
+`zchem_kekule_dependent`: Kekule structures of large fused systems);
+`cage` (19) are molecules whose classes RDKit gives once the cage
+bridgehead marks zchem drops are removed. The `orbits` line (110: orbits
+joining atoms of different hydrogen counts, as a molecule-as-query match
+does) is informational. See "Aromaticity models and graph utilities" in
+`docs/rdkit-differences.md`.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_build.py work/ccd_openeye.smi
+```
+
+BRICSBuild, molzip and MolEnumerator on 300 sampled organic molecules and
+RDKit's enumerator test files (about fifteen minutes). `order_dep` and
+every `brics_build*`, `molzip_mapnum` and `molzip_isotope` count must stay
+at 0; `molzip_fragment` differs on 5, all where only zchem restores the
+molecule (RDKit's dummies sharing an isotope). `enumerate_files` has
+`z_fail` 1 (a file with query atoms the Molfile reader rejects); the
+`differ` of `enumerate_gen` (6), `enumerate_v2000` (7) and
+`enumerate_cx_gen` (7) may only be sets where RDKit lacks the molecule as
+drawn (`parent lacking`) or the same inversion with a count range that
+leaves it out. `cx_roundtrip`: `features` and `fields` 0, `mol` only the
+imine of "Building, joining and enumerating" in
+`docs/rdkit-differences.md`; `stereo` (4 canonical) is informational.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_conformers.py work/ccd_openeye.smi
+```
+
+Constraints, L-BFGS, torsion scans and RMSD matrices (about forty
+minutes). Constraints (100 molecules per type and force field): `e_start
+max` must stay below 1e-6 and `e_end max` below 1e-2 for distance,
+position and fixed atoms; the angle and torsion rows list cases where the
+constraint forces a clash (UFF, up to 10^11 kcal/mol) or ends at a
+degenerate angle (8MS, MMFF torsion, 406 kcal/mol: an H-C-C angle of
+179.98 degrees, where RDKit measures another dihedral on the 4-decimal
+coordinates). L-BFGS: `not converged` 0 for both methods; the counts of
+lower and higher minima are informational. Scans: 102 of 105 profiles
+within 0.1 kcal/mol (DXG, A38, 5WC land in another basin). `rms` max below
+1e-5, Butina 60/60, Boltzmann weights to 1e-15. See "Conformer tools" in
+`docs/rdkit-differences.md`.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_constrained_embed.py work/ccd_openeye.smi
+```
+
+Bounds matrices and constrained embedding (about twenty minutes):
+`triangle`, `z_fail`, `rd_fail`, `z_only_fail`, `stereo` and `outside` must
+stay at 0; the bound differences, `rd_conf`/`rd_self` and the RMSDs
+(`above_0.1` 5 against RDKit's 17) are a quality measure. Part c is
+`compare_pharm3d.py` part (d).
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_pharm3d.py
+```
+
+3D pharmacophores and feature maps on 1,000 RDKit conformers (about half
+an hour). `pharm_set`, `pharm_fail`, `map_score`, `map_fail`, `map_ref`,
+`text_diff`, `write_ref_diff`, `merge_diff`, `emb_z_fail` and
+`emb_z_worse` must stay at 0; `pharm_order` (6) and `pharm_atom_order`
+(56) are the same assignments listed in another order, `map_closest_rdkit`
+counts probes where RDKit's own Closest mode (its stale loop variable)
+differs, and the `emb_*_conf`/`_met` counts compare how many conformers
+keep the bounds.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_ms.py work/ccd_openeye.smi
+```
+
+Formulas and masses against RDKit, isotope patterns against IsoSpecPy and
+molmass, adducts and formula search (about four minutes): every line must
+print `ok` ("all checks passed"); the `info` and `data` lines are
+informational. See `docs/mass-spec.md`.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_property_models.py work/ccd_openeye.smi
+```
+
+NP score, ESOL, the efficiencies and the flat columns of `complexity` on
+5,000 molecules, and order independence on 1,000 (about twenty minutes):
+every `differ` and every `order` line of zchem must stay at 0. Boettcher
+complexity against the Boskovic group's code (3,000 molecules: 699 equal,
+2,148 differ, 153 undefined in both) is explained by the classes the
+script prints (`d`, `b`, `s`, `rank`, `explicit hydrogen atom`,
+`reference undefined`), and `other` must stay at 0; `order reference
+Boettcher` (7 of 267) is the reference's own order dependence. See
+"Boettcher complexity" in `docs/other-tools-differences.md`.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_dataset_tools.py
+```
+
+`featurize`, `split`, `dataset` and `sdf` against RDKit and the existing
+commands (about half an hour): every check must print `ok`; the `..`
+lines are informational (25 of 47,622 molecules whose RDKit canonical
+SMILES depends on the atom order). See `docs/dataset-tools.md`.
+
+```bash
+zig build -Doptimize=ReleaseFast
+uv run scripts/compare_desc3d_vectors.py work/ccd_openeye.smi
+```
+
+AUTOCORR2D/3D, RDF, MORSE, WHIM, GETAWAY, the Coulomb matrix, SASA and
+DCLV on 1,500 RDKit conformers (about twenty minutes): every `molecules`
+and `elements` count must be 0 (`max_rel_ok` is the largest relative
+difference within tolerance).
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_scaffold_tree.py all work/ccd_openeye.smi
+```
+
+Scaffold trees against ScaffoldGraph (RDKit 2025.9.1), Ertl's functional
+groups, ring systems and Cremer-Pople puckering (about half an hour). tree:
+`order_dependent` 0, and only `tiebreak_13` (414: rule 13 ties broken by
+SMILES order) and `rule_04_vs_08` (2) differ from `same` and `acyclic`;
+`ifg` and `rings` all `same`; pucker: every `mismatches` 0 and `sanity
+failures` 0. See "Scaffold trees" in `docs/other-tools-differences.md`.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_query_features.py work/ccd_openeye.smi
+```
+
+Query Mol blocks (RDKit's test files and generated V2000/V3000 queries)
+matched against 3,000 molecules, and written back by zchem for RDKit
+(about two minutes): every `z_fail`, `differ`, `pair_differ`, `w_fail`
+and `rd_fail` must stay at 0. See "Query Mol blocks" in
+`docs/rdkit-differences.md`.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_more_formats.py
+```
+
+CDXML, MRV and sequence formats against RDKit (about three minutes).
+seq: every count 0. mrv: `fail_*`, `read_*`, `write_fail_*`, `write_*`,
+`files_fail` and `files_z_accepts` 0; `read_cage_*` and `write_cage_*`
+(4 and 2, 4 and 0) are InChIs without the cage bridgehead marks zchem
+drops; `files_differ` (4: `NewChiralTestNoChiral`) and
+`files_query_differ` (2: `marvin12`) are explained in
+`docs/rdkit-differences.md`. cdxml: `fail`, `differ_stereo`,
+`differ_graph`, `queries_differ` and `queries_fail` 0, `count` 1
+(`bad-cdxml.cdxml`), `rd_drops_cip` (5 files, 37 molecules) RDKit's
+ChemDraw reader losing CIP labels.
 
 ## Conventions
 

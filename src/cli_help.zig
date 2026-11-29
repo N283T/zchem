@@ -116,6 +116,7 @@ const overview_head =
     \\Usage:
     \\  zchem COMMAND [options] [FILE]
     \\  zchem COMMAND --help    (or zchem help COMMAND): the command's options
+    \\  zchem --version         the version
     \\
 ;
 
@@ -142,10 +143,14 @@ const overview_rules =
     \\input. Writers of records (convert, embed, depict, SD output) and
     \\commands that write any number of lines per molecule (react, mmpa,
     \\protonate --sites, rings, ifg, ...) leave the molecule out. A usage
-    \\error (unknown option, bad value) has exit status 1.
+    \\error (unknown option, bad value) has exit status 1, and so has output
+    \\that cannot be written (a full disk, a closed standard output) and an
+    \\output file (-o) that is one of the input files. When the reader of a
+    \\pipe goes away (zchem ... | head), the command stops quietly with exit
+    \\status 141, as if killed by SIGPIPE.
     \\FILE defaults to standard input ("-").
     \\
-    \\Option for every command that reads SMILES (all but ccd, uff and mmff):
+    \\Option for every command that reads SMILES (their help lists it):
     \\  --smiles-dialect D  opensmiles (default) or rdkit. Use rdkit for
     \\                      SMILES written by RDKit: it reads a stereocentre
     \\                      with three neighbours, a lone pair and exactly one
@@ -183,12 +188,16 @@ const canon_options =
     \\  --shuffle SEED  Write atoms in a pseudo-random order (for testing)
     \\  --cx            Write CXSMILES: coordinates, radicals and enhanced
     \\                  stereo groups in a |...| block after the SMILES
-    \\  --kekule        Kekule form: no aromatic atoms (kekuleSmiles)
+    \\  --kekule        Kekule form: no aromatic atoms (kekuleSmiles); a
+    \\                  molecule without one (--lenient) stays aromatic,
+    \\                  with a warning on standard error
     \\  --all-bonds-explicit, --all-hs-explicit
     \\                  Write every bond symbol / every hydrogen count
     \\  --rooted-at N   Start at atom N (0-based)
     \\  --atoms-field   Write only the atoms listed in the first field after
     \\                  the SMILES, comma-separated (MolFragmentToSmiles)
+    \\                  A line whose --rooted-at or --atoms-field index is no
+    \\                  atom fails (exit status 2)
     \\  --atom-order    Follow the SMILES by a tab and the input index of each
     \\                  atom written, in output order
     \\--shuffle is RDKit's doRandom: a random traversal, the same for a seed.
@@ -197,7 +206,8 @@ const canon_options =
 
 const fp_sim_options =
     \\  --radius N      Radius of the Morgan atom environments (default 2)
-    \\  --size N        Number of bits (default 2048)
+    \\  --size N        Number of bits (default 2048; at least 5 with count
+    \\                  simulation, the default of atompair and torsion)
     \\  --features      Feature Morgan (FCFP): start from donor, acceptor,
     \\                  aromatic, halogen, basic and acidic atom features
     \\  --chirality     Include R/S and E/Z (RDKit's includeChirality, which
@@ -212,7 +222,7 @@ const rdkit_path_options =
     \\                  minPath and maxPath; default 1 and 7, at most 16)
     \\  --bits-per-feature N
     \\                  rdkit: bits set per subgraph (numBitsPerFeature,
-    \\                  default 2)
+    \\                  default 2, at most 1024)
     \\  --no-hs         rdkit: leave out bonds to hydrogen atoms of the
     \\                  graph (useHs=False)
     \\  --no-bond-types rdkit: hash connectivity only (useBondOrder=False)
@@ -316,7 +326,9 @@ pub const commands = [_]Entry{
         \\them; for SD output the others are
         \\drawn in 2D, with wedge bonds for their stereocentres. Stereo that the
         \\drawing cannot show is reported on standard error. With --no-coords
-        \\all atoms are written at the origin, without stereo. Records that fail
+        \\all atoms are written at the origin, without stereo. PDB output
+        \\takes at most 99,999 atoms and coordinates from -999.999 to 9999.999
+        \\(the fixed columns of the format). Records that fail
         \\are reported on standard error and left out; the exit status is 2 if
         \\any failed.
         \\
@@ -653,6 +665,8 @@ pub const commands = [_]Entry{
             \\                  for torsion and rdkit) instead of the fingerprint
             \\  --minhash M     map4: mhfp (default) or tmap, the MinHash of the
             \\                  map4 package (TMAP's)
+            \\  --shingles      map4: write the shingles instead of the MinHash,
+            \\                  separated by the byte 0x1f
             \\  --format FMT    hex     bit vector as hexadecimal, bit 0 first (default)
             \\                  bits    comma-separated list of the bits that are set
             \\                  counts  unfolded count fingerprint as CODE:COUNT,...
@@ -737,7 +751,9 @@ pub const commands = [_]Entry{
         \\Options, applied in this order:
         \\  --fragments         Write the fragments as separate molecules, in
         \\                      input order, joined by "."; the options below
-        \\                      then apply to each fragment on its own
+        \\                      then apply to each fragment on its own. With
+        \\                      --cx the fragments are written together as one
+        \\                      canonical CXSMILES (in canonical order)
         \\  --cleanup           RDKit's Cleanup: hydrogens removed, metals
         \\                      disconnected, normalized (one place at a
         \\                      time), reionized, stereo cleaned up
@@ -898,6 +914,8 @@ pub const commands = [_]Entry{
         \\CreateScaffoldNetwork) and write a line per node (node, index, SMILES,
         \\count, number of molecules) and per edge (edge, begin, end, Fragment,
         \\Generic, GenericBond, RemoveAttachment or Initialize), tab-separated.
+        \\A molecule with a fragment that cannot be sanitized (RDKit throws for
+        \\the whole input) is reported with its line number and left out.
         \\
         \\Options:
         \\  --brics         Cut at BRICS bonds
@@ -954,7 +972,8 @@ pub const commands = [_]Entry{
         \\Matched molecular pair fragmentation (RDKit's FragmentMol): one line
         \\per way of cutting one to three acyclic single bonds, core and side
         \\chains with [*:n] attachment points, tab-separated, then the name. The
-        \\core is empty for a single cut.
+        \\core is empty for a single cut. Dummy atoms of the input keep their map
+        \\numbers; the attachment points are then numbered above the largest.
         \\
         \\Options:
         \\  --min-cuts N        Fewest bonds cut (default 1)
@@ -1068,7 +1087,7 @@ pub const commands = [_]Entry{
         \\                    seed gives the same coordinates
         \\  --no-optimize     Write the result of distance geometry as it is
         \\  --conformers N    Generate N conformers and write the one with the
-        \\                    lowest UFF energy (default 1)
+        \\                    lowest UFF energy (default 1, at most 100000)
         \\  --max-iters N     Iterations of the UFF optimization (default 1000)
         \\  --force-field NAME
         \\                    uff (default), mmff94 or mmff94s: the force field
@@ -1127,7 +1146,11 @@ pub const commands = [_]Entry{
         \\Options:
         \\  --optimize        Write the records with their geometry optimized as
         \\                    an SD file, with the fields UFF_ENERGY and
-        \\                    UFF_CONVERGED, instead of the table
+        \\                    UFF_CONVERGED, instead of the table. UFF_CONVERGED
+        \\                    is 0 when --max-iters were not enough, and when
+        \\                    the minimization failed (no descent direction,
+        \\                    as with atoms piled on one point, or a NaN
+        \\                    energy), which a message reports
         \\  --max-iters N     Iterations of the optimization (default 200)
         \\
         ,
@@ -1152,7 +1175,11 @@ pub const commands = [_]Entry{
         \\  --interfragment   Non-bonded terms between fragments too
         \\  --optimize        Write the records with their geometry optimized as
         \\                    an SD file, with the fields MMFF_ENERGY and
-        \\                    MMFF_CONVERGED, instead of the table
+        \\                    MMFF_CONVERGED, instead of the table. MMFF_CONVERGED
+        \\                    is 0 when --max-iters were not enough, and when
+        \\                    the minimization failed (no descent direction,
+        \\                    as with atoms piled on one point, or a NaN
+        \\                    energy), which a message reports
         \\  --max-iters N     Iterations of the optimization (default 200)
         \\
         ,
@@ -1190,7 +1217,9 @@ pub const commands = [_]Entry{
         .text =
         \\Set bond lengths and angles or dihedrals (degrees) of the records of an
         \\SD file, atoms numbered from 0. The far side of the bond moves, as in
-        \\RDKit.
+        \\RDKit. A record whose atoms of an angle are on one line, or whose end
+        \\atom of a dihedral lies on its axis, fails (Collinear) and is not
+        \\written.
         \\
         \\Options (repeatable):
         \\  --length I J A
@@ -1280,6 +1309,9 @@ pub const commands = [_]Entry{
         \\  --no-reorder    As RDKit's arguments
         \\  --orient        Put each molecule on its principal axes first
         \\
+        \\A pair whose grid would have more than 2^27 points (a tiny spacing,
+        \\or molecules far apart) fails with GridTooLarge.
+        \\
         ,
     },
     .{
@@ -1294,6 +1326,9 @@ pub const commands = [_]Entry{
         \\
         \\Options:
         \\  --cat           Write USRCAT (60 numbers)
+        \\  --classes       Write the atoms of each USRCAT feature class instead
+        \\                  (one column per class, atom numbers from 0 separated
+        \\                  by commas)
         \\
         ,
     },
@@ -1304,7 +1339,11 @@ pub const commands = [_]Entry{
         .summary = "USR similarity of two tables written by usr",
         .text =
         \\Read two tables written by usr and write the USR similarity of each
-        \\pair of lines.
+        \\pair of lines. A pair that cannot be compared (no numbers, an empty
+        \\line, USR against USRCAT) is reported on standard error and written
+        \\as an empty line. When one file has more lines than the other, that
+        \\is reported and the command stops at the end of the shorter one.
+        \\The exit status is then 2.
         \\
         ,
     },

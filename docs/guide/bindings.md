@@ -5,7 +5,7 @@ C interface (`include/zchem.h`), and `python/` is a Python package that wraps
 it with `ctypes` (no compiled extension, no dependencies). Both cover a
 subset of the library: the part that is useful to call one molecule at a
 time. The command line and the Zig API cover the rest; see
-[what is not covered](#what-the-bindings-do-not-cover).
+[what they cover](#what-the-bindings-cover).
 
 Build the library first:
 
@@ -129,21 +129,26 @@ A `Mol` compares and hashes by canonical SMILES, pickles through zchem's
 binary form, and shows as a drawing in Jupyter (`_repr_svg_`). Objects free
 their handle when garbage collected.
 
-## What the bindings do not cover
+## What the bindings cover
 
-Both bindings wrap the same C functions, so they cover the same things:
+Both bindings wrap the same C functions (`include/zchem.h`; the Python
+package has a wrapper for each), so they cover the same things:
 
-| Area | In the C interface and Python |
-|---|---|
-| Conversion | SMILES (also RDKit's dialect), CXSMILES, Molfile, binary form; no SD files, XYZ, Mol2, PDB, JSON, SELFIES or InChI |
-| Structure | atom and bond tables, coordinates, 2D coordinate generation, CIP labels, SVG with a highlight |
-| 3D | `embed` (one or several conformers, UFF), add hydrogens, UFF energy and optimization; no MMFF, alignment, RMSD, shape or torsion fingerprints |
-| Standardization | largest fragment, fragments, uncharge, normalize, charge parent, clean-up, metal disconnection, reionization, fragment removal, parents, canonical tautomer, tautomers, Murcko scaffold, removal of stereo and isotopes |
-| Descriptors | 27 basic descriptors, formula and mordred's 2D descriptors; not RDKit's 217 or mordred's 3D |
-| Search | SMARTS and molecule queries, has-match and matches with chirality; maximum common substructure (`zchem_find_mcs`, `find_mcs`); no query adjustment or tautomer queries |
-| Fingerprints | Morgan, feature Morgan, RDKit, pattern, MACCS, atom-pair, torsion, with chirality; Tanimoto, Dice, subset test, substructure screening bits; no index files, picking or clustering |
-| Reactions | reaction SMARTS and `run`; no reaction files or library enumeration |
-| Not at all | fragmentation (BRICS, RECAP, R-groups, MMPA), stereoisomer enumeration, resonance, hashes, filter catalogs, rules, drawing options, parallel processing |
+| Area | In the C interface and Python | Not there |
+|---|---|---|
+| Reading and writing | SMILES (also RDKit's dialect) and CXSMILES, Molfile V2000/V3000, SD files with names and data fields, MRV, PDB, XYZ, Mol2, CCD components, CDXML and MRV documents (read), SELFIES, DeepSMILES (text), InChI and InChIKey (with `-Dinchi`), binary form; lenient reading | JSON, CDXML writing, sequences, FASTA and HELM, SMARTS writing, Kekule or rooted SMILES |
+| Structure | atom and bond tables, coordinates, lenient-reading warnings, 2D coordinate generation, CIP labels, SVG with highlighted atoms | drawing options (sizes, colours, legends, grids, reactions), aromaticity models, graph matrices, abbreviations |
+| 3D | `embed` (one or several conformers, UFF), add hydrogens, UFF and MMFF94/MMFF94s energy and optimization, superposition and best RMSD | conformer sets, constrained embedding, ETKDG torsions, 3D descriptors, shape, USR, Open3DAlign, TFD |
+| Standardization | largest fragment, fragments, uncharge, normalize, charge parent, clean-up, metal disconnection, reionization, fragment removal, the parents, canonical tautomer, tautomers, Murcko scaffold, removal of stereo and isotopes, stereoisomers and their count, protonation states, resonance structures | tautomer enumeration options, scaffold trees and networks |
+| Descriptors | 27 basic descriptors, formula, mordred's 2D descriptors | RDKit's 217, mordred's 3D, rules, SA and NP scores, mass spectrometry |
+| Search | SMARTS and molecule queries, has-match and matches with chirality, screening bits, maximum common substructure, filter catalogs (PAINS, BRENK, NIH, ZINC, ChEMBL) | query adjustment, tautomer queries, RASCAL, Fraggle, substructure libraries |
+| Fingerprints | Morgan, feature Morgan, RDKit, pattern, MACCS, atom-pair, torsion, with chirality; Tanimoto, Dice, subset test; MaxMin picking and Butina clustering | count fingerprints, layered, ErG, 2D pharmacophores, MHFP, MAP4, 3D fingerprints, index files |
+| Reactions and fragments | reaction SMARTS and `run`; BRICS and RECAP decomposition, R-group decomposition, matched molecular pairs | reaction files, reaction fingerprints, library enumeration, template extraction, BRICS building, molzip |
+| Hashes | RDKit's molecular hashes and the registration hash (and its layers) | |
+
+Also not there: parallel processing (`--threads`) and the dataset tools.
+The WebAssembly module (`web/`) has a few of these the C interface lacks,
+drawing options among them; see `web/README.md`.
 
 For batch work on files, call the command line (`zchem ... --threads 0`) from
 Python with `subprocess` or use the Zig API. The header documents every C

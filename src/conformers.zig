@@ -405,6 +405,9 @@ pub const SetReader = struct {
     allocator: Allocator,
     reader: sdf.Reader,
     pending: ?sdf.Record = null,
+    /// A record after the first of a set that could not be read: it ends
+    /// the set, and the next call returns it.
+    pending_error: ?sdf.Reader.Error = null,
 
     pub fn init(allocator: Allocator, input: *Io.Reader) SetReader {
         return .{ .allocator = allocator, .reader = sdf.Reader.init(allocator, input, .{ .remove_hs = false }) };
@@ -416,6 +419,10 @@ pub const SetReader = struct {
     }
 
     fn take(self: *SetReader) sdf.Reader.Error!?sdf.Record {
+        if (self.pending_error) |err| {
+            self.pending_error = null;
+            return err;
+        }
         if (self.pending) |p| {
             self.pending = null;
             return p;
@@ -434,7 +441,9 @@ pub const SetReader = struct {
 
     /// The next set, or null at the end of the file. A record that cannot
     /// be read is an error (the reader continues with the one after it on
-    /// the next call).
+    /// the next call); one inside a set ends the set there, and the call
+    /// after the one that returns the set returns the error
+    /// (`reader.record_no` is then that record's number).
     pub fn next(self: *SetReader) (Error || sdf.Reader.Error)!?Named {
         var first = (try self.take()) orelse return null;
         defer first.deinit();
@@ -445,7 +454,8 @@ pub const SetReader = struct {
             for (list.items) |c| gpa.free(c.coords);
             list.deinit(gpa);
         }
-        try list.append(gpa, .{ .coords = try gpa.dupe(Coord, coords0), .energy = energyOf(&first), .converged = true, .round = 0 });
+        try list.ensureUnusedCapacity(gpa, 1);
+        list.appendAssumeCapacity(.{ .coords = try gpa.dupe(Coord, coords0), .energy = energyOf(&first), .converged = true, .round = 0 });
         var mol = try first.mol.clone(gpa);
         errdefer mol.deinit();
         mol.clearCoords();
@@ -455,7 +465,10 @@ pub const SetReader = struct {
         while (true) {
             var record = (self.reader.next() catch |err| switch (err) {
                 error.OutOfMemory, error.ReadFailed, error.StreamTooLong => return err,
-                else => continue,
+                else => {
+                    self.pending_error = err;
+                    break;
+                },
             }) orelse break;
             if (!sameTopology(&mol, &record.mol) or record.mol.coords == null) {
                 self.pending = record;
@@ -641,6 +654,9 @@ pub fn dihedralDeg(pos: []const f64, atoms: [4]AtomIdx) f64 {
 
 pub const ScanError = Error || mol_transforms.Error || constraints.Error;
 
+/// The most points a torsion scan takes (`torsion-scan` refuses more).
+pub const max_scan_points = 100001;
+
 /// A relaxed scan of the dihedral `atoms` (bond `atoms[1]-atoms[2]` outside
 /// rings): for every angle from `from` to `to` in steps of `step`, the
 /// atoms beyond the bond are turned to the angle, a torsion constraint
@@ -648,6 +664,14 @@ pub const ScanError = Error || mol_transforms.Error || constraints.Error;
 /// field. `mol` needs 3D coordinates; it is not changed. The constraint is
 /// built at the input geometry, as RDKit does with `MMFFAddTorsionConstraint`.
 pub fn torsionScan(allocator: Allocator, mol: *const Mol, atoms: [4]AtomIdx, options: ScanOptions) ScanError!ScanResult {
+    for (0..4) |i| {
+        if (atoms[i] >= mol.numAtoms()) return error.BadAtom;
+        for (0..i) |j| if (atoms[i] == atoms[j]) return error.RepeatedAtoms;
+    }
+    if (!(options.step > 0 and std.math.isFinite(options.step) and std.math.isFinite(options.from) and
+        std.math.isFinite(options.to) and options.to >= options.from)) return error.BadValue;
+    const points = @floor((options.to - options.from) / options.step + 1e-9) + 1;
+    if (!(points <= max_scan_points)) return error.BadValue;
     var work = try mol.clone(allocator);
     defer work.deinit();
     if (work.coords == null) return error.NoCoordinates;
@@ -655,17 +679,27 @@ pub fn torsionScan(allocator: Allocator, mol: *const Mol, atoms: [4]AtomIdx, opt
     var field = try Field.init(allocator, &work, options.force_field);
     defer field.deinit();
 
-    const count: usize = @intFromFloat(@floor((options.to - options.from) / options.step + 1e-9) + 1);
+    const count: usize = @intFromFloat(points);
+    const angles = try allocator.alloc(f64, count);
+    errdefer allocator.free(angles);
+    const achieved = try allocator.alloc(f64, count);
+    errdefer allocator.free(achieved);
+    const energy_values = try allocator.alloc(f64, count);
+    errdefer allocator.free(energy_values);
+    const converged = try allocator.alloc(bool, count);
+    errdefer allocator.free(converged);
+    const coords = try allocator.alloc(Coord, count * n);
+    errdefer allocator.free(coords);
+    // The errdefers above free the arrays on failure.
     var result: ScanResult = .{
         .allocator = allocator,
         .n_atoms = n,
-        .angles = try allocator.alloc(f64, count),
-        .achieved = try allocator.alloc(f64, count),
-        .energies = try allocator.alloc(f64, count),
-        .converged = try allocator.alloc(bool, count),
-        .coords = try allocator.alloc(Coord, count * n),
+        .angles = angles,
+        .achieved = achieved,
+        .energies = energy_values,
+        .converged = converged,
+        .coords = coords,
     };
-    errdefer result.deinit();
 
     const start = try allocator.dupe(Coord, work.coords.?);
     defer allocator.free(start);
@@ -694,7 +728,7 @@ pub fn torsionScan(allocator: Allocator, mol: *const Mol, atoms: [4]AtomIdx, opt
         result.angles[p] = angle;
         result.achieved[p] = dihedralDeg(pos, atoms);
         result.energies[p] = field.energyWithoutConstraints(pos);
-        result.converged[p] = r.status != .max_iterations;
+        result.converged[p] = r.converged();
         @memcpy(result.coords[p * n ..][0..n], work.coords.?);
     }
     return result;
@@ -794,7 +828,7 @@ pub fn rotorSearchFrom(allocator: Allocator, mol: *const Mol, options: RotorSear
         const coords = try allocator.alloc(Coord, n);
         errdefer allocator.free(coords);
         unflatten(coords, pos);
-        try found.append(allocator, .{ .coords = coords, .energy = e, .converged = r.status != .max_iterations, .round = round });
+        try found.append(allocator, .{ .coords = coords, .energy = e, .converged = r.converged(), .round = round });
         round += 1;
     }
 
@@ -925,7 +959,7 @@ pub fn refine(allocator: Allocator, set: *ConformerSet, options: RefineOptions) 
         });
         unflatten(c.coords, pos);
         c.energy = field.energy(pos);
-        c.converged = r.status != .max_iterations;
+        c.converged = r.converged();
     }
     if (options.sort) sortByEnergy(set);
 }
@@ -1011,6 +1045,9 @@ test "a torsion scan reaches its angles and a rotor search finds minima" {
         if (a == 0.0) eclipsed = e;
     }
     try testing.expect(anti < eclipsed - 1.0);
+    try testing.expectError(error.RepeatedAtoms, torsionScan(gpa, &conf, .{ 3, 0, 1, 0 }, .{}));
+    try testing.expectError(error.BadAtom, torsionScan(gpa, &conf, .{ 0, 1, 2, 99 }, .{}));
+    try testing.expectError(error.BadValue, torsionScan(gpa, &conf, .{ 0, 1, 2, 3 }, .{ .from = std.math.nan(f64) }));
 
     var set = try rotorSearchFrom(gpa, &conf, .{ .prune_rms = 0.2 });
     defer set.deinit();
@@ -1058,6 +1095,40 @@ test "SD files round trip with energies" {
     for (set.conformers, named.set.conformers) |a, b| {
         try testing.expectApproxEqAbs(a.energy.?, b.energy.?, 1e-5);
     }
+    try testing.expect((try reader.next()) == null);
+}
+
+test "an unreadable record inside a set ends it and is reported" {
+    const gpa = testing.allocator;
+    var m = try root.parseSmiles(gpa, "CCO", .{});
+    defer m.deinit();
+    var set = try embed.embedMultiple(gpa, &m, .{}, .{ .num_conformers = 3 });
+    defer set.deinit();
+    try testing.expectEqual(@as(usize, 3), set.conformers.len);
+    var buffer: Io.Writer.Allocating = .init(gpa);
+    defer buffer.deinit();
+    try writeSdf(gpa, &buffer.writer, &set, .{ .name = "ethanol" });
+    // Record 2 of 3 replaced by one the reader rejects.
+    const text = buffer.written();
+    const end1 = (std.mem.indexOf(u8, text, "$$$$\n") orelse return error.TestUnexpectedResult) + 5;
+    const end2 = (std.mem.indexOfPos(u8, text, end1, "$$$$\n") orelse return error.TestUnexpectedResult) + 5;
+    const bad = try std.mem.concat(gpa, u8, &.{ text[0..end1], "garbage\n\n\nnot a counts line\nM  END\n$$$$\n", text[end2..] });
+    defer gpa.free(bad);
+    var input: Io.Reader = .fixed(bad);
+    var reader = SetReader.init(gpa, &input);
+    defer reader.deinit();
+    var first = (try reader.next()).?;
+    defer first.deinit();
+    try testing.expectEqual(@as(usize, 1), first.set.conformers.len);
+    if (reader.next()) |result| {
+        var r = result;
+        if (r) |*n| n.deinit();
+        return error.TestUnexpectedResult;
+    } else |_| {}
+    try testing.expectEqual(@as(usize, 2), reader.reader.record_no);
+    var rest = (try reader.next()).?;
+    defer rest.deinit();
+    try testing.expectEqual(@as(usize, 1), rest.set.conformers.len);
     try testing.expect((try reader.next()) == null);
 }
 

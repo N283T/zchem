@@ -1037,9 +1037,10 @@ toolkits differ:
   after them are read) and the others end the block. `LN:`, `m:` and `Sg:n`
   are read for enumeration and conversion by
   `mol_enumerator.rawFromCxsmiles` and `parseSmilesWithFeatures` (see
-  "Building, joining and enumerating"). Atom labels and values (`$...$`,
-  `$_AV:`) are skipped: a `Mol` has no per-atom text. RDKit turns some
-  labels into query atoms or R-group numbers.
+  "Building, joining and enumerating"). Atom labels (`$...$`) are read
+  into `Mol.atom_labels` and written back by `canon --cx`; they take no
+  part in canonical ranking. Atom values (`$_AV:`) are skipped. RDKit
+  turns some labels into query atoms or R-group numbers.
 - **Ring double bonds** `c:`, `t:` and `ctu:` are read past and ignored,
   the `/` and `\` of the SMILES decide. RDKit does not apply them either in
   the cases tested (`C1CCCCCC=CCCC1 |t:7|` loses the mark there too).
@@ -1257,6 +1258,23 @@ when it draws a molecule in which it was unspecified, since it does not
 regard it as a stereo bond. zchem reads the drawn geometry as given when a
 second such bond across the ring makes the pair a real cis/trans
 relationship (1,4-cyclohexanedione dihydrazones, quinone methides).
+
+The converse happens when RDKit flags one bond of such a pair "either" and
+writes the other plain. IG5 (a 19-nor vitamin D with a 2-alkylidene A ring,
+`...C=C3C[C@H](C(=CCCO)[C@@H](C3)O)O`) has an exocyclic double bond at C2
+and one at C5; the two ring paths between them differ only by the
+configurations of C1 and C3, which a twofold axis through C2 and C5 maps
+onto each other, so each bond alone has no configuration and only the pair
+has (zchem keeps `C/C=C1/C[C@@H](O)/C(=C/CCO)[C@H](O)C1` and its `/C(=C\`
+isomer apart, and drops a mark on one bond of the two). The SMILES leaves
+both unspecified; RDKit regards only the C2 bond as a stereo bond and writes
+it "either" in its 3D block, the C5 bond plain. zchem reads the block with
+the C2 bond unknown, so it drops the geometry of the C5 bond as well and
+writes that bond "either" too. InChI given RDKit's block reads the C5
+bond's geometry (`/b23-15-`), given zchem's block or the SMILES it reports
+it unknown (`/b23-15?`). This is the one 3D `write_inchi` entry of
+`scripts/compare_molfile.py` (and one of its 3D `read_inchi` entries);
+RDKit's own round trip of its block keeps `23-15-`.
 
 ### Molfile: smaller points
 
@@ -2052,6 +2070,14 @@ structure of 4 products of the kind described above.
   count-identical. Morgan and RDKit path fingerprints of templates are
   not: zchem has no bond type for RDKit's `UNSPECIFIED` (`~`, `@`), and the
   path fingerprint does not treat query atoms and bonds as RDKit does.
+- **Structural fingerprint sizes.** Each part is folded at its own size
+  (reactants and products half of what is left after the agents' share),
+  and with atom pairs and torsions every part needs at least 5 bits for
+  count simulation. RDKit raises in the middle of a reaction whose part is
+  too small; zchem checks every part before it starts (`zchem rxn fp`
+  names the smallest size that works). Without agents (`--no-agents`,
+  `include_agents = false`) an odd size leaves one bit for the agents:
+  RDKit fingerprints the agents into it anyway, zchem leaves it empty.
 - **Enumeration.** `EvenSamplePairsStrategy` is not implemented. The other
   strategies use RDKit's generator and agree step by step.
 - **Molfile query features** read: atom lists, `A`, `Q`, `X`, `M` (and the
@@ -2360,8 +2386,11 @@ finish, the sizes agree except in these points (`scripts/compare_mcs.py`):
   is the same in every molecule. RDKit's answer then has ring bonds that
   close no ring of the substructure: one bond hanging off a closed ring, or
   a whole open stretch of a macrocycle (two macrocyclic lactams sharing 29
-  atoms by RDKit's count, an anisole of 8 atoms by zchem's). On 2,471 cases
-  of CCD molecules this happens in 4.
+  atoms by RDKit's count, an anisole of 8 atoms by zchem's). On 2,467 cases
+  of CCD molecules this happens in 6 (5 a ring bond hanging off a closed
+  ring, one the open stretch of an ansamycin macrocycle). In 5 more RDKit
+  finds no bond at all where zchem's answer is a single chain bond from a
+  ring atom (and reports one atom, or nothing, as below).
 - **Single atom.** When no bond is shared, RDKit reports one atom found in
   all molecules. With `completeRingsOnly` it wants a chain atom, but tests
   only the first atom of each other molecule that matches, so a ring
@@ -2431,7 +2460,8 @@ RDKit 2026.09.2 first). Every pattern parses.
   RDKit's generator, so the same seed gives the same first pick; this was
   checked with five seeds and with given first picks. RDKit's negative seed
   ("seed from the system") does not exist: the seed is a `u32` and defaults
-  to 0, which keeps the library deterministic.
+  to 0, which keeps the library deterministic. Asked for no picks (and given
+  no first picks), zchem returns none; RDKit returns its random first pick.
 - `PickOptions.threshold` is RDKit's `LazyPickWithThreshold` without the
   returned final threshold.
 - Butina follows `ClusterData` (distance data): neighbours are items with
@@ -2637,23 +2667,27 @@ S, Cl, Br, I; 96 more cannot be embedded) gives, by InChI against the
 embedded molecule:
 
 ```
-format           n   fail   diff  diff_const  resonance  diff_stereo
-xyz           3904      0     34          18         16           16
-xyz_rdkit     3904    154    166         154        151           12
-pdb           3904      0     11           1          1           10
-pdb_conect    3904      1     24          14          1           10
-pdb_bare      3904      1     26          16          1           10
-mol2          3904      1     11           1          1           10
-mol2_ob       3904      1     11           1          1           10
-xyz cross: z_right 301, rd_right 15, both_wrong 19; self 1
+format           n   fail   diff  diff_const  resonance  diff_stereo  cage
+xyz           3904      0     40          18         16           22    14
+xyz_rdkit     3904    154    166         154        151           12     0
+pdb           3904      0     17           1          1           16    14
+pdb_conect    3904      1     30          14          1           16    14
+pdb_bare      3904      1     32          16          1           16    14
+mol2          3904      1     17           1          1           16    14
+mol2_ob       3904      1     17           1          1           16    14
+xyz cross: z_right 300, rd_right 20 (cage 13), both_wrong 20 (cage 1); self 1
 ```
 
-- `diff_stereo` 10 in every format: cage bridgeheads (adamantanes,
-  bicyclo[2.2.2]octanes) and a nitrogen mark, as for any reading from 3D
-  (see the cage atoms under known gaps), a vitamin D triene and a spiro
-  borate. The six more for XYZ are double bonds of a neutral
+- `diff_stereo` 16 in every format, 14 of them `cage`: bridgeheads of
+  achiral cages (adamantanes, bicyclo[2.2.2]octanes, an
+  8-oxa-3-azabicyclo[3.2.1]octane), which RDKit reads from the geometry
+  and zchem drops ("Cage bridgeheads"; one of them also has a nitrogen
+  mark RDKit does not read from 3D). The other two are a vitamin D triene
+  and a spiro borate. The six more for XYZ are double bonds of a neutral
   resonance form (a thiazolium ylide written as a carbanion, a cyanine)
-  whose geometry then gives them E/Z.
+  whose geometry then gives them E/Z. (The run before zchem dropped the
+  marks of achiral cages had `diff_stereo` 10, `diff` 6 lower, `rd_right`
+  15 and `z_right` 301: the extra entries are this class.)
 - `resonance`: another resonance form of the same species (same atoms,
   hydrogens and net charge): protonated cytosines and imidazoles with the
   charge on another nitrogen, quinoid iminium phenolates written by the
@@ -2677,9 +2711,9 @@ xyz cross: z_right 301, rd_right 15, both_wrong 19; self 1
   squaramides) taken for a bond leaves an atom with no valid valence. Of
   its 166 differences, 151 are charges placed elsewhere, nearly all a
   thiophene or thiazole sulfur made a cation next to a carboxylate or
-  amide oxygen made an anion. zchem is right and RDKit wrong on 301
-  molecules, the reverse on 15 (the cage, resonance and perchlorate cases
-  above).
+  amide oxygen made an anion. zchem is right and RDKit wrong on 300
+  molecules, the reverse on 20: 13 cage bridgehead cases, and the
+  resonance, perchlorate, vitamin D and borate cases above.
 
 ### Fragmentation and stereoisomers
 
@@ -2947,6 +2981,13 @@ named by its side chain.
 - Labels are numbered in the order of zchem's canonical SMILES of the side
   chains (RDKit: its own canonical order), so `[*:1]` and `[*:2]` can be
   swapped, on core and side chains alike.
+- Dummy atoms of the input (`[*:2]C`, an R-group fragment) keep their map
+  numbers, and the cut labels are numbered from one above the largest of
+  them: `[*:2]C` gives `C[*:3].[*:2][*:3]`. RDKit renumbers every mapped
+  dummy as if it were a cut point, so input and cut labels collide
+  (`[*:1]C` gives `C[*:1].[*:1][*:1]`, `[*:2]C` gives `C[*:2].[*:1][*:2]`),
+  and it raises `map::at` on `[*:5]CC(C[*:6])c1ccccc1`. Molecules without
+  mapped dummies are numbered as before.
 - The remaining differences are stereo marks on phosphorus and sulfur
   (`stereo`): marks RDKit writes on tetrahedral P and S of phosphates and
   sulfinic acids, which the two toolkits read back differently.
@@ -3463,14 +3504,21 @@ of the OpenEye CCD set with at most 40 heavy atoms, ETKDG geometries).
 
 - Constraints (`forcefield/constraints.zig`) are ports of RDKit's
   `ForceField` distance, angle, torsion and position constraints and fixed
-  points, with RDKit's energies and gradients. On 60 molecules for each of
-  five constraint types and both force fields the energy at the input
+  points, with RDKit's energies and gradients. On 100 molecules (99 for
+  torsions) for each of five constraint types and both force fields the energy at the input
   coordinates agrees to 5e-7 kcal/mol and at zchem's minimized coordinates
   (rounded to 4 decimals by the Molfile) to 1e-4 for distances, positions
   and fixed atoms and 1e-2 for angles and torsions, except where a
   constraint forces atoms into
   a clash (UFF van der Waals terms of 10^3 to 10^11 kcal/mol, where 4
-  decimals of the coordinates change the energy). Constrained quantities
+  decimals of the coordinates change the energy), and where a torsion
+  constraint ends with one of its angles at 180 degrees: 8MS (an MMFF
+  torsion H-C-C-N turned from 65 to -174.6 degrees) ends with the H-C-C
+  angle at 179.98 degrees, where the dihedral is degenerate; zchem's own
+  coordinates have the target torsion, but on the 4-decimal coordinates of
+  the SD file RDKit measures -176.6 degrees, 2 degrees off, and with the
+  force constant 100 its constraint term adds about 400 kcal/mol: a
+  rounding artefact of the file, not a difference of the field). Constrained quantities
   after minimization agree with RDKit's. Where the constraint asks for what
   the molecule cannot do (a ring torsion turned by 120 degrees, a
   bonded atom pair pulled 0.6 A) the two minimizers end in different
@@ -3481,16 +3529,17 @@ of the OpenEye CCD set with at most 40 heavy atoms, ETKDG geometries).
   not the same minimum from an unminimized start: of 560 molecules, 6 to
   10% end in a lower and 4 to 8% in a higher minimum (the gradient
   threshold is the same). It takes about three times the iterations and
-  1.2 to 1.6 times the time of dense BFGS up to 150 atoms, where the force
+  1.2 to 2.5 times the time of dense BFGS up to 150 atoms (median ratios
+  1.8 to 2.6 in the last run, on a shared machine), where the force
   field costs more than the inverse Hessian; it is there for memory (linear
   in the number of coordinates), and dense BFGS stays the default.
 - Torsion scans (`conformers.torsionScan`, `zchem torsion-scan`) follow
   the scan one writes with RDKit: turn the dihedral
   (`SetDihedralDeg`), add `MMFFAddTorsionConstraint(a, a, 100)`, minimize
-  from the previous point. 99 of 105 scans (butane, biphenyl, 1,2-dichloroethane,
+  from the previous point. 102 of 105 scans (butane, biphenyl, 1,2-dichloroethane,
   an ester, benzamide and 100 random rotatable bonds, 37 points) agree with
   RDKit's profile to 0.1 kcal/mol (median of the largest difference 0.0000,
-  90th percentile 0.0001); the other six land in a different basin at one
+  90th percentile 0.0000); the other three land in a different basin at one
   point (up to 12 kcal/mol) and stay there, as scans started from
   the previous point do.
 - RMSD matrices equal `GetBestRMS` (heavy atoms, symmetry,
@@ -3772,7 +3821,10 @@ the OpenEye CCD set.
   has `--bond-atoms`. Paths and subgraphs longer than 8 and 16 bonds are not
   enumerated. Zero-order and dative bonds weigh 1 in the bond-order matrix.
 - Symmetry classes (`CanonicalRankAtoms(breakTies=False)`) give the same
-  partition on all 47,624 molecules. Automorphisms are found by the
+  partition on all 47,624 molecules, except those with marks on the
+  bridgeheads of an achiral cage, which zchem drops ("Cage bridgeheads"):
+  there zchem's partition is RDKit's of the molecule without them (19 of
+  the 8,000 of the default sample, the script's `cage` column). Automorphisms are found by the
   substructure matcher with the molecule as the query, like
   `GetSubstructMatches(m, m, uniquify=False)`, so their counts equal RDKit's
   (two molecules reach the cap of 5,000) and, as there, they ignore stereo
@@ -4029,6 +4081,26 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   each takes 300 MB at radius 8 and 1.1 GB at radius 10, and twice as much
   with every round until the environments meet. RDKit keeps a bit per bond
   for every atom, and for every environment, whatever the size.
+- **Marvin multiple groups** (`MultipleSgroup`, whose `title` is the number
+  of copies) may expand a molecule to at most 10,000 atoms
+  (`mrv_sgroup.max_multiple_atoms`); a larger count is an error ("MultipleSgroup
+  expands the molecule to more than 10000 atoms"). Each copy is inserted
+  into the atom lists after the previous one, as RDKit does, which takes
+  quadratic time: without a bound a title of 10^8 in a file of a few hundred
+  bytes runs until memory is gone. RDKit has no such limit.
+- **Enumeration** (`mol_enumerator`, `zchem enumerate`) refuses a
+  molecule description of which one product would have more than 10,000
+  atoms (`max_atoms`), checked before it is built: a repeat unit with the
+  count `1000000` or a link node repeated 5,000 times. A repeat count too
+  large for a 64-bit number is read as the largest one, so the limit
+  decides. RDKit builds whatever the counts say (and wraps such a count
+  around).
+- **PDB output** (`pdb.write`, `zchem convert --out pdb`) refuses a
+  molecule of more than 99,999 atoms (`max_atoms`, what the 5-column serial
+  numbers can count) or with a coordinate outside -999.999 to 9999.999
+  after rounding (the 8 columns of `x`, `y`, `z`): such a record is
+  reported and left out, and nothing of it is written. RDKit does not
+  check, and numbers that need more columns shift the ones after them.
 
 
 ### Chemical features, drug-likeness rules and the SA score
@@ -4701,6 +4773,12 @@ Differences and remarks:
   so its canonical text often names other atoms than it should and RDKit
   cannot read it back. The comparison writes with `canonical=False`.
   RDKit's writer has no `m:` field; the script adds it.
+- The features are checked whichever reader made them: a link node with
+  `min < 1` or `max < min` is an error (RDKit: "bad counts in LINKNODE";
+  the CXSMILES reader used to give a product without the atom, or overflow
+  for `LN:1:3.1`), an `Sg:` field whose head and tail crossing bonds are
+  the same bond is an error (RDKit fails a self-bond precondition), and so
+  is a product of more than 10,000 atoms (see "Limits on large input").
 - Without crossing bonds in an `Sg:` field, the bonds leaving the first
   and the last atom of the list are the head and tail (RDKit's
   `setupUnmarkedPolymerSGroup`). Writing the fields back is not

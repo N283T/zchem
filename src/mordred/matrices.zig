@@ -107,7 +107,7 @@ pub const adjacency_matrix: Family = .{ .name = "AdjacencyMatrix", .names = meth
 fn adjacency(ctx: *Context, out: []Value) Error!void {
     if (fragmentsMissing(ctx, out)) return;
     const g = &(try ctx.view(false, false)).graph;
-    const n = g.n;
+    const n: usize = g.n;
     const m = try ctx.allocator.alloc(f64, n * n);
     @memset(m, 0);
     for (g.bonds) |b| {
@@ -228,7 +228,7 @@ fn detour(ctx: *Context, out: []Value) Error!void {
     if (fragmentsMissing(ctx, out)) return;
     const allocator = ctx.allocator;
     const g = &(try ctx.view(false, false)).graph;
-    const n = g.n;
+    const n: usize = g.n;
     const bond_block = try allocator.alloc(u32, g.bonds.len);
     const n_blocks = try blocks(allocator, g, bond_block);
     // Atoms of each block.
@@ -310,7 +310,7 @@ fn barysz(ctx: *Context, out: []Value) Error!void {
     if (fragmentsMissing(ctx, out)) return;
     const allocator = ctx.allocator;
     const g = &(try ctx.view(false, false)).graph;
-    const n = g.n;
+    const n: usize = g.n;
     const m = try allocator.alloc(f64, n * n);
     for (barysz_props, 0..) |p, pi| {
         const slot = out[pi * 13 ..][0..13];
@@ -390,7 +390,7 @@ fn bcutCompute(ctx: *Context, out: []Value) Error!void {
     if (fragmentsMissing(ctx, out)) return;
     const allocator = ctx.allocator;
     const g = &(try ctx.view(false, false)).graph;
-    const n = g.n;
+    const n: usize = g.n;
     const burden = try allocator.alloc(f64, n * n);
     @memset(burden, 0.001);
     for (g.bonds) |b| {

@@ -92,7 +92,8 @@ const Line = struct { smiles: []const u8, name: []const u8 };
 fn splitLine(raw: []const u8) ?Line {
     const line = std.mem.trim(u8, raw, " \t\r");
     if (line.len == 0 or line[0] == '#') return null;
-    const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+    // The SMILES with its CXSMILES block, as every line command reads it.
+    const end = @import("cli_dataset_util.zig").moleculeEnd(line);
     return .{ .smiles = line[0..end], .name = std.mem.trim(u8, line[end..], " \t") };
 }
 
@@ -115,7 +116,7 @@ fn forEachMolecule(init: std.process.Init, a: *Args, path: ?[]const u8, sd: bool
         var file: Io.File = .stdin();
         var close_file = false;
         if (path) |p| if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
+            file = @import("cli_common.zig").openInput(io, p) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
             close_file = true;
         };
         defer if (close_file) file.close(io);
@@ -139,7 +140,7 @@ fn forEachMolecule(init: std.process.Init, a: *Args, path: ?[]const u8, sd: bool
             number += 1;
             handler.molecule(&record.mol, record.name, number) catch |err| {
                 failures.* += 1;
-                try a.stderr.print("molecule {d}: {t}\n", .{ number, err });
+                try a.stderr.print("record {d}: {t}\n", .{ number, err });
             };
         }
         return;
@@ -155,20 +156,24 @@ fn forEachMolecule(init: std.process.Init, a: *Args, path: ?[]const u8, sd: bool
         break :blk try reader.interface.allocRemaining(gpa, .unlimited);
     };
     defer gpa.free(text);
+    // `number` counts the molecules (the name of one without a name),
+    // `line_no` the lines of the file (for messages).
     var number: usize = 0;
+    var line_no: usize = 0;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
+        line_no += 1;
         const line = splitLine(raw) orelse continue;
         number += 1;
         var mol = zchem.parseSmiles(gpa, line.smiles, .{ .smiles_dialect = dialect }) catch |err| {
             failures.* += 1;
-            try a.stderr.print("molecule {d}: {t}: {s}\n", .{ number, err, line.smiles });
+            try a.stderr.print("line {d}: {t}: {s}\n", .{ line_no, err, line.smiles });
             continue;
         };
         defer mol.deinit();
         handler.molecule(&mol, line.name, number) catch |err| {
             failures.* += 1;
-            try a.stderr.print("molecule {d}: {t}: {s}\n", .{ number, err, line.smiles });
+            try a.stderr.print("line {d}: {t}: {s}\n", .{ line_no, err, line.smiles });
         };
     }
 }

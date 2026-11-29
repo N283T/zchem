@@ -218,7 +218,7 @@ fn gravitationalIndex(ctx: *Context, out: []Value) Error!void {
     // GRAV, GRAVH, GRAVp, GRAVHp: heavy atoms or all, pairs or bonds.
     for ([_]bool{ false, true, false, true }, [_]bool{ false, false, true, true }, out) |explicit_h, pair, *o| {
         const m = geom.mol(explicit_h);
-        const n = m.numAtoms();
+        const n: usize = m.numAtoms();
         const d = try geom.distances(ctx.allocator, explicit_h);
         const w = try masses(ctx, explicit_h);
         // mordred divides the whole matrix, so two atoms at the same place
@@ -271,7 +271,7 @@ fn morseCompute(ctx: *Context, out: []Value) Error!void {
     const geom = geometryOrMissing(ctx, out) orelse return;
     const allocator = ctx.allocator;
     const m = geom.mol(true);
-    const n = m.numAtoms();
+    const n: usize = m.numAtoms();
     if (n <= 1) {
         @memset(out, .{ .missing = .undefined });
         return;

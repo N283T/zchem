@@ -31,6 +31,11 @@ const hashCombine = fingerprint.hashCombine;
 /// Longest subgraph `Options.max_path` may ask for.
 pub const max_path_limit = 16;
 
+/// The largest `bits_per_feature` the command line accepts: each bit is a
+/// random draw per subgraph, so a huge value only costs time (RDKit sets
+/// no limit).
+pub const max_bits_per_feature = 1024;
+
 pub const Options = struct {
     /// Smallest and largest subgraph, in bonds. RDKit's defaults.
     min_path: u32 = 1,
@@ -52,6 +57,29 @@ pub const Options = struct {
 
 /// RDKit's default size.
 pub const default_size = 2048;
+
+/// The errors of the functions that take user `Options`: allocation, or
+/// options `validate` rejects.
+pub const Error = Allocator.Error || error{InvalidOptions} || fingerprint.SizeError;
+
+/// For a caller whose options and size are constants (or passed `validate`
+/// and `fingerprint.validFoldSize`): only
+/// running out of memory remains, `catch |e| return fp_rdkit.validOnly(e)`.
+pub fn validOnly(err: Error) Allocator.Error {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidOptions, error.InvalidFingerprintSize => unreachable,
+    };
+}
+
+/// Rejects options the enumeration cannot run with: `min_path` must be at
+/// least 1 and at most `max_path`, `max_path` at most `max_path_limit`, and
+/// `bits_per_feature` at least 1.
+pub fn validate(options: Options) error{InvalidOptions}!void {
+    if (options.min_path < 1 or options.min_path > options.max_path or
+        options.max_path > max_path_limit or options.bits_per_feature < 1)
+        return error.InvalidOptions;
+}
 
 /// The generator RDKit seeds with each subgraph hash: a Mersenne twister
 /// with the tempering of MT19937 but a state of four words, so that seeding
@@ -336,7 +364,7 @@ fn enumerate(allocator: Allocator, mol: *const Mol, options: Options, sink: anyt
 /// `options.min_path` to `options.max_path` bonds (RDKit
 /// `findAllSubgraphsOfLengthsMtoN`); without `options.use_hs` bonds to
 /// hydrogen atoms are left out. `bonds` is only valid during the call.
-/// The other options are ignored.
+/// The other options are ignored. The options must pass `validate`.
 pub fn forEachSubgraph(allocator: Allocator, mol: *const Mol, options: Options, visitor: anytype) Allocator.Error!void {
     const Adapter = struct {
         inner: @TypeOf(visitor),
@@ -390,14 +418,19 @@ const CountSink = struct {
 /// Computes the fingerprint of the sanitized molecule folded into `n_bits`
 /// bits (RDKit `RDKFingerprint(mol, fpSize=n_bits)`). `words` must hold
 /// `fingerprint.wordCount(n_bits)` words and is overwritten.
-pub fn bits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize, words: []u64) Allocator.Error!void {
-    std.debug.assert(n_bits > 0 and words.len == fingerprint.wordCount(n_bits));
+/// `error.InvalidFingerprintSize` when `n_bits` is 0 or too small for
+/// count simulation (`fingerprint.validFoldSize`), `error.InvalidOptions`
+/// for path lengths `validate` rejects.
+pub fn bits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize, words: []u64) Error!void {
+    try validate(options);
+    if (!fingerprint.validFoldSize(n_bits, options.count_bounds)) return error.InvalidFingerprintSize;
+    std.debug.assert(words.len == fingerprint.wordCount(n_bits));
     @memset(words, 0);
     if (options.count_bounds) |bounds| {
         var sink: CodeSink = .{ .allocator = allocator };
         defer sink.list.deinit(allocator);
         try enumerate(allocator, mol, options, &sink);
-        fingerprint.foldCodes(sink.list.items, n_bits, bounds, words);
+        try fingerprint.foldCodes(sink.list.items, n_bits, bounds, words);
         return;
     }
     var sink: BitSink = .{ .words = words, .n_bits = n_bits };
@@ -426,7 +459,8 @@ const CodeSink = struct {
 /// `bit_paths` holds its bonds (ascending, RDKit lists them in the order it
 /// walked them), `atoms_per_bit` and `atom_to_bits` its atoms, and
 /// `atom_counts` counts a subgraph once per bit. `bit_info` stays empty.
-pub fn additionalOutput(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize) Allocator.Error!output.Output {
+pub fn additionalOutput(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize) Error!output.Output {
+    try validate(options);
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -488,7 +522,8 @@ const AtomBitSink = struct {
 /// every bit set by a subgraph that contains the atom. `words` holds
 /// `fingerprint.wordCount(n_bits)` words per atom, one atom after the other,
 /// and is overwritten.
-pub fn atomBits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize, words: []u64) Allocator.Error!void {
+pub fn atomBits(allocator: Allocator, mol: *const Mol, options: Options, n_bits: usize, words: []u64) Error!void {
+    try validate(options);
     const per_atom = fingerprint.wordCount(n_bits);
     std.debug.assert(n_bits > 0 and words.len == per_atom * mol.numAtoms());
     @memset(words, 0);
@@ -497,7 +532,7 @@ pub fn atomBits(allocator: Allocator, mol: *const Mol, options: Options, n_bits:
 }
 
 /// Fingerprint of a size fixed at compile time.
-pub fn bitVector(comptime n_bits: usize, allocator: Allocator, mol: *const Mol, options: Options) Allocator.Error!fingerprint.BitVector(n_bits) {
+pub fn bitVector(comptime n_bits: usize, allocator: Allocator, mol: *const Mol, options: Options) Error!fingerprint.BitVector(n_bits) {
     var out: fingerprint.BitVector(n_bits) = .{};
     try bits(allocator, mol, options, n_bits, &out.words);
     return out;
@@ -505,7 +540,8 @@ pub fn bitVector(comptime n_bits: usize, allocator: Allocator, mol: *const Mol, 
 
 /// Unfolded count fingerprint (RDKit `GetSparseCountFingerprint` of the
 /// RDKit fingerprint generator): how often each 32-bit code is produced.
-pub fn counts(allocator: Allocator, mol: *const Mol, options: Options) Allocator.Error!fingerprint.CountFingerprint {
+pub fn counts(allocator: Allocator, mol: *const Mol, options: Options) Error!fingerprint.CountFingerprint {
+    try validate(options);
     var sink: CountSink = .{ .allocator = allocator };
     defer sink.counts.deinit(allocator);
     try enumerate(allocator, mol, options, &sink);
@@ -553,6 +589,25 @@ test "bits agree with RDKit" {
     try expectBits("[Na+].[Cl-]", .{}, &.{});
     try expectBits("C", .{}, &.{});
     try expectBits("", .{}, &.{});
+}
+
+test "options the enumeration cannot run with are rejected" {
+    var m = try parseSmiles(testing.allocator, "CCN", .{});
+    defer m.deinit();
+    var words: [2]u64 = undefined;
+    const bad = [_]Options{
+        .{ .max_path = max_path_limit + 1 },
+        .{ .max_path = 0 },
+        .{ .min_path = 0 },
+        .{ .min_path = 3, .max_path = 2 },
+        .{ .bits_per_feature = 0 },
+    };
+    for (bad) |o| {
+        try testing.expectError(error.InvalidOptions, bits(testing.allocator, &m, o, 128, &words));
+        try testing.expectError(error.InvalidOptions, counts(testing.allocator, &m, o));
+        try testing.expectError(error.InvalidOptions, additionalOutput(testing.allocator, &m, o, 128));
+    }
+    try bits(testing.allocator, &m, .{ .max_path = max_path_limit }, 128, &words);
 }
 
 test "options" {
@@ -694,4 +749,18 @@ test "twister follows boost" {
         var rng = Twister.init(c.seed);
         for (c.draws) |expected| try testing.expectEqual(expected, rng.draw());
     }
+}
+
+test "count simulation needs more bits than count bounds" {
+    var m = try parseSmiles(testing.allocator, "CCO", .{});
+    defer m.deinit();
+    var words: [1]u64 = undefined;
+    const simulated: Options = .{ .count_bounds = &fingerprint.default_count_bounds };
+    for (1..5) |n| {
+        try testing.expectError(error.InvalidFingerprintSize, bits(testing.allocator, &m, simulated, n, &words));
+        try testing.expectError(error.InvalidFingerprintSize, additionalOutput(testing.allocator, &m, simulated, n));
+    }
+    try testing.expectError(error.InvalidFingerprintSize, bits(testing.allocator, &m, .{}, 0, words[0..0]));
+    try bits(testing.allocator, &m, simulated, 5, &words);
+    try bits(testing.allocator, &m, .{}, 1, &words);
 }

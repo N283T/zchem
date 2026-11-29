@@ -233,7 +233,10 @@ function blob(options) {
   const parts = [];
   for (const [key, value] of Object.entries(options)) {
     if (value === undefined || value === null || value === false) continue;
-    parts.push(key, value === true ? "1" : Array.isArray(value) ? value.join(",") : String(value));
+    const text = value === true ? "1" : Array.isArray(value) ? value.join(",") : String(value);
+    // A NUL would end the key or value early and shift the rest of the blob.
+    if (key.includes("\0") || text.includes("\0")) throw new ZchemError(`option ${key} cannot contain a NUL`);
+    parts.push(key, text);
   }
   return parts.length ? encoder.encode(parts.join("\0") + "\0") : new Uint8Array(0);
 }
@@ -807,7 +810,11 @@ export class Mol {
     return api().zchem_last_energy();
   }
 
-  /** `{converged, energy}`; the coordinates change in place. */
+  /**
+   * `{converged, energy}`; the coordinates change in place. `converged` is
+   * false when `maxIterations` were not enough (calling again goes on);
+   * throws when the minimization fails (no descent direction, a NaN energy).
+   */
   uffOptimize({ maxIterations = 200 } = {}) {
     const status = check(api().zchem_mol_uff_optimize(this._h(), maxIterations));
     return { converged: status === 0, energy: api().zchem_last_energy() };
@@ -819,7 +826,7 @@ export class Mol {
     return api().zchem_last_energy();
   }
 
-  /** `{converged, energy}`; the coordinates change in place. */
+  /** As `uffOptimize` with MMFF. */
   mmffOptimize({ variant = "mmff94", maxIterations = 200 } = {}) {
     const status = check(api().zchem_mol_mmff_optimize(this._h(), mmffVariant(variant), maxIterations));
     return { converged: status === 0, energy: api().zchem_last_energy() };
@@ -919,7 +926,11 @@ export class Mol {
     return withBytes(o, (p, n) => molsFromResult(api().zchem_mol_stereoisomers(this._h(), p, n)));
   }
 
-  /** Two to the number of stereo elements: an upper bound on the number of stereoisomers. */
+  /**
+   * Two to the number of stereo elements: an upper bound on the number of
+   * stereoisomers. From 64 elements on the count saturates at 2^64 - 1, which
+   * a JavaScript number shows as 18446744073709552000.
+   */
   stereoisomerCount({ onlyUnassigned = true } = {}) {
     const o = blob({ all_elements: !onlyUnassigned });
     return Number(withBytes(o, (p, n) => resultText(api().zchem_mol_stereoisomer_count(this._h(), p, n))));
@@ -1019,8 +1030,8 @@ export class Mol {
   // -- fingerprints (full build) ------------------------------------------------
 
   /**
-   * `radius` applies to Morgan and feature Morgan, `maxPath` to the RDKit
-   * fingerprint; MACCS keys are 167 bits. `chirality` hashes stereo in as
+   * `radius` applies to Morgan and feature Morgan, `maxPath` (1 to 16) to the
+   * RDKit fingerprint; MACCS keys are 167 bits. `chirality` hashes stereo in as
    * RDKit's includeChirality does.
    */
   fingerprint(kind = FingerprintType.MORGAN, { radius = 2, maxPath = 7, nBits = 2048, chirality = false } = {}) {

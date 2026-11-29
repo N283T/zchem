@@ -59,13 +59,25 @@ pub const ReadOptions = struct {
     /// Perceive aromaticity and stereo and fold hydrogen atoms into counts.
     /// Without it the molecule is the bare graph of the file.
     sanitize: bool = true,
+    /// A molecule that cannot be read (or sanitized) does not fail the
+    /// document: its entry has an empty molecule and `failure` set, and the
+    /// others are read. Without it the first such molecule is the error of
+    /// `parse`.
+    keep_failures: bool = false,
     diagnostic: ?*Diagnostic = null,
+};
+
+/// Why the molecule of an entry could not be read (`ReadOptions.keep_failures`).
+pub const Failure = struct {
+    err: anyerror,
+    message: []const u8 = "",
 };
 
 pub const Entry = struct {
     mol: Mol,
     /// The `name` of the molecule, if it has one.
     name: ?[]u8 = null,
+    failure: ?Failure = null,
 };
 
 pub const Document = struct {
@@ -172,7 +184,16 @@ pub fn parse(allocator: Allocator, text: []const u8, options: ReadOptions) (Pars
     const molecules = field(doc, "molecules") orelse return .{ .allocator = allocator, .entries = try entries.toOwnedSlice(allocator) };
     if (molecules != .array) return fail(options, null, "molecules is not an array");
     for (molecules.array.items, 0..) |mv, index| {
-        var entry = try readMolecule(allocator, mv, atom_defaults, bond_defaults, options, index);
+        var diag: Diagnostic = .{};
+        var mol_options = options;
+        if (options.keep_failures) mol_options.diagnostic = &diag;
+        var entry = readMolecule(allocator, mv, atom_defaults, bond_defaults, mol_options, index) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => if (options.keep_failures) blk: {
+                const name: ?[]u8 = if (field(mv, "name")) |nv| (if (nv == .string) try allocator.dupe(u8, nv.string) else null) else null;
+                break :blk Entry{ .mol = Mol.init(allocator), .name = name, .failure = .{ .err = err, .message = diag.message } };
+            } else return err,
+        };
         errdefer {
             entry.mol.deinit();
             if (entry.name) |n| allocator.free(n);
@@ -282,6 +303,8 @@ fn readMolecule(
             r1 = t;
         }
         if (m.bondBetween(bond.begin, @intCast(r0)) == null or m.bondBetween(bond.end, @intCast(r1)) == null) continue;
+        // A reference must be a neighbour other than the bond's other end.
+        if (r0 == bond.end or r1 == bond.begin) continue;
         bond.stereo = if (std.mem.eql(u8, stereo, "cis")) .cis else .trans;
         bond.stereo_atoms = .{ @intCast(r0), @intCast(r1) };
     }
@@ -307,7 +330,11 @@ fn readMolecule(
                 for (af.array.items) |x| {
                     const a = asInt(x) orelse return fail(options, index, "bad stereo group atom");
                     if (a < 0 or a >= n_atoms) return fail(options, index, "stereo group atom out of range");
-                    try members.append(allocator, @intCast(a));
+                    const atom: AtomIdx = @intCast(a);
+                    if (m.stereoGroupOf(atom) != null or std.mem.indexOfScalar(AtomIdx, members.items, atom) != null) {
+                        return fail(options, index, "atom in more than one stereo group");
+                    }
+                    try members.append(allocator, atom);
                 }
             }
             if (members.items.len == 0) continue;
@@ -341,6 +368,7 @@ fn readMolecule(
                     asFloat(items[1]) orelse return fail(options, index, "bad coordinate"),
                     if (dim == 3) (asFloat(items[2]) orelse return fail(options, index, "bad coordinate")) else 0,
                 };
+                for (c.*) |x| if (!std.math.isFinite(x)) return fail(options, index, "coordinate is not finite");
             }
             coords = out;
         }
@@ -744,4 +772,58 @@ test "atropisomer marks, in RDKit's convention" {
     const got = try root.writeSmiles(a, &doc.entries[0].mol, .{ .cx = true });
     defer a.free(got);
     try testing.expectEqualStrings(want, got);
+}
+
+test "a stereo group atom may be in one group only, once" {
+    // Audit: repeated or shared atoms reached the SD writer, which panicked.
+    const head =
+        \\{"commonchem":{"version":10},"defaults":{"atom":{"z":6,"impHs":0,"chg":0},"bond":{"bo":1}},
+        \\ "molecules":[{"atoms":[{"impHs":3},{"impHs":0,"stereo":"cw"},{"z":9},{"z":17},{"z":35}],
+        \\ "bonds":[{"atoms":[0,1]},{"atoms":[1,2]},{"atoms":[1,3]},{"atoms":[1,4]}],
+    ;
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.BadFormat, parse(testing.allocator, head ++
+        \\ "stereoGroups":[{"type":"or","id":1,"atoms":[1,1]}]}]}
+    , .{ .diagnostic = &diag }));
+    try testing.expectEqualStrings("atom in more than one stereo group", diag.message);
+    try testing.expectError(error.BadFormat, parse(testing.allocator, head ++
+        \\ "stereoGroups":[{"type":"or","id":1,"atoms":[1]},{"type":"and","id":1,"atoms":[1]}]}]}
+    , .{}));
+    var doc = try parse(testing.allocator, head ++
+        \\ "stereoGroups":[{"type":"or","id":1,"atoms":[1]}]}]}
+    , .{});
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 1), doc.entries[0].mol.stereo_groups.items.len);
+}
+
+test "a cis/trans reference that is the other end of the bond is ignored" {
+    const text =
+        \\{"commonchem":{"version":10},"defaults":{"atom":{"z":6,"impHs":0,"chg":0},"bond":{"bo":1}},
+        \\ "molecules":[{"atoms":[{"impHs":1},{"impHs":1},{"z":9},{"z":17}],
+        \\ "bonds":[{"atoms":[0,1],"bo":2,"stereo":"cis","stereoAtoms":[1,0]},{"atoms":[0,2]},{"atoms":[1,3]}]}]}
+    ;
+    var doc = try parse(testing.allocator, text, .{});
+    defer doc.deinit();
+    const root = @import("root.zig");
+    const s = try root.writeSmiles(testing.allocator, &doc.entries[0].mol, .{});
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("FC=CCl", s);
+}
+
+test "a molecule that fails is kept as a failure, the others are read" {
+    const text =
+        \\{"commonchem":{"version":10},"defaults":{"atom":{"z":6,"impHs":0,"chg":0},"bond":{"bo":1}},
+        \\ "molecules":[{"name":"ok","atoms":[{"impHs":4}],"bonds":[]},{"name":"bad","atoms":[{"impHs":5}],"bonds":[]},
+        \\ {"atoms":[{"z":"x"}],"bonds":[]},{"name":"ok2","atoms":[{"impHs":4}],"bonds":[]}]}
+    ;
+    try testing.expectError(error.InvalidValence, parse(testing.allocator, text, .{}));
+    var doc = try parse(testing.allocator, text, .{ .keep_failures = true });
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 4), doc.entries.len);
+    try testing.expect(doc.entries[0].failure == null);
+    try testing.expectEqual(error.InvalidValence, doc.entries[1].failure.?.err);
+    try testing.expectEqualStrings("bad", doc.entries[1].name.?);
+    try testing.expectEqual(error.BadFormat, doc.entries[2].failure.?.err);
+    try testing.expectEqualStrings("ok2", doc.entries[3].name.?);
+    try testing.expectEqual(@as(u32, 1), doc.entries[3].mol.numAtoms());
 }

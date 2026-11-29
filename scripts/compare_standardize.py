@@ -486,11 +486,17 @@ ORDER_DEPENDENT = {"uncharge_input", "reionize_input"}
 def fragment_key(smiles: str) -> str:
     """Canonical SMILES of the fragments of a `--fragments` line, one by one
     (so that reading them together cannot hide a fragment that was cut
-    wrongly), sorted."""
+    wrongly), sorted. With --cx the line is one CXSMILES (its block numbers
+    the atoms of all fragments), read whole and then split."""
+    if CX:
+        mol = Chem.MolFromSmiles(smiles)
+        if mol is None:
+            return "?"
+        return ".".join(sorted(key(f) for f in Chem.GetMolFrags(mol, asMols=True)))
     keys = []
     for part in smiles.split("."):
-        key, _ = canonical(part)
-        keys.append(key if key is not None else "?")
+        key_text, _ = canonical(part)
+        keys.append(key_text if key_text is not None else "?")
     return ".".join(sorted(keys))
 
 
@@ -850,10 +856,12 @@ def main() -> None:
         for i, zs in zip(kept, z_out):
             mol = mols[i]
             if name == "fragments":
-                r_written = ".".join(Chem.MolToSmiles(f) for f in Chem.GetMolFrags(mol, asMols=True))
+                r_frags = Chem.GetMolFrags(mol, asMols=True)
+                r_written = ".".join(Chem.MolToSmiles(f) for f in r_frags)
+                r_key = ".".join(sorted(key(f) for f in r_frags)) if CX else fragment_key(r_written)
                 if zs is None:
                     record("z_fail", i, None, r_written)
-                elif fragment_key(zs) != fragment_key(r_written):
+                elif fragment_key(zs) != r_key:
                     record("differ", i, zs, r_written)
                 stats["changed"] += "." in r_written
                 continue

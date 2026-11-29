@@ -34,6 +34,10 @@ reaction and reactant tuple:
     same           the multisets agree
     differ         they do not: must be 0
     stereo         they agree once stereo is left out: must be 0
+    cage           stereo, but zchem's products are RDKit's without the
+                   marks on the bridgeheads of an achiral cage, which zchem
+                   drops ("Cage bridgeheads" in docs/rdkit-differences.md;
+                   `compare_rdkit.cage_variants`)
     rd_rule        the difference is at stereo that RDKit sets by a rule
                    which depends on the order of atoms, and nowhere else:
                    a matched stereocentre that gains or loses a neighbour, a
@@ -104,6 +108,8 @@ from pathlib import Path
 from rdkit import Chem, RDLogger, rdBase
 from rdkit.Chem import AllChem
 from rdkit.Chem.MolStandardize import rdMolStandardize
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -464,6 +470,26 @@ def without_stereo(smiles: str) -> str:
     # Written and read again: a hydrogen atom that was only kept as a
     # stereo reference goes.
     return canonical(Chem.MolToSmiles(mol)) or smiles
+
+
+def cage_explains(rd_left: Counter, z_left: Counter) -> bool:
+    """Whether every product set zchem has and RDKit has not is one of
+    RDKit's with the marks on the bridgeheads of an achiral cage removed."""
+    if sum(rd_left.values()) != sum(z_left.values()):
+        return False
+    pool = []
+    for smi in rd_left.elements():
+        mol = Chem.MolFromSmiles(smi)
+        forms = {canonical(Chem.MolToSmiles(v)) for v in cage_variants(mol)} if mol is not None else set()
+        pool.append(forms)
+    for smi in z_left.elements():
+        for i, forms in enumerate(pool):
+            if smi in forms:
+                del pool[i]
+                break
+        else:
+            return False
+    return True
 
 
 def skeleton(smiles: str) -> str:
@@ -947,6 +973,8 @@ def compare_reactions(args, mols: list[Molecule], tmp: Path, out_dir: Path, stem
             kind = classify(sets, rd, z, differently)
             if kind in ("stereo", "differ"):
                 kind = rdkit_consistency(rxn, [mols[i].mol for i in pick], full, args.variants) or kind
+            if kind == "stereo" and cage_explains(rd - z, z - rd):
+                kind = "cage"
             counts[kind] += 1
             n_pairs += 1
             n_sets += sum(rd.values()) + both
@@ -964,6 +992,7 @@ def compare_reactions(args, mols: list[Molecule], tmp: Path, out_dir: Path, stem
         "same",
         "differ",
         "stereo",
+        "cage",
         "rd_rule",
         "rd_order",
         "rd_template",
@@ -987,7 +1016,7 @@ def compare_reactions(args, mols: list[Molecule], tmp: Path, out_dir: Path, stem
         "  ".join(f"{c}={counts[c]}" for c in columns) + (f"  z_error={counts['z_error']}" if counts["z_error"] else "")
     )
     if not args.brief:
-        explained = ("rd_unreadable", "rd_rule", "rd_order", "rd_template", "dialect", "self_kekule")
+        explained = ("rd_unreadable", "cage", "rd_rule", "rd_order", "rd_template", "dialect", "self_kekule")
         shown = [row for row in details if row[0] not in explained]
         for row in shown[: args.show]:
             print("  " + " | ".join(row))

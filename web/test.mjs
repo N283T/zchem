@@ -260,6 +260,18 @@ await test("toSvg: default, size, legend, highlight by SMARTS and by atoms", () 
   assert.notEqual(mol.toSvg({ background: "#ffffff", atomIndices: true }), plain);
   assert.notEqual(mol.toSvg({ elementColors: false }), plain);
   assert.throws(() => mol.toSvg({ highlight: "C(" }), /SMARTS/);
+  // Option texts cannot inject markup, sizes must be finite numbers, and a
+  // NUL cannot shift the option blob.
+  const bad = '"/><script>alert(1)</script><x a="';
+  for (const o of [{ background: bad }, { color: bad }, { highlightColor: bad, highlight: [0, 1] }, { color: bad, legend: "x" }]) {
+    const svg = mol.toSvg(o);
+    assert.ok(!svg.includes("<script"), JSON.stringify(o));
+    assert.ok(svg.includes("&lt;script&gt;"));
+  }
+  for (const o of [{ bondLength: "nan" }, { bondLength: Infinity, wavy: true }, { width: -5 }, { height: 1e300 }, { padding: -1e9 }, { width: "wide" }]) {
+    assert.throws(() => mol.toSvg(o), /option/, JSON.stringify(o));
+  }
+  assert.throws(() => mol.toSvg({ legend: "x\0width\0-5" }), /NUL/);
 });
 
 await test("descriptors: basic set and single values", () => {
@@ -337,6 +349,11 @@ await test("fingerprints, Tanimoto, Dice, subset, hex", () => {
   assert.throws(() => a.fingerprint(FingerprintType.MORGAN, { nBits: 0 }), ZchemError);
   assert.throws(() => a.fingerprint(99), /unknown fingerprint type/);
   assert.throws(() => a.fingerprint(FingerprintType.RDKIT, { maxPath: 0 }), /path length/);
+  assert.throws(() => a.fingerprint(FingerprintType.RDKIT, { maxPath: 17 }), /between 1 and 16/);
+  assert.throws(() => a.fingerprint(FingerprintType.ATOM_PAIR, { nBits: 4 }), /at least 5 bits/);
+  assert.throws(() => a.fingerprint(FingerprintType.TORSION, { nBits: 4 }), /at least 5 bits/);
+  assert.equal(a.fingerprint(FingerprintType.ATOM_PAIR, { nBits: 5 }).length, 5);
+  assert.ok(a.fingerprint(FingerprintType.RDKIT, { maxPath: 16 }).popcount() > 0);
   assert.throws(() => fa.bit(2048), RangeError);
 });
 
@@ -435,6 +452,9 @@ await test("embed (3D), uffEnergy, uffOptimize", () => {
   assert.equal(back.toSmiles(), mol.toSmiles());
   const again = own(mol.embed({ seed: 7 }));
   assert.equal(again.toMolblock(), block, "embedding is deterministic for a seed");
+  // A value that is not a number of the option's type fails the call.
+  assert.throws(() => mol.embed({ seed: -1 }), /invalid value for option seed/);
+  assert.throws(() => mol.embed({ conformers: 2.5 }), /invalid value for option conformers/);
   const raw = own(mol.embed({ optimize: false }));
   assert.ok(Number.isNaN(raw.energy));
   assert.ok(e.uffEnergy() > 0 || e.uffEnergy() <= 0);
@@ -443,6 +463,10 @@ await test("embed (3D), uffEnergy, uffOptimize", () => {
   assert.equal(typeof r.converged, "boolean");
   assert.throws(() => mol.uffEnergy(), /no 3D coordinates/);
   assert.throws(() => mol.uffOptimize(), /no 3D coordinates/);
+  // Atoms piled on one point: a failed minimization throws.
+  const piled = own(Mol.fromMolblock("\n  zchem             3D\n\n  3  2  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  1  0\n  2  3  1  0\nM  END\n"));
+  assert.throws(() => piled.uffOptimize(), /no descent direction/);
+  assert.throws(() => piled.mmffOptimize(), /MMFF optimization failed/);
   const chiral = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
   const c3 = own(chiral.embed({ conformers: 2 }));
   assert.equal(own(Mol.fromMolblock(c3.toMolblock())).toSmiles(), "C[C@H](N)C(=O)O");
@@ -674,6 +698,7 @@ await test("hashes, enumerations, encodings, R groups, MMPA, picking", () => {
   assert.notEqual(picks[0] < 3, picks[1] < 3, "the second pick is from the other family");
   assert.deepEqual(maxMinPick(fps, 3, { seed: 7 }), picks);
   assert.throws(() => maxMinPick(fps, 7), /cannot pick/);
+  assert.deepEqual(maxMinPick(fps, 0), []);
   const clusters = butinaCluster(fps, 0.8);
   assert.equal(clusters.length, 2);
   assert.deepEqual(clusters.map((c) => c.slice().sort()).sort((x, y) => x[0] - y[0]), [[0, 1, 2], [3, 4, 5]]);
@@ -738,7 +763,7 @@ await test("non-ASCII and large inputs", () => {
 // Comparison with the native CLI.
 
 function readCorpus() {
-  const candidates = [process.env.ZCHEM_CORPUS, path.join(root, "work/ccd_openeye.smi"), "/Users/nagaet/ghq/github.com/N283T/zchem/work/ccd_openeye.smi"];
+  const candidates = [process.env.ZCHEM_CORPUS, path.join(root, "work/ccd_openeye.smi")];
   for (const file of candidates) {
     if (file && existsSync(file)) return file;
   }

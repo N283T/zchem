@@ -116,7 +116,9 @@ fn intField(lines: *Lines, line: []const u8, start: usize, len: usize) ParseErro
 fn floatField(lines: *Lines, line: []const u8, start: usize, len: usize) ParseError!f64 {
     const s = field(line, start, len);
     if (s.len == 0) return 0;
-    return std.fmt.parseFloat(f64, s) catch lines.fail("expected a number");
+    const v = std.fmt.parseFloat(f64, s) catch return lines.fail("expected a number");
+    if (!std.math.isFinite(v)) return lines.fail("coordinate is not finite");
+    return v;
 }
 
 /// A template while it is read.
@@ -320,6 +322,7 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
         const a1 = try intField(lines, line, 0, 3);
         const a2 = try intField(lines, line, 3, 3);
         if (a1 < 1 or a2 < 1 or a1 > n_atoms or a2 > n_atoms or a1 == a2) return lines.fail("bad bond atoms");
+        if (draft.mol.bondBetween(@intCast(a1 - 1), @intCast(a2 - 1)) != null) return lines.fail("two bonds between the same atoms");
         const t = try intField(lines, line, 6, 3);
         const st = try intField(lines, line, 9, 3);
         const topo = try intField(lines, line, 15, 3);
@@ -353,7 +356,7 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
                 if (idx < 1 or idx > n_atoms) return lines.fail("bad atom index");
                 const atom = &draft.mol.atoms.items[@intCast(idx - 1)];
                 if (std.mem.startsWith(u8, line, "M  CHG")) {
-                    atom.formal_charge = @intCast(val);
+                    atom.formal_charge = std.math.cast(i8, val) orelse return lines.fail("charge out of range");
                 } else if (std.mem.startsWith(u8, line, "M  ISO")) {
                     atom.isotope = @intCast(@max(0, val));
                 } else if (std.mem.startsWith(u8, line, "M  RAD")) {
@@ -521,6 +524,9 @@ fn parseIntList(a: Allocator, text: []const u8) ![]u32 {
 }
 
 fn parseV3000Ctab(a: Allocator, lines: *Lines, draft: *Draft) ParseError!void {
+    // Atom numbers need not be consecutive: bonds and S-groups refer to
+    // atoms by number.
+    var numbers: std.AutoHashMapUnmanaged(u32, u32) = .empty;
     var line = try lines.v30(a, "BEGIN CTAB");
     if (!std.ascii.startsWithIgnoreCase(line, "BEGIN CTAB")) return lines.fail("BEGIN CTAB expected");
     line = try lines.v30(a, "COUNTS");
@@ -568,6 +574,11 @@ fn parseV3000Ctab(a: Allocator, lines: *Lines, draft: *Draft) ParseError!void {
                 const x = std.fmt.parseFloat(f64, tokens[2]) catch return lines.fail("bad coordinate");
                 const y = std.fmt.parseFloat(f64, tokens[3]) catch return lines.fail("bad coordinate");
                 const z = std.fmt.parseFloat(f64, tokens[4]) catch return lines.fail("bad coordinate");
+                if (!std.math.isFinite(x) or !std.math.isFinite(y) or !std.math.isFinite(z)) return lines.fail("coordinate is not finite");
+                const number = std.fmt.parseInt(u32, tokens[0], 10) catch return lines.fail("bad atom number");
+                const slot = try numbers.getOrPut(a, number);
+                if (slot.found_existing) return lines.fail("two atoms with the same number");
+                slot.value_ptr.* = draft.mol.numAtoms();
                 atom.atom_map = std.fmt.parseInt(u32, tokens[5], 10) catch return lines.fail("bad atom map");
                 const props = tokens[6..];
                 if (v3000Value(props, "CHG")) |v| atom.formal_charge = std.fmt.parseInt(i8, v, 10) catch 0;
@@ -602,11 +613,11 @@ fn parseV3000Ctab(a: Allocator, lines: *Lines, draft: *Draft) ParseError!void {
                 const tokens = try v3000Tokens(a, line);
                 if (tokens.len < 4) return lines.fail("bond line too short");
                 const t = std.fmt.parseInt(i32, tokens[1], 10) catch return lines.fail("bad bond type");
-                const a1 = std.fmt.parseInt(usize, tokens[2], 10) catch 0;
-                const a2 = std.fmt.parseInt(usize, tokens[3], 10) catch 0;
-                const n = draft.mol.numAtoms();
-                if (a1 < 1 or a2 < 1 or a1 > n or a2 > n or a1 == a2) return lines.fail("bad bond atoms");
-                const bi = try draft.mol.addBond(@intCast(a1 - 1), @intCast(a2 - 1), .single);
+                const a1 = numbers.get(std.fmt.parseInt(u32, tokens[2], 10) catch 0) orelse return lines.fail("bad bond atoms");
+                const a2 = numbers.get(std.fmt.parseInt(u32, tokens[3], 10) catch 0) orelse return lines.fail("bad bond atoms");
+                if (a1 == a2) return lines.fail("bad bond atoms");
+                if (draft.mol.bondBetween(a1, a2) != null) return lines.fail("two bonds between the same atoms");
+                const bi = try draft.mol.addBond(a1, a2, .single);
                 const bond = &draft.mol.bonds.items[bi];
                 var info: BondInfo = .{};
                 if (!bondFromType(&info, bond, t)) return lines.fail("unknown bond type");
@@ -633,7 +644,7 @@ fn parseV3000Ctab(a: Allocator, lines: *Lines, draft: *Draft) ParseError!void {
                     if (!generic_groups.isLabel(label)) continue;
                     const members = parseIntList(a, v3000Value(tokens[3..], "ATOMS") orelse continue) catch continue;
                     for (members) |m| {
-                        if (m >= 1 and m <= draft.atoms.items.len) draft.atoms.items[m - 1].label = try a.dupe(u8, label);
+                        if (numbers.get(m)) |i| draft.atoms.items[i].label = try a.dupe(u8, label);
                     }
                     continue;
                 }
@@ -645,8 +656,8 @@ fn parseV3000Ctab(a: Allocator, lines: *Lines, draft: *Draft) ParseError!void {
                 const sma = std.mem.trim(u8, data, "\"");
                 const members = parseIntList(a, atoms_text) catch continue;
                 for (members) |m| {
-                    if (m < 1 or m > draft.atoms.items.len) continue;
-                    try setSmartsQuery(a, &draft.atoms.items[m - 1], &draft.mol.atoms.items[m - 1], sma);
+                    const i = numbers.get(m) orelse continue;
+                    try setSmartsQuery(a, &draft.atoms.items[i], &draft.mol.atoms.items[i], sma);
                 }
             }
         } else if (std.ascii.startsWithIgnoreCase(line, "BEGIN COLLECTION")) {
@@ -1562,4 +1573,64 @@ test "atropisomer marks of templates go through RXN blocks as wedges" {
             }
         }
     }
+}
+
+test "query blocks: bad charges, coordinates and bonds are errors" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const head = "\n  x\n\n";
+    const atoms =
+        \\    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    1.5000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    0.7500    1.3000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\
+    ;
+    const ring = "  1  2  1  0\n  2  3  1  0\n  3  1  1  0\n";
+    var diag: Diagnostic = .{};
+    // Audit: the charge was cast to i8 unchecked and panicked.
+    try testing.expectError(error.InvalidRxn, parseQueryMolBlock(a, head ++ "  3  3  0  0  0  0  0  0  0  0999 V2000\n" ++ atoms ++ ring ++ "M  CHG  1   1 200\nM  END\n", &diag));
+    try testing.expectEqualStrings("charge out of range", diag.message);
+    // Audit: a bond listed twice made a template with a parallel bond.
+    try testing.expectError(error.InvalidRxn, parseQueryMolBlock(a, head ++ "  3  4  0  0  0  0  0  0  0  0999 V2000\n" ++ atoms ++ ring ++ "  1  2  1  0\nM  END\n", &diag));
+    try testing.expectEqualStrings("two bonds between the same atoms", diag.message);
+    try testing.expectError(error.InvalidRxn, parseQueryMolBlock(a, try std.mem.concat(a, u8, &.{ head ++ "  3  3  0  0  0  0  0  0  0  0999 V2000\n", try std.mem.replaceOwned(u8, a, atoms, "    0.0000    0.0000    0.0000 C", "       nan    0.0000    0.0000 C"), ring ++ "M  END\n" }), &diag));
+    try testing.expectEqualStrings("coordinate is not finite", diag.message);
+    const ok = try parseQueryMolBlock(a, head ++ "  3  3  0  0  0  0  0  0  0  0999 V2000\n" ++ atoms ++ ring ++ "M  CHG  1   1  -1\nM  END\n", &diag);
+    try testing.expectEqual(@as(i8, -1), ok.mol.atoms.items[0].formal_charge);
+}
+
+test "V3000 query blocks refer to atoms by number" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const block =
+        \\
+        \\  x
+        \\
+        \\  0  0  0     0  0            999 V3000
+        \\M  V30 BEGIN CTAB
+        \\M  V30 COUNTS 3 2 0 0 0
+        \\M  V30 BEGIN ATOM
+        \\M  V30 10 C 0 0 0 0
+        \\M  V30 20 O 1.5 0 0 0
+        \\M  V30 30 N 3 0 0 0
+        \\M  V30 END ATOM
+        \\M  V30 BEGIN BOND
+        \\M  V30 1 1 10 20
+        \\M  V30 2 1 20 30
+        \\M  V30 END BOND
+        \\M  V30 END CTAB
+        \\M  END
+        \\
+    ;
+    const t = try parseQueryMolBlock(a, block, null);
+    try testing.expect(t.mol.bondBetween(0, 1) != null);
+    try testing.expect(t.mol.bondBetween(1, 2) != null);
+    var diag: Diagnostic = .{};
+    const dup = try std.mem.replaceOwned(u8, a, block, "M  V30 2 1 20 30\n", "M  V30 2 1 20 30\nM  V30 3 1 30 20\n");
+    try testing.expectError(error.InvalidRxn, parseQueryMolBlock(a, dup, &diag));
+    try testing.expectEqualStrings("two bonds between the same atoms", diag.message);
+    const inf = try std.mem.replaceOwned(u8, a, block, "20 O 1.5", "20 O inf");
+    try testing.expectError(error.InvalidRxn, parseQueryMolBlock(a, inf, &diag));
 }

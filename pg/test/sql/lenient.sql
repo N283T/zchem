@@ -7,6 +7,18 @@ SELECT m, mol_warnings(m) FROM (VALUES
 SELECT is_valid_smiles('c1cccc1'), is_valid_smiles('CC('), pg_input_is_valid('CC(C)(C)(C)C', 'mol'),
        try_mol_from_smiles('CC(') IS NULL AS syntax_error;
 
+-- The try_ and is_valid_ functions are STABLE: a plan made under one
+-- setting does not keep its answer under the other.
+PREPARE valid AS SELECT is_valid_smiles('C(C)(C)(C)(C)C') AS valid,
+    try_mol_from_smiles('C(C)(C)(C)(C)C') IS NULL AS refused;
+EXECUTE valid;
+SET zchem.strict_input = on;
+EXECUTE valid;
+RESET zchem.strict_input;
+DEALLOCATE valid;
+SELECT proname, provolatile FROM pg_proc
+WHERE proname ~ '^(try_mol_from|is_valid|mol_from|mol_in$)' ORDER BY 1, 2;
+
 -- strict_input decides only what is refused: a molecule both accept is the same.
 CREATE TABLE lenient (id int, m mol);
 INSERT INTO lenient VALUES (1, 'c1ccccc1O'), (2, 'CC(C)(C)(C)c1ccccc1'), (3, 'c1ccnc1CCN'), (4, 'CCN');
@@ -18,6 +30,9 @@ RESET zchem.strict_input;
 -- Text form and the binary protocol give the molecule back, marks included.
 SELECT id, m::text::mol = m AS same, mol_warnings(m::text::mol) = mol_warnings(m) AS same_warnings
 FROM lenient ORDER BY id;
+-- Except an aromatic atom outside every ring: stored aliphatic, so its
+-- text form reads back without the mark.
+SELECT 'cc'::mol::text AS text, mol_warnings('cc'::mol), mol_warnings('cc'::mol::text::mol) AS after;
 
 -- Molfiles too.
 SELECT mol_from_ctab(mol_to_ctab(m)) = m AS same, mol_warnings(mol_from_ctab(mol_to_ctab(m)))

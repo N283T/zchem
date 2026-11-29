@@ -14,7 +14,7 @@ const Query = zchem.Query;
 const fp = zchem.fingerprint;
 
 const gpa = std.heap.c_allocator;
-const version = "0.1.0";
+const version: [:0]const u8 = zchem.version;
 
 /// A data field of an SD file record (`zchem_mol_set_prop`).
 const Prop = struct { name: [:0]u8, value: [:0]u8 };
@@ -316,8 +316,28 @@ export fn zchem_mol_free(handle: ?*MolHandle) void {
 // ---------------------------------------------------------------------------
 // Names and data fields (what SD file records carry).
 
+/// Names and field values come back as NUL-terminated strings (and SD file
+/// text as one), so a NUL in them would cut them, and every later record.
+fn noNul(text: []const u8, what: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, text, 0) != null) {
+        setError("a {s} cannot contain a NUL", .{what});
+        return false;
+    }
+    return true;
+}
+
+/// A record whose name or fields hold a NUL (see `noNul`), with the message set.
+fn recordHasNul(name: []const u8, fields: []const zchem.sdf.Field) bool {
+    if (!noNul(name, "name")) return true;
+    for (fields) |f| {
+        if (!noNul(f.name, "field name") or !noNul(f.value, "field value")) return true;
+    }
+    return false;
+}
+
 /// A name or field name must stay on one line, a field name inside `> <...>`.
 fn plainText(text: []const u8, what: []const u8, extra: []const u8) bool {
+    if (!noNul(text, what)) return false;
     if (std.mem.indexOfAny(u8, text, "\r\n") != null or std.mem.indexOfAny(u8, text, extra) != null) {
         setError("a {s} cannot contain a line break{s}", .{ what, if (extra.len > 0) " or '>'" else "" });
         return false;
@@ -343,6 +363,7 @@ export fn zchem_mol_set_prop(handle: *MolHandle, key: [*]const u8, key_len: usiz
         return -1;
     }
     if (!plainText(key[0..key_len], "field name", ">")) return -1;
+    if (!noNul(value[0..value_len], "field value")) return -1;
     handle.setProp(key[0..key_len], value[0..value_len]) catch return failOom();
     return 0;
 }
@@ -532,7 +553,7 @@ export fn zchem_mol_uff_optimize(handle: *MolHandle, max_iterations: u32, energy
     if (!handle.mol.coords_3d) return uffError(error.NoCoordinates);
     const done = zchem.forcefield.uff.optimize(gpa, &handle.mol, .{ .max_iterations = max_iterations }) catch |err| return uffError(err);
     if (energy) |e| e.* = done.energy;
-    return if (done.converged) 0 else 1;
+    return optimizeStatus("UFF", done.converged, done.failure);
 }
 
 export fn zchem_mol_add_hs(handle: *MolHandle) c_int {
@@ -1191,6 +1212,10 @@ export fn zchem_mol_fingerprint(handle: *MolHandle, kind_and_flags: c_int, param
         setError("fingerprint size must be between 1 and {d} bits", .{max_fp_bits});
         return -1;
     }
+    if ((t == .atom_pair or t == .torsion) and !fp.validFoldSize(n_bits, &fp.default_count_bounds)) {
+        setError("fingerprint size must be at least {d} bits for atom-pair and torsion fingerprints", .{fp.default_count_bounds.len + 1});
+        return -1;
+    }
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1214,14 +1239,25 @@ export fn zchem_mol_fingerprint(handle: *MolHandle, kind_and_flags: c_int, param
                 .include_chirality = chirality,
             }, n_bits, words) catch return failOom();
         },
-        .atom_pair => fp.atom_pair.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch return failOom(),
-        .torsion => fp.torsion.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch return failOom(),
+        // The size was checked above.
+        .atom_pair => fp.atom_pair.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch |e| switch (e) {
+            error.OutOfMemory => return failOom(),
+            error.InvalidFingerprintSize => unreachable,
+        },
+        .torsion => fp.torsion.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words) catch |e| switch (e) {
+            error.OutOfMemory => return failOom(),
+            error.InvalidFingerprintSize => unreachable,
+        },
         .rdkit => {
-            if (param == 0) {
-                setError("path length must be at least 1", .{});
+            if (param == 0 or param > fp.rdkit.max_path_limit) {
+                setError("path length must be between 1 and {d}", .{fp.rdkit.max_path_limit});
                 return -1;
             }
-            fp.rdkit.bits(a, mol, .{ .max_path = param }, n_bits, words) catch return failOom();
+            fp.rdkit.bits(a, mol, .{ .max_path = param }, n_bits, words) catch |e| switch (e) {
+                error.OutOfMemory => return failOom(),
+                // Checked above; a size of 0 never gets here and there is no count simulation.
+                error.InvalidOptions, error.InvalidFingerprintSize => unreachable,
+            };
         },
         .pattern => {
             const generator = pattern_generator.get() catch return failOom();
@@ -1452,6 +1488,18 @@ export fn zchem_mols_from_sdf(text: [*]const u8, len: usize, flags: c_int, out: 
             },
         } orelse break;
         defer record.deinit();
+        if (recordHasNul(record.name, record.fields)) {
+            if (flags & 1 != 0) {
+                clearError();
+                bad += 1;
+                continue;
+            }
+            freeHandles(handles.items);
+            var buf: [480]u8 = undefined;
+            const message = std.fmt.bufPrint(&buf, "record {d}: {s}", .{ reader.record_no, std.mem.sliceTo(&error_buf, 0) }) catch return -1;
+            setError("{s}", .{message});
+            return -1;
+        }
         const copy = record.mol.clone(gpa) catch {
             freeHandles(handles.items);
             oom();
@@ -1746,7 +1794,16 @@ export fn zchem_mol_mmff_optimize(handle: *MolHandle, variant: c_int, max_iterat
     }
     const done = zchem.forcefield.mmff.optimize(gpa, &handle.mol, .{ .max_iterations = max_iterations, .field = .{ .variant = v } }) catch |err| return mmffError(err);
     if (energy) |e| e.* = done.energy;
-    return if (done.converged) 0 else 1;
+    return optimizeStatus("MMFF", done.converged, done.failure);
+}
+
+/// 0 converged, 1 out of steps (calling again continues), -1 failed.
+fn optimizeStatus(field: []const u8, converged: bool, failure: ?zchem.forcefield.bfgs.Failure) c_int {
+    if (failure) |f| {
+        setError("{s} optimization failed: {s}", .{ field, f.describe() });
+        return -1;
+    }
+    return if (converged) 0 else 1;
 }
 
 fn alignError(err: zchem.alignment.Error) c_int {
@@ -1806,6 +1863,9 @@ export fn zchem_mols_from_document(text: [*]const u8, len: usize, format: c_int,
     };
     defer doc.deinit();
     if (doc.entries.len == 0) return 0;
+    for (doc.entries) |entry| {
+        if (!noNul(entry.name orelse "", "name")) return -1;
+    }
     const handles = gpa.alloc(?*MolHandle, doc.entries.len) catch return failOomLong();
     for (doc.entries, handles, 0..) |*entry, *slot, i| {
         const copy = entry.mol.clone(gpa) catch null;

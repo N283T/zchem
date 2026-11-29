@@ -159,7 +159,7 @@ pub fn environments(allocator: Allocator, mol: *Mol, options: Options) Allocator
         for (from) |a| include[a] = true;
     } else @memset(include, true);
 
-    const words = (n_bonds + 63) / 64;
+    const words: usize = (n_bonds + 63) / 64;
     var neighborhoods = try arena.alloc(u64, n * words);
     @memset(neighborhoods, 0);
     var round = try arena.dupe(u64, neighborhoods);
@@ -277,13 +277,14 @@ fn codes(allocator: Allocator, envs: []const Environment) Allocator.Error![]u32 
 
 /// Folded bit vector (`GetFingerprint` with `fpSize = n_bits`); with
 /// `count_bounds`, count simulation. `words` must hold
-/// `fingerprint.wordCount(n_bits)` words.
-pub fn bits(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize, count_bounds: ?[]const u32, words: []u64) Allocator.Error!void {
+/// `fingerprint.wordCount(n_bits)` words. `error.InvalidFingerprintSize`
+/// when `n_bits` is too small for count simulation.
+pub fn bits(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize, count_bounds: ?[]const u32, words: []u64) fingerprint.FoldError!void {
     const envs = try environments(allocator, mol, options);
     defer allocator.free(envs);
     const list = try codes(allocator, envs);
     defer allocator.free(list);
-    fingerprint.foldCodes(list, n_bits, count_bounds, words);
+    try fingerprint.foldCodes(list, n_bits, count_bounds, words);
 }
 
 /// Unfolded count fingerprint (`GetSparseCountFingerprint`).
@@ -297,7 +298,7 @@ pub fn counts(allocator: Allocator, mol: *Mol, options: Options) Allocator.Error
 
 /// The additional output of a fingerprint of `n_bits` bits (0 for the
 /// unfolded one), with count simulation if `count_bounds` is set.
-pub fn additionalOutput(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize, count_bounds: ?[]const u32) Allocator.Error!output.Output {
+pub fn additionalOutput(allocator: Allocator, mol: *Mol, options: Options, n_bits: usize, count_bounds: ?[]const u32) fingerprint.FoldError!output.Output {
     const envs = try environments(allocator, mol, options);
     defer allocator.free(envs);
     var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -325,4 +326,16 @@ test "default options give the usual fingerprint" {
     try bits(testing.allocator, &m, .{}, 2048, null, &a);
     try fingerprint.morganBits(testing.allocator, &m, .{}, 2048, &b);
     try testing.expectEqualSlices(u64, &a, &b);
+}
+
+test "count simulation needs more bits than count bounds" {
+    var m = try parseSmiles(testing.allocator, "CCO", .{});
+    defer m.deinit();
+    var words: [1]u64 = undefined;
+    const bounds = &fingerprint.default_count_bounds;
+    for (1..5) |n| {
+        try testing.expectError(error.InvalidFingerprintSize, bits(testing.allocator, &m, .{}, n, bounds, &words));
+        try testing.expectError(error.InvalidFingerprintSize, additionalOutput(testing.allocator, &m, .{}, n, bounds));
+    }
+    try bits(testing.allocator, &m, .{}, 5, bounds, &words);
 }

@@ -398,7 +398,7 @@ pub fn tfd(lists: *const TorsionLists, angles1: []const f64, angles2: []const f6
 /// Topological distances; 1e8 between atoms of different fragments, as
 /// RDKit's `GetDistanceMatrix`.
 fn distanceMatrix(arena: Allocator, mol: *const Mol) Allocator.Error![]f64 {
-    const n = mol.numAtoms();
+    const n: usize = mol.numAtoms();
     const d = try arena.alloc(f64, n * n);
     @memset(d, 1e8);
     const queue = try arena.alloc(AtomIdx, n);

@@ -98,13 +98,15 @@ fn readInput(init: std.process.Init, path: ?[]const u8, a: *Args) ![]u8 {
 }
 
 /// One molecule of the input: `number` counts molecules from 1, leaving
-/// out blank lines and `#` comments.
-const Line = struct { smiles: []const u8, name: []const u8, number: usize = 0 };
+/// out blank lines and `#` comments (the name of a molecule without one);
+/// `line_no` is its line in the file (for messages).
+const Line = struct { smiles: []const u8, name: []const u8, number: usize = 0, line_no: usize = 0 };
 
 fn splitLine(raw: []const u8) ?Line {
     const line = std.mem.trim(u8, raw, " \t\r");
     if (line.len == 0 or line[0] == '#') return null;
-    const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+    // The SMILES with its CXSMILES block, as every line command reads it.
+    const end = @import("cli_dataset_util.zig").moleculeEnd(line);
     return .{ .smiles = line[0..end], .name = std.mem.trim(u8, line[end..], " \t") };
 }
 
@@ -114,9 +116,12 @@ fn collectLines(gpa: Allocator, text: []const u8) ![]Line {
     var list: std.ArrayList(Line) = .empty;
     errdefer list.deinit(gpa);
     var lines = std.mem.splitScalar(u8, text, '\n');
+    var line_no: usize = 0;
     while (lines.next()) |raw| {
+        line_no += 1;
         var line = splitLine(raw) orelse continue;
         line.number = list.items.len + 1;
+        line.line_no = line_no;
         try list.append(gpa, line);
     }
     return list.toOwnedSlice(gpa);
@@ -124,7 +129,7 @@ fn collectLines(gpa: Allocator, text: []const u8) ![]Line {
 
 fn parseLine(allocator: Allocator, line: Line, dialect: zchem.smiles_parser.Dialect, log: *Io.Writer) !?zchem.Mol {
     return zchem.parseSmiles(allocator, line.smiles, .{ .smiles_dialect = dialect }) catch |err| {
-        try log.print("molecule {d}: {t}: {s}\n", .{ line.number, err, line.smiles });
+        try log.print("line {d}: {t}: {s}\n", .{ line.line_no, err, line.smiles });
         return null;
     };
 }
@@ -174,7 +179,7 @@ const TreeJob = struct {
         const scratch = worker.scratch();
         var mol = (try parseLine(scratch, line, job.dialect, log)) orelse return false;
         const chain = scaffold_tree.treeWith(scratch, &mol, job.options) catch |err| {
-            try log.print("molecule {d}: {t}: {s}\n", .{ line.number, err, line.smiles });
+            try log.print("line {d}: {t}: {s}\n", .{ line.line_no, err, line.smiles });
             return false;
         };
         if (job.whole != null) {
@@ -321,7 +326,7 @@ fn ringsCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
         var file: Io.File = .stdin();
         var close_file = false;
         if (path) |p| if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
+            file = @import("cli_common.zig").openInput(io, p) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
             close_file = true;
         };
         defer if (close_file) file.close(io);
@@ -411,27 +416,31 @@ const RingsJob = struct {
                 return false;
             }
             const record = &r.record.?;
-            try ringRows(worker.scratch(), out, log, &record.mol, record.name, r.number, job.with_pucker, &failures);
+            try ringRows(worker.scratch(), out, log, &record.mol, record.name, r.number, .{ .unit = "record", .number = r.number }, job.with_pucker, &failures);
             return failures == 0;
         }
         const line = job.lines[i];
         var mol = (try parseLine(worker.scratch(), line, job.dialect, log)) orelse return false;
-        try ringRows(worker.scratch(), out, log, &mol, line.name, line.number, false, &failures);
+        try ringRows(worker.scratch(), out, log, &mol, line.name, line.number, .{ .unit = "line", .number = line.line_no }, false, &failures);
         return failures == 0;
     }
 };
 
-fn ringRows(gpa: Allocator, out: *Io.Writer, stderr: *Io.Writer, mol: *zchem.Mol, name: []const u8, number: usize, with_pucker: bool, failures: *usize) !void {
+/// Where a molecule came from, for messages: "line" or "record" and its
+/// number.
+const Origin = struct { unit: []const u8, number: usize };
+
+fn ringRows(gpa: Allocator, out: *Io.Writer, stderr: *Io.Writer, mol: *zchem.Mol, name: []const u8, number: usize, origin: Origin, with_pucker: bool, failures: *usize) !void {
     const ra = zchem.ring_analysis;
     if (with_pucker) {
         const coords = mol.coords orelse {
             failures.* += 1;
-            try stderr.print("molecule {d}: no coordinates\n", .{number});
+            try stderr.print("{s} {d}: no coordinates\n", .{ origin.unit, origin.number });
             return;
         };
         if (!mol.coords_3d) {
             failures.* += 1;
-            try stderr.print("molecule {d}: the coordinates are 2D\n", .{number});
+            try stderr.print("{s} {d}: the coordinates are 2D\n", .{ origin.unit, origin.number });
             return;
         }
         const info = try mol.ringInfo();
@@ -458,7 +467,7 @@ fn ringRows(gpa: Allocator, out: *Io.Writer, stderr: *Io.Writer, mol: *zchem.Mol
     for (systems, 0..) |s, i| {
         const text = ra.systemSmiles(gpa, mol, s, .{}) catch |err| {
             failures.* += 1;
-            try stderr.print("molecule {d}: {t}\n", .{ number, err });
+            try stderr.print("{s} {d}: {t}\n", .{ origin.unit, origin.number, err });
             continue;
         };
         defer gpa.free(text);

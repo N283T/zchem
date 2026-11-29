@@ -207,6 +207,10 @@ pub fn extract(allocator: Allocator, mol: *const Mol, keep: []const bool, drop_b
         for (mol.stereo_groups.items) |g| try out.addStereoGroup(g.kind, g.id, g.atoms);
         try out.remapStereoGroups(map);
     }
+    if (mol.atom_labels.items.len > 0) {
+        for (mol.atom_labels.items) |l| try out.setAtomLabel(l.atom, l.text);
+        out.remapAtomLabels(map);
+    }
     out.invalidateRings();
     valence.update(&out, false, null) catch {};
 
@@ -1051,4 +1055,16 @@ test "atropisomer marks follow their ends' substituents" {
     var del = try deleteSubstructs(a, &s, &q, .{});
     defer del.deinit();
     try expectCx(&del, "CC(=O)[NH]c1c(C)cccc1Cl |wU:4.4|");
+}
+
+test "extract keeps atom labels" {
+    const a = testing.allocator;
+    var m = try root.parseSmiles(a, "CC.*CN |$;;_AP1;;Nx$|", .{});
+    defer m.deinit();
+    const keep = [_]bool{ false, false, true, true, true };
+    var e = try extract(a, &m, &keep, null, &.{});
+    defer e.deinit();
+    try testing.expectEqual(@as(usize, 2), e.mol.atom_labels.items.len);
+    try testing.expectEqualStrings("_AP1", e.mol.atomLabel(0).?);
+    try testing.expectEqualStrings("Nx", e.mol.atomLabel(2).?);
 }

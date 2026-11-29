@@ -153,6 +153,21 @@ fn splitChargeConjugated(allocator: Allocator, mol: *const Mol, conjugated: []co
     }
 }
 
+/// Whether the table has parameters for every atom of a sanitized
+/// molecule in the mode `charges` uses for it. RDKit's
+/// `computeGasteigerCharges` with `throwOnParamFailure` raises when not;
+/// without it, as `charges`, such an atom gets zeros.
+pub fn hasAllParams(allocator: Allocator, mol: *const Mol) Allocator.Error!bool {
+    const conjugated = try allocator.alloc(bool, mol.numBonds());
+    defer allocator.free(conjugated);
+    stereo.findConjugatedBonds(mol, conjugated);
+    for (mol.atoms.items, 0..) |a, i| {
+        const hyb = topological.hybridization(mol, conjugated, @intCast(i));
+        if (lookUp(a.atomic_num, modeOf(mol, @intCast(i), hyb)) == null) return false;
+    }
+    return true;
+}
+
 /// Gasteiger charges of the heavy atoms of a sanitized molecule, one per
 /// atom, after 12 iterations (`ComputeGasteigerCharges` defaults). The
 /// charge of the hydrogens counted on an atom is not part of it. The caller

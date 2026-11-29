@@ -122,6 +122,7 @@ fn parseRaw(arena: Allocator, text: []const u8, diag: ?*Diagnostic) ParseError!R
     var rows: std.ArrayList(?u32) = .empty;
     var unity_atom: ?u32 = null;
     var unity_left: usize = 0;
+    var bond_pairs: std.AutoHashMapUnmanaged([2]u32, void) = .empty;
 
     var lines = std.mem.splitScalar(u8, text, '\n');
     var line_no: usize = 0;
@@ -202,6 +203,8 @@ fn parseRaw(arena: Allocator, text: []const u8, diag: ?*Diagnostic) ParseError!R
                 // Lone pairs and `nc` (not connected) bonds are dropped.
                 if (bt == null or ends[0] == std.math.maxInt(u32) or ends[1] == std.math.maxInt(u32)) continue;
                 if (ends[0] == ends[1]) return fail(diag, line_no, "bond joins an atom to itself");
+                if ((try bond_pairs.getOrPut(arena, .{ @min(ends[0], ends[1]), @max(ends[0], ends[1]) })).found_existing)
+                    return fail(diag, line_no, "two bonds between the same atoms");
                 try raw.bonds.append(arena, .{ .a = ends[0], .b = ends[1], .type = bt.? });
             },
             .unity => {
@@ -796,4 +799,15 @@ test "format errors" {
     const bad = "@<TRIPOS>MOLECULE\nx\n 1 0\nSMALL\nNO_CHARGES\n@<TRIPOS>ATOM\n1 C 0 0 zero C.3\n";
     try testing.expectError(error.InvalidMol2, parse(testing.allocator, bad, .{}, &diag));
     try testing.expectEqual(@as(?usize, 7), diag.line);
+}
+
+test "a bond listed twice is an error, not a multigraph" {
+    // Audit: the duplicate reached ring perception through the bond-order
+    // solver and panicked there.
+    const at = std.mem.indexOf(u8, pyrrole, "     2     2     3   ar\n").?;
+    const dup = try std.mem.concat(testing.allocator, u8, &.{ pyrrole[0..at], "     2     2     3   ar\n", pyrrole[at..] });
+    defer testing.allocator.free(dup);
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.InvalidMol2, parse(testing.allocator, dup, .{}, &diag));
+    try testing.expectEqualStrings("two bonds between the same atoms", diag.message);
 }

@@ -32,7 +32,9 @@ pub const usage_text =
     \\  --use-2d            Apply the --bounds2d limits
     \\  --no-3d             Ignore the 3D distances (records need no
     \\                      coordinates)
-    \\  --limit N           At most N matches per record
+    \\  --limit N           At most N matches per record (default 100000,
+    \\                      0 for all; a record that reaches the limit is
+    \\                      reported on standard error)
     \\  --fdef FILE         Feature definitions (default: RDKit's
     \\                      BaseFeatures.fdef)
     \\
@@ -191,7 +193,7 @@ fn forEachRecord(init: std.process.Init, a: *Args, path: []const u8, context: an
     var file: Io.File = .stdin();
     var close_file = false;
     if (!std.mem.eql(u8, path, "-")) {
-        file = Io.Dir.cwd().openFile(io, path, .{}) catch |err| return a.fail("cannot open '{s}': {t}", .{ path, err });
+        file = @import("cli_common.zig").openInput(io, path) catch |err| return a.fail("cannot open '{s}': {t}", .{ path, err });
         close_file = true;
     }
     defer if (close_file) file.close(io);
@@ -226,8 +228,11 @@ fn splitList(arena: Allocator, text: []const u8) ![]const []const u8 {
 
 const Bound = struct { i: usize, j: usize, lo: f64, hi: f64 };
 
-/// `I-J:LOW-HIGH,...`
-fn parseBounds(a: *Args, arena: Allocator, text: []const u8, n: usize) ![]const Bound {
+/// `I-J:LOW-HIGH,...` of `option`; `whole`: bond counts, whole numbers
+/// (`bound2D`). A value that is not finite is out of range; a finite one
+/// of `--bounds2d` that is no usable whole number is reported as such
+/// before the range is checked.
+fn parseBounds(a: *Args, arena: Allocator, text: []const u8, n: usize, option: []const u8, whole: bool) ![]const Bound {
     var out: std.ArrayList(Bound) = .empty;
     for (try splitList(arena, text)) |item| {
         const colon = std.mem.indexOfScalar(u8, item, ':') orelse return a.fail("bad bound '{s}' (I-J:LOW-HIGH)", .{item});
@@ -240,9 +245,19 @@ fn parseBounds(a: *Args, arena: Allocator, text: []const u8, n: usize) ![]const 
         const lo = std.fmt.parseFloat(f64, range[0..d2]) catch return a.fail("bad bound '{s}'", .{item});
         const hi = std.fmt.parseFloat(f64, range[d2 + 1 ..]) catch return a.fail("bad bound '{s}'", .{item});
         if (i >= n or j >= n or i == j) return a.fail("bound '{s}': feature numbers must differ and be below {d}", .{ item, n });
+        if (whole) for ([_]f64{ lo, hi }) |v| {
+            if (std.math.isFinite(v)) _ = try bound2D(a, v);
+        };
+        if (!std.math.isFinite(lo) or !std.math.isFinite(hi) or lo < 0 or hi < lo) return a.fail("{s} bound '{s}': needs 0 <= LOW <= HIGH, finite numbers", .{ option, item });
         try out.append(arena, .{ .i = i, .j = j, .lo = lo, .hi = hi });
     }
     return out.items;
+}
+
+/// A bond-count bound of `--bounds2d`: a whole number.
+fn bound2D(a: *Args, v: f64) Args.Error!i64 {
+    if (!std.math.isFinite(v) or v != @floor(v) or @abs(v) > 1e15) return a.fail("invalid bond-count bound {d} in --bounds2d (a whole number)", .{v});
+    return @intFromFloat(v);
 }
 
 const MatchContext = struct {
@@ -265,6 +280,8 @@ fn matchRecord(ctx: *MatchContext, number: usize, record: *zchem.sdf.Record) !vo
     }
     var matches = try pharm3d.getAllPharmacophoreMatches(ctx.gpa, &record.mol, list.items, ctx.pharmacophore, ctx.options);
     defer matches.deinit();
+    if (ctx.options.limit != 0 and matches.items.len >= ctx.options.limit)
+        try ctx.stderr.print("zchem pharm3d: record {d}: stopped at {d} matches (--limit)\n", .{ number, matches.items.len });
     try ctx.out.print("{d}\t{s}\t{d}\t", .{ number, record.name, matches.items.len });
     for (matches.items, 0..) |m, mi| {
         if (mi > 0) try ctx.out.writeByte('|');
@@ -278,6 +295,9 @@ fn matchRecord(ctx: *MatchContext, number: usize, record: *zchem.sdf.Record) !vo
     try ctx.out.writeByte('\n');
 }
 
+/// `pharm3d match`'s default `--limit`.
+const default_match_limit = 100_000;
+
 fn match(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var arena_state = std.heap.ArenaAllocator.init(init.gpa);
     defer arena_state.deinit();
@@ -287,7 +307,9 @@ fn match(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var bounds2d_text: ?[]const u8 = null;
     var fdef: ?[]const u8 = null;
     var input: ?[]const u8 = null;
-    var options: pharm3d.MatchOptions = .{};
+    // The number of assignments grows as a power of the number of features:
+    // a cap keeps one record from filling the memory.
+    var options: pharm3d.MatchOptions = .{ .limit = default_match_limit };
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
@@ -327,13 +349,13 @@ fn match(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     for (families, specs) |fam, *s| s.* = .{ .family = fam, .pos = .{ 0, 0, 0 } };
     var p = try pharm3d.Pharmacophore.initUnbounded(init.gpa, specs);
     defer p.deinit();
-    if (bounds_text) |t| for (try parseBounds(a, arena, t, families.len)) |b| {
+    if (bounds_text) |t| for (try parseBounds(a, arena, t, families.len, "--bounds", false)) |b| {
         try p.setLowerBound(b.i, b.j, b.lo);
         try p.setUpperBound(b.i, b.j, b.hi);
     };
-    if (bounds2d_text) |t| for (try parseBounds(a, arena, t, families.len)) |b| {
-        try p.setLowerBound2D(b.i, b.j, @intFromFloat(b.lo));
-        try p.setUpperBound2D(b.i, b.j, @intFromFloat(b.hi));
+    if (bounds2d_text) |t| for (try parseBounds(a, arena, t, families.len, "--bounds2d", true)) |b| {
+        try p.setLowerBound2D(b.i, b.j, try bound2D(a, b.lo));
+        try p.setUpperBound2D(b.i, b.j, try bound2D(a, b.hi));
     };
 
     try stdout.writeAll("record\tname\tmatches\tassignments\n");
@@ -524,14 +546,14 @@ fn embedCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     for (families, specs) |fam, *sp| sp.* = .{ .family = fam, .pos = .{ 0, 0, 0 } };
     var p = try pharm3d.Pharmacophore.initUnbounded(init.gpa, specs);
     defer p.deinit();
-    if (bounds_text) |t| for (try parseBounds(a, arena, t, families.len)) |b| {
+    if (bounds_text) |t| for (try parseBounds(a, arena, t, families.len, "--bounds", false)) |b| {
         if (!(b.lo <= b.hi) or b.lo < 0) return a.fail("bound {d}-{d}: the range {d}-{d} is empty", .{ b.i, b.j, b.lo, b.hi });
         try p.setLowerBound(b.i, b.j, b.lo);
         try p.setUpperBound(b.i, b.j, b.hi);
     };
-    if (bounds2d_text) |t| for (try parseBounds(a, arena, t, families.len)) |b| {
-        try p.setLowerBound2D(b.i, b.j, @intFromFloat(b.lo));
-        try p.setUpperBound2D(b.i, b.j, @intFromFloat(b.hi));
+    if (bounds2d_text) |t| for (try parseBounds(a, arena, t, families.len, "--bounds2d", true)) |b| {
+        try p.setLowerBound2D(b.i, b.j, try bound2D(a, b.lo));
+        try p.setUpperBound2D(b.i, b.j, try bound2D(a, b.hi));
     };
     var handler: EmbedHandler = .{
         .factory = &factory,

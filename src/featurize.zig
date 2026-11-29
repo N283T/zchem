@@ -221,8 +221,8 @@ fn setParameter(block: *Block, p: []const u8, diag: *Diagnostic) ParseError!void
             diag.set("size must be between 1 and {d}", .{max_size});
             return error.InvalidValue;
         }
-        if ((kind == .atompair or kind == .torsion) and block.size < 4) {
-            diag.set("size must be at least 4 for {s}", .{@tagName(kind)});
+        if ((kind == .atompair or kind == .torsion) and !fingerprint.validFoldSize(block.size, &fingerprint.default_count_bounds)) {
+            diag.set("size must be at least {d} for {s}", .{ fingerprint.default_count_bounds.len + 1, @tagName(kind) });
             return error.InvalidValue;
         }
     } else if (std.mem.eql(u8, key, "counts") and (kind == .morgan or kind == .atompair or kind == .torsion)) {
@@ -360,7 +360,7 @@ pub const Featurizer = struct {
 
     /// Fills `row` (`n_columns` entries) for a sanitized molecule. Scratch
     /// memory comes from `allocator` and is not freed (pass an arena).
-    pub fn compute(self: *const Featurizer, allocator: Allocator, mol: *Mol, row: []f64) Allocator.Error!void {
+    pub fn compute(self: *const Featurizer, allocator: Allocator, mol: *Mol, row: []f64) fingerprint.FoldError!void {
         std.debug.assert(row.len == self.n_columns);
         var at: usize = 0;
         for (self.spec.blocks) |b| {
@@ -370,7 +370,7 @@ pub const Featurizer = struct {
         }
     }
 
-    fn block(self: *const Featurizer, allocator: Allocator, b: Block, mol: *Mol, out: []f64) Allocator.Error!void {
+    fn block(self: *const Featurizer, allocator: Allocator, b: Block, mol: *Mol, out: []f64) fingerprint.FoldError!void {
         switch (b.kind) {
             .morgan => {
                 const options: fingerprint.MorganOptions = .{
@@ -391,7 +391,7 @@ pub const Featurizer = struct {
             },
             .rdkitfp => {
                 const words = try allocator.alloc(u64, fingerprint.wordCount(b.size));
-                try fingerprint.rdkit.bits(allocator, mol, .{}, b.size, words);
+                fingerprint.rdkit.bits(allocator, mol, .{}, b.size, words) catch |e| return fingerprint.rdkit.validOnly(e);
                 expandBits(words, out);
             },
             .pattern => {
@@ -641,6 +641,11 @@ test "spec errors" {
     try testing.expectError(error.UnknownParameter, Spec.parse(testing.allocator, "maccs:size=3", &diag));
     try testing.expectError(error.InvalidValue, Spec.parse(testing.allocator, "morgan:radius=x", &diag));
     try testing.expectError(error.InvalidValue, Spec.parse(testing.allocator, "morgan:size=0", &diag));
+    // Count simulation folds into more bits than its four count bounds.
+    try testing.expectError(error.InvalidValue, Spec.parse(testing.allocator, "atompair:size=4", &diag));
+    try testing.expectError(error.InvalidValue, Spec.parse(testing.allocator, "torsion:size=1", &diag));
+    var ok = try Spec.parse(testing.allocator, "atompair:size=5;torsion:size=5", &diag);
+    ok.deinit();
     try testing.expectError(error.EmptySpec, Spec.parse(testing.allocator, " ; ", &diag));
     try testing.expect(diag.message().len > 0);
 }

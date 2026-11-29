@@ -165,8 +165,19 @@ export fn zchem_last_flag() u32 {
 // ---------------------------------------------------------------------------
 // Options blob.
 
+/// Set by `Opts.int` and `Opts.float` when a value is there but is not a
+/// number of the type (the message is set too); `opts` clears it. A call
+/// checks it once it has read its options, so that a bad value fails the
+/// call instead of falling back to the default.
+var bad_option = false;
+
 const Opts = struct {
     blob: []const u8,
+
+    fn invalid(key: []const u8, v: []const u8) void {
+        if (!bad_option) setError("invalid value for option {s}: '{s}'", .{ key, v });
+        bad_option = true;
+    }
 
     fn get(self: Opts, key: []const u8) ?[]const u8 {
         var it = std.mem.splitScalar(u8, self.blob, 0);
@@ -184,16 +195,23 @@ const Opts = struct {
 
     fn float(self: Opts, key: []const u8) ?f64 {
         const v = self.get(key) orelse return null;
-        return std.fmt.parseFloat(f64, v) catch null;
+        return std.fmt.parseFloat(f64, v) catch {
+            invalid(key, v);
+            return null;
+        };
     }
 
     fn int(self: Opts, comptime T: type, key: []const u8) ?T {
         const v = self.get(key) orelse return null;
-        return std.fmt.parseInt(T, v, 10) catch null;
+        return std.fmt.parseInt(T, v, 10) catch {
+            invalid(key, v);
+            return null;
+        };
     }
 };
 
 fn opts(ptr: ?[*]const u8, len: usize) Opts {
+    bad_option = false;
     return .{ .blob = if (ptr) |p| p[0..len] else "" };
 }
 
@@ -678,6 +696,22 @@ export fn zchem_mol_to_svg(handle: *Mol, opt_ptr: ?[*]const u8, opt_len: usize) 
     if (o.float("padding")) |v| options.padding = v;
     if (o.float("width")) |v| options.width = v;
     if (o.float("height")) |v| options.height = v;
+    if (bad_option) return -1;
+    // Sizes the CLI would refuse too: a NaN or infinite size makes a broken
+    // drawing (and NaN reaches an integer conversion with `wavy`).
+    for ([_]struct { []const u8, ?f64, f64 }{
+        .{ "bond_length", options.bond_length, 1e4 },
+        .{ "padding", options.padding, 1e4 },
+        .{ "width", options.width, 1e5 },
+        .{ "height", options.height, 1e5 },
+    }) |c| {
+        const v = c[1] orelse continue;
+        const positive = !std.mem.eql(u8, c[0], "padding");
+        if (!std.math.isFinite(v) or v < 0 or (positive and v == 0) or v > c[2]) {
+            setError("option {s} must be a {s} number up to {d}, not {d}", .{ c[0], if (positive) "positive" else "non-negative", c[2], v });
+            return -1;
+        }
+    }
     if (o.get("legend")) |v| {
         if (v.len > 0) options.legend = v;
     }
@@ -1129,6 +1163,10 @@ fn fingerprint(handle: *Mol, kind_and_flags: u32, param: u32, n_bits: u32) i32 {
         setError("fingerprint size must be between 1 and {d} bits", .{max_fp_bits});
         return -1;
     }
+    if ((t == .atom_pair or t == .torsion) and !fp.validFoldSize(n_bits, &fp.default_count_bounds)) {
+        setError("fingerprint size must be at least {d} bits for atom-pair and torsion fingerprints", .{fp.default_count_bounds.len + 1});
+        return -1;
+    }
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1163,11 +1201,15 @@ fn fingerprintInto(a: Allocator, mol: *Mol, t: FingerprintType, chirality: bool,
         .atom_pair => try fp.atom_pair.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words),
         .torsion => try fp.torsion.bits(a, mol, .{ .include_chirality = chirality }, n_bits, words),
         .rdkit => {
-            if (param == 0) {
-                setError("path length must be at least 1", .{});
+            if (param == 0 or param > fp.rdkit.max_path_limit) {
+                setError("path length must be between 1 and {d}", .{fp.rdkit.max_path_limit});
                 return error.Invalid;
             }
-            try fp.rdkit.bits(a, mol, .{ .max_path = param }, n_bits, words);
+            fp.rdkit.bits(a, mol, .{ .max_path = param }, n_bits, words) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                // Checked above; a size of 0 never gets here and there is no count simulation.
+                error.InvalidOptions, error.InvalidFingerprintSize => unreachable,
+            };
         },
         .pattern => try (try pattern_generator.get()).bits(a, mol, n_bits, words),
         .maccs => unreachable,
@@ -1450,9 +1492,12 @@ export fn zchem_mol_embed(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: us
 
 fn embed(handle: *const Mol, o: Opts) ?*Mol {
     var info: zchem.embed.Diagnostic = .{};
+    const seed = o.int(u64, "seed") orelse 42;
+    const conformers = @max(o.int(u32, "conformers") orelse 1, 1);
+    if (bad_option) return null;
     const mol = zchem.embed.embed(gpa, handle, .{
-        .seed = o.int(u64, "seed") orelse 42,
-        .conformers = @max(o.int(u32, "conformers") orelse 1, 1),
+        .seed = seed,
+        .conformers = conformers,
         .optimize = !o.flag("no_optimize"),
         .diagnostic = &info,
     }) catch |err| {
@@ -1511,7 +1556,7 @@ export fn zchem_mol_uff_optimize(handle: *Mol, max_iterations: u32) i32 {
         return -1;
     };
     last_energy = finished.energy;
-    return if (finished.converged) 0 else 1;
+    return optimizeStatus("UFF", finished.converged, finished.failure);
 }
 
 // ---------------------------------------------------------------------------
@@ -1652,6 +1697,7 @@ export fn zchem_find_mcs(mols: [*]const u32, n: usize, opt_ptr: ?[*]const u8, op
         .threshold = o.float("threshold") orelse 1.0,
         .max_steps = o.int(u64, "max_steps"),
     };
+    if (bad_option) return -1;
     if (o.get("atoms")) |v| {
         options.atom_compare = std.meta.stringToEnum(zchem.mcs.AtomCompare, v) orelse {
             setError("unknown atom comparison '{s}'", .{v});
@@ -1950,8 +1996,10 @@ export fn zchem_mol_brics(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: us
         oom();
         return -1;
     }).model;
+    const min_fragment_size = o.int(u32, "min_fragment_size") orelse 1;
+    if (bad_option) return -1;
     const list = model.decompose(gpa, handle, .{
-        .min_fragment_size = o.int(u32, "min_fragment_size") orelse 1,
+        .min_fragment_size = min_fragment_size,
         .keep_non_leaf_nodes = o.flag("all_nodes"),
         .single_pass = o.flag("single_pass"),
     }) catch |err| {
@@ -1979,7 +2027,9 @@ export fn zchem_mol_recap(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: us
         oom();
         return -1;
     }).model;
-    var hierarchy = model.decompose(gpa, handle, .{ .min_fragment_size = o.int(u32, "min_fragment_size") orelse 0 }) catch |err| {
+    const min_fragment_size = o.int(u32, "min_fragment_size") orelse 0;
+    if (bad_option) return -1;
+    var hierarchy = model.decompose(gpa, handle, .{ .min_fragment_size = min_fragment_size }) catch |err| {
         if (err == error.OutOfMemory) oom() else setError("RECAP decomposition failed: {s}", .{@errorName(err)});
         return -1;
     };
@@ -2110,7 +2160,16 @@ export fn zchem_mol_mmff_optimize(handle: *Mol, variant: u32, max_iterations: u3
         return -1;
     };
     last_energy = finished.energy;
-    return if (finished.converged) 0 else 1;
+    return optimizeStatus("MMFF", finished.converged, finished.failure);
+}
+
+/// 0 converged, 1 out of steps (calling again continues), -1 failed.
+fn optimizeStatus(field: []const u8, converged: bool, failure: ?zchem.forcefield.bfgs.Failure) i32 {
+    if (failure) |f| {
+        setError("{s} optimization failed: {s}", .{ field, f.describe() });
+        return -1;
+    }
+    return if (converged) 0 else 1;
 }
 
 fn alignError(err: zchem.alignment.Error) void {
@@ -2407,7 +2466,9 @@ export fn zchem_mol_stereoisomers(handle: *const Mol, opt_ptr: ?[*]const u8, opt
         unavailable("stereoisomer enumeration");
         return -1;
     }
-    var found = zchem.stereoisomers.enumerate(gpa, handle, stereoOptions(opts(opt_ptr, opt_len))) catch |err| {
+    const options = stereoOptions(opts(opt_ptr, opt_len));
+    if (bad_option) return -1;
+    var found = zchem.stereoisomers.enumerate(gpa, handle, options) catch |err| {
         switch (err) {
             error.OutOfMemory => oom(),
             error.TooManyStereoElements => setError("more than 62 stereo elements: set a limit on the number of isomers", .{}),
@@ -2426,7 +2487,9 @@ export fn zchem_mol_stereoisomer_count(handle: *const Mol, opt_ptr: ?[*]const u8
         unavailable("stereoisomer enumeration");
         return -1;
     }
-    const n = zchem.stereoisomers.count(gpa, handle, stereoOptions(opts(opt_ptr, opt_len))) catch {
+    const options = stereoOptions(opts(opt_ptr, opt_len));
+    if (bad_option) return -1;
+    const n = zchem.stereoisomers.count(gpa, handle, options) catch {
         oom();
         return -1;
     };
@@ -2453,12 +2516,14 @@ export fn zchem_mol_protonation_states(handle: *const Mol, opt_ptr: ?[*]const u8
         oom();
         return -1;
     };
-    var variants = model.enumerate(gpa, handle, .{
+    const options: zchem.protonation.Options = .{
         .min_ph = o.float("min_ph") orelse 6.4,
         .max_ph = o.float("max_ph") orelse 8.4,
         .precision = o.float("precision") orelse 1.0,
         .max_variants = o.int(usize, "max_variants") orelse 128,
-    }) catch |err| {
+    };
+    if (bad_option) return -1;
+    var variants = model.enumerate(gpa, handle, options) catch |err| {
         switch (err) {
             error.OutOfMemory => oom(),
             error.InvalidOptions => setError("invalid options: need min_ph <= max_ph, a precision of 0 to 10 and 1 to 10000 variants", .{}),
@@ -2488,12 +2553,14 @@ export fn zchem_mol_resonance_structures(handle: *Mol, opt_ptr: ?[*]const u8, op
         return -1;
     }
     const o = opts(opt_ptr, opt_len);
+    const max_structs = o.int(usize, "max_structs") orelse 1000;
+    if (bad_option) return -1;
     var found = zchem.resonance.enumerate(gpa, handle, .{
         .allow_incomplete_octets = o.flag("allow_incomplete_octets"),
         .allow_charge_separation = o.flag("allow_charge_separation"),
         .unconstrained_cations = o.flag("unconstrained_cations"),
         .unconstrained_anions = o.flag("unconstrained_anions"),
-        .max_structs = o.int(usize, "max_structs") orelse 1000,
+        .max_structs = max_structs,
     }) catch {
         oom();
         return -1;
@@ -2680,6 +2747,7 @@ export fn zchem_mol_mmpa(handle: *Mol, opt_ptr: ?[*]const u8, opt_len: usize) i3
     const o = opts(opt_ptr, opt_len);
     const min_cuts = o.int(u32, "min_cuts") orelse 1;
     const max_cuts = o.int(u32, "max_cuts") orelse 3;
+    if (bad_option) return -1;
     if (min_cuts == 0 or min_cuts > max_cuts or max_cuts > 16) {
         setError("need 1 <= min_cuts <= max_cuts <= 16", .{});
         return -1;
@@ -2689,6 +2757,7 @@ export fn zchem_mol_mmpa(handle: *Mol, opt_ptr: ?[*]const u8, opt_len: usize) i3
         .max_cuts = max_cuts,
         .max_cut_bonds = o.int(u32, "max_cut_bonds") orelse 20,
     };
+    if (bad_option) return -1;
     var cut: ?Query = null;
     defer if (cut) |*q| q.deinit();
     if (o.get("pattern")) |text| {

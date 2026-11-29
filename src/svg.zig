@@ -425,7 +425,7 @@ const Drawing = struct {
         const symbol_width = self.font * 0.62 * @as(f64, @floatFromInt(label.symbol.len));
         const anchor: []const u8 = if (label.hydrogens_left) "end" else "start";
         const x = if (label.hydrogens_left) p.x + symbol_width / 2 else p.x - symbol_width / 2;
-        try self.print("<text x=\"{d:.2}\" y=\"{d:.2}\" text-anchor=\"{s}\" fill=\"{s}\">", .{ x, p.y + self.font * 0.36, anchor, label.color });
+        try self.print("<text x=\"{d:.2}\" y=\"{d:.2}\" text-anchor=\"{s}\" fill=\"{f}\">", .{ x, p.y + self.font * 0.36, anchor, esc(label.color) });
 
         if (label.hydrogens_left) try self.hydrogens(label.hydrogens, small);
         if (label.isotope != 0) {
@@ -449,8 +449,8 @@ const Drawing = struct {
         try self.out.appendSlice(self.arena, "</text>\n");
 
         if (label.atom_map != 0) {
-            try self.print("<text x=\"{d:.2}\" y=\"{d:.2}\" font-size=\"{d:.1}\" text-anchor=\"middle\" fill=\"{s}\">{d}</text>\n", .{
-                p.x, p.y - self.font * 0.75, small, self.options.color, label.atom_map,
+            try self.print("<text x=\"{d:.2}\" y=\"{d:.2}\" font-size=\"{d:.1}\" text-anchor=\"middle\" fill=\"{f}\">{d}</text>\n", .{
+                p.x, p.y - self.font * 0.75, small, esc(self.options.color), label.atom_map,
             });
         }
     }
@@ -634,6 +634,27 @@ const Drawing = struct {
         try self.out.appendSlice(self.arena, "</g>\n");
     }
 };
+
+/// Text written through `print` with `{f}`, escaped as `appendEscaped`
+/// escapes it: every option text (a colour) goes into the drawing this way,
+/// so that no value can close an attribute.
+const Escaped = struct {
+    text: []const u8,
+
+    pub fn format(self: Escaped, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        for (self.text) |c| switch (c) {
+            '&' => try w.writeAll("&amp;"),
+            '<' => try w.writeAll("&lt;"),
+            '>' => try w.writeAll("&gt;"),
+            '"' => try w.writeAll("&quot;"),
+            else => try w.writeByte(c),
+        };
+    }
+};
+
+fn esc(text: []const u8) Escaped {
+    return .{ .text = text };
+}
 
 fn appendEscaped(arena: Allocator, out: *std.ArrayList(u8), text: []const u8) Allocator.Error!void {
     for (text) |c| switch (c) {
@@ -951,7 +972,7 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
     const explicit = fit.explicit;
 
     if (options.background) |fill| {
-        if (!explicit) try d.print("<rect width=\"100%\" height=\"100%\" fill=\"{s}\"/>\n", .{fill});
+        if (!explicit) try d.print("<rect width=\"100%\" height=\"100%\" fill=\"{f}\"/>\n", .{esc(fill)});
     }
 
     if (options.highlight_atoms.len != 0) {
@@ -960,8 +981,8 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
         for (options.highlight_atoms) |atom| {
             if (atom < n_atoms) marked[atom] = true;
         }
-        try d.print("<g stroke=\"{s}\" fill=\"{s}\" stroke-width=\"{d:.2}\" stroke-linecap=\"round\">\n", .{
-            options.highlight_color, options.highlight_color, options.bond_length * 0.36,
+        try d.print("<g stroke=\"{f}\" fill=\"{f}\" stroke-width=\"{d:.2}\" stroke-linecap=\"round\">\n", .{
+            esc(options.highlight_color), esc(options.highlight_color), options.bond_length * 0.36,
         });
         for (mol.bonds.items) |b| {
             if (marked[b.begin] and marked[b.end]) try d.line(pos[b.begin], pos[b.end], "");
@@ -991,7 +1012,7 @@ pub fn render(arena: Allocator, given: *Mol, options: Options) Allocator.Error!R
         try d.out.appendSlice(arena, "</g>\n");
     }
 
-    try d.print("<g stroke=\"{s}\" fill=\"{s}\" stroke-width=\"{d:.2}\" stroke-linecap=\"round\">\n", .{ options.color, options.color, stroke });
+    try d.print("<g stroke=\"{f}\" fill=\"{f}\" stroke-width=\"{d:.2}\" stroke-linecap=\"round\">\n", .{ esc(options.color), esc(options.color), stroke });
     for (0..n_bonds) |bi| try d.drawBond(@intCast(bi));
     try d.out.appendSlice(arena, "</g>\n");
 
@@ -1516,6 +1537,24 @@ test "options: monochrome, background, highlight, empty molecule" {
     const empty = try draw("", .{});
     defer testing.allocator.free(empty);
     try testing.expect(std.mem.endsWith(u8, empty, "</svg>\n"));
+}
+
+test "colour options are escaped" {
+    const bad = "\"/><script>alert(1)</script><x a=\"";
+    const cases = [_]Options{
+        .{ .color = bad, .element_colors = false },
+        .{ .color = bad, .legend = "x" },
+        .{ .background = bad },
+        .{ .background = bad, .width = 200, .height = 100 },
+        .{ .highlight_color = bad, .highlight_atoms = &.{ 0, 1 } },
+        .{ .note_color = bad, .atom_indices = true },
+    };
+    for (cases) |o| {
+        const svg = try draw("CC[OH:3]", o);
+        defer testing.allocator.free(svg);
+        try testing.expectEqual(@as(usize, 0), count(svg, "<script"));
+        try testing.expect(count(svg, "&lt;script&gt;") > 0);
+    }
 }
 
 test "every kind of bond can be drawn" {

@@ -22,6 +22,45 @@ SELECT is_valid_smiles('c1cccc1'), is_valid_smiles('CC('), pg_input_is_valid('CC
  t               | f               | t                 | t
 (1 row)
 
+-- The try_ and is_valid_ functions are STABLE: a plan made under one
+-- setting does not keep its answer under the other.
+PREPARE valid AS SELECT is_valid_smiles('C(C)(C)(C)(C)C') AS valid,
+    try_mol_from_smiles('C(C)(C)(C)(C)C') IS NULL AS refused;
+EXECUTE valid;
+ valid | refused 
+-------+---------
+ t     | f
+(1 row)
+
+SET zchem.strict_input = on;
+EXECUTE valid;
+ valid | refused 
+-------+---------
+ f     | t
+(1 row)
+
+RESET zchem.strict_input;
+DEALLOCATE valid;
+SELECT proname, provolatile FROM pg_proc
+WHERE proname ~ '^(try_mol_from|is_valid|mol_from|mol_in$)' ORDER BY 1, 2;
+        proname        | provolatile 
+-----------------------+-------------
+ is_valid_ctab         | s
+ is_valid_reaction     | i
+ is_valid_smarts       | i
+ is_valid_smiles       | s
+ mol_from_ccd          | i
+ mol_from_ccd          | i
+ mol_from_ctab         | i
+ mol_from_rdkit_smiles | i
+ mol_from_smiles       | i
+ mol_in                | i
+ try_mol_from_ccd      | s
+ try_mol_from_ccd      | s
+ try_mol_from_ctab     | s
+ try_mol_from_smiles   | s
+(14 rows)
+
 -- strict_input decides only what is refused: a molecule both accept is the same.
 CREATE TABLE lenient (id int, m mol);
 INSERT INTO lenient VALUES (1, 'c1ccccc1O'), (2, 'CC(C)(C)(C)c1ccccc1'), (3, 'c1ccnc1CCN'), (4, 'CCN');
@@ -46,6 +85,14 @@ FROM lenient ORDER BY id;
   3 | t    | t
   4 | t    | t
 (4 rows)
+
+-- Except an aromatic atom outside every ring: stored aliphatic, so its
+-- text form reads back without the mark.
+SELECT 'cc'::mol::text AS text, mol_warnings('cc'::mol), mol_warnings('cc'::mol::text::mol) AS after;
+ text |      mol_warnings       | after 
+------+-------------------------+-------
+ CC   | {aromatic_outside_ring} | {}
+(1 row)
 
 -- Molfiles too.
 SELECT mol_from_ctab(mol_to_ctab(m)) = m AS same, mol_warnings(mol_from_ctab(mol_to_ctab(m)))

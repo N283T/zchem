@@ -497,7 +497,7 @@ pub fn boundsMatrix(allocator: Allocator, mol: *const Mol, options: BoundsOption
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const n = work.numAtoms();
+    const n: usize = work.numAtoms();
     const topo = try buildTopology(arena, &work);
     const atoms = try arena.alloc(AtomIdx, n);
     const local = try arena.alloc(u32, n);
@@ -2985,7 +2985,7 @@ const Run = struct {
         if (self.extra != null and self.extra.?.coord_map.len > 0) {
             self.coord_rmsd = alignToCoordMap(self.extra.?.coord_map, self.optimized);
         }
-        return .{ .optimized = .{ .energy = energy, .converged = result.status != .max_iterations } };
+        return .{ .optimized = .{ .energy = energy, .converged = result.converged() } };
     }
 };
 
@@ -3395,7 +3395,7 @@ pub fn embedMultiple(allocator: Allocator, mol: *const Mol, options: Options, mu
         var fallback_rmsd: f64 = 0;
         var spoiled: u32 = 0;
         var r: u32 = 0;
-        while (list.items.len < wanted and spoiled < max_spoiled + wanted) : (r += 1) {
+        while (list.items.len < wanted and spoiled < max_spoiled +| wanted) : (r += 1) {
             switch (try run.round(r)) {
                 .failed => break,
                 .unoptimized => {

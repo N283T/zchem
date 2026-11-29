@@ -188,6 +188,10 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const names = try spec.columnNames(names_arena.allocator());
 
     if (names_path) |p| {
+        if (path) |input| if (@import("cli_common.zig").sameFile(init.io, input, p)) {
+            try @import("cli_common.zig").reportSameFile(a.stderr, a.command, p);
+            return error.Usage;
+        };
         const file = Io.Dir.cwd().createFile(init.io, p, .{}) catch |err| return a.fail("cannot create '{s}': {t}", .{ p, err });
         defer file.close(init.io);
         var buf: [16 * 1024]u8 = undefined;

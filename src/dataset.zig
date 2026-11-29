@@ -266,6 +266,9 @@ test "keys of duplicates" {
         .{ .a = "C[C@H](N)C(=O)O", .b = "OC(=O)[C@@H](N)C", .kind = .smiles, .same = true },
         .{ .a = "C[C@H](N)C(=O)O", .b = "C[C@@H](N)C(=O)O", .kind = .smiles, .same = false },
         .{ .a = "C[C@H](N)C(=O)O", .b = "C[C@@H](N)C(=O)O", .kind = .nostereo, .same = true },
+        // Non-isomeric SMILES (RDKit's isomericSmiles=False): isotopes go too.
+        .{ .a = "[13CH3]O", .b = "CO", .kind = .nostereo, .same = true },
+        .{ .a = "[13CH3]O", .b = "CO", .kind = .smiles, .same = false },
         .{ .a = "CC(=O)[O-].[Na+]", .b = "CC(=O)O", .kind = .parent, .same = true },
         .{ .a = "CC(=O)[O-].[Na+]", .b = "CC(=O)O", .kind = .smiles, .same = false },
         .{ .a = "CC(=O)[O-].[Na+]", .b = "CC(=O)[O-]", .kind = .fragment, .same = true },

@@ -1,5 +1,11 @@
 const std = @import("std");
 
+comptime {
+    // One version: `src/version.zig` is what the code reports.
+    if (!std.mem.eql(u8, @import("build.zig.zon").version, @import("src/version.zig").string))
+        @compileError("build.zig.zon and src/version.zig name different versions");
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -29,7 +35,11 @@ pub fn build(b: *std.Build) void {
 
     const test_filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this text") orelse &.{};
     const tests = b.addTest(.{ .root_module = library, .filters = test_filters });
-    b.step("test", "Run library tests").dependOn(&b.addRunArtifact(tests).step);
+    const test_step = b.step("test", "Run library tests and the command line tool's own tests");
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+    // The tests in `src/main.zig` and the `src/cli_*.zig` files it imports.
+    const cli_tests = b.addTest(.{ .root_module = exe.root_module, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(cli_tests).step);
     // The test executable as a file, to run on another machine: with
     // `-Dtarget=aarch64-linux-musl` it runs in a Linux container
     // (`scripts/check_linux.py`).
@@ -79,6 +89,14 @@ fn addGuide(
         if (b.top_level_steps.get(name)) |top| run.step.dependOn(&top.step);
     }
     step.dependOn(&run.step);
+
+    // `zig build test-cli`: the command line tool's handling of its input
+    // and output files, exit statuses and messages (scripts/check_cli.py).
+    const cli_step = b.step("test-cli", "Check the command line tool's exit statuses and messages (scripts/check_cli.py)");
+    const cli_run = b.addSystemCommand(&.{ python, "scripts/check_cli.py", "--bin" });
+    cli_run.addDirectoryArg2(exe.getEmittedBinDirectory(), .{});
+    cli_run.setCwd(b.path("."));
+    cli_step.dependOn(&cli_run.step);
 }
 
 /// `-Dinchi=PATH`: InChI and InChIKey (`zchem.inchi`) through the IUPAC InChI

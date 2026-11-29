@@ -369,8 +369,12 @@ fn sanitizeLenient(allocator: Allocator, mol: *Mol, options: Options) Allocator.
     // The systems without a Kekule structure go back to how they were
     // written. Their atoms keep the radical counts of the input: the
     // assignment needs the Kekule form. Only their valences change: every
-    // bond restored joins two of their atoms.
+    // bond restored joins two of their atoms, or one of them and an atom of
+    // no aromatic system (a dummy atom written in the ring, `c1c*c[CH]c1`),
+    // whose valence is updated too.
     if (unkekulized) |u| {
+        const touched = try allocator.dupe(bool, u);
+        defer allocator.free(touched);
         for (mol.atoms.items, atoms, u) |*a, before, bad| {
             if (!bad) continue;
             a.* = before;
@@ -378,11 +382,17 @@ fn sanitizeLenient(allocator: Allocator, mol: *Mol, options: Options) Allocator.
         }
         for (mol.bonds.items, bonds, 0..) |*b, before, k| {
             if (before.order != .aromatic or !info.isBondInRing(@intCast(k))) continue;
-            if (!u[before.begin] or !u[before.end]) continue;
+            const ends = [2]AtomIdx{ before.begin, before.end };
+            if (!u[ends[0]] and !u[ends[1]]) continue;
+            // The other end must not be in a system that was kekulized.
+            var restore = true;
+            for (ends) |e| restore = restore and (u[e] or !atoms[e].is_aromatic);
+            if (!restore) continue;
             b.* = before;
             b.is_aromatic = true;
+            for (ends) |e| touched[e] = true;
         }
-        for (mol.atoms.items, u, 0..) |*a, bad, i| {
+        for (mol.atoms.items, touched, 0..) |*a, bad, i| {
             if (!bad) continue;
             const idx: AtomIdx = @intCast(i);
             a.warnings.over_valence = false;

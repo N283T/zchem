@@ -53,7 +53,8 @@ fn extremeEigenvalues(allocator: Allocator, burden: []const f64, diagonal: []con
 }
 
 /// The eight BCUT2D values of a sanitized molecule. Hydrogen atoms in the
-/// graph are removed first, as RDKit does.
+/// graph are removed first, as RDKit does. NaN if an atom has no Gasteiger
+/// parameters (metals, noble gases, dummy atoms), as in RDKit.
 pub fn calc(allocator: Allocator, crippen_model: *const crippen.Model, input: *Mol) Error![8]f64 {
     var has_h = false;
     for (input.atoms.items) |a| has_h = has_h or a.atomic_num == 1;
@@ -97,8 +98,12 @@ fn withoutHydrogenAtoms(allocator: Allocator, mol: *const Mol) Allocator.Error!M
 }
 
 fn calcHeavy(allocator: Allocator, crippen_model: *const crippen.Model, mol: *Mol) Error![8]f64 {
-    const n = mol.numAtoms();
+    const n: usize = mol.numAtoms();
     if (n == 0) return @as([8]f64, @splat(0));
+    // RDKit computes the charges with `throwOnParamFailure`: an atom without
+    // Gasteiger parameters makes every value NaN (`CalcMolDescriptors`
+    // catches the exception), also a lone atom, whose charge needs none.
+    if (!try gasteiger.hasAllParams(allocator, mol)) return @as([8]f64, @splat(std.math.nan(f64)));
 
     const burden = try allocator.alloc(f64, n * n);
     defer allocator.free(burden);
@@ -146,4 +151,25 @@ test "BCUT2D of ethanol is ordered" {
     defer m.deinit();
     const v = try calc(testing.allocator, &model, &m);
     for (0..4) |k| try testing.expect(v[2 * k] >= v[2 * k + 1]);
+}
+
+test "BCUT2D is NaN when an atom has no Gasteiger parameters" {
+    var model = try crippen.Model.init(testing.allocator);
+    defer model.deinit();
+    // RDKit 2026.09.2 `CalcMolDescriptors`: NaN for these, numbers for the
+    // others ([H][H] has no atom left: zeros).
+    for ([_][]const u8{ "[Fe]", "C[Fe]", "[He]", "[Na+].[Cl-]", "*", "[U+6]" }) |smiles| {
+        var m = try parseSmiles(testing.allocator, smiles, .{});
+        defer m.deinit();
+        const v = try calc(testing.allocator, &model, &m);
+        for (v) |x| try testing.expect(std.math.isNan(x));
+    }
+    var h2 = try parseSmiles(testing.allocator, "[H][H]", .{});
+    defer h2.deinit();
+    for (try calc(testing.allocator, &model, &h2)) |x| try testing.expectEqual(@as(f64, 0), x);
+    var methane = try parseSmiles(testing.allocator, "C", .{});
+    defer methane.deinit();
+    const v = try calc(testing.allocator, &model, &methane);
+    try testing.expectApproxEqAbs(12.011, v[0], 1e-9);
+    try testing.expectApproxEqAbs(-0.07755789119307553, v[2], 1e-12);
 }

@@ -29,13 +29,17 @@ Formats (one line each in the report):
 
 Columns: `fail` (zchem rejects the file), `diff` (InChI differs from the
 reference), split into `diff_const` (also without the stereo layers) and
-`diff_stereo` (stereo layers only); `resonance` counts the `diff_const`
+`diff_stereo` (stereo layers only), and `cage` counts the `diff_stereo`
+cases whose InChI is the reference's without the marks on the bridgeheads
+of an achiral cage, which zchem drops ("Cage bridgeheads" in
+docs/rdkit-differences.md; `compare_rdkit.cage_variants`); `resonance` counts the `diff_const`
 cases that are another resonance form of the reference (same atoms,
 hydrogens and net charge, charges and bond orders placed differently). For XYZ, `self` counts molecules whose
 zchem reading changes when the atoms of the file are shuffled, and the
 cross table compares zchem and RDKit against the reference: `z_right`
 (zchem right, RDKit wrong or failed), `rd_right` (the reverse) and
-`both_wrong`. `embed_fail` molecules are skipped.
+`both_wrong`; `rd_right_cage` and `both_wrong_cage` are the ones where
+zchem's reading is such a cage variant. `embed_fail` molecules are skipped.
 
 Usage:
     uv run scripts/compare_formats.py FILE.smi [--sample N] [--charged N]
@@ -56,6 +60,8 @@ from pathlib import Path
 
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, rdDetermineBonds
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -170,6 +176,7 @@ def prepare(job: tuple[int, str, int, int]) -> dict:
         "charge": charge,
         "ref": inchi(mh),
         "ref_skel": skeleton(mh),
+        "ref_cage": sorted({k for v in cage_variants(Chem.RemoveHs(mh)) if (k := inchi(v)) is not None}),
         "xyz": xyz,
         "xyz_shuffled": sxyz,
         "pdb": Chem.MolToPDBBlock(mh),
@@ -322,7 +329,9 @@ def main() -> None:
         else:
             print("Open Babel could not be run; mol2_ob skipped")
 
-    print(f"{'format':<11} {'n':>6} {'fail':>6} {'diff':>6} {'diff_const':>11} {'resonance':>10} {'diff_stereo':>12}")
+    print(
+        f"{'format':<11} {'n':>6} {'fail':>6} {'diff':>6} {'diff_const':>11} {'resonance':>10} {'diff_stereo':>12} {'cage':>5}"
+    )
     examples: dict[str, list[str]] = {}
     for key, res in results.items():
         c: Counter[str] = Counter()
@@ -335,12 +344,15 @@ def main() -> None:
                 c["diff"] += 1
                 kind = "diff_const" if strip_stereo(got) != strip_stereo(r["ref"]) else "diff_stereo"
                 c[kind] += 1
+                if kind == "diff_stereo" and got in r["ref_cage"]:
+                    c["cage"] += 1
+                    kind = "diff_cage"
                 if kind == "diff_const" and skels[key].get(r["name"]) == r["ref_skel"]:
                     c["resonance"] += 1
                     kind = "diff_resonance"
                 examples.setdefault(f"{key}_{kind}", []).append(f"{r['name']}\t{r['smiles']}\t{r['ref']}\t{got}")
         print(
-            f"{key:<11} {len(records):>6} {c['fail']:>6} {c['diff']:>6} {c['diff_const']:>11} {c['resonance']:>10} {c['diff_stereo']:>12}"
+            f"{key:<11} {len(records):>6} {c['fail']:>6} {c['diff']:>6} {c['diff_const']:>11} {c['resonance']:>10} {c['diff_stereo']:>12} {c['cage']:>5}"
         )
 
     # zchem against RDKit on XYZ, both judged by the reference.
@@ -348,16 +360,19 @@ def main() -> None:
     for r in records:
         z_ok = results["xyz"].get(r["name"]) == r["ref"]
         rd_ok = r["rd"] == r["ref"]
+        z_cage = results["xyz"].get(r["name"]) in r["ref_cage"]
         if z_ok and not rd_ok:
             cross["z_right"] += 1
             examples.setdefault("xyz_z_right", []).append(f"{r['name']}\t{r['smiles']}\t{r['rd_error'] or r['rd']}")
         elif rd_ok and not z_ok:
             cross["rd_right"] += 1
+            cross["rd_right_cage"] += z_cage
             examples.setdefault("xyz_rd_right", []).append(
                 f"{r['name']}\t{r['smiles']}\t{results['xyz'].get(r['name'])}"
             )
         elif not z_ok and not rd_ok:
             cross["both_wrong"] += 1
+            cross["both_wrong_cage"] += z_cage
             examples.setdefault("xyz_both_wrong", []).append(f"{r['name']}\t{r['smiles']}")
     self_diff = 0
     for r in records:
@@ -369,7 +384,8 @@ def main() -> None:
     rd_errors = Counter(r["rd_error"] for r in records if r["rd_error"])
     rd_slow = sorted(records, key=lambda r: -r["rd_time"])[:3]
     print(
-        f"xyz cross: z_right {cross['z_right']}, rd_right {cross['rd_right']}, both_wrong {cross['both_wrong']}; self {self_diff}"
+        f"xyz cross: z_right {cross['z_right']}, rd_right {cross['rd_right']} (cage {cross['rd_right_cage']}),"
+        f" both_wrong {cross['both_wrong']} (cage {cross['both_wrong_cage']}); self {self_diff}"
     )
     if rd_errors:
         print("rdkit errors: " + ", ".join(f"{k} {v}" for k, v in rd_errors.most_common()))

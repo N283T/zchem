@@ -53,6 +53,9 @@ def metadata(project: dict) -> str:
         f"Summary: {project['description']}",
         f"Requires-Python: {project['requires-python']}",
         f"License-Expression: {project['license']}",
+        # PEP 639: every file under .dist-info/licenses/ is named here.
+        "License-File: LICENSE",
+        "License-File: THIRD_PARTY_NOTICES.md",
         "Description-Content-Type: text/markdown",
         "",
         (ROOT / "python" / "README.md").read_text(),

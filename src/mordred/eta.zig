@@ -146,7 +146,7 @@ fn etaSum(n: usize, dist: []const f64, gammas: []const f64, include: []const boo
 
 /// Distances over the atoms other than hydrogen only (the reference alkane).
 fn heavyDistances(ctx: *Context, g: *const Graph) Error![]f64 {
-    const n = g.n;
+    const n: usize = g.n;
     const allocator = ctx.allocator;
     const d = try allocator.alloc(f64, n * n);
     @memset(d, ctx_mod.unreachable_distance);

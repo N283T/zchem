@@ -675,7 +675,13 @@ pub const ForceField = struct {
                 return bfgs.scaleGradient(g);
             }
         };
-        return bfgs.minimize(allocator, Context{ .field = self }, pos, options);
+        var result = try bfgs.minimize(allocator, Context{ .field = self }, pos, options);
+        // Stopped at the start on a zero gradient with two bonded atoms at
+        // one point: not a minimum, the guarded gradient of a degenerate
+        // geometry.
+        if (result.iterations == 0 and result.status == .converged and bfgs.bondCollapsed(self.bonds, pos))
+            result.status = .bad_direction;
+        return result;
     }
 };
 
@@ -1121,9 +1127,14 @@ pub const OptimizeOptions = struct {
 };
 
 pub const OptimizeResult = struct {
-    /// False when `max_iterations` were not enough; calling again continues
-    /// from the coordinates reached.
+    /// False when `max_iterations` were not enough (calling again
+    /// continues from the coordinates reached), or when the minimizer
+    /// stopped without a minimum (`failure` says why).
     converged: bool,
+    /// Set when the minimization failed: no descent direction (atoms piled
+    /// on one point and the like) or a NaN energy. Calling again does not
+    /// help. Null when it converged or only ran out of steps.
+    failure: ?bfgs.Failure = null,
     iterations: u32,
     /// Energy at the final coordinates, in kcal/mol.
     energy: f64,
@@ -1142,7 +1153,8 @@ pub fn optimize(allocator: Allocator, mol: *Mol, options: OptimizeOptions) Error
     });
     for (mol.coords.?, 0..) |*c, i| c.* = pos[3 * i ..][0..3].*;
     return .{
-        .converged = result.status != .max_iterations,
+        .converged = result.converged(),
+        .failure = result.failure(),
         .iterations = result.iterations,
         .energy = field.energy(pos),
     };

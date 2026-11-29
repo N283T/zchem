@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const fingerprint = @import("fingerprint.zig");
 
 /// What a generator knows about one of its features.
 pub const Feature = struct {
@@ -59,14 +60,16 @@ const Slot = struct {
 
 /// Builds the tables of a fingerprint of `fp_size` bits (0: unfolded).
 /// `count_bounds` is set for count simulation, where `fp_size` is the size
-/// of the final bit vector.
+/// of the final bit vector: `error.InvalidFingerprintSize` unless it is
+/// larger than the number of count bounds.
 pub fn build(
     allocator: Allocator,
     n_atoms: usize,
     features: []const Feature,
     fp_size: u64,
     count_bounds: ?[]const u32,
-) Allocator.Error!Output {
+) fingerprint.FoldError!Output {
+    if (fp_size > 0 and !fingerprint.validFoldSize(fp_size, count_bounds)) return error.InvalidFingerprintSize;
     var out: Output = .{ .arena = std.heap.ArenaAllocator.init(allocator) };
     errdefer out.deinit();
     const arena = out.arena.allocator();

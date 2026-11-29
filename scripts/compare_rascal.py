@@ -17,6 +17,10 @@
     shuffled SMILES, `zchem rascal --canonical` must give the same numbers
     as on the original SMILES.
 (b) Fraggle: `GetFraggleSimilarity` against `zchem fraggle` on pairs.
+    `fragment tie` is a different part of equal similarity, `fragment
+    cage` one that is RDKit's (or a tied one) without the marks on the
+    bridgeheads of an achiral cage, which zchem drops ("Cage bridgeheads"
+    in docs/rdkit-differences.md); `fragment differs` must be 0.
 (c) Substructure library: hits of `zchem sublib search` against a plain
     loop of RDKit substructure matches over the SMARTS collections of
     compare_substruct.py, for one thread and for all.
@@ -49,6 +53,8 @@ from pathlib import Path
 
 from rdkit import Chem, DataStructs, RDConfig, RDLogger, rdBase
 from rdkit.Chem import rdFingerprintGenerator, rdRascalMCES
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -399,6 +405,17 @@ def canon_parts_key(text: str) -> str:
     return ".".join(canon_parts(text))
 
 
+def cage_keys(keys: set[str]) -> set[str]:
+    """The parts without the marks on the bridgeheads of an achiral cage,
+    which zchem drops ("Cage bridgeheads" in docs/rdkit-differences.md)."""
+    out = set()
+    for k in keys:
+        m = Chem.MolFromSmiles(k) if k else None
+        if m is not None:
+            out.update(canon_parts_key(Chem.MolToSmiles(v)) for v in cage_variants(m))
+    return out
+
+
 def _fraggle_one(pair):
     from rdkit.Chem.Fraggle import FraggleSim
 
@@ -447,7 +464,21 @@ def part_b(args, smiles: list[str], rng: random.Random) -> int:
             # zchem's SMILES text is its own; a different part with the
             # same similarity is a tie between parts, resolved by the sort
             # order of the text.
-            bad = "fragment tie" if canon_parts_key(zfrag) in ties(pair, zsim) else "fragment"
+            tied = ties(pair, zsim)
+            if canon_parts_key(zfrag) in tied:
+                bad = "fragment tie"
+            elif canon_parts_key(zfrag) in cage_keys(tied | {canon_parts_key(rfrag)}) or any(
+                canon_parts_key(zfrag) in ties((Chem.MolToSmiles(q), Chem.MolToSmiles(t)), zsim)
+                for q in [Chem.MolFromSmiles(pair[0]), *cage_variants(Chem.MolFromSmiles(pair[0]))]
+                for t in [Chem.MolFromSmiles(pair[1]), *cage_variants(Chem.MolFromSmiles(pair[1]))]
+            ):
+                # The same part with the marks on the bridgeheads of an
+                # achiral cage removed, or a tie of the pair without them
+                # (a cut through the cage leaves atoms that were
+                # bridgeheads).
+                bad = "fragment cage"
+            else:
+                bad = "fragment"
         if bad:
             stats[bad + " differs"] += 1
             if shown < args.show:

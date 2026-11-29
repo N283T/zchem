@@ -25,7 +25,9 @@ pub const usage_text =
     \\  --type T            morgan (default), rdkit, pattern, maccs, atompair,
     \\                      torsion or layered
     \\  --radius R          Morgan radius (default 2)
-    \\  --size N            Bits (default 2048; MACCS keys have 167)
+    \\  --size N            Bits (default 2048; MACCS keys have 167; at
+    \\                      least 5 for atompair and torsion with count
+    \\                      simulation)
     \\  --features          Morgan with feature invariants (FCFP)
     \\  --chirality         Include chirality (morgan, atompair, torsion)
     \\  --no-count-simulation  Atom pairs and torsions without count simulation
@@ -177,13 +179,17 @@ fn build(init: std.process.Init, a: *Args, stderr: *Io.Writer) !u8 {
         options.spec.n_bits = zchem.fingerprint.maccs.bit_count;
     }
     if (radius_given and options.spec.kind != .morgan) return a.fail("--radius applies to morgan only", .{});
+    const simulated = options.spec.count_simulation and (options.spec.kind == .atompair or options.spec.kind == .torsion);
+    if (simulated and !zchem.fingerprint.validFoldSize(options.spec.n_bits, &zchem.fingerprint.default_count_bounds)) {
+        return a.fail("--size must be at least {d} for {t} fingerprints with count simulation", .{ zchem.fingerprint.default_count_bounds.len + 1, options.spec.kind });
+    }
     options.spec = options.spec.normalized() catch
         return a.fail("these options do not apply to {t} fingerprints (or the size is not 1 to {d})", .{ options.spec.kind, fpindex.Spec.max_bits });
 
     var file: Io.File = .stdin();
     var close_file = false;
     if (input) |p| if (!std.mem.eql(u8, p, "-")) {
-        file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
+        file = @import("cli_common.zig").openInput(io, p) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
         close_file = true;
     };
     defer if (close_file) file.close(io);
@@ -434,7 +440,7 @@ fn search(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writer)
         var close_file = false;
         const p = queries_path.?;
         if (!std.mem.eql(u8, p, "-")) {
-            file = Io.Dir.cwd().openFile(io, p, .{}) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
+            file = @import("cli_common.zig").openInput(io, p) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
             close_file = true;
         }
         defer if (close_file) file.close(io);

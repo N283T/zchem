@@ -44,7 +44,8 @@ pub const Options = struct {
     /// Write a Kekule structure: no aromatic atoms, alternating single and
     /// double bonds (RDKit's `kekuleSmiles`). With `canonical` the double
     /// bonds are placed in canonical order, so the text stays canonical. A
-    /// molecule that cannot be kekulized is written as it is.
+    /// molecule that cannot be kekulized (only one read with `lenient`) is
+    /// written as it is, and `Output.kekule_failed` says so.
     kekule: bool = false,
     /// Write every bond symbol, `-` and `:` included (`allBondsExplicit`).
     all_bonds_explicit: bool = false,
@@ -72,6 +73,9 @@ pub const Options = struct {
 pub const Output = struct {
     smiles: []u8,
     atom_order: []AtomIdx,
+    /// With `Options.kekule`: the molecule has no Kekule structure, so the
+    /// text keeps its aromatic atoms.
+    kekule_failed: bool = false,
 
     pub fn deinit(self: *Output, allocator: Allocator) void {
         allocator.free(self.smiles);
@@ -1013,10 +1017,10 @@ fn keepSmaller(allocator: Allocator, m: *Mol, options: Options, best: *Output) A
 
 /// A copy of `mol` with its aromatic bonds made single and double and no
 /// aromatic flags, or null when there is nothing to change or the
-/// molecule cannot be kekulized. The double bonds are placed on a copy with
-/// the atoms in `rank` order, so that with canonical ranks the choice does
-/// not depend on the input order.
-fn kekuleCopy(arena: Allocator, mol: *const Mol, rank: []const u32) Allocator.Error!?Mol {
+/// molecule cannot be kekulized (then `failed` is set). The double bonds
+/// are placed on a copy with the atoms in `rank` order, so that with
+/// canonical ranks the choice does not depend on the input order.
+fn kekuleCopy(arena: Allocator, mol: *const Mol, rank: []const u32, failed: *bool) Allocator.Error!?Mol {
     var any = false;
     for (mol.atoms.items) |a| any = any or a.is_aromatic;
     for (mol.bonds.items) |b| any = any or b.order == .aromatic or b.is_aromatic;
@@ -1046,15 +1050,20 @@ fn kekuleCopy(arena: Allocator, mol: *const Mol, rank: []const u32) Allocator.Er
     for (by_rank) |old| _ = try permuted.addAtom(mol.atoms.items[old]);
     for (bond_order) |old| {
         const b = mol.bonds.items[old];
-        const lo = @min(rank[b.begin], rank[b.end]);
-        const hi = @max(rank[b.begin], rank[b.end]);
+        // A dative bond keeps its direction: it counts toward the valence
+        // of its end atom only.
+        const lo = if (b.order == .dative) rank[b.begin] else @min(rank[b.begin], rank[b.end]);
+        const hi = if (b.order == .dative) rank[b.end] else @max(rank[b.begin], rank[b.end]);
         const nb = try permuted.addBond(lo, hi, b.order);
         permuted.bonds.items[nb].is_aromatic = b.is_aromatic;
     }
     const info = try permuted.ringInfo();
     kekulize.kekulize(arena, &permuted, info) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
+        else => {
+            failed.* = true;
+            return null;
+        },
     };
 
     var copy = try mol.clone(arena);
@@ -1064,7 +1073,10 @@ fn kekuleCopy(arena: Allocator, mol: *const Mol, rank: []const u32) Allocator.Er
     }
     for (copy.atoms.items) |*a| a.is_aromatic = false;
     copy.invalidateRings();
-    valence.update(&copy, false, null) catch return null;
+    valence.update(&copy, false, null) catch {
+        failed.* = true;
+        return null;
+    };
     return copy;
 }
 
@@ -1096,7 +1108,8 @@ fn writeOnce(allocator: Allocator, original: *Mol, options: Options) Allocator.E
 
     // Kekule output writes a copy, ranked as the aromatic form.
     var kekule_mol: ?Mol = null;
-    if (options.kekule) kekule_mol = try kekuleCopy(arena, original, rank);
+    var kekule_failed = false;
+    if (options.kekule) kekule_mol = try kekuleCopy(arena, original, rank, &kekule_failed);
     const mol: *Mol = if (kekule_mol) |*k| k else original;
 
     // Fragment output: the atoms and bonds to write.
@@ -1203,7 +1216,7 @@ fn writeOnce(allocator: Allocator, original: *Mol, options: Options) Allocator.E
     }
     const smiles = try out.toOwnedSlice(allocator);
     errdefer allocator.free(smiles);
-    return .{ .smiles = smiles, .atom_order = try atom_order.toOwnedSlice(allocator) };
+    return .{ .smiles = smiles, .atom_order = try atom_order.toOwnedSlice(allocator), .kekule_failed = kekule_failed };
 }
 
 fn expectWritten(smiles: []const u8, options: Options, expected: []const u8) !void {
@@ -1249,6 +1262,31 @@ test "Kekule output does not depend on the atom order" {
             for (out) |c| try testing.expect(!std.ascii.isLower(c));
         }
     }
+}
+
+test "Kekule output with dative bonds in either rank order" {
+    const testing = std.testing;
+    const parse = @import("root.zig").parseSmiles;
+    const inputs = [_][]const u8{ "Cc1ccccc1.CS(C)->O", "Cc1ccccc1.CS(C)<-O", "c1ccccc1->[Fe]", "CS(<-O)(->O)NCCNc1ccccc1*" };
+    for (inputs) |smiles| {
+        var m = try parse(testing.allocator, smiles, .{});
+        defer m.deinit();
+        var out = try writeWithOrder(testing.allocator, &m, .{ .kekule = true });
+        defer out.deinit(testing.allocator);
+        try testing.expect(!out.kekule_failed);
+        for (out.smiles) |c| try testing.expect(std.mem.indexOfScalar(u8, "bcnops", c) == null);
+        var again = try parse(testing.allocator, out.smiles, .{});
+        defer again.deinit();
+        const twice = try write(testing.allocator, &again, .{ .kekule = true });
+        defer testing.allocator.free(twice);
+        try testing.expectEqualStrings(out.smiles, twice);
+    }
+    // No Kekule structure (read leniently): written aromatic, and said so.
+    var m = try parse(testing.allocator, "c1cccc1", .{ .lenient = true });
+    defer m.deinit();
+    var out = try writeWithOrder(testing.allocator, &m, .{ .kekule = true });
+    defer out.deinit(testing.allocator);
+    try testing.expect(out.kekule_failed);
 }
 
 test "random SMILES read back as the same molecule" {

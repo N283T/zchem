@@ -452,6 +452,21 @@ SELECT 'ff00'::bfp::bytea, '\x0f'::bytea::bfp, bfp_popcount('ff01'::bfp), 'xyz':
 ERROR:  invalid fingerprint: odd number of hexadecimal digits at character 75
 SELECT morganbv_fp('CCO'::mol, 2, 100);
 ERROR:  fingerprint size must be a multiple of 8 between 8 and 65536 bits
+-- Parameters out of range are an error, not the end of the session.
+SELECT rdkit_fp('CCO'::mol, 17);
+ERROR:  path length must be between 1 and 16
+SELECT rdkit_fp('CCO'::mol, 0);
+ERROR:  path length must be between 1 and 16
+SELECT bfp_popcount(rdkit_fp('CC(C)CCO'::mol, 16)) > 0 AS max_path_16;
+ max_path_16 
+-------------
+ t
+(1 row)
+
+SELECT morganbv_fp('CCO'::mol, 33);
+ERROR:  fingerprint radius must be between 0 and 32
+SELECT featmorganbv_fp('CCO'::mol, -1);
+ERROR:  fingerprint radius must be between 0 and 32
 SELECT round(tanimoto_sml(a, b)::numeric, 4) AS tanimoto, round(dice_sml(a, b)::numeric, 4) AS dice,
        round((a <%> b)::numeric, 4) AS tanimoto_dist, a % b AS similar, tanimoto_sml(a, a) AS self
 FROM (SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) AS a, morganbv_fp('OC(=O)c1ccccc1O'::mol) AS b);

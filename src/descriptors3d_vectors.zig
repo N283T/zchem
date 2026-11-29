@@ -527,11 +527,13 @@ pub fn whim(allocator: Allocator, mol: *const Mol, th: f64, out: *[whim_len]f64)
 // ---------------------------------------------------------------- GETAWAY
 
 /// C's `%.{prec}g` of `x` into `buf` (what `sprintf("%.*g")` and a C++
-/// stream with precision `prec` write).
+/// stream with precision `prec` write). A precision above 17 is taken as
+/// 17: those digits already identify the double, so the text reads back
+/// as the same number. `buf` needs 32 bytes.
 pub fn formatG(buf: []u8, x: f64, prec_in: u32) []const u8 {
     if (std.math.isNan(x)) return "nan";
     if (std.math.isInf(x)) return if (x < 0) "-inf" else "inf";
-    const prec: usize = if (prec_in == 0) 1 else prec_in;
+    const prec: usize = std.math.clamp(prec_in, 1, 17);
     var tmp: [96]u8 = undefined;
     // Scientific form with prec - 1 decimals gives the rounded digits and
     // the exponent that %g's choice of style depends on.
@@ -542,7 +544,7 @@ pub fn formatG(buf: []u8, x: f64, prec_in: u32) []const u8 {
         neg = true;
         pos = 1;
     }
-    const epos = std.mem.indexOfScalar(u8, sci, 'e').?;
+    const epos = std.mem.indexOfScalar(u8, sci, 'e') orelse return "?";
     const exp = std.fmt.parseInt(i32, sci[epos + 1 ..], 10) catch 0;
     var digits: [64]u8 = undefined;
     var nd: usize = 0;
@@ -976,6 +978,12 @@ test "formatG follows C's %g" {
     try testing.expectEqualStrings("0.0094", formatG(&buf, 0.00942, 2));
     try testing.expectEqualStrings("12", formatG(&buf, 12.3, 2));
     try testing.expectEqualStrings("1.2e+02", formatG(&buf, 123.0, 2));
+    // Any precision: more than 17 digits read back as the same double.
+    for ([_]u32{ 17, 18, 40, 400, std.math.maxInt(u32) }) |p| {
+        for ([_]f64{ 0.1, -1.0 / 3.0, 1e-300, 1.7976931348623157e308, 4.9e-324 }) |x| {
+            try testing.expectEqual(x, try std.fmt.parseFloat(f64, formatG(&buf, x, p)));
+        }
+    }
 }
 
 test "IsClose2 compares the last digit" {

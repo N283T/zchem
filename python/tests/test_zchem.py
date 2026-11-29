@@ -185,6 +185,14 @@ def test_embed_and_uff() -> None:
     energy = conformer.uff_energy()
     converged, relaxed = conformer.uff_optimize()
     assert converged
+    # Atoms piled on one point: a failed minimization raises.
+    atoms = [f"    0.0000    0.0000    0.0000 {e}   0  0  0  0  0  0  0  0  0  0  0  0" for e in "CCO"]
+    header = ["", "  zchem             3D", "", "  3  2  0  0  0  0  0  0  0  0999 V2000"]
+    piled = Mol.from_molblock("\n".join([*header, *atoms, "  1  2  1  0", "  2  3  1  0", "M  END", ""]))
+    with pytest.raises(ZchemError, match="no descent direction"):
+        piled.uff_optimize()
+    with pytest.raises(ZchemError, match="MMFF optimization failed"):
+        piled.mmff_optimize()
     assert relaxed <= energy + 1e-6
     assert Mol.from_molblock(conformer.to_molblock()).to_smiles() == "C[C@H](N)C(=O)O"
     rough = alanine.embed(seed=7, optimize=False)
@@ -240,6 +248,11 @@ def test_more_fingerprints() -> None:
     alanine = Mol.from_smiles("C[C@H](N)C(=O)O")
     assert alanine.fingerprint() != alanine.fingerprint(chirality=True)
     assert alanine.fingerprint(chirality=True) != Mol.from_smiles("C[C@@H](N)C(=O)O").fingerprint(chirality=True)
+    # Count simulation needs at least 5 bits.
+    for kind in (FingerprintType.ATOM_PAIR, FingerprintType.TORSION):
+        with pytest.raises(ZchemError, match="at least 5 bits"):
+            aspirin.fingerprint(kind, n_bits=4)
+        assert aspirin.fingerprint(kind, n_bits=5).popcount() > 0
 
 
 def test_reactions() -> None:
@@ -581,3 +594,43 @@ def test_lenient_reading() -> None:
         Mol.from_ccd(CF5_CIF)
     cf5 = Mol.from_ccd(CF5_CIF, lenient=True)
     assert cf5.to_smiles() == "FC(F)(F)(F)F" and cf5.warnings == ReadWarning.OVER_VALENCE
+
+
+def test_audit_regressions() -> None:
+    mol = Mol.from_smiles("CCN")
+    # The RDKit fingerprint enumerates paths of at most 16 bonds.
+    assert mol.fingerprint(FingerprintType.RDKIT, max_path=16).popcount() > 0
+    with pytest.raises(ZchemError, match="16"):
+        mol.fingerprint(FingerprintType.RDKIT, max_path=17)
+    # Picking nothing gives nothing.
+    fps = [Mol.from_smiles(s).fingerprint(n_bits=512) for s in ("CCO", "c1ccccc1")]
+    assert zchem.max_min_pick(fps, 0) == []
+    # A NUL would cut the name, the value and the SD file text.
+    with pytest.raises(ZchemError, match="NUL"):
+        mol.set_prop("note", "x\x00y")
+    with pytest.raises(ZchemError, match="NUL"):
+        mol.name = "\x00"
+    record = "\n     zchem\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n"
+    record += (
+        "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\nM  END\n>  <f>\nval\x00ue\n\n$$$$\n"
+    )
+    with pytest.raises(ZchemError, match="NUL"):
+        zchem.read_sdf(record)
+    assert zchem.read_sdf(record, skip_bad=True) == ([], 1)
+    # Values for unsigned C parameters are checked instead of wrapped.
+    with pytest.raises(IndexError):
+        mol.atom(2**32)
+    with pytest.raises(IndexError):
+        mol.atom(-1)
+    with pytest.raises(IndexError):
+        mol.bond(5)
+    with pytest.raises(ValueError):
+        mol.embed(conformers=-1)
+    with pytest.raises(ValueError):
+        mol.stereoisomers(max_isomers=-1)
+    with pytest.raises(ValueError):
+        mol.brics(min_fragment_size=-1)
+    with pytest.raises(ValueError):
+        mol.fingerprint(radius=-1)
+    with pytest.raises(ValueError):
+        zchem.max_min_pick(fps, -1)

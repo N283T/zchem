@@ -29,7 +29,9 @@ Sections (`--only` picks some; the default is all):
          organic molecules; 2D coordinates, and 3D for a subset); zchem reads
          the block (`read`: InChI against RDKit's reading), writes it back
          and RDKit reads that (`write`: InChI against RDKit's reading of the
-         original block). RDKit's own Marvin test files are read as well
+         original block); `read_cage` and `write_cage` are the ones whose
+         InChI is RDKit's without the marks on the bridgeheads of an
+         achiral cage, which zchem drops ("Cage bridgeheads"). RDKit's own Marvin test files are read as well
          (`files`): those with S-groups (`role=` molecules: superatoms,
          multiple, multicenter, SRU, data and the others) give RDKit's atoms
          after `prepSgroupsForRDKit` (`files_sgroup`), those with query
@@ -65,6 +67,8 @@ from pathlib import Path
 
 from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem, rdCIPLabeler, rdDepictor
+
+from compare_rdkit import cage_variants
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -447,7 +451,13 @@ def mrv_section(args: argparse.Namespace, rep: Report) -> None:
                 rep.add("rd_fail")
                 continue
             zsmi = out.split("\t")[0].strip()
-            if inchi_of_smiles(zsmi) != ref_ink:
+            # The marks on the bridgeheads of an achiral cage, which zchem
+            # drops ("Cage bridgeheads" in docs/rdkit-differences.md).
+            cage_inks = {inchi(v) for v in cage_variants(ref)} if ref_ink is not None else set()
+            z_ink = inchi_of_smiles(zsmi)
+            if z_ink != ref_ink and z_ink in cage_inks:
+                rep.add(f"read_cage_{kind}", f"{smi}: zchem {zsmi}")
+            elif z_ink != ref_ink:
                 rep.add(f"read_{kind}", f"{smi}: zchem {zsmi}")
             rc, out2, err = run(zchem, ["convert", "--in", "mrv", "--out", "mrv"], blk)
             if rc != 0 or "<MChemicalStruct" not in out2:
@@ -457,7 +467,10 @@ def mrv_section(args: argparse.Namespace, rep: Report) -> None:
             if back is None:
                 rep.add(f"rd_unreadable_{kind}", smi)
                 continue
-            if inchi(back) != ref_ink:
+            back_ink = inchi(back)
+            if back_ink != ref_ink and back_ink in cage_inks:
+                rep.add(f"write_cage_{kind}", f"{smi}")
+            elif back_ink != ref_ink:
                 rep.add(f"write_{kind}", f"{smi}")
             rep.add(f"checked_{kind}")
     # RDKit's own test files
@@ -878,6 +891,10 @@ def main() -> int:
                 "write_fail_3d",
                 "write_2d",
                 "write_3d",
+                "read_cage_2d",
+                "read_cage_3d",
+                "write_cage_2d",
+                "write_cage_3d",
                 "files_checked",
                 "files_sgroup",
                 "files_query",

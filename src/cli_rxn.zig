@@ -99,7 +99,9 @@ pub const usage_text =
     \\Options for fp (defaults: RDKit's ReactionFingerprintParams for each):
     \\  --structural    Structural fingerprint (default: difference)
     \\  --fp-type atompair|torsion|morgan|rdkit|pattern
-    \\  --size N        Number of bits
+    \\  --size N        Number of bits (structural atompair and torsion:
+    \\                  every part, reactants, products and agents, needs
+    \\                  at least 5)
     \\  --no-agents     Leave the agents out
     \\  --bit-ratio F   Share of the structural fingerprint for agents
     \\  --weights N,M   Weights of reactants and products, and of agents,
@@ -120,6 +122,8 @@ pub const usage_text =
     \\                  template more than N times
     \\  --sane-partial-products   Drop building blocks whose partial
     \\                  products cannot be sanitized
+    \\                  (--steps, --seed and these two need one of the
+    \\                  strategies; --max-products is for all only)
     \\
     \\Options for extract:
     \\  --details     Tab-separated: template, intra_only and dimer_only
@@ -671,6 +675,8 @@ const Fingerprint = struct {
             var fp = rfp.structuralFingerprint(ctx.gpa, rxn, p) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 error.UnsupportedFingerprintType => return self.unsupported(ctx),
+                // `run` rejects such sizes first (`validStructuralSize`).
+                error.InvalidFingerprintSize => unreachable,
             };
             defer fp.deinit();
             var first = true;
@@ -684,6 +690,9 @@ const Fingerprint = struct {
             var fp = rfp.differenceFingerprint(ctx.gpa, rxn, p) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 error.UnsupportedFingerprintType => return self.unsupported(ctx),
+                // Counts are folded without count simulation, and `run`
+                // refuses a size of 0.
+                error.InvalidFingerprintSize => unreachable,
             };
             defer fp.deinit();
             for (fp.items, 0..) |e, k| {
@@ -706,7 +715,7 @@ const Enumerate = struct {
     strategy: ?renum.Strategy = null,
     max_products: usize = 0,
     steps: ?u64 = null,
-    seed: u32 = 1,
+    seed: ?u32 = null,
     reagent_max_matches: ?usize = null,
     sane_partial_products: bool = false,
 
@@ -716,6 +725,16 @@ const Enumerate = struct {
             ctx.failures += 1;
             return ctx.stderr.writeAll("zchem rxn enumerate: --reaction is required\n");
         };
+        // Options of one kind of enumeration are refused with the other,
+        // not ignored.
+        if (self.strategy == null and (self.steps != null or self.seed != null or self.reagent_max_matches != null or self.sane_partial_products)) {
+            ctx.failures += 1;
+            return ctx.stderr.writeAll("zchem rxn enumerate: --steps, --seed, --reagent-max-matches and --sane-partial-products need --strategy cartesian, random or random-all-bbs\n");
+        }
+        if (self.strategy != null and self.max_products != 0) {
+            ctx.failures += 1;
+            return ctx.stderr.writeAll("zchem rxn enumerate: --max-products is for --strategy all; use --steps\n");
+        }
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -771,7 +790,7 @@ const Enumerate = struct {
             .strategy = strategy,
             .reagent_max_match_count = self.reagent_max_matches,
             .sane_partial_products = self.sane_partial_products,
-            .seed = self.seed,
+            .seed = self.seed orelse 1,
         });
         defer e.deinit();
         const steps: u64 = self.steps orelse if (strategy == .cartesian) @as(u64, std.math.maxInt(u64)) else 100;
@@ -815,10 +834,15 @@ fn parseFormat(text: []const u8) ?Format {
 
 /// Entry point: `args` are the arguments after `rxn`.
 pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
-    if (args.len == 0 or std.mem.eql(u8, args[0], "-h") or std.mem.eql(u8, args[0], "--help")) {
-        try (if (args.len == 0) stderr else stdout).writeAll(usage_text);
-        return if (args.len == 0) 1 else 0;
+    if (args.len == 0) {
+        try stderr.writeAll(usage_text);
+        return 1;
     }
+    // `zchem rxn --help` and `zchem rxn SUBCOMMAND ... --help`.
+    for (args) |arg| if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+        try stdout.writeAll(usage_text);
+        return 0;
+    };
     var ctx: Context = .{ .init = init, .gpa = init.gpa, .stdout = stdout, .stderr = stderr };
     const command = args[0];
     var input: Input = .{};
@@ -926,6 +950,7 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             i += 1;
         } else if (std.mem.eql(u8, arg, "--bit-ratio")) {
             fp.bit_ratio = std.fmt.parseFloat(f64, value orelse "") catch return usage(stderr, "--bit-ratio needs a number");
+            if (!(fp.bit_ratio.? >= 0) or std.math.isInf(fp.bit_ratio.?)) return usage(stderr, "--bit-ratio needs a number of at least 0");
             i += 1;
         } else if (std.mem.eql(u8, arg, "--weights")) {
             const v = value orelse "";
@@ -942,6 +967,27 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         }
     }
     if (positional.items.len > 0) input.path = positional.items[0];
+    if (std.mem.eql(u8, command, "fp") and fp.structural) {
+        // Each part (reactants, products, agents) is folded at its own
+        // size; atom pairs and torsions need more bits than count bounds.
+        var p = fp.params();
+        if (!rfp.validStructuralSize(p)) {
+            const wanted = p.fp_size;
+            const sizes = rfp.structuralSizes(p);
+            try stderr.print("zchem rxn: --size {d} gives parts of {d} bits (reactants, products) and {d} (agents); " ++
+                "atompair and torsion need at least 5 bits in every part", .{ wanted, sizes.reactants, sizes.agents });
+            // The part sizes do not grow evenly with the size (the agents'
+            // share is rounded to even), so look for the next one that works.
+            while (p.fp_size < std.math.maxInt(u32)) {
+                p.fp_size += 1;
+                if (rfp.validStructuralSize(p)) break;
+            }
+            if (rfp.validStructuralSize(p)) {
+                try stderr.print(": the smallest --size above {d} that works for these options is {d}\n", .{ wanted, p.fp_size });
+            } else try stderr.writeAll("\n");
+            return 1;
+        }
+    }
     if (std.mem.eql(u8, command, "convert")) {
         try ctx.forEachReaction(input, &convert);
         if (convert.to == .mrv and convert.started) try stdout.writeAll(mrv_reaction.footer ++ "\n");

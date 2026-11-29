@@ -144,6 +144,12 @@ SELECT morganbv_fp('CCO'::mol, 2, 64), maccs_fp('CCO'::mol);
 SELECT morganbv_fp('CCO'::mol, 2, 64)::text::bfp = morganbv_fp('CCO'::mol, 2, 64) AS text_round_trip;
 SELECT 'ff00'::bfp::bytea, '\x0f'::bytea::bfp, bfp_popcount('ff01'::bfp), 'xyz'::bfp;
 SELECT morganbv_fp('CCO'::mol, 2, 100);
+-- Parameters out of range are an error, not the end of the session.
+SELECT rdkit_fp('CCO'::mol, 17);
+SELECT rdkit_fp('CCO'::mol, 0);
+SELECT bfp_popcount(rdkit_fp('CC(C)CCO'::mol, 16)) > 0 AS max_path_16;
+SELECT morganbv_fp('CCO'::mol, 33);
+SELECT featmorganbv_fp('CCO'::mol, -1);
 SELECT round(tanimoto_sml(a, b)::numeric, 4) AS tanimoto, round(dice_sml(a, b)::numeric, 4) AS dice,
        round((a <%> b)::numeric, 4) AS tanimoto_dist, a % b AS similar, tanimoto_sml(a, a) AS self
 FROM (SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) AS a, morganbv_fp('OC(=O)c1ccccc1O'::mol) AS b);

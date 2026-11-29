@@ -330,7 +330,7 @@ const unreachable_distance: f64 = 1e8;
 /// 1/order (2/3 when aromatic): `getDistanceMat(useBO = true)`. The caller
 /// frees it.
 fn balabanMatrix(allocator: Allocator, mol: *const Mol) Allocator.Error![]f64 {
-    const n = mol.numAtoms();
+    const n: usize = mol.numAtoms();
     const d = try allocator.alloc(f64, n * n);
     errdefer allocator.free(d);
     @memset(d, unreachable_distance);
@@ -535,7 +535,7 @@ fn absLess(_: void, a: f64, b: f64) bool {
 /// matrix (`Ipc`); with `avg` the entropy alone (`AvgIpc`). NaN for a
 /// molecule without atoms, where RDKit raises.
 pub fn ipc(allocator: Allocator, mol: *const Mol, avg: bool) (Allocator.Error || error{NoConvergence})!f64 {
-    const n = mol.numAtoms();
+    const n: usize = mol.numAtoms();
     if (n == 0) return std.math.nan(f64);
     const a = try allocator.alloc(f64, n * n);
     defer allocator.free(a);

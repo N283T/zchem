@@ -160,6 +160,11 @@ fn copyComponents(allocator: Allocator, mol: *const Mol, of: []const u32, outs: 
             outs[if (only == null) of[i] else 0].coords.?[atom_map[i]] = xyz;
         }
     }
+    // Atom labels go with their atoms.
+    for (mol.atom_labels.items) |l| {
+        if (only) |c| if (of[l.atom] != c) continue;
+        try outs[if (only == null) of[l.atom] else 0].setAtomLabel(atom_map[l.atom], l.text);
+    }
     // A stereo group goes with its members: a group whose centres are in
     // several components becomes one group in each, as RDKit's `GetMolFrags`
     // splits it.
@@ -1039,6 +1044,30 @@ fn appendMol(dst: *Mol, src: *const Mol) Allocator.Error!void {
         try dst.addStereoGroup(g.kind, g.id, g.atoms);
         for (dst.stereo_groups.items[dst.stereo_groups.items.len - 1].atoms) |*a| a.* += atom_base;
     }
+    for (src.atom_labels.items) |l| try dst.setAtomLabel(atom_base + l.atom, l.text);
+}
+
+/// The fragments as one molecule, atoms in the order given (the inverse of
+/// `fragments`): stereo groups, atom labels and, when every fragment has
+/// them in the same dimension, coordinates come along.
+pub fn joinFragments(allocator: Allocator, frags: []const Mol) Allocator.Error!Mol {
+    var out = Mol.init(allocator);
+    errdefer out.deinit();
+    for (frags) |*frag| try appendMol(&out, frag);
+    const with_coords = frags.len > 0 and for (frags) |*f| {
+        if (f.coords == null or f.coords_3d != frags[0].coords_3d) break false;
+    } else true;
+    if (with_coords and out.numAtoms() > 0) {
+        const coords = try allocator.alloc(mol_mod.Coord, out.numAtoms());
+        var k: usize = 0;
+        for (frags) |*f| {
+            @memcpy(coords[k..][0..f.numAtoms()], f.coords.?);
+            k += f.numAtoms();
+        }
+        out.coords = coords;
+        out.coords_3d = frags[0].coords_3d;
+    }
+    return out;
 }
 
 fn compileSmarts(allocator: Allocator, pattern: []const u8) error{ OutOfMemory, InvalidPattern }!Query {
@@ -2792,4 +2821,36 @@ test "standardization keeps atropisomer marks" {
     // Stereo removal takes the marks too.
     try removeStereo(&parent);
     try testing.expect(!@import("atrop.zig").hasAny(&parent));
+}
+
+test "fragments keep atom labels and join back with their stereo groups" {
+    const a = testing.allocator;
+    {
+        // RDKit's LargestFragmentChooser: `*c1ccccc1 |$_AP1;;;;;;$|`.
+        var m = try root.parseSmiles(a, "CC(=O)O.c1ccccc1* |$;;;;;;;;;;_AP1$|", .{});
+        defer m.deinit();
+        var largest = try largestFragment(a, &m, .{});
+        defer largest.deinit();
+        const text = try root.writeSmiles(a, &largest, .{ .cx = true });
+        defer a.free(text);
+        try testing.expectEqualStrings("*c1ccccc1 |$_AP1;;;;;;$|", text);
+    }
+    for ([_][]const u8{
+        "C[C@H](O)C(=O)O.[Na+].[Cl-] |o1:1|",
+        "OC(=O)c1ccccc1[C@H](F)Cl.CCCCCCCCO |&1:9|",
+        "[C@H](F)(Cl)O.CC.[C@@H](F)(Cl)CC* |o1:0,&1:7,$;;;;;;;;;;;_AP1$|",
+    }) |smiles| {
+        errdefer std.debug.print("smiles: {s}\n", .{smiles});
+        var m = try root.parseSmiles(a, smiles, .{});
+        defer m.deinit();
+        const whole = try root.writeSmiles(a, &m, .{ .cx = true });
+        defer a.free(whole);
+        const frags = try fragments(a, &m);
+        defer freeFragments(a, frags);
+        var joined = try joinFragments(a, frags);
+        defer joined.deinit();
+        const text = try root.writeSmiles(a, &joined, .{ .cx = true });
+        defer a.free(text);
+        try testing.expectEqualStrings(whole, text);
+    }
 }
