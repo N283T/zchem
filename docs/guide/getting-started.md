@@ -18,8 +18,9 @@ zig build test --summary all       # unit tests
 ```
 
 Put `zig-out/bin` on your `PATH` (the examples call plain `zchem`). The
-timings in the README are `ReleaseFast` builds; a debug build is slower, so
-use `ReleaseFast` for anything beyond a small file.
+timings in [performance](../performance.md) are `ReleaseFast` builds; a
+debug build is slower, so use `ReleaseFast` for anything beyond a small
+file.
 
 InChI is opt-in, because it compiles the IUPAC InChI library from a checkout
 you point to: `zig build -Dinchi=PATH`. See

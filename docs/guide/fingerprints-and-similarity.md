@@ -443,7 +443,7 @@ defer allocator.free(hits);
 // the identifier from the input line.
 ```
 
-Timings on one million molecules are in the README's performance section
+Timings on one million molecules are in [performance](../performance.md)
 (reproduce them with `scripts/bench_index.py`); a single query in its own
 process takes mostly the time to open the index.
 
