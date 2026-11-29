@@ -7,6 +7,10 @@ differ on purpose, the difference is [documented](docs/rdkit-differences.md).
 
 > Status: 0.1.0. Interfaces may still change.
 
+Tested on macOS (arm64) and Linux (aarch64, x86_64), where the same input
+gives the same bytes of output. Windows builds but has not been run, apart
+from the Python wheel.
+
 ## Quick start
 
 Requires Zig 0.17 and nothing else.
