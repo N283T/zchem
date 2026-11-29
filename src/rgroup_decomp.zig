@@ -786,22 +786,73 @@ fn heavyNeighbours(core: *const Core, mol: *const Mol, assign: []const AtomIdx) 
 const Entry = struct { key: u32, count: u32 };
 const LinkerEntry = struct { attachments: u32, size: usize, count: usize };
 
+/// The R groups seen at one attachment of a label: how often each interned
+/// SMILES occurs. RDKit's score sorts the counts descending and sums
+/// (count / place)^2; kept here as a sum that follows each new occurrence,
+/// so that scoring a choice does not walk over everything seen so far.
+const MatchSet = struct {
+    counts: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    /// `greater[c]`: the number of groups that occur more than `c` times,
+    /// which is the place (from 0) of the first group with `c` occurrences
+    /// in descending order. Zero beyond the end.
+    greater: std.ArrayList(u32) = .empty,
+    /// Sum over the counts in descending order of (count / place)^2,
+    /// places from 1.
+    sum: f64 = 0,
+
+    fn countOf(self: *const MatchSet, key: u32) u32 {
+        return self.counts.get(key) orelse 0;
+    }
+
+    fn greaterThan(self: *const MatchSet, c: u32) u32 {
+        return if (c < self.greater.items.len) self.greater.items[c] else 0;
+    }
+
+    /// What the sum gains when a group at `place` (from 0), the first of
+    /// those with `c` occurrences, gets one more: it keeps its place.
+    fn gain(c: u32, place: u32) f64 {
+        const p: f64 = @floatFromInt(@as(u64, place) + 1);
+        return @as(f64, @floatFromInt(2 * @as(u64, c) + 1)) / (p * p);
+    }
+
+    fn increment(self: *MatchSet, a: Allocator, key: u32) Error!void {
+        const c = self.countOf(key);
+        self.sum += gain(c, self.greaterThan(c));
+        try self.set(a, key, c + 1);
+    }
+
+    /// Sets the count of `key` (not zero); `sum` is the caller's.
+    fn set(self: *MatchSet, a: Allocator, key: u32, value: u32) Error!void {
+        std.debug.assert(value != 0);
+        const old = self.countOf(key);
+        if (value > self.greater.items.len) try self.greater.appendNTimes(a, 0, value - self.greater.items.len);
+        if (value > old) {
+            for (self.greater.items[old..value]) |*g| g.* += 1;
+        } else {
+            for (self.greater.items[value..old]) |*g| g.* -= 1;
+        }
+        try self.counts.put(a, key, value);
+    }
+
+    /// The sum from the counts alone.
+    fn exactSum(self: *const MatchSet) f64 {
+        var s: f64 = 0;
+        var c: u32 = @intCast(self.greater.items.len);
+        while (c > 0) : (c -= 1) {
+            const value: f64 = @floatFromInt(c);
+            for (self.greaterThan(c)..self.greater.items[c - 1]) |place| {
+                const r = value / @as(f64, @floatFromInt(place + 1));
+                s += r * r;
+            }
+        }
+        return s;
+    }
+};
+
 const LabelData = struct {
     num_rgroups: i32 = 0,
-    match_sets: std.ArrayList(std.ArrayList(Entry)) = .empty,
+    match_sets: std.ArrayList(MatchSet) = .empty,
     linkers: std.ArrayList(LinkerEntry) = .empty,
-
-    fn clone(self: *const LabelData, a: Allocator) Error!LabelData {
-        var out: LabelData = .{ .num_rgroups = self.num_rgroups };
-        try out.match_sets.ensureTotalCapacity(a, self.match_sets.items.len);
-        for (self.match_sets.items) |s| {
-            var copy: std.ArrayList(Entry) = .empty;
-            try copy.appendSlice(a, s.items);
-            out.match_sets.appendAssumeCapacity(copy);
-        }
-        try out.linkers.appendSlice(a, self.linkers.items);
-        return out;
-    }
 };
 
 const LabelCount = struct { label: i32, count: i32 };
@@ -816,13 +867,11 @@ const State = struct {
     labels: std.ArrayList(i32) = .empty,
     data: std.ArrayList(LabelData) = .empty,
 
-    fn clone(self: *const State, a: Allocator) Error!State {
-        var out: State = .{ .n = self.n, .num_added = self.num_added, .num_matched_user = self.num_matched_user };
-        try out.heavy_counts.appendSlice(a, self.heavy_counts.items);
-        try out.labels.appendSlice(a, self.labels.items);
-        try out.data.ensureTotalCapacity(a, self.data.items.len);
-        for (self.data.items) |*d| out.data.appendAssumeCapacity(try d.clone(a));
-        return out;
+    fn find(self: *const State, label: i32) ?*const LabelData {
+        for (self.labels.items, self.data.items) |l, *d| {
+            if (l == label) return d;
+        }
+        return null;
     }
 
     fn labelData(self: *State, a: Allocator, label: i32) Error!*LabelData {
@@ -850,6 +899,8 @@ const Decomposer = struct {
     labels: std.ArrayList(i32) = .empty,
     previous: usize = 0,
     saved: State = .{},
+    /// Chunks settled so far.
+    commits: usize = 0,
 
     fn addLabels(self: *Decomposer, mc: MoleculeCandidates) Error!void {
         for (mc.candidates) |c| {
@@ -871,70 +922,126 @@ const Decomposer = struct {
         if (self.slots.items.len % chunk_size == 0) try self.process();
     }
 
-    /// Scores the choice `perm` for the molecules of the chunk on top of
-    /// `base`, leaving the new state in `out`.
-    fn score(self: *Decomposer, base: *const State, chunk: []const Slot, perm: []const usize, a: Allocator, out: *State) Error!f64 {
-        out.* = try base.clone(a);
-        const total: f64 = @floatFromInt(self.slots.items.len);
-        // Largest number of R groups at any label in the chunk.
+    /// RDKit's `n` after the chunk: the largest number of R groups at any
+    /// label in one chunk so far.
+    fn largestCount(self: *const Decomposer, chunk: []const Slot, perm: []const usize) i32 {
+        var n = self.saved.n;
         for (self.labels.items) |l| {
             var count: i32 = 0;
             for (chunk, perm) |s, p| {
                 if (s.candidates[p].group(l) != null) count += 1;
             }
             // RDKit's running maximum over its label map gives the same.
-            out.n = @max(out.n, count);
+            n = @max(n, count);
         }
+        return n;
+    }
+
+    /// The score of the choice `perm` for the molecules of the chunk on
+    /// top of the saved state, which it leaves alone (RDKit's
+    /// `RGroupScorer::matchScore`). `a` is scratch.
+    fn evaluate(self: *const Decomposer, chunk: []const Slot, perm: []const usize, a: Allocator) Error!f64 {
+        const base = &self.saved;
+        const total: f64 = @floatFromInt(self.slots.items.len);
+        const n = self.largestCount(chunk, perm);
+        const groups = try a.alloc(*const ScoredGroup, chunk.len);
+        // What the chunk adds to one set: occurrences per group, and per
+        // count the groups that moved above it.
+        const keys = try a.alloc(u32, chunk.len);
+        const extra = try a.alloc(u32, chunk.len);
+        const levels = try a.alloc(u32, chunk.len);
+        const moved = try a.alloc(u32, chunk.len);
+        var linkers: std.ArrayList(LinkerEntry) = .empty;
         var result: f64 = 0;
         for (self.labels.items) |l| {
-            const ld = try out.labelData(a, l);
+            var n_groups: usize = 0;
+            for (chunk, perm) |s, p| {
+                const g = s.candidates[p].group(l) orelse continue;
+                groups[n_groups] = g;
+                n_groups += 1;
+            }
+            const here = groups[0..n_groups];
+            const ld = base.find(l);
+            const sets: []const MatchSet = if (ld) |d| d.match_sets.items else &.{};
+            const num_rgroups = (if (ld) |d| d.num_rgroups else 0) + @as(i32, @intCast(n_groups));
+            var n_sets = sets.len;
+            for (here) |g| n_sets = @max(n_sets, g.smiles.len);
+            // Molecules without a group at the label count as one more
+            // group (key 0) while there are fewer groups than `n`.
+            const pad = n - num_rgroups;
+
+            var temp: f64 = 0;
+            for (0..n_sets) |i| {
+                const set: ?*const MatchSet = if (i < sets.len) &sets[i] else null;
+                if (pad > 0) {
+                    temp += try paddedSum(a, set, here, i, @intCast(pad), total);
+                } else {
+                    var sum: f64 = if (set) |s| s.sum else 0;
+                    var n_keys: usize = 0;
+                    var n_levels: usize = 0;
+                    for (here) |g| {
+                        if (i >= g.smiles.len) continue;
+                        const key = g.smiles[i];
+                        const k = std.mem.indexOfScalar(u32, keys[0..n_keys], key) orelse blk: {
+                            keys[n_keys] = key;
+                            extra[n_keys] = 0;
+                            n_keys += 1;
+                            break :blk n_keys - 1;
+                        };
+                        const c = (if (set) |s| s.countOf(key) else 0) + extra[k];
+                        const v = std.mem.indexOfScalar(u32, levels[0..n_levels], c) orelse blk: {
+                            levels[n_levels] = c;
+                            moved[n_levels] = 0;
+                            n_levels += 1;
+                            break :blk n_levels - 1;
+                        };
+                        const place = (if (set) |s| s.greaterThan(c) else 0) + moved[v];
+                        sum += MatchSet.gain(c, place);
+                        extra[k] += 1;
+                        moved[v] += 1;
+                    }
+                    temp += sum / (total * total);
+                }
+                temp /= @floatFromInt(n_sets);
+            }
+
+            linkers.clearRetainingCapacity();
+            if (ld) |d| try linkers.appendSlice(a, d.linkers.items);
+            for (here) |g| {
+                if (g.linker) try addLinker(a, &linkers, g);
+            }
+            result += labelScore(temp, linkers.items, total);
+        }
+        return result;
+    }
+
+    /// Adds the choice `perm` for the molecules of the chunk to the saved
+    /// state (RDKit's `d_saved` after `setBestPermutation`).
+    fn commit(self: *Decomposer, chunk: []const Slot, perm: []const usize) Error!void {
+        const a = self.arena;
+        const st = &self.saved;
+        st.n = self.largestCount(chunk, perm);
+        self.commits += 1;
+        // The sums follow every occurrence; now and then they are taken
+        // from the counts again, so that rounding does not add up.
+        const resum = self.commits % 256 == 0;
+        for (self.labels.items) |l| {
+            const ld = try st.labelData(a, l);
             for (chunk, perm) |s, p| {
                 const g = s.candidates[p].group(l) orelse continue;
                 ld.num_rgroups += 1;
-                if (g.linker) {
-                    var found = false;
-                    for (ld.linkers.items) |*e| {
-                        if (e.attachments == g.attachments) {
-                            e.count += 1;
-                            found = true;
-                        }
-                    }
-                    if (!found) try ld.linkers.append(a, .{ .attachments = g.attachments, .size = g.num_attachments, .count = 1 });
-                }
+                if (g.linker) try addLinker(a, &ld.linkers, g);
                 for (g.smiles, 0..) |id, i| {
-                    if (i == ld.match_sets.items.len) try ld.match_sets.append(a, .empty);
-                    try bump(a, &ld.match_sets.items[i], id, 1);
+                    if (i == ld.match_sets.items.len) try ld.match_sets.append(a, .{});
+                    try ld.match_sets.items[i].increment(a, id);
                 }
             }
-            var temp: f64 = 0;
-            const n_sets: f64 = @floatFromInt(ld.match_sets.items.len);
+            const pad = st.n - ld.num_rgroups;
             for (ld.match_sets.items) |*set| {
-                if (out.n - ld.num_rgroups > 0) try setCount(a, set, 0, @intCast(out.n - ld.num_rgroups));
-                const counts = try a.alloc(u32, set.items.len);
-                for (set.items, counts) |e, *c| c.* = e.count;
-                std.mem.sort(u32, counts, {}, std.sort.desc(u32));
-                for (counts, 0..) |c, i| {
-                    const ls = @as(f64, @floatFromInt(c)) / (@as(f64, @floatFromInt(i + 1)) * total);
-                    temp += ls * ls;
-                }
-                temp /= n_sets;
+                if (pad > 0) try set.set(a, 0, @intCast(pad));
+                if (pad > 0 or resum) set.sum = set.exactSum();
             }
-            var max_linker: usize = 0;
-            for (ld.linkers.items) |e| {
-                if (e.size > 1 or e.count > 1) {
-                    if (e.size > max_linker) max_linker = @max(e.size, e.count);
-                }
-            }
-            var increment: f64 = 1.0;
-            var linker_increment: f64 = 1.0;
-            if (max_linker != 0) {
-                linker_increment = @as(f64, @floatFromInt(max_linker)) / total;
-            } else {
-                increment = temp;
-            }
-            result += increment * linker_increment;
         }
-        return result;
     }
 
     fn process(self: *Decomposer) Error!void {
@@ -948,7 +1055,6 @@ const Decomposer = struct {
         var eval_arena = std.heap.ArenaAllocator.init(self.scratch);
         defer eval_arena.deinit();
 
-        const initial = self.saved;
         const perm = try ta.alloc(usize, chunk.len);
         @memset(perm, 0);
         var best_score: f64 = -std.math.floatMax(f64);
@@ -956,8 +1062,7 @@ const Decomposer = struct {
         var best_perm = try ta.dupe(usize, perm);
         while (true) {
             _ = eval_arena.reset(.retain_capacity);
-            var st: State = undefined;
-            const s = try self.score(&initial, chunk, perm, eval_arena.allocator(), &st);
+            const s = try self.evaluate(chunk, perm, eval_arena.allocator());
             if (@abs(s - best_score) < score_epsilon) {
                 try ties.append(ta, try ta.dupe(usize, perm));
             } else if (s > best_score) {
@@ -976,10 +1081,6 @@ const Decomposer = struct {
             if (k == chunk.len) break;
         }
 
-        // The state the best combination leaves (RDKit's d_saved after
-        // setBestPermutation).
-        var new_saved: State = undefined;
-        _ = try self.score(&initial, chunk, best_perm, self.arena, &new_saved);
         var chosen = best_perm;
         // RDKit lists a decomposition once per match that gives it, so a
         // single best decomposition is a tie there when it comes from
@@ -991,17 +1092,20 @@ const Decomposer = struct {
             tied +|= ways;
         }
         if (tied > 1) {
-            chosen = try self.breakTies(chunk, ties.items, best_perm, &new_saved);
+            chosen = try self.breakTies(chunk, ties.items, best_perm);
         }
-        self.saved = new_saved;
+        try self.commit(chunk, chosen);
         for (chunk, chosen) |*s, p| s.chosen = p;
     }
 
     /// RDKit's `RGroupScorer::breakTies`, except that its last criterion
     /// (the position of the combination in the search order) is replaced
     /// by the order of the candidates' canonical keys.
-    fn breakTies(self: *Decomposer, chunk: []const Slot, ties: []const []usize, best_perm: []usize, saved: *State) Error![]usize {
+    /// Also sets the counters of the saved state that only this function
+    /// reads; the caller adds the returned combination to it.
+    fn breakTies(self: *Decomposer, chunk: []const Slot, ties: []const []usize, best_perm: []usize) Error![]usize {
         const a = self.arena;
+        const saved = &self.saved;
         // Ordered labels: user labels ascending, then new labels from the
         // first core atom on.
         var ordered: std.ArrayList(i32) = .empty;
@@ -1080,9 +1184,6 @@ const Decomposer = struct {
         }
         const result = chosen orelse best_perm;
         if (chosen != null) {
-            // The state of the chosen combination.
-            saved.* = .{};
-            _ = try self.score(&self.saved, chunk, result, a, saved);
             saved.num_added = chosen_added;
             saved.num_matched_user = chosen_user;
         } else {
@@ -1106,24 +1207,70 @@ fn keyLess(chunk: []const Slot, a: []const usize, b: []const usize) bool {
     return false;
 }
 
-fn bump(a: Allocator, set: *std.ArrayList(Entry), key: u32, by: u32) Error!void {
-    for (set.items) |*e| {
-        if (e.key == key) {
-            e.count += by;
-            return;
+fn addLinker(a: Allocator, linkers: *std.ArrayList(LinkerEntry), g: *const ScoredGroup) Error!void {
+    var found = false;
+    for (linkers.items) |*e| {
+        if (e.attachments == g.attachments) {
+            e.count += 1;
+            found = true;
         }
     }
-    try set.append(a, .{ .key = key, .count = by });
+    if (!found) try linkers.append(a, .{ .attachments = g.attachments, .size = g.num_attachments, .count = 1 });
 }
 
-fn setCount(a: Allocator, set: *std.ArrayList(Entry), key: u32, value: u32) Error!void {
-    for (set.items) |*e| {
-        if (e.key == key) {
-            e.count = value;
-            return;
+/// What one label adds to the score: `temp` from its sets, unless it has
+/// linkers.
+fn labelScore(temp: f64, linkers: []const LinkerEntry, total: f64) f64 {
+    var max_linker: usize = 0;
+    for (linkers) |e| {
+        if (e.size > 1 or e.count > 1) {
+            if (e.size > max_linker) max_linker = @max(e.size, e.count);
         }
     }
-    try set.append(a, .{ .key = key, .count = value });
+    var increment: f64 = 1.0;
+    var linker_increment: f64 = 1.0;
+    if (max_linker != 0) {
+        linker_increment = @as(f64, @floatFromInt(max_linker)) / total;
+    } else {
+        increment = temp;
+    }
+    return increment * linker_increment;
+}
+
+/// The sum of (count / (place * total))^2 for set `i` of a label with the
+/// groups of the chunk added and `pad` molecules without a group, the way
+/// RDKit writes it: all counts, sorted. Only labels with fewer groups than
+/// a chunk has molecules come here, so the set is small.
+fn paddedSum(a: Allocator, set: ?*const MatchSet, groups: []const *const ScoredGroup, i: usize, pad: u32, total: f64) Error!f64 {
+    var entries: std.ArrayList(Entry) = .empty;
+    if (set) |s| {
+        var it = s.counts.iterator();
+        while (it.next()) |e| try entries.append(a, .{ .key = e.key_ptr.*, .count = e.value_ptr.* });
+    }
+    for (groups) |g| {
+        if (i >= g.smiles.len) continue;
+        for (entries.items) |*e| {
+            if (e.key == g.smiles[i]) {
+                e.count += 1;
+                break;
+            }
+        } else try entries.append(a, .{ .key = g.smiles[i], .count = 1 });
+    }
+    for (entries.items) |*e| {
+        if (e.key == 0) {
+            e.count = pad;
+            break;
+        }
+    } else try entries.append(a, .{ .key = 0, .count = pad });
+    const counts = try a.alloc(u32, entries.items.len);
+    for (entries.items, counts) |e, *c| c.* = e.count;
+    std.mem.sort(u32, counts, {}, std.sort.desc(u32));
+    var sum: f64 = 0;
+    for (counts, 0..) |c, place| {
+        const ls = @as(f64, @floatFromInt(c)) / (@as(f64, @floatFromInt(place + 1)) * total);
+        sum += ls * ls;
+    }
+    return sum;
 }
 
 // ---------------------------------------------------------------------------
@@ -1213,9 +1360,12 @@ pub fn decompose(allocator: Allocator, core: *const Core, mols: []const *Mol, op
     std.mem.sort(u32, columns.items, {}, std.sort.asc(u32));
 
     const rows = try ra.alloc(Row, matched.items.len);
+    var row_arena = std.heap.ArenaAllocator.init(allocator);
+    defer row_arena.deinit();
     for (dec.slots.items, matched.items, rows) |s, mi, *row| {
+        _ = row_arena.reset(.retain_capacity);
         const cand = &s.candidates[s.chosen.?];
-        row.* = try outputRow(ra, wa, core, mols[mi], cand, &final, columns.items, options.use_chirality);
+        row.* = try outputRow(ra, row_arena.allocator(), core, mols[mi], cand, &final, columns.items, options.use_chirality);
         row.index = mi;
     }
     return .{
@@ -1538,4 +1688,37 @@ test "decomposition with labelled attachment points" {
         "c1c([*:1])c([*:3])cc([*:4])c1[*:2] R1=C[*:1] R2=[H][*:2] R3=[H][*:3] R4=Cl[*:4]",
         "c1c([*:1])c([*:3])cc([*:4])c1[*:2] R1=F[*:1] R2=O[*:2] R3=[H][*:3] R4=Cl[*:4]",
     });
+}
+
+test "MatchSet keeps the sum of the sorted counts" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var set: MatchSet = .{};
+    var counts: [40]u32 = @splat(0);
+    var prng = std.Random.DefaultPrng.init(7);
+    const random = prng.random();
+    for (0..2000) |step| {
+        // Few keys early on, so that some counts get large.
+        const key = random.uintLessThan(u32, if (step < 1000) 6 else 40);
+        if (step % 97 == 0) {
+            // What the padding does: a count set outright.
+            const value = 1 + random.uintLessThan(u32, 5);
+            try set.set(a, key, value);
+            counts[key] = value;
+            set.sum = set.exactSum();
+        } else {
+            try set.increment(a, key);
+            counts[key] += 1;
+        }
+        var sorted = counts;
+        std.mem.sort(u32, &sorted, {}, std.sort.desc(u32));
+        var expected: f64 = 0;
+        for (sorted, 0..) |c, place| {
+            const r = @as(f64, @floatFromInt(c)) / @as(f64, @floatFromInt(place + 1));
+            expected += r * r;
+        }
+        try testing.expectApproxEqRel(expected, set.exactSum(), 1e-14);
+        try testing.expectApproxEqRel(expected, set.sum, 1e-12);
+    }
 }
