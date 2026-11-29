@@ -5831,6 +5831,7 @@ const Resonance = struct {
     fn molecule(self: *const Resonance, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         var result = try zchem.resonance.enumerate(allocator, m, self.options);
         defer result.deinit();
+        if (result.truncated) try line.log.print("line {d}: search stopped at --max-steps, structures may be missing: {s}\n", .{ line.number, line.smiles });
         for (result.smiles, 0..) |s, i| {
             if (i > 0) try out.writeByte(' ');
             try out.writeAll(s);
@@ -5856,6 +5857,8 @@ fn resonanceCommand(cli: *Cli) !u8 {
             handler.options.unconstrained_anions = true;
         } else if (std.mem.eql(u8, option, "--max-structs")) {
             handler.options.max_structs = try cli.intValue(usize, "number", option);
+        } else if (std.mem.eql(u8, option, "--max-steps")) {
+            handler.options.max_steps = try cli.intValue(usize, "number", option);
         } else return cli.unknownOption(option);
     }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
