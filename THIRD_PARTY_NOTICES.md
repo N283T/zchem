@@ -337,7 +337,11 @@ descriptor definitions, their names and order, and which values are missing
 follow mordred's source, as do the 3D descriptors and the solvent
 accessible surface area of `src/mordred/surface_area.zig` (a port of
 mordred's `surface_area` subpackage). The atomic property tables under
-`src/mordred/data/` are mordred's `mordred/data` files, unchanged.
+`src/mordred/data/` are mordred's `mordred/data` files, unchanged. Each
+names its source in its first lines; `pauling_electron_negativity.txt`
+gives the table of Pauling electronegativities of the Chemistry Development
+Kit (CDK, https://github.com/cdk/cdk, LGPL 2.1 or later), which mordred
+distributes under its own licence.
 
 mordred and mordredcommunity are distributed under the BSD 3-Clause License:
 
