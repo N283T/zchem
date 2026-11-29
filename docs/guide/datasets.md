@@ -246,8 +246,8 @@ aspirin 232
 caffeine 232
 ibuprofen 232
 $ zchem featurize --spec mqn --names mqn.txt -o mqn.tsv drugs.smi
-$ wc -l < mqn.txt
-      42
+$ wc -l < mqn.txt | tr -d ' '
+42
 $ zchem featurize --spec 'morgan:size=64' -o drugs.npy drugs.smi
 $ ls drugs.*
 drugs.csv

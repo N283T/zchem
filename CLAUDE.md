@@ -43,11 +43,12 @@ I/O goes through `std.Io` and `main` takes `std.process.Init`. There is no
 hook a generic function looks for (`begin`, `thread_safe`, `after`) must be
 `pub` or it is silently skipped.
 
-CI (`.github/workflows/ci.yml`) only runs when started by hand, to save
-Actions minutes while the repository is private. Before merging, run locally
-what the change touches: the unit tests always, plus `zig build test-c`,
-the Python tests, `cd pg && pixi run test` and the comparison scripts below
-as relevant.
+CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to
+`main`: unit tests on Linux and macOS, the tests with InChI, the user guide
+(`test-guide`, `check-docs`), `test-wasm`, ruff on `scripts`, the Python
+bindings, wheels for every platform and the PostgreSQL extension. It does
+not run the comparison scripts below: run locally the ones the change
+touches.
 
 User guide: `docs/guide/` (index `docs/guide/README.md`). Every `console`
 block is run and compared by `scripts/check_guide.py`
