@@ -3037,6 +3037,10 @@ of structures as canonical SMILES.
   depend on the atom order (one CCD molecule in 20,000). `KEKULE_ALL` is not
   implemented, and beyond `max_structs` combinations the first in that
   order are kept instead of RDKit's breadth-first selection.
+- The search stops after `max_steps` steps (`--max-steps`, 2^24 by
+  default; see "Limits on large input"). RDKit has no such limit: the
+  octamer L0T of the CCD keeps its `ResonanceMolSupplier` busy for more
+  than two minutes.
 
 ### USR, shape comparison, molecule transforms and scaffold networks
 
@@ -4104,6 +4108,17 @@ has 200 heavy atoms, and no ranking search there examines even 64 rankings.
   into the atom lists after the previous one, as RDKit does, which takes
   quadratic time: without a bound a title of 10^8 in a file of a few hundred
   bytes runs until memory is gone. RDKit has no such limit.
+- **Resonance structures** (`resonance.enumerate`, `zchem resonance`): the
+  walk over the bond orders of a conjugated group and the ways of placing
+  its non-bonded electrons is RDKit's, and for a large group with many
+  charged atoms it grows exponentially while finding nothing new. It stops
+  after `Options.max_steps` steps (2^24, a few seconds; `--max-steps N`),
+  returns the structures found so far and sets `Result.truncated`; the
+  command says so on standard error. Six molecules of the CCD get there
+  (a fullerene, a phthalocyanine, oligomers of charged aromatic units such
+  as L0T), and a limit 60 times as high finds no further structure for any
+  of them. A result cut off this way can depend on the order of the atoms.
+  RDKit has no such limit.
 - **Enumeration** (`mol_enumerator`, `zchem enumerate`) refuses a
   molecule description of which one product would have more than 10,000
   atoms (`max_atoms`), checked before it is built: a repeat unit with the

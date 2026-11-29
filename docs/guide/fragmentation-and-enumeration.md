@@ -468,6 +468,10 @@ carboxylate, the two Kekule forms of benzene) are written once, which RDKit
 does not do. The flags are those of RDKit's `ResonanceMolSupplier`:
 `--allow-incomplete-octets`, `--allow-charge-separation`,
 `--unconstrained-cations`, `--unconstrained-anions`, `--max-structs N`.
+`--max-steps N` bounds the search itself (2^24 steps by default, a few
+seconds): for a few large charged systems it would otherwise run for
+minutes or hours, as RDKit's does. A molecule that reaches the limit gets
+the structures found so far and a message on standard error.
 
 ```console
 $ echo 'CC(=O)[O-]' | zchem resonance

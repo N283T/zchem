@@ -864,6 +864,10 @@ pub const commands = [_]Entry{
         \\  --allow-incomplete-octets, --allow-charge-separation,
         \\  --unconstrained-cations, --unconstrained-anions
         \\  --max-structs N     At most N structures (default 1000)
+        \\  --max-steps N       Stop the search of a molecule after N steps
+        \\                      (default 16777216, a few seconds) and write
+        \\                      what was found, with a message on standard
+        \\                      error; RDKit has no such limit
         \\
         ,
     },

@@ -64,7 +64,8 @@ pub const Options = struct {
     min_fragment_size: u32 = 0,
 };
 
-/// The RECAP hierarchy of a molecule. Node 0 is the molecule itself.
+/// The RECAP hierarchy of a molecule. Node 0 is the molecule itself; the
+/// others follow level by level, the children of a node in their order.
 pub const Hierarchy = struct {
     arena: std.heap.ArenaAllocator,
     nodes: []Node,
@@ -72,8 +73,8 @@ pub const Hierarchy = struct {
     pub const Node = struct {
         /// Canonical SMILES.
         smiles: []const u8,
-        /// Indices of the fragments one cut of this node makes, in the
-        /// order they were found.
+        /// Indices of the fragments one cut of this node makes, sorted by
+        /// their SMILES.
         children: []const u32,
     };
 
@@ -135,8 +136,13 @@ pub const Recap = struct {
         errdefer arena.deinit();
         const a = arena.allocator();
         // `a` holds the nodes; `scratch` what one reaction on one node
-        // makes, dropped before the next. Products that become nodes are
-        // copied to `a`.
+        // makes, dropped before the next. A product that becomes a node
+        // is copied to an arena of its own, which the next new node takes
+        // over once this one has been cut: only the molecules still
+        // waiting are in memory. A molecule with a dozen places to cut has
+        // thousands of nodes, and cutting the newest node first keeps a
+        // few dozen of them waiting where the order they were found in
+        // would keep thousands.
         var scratch_arena = std.heap.ArenaAllocator.init(allocator);
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
@@ -144,19 +150,26 @@ pub const Recap = struct {
         const Work = struct {
             smiles: []const u8,
             mol: Mol,
+            home: *std.heap.ArenaAllocator,
             children: std.ArrayList(u32) = .empty,
         };
         var nodes: std.ArrayList(Work) = .empty;
         var index: std.StringHashMapUnmanaged(u32) = .empty;
+        // Arenas of nodes that have been cut, and every arena made.
+        var free_homes: std.ArrayList(*std.heap.ArenaAllocator) = .empty;
+        var homes: std.ArrayList(*std.heap.ArenaAllocator) = .empty;
+        defer for (homes.items) |h| h.deinit();
 
-        var start = try mol.clone(a);
+        const start_home = try newHome(a, allocator, &homes, &free_homes);
+        var start = try mol.clone(start_home.allocator());
         const start_smiles = try smiles_writer.write(a, &start, .{});
-        try nodes.append(a, .{ .smiles = start_smiles, .mol = start });
+        try nodes.append(a, .{ .smiles = start_smiles, .mol = start, .home = start_home });
         try index.put(a, start_smiles, 0);
 
-        // Nodes are processed in the order they are found; each once.
-        var next: usize = 0;
-        while (next < nodes.items.len) : (next += 1) {
+        // Each node is cut once, the newest first.
+        var waiting: std.ArrayList(u32) = .empty;
+        try waiting.append(a, 0);
+        while (waiting.pop()) |next| {
             for (&self.reactions) |*rxn| {
                 _ = scratch_arena.reset(.retain_capacity);
                 var sets = try rxn.runReactant(scratch, &nodes.items[next].mol, 0, .{});
@@ -194,7 +207,9 @@ pub const Recap = struct {
                         if (!gop.found_existing) {
                             gop.key_ptr.* = try a.dupe(u8, name);
                             gop.value_ptr.* = @intCast(nodes.items.len);
-                            try nodes.append(a, .{ .smiles = gop.key_ptr.*, .mol = try p.clone(a) });
+                            const home = try newHome(a, allocator, &homes, &free_homes);
+                            try nodes.append(a, .{ .smiles = gop.key_ptr.*, .mol = try p.clone(home.allocator()), .home = home });
+                            try waiting.append(a, gop.value_ptr.*);
                         }
                         const child = gop.value_ptr.*;
                         const list = &nodes.items[next].children;
@@ -202,13 +217,62 @@ pub const Recap = struct {
                     }
                 }
             }
+            const done = nodes.items[next].home;
+            _ = done.reset(.retain_capacity);
+            try free_homes.append(a, done);
         }
 
+        // Children sorted by SMILES and nodes numbered in the order a
+        // walk level by level then finds them: the order the cuts made
+        // them in depends on how the atoms of each node happen to be
+        // numbered.
+        const BySmiles = struct {
+            nodes: []const Work,
+            fn less(ctx: @This(), x: u32, y: u32) bool {
+                return std.mem.order(u8, ctx.nodes[x].smiles, ctx.nodes[y].smiles) == .lt;
+            }
+        };
+        for (nodes.items) |*w| std.mem.sort(u32, w.children.items, BySmiles{ .nodes = nodes.items }, BySmiles.less);
+        const number = try a.alloc(u32, nodes.items.len);
+        const order = try a.alloc(u32, nodes.items.len);
+        @memset(number, std.math.maxInt(u32));
+        number[0] = 0;
+        order[0] = 0;
+        var found: u32 = 1;
+        var at: u32 = 0;
+        while (at < found) : (at += 1) {
+            for (nodes.items[order[at]].children.items) |child| {
+                if (number[child] != std.math.maxInt(u32)) continue;
+                number[child] = found;
+                order[found] = child;
+                found += 1;
+            }
+        }
+        std.debug.assert(found == nodes.items.len);
         const out = try a.alloc(Hierarchy.Node, nodes.items.len);
-        for (out, nodes.items) |*o, w| o.* = .{ .smiles = w.smiles, .children = w.children.items };
+        for (out, order) |*o, old| {
+            const w = &nodes.items[old];
+            for (w.children.items) |*child| child.* = number[child.*];
+            o.* = .{ .smiles = w.smiles, .children = w.children.items };
+        }
         return .{ .arena = arena, .nodes = out };
     }
 };
+
+/// An empty arena for one node's molecule: one whose node is done, or a
+/// new one.
+fn newHome(
+    a: Allocator,
+    backing: Allocator,
+    homes: *std.ArrayList(*std.heap.ArenaAllocator),
+    free_homes: *std.ArrayList(*std.heap.ArenaAllocator),
+) Allocator.Error!*std.heap.ArenaAllocator {
+    if (free_homes.pop()) |h| return h;
+    const h = try a.create(std.heap.ArenaAllocator);
+    h.* = .init(backing);
+    try homes.append(a, h);
+    return h;
+}
 
 /// Atoms other than dummies.
 fn realAtoms(m: *const Mol) u32 {
@@ -391,5 +455,46 @@ test "recap carries allene marks across a cut at a terminal" {
         for (all) |t| found = found or std.mem.eql(u8, t, want);
         errdefer for (all) |t| std.debug.print("{s}\n", .{t});
         try testing.expect(found);
+    }
+}
+
+test "recap nodes are numbered level by level" {
+    var recap = try Recap.init(testing.allocator);
+    defer recap.deinit();
+    // Sorafenib: nodes reached by two ways of cutting.
+    var m = try @import("root.zig").parseSmiles(testing.allocator, "CNC(=O)C1=NC=CC(OC2=CC=C(NC(=O)NC3=CC(=C(Cl)C=C3)C(F)(F)F)C=C2)=C1", .{});
+    defer m.deinit();
+    var tree = try recap.decompose(testing.allocator, &m, .{});
+    defer tree.deinit();
+    try testing.expectEqual(@as(usize, 10), tree.nodes.len);
+    // A walk from the molecule, level by level, children in their order,
+    // meets the nodes in the order they are stored.
+    var next: u32 = 1;
+    for (tree.nodes, 0..) |node, i| {
+        for (node.children) |child| {
+            try testing.expect(child != i);
+            if (child >= next) {
+                try testing.expectEqual(next, child);
+                next += 1;
+            }
+        }
+    }
+    try testing.expectEqual(@as(u32, 10), next);
+    try testing.expectEqualSlices(u32, &.{ 1, 2, 3, 4, 5, 6 }, tree.nodes[0].children);
+    for (tree.nodes) |node| {
+        if (node.children.len == 0) continue;
+        for (node.children[0 .. node.children.len - 1], node.children[1..]) |x, y| {
+            try testing.expect(std.mem.order(u8, tree.nodes[x].smiles, tree.nodes[y].smiles) == .lt);
+        }
+    }
+    // The same numbers whatever the order of the atoms.
+    var shuffled = try @import("root.zig").parseSmiles(testing.allocator, "FC(F)(F)c1cc(NC(=O)Nc2ccc(Oc3ccnc(C(=O)NC)c3)cc2)ccc1Cl", .{});
+    defer shuffled.deinit();
+    var other = try recap.decompose(testing.allocator, &shuffled, .{});
+    defer other.deinit();
+    try testing.expectEqual(tree.nodes.len, other.nodes.len);
+    for (tree.nodes, other.nodes) |x, y| {
+        try testing.expectEqualStrings(x.smiles, y.smiles);
+        try testing.expectEqualSlices(u32, x.children, y.children);
     }
 }

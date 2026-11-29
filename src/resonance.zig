@@ -65,6 +65,33 @@ pub const Options = struct {
     /// `allow_charge_separation`).
     unconstrained_anions: bool = false,
     max_structs: usize = 1000,
+    /// How many steps the search for the structures of the molecule's
+    /// conjugated groups may take (a bond order tried, or a way of placing
+    /// the non-bonded electrons). The walk is RDKit's and grows
+    /// exponentially with the size of a group that has many charged
+    /// atoms; past the limit the structures found so far are returned
+    /// and `Result.truncated` is set. RDKit has no such limit.
+    max_steps: usize = default_max_steps,
+};
+
+/// A few seconds of search. Six molecules of the CCD need more, a fullerene
+/// and oligomers of charged aromatic units among them, and for none of
+/// them does a limit 60 times as high find another structure.
+pub const default_max_steps: usize = 1 << 24;
+
+/// What is left of `Options.max_steps`.
+const Budget = struct {
+    left: usize,
+    spent: bool = false,
+
+    fn step(self: *Budget) bool {
+        if (self.left == 0) {
+            self.spent = true;
+            return false;
+        }
+        self.left -= 1;
+        return true;
+    }
 };
 
 const Flags = struct {
@@ -89,6 +116,9 @@ pub const Result = struct {
     allocator: Allocator,
     mols: []Mol,
     smiles: [][]u8,
+    /// The search stopped at `Options.max_steps`: structures may be
+    /// missing, and which ones can depend on the order of the atoms.
+    truncated: bool = false,
 
     pub fn deinit(self: *Result) void {
         for (self.mols) |*m| m.deinit();
@@ -490,7 +520,7 @@ const Store = struct {
 };
 
 /// RDKit's `enumerateNonBonded`.
-fn enumerateNonBonded(a: Allocator, g: *const Group, ce: *CE, store: *Store) Error!void {
+fn enumerateNonBonded(a: Allocator, g: *const Group, ce: *CE, store: *Store, budget: *Budget) Error!void {
     var ai_vec: std.ArrayList(u32) = .empty;
     var nb_total: u32 = 0;
     for (ce.atoms, 0..) |ae, i| {
@@ -518,6 +548,7 @@ fn enumerateNonBonded(a: Allocator, g: *const Group, ce: *CE, store: *Store) Err
         var spare: ?*CE = null;
         var c: u64 = 0;
         while (c < num_comb) : (c += 1) {
+            if (!budget.step()) return;
             const copy = if (spare) |sp| blk: {
                 spare = null;
                 try sp.copyFrom(a, ce);
@@ -548,7 +579,7 @@ fn enumerateNonBonded(a: Allocator, g: *const Group, ce: *CE, store: *Store) Err
 }
 
 /// RDKit's `buildCEMap` for one group: all kept structures.
-fn buildGroup(a: Allocator, g: *const Group, mol: *const Mol, max_structs: usize) Error![]*CE {
+fn buildGroup(a: Allocator, g: *const Group, mol: *const Mol, max_structs: usize, budget: *Budget) Error![]*CE {
     var store: Store = .{};
     const na = g.atoms.len;
     const nbonds = g.bonds.len;
@@ -616,6 +647,7 @@ fn buildGroup(a: Allocator, g: *const Group, mol: *const Mol, max_structs: usize
             defer done.append(a, start) catch {};
             var ce: ?*CE = start;
             while (ce) |c| {
+                if (!budget.step()) break :walks;
                 const ai0 = Group.popStack(c) orelse break;
                 var ai = [2]u32{ ai0, Group.none };
                 var bi: u32 = Group.none;
@@ -678,8 +710,8 @@ fn buildGroup(a: Allocator, g: *const Group, mol: *const Mol, max_structs: usize
             const gop = try seen_tmp.getOrPut(a, fp);
             if (gop.found_existing) continue;
             gop.key_ptr.* = try a.dupe(u8, fp);
-            try enumerateNonBonded(a, g, c, &store);
-            if (store.items.items.len >= max_structs) break :walks;
+            try enumerateNonBonded(a, g, c, &store, budget);
+            if (store.items.items.len >= max_structs or budget.spent) break :walks;
         }
     }
     return store.kept(a, g);
@@ -771,6 +803,7 @@ pub fn enumerate(allocator: Allocator, mol: *Mol, options: Options) Error!Result
 
     const flags = Flags.from(options);
     const per_group = try a.alloc([]*CE, @intCast(n_groups));
+    var budget: Budget = .{ .left = options.max_steps };
     const groups = try a.alloc(Group, @intCast(n_groups));
     for (0..@intCast(n_groups)) |gi| {
         var atoms: std.ArrayList(AtomIdx) = .empty;
@@ -807,7 +840,7 @@ pub fn enumerate(allocator: Allocator, mol: *Mol, options: Options) Error!Result
             .dist = gd,
             .total_fc = total_fc,
         };
-        per_group[gi] = try buildGroup(a, &groups[gi], &kek, options.max_structs);
+        per_group[gi] = try buildGroup(a, &groups[gi], &kek, options.max_structs, &budget);
     }
 
     // Combinations of the groups' structures.
@@ -884,7 +917,9 @@ pub fn enumerate(allocator: Allocator, mol: *Mol, options: Options) Error!Result
     if (mols.items.len == 0) {
         mols.deinit(allocator);
         texts.deinit(allocator);
-        return single(allocator, mol);
+        var only = try single(allocator, mol);
+        only.truncated = budget.spent;
+        return only;
     }
 
     // Most important first.
@@ -914,7 +949,7 @@ pub fn enumerate(allocator: Allocator, mol: *Mol, options: Options) Error!Result
     }
     mols.deinit(allocator);
     texts.deinit(allocator);
-    return .{ .allocator = allocator, .mols = out_mols, .smiles = out_texts };
+    return .{ .allocator = allocator, .mols = out_mols, .smiles = out_texts, .truncated = budget.spent };
 }
 
 /// The molecule itself as its only structure.
@@ -1003,6 +1038,29 @@ fn expectForms(smiles: []const u8, want: []const []const u8) !void {
         errdefer std.debug.print("missing {s}\n", .{w});
         try testing.expect(found);
     }
+}
+
+test "the search stops at max_steps" {
+    // Half of L0T, a quinoline sulfonate oligoamide: one conjugated group
+    // whose walk goes on for hours.
+    var m = try root.parseSmiles(testing.allocator, "CC(=O)Nc1cccc2c1nc(cc2S(=O)(=O)[O-])C(=O)Nc3cccc4c3nc(cc4S(=O)(=O)[O-])C(=O)Nc5cccc6c5nc(cc6S(=O)(=O)[O-])C(=O)Nc7cccc8c7nc(cc8S(=O)(=O)[O-])C(=O)O", .{});
+    defer m.deinit();
+    var cut = try enumerate(testing.allocator, &m, .{ .max_steps = 20_000 });
+    defer cut.deinit();
+    try testing.expect(cut.truncated);
+    try testing.expect(cut.mols.len >= 1);
+
+    var small = try root.parseSmiles(testing.allocator, "c1ccccc1[O-]", .{});
+    defer small.deinit();
+    var all = try enumerate(testing.allocator, &small, .{});
+    defer all.deinit();
+    try testing.expect(!all.truncated);
+    try testing.expectEqual(@as(usize, 3), all.mols.len);
+    // No steps at all: the molecule as given.
+    var none = try enumerate(testing.allocator, &small, .{ .max_steps = 0 });
+    defer none.deinit();
+    try testing.expect(none.truncated);
+    try testing.expectEqual(@as(usize, 1), none.mols.len);
 }
 
 // RDKit 2026.09.2: ResonanceMolSupplier(mol) with default flags; the
