@@ -338,10 +338,11 @@ follow mordred's source, as do the 3D descriptors and the solvent
 accessible surface area of `src/mordred/surface_area.zig` (a port of
 mordred's `surface_area` subpackage). The atomic property tables under
 `src/mordred/data/` are mordred's `mordred/data` files, unchanged. Each
-names its source in its first lines; `pauling_electron_negativity.txt`
-gives the table of Pauling electronegativities of the Chemistry Development
-Kit (CDK, https://github.com/cdk/cdk, LGPL 2.1 or later), which mordred
-distributes under its own licence.
+names its source in its first lines; `pauling_electron_negativity.txt` holds
+the values of `electroneg-pauling.txt` in the Chemistry Development Kit
+(https://github.com/cdk/cdk), a table of the Blue Obelisk Data Repository
+that its own header places under the MIT License, apart from the LGPL of
+the CDK's code (notice below).
 
 mordred and mordredcommunity are distributed under the BSD 3-Clause License:
 
@@ -374,6 +375,34 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Pauling electronegativities (Blue Obelisk Data Repository)
+
+`src/mordred/data/pauling_electron_negativity.txt`, as distributed by
+mordred, carries the 94 values of the CDK's `electroneg-pauling.txt`
+("License: The MIT License"):
+
+```
+Copyright: Blue Obelisk Data Repository
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
 ```
 
 ## Molecular hashes, registration hash and JSON interchange (RDKit)
