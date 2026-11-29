@@ -2783,6 +2783,9 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var json_writer: zchem.json.Writer = .{ .out = out };
     if (to == .json) try json_writer.begin();
     var mrv_started = false;
+    var mrv_arena = std.heap.ArenaAllocator.init(gpa);
+    defer mrv_arena.deinit();
+    var mrv_groups: ?[]const []const zchem.mrv.Sgroup = null;
 
     var failures: usize = 0;
     var number: usize = 0;
@@ -2894,6 +2897,13 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                     var jdiag: zchem.json.Diagnostic = .{};
                     // A molecule that fails is reported and left out below.
                     const doc_options: zchem.json.ReadOptions = .{ .sanitize = parse_options.sanitize, .keep_failures = true, .diagnostic = &jdiag };
+                    // Marvin to Marvin keeps the S-groups.
+                    if (from == .mrv and to == .mrv) {
+                        mrv_groups = zchem.mrv.parseSgroups(mrv_arena.allocator(), text, doc_options) catch |err| switch (err) {
+                            error.OutOfMemory => return err,
+                            error.InvalidXml => null,
+                        };
+                    }
                     json_doc = (switch (from) {
                         .cdxml => zchem.cdxml.parse(gpa, text, doc_options),
                         .mrv => zchem.mrv.parse(gpa, text, doc_options),
@@ -2953,10 +2963,16 @@ fn convert(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 // One `cml` element with an `MDocument` for each molecule.
                 var doc: Io.Writer.Allocating = .init(allocator);
                 defer doc.deinit();
-                zchem.mrv.writeDocument(allocator, &doc.writer, mol, .{ .generate_coords = generate_coords }) catch |err| switch (err) {
+                const sgroups: []const zchem.mrv.Sgroup = if (mrv_groups) |all| (if (json_next > 0 and json_next - 1 < all.len) all[json_next - 1] else &.{}) else &.{};
+                zchem.mrv.writeDocument(allocator, &doc.writer, mol, .{ .generate_coords = generate_coords, .sgroups = sgroups }) catch |err| switch (err) {
                     error.UnsupportedBondOrder => {
                         failures += 1;
                         try reportFailure(stderr, "record", number, err, .{ .message = "bond order has no Marvin equivalent" }, name);
+                        continue;
+                    },
+                    error.InvalidSgroup => {
+                        failures += 1;
+                        try reportFailure(stderr, "record", number, err, .{ .message = "S-groups that cannot be written" }, name);
                         continue;
                     },
                     else => return err,

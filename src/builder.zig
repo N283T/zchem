@@ -123,6 +123,8 @@ pub const PerceiveOptions = struct {
     /// One entry per atom, kept in step when hydrogens are removed; see
     /// `hydrogens.removeHsTracked`.
     origin: ?[]AtomIdx = null,
+    /// Hydrogen atoms that stay atoms, by index on entry; needs `origin`.
+    keep_hs: ?[]const bool = null,
     /// Receives the offending atom, numbered as the molecule is at that
     /// point, and a message.
     atom: ?*?AtomIdx = null,
@@ -149,7 +151,7 @@ pub fn perceive(allocator: Allocator, m: *Mol, options: PerceiveOptions) sanitiz
         if (options.coords_known) |known| dropStereoAtUnknownPositions(m, known);
     }
 
-    if (options.remove_hs) _ = try hydrogens.removeHsTracked(m, options.origin);
+    if (options.remove_hs) _ = try hydrogens.removeHsKeeping(m, options.origin, options.keep_hs);
     var sdiag: sanitize_mod.Diagnostic = .{};
     sanitize_mod.sanitizeWith(allocator, m, .{ .lenient = options.lenient }, &sdiag) catch |err| {
         if (options.atom) |a| a.* = sdiag.atom;
@@ -158,7 +160,7 @@ pub fn perceive(allocator: Allocator, m: *Mol, options: PerceiveOptions) sanitiz
     };
     try stereo.cleanup(allocator, m);
     // A hydrogen kept to carry a cis/trans mark that clean-up then removed.
-    if (options.remove_hs) _ = try hydrogens.removeHsTracked(m, options.origin);
+    if (options.remove_hs) _ = try hydrogens.removeHsKeeping(m, options.origin, options.keep_hs);
 }
 
 fn knowsNeighbors(m: *const Mol, known: []const bool, atom: AtomIdx) bool {

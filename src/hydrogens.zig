@@ -51,11 +51,22 @@ pub fn removeHs(mol: *Mol) Allocator.Error!void {
 /// table in step: `origin` has one entry per atom on entry, and afterwards
 /// its first `mol.numAtoms()` entries are those of the atoms that remain.
 pub fn removeHsTracked(mol: *Mol, origin: ?[]AtomIdx) Allocator.Error!bool {
+    return removeHsKeeping(mol, origin, null);
+}
+
+/// `removeHsTracked` that leaves some hydrogen atoms in place: `keep` says
+/// which, by the atom's entry in `origin` (its index before any removal).
+pub fn removeHsKeeping(mol: *Mol, origin: ?[]AtomIdx, keep: ?[]const bool) Allocator.Error!bool {
     const allocator = mol.allocator;
     const n = mol.numAtoms();
     const remove = try allocator.alloc(bool, n);
     defer allocator.free(remove);
-    for (0..n) |i| remove[i] = isRemovable(mol, @intCast(i));
+    for (0..n) |i| {
+        remove[i] = isRemovable(mol, @intCast(i));
+        if (keep) |k| {
+            if (k[origin.?[i]]) remove[i] = false;
+        }
+    }
     return removeSelected(mol, remove, origin);
 }
 
