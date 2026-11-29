@@ -157,14 +157,23 @@ def host_outputs(zchem: Path, sample: Path, outdir: Path, commands, threads: int
         (outdir / f"{name}.status").write_text(f"{r.returncode}\n")
 
 
-def container_outputs(arch: str, image: str, bindir: Path, sample: Path, outdir: Path, commands, threads: int) -> None:
+def container_outputs(
+    arch: str, image: str, bindir: Path, sample: Path, outdir: Path, commands, threads: int, emulated: bool = False
+) -> None:
     outdir.mkdir(parents=True, exist_ok=True)
+    # Under emulation about one start in a hundred of a static Zig binary
+    # dies of a signal before it does anything (`zchem --help` too, on every
+    # revision tried), so a run killed by a signal there is repeated.
+    attempts = 4 if emulated else 1
     lines = ["set -u"]
     for name, args in commands:
         quoted = " ".join(f"'{a}'" for a in args)
         lines.append(
-            f"/z/zchem {quoted} --threads {threads} /data/{sample.name} > /out/{name}.out 2> /out/{name}.err;"
-            f" echo $? > /out/{name}.status"
+            f"n=0; while :; do n=$((n+1));"
+            f" /z/zchem {quoted} --threads {threads} /data/{sample.name} > /out/{name}.out 2> /out/{name}.err;"
+            f" s=$?; if [ $s -lt 128 ] || [ $n -ge {attempts} ]; then break; fi;"
+            f" echo '{name}: killed by a signal (status '$s'), run again' >&2; done;"
+            f" echo $s > /out/{name}.status"
         )
     (outdir / "run.sh").write_text("\n".join(lines) + "\n")
     r = run(
@@ -198,7 +207,7 @@ def describe_difference(name: str, a: bytes, b: bytes, limit: int = 5) -> list[s
     differing = [i for i in range(min(len(la), len(lb))) if la[i] != lb[i]]
     notes.append(f"{len(differing)} differing lines")
     header = la[0].split("\t") if la and "\t" in la[0] else None
-    if header and la[0] == lb[0]:
+    if header and lb and la[0] == lb[0]:
         per_column: Counter[str] = Counter()
         example: dict[str, str] = {}
         for i in differing:
@@ -337,8 +346,9 @@ def main() -> None:
                 host_outputs(host_prefix / "bin" / "zchem", sample, host_out, commands, args.threads)
                 host_done.add(n)
             linux_out = work / f"out-{arch}{suffix}-{n}"
+            emulated = arch != {"arm64": "aarch64", "amd64": "x86_64"}.get(platform.machine(), platform.machine())
             container_outputs(
-                arch, args.image, work / f"{arch}{suffix}" / "bin", sample, linux_out, commands, args.threads
+                arch, args.image, work / f"{arch}{suffix}" / "bin", sample, linux_out, commands, args.threads, emulated
             )
             print(f"{arch}: {count} molecules, host against Linux")
             if compare(host_out, linux_out, commands):

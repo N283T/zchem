@@ -1301,7 +1301,9 @@ identical ("check passed"); about 45 minutes, most of it builds and
 emulation (`--fast` leaves out `embed`, `--skip-build` reuses the
 binaries). Known: under emulation the x86_64 tests without InChI (no libc,
 Zig's own threads) hang in a thread-pool test, which the script reports
-without failing; with InChI they pass. Zig code gives the same bits
+without failing; with InChI they pass. Also under emulation, about one start in a
+hundred of the x86_64 binary dies of a signal before doing anything (any
+revision, `zchem --help` too); the script runs such a command again. Zig code gives the same bits
 everywhere because nothing calls the C library's math functions (`src/libm.zig`, `detmath.zig`) and Zig does
 not contract multiply-adds on its own; the `@mulAdd` of Gasteiger charges
 and AUTOCORR2D is exact on x86_64 without FMA too (a slower software
