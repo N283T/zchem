@@ -888,16 +888,25 @@ fn candidateBins(index: *const Index, allocator: Allocator, a: u32, options: Sea
     return list.toOwnedSlice(allocator);
 }
 
-/// Bits set in both fingerprints of `n` words, as one vector operation:
-/// the AND of the whole fingerprints, a popcount per byte and their sum,
-/// which the compiler maps to the target's vector popcount (NEON `cnt` and
-/// pairwise adds on arm64). The byte form is about 10% faster on an M2 than
-/// a popcount per u64.
+/// Bits set in both fingerprints of `n` words, as vector operations: the
+/// AND of up to eight words at a time, a popcount per word (NEON `cnt` and
+/// pairwise adds on arm64) summed in a vector, reduced at the end.
+///
+/// Per word, not per byte: with Zig 0.17 (on an M2) a popcount over a vector
+/// of bytes widened to u16 runs at two thirds of the speed it had with
+/// 0.16, where it was the fastest form by a few per cent; the word form
+/// runs the same with both.
 inline fn commonBits(comptime n: usize, q: *const [n]u64, t: *const [n]u64) u32 {
-    const qv: @Vector(n * 8, u8) = @bitCast(q.*);
-    const tv: @Vector(n * 8, u8) = @bitCast(t.*);
-    // At most 8 per byte and 64 n in all: u16 holds it for n <= 1024.
-    return @reduce(.Add, @as(@Vector(n * 8, u16), @popCount(qv & tv)));
+    const step: usize = @min(n, 8);
+    var sum: @Vector(step, u64) = @splat(0);
+    comptime var i: usize = 0;
+    inline while (i + step <= n) : (i += step) {
+        const qv: @Vector(step, u64) = q[i..][0..step].*;
+        const tv: @Vector(step, u64) = t[i..][0..step].*;
+        sum += @popCount(qv & tv);
+    }
+    comptime std.debug.assert(i == n);
+    return @intCast(@reduce(.Add, sum));
 }
 
 /// Where a scan puts its hits.
