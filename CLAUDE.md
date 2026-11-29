@@ -1,6 +1,6 @@
 # zchem
 
-Cheminformatics toolkit in Zig (RDKit-like), part of ZBioKit.
+Cheminformatics toolkit in Zig (RDKit-like).
 
 ## Build & test
 

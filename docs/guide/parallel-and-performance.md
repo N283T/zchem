@@ -18,7 +18,7 @@ A debug build (`zig build`) is for development. For any real input use
 zig build -Doptimize=ReleaseFast
 ```
 
-The benchmarks in the README are `ReleaseFast` builds. `ReleaseSafe` keeps
+The benchmarks in [performance](../performance.md) are `ReleaseFast` builds. `ReleaseSafe` keeps
 bounds and overflow checks and is what the Python bindings are tested with
 (`zig build lib -Doptimize=ReleaseSafe`).
 
