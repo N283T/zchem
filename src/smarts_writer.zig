@@ -321,9 +321,9 @@ const Writer = struct {
                 if (r.min > 1 or r.max < 0) {
                     try self.out.appendSlice(a, "!*");
                 } else if (r.min >= 1) {
-                    try self.out.appendSlice(a, "$(*=,#,:*)");
+                    try self.out.appendSlice(a, "$(*=,:,#*)");
                 } else if (r.max == 0) {
-                    try self.out.appendSlice(a, "!$(*=,#,:*)");
+                    try self.out.appendSlice(a, "!$(*=,:,#*)");
                 } else {
                     try self.out.append(a, '*');
                 }

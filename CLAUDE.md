@@ -1737,7 +1737,9 @@ seq: every count 0. mrv: `fail_*`, `read_*`, `write_fail_*`, `write_*`,
 drops; `files_differ` (4: `NewChiralTestNoChiral`) and
 `files_query_differ` (2: `marvin12`) are explained in
 `docs/rdkit-differences.md`. cdxml: `fail`, `differ_stereo`,
-`differ_graph`, `queries_differ` and `queries_fail` 0, `count` 1
+`differ_graph`, `queries_differ` and `queries_fail` 0 (`queries_restricted`
+8: the files with ChemDraw atom restrictions, compared with RDKit's
+`parseQueries` reading), `count` 1
 (`bad-cdxml.cdxml`), `rd_drops_cip` (5 files, 37 molecules) RDKit's
 ChemDraw reader losing CIP labels.
 

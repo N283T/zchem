@@ -123,6 +123,16 @@ pub const AtomInfo = struct {
     mdl_unsat: bool = false,
     mdl_h0: bool = false,
     mdl_v3000: bool = false,
+    /// ChemDraw query properties that a Molfile has no word for
+    /// (`cdxml.parseQueries`): at most this many substituents
+    /// (`SubstituentsUpTo`), up to this many more than drawn
+    /// (`FreeSites`), no unsaturation (`UnsaturatedBonds="MustBeAbsent"`),
+    /// and as many ring bonds as drawn (`RingBondCount="AsDrawn"`), which
+    /// RDKit adds after the other properties. -1 for none.
+    cdx_subst_max: i8 = -1,
+    cdx_free_sites: i8 = -1,
+    cdx_saturated: bool = false,
+    cdx_rbc_as_drawn: bool = false,
     /// Generic-group label of a dummy atom (`ARY`, `ALK`, ...): an atom
     /// symbol of the file or the label of a superatom S-group.
     label: ?[]const u8 = null,

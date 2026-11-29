@@ -34,7 +34,10 @@
 //! changes nothing there. `parseQueries` reads the molecules as queries
 //! (`molfile_query`, the features of a Mol block): `zchem smarts --from-mol
 //! FILE.cdxml` gives a SMARTS for each molecule, `zchem match --query-mol`
-//! takes the first. Reaction templates keep their query features too.
+//! takes the first; it also reads ChemDraw's atom restrictions (ring bond
+//! count, substituent counts, free sites, unsaturation, no implicit
+//! hydrogens), which a molecule ignores. Reaction templates keep their
+//! query features too.
 //!
 //! `parseReactions` reads the reaction schemes (`scheme`, `step`): one
 //! reaction per step, with atom maps from the step's `ReactionStepAtomMap`.
@@ -100,6 +103,27 @@ const RawAtom = struct {
     cip: u8 = 0,
     radicals: u8 = 0,
     removed: bool = false,
+    restrict: Restrict = .{},
+};
+
+/// ChemDraw's query properties of an atom, as RDKit's ChemDraw reader
+/// takes them (`parseNode` and `applyAtomQueryRestrictions` in
+/// `External/ChemDraw/node.cpp`); only `parseQueries` uses them.
+const Restrict = struct {
+    /// `ImplicitHydrogens`: no implicit hydrogens.
+    no_implicit_hs: bool = false,
+    /// `RingBondCount` as the Molfile count it means: 0 none given, -1 no
+    /// ring bonds, 2 (`SimpleRing`), 3 (`Fusion`), 4 or more
+    /// (`SpiroOrHigher`).
+    ring_bonds: i8 = 0,
+    ring_bonds_as_drawn: bool = false,
+    /// `SubstituentsExactly`, `SubstituentsUpTo`, `FreeSites`: ChemDraw
+    /// keeps one of the three, the last one in the file here.
+    substituents: i8 = -1,
+    substituents_up_to: i8 = -1,
+    free_sites: i8 = -1,
+    /// `UnsaturatedBonds`: 1 must be present, -1 must be absent.
+    unsaturation: i8 = 0,
 };
 
 const RawBond = struct {
@@ -326,6 +350,33 @@ fn parseAtomNode(ctx: *Context, frag: *Fragment, node: *const Node, external_att
             } else if (std.mem.eql(u8, value, "Singlet") or std.mem.eql(u8, value, "Triplet")) {
                 atom.radicals = 2;
             }
+        } else if (std.mem.eql(u8, name, "ImplicitHydrogens")) {
+            atom.restrict.no_implicit_hs = std.mem.eql(u8, value, "yes");
+        } else if (std.mem.eql(u8, name, "RingBondCount")) {
+            atom.restrict.ring_bonds_as_drawn = std.mem.eql(u8, value, "AsDrawn");
+            atom.restrict.ring_bonds = if (std.mem.eql(u8, value, "NoRingBonds"))
+                -1
+            else if (std.mem.eql(u8, value, "SimpleRing"))
+                2
+            else if (std.mem.eql(u8, value, "Fusion"))
+                3
+            else if (std.mem.eql(u8, value, "SpiroOrHigher"))
+                4
+            else
+                0;
+        } else if (std.mem.eql(u8, name, "UnsaturatedBonds")) {
+            atom.restrict.unsaturation = if (std.mem.eql(u8, value, "MustBePresent"))
+                1
+            else if (std.mem.eql(u8, value, "MustBeAbsent"))
+                -1
+            else
+                0;
+        } else if (std.mem.eql(u8, name, "SubstituentsExactly") or std.mem.eql(u8, name, "SubstituentsUpTo") or std.mem.eql(u8, name, "FreeSites")) {
+            const n = stoi(value) orelse return error.Skip;
+            const count: i8 = @intCast(std.math.clamp(n, 0, 127));
+            atom.restrict.substituents = if (name[0] == 'S' and name[12] == 'E') count else -1;
+            atom.restrict.substituents_up_to = if (name[0] == 'S' and name[12] == 'U') count else -1;
+            atom.restrict.free_sites = if (name[0] == 'F') count else -1;
         } else if (std.mem.eql(u8, name, "EnhancedStereoGroupNum")) {
             sgroup = stoi(value) orelse return error.Skip;
         } else if (std.mem.eql(u8, name, "EnhancedStereoType")) {
@@ -712,7 +763,11 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
             atom.explicit_hs = @intCast(@min(h, 255));
             atom.no_implicit = true;
         }
-        // RDKit's query atoms have no implicit hydrogens.
+        // RDKit's query atoms have no implicit hydrogens. An element atom
+        // with a ChemDraw query property is one too in RDKit, made before
+        // its valence is looked at; here it keeps its hydrogens, so that
+        // sanitization does not make it a radical the query would then ask
+        // for.
         if (a.query != null) atom.no_implicit = true;
         atom.atom_map = a.map;
         atom.radical_electrons = a.radicals;
@@ -819,6 +874,17 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
         @memset(infos, .{});
         for (infos, origin[0..m.numAtoms()], 0..) |*info, o, i| {
             if (frag.atoms.items[o].query) |q| try queryInfo(arena, &m.atoms.items[i], info, q);
+            if (!ctx.query_mode) continue;
+            const r = frag.atoms.items[o].restrict;
+            info.mdl_h0 = r.no_implicit_hs;
+            info.mdl_rbc = r.ring_bonds;
+            info.cdx_rbc_as_drawn = r.ring_bonds_as_drawn;
+            // The Molfile's zero is -1.
+            info.mdl_subst = if (r.substituents == 0) -1 else @max(r.substituents, 0);
+            info.cdx_subst_max = r.substituents_up_to;
+            info.cdx_free_sites = r.free_sites;
+            info.mdl_unsat = r.unsaturation > 0;
+            info.cdx_saturated = r.unsaturation < 0;
         }
         const bond_infos = try arena.alloc(reaction_io.BondInfo, m.numBonds());
         @memset(bond_infos, .{});
@@ -1263,6 +1329,60 @@ test "the queries of a document" {
     const text = try @import("smarts_writer.zig").write(testing.allocator, &all[0].query);
     defer testing.allocator.free(text);
     try testing.expectEqualStrings("[#6]~[#6]-,=[#7,#8]-&@[!#1]", text);
+}
+
+// RDKit 2026.09.2: `MolsFromCDXMLFile` with `parseQueries`, `MolToSmarts`
+// (the files of `test_data/CDXML/queries`, one property each).
+test "ChemDraw's atom restrictions are read into queries" {
+    const cases = [_]struct { attribute: []const u8, smarts: []const u8 }{
+        .{ .attribute = "ImplicitHydrogens=\"yes\"", .smarts = "[#6]-[#6]-[!#1&h0]" },
+        .{ .attribute = "RingBondCount=\"NoRingBonds\"", .smarts = "[#6]-[#6]-[!#1&x0]" },
+        .{ .attribute = "RingBondCount=\"SimpleRing\"", .smarts = "[#6]-[#6]-[!#1&x2]" },
+        .{ .attribute = "RingBondCount=\"Fusion\"", .smarts = "[#6]-[#6]-[!#1&x3]" },
+        .{ .attribute = "RingBondCount=\"SpiroOrHigher\"", .smarts = "[#6]-[#6]-[!#1&x{4-}]" },
+        .{ .attribute = "RingBondCount=\"AsDrawn\"", .smarts = "[#6]-[#6]-[!#1&x0]" },
+        .{ .attribute = "SubstituentsExactly=\"2\"", .smarts = "[#6]-[#6]-[!#1&D2]" },
+        .{ .attribute = "SubstituentsUpTo=\"2\"", .smarts = "[#6]-[#6]-[!#1&D{0-2}]" },
+        .{ .attribute = "FreeSites=\"1\"", .smarts = "[#6]-[#6]-[!#1&D{1-2}]" },
+        .{ .attribute = "UnsaturatedBonds=\"MustBePresent\"", .smarts = "[#6]-[#6]-[!#1&$(*=,:,#*)]" },
+        .{ .attribute = "UnsaturatedBonds=\"MustBeAbsent\"", .smarts = "[#6]-[#6]-[!#1&!$(*=,:,#*)]" },
+        .{ .attribute = "RingBondCount=\"Unspecified\"", .smarts = "[#6]-[#6]-[!#1]" },
+    };
+    for (cases) |case| {
+        const text = try std.fmt.allocPrint(testing.allocator,
+            \\<CDXML BondLength="14.4"><page><fragment id="1">
+            \\<n id="2" p="0 0"/><n id="3" p="14 0"/>
+            \\<n id="4" p="28 0" NodeType="GenericNickname" GenericNickname="A" {s}><t><s>A</s></t></n>
+            \\<b id="5" B="2" E="3"/><b id="6" B="3" E="4"/>
+            \\</fragment></page></CDXML>
+        , .{case.attribute});
+        defer testing.allocator.free(text);
+        const all = try parseQueries(testing.allocator, text, .{});
+        defer testing.allocator.free(all);
+        defer for (all) |*q| q.deinit();
+        try testing.expectEqual(@as(usize, 1), all.len);
+        const smarts_text = try @import("smarts_writer.zig").write(testing.allocator, &all[0].query);
+        defer testing.allocator.free(smarts_text);
+        try testing.expectEqualStrings(case.smarts, smarts_text);
+        // A molecule does not have them.
+        try expectMolecules(text, &.{"*CC"});
+    }
+}
+
+test "a restriction on an element atom leaves its hydrogens alone" {
+    // A ring carbon that must be a spiro atom: no radical in the query.
+    const text =
+        \\<CDXML BondLength="14.4"><page><fragment id="1">
+        \\<n id="2" p="0 0"/><n id="3" p="14 0" RingBondCount="SpiroOrHigher"/><n id="4" p="7 12"/>
+        \\<b id="5" B="2" E="3"/><b id="6" B="3" E="4"/><b id="7" B="4" E="2"/>
+        \\</fragment></page></CDXML>
+    ;
+    const all = try parseQueries(testing.allocator, text, .{});
+    defer testing.allocator.free(all);
+    defer for (all) |*q| q.deinit();
+    const smarts_text = try @import("smarts_writer.zig").write(testing.allocator, &all[0].query);
+    defer testing.allocator.free(smarts_text);
+    try testing.expectEqualStrings("[#6]1-[#6&x{4-}]-[#6]-1", smarts_text);
 }
 
 fn chiralCdxml(comptime label: []const u8) []const u8 {

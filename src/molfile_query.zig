@@ -237,8 +237,24 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
             const r: AtomExpr.Range = if (at_least) .atLeast(.degree, count) else .exactly(.degree, count);
             expr = try b.atomBoth(expr, try b.atomExpr(.{ .range = r }));
         }
+        if (info.cdx_subst_max >= 0) {
+            expr = try b.atomBoth(expr, try b.atomExpr(.{ .range = .{ .prop = .degree, .min = 0, .max = @intCast(info.cdx_subst_max) } }));
+        }
         if (info.mdl_unsat) {
             expr = try b.atomBoth(expr, try b.atomExpr(.{ .range = .exactly(.unsaturated, 1) }));
+        } else if (info.cdx_saturated) {
+            expr = try b.atomBoth(expr, try b.atomExpr(.{ .not = try b.atomExpr(.{ .range = .exactly(.unsaturated, 1) }) }));
+        }
+        // ChemDraw's properties RDKit settles once the fragment is whole.
+        if (info.cdx_rbc_as_drawn) {
+            var count: i32 = 0;
+            for (mol.bondsOf(a)) |bi| count += @intFromBool(ring_info.isBondInRing(bi));
+            expr = try b.atomBoth(expr, try b.atomExpr(.{ .range = .exactly(.ring_bond_count, count) }));
+        }
+        if (info.cdx_free_sites >= 0) {
+            // The degree as drawn, hydrogen atoms included.
+            const drawn: i32 = @intCast(tmpl.mol.degree(src));
+            expr = try b.atomBoth(expr, try b.atomExpr(.{ .range = .{ .prop = .degree, .min = drawn, .max = drawn + info.cdx_free_sites } }));
         }
         _ = try g.addAtom(&b, .{ .expr = expr, .atom_map = atom.atom_map });
     }
@@ -283,7 +299,8 @@ fn removableHydrogen(tmpl: *const Template, mol: *Mol, h: AtomIdx) Allocator.Err
     if (atom.atomic_num != 1) return false;
     const info = tmpl.atoms[h];
     if (info.query != null or info.label != null or info.mdl_h0 or info.mdl_rbc != 0 or
-        info.mdl_subst != 0 or info.mdl_unsat) return false;
+        info.mdl_subst != 0 or info.mdl_unsat or info.cdx_subst_max >= 0 or info.cdx_free_sites >= 0 or
+        info.cdx_saturated or info.cdx_rbc_as_drawn) return false;
     const bonds = mol.bondsOf(h);
     if (bonds.len != 1) return false;
     if (atom.isotope != 0 or atom.formal_charge == -1) return false;
