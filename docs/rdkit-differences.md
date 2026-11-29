@@ -2142,7 +2142,10 @@ They differ from RDKit in these points.
   pyrimidinedione) that leaves RDKit with a ring it can neither write as a
   SMILES it reads back nor sanitize as it is: sanitized anyway, it comes
   back saturated, with six hydrogens more (C19H12 to C19H18 for 7JI). The
-  comparison counts these as `rd_unreadable`.
+  comparison counts these as `rd_unreadable`, also for the parents RDKit
+  makes from such a clean-up result: its charge and super parents sanitize
+  on the way and are the saturated molecule (for MZP an imidazolidinone,
+  `NC(=O)C1NCN(...)C1=O`, where zchem gives the hydroxyimidazole).
 - **Molecules are sanitized between the steps of the clean-up**, which RDKit
   does not do. It matters for metallocenes written with a bond from the
   metal to each ring carbon: once those bonds are cut, RDKit's reionizer
@@ -2211,7 +2214,7 @@ as CXSMILES with `--cx`). Columns not shown are 0.
 | clean-up | unreadable 3, rank 79 | unreadable 19, rank 479, both fail 24 | rank 77 | rank 3 |
 | fragment parent | differ 3, unreadable 3, rank 48, unsanitized 10 | differ 10, unreadable 19, rank 454, unsanitized 10, both fail 24 | differ 3, rank 46, unsanitized 10 | rank 3 |
 | charge parent, `skipStandardize` | unreadable 3, rank 82 | unreadable 4, rank 181, self 1 | rank 77 | rank 3 |
-| charge parent | unreadable 1, rank 14 | unreadable 8, rank 166, both fail 24 | rank 6 | 0 |
+| charge parent | unreadable 4, rank 11 | unreadable 23, rank 151, both fail 24 | rank 6 | 0 |
 | isotope parent | unreadable 3, rank 79 | unreadable 19, rank 479, both fail 24 | rank 77 | rank 3 |
 | stereo parent | unreadable 3, rank 79 | unreadable 19, rank 472, both fail 24 | rank 77 | rank 3 |
 
@@ -2277,6 +2280,16 @@ involved. The differences:
   choices are arbitrary; neither set is "the" set. `--all-kekule` enumerates
   over every Kekule structure (flipping alternating rings); the comparison
   counts a difference as `kekule` when both sets lie in that enumeration.
+  The canonical tautomer can differ with it. For the 2-hydroxypyrimidinium
+  of 5ZL (`C[n+]1ccc(OP(=O)(O)O)nc1O` without the sugar) RDKit's Kekule
+  structure has the double bond from the hydroxylated carbon to the
+  quaternary nitrogen, where no transform fits, so RDKit returns the
+  input, the only tautomer it finds (score 103). zchem's has it to the
+  other ring nitrogen, the 1,3 shift fits, and the result is the lactam
+  `C[n+]1ccc(OP(=O)(O)O)[nH]c1=O` (score 105 by RDKit's own
+  `ScoreTautomer`). Given the lactam, RDKit finds both and returns the
+  lactam as well: its canonical tautomer depends on the tautomer it is
+  given, zchem's does not.
 - **Ties are broken by zchem's canonical SMILES.** Of tautomers with the
   best score and the same number of stereo marks RDKit takes the one whose
   RDKit SMILES sorts first, zchem the one whose zchem SMILES does (the two
@@ -2309,21 +2322,23 @@ ketones and enols, ring NH, guanidines and amidines, oximes and nitroso
 groups, lactams, each also as up to two other tautomers RDKit enumerates for
 it, 19,429 in all), on the first 10,000 CCD molecules and on the metal set.
 Results that differ are checked again (`kekule`, `mappings`, `tie` as
-above); `differ` is what no check explains.
+above); `differ` is what no check explains. The CCD column is from a later
+run than the other two: without the molecules whose cage bridgehead marks
+zchem drops, and with canonical tautomers whose InChI agree (as those of
+any two tautomers do) checked for `kekule` like the rest.
 
 | | tautomer set | CCD (first 10,000) | metals |
 | --- | --- | --- | --- |
-| compared | 19,429 | 9,970 | 839 |
-| canonical tautomer: same as RDKit's | 19,182 | 9,863 | 826 |
-| canonical tautomer: tie | 232 | 88 | 4 |
-| canonical tautomer: truncated | 5 | 15 | 9 |
-| canonical tautomer: kekule | 7 | 2 | 0 |
-| canonical tautomer: RDKit inverts a centre | 3 | 1 | 0 |
-| canonical tautomer: same InChI | 0 | 1 | 0 |
-| set: same as RDKit's | 18,900 | 9,598 | 804 |
-| set: kekule | 433 | 252 | 3 |
-| set: mappings | 6 | 3 | 0 |
-| set: RDKit or zchem stopped at a limit | 90 | 117 | 31 |
+| compared | 19,429 | 9,942 | 839 |
+| canonical tautomer: same as RDKit's | 19,182 | 9,833 | 826 |
+| canonical tautomer: tie | 232 | 92 | 4 |
+| canonical tautomer: truncated | 5 | 14 | 9 |
+| canonical tautomer: kekule | 7 | 3 | 0 |
+| canonical tautomer: RDKit inverts a centre | 3 | 0 | 0 |
+| set: same as RDKit's | 18,900 | 9,562 | 804 |
+| set: kekule | 433 | 194 | 3 |
+| set: mappings | 6 | 64 | 0 |
+| set: RDKit or zchem stopped at a limit | 90 | 122 | 31 |
 | set: differ | 0 | 0 | 1 |
 
 Enumerations stopped at a limit: RDKit's for 94 molecules of the tautomer
@@ -2350,8 +2365,9 @@ the `rank`, `unsanitized` and `unreadable` ones of the clean-up they run.
 For the tautomer set: tautomer parent 15 rank, 232 tie, 5 truncated, 3
 RDKit inverts a centre (with `skipStandardize`: 229 tie), 3 unreadable;
 super parent 9 rank, 262 tie, 9 truncated (with `skipStandardize`: 17
-rank, 259 tie). For the CCD sample the super parent has 6 rank, 144 tie
-and 32 truncated, for the metal set 7, 21 and 72. Nothing else differs.
+rank, 259 tie). For the CCD sample the super parent has 4 rank, 144 tie,
+32 truncated and 2 unreadable (7JI and 7OB, above), for the metal set 7
+rank, 21 tie and 72 truncated. Nothing else differs.
 
 On the stereo-group set, compared as CXSMILES, the canonical tautomer of
 the 3,790 molecules is RDKit's, enhanced stereo groups included, except for

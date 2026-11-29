@@ -51,8 +51,9 @@ columns:
     smiles_only    the SMILES differ but the InChI agree
     rd_unreadable  RDKit's result cannot be sanitized or read back (the
                    uncharger made an atom with an impossible valence, or left
-                   aromatic flags on a ring that is no longer aromatic);
-                   zchem's result is a valid molecule
+                   aromatic flags on a ring that is no longer aromatic), or
+                   it is a parent RDKit made from a clean-up result it
+                   cannot read back; zchem's result is a valid molecule
     rank           the toolkits made a choice that depends on the order of
                    the atoms, and chose differently: which of several sites
                    keep their charge when not all are neutralized (same
@@ -645,6 +646,18 @@ def kekule_choice(source: Chem.Mol, zs: str, r_key: str, z_line: str, full_line:
     return z in full and r in full and (z not in r_set or r not in z_set)
 
 
+def rd_cleanup_unreadable(mol: Chem.Mol) -> bool:
+    """RDKit's Cleanup of the molecule is a structure RDKit cannot read back
+    from the SMILES it writes for it. A parent made from that has gone
+    through a sanitization that turned the ring RDKit could not kekulize
+    into a saturated one, with hydrogens the molecule never had."""
+    try:
+        written = Chem.MolToSmiles(rdMolStandardize.Cleanup(mol))
+    except Exception:  # noqa: BLE001 - RDKit's failure
+        return True
+    return Chem.MolFromSmiles(written) is None
+
+
 def settle_differ(
     zchem: str,
     command: list[str],
@@ -652,11 +665,12 @@ def settle_differ(
     choices: str,
     smiles: list[str],
     mols: dict[int, Chem.Mol],
-    pending: list[tuple[int, str, str | None, str | None, str]],
+    pending: list[tuple[int, str, str | None, str | None, str, str]],
     record: Callable[[str, int, str | None, str | None], None],
 ) -> None:
-    """Results that differ for no reason `classify` knows are checked twice
-    more. `rank`: zchem's result in input order (`--no-canonical-order`) is
+    """Results that differ for no reason `classify` knows (and canonical
+    tautomers of which it knows only that their InChI agree, which every
+    pair of tautomers does) are checked twice more. `rank`: zchem's result in input order (`--no-canonical-order`) is
     RDKit's, so the difference is a choice RDKit makes in atom order (which
     site, which metal). `unsanitized`: RDKit's own steps give zchem's result
     when the molecule is sanitized between them, as zchem keeps it; RDKit's
@@ -674,8 +688,7 @@ def settle_differ(
         inputs = [smiles[i] for i, *_ in pending]
         z_sets = run_zchem(zchem, ["tautomers", *dialect], inputs)
         full_sets = run_zchem(zchem, ["tautomers", "--all-kekule", *dialect], inputs)
-    for (i, zs, z_key, r_key, r_written), again, z_set, full in zip(pending, in_order, z_sets, full_sets):
-        kind = "differ"
+    for (i, zs, z_key, r_key, r_written, kind), again, z_set, full in zip(pending, in_order, z_sets, full_sets):
         if again is not None and canonical(again)[0] == r_key:
             kind = "rank"
         elif z_set is not None and full is not None and kekule_choice(mols[i], zs, r_key or "", z_set, full):
@@ -847,7 +860,7 @@ def main() -> None:
         z_out = run_zchem(args.zchem, [*command, *dialect], inputs)
         stats: Counter[str] = Counter()
         rows: list[str] = []
-        pending: list[tuple[int, str, str | None, str | None, str]] = []
+        pending: list[tuple[int, str, str | None, str | None, str, str]] = []
 
         def record(kind: str, i: int, z: str | None, r: str | None) -> None:
             stats[kind] += 1  # noqa: B023 - used within the iteration only
@@ -882,6 +895,8 @@ def main() -> None:
                 continue
             if rmol is not None and name in WITH_CLEANUP and Chem.MolFromSmiles(r_written) is None:
                 rmol = None
+            if rmol is not None and name.endswith("_full") and rd_cleanup_unreadable(mol):
+                rmol = None
             if rmol is None:
                 record("rd_unreadable", i, zs, r_written)
             elif zmol is None:
@@ -889,8 +904,8 @@ def main() -> None:
                 record("differ", i, zs, r_written)
             else:
                 kind = classify(choices, mol, zmol, rmol)
-                if kind == "differ":
-                    pending.append((i, zs, z_key, r_key, r_written))
+                if kind == "differ" or (kind == "smiles_only" and "t" in choices):
+                    pending.append((i, zs, z_key, r_key, r_written, kind))
                 else:
                     record(kind, i, zs, r_written)
         settle_differ(args.zchem, [*command, *dialect, *cx], name, choices, smiles, mols, pending, record)

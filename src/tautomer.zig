@@ -1162,4 +1162,9 @@ test "canonical tautomer" {
     try expectCanonical(&te, "O=C1C=CCC=C1", "Oc1ccccc1");
     try expectCanonical(&te, "N=C(O)C", "CC(N)=O");
     try expectCanonical(&te, "CCO", "CCO");
+    // The same from either tautomer (5ZL's base). RDKit keeps the hydroxy
+    // form it is given: its Kekule structure has C=[N+] at the hydroxylated
+    // carbon, where no transform fits.
+    try expectCanonical(&te, "C[n+]1ccc(OP(=O)(O)O)nc1O", "C[n+]1ccc([nH]c1=O)OP(=O)(O)O");
+    try expectCanonical(&te, "C[n+]1ccc(OP(=O)(O)O)[nH]c1=O", "C[n+]1ccc([nH]c1=O)OP(=O)(O)O");
 }
