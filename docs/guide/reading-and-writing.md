@@ -399,8 +399,11 @@ RDKit equivalent: `Chem.MolToInchi`, `Chem.MolToInchiKey`,
   molecules is one `cml` element with an `MDocument` for each (the reader
   gives one molecule for each document), and a molecule without coordinates
   is drawn first. S-groups are read as RDKit reads them: contracted
-  superatoms are expanded into atoms, multiple groups replicated (the other
-  groups are not kept, and not written). Reactions are Marvin documents too:
+  superatoms are expanded into atoms, multiple groups replicated. From
+  Marvin to Marvin (`--in mrv --out mrv`) the groups are written again as
+  RDKit writes them: superatoms and multiple groups contracted, SRU, data
+  and the other groups with their atoms; converting to another format
+  drops them. Reactions are Marvin documents too:
   `zchem rxn convert --from mrv --to smarts` reads them, `--to mrv` writes
   them.
 

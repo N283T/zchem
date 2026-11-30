@@ -26,7 +26,8 @@
 //! (`SruSgroup`) are kept for `parseRaw` (`mol_enumerator`); the other
 //! groups (data, generic, monomer, copolymer, modification, the expanded
 //! superatom) change nothing and are not kept, as a `Mol` has nowhere to
-//! carry them, and they are not written.
+//! carry them; `parseWithSgroups` returns them beside the molecule and
+//! `WriteOptions.sgroups` writes them (`mrv_sgroup_write.zig`).
 //!
 //! A query bond (`queryType` SD, SA, DA, Any) in a molecule is a bond of
 //! unspecified type (`~`, as RDKit's SMILES writer shows it) and `parseQuery`
@@ -90,6 +91,9 @@ pub const ParseError = error{
 pub const WriteError = error{
     /// A bond order Marvin has no word for.
     UnsupportedBondOrder,
+    /// S-groups that cannot be written: an index outside the molecule, a
+    /// group that holds part of a superatom.
+    InvalidSgroup,
 } || Allocator.Error || Io.Writer.Error;
 
 pub const WriteOptions = struct {
@@ -97,6 +101,11 @@ pub const WriteOptions = struct {
     /// stereocentres). Without it the molecule is written without positions
     /// and without stereo.
     generate_coords: bool = true,
+    /// S-groups of the molecule, atoms and bonds as its indices (what
+    /// `parseSgroups` reads): written as RDKit's `MolToMrvBlock` writes
+    /// substance groups, superatoms contracted to an `R` atom and a
+    /// molecule of their own, multiple groups to one copy.
+    sgroups: []const sg.Sgroup = &.{},
 };
 
 const radical_names = [_]struct { []const u8, u8 }{
@@ -111,6 +120,8 @@ const radical_names = [_]struct { []const u8, u8 }{
 };
 
 const sg = @import("mrv_sgroup.zig");
+const sgw = @import("mrv_sgroup_write.zig");
+const mrv_reaction = @import("mrv_reaction.zig");
 const Atom = sg.Atom;
 const Kind = sg.Kind;
 const Bond = sg.Bond;
@@ -471,6 +482,13 @@ pub fn readAtomsAndBonds(arena: Allocator, options: ReadOptions, molecule: *cons
 }
 
 fn buildMolecule(allocator: Allocator, options: ReadOptions, molecule: *const xml.Node, details: ?*Details) (ParseError || Allocator.Error)!Mol {
+    return buildMoleculeAnd(allocator, options, molecule, details, null);
+}
+
+/// `buildMolecule`, which with `groups` also gives the S-groups of the
+/// molecule it returns: atoms and bonds as indices of that molecule, so
+/// without the hydrogen atoms that perception removed.
+fn buildMoleculeAnd(allocator: Allocator, options: ReadOptions, molecule: *const xml.Node, details: ?*Details, groups: ?*Groups) (ParseError || Allocator.Error)!Mol {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -601,15 +619,127 @@ fn buildMolecule(allocator: Allocator, options: ReadOptions, molecule: *const xm
         return m;
     }
 
+    const raw_groups: []const sg.Sgroup = if (groups != null) try sg.summarize(arena, root) else &.{};
+    const raw_ends = try arena.alloc([2]AtomIdx, m.numBonds());
+    for (raw_ends, m.bonds.items) |*e, b| e.* = .{ b.begin, b.end };
+    const origin = try arena.alloc(AtomIdx, m.numAtoms());
+    for (origin, 0..) |*o, i| o.* = @intCast(i);
+    const n_raw = m.numAtoms();
+    // A hydrogen atom at a bond that crosses the boundary of an S-group
+    // stays an atom, as in RDKit.
+    const keep_hs = try sg.boundaryAtoms(arena, root);
+
     if (options.sanitize) {
         var atom: ?AtomIdx = null;
         var message: []const u8 = "";
-        builder.perceive(allocator, &m, .{ .wedges = wedges, .atom = &atom, .message = &message }) catch |err| {
+        builder.perceive(allocator, &m, .{ .wedges = wedges, .atom = &atom, .message = &message, .origin = origin, .keep_hs = keep_hs }) catch |err| {
             if (options.diagnostic) |d| d.* = .{ .message = message };
             return err;
         };
     }
+    if (groups) |out| out.sgroups = try remapSgroups(out.allocator, raw_groups, n_raw, raw_ends, &m, origin[0..m.numAtoms()]);
     return m;
+}
+
+/// The S-groups of one molecule, for `buildMoleculeAnd`; allocated from
+/// `allocator`, an arena the caller owns.
+const Groups = struct {
+    allocator: Allocator,
+    sgroups: []sg.Sgroup = &.{},
+};
+
+/// `raw`, whose atoms and bonds are indices of the molecule as read, for
+/// molecule `m`, whose atom `i` was atom `origin[i]`. Atoms that went leave
+/// the lists; a crossing bond that went leaves its list too.
+fn remapSgroups(a: Allocator, raw: []const sg.Sgroup, n_raw: usize, raw_ends: []const [2]AtomIdx, m: *const Mol, origin: []const AtomIdx) Allocator.Error![]sg.Sgroup {
+    const none = std.math.maxInt(u32);
+    const map = try a.alloc(u32, n_raw);
+    @memset(map, none);
+    for (origin, 0..) |o, i| map[o] = @intCast(i);
+    const out = try a.alloc(sg.Sgroup, raw.len);
+    for (out, raw) |*g, r| {
+        g.* = r;
+        inline for (.{ "id", "title", "connect", "context", "field_name", "placement", "units_displayed", "field_data", "units", "query_type", "query_op" }) |field| {
+            @field(g, field) = try a.dupe(u8, @field(r, field));
+        }
+        inline for (.{ "atoms", "parent_atoms" }) |field| {
+            var kept: std.ArrayList(u32) = .empty;
+            for (@field(r, field)) |i| {
+                if (map[i] != none) try kept.append(a, map[i]);
+            }
+            @field(g, field) = kept.items;
+        }
+        var bonds: std.ArrayList(u32) = .empty;
+        for (r.bonds) |bi| {
+            const ends = raw_ends[bi];
+            if (map[ends[0]] == none or map[ends[1]] == none) continue;
+            if (m.bondBetween(map[ends[0]], map[ends[1]])) |now| try bonds.append(a, now);
+        }
+        g.bonds = bonds.items;
+    }
+    return out;
+}
+
+pub const Sgroup = sg.Sgroup;
+pub const SgroupRole = sg.Role;
+
+/// The S-groups of each `MDocument` of a Marvin document, in step with the
+/// entries of `parse`: none for a document without a molecule or with one
+/// that cannot be read. Allocated from `arena`.
+pub fn parseSgroups(arena: Allocator, text: []const u8, options: ReadOptions) (error{InvalidXml} || Allocator.Error)![]const []const sg.Sgroup {
+    var doc = xml.parse(arena, text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidXml => return error.InvalidXml,
+    };
+    defer doc.deinit();
+    var out: std.ArrayList([]const sg.Sgroup) = .empty;
+    var quiet = options;
+    quiet.diagnostic = null;
+    for (doc.root.children) |*mdoc| {
+        if (!std.mem.eql(u8, mdoc.name, "MDocument")) continue;
+        var groups: Groups = .{ .allocator = arena };
+        if (if (mdoc.child("MChemicalStruct")) |s| s.child("molecule") else null) |molecule| {
+            if (buildMoleculeAnd(arena, quiet, molecule, null, &groups)) |m| {
+                var built = m;
+                built.deinit();
+            } else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => groups.sgroups = &.{},
+            }
+        }
+        try out.append(arena, groups.sgroups);
+    }
+    return out.items;
+}
+
+/// One molecule of `parseWithSgroups`.
+pub const WithSgroups = struct {
+    mol: Mol,
+    sgroups: []const sg.Sgroup,
+};
+
+/// The molecules of a Marvin document with their S-groups, which
+/// `WriteOptions.sgroups` writes again: one entry for each `MDocument` that
+/// has a molecule, read as `parse` reads it (superatoms expanded, multiple
+/// groups replicated), and the groups RDKit keeps as substance groups. A
+/// molecule that cannot be read is an error. Everything is allocated from
+/// `arena`.
+pub fn parseWithSgroups(arena: Allocator, text: []const u8, options: ReadOptions) (ParseError || Allocator.Error)![]WithSgroups {
+    var doc = xml.parse(arena, text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidXml => return error.InvalidXml,
+    };
+    defer doc.deinit();
+    if (!std.mem.eql(u8, doc.root.name, "cml")) return fail(options, "Expected \"molecule\" in MRV file");
+    var out: std.ArrayList(WithSgroups) = .empty;
+    for (doc.root.children) |*mdoc| {
+        if (!std.mem.eql(u8, mdoc.name, "MDocument")) continue;
+        const molecule = (if (mdoc.child("MChemicalStruct")) |s| s.child("molecule") else null) orelse continue;
+        var groups: Groups = .{ .allocator = arena };
+        const m = try buildMoleculeAnd(arena, options, molecule, null, &groups);
+        try out.append(arena, .{ .mol = m, .sgroups = groups.sgroups });
+    }
+    return out.items;
 }
 
 fn addStereoGroups(arena: Allocator, options: ReadOptions, m: *Mol, atoms: []const Atom) (ParseError || Allocator.Error)!void {
@@ -972,8 +1102,6 @@ pub fn writeDocument(allocator: Allocator, out: *Io.Writer, given: *Mol, options
         try molfile.markUnspecifiedDoubleBonds(arena, mol, wedges);
     }
 
-    try out.writeAll("<MDocument><MChemicalStruct><molecule molID=\"m1\"><atomArray>");
-
     // Stereo group labels, numbered per kind.
     const group_labels = try arena.alloc([]const u8, mol.numAtoms());
     @memset(group_labels, "");
@@ -994,9 +1122,38 @@ pub fn writeDocument(allocator: Allocator, out: *Io.Writer, given: *Mol, options
         for (g.atoms) |a| group_labels[a] = label;
     }
 
-    for (mol.atoms.items, 0..) |atom, i| {
-        const idx: AtomIdx = @intCast(i);
-        try out.print("<atom id=\"a{d}\" elementType=\"{s}\"", .{ i + 1, if (atom.atomic_num == 0) "*" else element.symbol(atom.atomic_num) });
+    const parts: Parts = .{ .mol = mol, .kekule = &kekule, .group_labels = group_labels, .wedges = wedges, .reversed = reversed };
+    if (options.sgroups.len > 0) return writeWithSgroups(arena, out, parts, options.sgroups);
+
+    try out.writeAll("<MDocument><MChemicalStruct><molecule molID=\"m1\"><atomArray>");
+    for (0..mol.numAtoms()) |i| try parts.atom(out, @intCast(i), @intCast(i + 1), null);
+    try out.writeAll("</atomArray>");
+    if (n_bonds > 0) {
+        try out.writeAll("<bondArray>");
+        for (kekule.bonds.items, 0..) |b, i| {
+            const first: AtomIdx = if (reversed[i]) b.end else b.begin;
+            const second: AtomIdx = if (reversed[i]) b.begin else b.end;
+            try parts.bond(out, @intCast(i), @intCast(i + 1), first + 1, second + 1);
+        }
+        try out.writeAll("</bondArray>");
+    }
+    try out.writeAll("</molecule></MChemicalStruct></MDocument>");
+}
+
+/// What the atom and bond elements are written from.
+const Parts = struct {
+    mol: *Mol,
+    kekule: *Mol,
+    group_labels: []const []const u8,
+    wedges: []const Wedge,
+    reversed: []const bool,
+
+    /// The `atom` element of atom `i` as `a<id>`; `extra` goes after the
+    /// atom's own attributes (`sgroupRef`, `sgroupAttachmentPoint`).
+    fn atom(self: Parts, out: *Io.Writer, i: AtomIdx, id: u32, extra: ?[]const u8) WriteError!void {
+        const mol = self.mol;
+        const a = mol.atoms.items[i];
+        try out.print("<atom id=\"a{d}\" elementType=\"{s}\"", .{ id, if (a.atomic_num == 0) "*" else element.symbol(a.atomic_num) });
         if (mol.coords) |coords| {
             const c = coords[i];
             if (mol.coords_3d) {
@@ -1014,43 +1171,189 @@ pub fn writeDocument(allocator: Allocator, out: *Io.Writer, given: *Mol, options
             }
             try out.writeByte('"');
         }
-        if (atom.formal_charge != 0) try out.print(" formalCharge=\"{d}\"", .{atom.formal_charge});
-        const radical = radicalName(atom.radical_electrons);
+        if (a.formal_charge != 0) try out.print(" formalCharge=\"{d}\"", .{a.formal_charge});
+        const radical = radicalName(a.radical_electrons);
         if (radical) |r| try out.print(" radical=\"{s}\"", .{r});
-        if (atom.atomic_num != 0 and atom.isotope != 0) try out.print(" isotope=\"{d}\"", .{atom.isotope});
-        if (atom.atomic_num != 0) {
-            if (try valenceToWrite(&kekule, idx, atom, radical != null)) |v| try out.print(" mrvValence=\"{d}\"", .{v});
+        if (a.atomic_num != 0 and a.isotope != 0) try out.print(" isotope=\"{d}\"", .{a.isotope});
+        if (a.atomic_num != 0) {
+            if (try valenceToWrite(self.kekule, i, a, radical != null)) |v| try out.print(" mrvValence=\"{d}\"", .{v});
         }
-        if (group_labels[i].len > 0) try out.print(" mrvStereoGroup=\"{s}\"", .{group_labels[i]});
-        if (atom.atom_map != 0) try out.print(" mrvMap=\"{d}\"", .{atom.atom_map});
+        if (self.group_labels[i].len > 0) try out.print(" mrvStereoGroup=\"{s}\"", .{self.group_labels[i]});
+        if (a.atom_map != 0) try out.print(" mrvMap=\"{d}\"", .{a.atom_map});
+        if (extra) |text| try out.writeAll(text);
         try out.writeAll("/>");
     }
-    try out.writeAll("</atomArray>");
 
-    if (n_bonds > 0) {
-        try out.writeAll("<bondArray>");
-        for (kekule.bonds.items, 0..) |b, i| {
-            const first: AtomIdx = if (reversed[i]) b.end else b.begin;
-            const second: AtomIdx = if (reversed[i]) b.begin else b.end;
-            try out.print("<bond id=\"b{d}\" atomRefs2=\"a{d} a{d}\"", .{ i + 1, first + 1, second + 1 });
-            switch (b.order) {
-                .single => try out.writeAll(" order=\"1\""),
-                .double => try out.writeAll(" order=\"2\""),
-                .triple => try out.writeAll(" order=\"3\""),
-                .aromatic => try out.writeAll(" order=\"A\""),
-                .dative => try out.writeAll(" convention=\"cxn:coord\""),
-                .zero, .quadruple => return error.UnsupportedBondOrder,
-            }
-            switch (wedges[i]) {
-                .none => try out.writeAll("/>"),
-                .up => try out.writeAll("><bondStereo>W</bondStereo></bond>"),
-                .down => try out.writeAll("><bondStereo>H</bondStereo></bond>"),
-                .either => try out.print("><bondStereo convention=\"MDL\" conventionValue=\"{s}\"/></bond>", .{if (b.order == .double) "3" else "4"}),
-            }
+    /// The `bond` element of bond `i` as `b<id>` between `a<first>` and
+    /// `a<second>`.
+    fn bond(self: Parts, out: *Io.Writer, i: u32, id: u32, first: u32, second: u32) WriteError!void {
+        const b = self.kekule.bonds.items[i];
+        try out.print("<bond id=\"b{d}\" atomRefs2=\"a{d} a{d}\"", .{ id, first, second });
+        switch (b.order) {
+            .single => try out.writeAll(" order=\"1\""),
+            .double => try out.writeAll(" order=\"2\""),
+            .triple => try out.writeAll(" order=\"3\""),
+            .aromatic => try out.writeAll(" order=\"A\""),
+            .dative => try out.writeAll(" convention=\"cxn:coord\""),
+            .zero, .quadruple => return error.UnsupportedBondOrder,
         }
-        try out.writeAll("</bondArray>");
+        switch (self.wedges[i]) {
+            .none => try out.writeAll("/>"),
+            .up => try out.writeAll("><bondStereo>W</bondStereo></bond>"),
+            .down => try out.writeAll("><bondStereo>H</bondStereo></bond>"),
+            .either => try out.print("><bondStereo convention=\"MDL\" conventionValue=\"{s}\"/></bond>", .{if (b.order == .double) "3" else "4"}),
+        }
     }
-    try out.writeAll("</molecule></MChemicalStruct></MDocument>");
+};
+
+/// The molecule with its S-groups: the tree `mrv_sgroup_write` builds,
+/// written as RDKit's `MarvinMolBase::toPtree` and its overrides write it.
+fn writeWithSgroups(arena: Allocator, out: *Io.Writer, parts: Parts, groups: []const sg.Sgroup) WriteError!void {
+    const mol = parts.mol;
+    const ends = try arena.alloc([2]u32, mol.numBonds());
+    for (ends, parts.kekule.bonds.items, parts.reversed) |*e, b, rev| e.* = if (rev) .{ b.end, b.begin } else .{ b.begin, b.end };
+    var xy: ?[][2]f64 = null;
+    if (mol.coords) |coords| {
+        if (!mol.coords_3d) {
+            xy = try arena.alloc([2]f64, coords.len);
+            for (xy.?, coords) |*p, c| p.* = .{ c[0], c[1] };
+        }
+    }
+    const root = try sgw.build(arena, mol.numAtoms(), ends, xy, groups);
+    try out.writeAll("<MDocument><MChemicalStruct>");
+    try writeGroup(arena, out, parts, root, root);
+    try out.writeAll("</MChemicalStruct></MDocument>");
+}
+
+fn writeRefs(out: *Io.Writer, comptime prefix: []const u8, numbers: anytype) Io.Writer.Error!void {
+    for (numbers, 0..) |item, i| {
+        if (i > 0) try out.writeByte(' ');
+        try out.print(prefix ++ "{d}", .{item.number});
+    }
+}
+
+fn writeAttribute(out: *Io.Writer, comptime name: []const u8, value: []const u8) Io.Writer.Error!void {
+    try out.writeAll(" " ++ name ++ "=\"");
+    for (value) |c| switch (c) {
+        '&' => try out.writeAll("&amp;"),
+        '<' => try out.writeAll("&lt;"),
+        '>' => try out.writeAll("&gt;"),
+        '"' => try out.writeAll("&quot;"),
+        '\n' => try out.writeAll("&#10;"),
+        else => try out.writeByte(c),
+    };
+    try out.writeByte('"');
+}
+
+fn writeGroup(arena: Allocator, out: *Io.Writer, parts: Parts, root: *const sgw.Group, g: *const sgw.Group) WriteError!void {
+    try out.print("<molecule molID=\"m{d}\"", .{g.mol_number});
+    if (g.parent != null) try out.print(" id=\"sg{d}\" role=\"{s}\"", .{ g.sg_number, g.role.name() });
+    const info: sg.Sgroup = if (g.info) |i| i.* else .{ .role = .mol };
+    switch (g.role) {
+        .mol => {},
+        .superatom => try writeAttribute(out, "title", info.title),
+        .sru, .copolymer, .modification => {
+            try out.writeAll(" atomRefs=\"");
+            try writeRefs(out, "a", g.atoms.items);
+            try out.writeByte('"');
+            try writeAttribute(out, "title", info.title);
+            try writeAttribute(out, "connect", info.connect);
+            try out.writeAll(" correspondence=\"\" bondList=\"");
+            try writeRefs(out, "b", g.bonds.items);
+            try out.writeByte('"');
+        },
+        .data => {
+            try out.writeAll(" atomRefs=\"");
+            try writeRefs(out, "a", g.atoms.items);
+            try out.writeByte('"');
+            try writeAttribute(out, "context", info.context);
+            try writeAttribute(out, "fieldName", info.field_name);
+            try writeAttribute(out, "placement", info.placement);
+            try writeAttribute(out, "unitsDisplayed", info.units_displayed);
+            try writeAttribute(out, "fieldData", info.field_data);
+            if (info.units.len > 0) try writeAttribute(out, "units", info.units);
+            if (info.query_type.len > 0 and info.query_op.len > 0) {
+                try writeAttribute(out, "queryType", info.query_type);
+                try writeAttribute(out, "queryOp", info.query_op);
+            }
+            var text: std.ArrayList(u8) = .empty;
+            try mrv_reaction.appendGeneral(arena, &text, info.x);
+            try writeAttribute(out, "x", text.items);
+            text.clearRetainingCapacity();
+            try mrv_reaction.appendGeneral(arena, &text, info.y);
+            try writeAttribute(out, "y", text.items);
+        },
+        .multiple, .superatom_expanded => {
+            try out.writeAll(" atomRefs=\"");
+            try writeRefs(out, "a", g.atoms.items);
+            try out.writeByte('"');
+            try writeAttribute(out, "title", info.title);
+        },
+        .generic => {
+            try out.writeAll(" atomRefs=\"");
+            try writeRefs(out, "a", g.atoms.items);
+            // Deliberately not RDKit, which leaves `charge` out and then
+            // cannot read the group ("Expected onAtoms or onBracket").
+            try out.writeAll("\" charge=\"onAtoms\"");
+        },
+        .monomer => {
+            try out.writeAll(" atomRefs=\"");
+            try writeRefs(out, "a", g.atoms.items);
+            try out.writeByte('"');
+            try writeAttribute(out, "title", info.title);
+            // RDKit has nowhere to keep where the charge is shown.
+            try out.writeAll(" charge=\"onAtoms\"");
+        },
+        .multicenter => unreachable,
+    }
+    const has_children = g.writesChildren() and g.sgroups.items.len > 0;
+    const has_blocks = g.hasBlocks() and (g.atoms.items.len > 0 or g.bonds.items.len > 0);
+    const has_points = g.role == .superatom and g.attachment_points.items.len > 0;
+    if (!has_children and !has_blocks and !has_points) return out.writeAll("/>");
+    try out.writeByte('>');
+    if (g.hasBlocks()) {
+        if (g.atoms.items.len > 0) {
+            try out.writeAll("<atomArray>");
+            for (g.atoms.items) |atom| {
+                var extra: std.ArrayList(u8) = .empty;
+                if (atom.sgroup_ref) |key| {
+                    if (sgw.groupOf(root, key)) |named| try extra.print(arena, " sgroupRef=\"sg{d}\"", .{named.sg_number});
+                }
+                if (atom.attachment != 0) try extra.print(arena, " sgroupAttachmentPoint=\"{d}\"", .{atom.attachment});
+                if (atom.src) |i| {
+                    try parts.atom(out, i, atom.number, extra.items);
+                } else {
+                    try out.print("<atom id=\"a{d}\" elementType=\"R\"", .{atom.number});
+                    if (atom.xy) |p| {
+                        try out.writeAll(" x2=\"");
+                        try writeNumber(out, p[0]);
+                        try out.writeAll("\" y2=\"");
+                        try writeNumber(out, p[1]);
+                        try out.writeByte('"');
+                    }
+                    try out.writeAll(extra.items);
+                    try out.writeAll("/>");
+                }
+            }
+            try out.writeAll("</atomArray>");
+        }
+        if (g.bonds.items.len > 0) {
+            try out.writeAll("<bondArray>");
+            for (g.bonds.items) |bond| try parts.bond(out, bond.src, bond.number, bond.ends[0].number, bond.ends[1].number);
+            try out.writeAll("</bondArray>");
+        }
+    }
+    if (has_points) {
+        try out.writeAll("<AttachmentPointArray>");
+        for (g.attachment_points.items) |point| {
+            try out.print("<attachmentPoint atom=\"a{d}\" order=\"{d}\" bond=\"b{d}\"/>", .{ point.atom.number, point.order, point.bond.number });
+        }
+        try out.writeAll("</AttachmentPointArray>");
+    }
+    if (g.writesChildren()) {
+        for (g.sgroups.items) |child| try writeGroup(arena, out, parts, root, child);
+    }
+    try out.writeAll("</molecule>");
 }
 
 /// The value for `mrvValence`, where the reader would not arrive at the
@@ -1408,4 +1711,131 @@ test "values out of range are errors, a bad molecule can be skipped" {
     try testing.expectEqual(error.BadFormat, doc.entries[0].failure.?.err);
     try testing.expect(doc.entries[1].failure == null);
     try testing.expectEqual(@as(u32, 1), doc.entries[1].mol.numAtoms());
+}
+
+const sgroup_document =
+    \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray>
+    \\<atom id="a1" elementType="C" x2="0" y2="0" sgroupRef="sg2"/>
+    \\<atom id="a2" elementType="O" x2="1.54" y2="0" sgroupRef="sg2"/>
+    \\<atom id="a3" elementType="R" x2="3.08" y2="0" sgroupRef="sg1"/>
+    \\<atom id="a4" elementType="N" x2="-1.54" y2="0"/>
+    \\</atomArray><bondArray>
+    \\<bond id="b1" atomRefs2="a1 a2" order="1"/><bond id="b2" atomRefs2="a2 a3" order="1"/><bond id="b3" atomRefs2="a4 a1" order="1"/>
+    \\</bondArray>
+    \\<molecule molID="m2" id="sg1" role="SuperatomSgroup" title="Et"><atomArray>
+    \\<atom id="a5" elementType="C" x2="3.08" y2="0" sgroupAttachmentPoint="1"/>
+    \\<atom id="a6" elementType="C" x2="4.62" y2="0"/>
+    \\</atomArray><bondArray><bond id="b4" atomRefs2="a5 a6" order="1"/></bondArray>
+    \\<AttachmentPointArray><attachmentPoint atom="a5" order="1" bond="b2"/></AttachmentPointArray></molecule>
+    \\<molecule molID="m3" id="sg2" role="SruSgroup" atomRefs="a1 a2" title="n" connect="hh" correspondence="" bondList="b2 b3"/>
+    \\<molecule molID="m4" id="sg3" role="DataSgroup" atomRefs="a4" context="Atom" fieldName="pKa" placement="Relative" unitsDisplayed="Unit not displayed" fieldData="9 &lt; 10" x="0.5" y="-1.25"/>
+    \\</molecule></MChemicalStruct></MDocument></cml>
+;
+
+// RDKit 2026.09.2: `MolToMrvBlock(MolFromMrvFile(...))` writes the same
+// elements and attributes (its coordinates have six significant digits).
+test "S-groups are written as RDKit writes substance groups" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mols = try parseWithSgroups(a, sgroup_document, .{});
+    try testing.expectEqual(@as(usize, 1), mols.len);
+    // The superatom is expanded: N, C, O and the two carbons of the ethyl
+    // group, which the superatom group lists.
+    try testing.expectEqual(@as(usize, 5), mols[0].mol.numAtoms());
+    try testing.expectEqual(@as(usize, 3), mols[0].sgroups.len);
+    try testing.expectEqual(SgroupRole.sru, mols[0].sgroups[0].role);
+    try testing.expectEqual(SgroupRole.data, mols[0].sgroups[1].role);
+    try testing.expectEqual(SgroupRole.superatom_expanded, mols[0].sgroups[2].role);
+    try testing.expectEqualStrings("Et", mols[0].sgroups[2].title);
+    try testing.expectEqual(@as(usize, 2), mols[0].sgroups[2].atoms.len);
+
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var mol = mols[0].mol;
+    try writeDocument(testing.allocator, &out.writer, &mol, .{ .sgroups = mols[0].sgroups });
+    // The document is one line; it is broken here to be read.
+    const expected = try std.mem.replaceOwned(u8, a,
+        \\<MDocument><MChemicalStruct><molecule molID="m1"><atomArray>
+        \\<atom id="a1" elementType="C" x2="0.000000" y2="0.000000" sgroupRef="sg1"/>
+        \\<atom id="a2" elementType="O" x2="1.540000" y2="0.000000" sgroupRef="sg1"/>
+        \\<atom id="a3" elementType="N" x2="-1.540000" y2="0.000000" sgroupRef="sg2"/>
+        \\<atom id="a4" elementType="R" x2="3.080000" y2="0.000000" sgroupRef="sg3"/></atomArray><bondArray>
+        \\<bond id="b1" atomRefs2="a1 a2" order="1"/><bond id="b2" atomRefs2="a2 a4" order="1"/>
+        \\<bond id="b3" atomRefs2="a3 a1" order="1"/></bondArray>
+        \\<molecule molID="m2" id="sg1" role="SruSgroup" atomRefs="a1 a2" title="n" connect="hh" correspondence="" bondList="b2 b3"/>
+        \\<molecule molID="m3" id="sg2" role="DataSgroup" atomRefs="a3" context="Atom" fieldName="pKa" placement="Relative" unitsDisplayed="Unit not displayed" fieldData="9 &lt; 10" x="0.5" y="-1.25"/>
+        \\<molecule molID="m4" id="sg3" role="SuperatomSgroup" title="Et"><atomArray>
+        \\<atom id="a5" elementType="C" x2="3.080000" y2="0.000000" sgroupAttachmentPoint="1"/>
+        \\<atom id="a6" elementType="C" x2="4.620000" y2="0.000000"/></atomArray><bondArray>
+        \\<bond id="b4" atomRefs2="a5 a6" order="1"/></bondArray><AttachmentPointArray>
+        \\<attachmentPoint atom="a5" order="1" bond="b2"/></AttachmentPointArray></molecule></molecule>
+        \\</MChemicalStruct></MDocument>
+    , "\n", "");
+    try testing.expectEqualStrings(expected, out.written());
+
+    // Read again: the same molecule and groups.
+    const text = try std.mem.concat(a, u8, &.{ header, out.written(), footer });
+    const again = try parseWithSgroups(a, text, .{});
+    try testing.expectEqual(@as(usize, 5), again[0].mol.numAtoms());
+    try testing.expectEqual(@as(usize, 3), again[0].sgroups.len);
+    for (mols[0].sgroups, again[0].sgroups) |x, y| {
+        try testing.expectEqual(x.role, y.role);
+        try testing.expectEqualStrings(x.title, y.title);
+        try testing.expectEqualSlices(u32, x.atoms, y.atoms);
+        try testing.expectEqualSlices(u32, x.bonds, y.bonds);
+        try testing.expectEqualStrings(x.field_data, y.field_data);
+    }
+
+    // Without the groups the molecule is written as before.
+    var plain: Io.Writer.Allocating = .init(testing.allocator);
+    defer plain.deinit();
+    try writeDocument(testing.allocator, &plain.writer, &mol, .{});
+    try testing.expect(std.mem.indexOf(u8, plain.written(), "role=") == null);
+}
+
+test {
+    _ = sgw;
+}
+
+test "a hydrogen atom that caps an S-group stays an atom" {
+    // H-[Gly]-OH with the glycine as a superatom: the bond from the
+    // hydrogen crosses the group's boundary (RDKit's `removeHs` keeps such
+    // a hydrogen; without it the group would have one attachment point).
+    const text =
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray>
+        \\<atom id="a1" elementType="H" x2="0" y2="0"/>
+        \\<atom id="a2" elementType="R" x2="1.5" y2="0" sgroupRef="sg1"/>
+        \\<atom id="a3" elementType="O" x2="3" y2="0"/>
+        \\</atomArray><bondArray>
+        \\<bond id="b1" atomRefs2="a1 a2" order="1"/><bond id="b2" atomRefs2="a2 a3" order="1"/>
+        \\</bondArray>
+        \\<molecule molID="m2" id="sg1" role="SuperatomSgroup" title="Gly"><atomArray>
+        \\<atom id="a4" elementType="N" x2="1" y2="0" sgroupAttachmentPoint="1"/>
+        \\<atom id="a5" elementType="C" x2="1.5" y2="1"/>
+        \\<atom id="a6" elementType="C" x2="2" y2="0" sgroupAttachmentPoint="2"/>
+        \\<atom id="a7" elementType="O" x2="2" y2="-1"/>
+        \\</atomArray><bondArray>
+        \\<bond id="b3" atomRefs2="a4 a5" order="1"/><bond id="b4" atomRefs2="a5 a6" order="1"/><bond id="b5" atomRefs2="a6 a7" order="2"/>
+        \\</bondArray><AttachmentPointArray>
+        \\<attachmentPoint atom="a4" order="1" bond="b1"/><attachmentPoint atom="a6" order="2" bond="b2"/>
+        \\</AttachmentPointArray></molecule>
+        \\</molecule></MChemicalStruct></MDocument></cml>
+    ;
+    var doc = try parse(testing.allocator, text, .{});
+    defer doc.deinit();
+    const s = try firstSmiles(&doc);
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("[H]NCC(=O)O", s);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const mols = try parseWithSgroups(arena.allocator(), text, .{});
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var mol = mols[0].mol;
+    try writeDocument(testing.allocator, &out.writer, &mol, .{ .sgroups = mols[0].sgroups });
+    // Both attachment points are written again.
+    try testing.expect(std.mem.indexOf(u8, out.written(), "sgroupAttachmentPoint=\"2\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "elementType=\"H\"") != null);
 }

@@ -276,6 +276,15 @@ and excerpts); read the diff afterwards.
   superatoms expanded, multiple groups replicated, multicenter dummy atoms
   removed; groups are found by `id`, the first with that `id`, as RDKit
   does), `summarize`; used for molecules and reaction templates
+- `src/mrv_sgroup_write.zig` — the other direction, RDKit's
+  `processSgroupsFromRDKit`: the tree a Marvin file needs for the S-groups
+  of a flat molecule (superatoms contracted to an `R` atom and a molecule of
+  their own, multiple groups to one copy, groups nested, everything
+  numbered). `mrv.parseWithSgroups` reads a molecule with its groups
+  (`mrv.Sgroup`, indices of the molecule), `mrv.WriteOptions.sgroups`
+  writes them; `zchem convert --in mrv --out mrv` keeps them. Three spots
+  are marked "Deliberately not RDKit": RDKit writes blocks there that it
+  cannot read
 - `src/mrv_reaction.zig` — Marvin reactions: `mrv.parseReaction` /
   `parseReactions` / `isReaction` read a `ChemicalReaction` of origin `mdl`
   (templates as for an RXN file; `Details` carries `*`, R groups, query
@@ -1732,7 +1741,11 @@ uv run scripts/compare_more_formats.py
 
 CDXML, MRV and sequence formats against RDKit (about three minutes).
 seq: every count 0. mrv: `fail_*`, `read_*`, `write_fail_*`, `write_*`,
-`files_fail` and `files_z_accepts` 0; `read_cage_*` and `write_cage_*`
+`files_fail`, `files_z_accepts`, `sgroup_write_differ`, `sgroup_write_mol`,
+`sgroup_write_unreadable` and `sgroup_write_fail` 0 (`sgroup_write_same`
+64: RDKit reads the molecule and the S-groups of the original from what
+zchem wrote; `sgroup_write_rd_own_unreadable` 6 is RDKit not reading its
+own block); `read_cage_*` and `write_cage_*`
 (4 and 2, 4 and 0) are InChIs without the cage bridgehead marks zchem
 drops; `files_differ` (4: `NewChiralTestNoChiral`) and
 `files_query_differ` (2: `marvin12`) are explained in

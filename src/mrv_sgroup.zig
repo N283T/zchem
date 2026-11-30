@@ -886,15 +886,55 @@ pub fn prepare(a: Allocator, options: ReadOptions, root: *Group) (ParseError || 
     try prepGroup(&p, root);
 }
 
+/// Per atom of `root`, after `prepare`: whether a bond that an S-group
+/// lists as crossing its boundary ends there (RDKit's `XBOND`: a bond of
+/// the group's bond list with one end among its atoms). RDKit's `removeHs`
+/// keeps a hydrogen atom at such a bond: it caps the group.
+pub fn boundaryAtoms(a: Allocator, root: *const Group) Allocator.Error![]bool {
+    const out = try a.alloc(bool, root.atoms.items.len);
+    @memset(out, false);
+    for (root.sgroups.items) |g| {
+        // What RDKit puts in the substance group's bond list.
+        const listed = if (g.role == .multiple) g.bonds_outside.items else g.bonds.items;
+        for (listed) |bond| {
+            const begin = root.atomIndex(bond.begin) orelse continue;
+            const end = root.atomIndex(bond.end) orelse continue;
+            if (g.hasAtom(root.atoms.items[begin]) == g.hasAtom(root.atoms.items[end])) continue;
+            out[begin] = true;
+            out[end] = true;
+        }
+    }
+    return out;
+}
+
 /// One S-group as the file leaves it after `prepare`: its kind and the
-/// atoms and bonds, as indices into the molecule's atoms and bonds.
+/// atoms and bonds, as indices into the molecule's atoms and bonds. What
+/// RDKit keeps in a `SubstanceGroup` for the same group, and what
+/// `mrv.WriteOptions.sgroups` takes to write the groups again.
 pub const Sgroup = struct {
     role: Role,
-    id: []const u8,
-    title: []const u8,
-    connect: []const u8,
-    atoms: []const u32,
-    bonds: []const u32,
+    id: []const u8 = "",
+    /// Superatom, SRU-like, monomer and multiple groups (a multiple
+    /// group's is its count).
+    title: []const u8 = "",
+    /// SRU-like groups: `ht`, `hh` or `eu`.
+    connect: []const u8 = "",
+    atoms: []const u32 = &.{},
+    /// SRU-like groups: the crossing bonds (`bondList`).
+    bonds: []const u32 = &.{},
+    /// Multiple groups: the atoms of the one copy the file drew.
+    parent_atoms: []const u32 = &.{},
+    /// Data groups.
+    context: []const u8 = "",
+    field_name: []const u8 = "",
+    placement: []const u8 = "",
+    units_displayed: []const u8 = "",
+    field_data: []const u8 = "",
+    units: []const u8 = "",
+    query_type: []const u8 = "",
+    query_op: []const u8 = "",
+    x: f64 = 0,
+    y: f64 = 0,
 };
 
 /// The S-groups directly under the root, after `prepare`.
@@ -905,11 +945,33 @@ pub fn summarize(a: Allocator, root: *const Group) Allocator.Error![]Sgroup {
         for (g.atoms.items) |atom| {
             if (root.atomIndex(atom.id)) |i| try atoms.append(a, @intCast(i));
         }
+        var parent_atoms: std.ArrayList(u32) = .empty;
+        for (g.parent_atoms.items) |atom| {
+            if (root.atomIndex(atom.id)) |i| try parent_atoms.append(a, @intCast(i));
+        }
         var bonds: std.ArrayList(u32) = .empty;
         for (g.bonds.items) |bond| {
             if (root.bondIndex(bond.id)) |i| try bonds.append(a, @intCast(i));
         }
-        try out.append(a, .{ .role = g.role, .id = g.id, .title = g.title, .connect = g.connect, .atoms = atoms.items, .bonds = bonds.items });
+        try out.append(a, .{
+            .role = g.role,
+            .id = g.id,
+            .title = g.title,
+            .connect = g.connect,
+            .atoms = atoms.items,
+            .bonds = bonds.items,
+            .parent_atoms = parent_atoms.items,
+            .context = g.context,
+            .field_name = g.field_name,
+            .placement = g.placement,
+            .units_displayed = g.units_displayed,
+            .field_data = g.field_data,
+            .units = g.units,
+            .query_type = g.query_type,
+            .query_op = g.query_op,
+            .x = g.x,
+            .y = g.y,
+        });
     }
     return out.items;
 }

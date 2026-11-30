@@ -4566,15 +4566,49 @@ from the same SMILES in the same atom order.
     nested in each other) give RDKit's molecule, 0 differences beyond the 4
     above. The 35 files RDKit cannot read (missing ids and titles, a bad
     role or `connect`, attachment points that do not fit, ...) are refused
-    by zchem as well (`files_z_accepts` 0). A `Mol` has nowhere to carry
-    S-groups, so they are not kept except the repeat units, which
-    `mrv.parseRaw` returns as `molfile.Features.sru` (atoms, crossing bonds
+    by zchem as well (`files_z_accepts` 0). A hydrogen atom at a bond that
+    crosses the boundary of an S-group (the `H` of `H-[His]-...`, the end
+    of a multiple group) stays an atom, as in RDKit, whose `removeHs` keeps
+    the caps of a substance group; the molecule is the same either way.
+    A `Mol` has nowhere to carry
+    S-groups: `mrv.parse` gives the molecule, `mrv.parseRaw` the repeat
+    units as `molfile.Features.sru` (atoms, crossing bonds
     from `bondList`, `connect`, `title` as the count): `zchem enumerate
     FILE.mrv` enumerates them (RDKit's reader keeps `CONNECT` as `ht` and its
     enumerator wants `HT`, so RDKit cannot enumerate a Marvin repeat unit,
-    and there is nothing to compare). Data, generic, monomer, copolymer and
-    modification groups are dropped, and none is written back, nor are
-    superatoms and multiple groups (RDKit writes them contracted again).
+    and there is nothing to compare), and `mrv.parseWithSgroups` the
+    molecule with every group RDKit keeps as a substance group (kind,
+    title, `connect`, atoms, crossing bonds, the parent atoms of a multiple
+    group, the fields of a data group), as indices of the molecule.
+  - *Writing S-groups.* `mrv.WriteOptions.sgroups` writes those groups
+    (`zchem convert --in mrv --out mrv` passes them on), as RDKit's
+    `MolToMrvBlock` writes substance groups (`mrv_sgroup_write.zig`, a port
+    of `processSgroupsFromRDKit`): an expanded superatom is contracted to
+    an `R` atom at the centre of its attachment points and a molecule of
+    its own with an `AttachmentPointArray`, a multiple group to the atoms
+    of one copy with the bonds between copies joined again, a group inside
+    a superatom or a multiple group becomes its child, and molecules,
+    groups, atoms and bonds are numbered in the order they are written. Of
+    the 64 files with S-groups, RDKit reads from zchem's output the
+    molecule and the substance groups it read from the original in all 64
+    (`sgroup_write_same`), and 46 of them have the very elements and
+    attributes of RDKit's own block (`sgroup_write_identical`; the others
+    differ in the molecule: `mrvValence` on a metal, the Kekule structure
+    written, `R` with `rgroupRef="0"` against `*`). Three deliberate
+    differences, each where RDKit cannot read the block it wrote
+    (`sgroup_write_rd_own_unreadable`, 6 files): an SRU, copolymer or data
+    group that holds a superatom lists the superatom's `R` atom, where
+    RDKit goes on listing the atoms that moved into the superatom's
+    molecule ("AtomRef specification ... was not found in any parent": its
+    test for this asks about the `R` atom it has just made); a generic
+    group is written with `charge="onAtoms"`, which RDKit sets and does not
+    write ("Expected onAtoms or onBracket"); a monomer group is written
+    with its atoms, where RDKit writes `atomRefs=""`. A multiple group
+    whose copies cannot be told apart again (other than 0, 2 or 4 bonds
+    between a copy and the rest) is left out, as in RDKit. Not written:
+    S-groups of a molecule that did not come from a Marvin file (the
+    repeat units of a Molfile are `molfile.Features`, which the Marvin
+    writer does not take).
   - *Query bonds.* `queryType` SD, SA, DA and Any in a molecule are bonds of
     unspecified type (`~`), as RDKit's SMILES shows them. `mrv.parseQuery`
     reads the molecule as the query of `molfile_query` (`zchem smarts

@@ -37,7 +37,16 @@ Sections (`--only` picks some; the default is all):
          after `prepSgroupsForRDKit` (`files_sgroup`), those with query
          bonds the SMARTS of RDKit's molecule (`files_query`; `zchem smarts
          --from-mol`). Files RDKit cannot read are `files_rd_fail`, and
-         `files_z_accepts` counts those zchem reads anyway.
+         `files_z_accepts` counts those zchem reads anyway. The files with
+         S-groups are also written back (`zchem convert --in mrv --out mrv`)
+         and read by RDKit, which must find the molecule and the substance
+         groups it read from the original (`sgroup_write_same`; else
+         `sgroup_write_differ`, `sgroup_write_mol`, `sgroup_write_unreadable`,
+         `sgroup_write_fail`). For information: `sgroup_write_identical`,
+         zchem's file has the elements and attributes of RDKit's
+         `MolToMrvBlock` of its own reading (atom coordinates aside), and
+         `sgroup_write_rd_own_unreadable`, RDKit cannot read that block of
+         its own.
   seq    peptide sequences (all residues, length 1-30, both flavors), FASTA,
          HELM (cyclic, disulfide bridged, D residues, caps, several chains)
          and short DNA/RNA: zchem's molecule has the InChI of RDKit's
@@ -512,6 +521,86 @@ def mrv_section(args: argparse.Namespace, rep: Report) -> None:
         rep.add("files_checked")
         if with_sgroups:
             rep.add("files_sgroup")
+            sgroups_written(zchem, f, ref, rep)
+
+
+MRV_COORDS = {"x2", "y2", "x3", "y3", "z3"}
+
+
+def mrv_shape(e: ET.Element) -> tuple:
+    """An element of a Marvin document without the atoms' coordinates."""
+    tag = e.tag.split("}")[-1]
+    attrs = {k: v for k, v in e.attrib.items() if not (tag == "atom" and k in MRV_COORDS) and "schemaLocation" not in k}
+    return (tag, tuple(sorted(attrs.items())), tuple(mrv_shape(c) for c in e))
+
+
+def substance_groups(mol: Chem.Mol) -> list[tuple]:
+    """The substance groups of a molecule as RDKit keeps them: type, label
+    and the like, and the atoms as sorted elements. Hydrogen atoms are left
+    out (RDKit keeps one bonded across a superatom boundary, zchem does
+    not), and so are the bonds of a superatom, which are those bonds."""
+    out = []
+    for g in Chem.GetMolSubstanceGroups(mol):
+        props = g.GetPropsAsDict()
+        kind = props.get("TYPE", "")
+        own = tuple(
+            (k, str(list(props[k])) if k == "DATAFIELDS" else str(props[k]))
+            for k in ("LABEL", "MULT", "CONNECT", "FIELDNAME", "DATAFIELDS", "UNITS", "QUERYTYPE", "QUERYOP")
+            if k in props
+        )
+
+        # An R group atom with number 0 is `*` in zchem, which keeps the
+        # number as the isotope of a dummy atom (`R0` in RDKit).
+        def symbol(i: int) -> str:
+            atom = mol.GetAtomWithIdx(i)
+            return "*" if atom.GetAtomicNum() == 0 else atom.GetSymbol()
+
+        symbols = sorted(symbol(i) for i in g.GetAtoms())
+        parents = sorted(symbol(i) for i in g.GetParentAtoms())
+        bonds = len(list(g.GetBonds())) if kind in ("SRU", "COP", "MOD") else 0
+        out.append((kind, own, tuple(x for x in symbols if x != "H"), tuple(x for x in parents if x != "H"), bonds))
+    return sorted(out)
+
+
+def sgroups_written(zchem: str, f: Path, ref: Chem.Mol, rep: Report) -> None:
+    """`zchem convert --in mrv --out mrv` keeps the S-groups: RDKit reads
+    zchem's file and must find the molecule and the substance groups it
+    read from the original."""
+    rc, out, err = run(zchem, ["convert", "--in", "mrv", "--out", "mrv", str(f)], "")
+    if rc != 0:
+        rep.add("sgroup_write_fail", f"{f.name}: {err.strip()[:100]}")
+        return
+    try:
+        back = Chem.MolFromMrvBlock(out)
+    except Exception:  # noqa: BLE001
+        back = None
+    try:
+        rd_text = Chem.MolToMrvBlock(ref)
+    except Exception:  # noqa: BLE001
+        rd_text = None
+    if back is None:
+        rep.add("sgroup_write_unreadable", f.name)
+        return
+    if inchi(back) != inchi(ref):
+        rep.add("sgroup_write_mol", f.name)
+    elif substance_groups(back) != substance_groups(ref):
+        rep.add("sgroup_write_differ", f"{f.name}: zchem {substance_groups(back)} rdkit {substance_groups(ref)}")
+    else:
+        rep.add("sgroup_write_same")
+    if rd_text is None:
+        return
+    # RDKit's own writing of what it read, for information.
+    try:
+        if mrv_shape(ET.fromstring(rd_text)) == mrv_shape(ET.fromstring(out)):
+            rep.add("sgroup_write_identical")
+    except ET.ParseError:
+        pass
+    try:
+        own = Chem.MolFromMrvBlock(rd_text)
+    except Exception:  # noqa: BLE001
+        own = None
+    if own is None:
+        rep.add("sgroup_write_rd_own_unreadable", f.name)
 
 
 # --------------------------------------------------------------------------
@@ -925,6 +1014,13 @@ def main() -> int:
                 "write_cage_3d",
                 "files_checked",
                 "files_sgroup",
+                "sgroup_write_same",
+                "sgroup_write_differ",
+                "sgroup_write_mol",
+                "sgroup_write_unreadable",
+                "sgroup_write_fail",
+                "sgroup_write_identical",
+                "sgroup_write_rd_own_unreadable",
                 "files_query",
                 "files_query_differ",
                 "files_fail",

@@ -135,6 +135,13 @@ fn sixDigits(a: Allocator, v: f64) Allocator.Error!struct { digits: u64, exponen
 /// (`%g`), and "0.00000" for anything below 1e-5.
 fn appendNumber(a: Allocator, out: *std.ArrayList(u8), value: f64) Allocator.Error!void {
     if (!(@abs(value) >= 0.00001) or !std.math.isFinite(value)) return out.appendSlice(a, "0.00000");
+    return appendGeneral(a, out, value);
+}
+
+/// A number as a C++ stream writes it by default: six significant digits
+/// (`%g`), "0" for zero.
+pub fn appendGeneral(a: Allocator, out: *std.ArrayList(u8), value: f64) Allocator.Error!void {
+    if (value == 0 or !std.math.isFinite(value)) return out.append(a, '0');
     const six = try sixDigits(a, @abs(value));
     var digits_buf: [6]u8 = undefined;
     _ = std.fmt.bufPrint(&digits_buf, "{d}", .{six.digits}) catch unreachable;
