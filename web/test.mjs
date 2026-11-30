@@ -33,6 +33,9 @@ import {
   Featurizer,
   split,
   rascalCluster,
+  inchiAvailable,
+  inchiVersion,
+  inchiKey,
   conformerRmsdMatrix,
   conformerTfdMatrix,
   clusterDistances,
@@ -99,7 +102,7 @@ if (!existsSync(wasmPath)) {
 await init(wasmPath.startsWith("/") ? new URL(`file://${wasmPath}`) : wasmPath);
 const full = (features() & FEATURE_FULL) !== 0;
 const withMordred = (features() & FEATURE_MORDRED) !== 0;
-console.log(`zchem.wasm: ${(readFileSync(wasmPath).length / 1024).toFixed(0)} KiB, full=${full}, mordred=${withMordred}`);
+console.log(`zchem.wasm: ${(readFileSync(wasmPath).length / 1024).toFixed(0)} KiB, full=${full}, mordred=${withMordred}, inchi=${inchiAvailable()}`);
 
 const ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O";
 const CAFFEINE = "Cn1cnc2c1c(=O)n(C)c(=O)n2C";
@@ -112,7 +115,8 @@ await test("every export of the module is one the wrapper (and these tests) use"
   const exported = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(wasmPath)))
     .map((e) => e.name)
     // Zig 0.17's linker exports the stack pointer global with -rdynamic.
-    .filter((name) => name !== "__stack_pointer")
+    // A WASI build (InChI) also exports its C library's set-up function.
+    .filter((name) => name !== "__stack_pointer" && name !== "_initialize")
     .sort();
   const wrapped = [
     "memory",
@@ -146,6 +150,7 @@ await test("every export of the module is one the wrapper (and these tests) use"
     "zchem_rascal_cluster",
     "zchem_mol_embed_multiple", "zchem_conformer_matrix", "zchem_cluster_distances", "zchem_mol_features",
     "zchem_mol_pharmacophore_matches", "zchem_featmap_score",
+    "zchem_inchi_library_version", "zchem_mol_to_inchi", "zchem_inchi_to_key", "zchem_mol_from_inchi",
   ].sort();
   assert.deepEqual(exported, wrapped);
 });
@@ -805,6 +810,33 @@ await test("conformer sets, features, pharmacophores, feature maps", () => {
   assert.ok(self > 2 && other >= 0 && other <= self + 1e-9 && mols[1].featmapScore(mols[0], { mode: "closest" }) <= other + 1e-9);
   assert.throws(() => flat.featmapScore(mols[0]), /coordinates/);
   assert.throws(() => mols[1].featmapScore(mols[0], { mode: "nearest" }), /unknown mode/);
+});
+
+await test("InChI", () => {
+  const aspirin = own(Mol.fromSmiles(ASPIRIN));
+  if (!inchiAvailable()) {
+    assert.throws(() => aspirin.toInchi(), /not part of this build/);
+    assert.throws(() => inchiKey("InChI=1S/CH4/h1H4"), /not part of this build/);
+    assert.throws(() => Mol.fromInchi("InChI=1S/CH4/h1H4"), /not part of this build/);
+    return assert.throws(() => inchiVersion(), /not part of this build/);
+  }
+  assert.match(inchiVersion(), /^1\.\d+/);
+  const inchi = aspirin.toInchi();
+  assert.equal(inchi, "InChI=1S/C9H8O4/c1-6(10)13-8-5-3-2-4-7(8)9(11)12/h2-5H,1H3,(H,11,12)");
+  assert.equal(aspirin.toInchiKey(), "BSYNRYMUTXBXSQ-UHFFFAOYSA-N");
+  assert.equal(inchiKey(inchi), "BSYNRYMUTXBXSQ-UHFFFAOYSA-N");
+  assert.equal(own(Mol.fromInchi(inchi)).toSmiles(), ASPIRIN);
+  const alanine = own(Mol.fromSmiles("C[C@H](N)C(=O)O"));
+  assert.equal(alanine.toInchi(), "InChI=1S/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/m0/s1");
+  assert.equal(own(Mol.fromInchi(alanine.toInchi())).toSmiles(), "C[C@H](N)C(=O)O");
+  assert.ok(own(Mol.fromSmiles("Oc1ccccn1")).toInchi("-FixedH").includes("/f"));
+  assert.throws(() => Mol.fromInchi("InChI=1S/nonsense"), /InChI/);
+  assert.throws(() => inchiKey("not an InChI"), /InChI/);
+  // The command line with InChI gives the same text for a sample of molecules.
+  for (const smiles of examples) {
+    const mol = own(Mol.fromSmiles(smiles));
+    assert.equal(own(Mol.fromInchi(mol.toInchi())).toInchi(), mol.toInchi(), smiles);
+  }
 });
 
 await test("names and data fields, documents", () => {
