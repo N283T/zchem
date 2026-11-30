@@ -23,6 +23,8 @@ import {
   Query,
   Reaction,
   FilterSet,
+  DescriptorVector,
+  usrScore,
   findMcs,
   readSdf,
   writeSdf,
@@ -124,6 +126,8 @@ await test("every export of the module is one the wrapper (and these tests) use"
     "zchem_mol_stereoisomers", "zchem_mol_stereoisomer_count", "zchem_mol_protonation_states", "zchem_mol_resonance_structures",
     "zchem_mol_to_selfies", "zchem_mol_from_selfies", "zchem_smiles_to_deepsmiles", "zchem_deepsmiles_to_smiles",
     "zchem_rgroup_decompose", "zchem_mol_mmpa", "zchem_max_min_pick", "zchem_butina_cluster",
+    "zchem_mol_descriptors3d", "zchem_mol_descriptor_vector", "zchem_mol_coulomb_matrix", "zchem_mol_sasa", "zchem_mol_dclv",
+    "zchem_mol_usr", "zchem_usr_score", "zchem_shape_distance", "zchem_mol_tfd", "zchem_mol_o3a",
   ].sort();
   assert.deepEqual(exported, wrapped);
 });
@@ -561,6 +565,66 @@ await test("reactions, MCS, formats, BRICS, RECAP, filters, MMFF, RMSD", () => {
   assert.ok(c1.bestRms(c1) < 1e-6);
   assert.ok(Math.abs(c2.alignTo(c1) - rms) < 1e-9);
   assert.throws(() => flat.bestRms(c1), /coordinates/);
+});
+
+await test("3D descriptors, surfaces, shape and conformer comparison", () => {
+  if (!full) return assert.throws(() => Mol.fromSmiles("C").usr(), /not part of this build/);
+  const flat = own(Mol.fromSmiles("OCCc1ccccc1"));
+  const a = own(flat.embed({ seed: 42 }));
+  const b = own(flat.embed({ seed: 7 }));
+  const d = a.descriptors3d();
+  assert.deepEqual(Object.keys(d).slice(0, 5), ["PMI1", "PMI2", "PMI3", "NPR1", "NPR2"]);
+  assert.equal(Object.keys(d).length, 11);
+  assert.ok(d.PMI1 > 0 && d.PMI1 <= d.PMI2 && d.PMI2 <= d.PMI3 && Math.abs(d.NPR1 - d.PMI1 / d.PMI3) < 1e-12);
+  assert.notEqual(a.descriptors3d({ useAtomicMasses: false }).PMI1, d.PMI1);
+  assert.throws(() => flat.descriptors3d(), /coordinates/);
+  const sizes = { AUTOCORR2D: 192, AUTOCORR3D: 80, RDF: 210, MORSE: 224, WHIM: 114, GETAWAY: 273 };
+  for (const [name, kind] of Object.entries(DescriptorVector)) {
+    const values = a.descriptorVector(kind);
+    assert.ok(values.length === sizes[name] && values.every(Number.isFinite), name);
+  }
+  assert.equal(flat.descriptorVector(DescriptorVector.AUTOCORR2D).length, 192);
+  assert.throws(() => flat.descriptorVector(DescriptorVector.RDF), /coordinates/);
+  assert.throws(() => a.descriptorVector(9), /unknown/);
+  const coulomb = a.coulombMatrix();
+  assert.ok(coulomb.length === a.numAtoms && Math.abs(coulomb[0][0] - 0.5 * 8 ** 2.4) < 1e-9 && coulomb[0][1] === coulomb[1][0]);
+
+  const area = a.sasa();
+  assert.ok(area.total > 100 && Math.abs(area.atoms.reduce((x, y) => x + y, 0) - area.total) < 1e-6);
+  assert.ok(Math.abs(area.polar + area.apolar - area.total) < 1e-6 && a.sasa({ probeRadius: 0 }).total < area.total);
+  assert.throws(() => a.sasa({ points: 0 }), /InvalidOptions/);
+  const lattice = a.dclv();
+  assert.ok(Math.abs(lattice.surfaceArea - area.total) / area.total < 0.1 && lattice.volume > lattice.vdwVolume);
+
+  const ua = a.usr(), ub = b.usr(), ca = a.usrcat(), cb = b.usrcat();
+  assert.ok(ua.length === 12 && ca.length === 60 && ca[0] === ua[0]);
+  assert.ok(Math.abs(usrScore(ua, ua) - 1) < 1e-12);
+  const score = usrScore(ua, ub);
+  assert.ok(score > 0 && score < 1 && Math.abs(usrScore(ca, cb, { weights: [1, 0, 0, 0, 0] }) - score) < 1e-12);
+  assert.throws(() => usrScore(ua, ca), /length/);
+  assert.throws(() => flat.usr(), /coordinates/);
+
+  const distance = a.shapeTanimotoDistance(b);
+  assert.ok(a.shapeTanimotoDistance(a) === 0 && distance > 0 && distance <= 1);
+  assert.ok(Math.abs(a.shapeTverskyIndex(b, 1, 1) - (1 - distance)) < 1e-12);
+  assert.ok(a.shapeProtrudeDistance(b) <= a.shapeProtrudeDistance(b, { allowReordering: false }) + 1e-12);
+  const oriented = a.shapeTanimotoDistance(b, { oriented: true });
+  assert.ok(oriented >= 0 && oriented < 1);
+  assert.throws(() => a.shapeTanimotoDistance(flat), /coordinates/);
+
+  assert.ok(a.tfd(a) === 0 && a.tfd(b) >= 0 && a.tfd(b) <= 1 && a.tfd(b, { maxDev: "spec", useWeights: false }) >= 0);
+  const ring = own(own(Mol.fromSmiles("c1ccccc1")).embed({ seed: 1 }));
+  assert.throws(() => a.tfd(ring), /same molecule/);
+  assert.throws(() => a.tfd(b, { maxDev: "most" }), /maxDev/);
+
+  const coords = JSON.stringify(b.coords());
+  const kept = b.o3aAlignTo(a, { move: false });
+  assert.ok(kept.score > 0 && kept.rmsd >= 0 && JSON.stringify(b.coords()) === coords);
+  const moved = b.o3aAlignTo(a);
+  assert.ok(Math.abs(moved.rmsd - kept.rmsd) < 1e-9 && JSON.stringify(b.coords()) !== coords);
+  assert.ok(b.shapeTanimotoDistance(a) < distance);
+  assert.ok(ring.o3aAlignTo(a, { crippen: true, reflect: true }).score > 0);
+  assert.throws(() => flat.o3aAlignTo(a), /coordinates|MMFF/);
 });
 
 await test("names and data fields, documents", () => {

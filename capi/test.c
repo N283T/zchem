@@ -813,6 +813,88 @@ static void test_rgroups_and_mmpa(void) {
     zchem_mol_free(ether);
 }
 
+static void test_3d(void) {
+    zchem_mol *flat = mol("OCCc1ccccc1");
+    zchem_mol *a = zchem_mol_embed(flat, 42, 1, 0, NULL);
+    zchem_mol *b = zchem_mol_embed(flat, 7, 1, 0, NULL);
+    CHECK(a && b);
+    uint32_t n = zchem_mol_num_atoms(a);
+
+    CHECK(zchem_descriptors3d_count() == 11 && strcmp(zchem_descriptors3d_name(3), "NPR1") == 0);
+    CHECK(zchem_descriptors3d_name(11) == NULL);
+    double d[11], unit[11];
+    CHECK(zchem_mol_descriptors3d(a, 0, d) == 0 && d[0] > 0 && d[0] <= d[1] && d[1] <= d[2]);
+    CHECK(fabs(d[3] - d[0] / d[2]) < 1e-12 && d[5] > 1 && d[10] > 0);
+    CHECK(zchem_mol_descriptors3d(a, ZCHEM_DESC3D_NO_MASSES, unit) == 0 && unit[0] != d[0]);
+    CHECK(zchem_mol_descriptors3d(flat, 0, d) == -1 && strstr(zchem_last_error(), "coordinates"));
+
+    static const size_t sizes[6] = {192, 80, 210, 224, 114, 273};
+    double vec[273];
+    for (int kind = 0; kind < 6; kind++) {
+        CHECK(zchem_descriptor_vector_size(kind) == sizes[kind]);
+        CHECK(zchem_mol_descriptor_vector(a, kind, vec) == 0 && vec[0] == vec[0]);
+    }
+    CHECK(zchem_descriptor_vector_size(6) == 0 && zchem_mol_descriptor_vector(a, 6, vec) == -1);
+    CHECK(zchem_mol_descriptor_vector(flat, ZCHEM_VECTOR_AUTOCORR2D, vec) == 0);
+    CHECK(zchem_mol_descriptor_vector(flat, ZCHEM_VECTOR_RDF, vec) == -1);
+    double *coulomb = NULL;
+    CHECK(zchem_mol_coulomb_matrix(a, &coulomb) == (long)n && coulomb);
+    /* Oxygen is atom 0: 0.5 * 8^2.4. */
+    CHECK(fabs(coulomb[0] - 0.5 * pow(8, 2.4)) < 1e-9 && fabs(coulomb[1] - coulomb[n]) < 1e-12);
+    zchem_free(coulomb);
+
+    double area[3], per_atom[64], sum = 0, lattice[7];
+    CHECK(n <= 64 && zchem_mol_sasa(a, -1, 0, area, per_atom) == 0);
+    for (uint32_t i = 0; i < n; i++) sum += per_atom[i];
+    CHECK(area[0] > 100 && fabs(sum - area[0]) < 1e-6 && fabs(area[1] + area[2] - area[0]) < 1e-6);
+    CHECK(zchem_mol_sasa(a, 1.4, 100, per_atom, NULL) == 0 && per_atom[0] == area[0]);
+    CHECK(zchem_mol_dclv(a, -1, lattice) == 0 && lattice[0] > 100 && lattice[1] > lattice[2] && lattice[2] > 0);
+    CHECK(fabs(lattice[0] - area[0]) / area[0] < 0.1);
+
+    double ua[12], ub[12], ca[60], cb[60], score = 0;
+    CHECK(zchem_mol_usr(a, ua) == 0 && zchem_mol_usr(b, ub) == 0 && ua[0] > 0);
+    CHECK(zchem_usr_score(ua, ua, 12, NULL, &score) == 0 && fabs(score - 1) < 1e-12);
+    CHECK(zchem_usr_score(ua, ub, 12, NULL, &score) == 0 && score > 0 && score < 1);
+    CHECK(zchem_mol_usrcat(a, ca) == 0 && zchem_mol_usrcat(b, cb) == 0 && ca[0] == ua[0]);
+    double weights[5] = {1, 0, 0, 0, 0}, weighted = 0;
+    CHECK(zchem_usr_score(ca, cb, 60, weights, &weighted) == 0 && fabs(weighted - score) < 1e-12);
+    CHECK(zchem_usr_score(ca, cb, 50, NULL, &score) == -1);
+
+    double dist = -1, tversky = -1, protrude = -1, oriented = -1;
+    CHECK(zchem_shape_distance(a, a, ZCHEM_SHAPE_TANIMOTO, 0, 0, 0, &dist) == 0 && dist == 0);
+    CHECK(zchem_shape_distance(a, b, ZCHEM_SHAPE_TANIMOTO, 0, 0, 0, &dist) == 0 && dist > 0 && dist <= 1);
+    CHECK(zchem_shape_distance(a, b, ZCHEM_SHAPE_TVERSKY, 0, 1, 1, &tversky) == 0 && fabs(tversky - (1 - dist)) < 1e-12);
+    CHECK(zchem_shape_distance(a, b, ZCHEM_SHAPE_PROTRUDE, 0, 0, 0, &protrude) == 0 && protrude >= 0 && protrude <= 1);
+    CHECK(zchem_shape_distance(a, b, ZCHEM_SHAPE_ORIENTED_TANIMOTO, ZCHEM_SHAPE_TRY_FLIPS, 0, 0, &oriented) == 0);
+    CHECK(oriented >= 0 && oriented < 1);
+    CHECK(zchem_shape_distance(a, b, 9, 0, 0, 0, &dist) == -1 && zchem_shape_distance(a, flat, 0, 0, 0, 0, &dist) == -1);
+
+    double tfd = -1, same = -1;
+    CHECK(zchem_mol_tfd(a, a, 0, &same) == 0 && same == 0);
+    CHECK(zchem_mol_tfd(a, b, 0, &tfd) == 0 && tfd >= 0 && tfd <= 1);
+    CHECK(zchem_mol_tfd(a, b, ZCHEM_TFD_NO_WEIGHTS | ZCHEM_TFD_MAX_DEV_SPEC, &tfd) == 0 && tfd >= 0);
+    zchem_mol *benzene = mol("c1ccccc1");
+    zchem_mol *ring = zchem_mol_embed(benzene, 1, 1, 0, NULL);
+    CHECK(ring && zchem_mol_tfd(a, ring, 0, &tfd) == -1 && strstr(zchem_last_error(), "same molecule"));
+
+    /* Open3DAlign brings two conformers of one molecule closer than they were. */
+    double o3a_score = 0, rmsd = -1, before = 0, after = 0, kept = -1, xyz[3 * 64], moved[3 * 64];
+    CHECK(zchem_shape_distance(b, a, ZCHEM_SHAPE_TANIMOTO, 0, 0, 0, &before) == 0);
+    CHECK(zchem_mol_coords(b, xyz) == 3);
+    CHECK(zchem_mol_o3a(b, a, ZCHEM_O3A_NO_MOVE, &o3a_score, &kept) == 0 && o3a_score > 0 && kept >= 0);
+    CHECK(zchem_mol_coords(b, moved) == 3 && memcmp(xyz, moved, 3 * n * sizeof(double)) == 0);
+    CHECK(zchem_mol_o3a(b, a, 0, NULL, &rmsd) == 0 && fabs(rmsd - kept) < 1e-9);
+    CHECK(zchem_shape_distance(b, a, ZCHEM_SHAPE_TANIMOTO, 0, 0, 0, &after) == 0 && after < before);
+    CHECK(zchem_mol_o3a(ring, a, ZCHEM_O3A_CRIPPEN | ZCHEM_O3A_REFLECT, &o3a_score, &rmsd) == 0 && o3a_score > 0);
+    CHECK(zchem_mol_o3a(flat, a, 0, NULL, NULL) == -1 && strlen(zchem_last_error()) > 0);
+
+    zchem_mol_free(ring);
+    zchem_mol_free(benzene);
+    zchem_mol_free(b);
+    zchem_mol_free(a);
+    zchem_mol_free(flat);
+}
+
 static void test_lenient(void) {
     const char *five = "CC(C)(C)(C)C";
     CHECK(zchem_mol_from_smiles_flags(five, strlen(five), 0) == NULL && strstr(zchem_last_error(), "valence"));
@@ -904,6 +986,7 @@ int main(void) {
     test_enumerations();
     test_encodings();
     test_rgroups_and_mmpa();
+    test_3d();
     test_lenient();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;

@@ -83,6 +83,16 @@ probe.best_rms(conformer)  # GetBestRMS; align_to() moves the probe
 ```
 
 ```python
+conformer.descriptors3d()  # {'PMI1': ..., 'NPR1': ..., 'RadiusOfGyration': ..., ...}
+conformer.descriptor_vector(zchem.DescriptorVector.WHIM)  # also RDF, MORSE, GETAWAY, AUTOCORR2D/3D
+conformer.sasa().total, conformer.dclv().volume  # rdFreeSASA, DoubleCubicLatticeVolume
+zchem.usr_score(conformer.usr(), probe.usr())  # GetUSR, GetUSRScore; usrcat() too
+conformer.shape_tanimoto_distance(probe)  # as placed; oriented=True aligns principal axes
+conformer.tfd(probe)  # GetTFDBetweenMolecules: the same molecule, other coordinates
+score, rmsd = probe.o3a_align_to(conformer)  # Open3DAlign; crippen=True for GetCrippenO3A
+```
+
+```python
 mol.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2)  # rdMolHash
 mol.registration_hash(zchem.RegHashScheme.STEREO_INSENSITIVE_LAYERS)
 mol.registration_layers()  # {'canonical_smiles': ..., ...}

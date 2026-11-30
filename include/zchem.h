@@ -674,6 +674,97 @@ int zchem_mol_align(zchem_mol *probe, const zchem_mol *ref, int flags, double *r
 /* The RMSD of zchem_mol_align without moving the probe. */
 int zchem_mol_best_rms(const zchem_mol *probe, const zchem_mol *ref, int flags, double *rms);
 
+/* --- 3D descriptors, surfaces, shape and conformer comparison -------------- */
+
+/* The functions of this section read the molecule's coordinates and fail
+ * (-1) without them. Embedded molecules have their hydrogens as atoms, which
+ * is what RDKit's 3D descriptors expect. */
+
+/* RDKit's Descriptors3D: PMI1-3, NPR1-2, RadiusOfGyration,
+ * InertialShapeFactor, Eccentricity, Asphericity, SpherocityIndex, PBF.
+ * out has room for zchem_descriptors3d_count() values, in the order of
+ * zchem_descriptors3d_name (NULL past the end). */
+size_t zchem_descriptors3d_count(void);
+const char *zchem_descriptors3d_name(size_t index);
+#define ZCHEM_DESC3D_NO_MASSES 1 /* every atom weighs 1 (useAtomicMasses off) */
+int zchem_mol_descriptors3d(const zchem_mol *mol, int flags, double *out);
+
+/* RDKit's descriptor vectors, with its default parameters. AUTOCORR2D
+ * needs no coordinates. */
+enum {
+    ZCHEM_VECTOR_AUTOCORR2D = 0, /* 192 values */
+    ZCHEM_VECTOR_AUTOCORR3D = 1, /* 80 */
+    ZCHEM_VECTOR_RDF = 2,        /* 210 */
+    ZCHEM_VECTOR_MORSE = 3,      /* 224 */
+    ZCHEM_VECTOR_WHIM = 4,       /* 114 */
+    ZCHEM_VECTOR_GETAWAY = 5     /* 273 */
+};
+/* The number of values of a vector, 0 for an unknown kind. */
+size_t zchem_descriptor_vector_size(int kind);
+/* out has room for zchem_descriptor_vector_size(kind) values. 0 on success. */
+int zchem_mol_descriptor_vector(const zchem_mol *mol, int kind, double *out);
+/* RDKit's Coulomb matrix (CalcCoulombMat): returns the number of atoms n and
+ * puts n * n values, row by row, in *out (malloc'ed), or returns -1. */
+long zchem_mol_coulomb_matrix(const zchem_mol *mol, double **out);
+
+/* Shrake-Rupley solvent accessible surface area with RDKit's van der Waals
+ * radii (rdFreeSASA): out receives the total, the polar and the apolar area
+ * in square Angstrom, per_atom (may be NULL, room for one value per atom)
+ * the area of each atom. A negative probe_radius and an n_points of 0 take
+ * the defaults, 1.4 and 100. */
+int zchem_mol_sasa(const zchem_mol *mol, double probe_radius, uint32_t n_points, double out[3], double *per_atom);
+/* RDKit's DoubleCubicLatticeVolume: surface area, volume, van der Waals
+ * volume, compactness, packing density, polar surface area, polar volume.
+ * A negative probe_radius takes 1.4. */
+int zchem_mol_dclv(const zchem_mol *mol, double probe_radius, double out[7]);
+
+/* USR (GetUSR, 12 values) and USRCAT (GetUSRCAT with RDKit's atom classes,
+ * 60 values). At least three atoms. */
+int zchem_mol_usr(const zchem_mol *mol, double out[12]);
+int zchem_mol_usrcat(zchem_mol *mol, double out[60]);
+/* GetUSRScore of two descriptors of n values each (a multiple of 12): 1 for
+ * equal descriptors, towards 0 for different ones. weights (may be NULL) has
+ * n / 12 entries, one per block. */
+int zchem_usr_score(const double *a, const double *b, size_t n, const double *weights, double *out);
+
+enum {
+    ZCHEM_SHAPE_TANIMOTO = 0,         /* ShapeTanimotoDist: 0 for the same shape */
+    ZCHEM_SHAPE_TVERSKY = 1,          /* ShapeTverskyIndex with alpha and beta: 1 for the same shape */
+    ZCHEM_SHAPE_PROTRUDE = 2,         /* ShapeProtrudeDist */
+    ZCHEM_SHAPE_ORIENTED_TANIMOTO = 3 /* Tanimoto distance with each molecule on its principal axes */
+};
+enum {
+    ZCHEM_SHAPE_WITH_HS = 1,       /* hydrogens count (ignoreHs off) */
+    ZCHEM_SHAPE_NO_REORDERING = 2, /* protrude: do not put the smaller molecule first */
+    ZCHEM_SHAPE_TRY_FLIPS = 4      /* oriented: best of the half turns about the axes */
+};
+/* A shape measure of two molecules as they are placed (the oriented one
+ * places copies itself). alpha and beta are read for Tversky only. */
+int zchem_shape_distance(const zchem_mol *a, const zchem_mol *b, int measure, int flags, double alpha, double beta,
+                         double *out);
+
+enum {
+    ZCHEM_TFD_MAX_DEV_SPEC = 1,  /* normalize each torsion by its own largest deviation */
+    ZCHEM_TFD_NO_WEIGHTS = 2,    /* all torsions weigh the same */
+    ZCHEM_TFD_KEEP_COLINEAR = 4  /* torsions next to triple bonds too */
+};
+/* Torsion fingerprint deviation between two sets of coordinates of the same
+ * molecule (TorsionFingerprints.GetTFDBetweenMolecules); the atoms may be in
+ * different orders. */
+int zchem_mol_tfd(zchem_mol *a, zchem_mol *b, int flags, double *out);
+
+enum {
+    ZCHEM_O3A_CRIPPEN = 1,    /* Crippen contributions (GetCrippenO3A) instead of MMFF94 */
+    ZCHEM_O3A_REFLECT = 2,    /* the probe's mirror image is allowed */
+    ZCHEM_O3A_LOCAL_ONLY = 4, /* refine the superposition the molecules have */
+    ZCHEM_O3A_NO_MOVE = 8     /* compute only: the probe stays where it is */
+};
+/* Open3DAlign (rdMolAlign.GetO3A and Align): moves probe onto ref, two
+ * molecules that need not be related. *score (may be NULL) receives the O3A
+ * score, *rmsd (may be NULL) the RMSD of the matched atoms. Both need 3D
+ * coordinates and their hydrogens as atoms. */
+int zchem_mol_o3a(zchem_mol *probe, zchem_mol *ref, int flags, double *score, double *rmsd);
+
 #ifdef __cplusplus
 }
 #endif

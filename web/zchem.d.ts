@@ -384,6 +384,35 @@ export class Mol {
   /** Moves this molecule onto `reference` as `bestRms` maps it; returns the RMSD. */
   alignTo(reference: Mol, options?: { heavyAtomsOnly?: boolean }): number;
 
+  // 3D descriptors, surfaces, shape and conformer comparison (full build).
+  /** RDKit's Descriptors3D of the coordinates, by name (PMI1, NPR1, RadiusOfGyration, ...). */
+  descriptors3d(options?: { useAtomicMasses?: boolean }): Record<string, number>;
+  /** One of RDKit's descriptor vectors, with its default parameters; all but AUTOCORR2D need 3D coordinates. */
+  descriptorVector(kind: DescriptorVector): number[];
+  /** RDKit's Coulomb matrix, one row per atom. */
+  coulombMatrix(): number[][];
+  /** Shrake-Rupley solvent accessible surface area with RDKit's van der Waals radii. */
+  sasa(options?: { probeRadius?: number; points?: number }): SurfaceArea;
+  /** RDKit's DoubleCubicLatticeVolume. */
+  dclv(options?: { probeRadius?: number }): LatticeVolume;
+  /** The 12 USR shape values (RDKit's GetUSR); compare with `usrScore`. */
+  usr(): number[];
+  /** The 60 USRCAT values (RDKit's GetUSRCAT). */
+  usrcat(): number[];
+  /** Shape Tanimoto distance as placed (0 the same shape); `oriented` puts copies on their principal axes first. */
+  shapeTanimotoDistance(other: Mol, options?: { ignoreHs?: boolean; oriented?: boolean }): number;
+  /** Shape Tversky index: `alpha` weighs this molecule's part outside `other`, `beta` the reverse. */
+  shapeTverskyIndex(other: Mol, alpha: number, beta: number, options?: { ignoreHs?: boolean }): number;
+  /** The fraction of the smaller molecule outside the other (RDKit's ShapeProtrudeDist). */
+  shapeProtrudeDistance(other: Mol, options?: { ignoreHs?: boolean; allowReordering?: boolean }): number;
+  /** Torsion fingerprint deviation to `other`, the same molecule with other coordinates. */
+  tfd(other: Mol, options?: { maxDev?: "equal" | "spec"; useWeights?: boolean; ignoreColinearBonds?: boolean }): number;
+  /** Open3DAlign (MMFF94, or Crippen contributions): moves this molecule onto `reference`. */
+  o3aAlignTo(
+    reference: Mol,
+    options?: { crippen?: boolean; reflect?: boolean; localOnly?: boolean; move?: boolean },
+  ): { score: number; rmsd: number };
+
   // Fragmentation and filters (full build).
   /** BRICS fragments: sorted canonical SMILES with labelled dummy atoms. */
   brics(options?: { allNodes?: boolean; singlePass?: boolean; minFragmentSize?: number }): string[];
@@ -553,6 +582,37 @@ export function rgroupDecompose(
 ): RGroupDecomposition;
 
 /** Indices of `count` diverse fingerprints (RDKit's MaxMinPicker on 1 - Tanimoto); full build. */
+export const DescriptorVector: {
+  readonly AUTOCORR2D: 0;
+  readonly AUTOCORR3D: 1;
+  readonly RDF: 2;
+  readonly MORSE: 3;
+  readonly WHIM: 4;
+  readonly GETAWAY: 5;
+};
+export type DescriptorVector = (typeof DescriptorVector)[keyof typeof DescriptorVector];
+
+export interface SurfaceArea {
+  total: number;
+  polar: number;
+  apolar: number;
+  /** The area of each atom. */
+  atoms: number[];
+}
+
+export interface LatticeVolume {
+  surfaceArea: number;
+  volume: number;
+  vdwVolume: number;
+  compactness: number;
+  packingDensity: number;
+  polarSurfaceArea: number;
+  polarVolume: number;
+}
+
+/** RDKit's GetUSRScore of two USR or USRCAT descriptors; `weights` has one entry per block of 12. */
+export function usrScore(a: ArrayLike<number>, b: ArrayLike<number>, options?: { weights?: ArrayLike<number> }): number;
+
 export function maxMinPick(fingerprints: Iterable<Fingerprint>, count: number, options?: { seed?: number }): number[];
 /** Butina clusters on 1 - Tanimoto, each the centroid followed by its other members; full build. */
 export function butinaCluster(fingerprints: Iterable<Fingerprint>, cutoff: number, options?: { reordering?: boolean }): number[][];

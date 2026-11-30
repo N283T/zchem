@@ -386,6 +386,86 @@ def test_mmff_and_alignment() -> None:
     assert ring.best_rms(conformer, heavy_atoms_only=True) >= 0
 
 
+def test_3d_descriptors_and_surfaces() -> None:
+    flat = Mol.from_smiles("OCCc1ccccc1")
+    conformer = flat.embed(seed=42)
+    names = zchem.descriptors3d_names()
+    assert names[:5] == ["PMI1", "PMI2", "PMI3", "NPR1", "NPR2"] and len(names) == 11
+    d = conformer.descriptors3d()
+    assert list(d) == names
+    assert 0 < d["PMI1"] <= d["PMI2"] <= d["PMI3"]
+    assert d["NPR1"] == pytest.approx(d["PMI1"] / d["PMI3"])
+    assert conformer.descriptors3d(use_atomic_masses=False)["PMI1"] != d["PMI1"]
+    with pytest.raises(ZchemError, match="coordinates"):
+        flat.descriptors3d()
+
+    sizes = {"AUTOCORR2D": 192, "AUTOCORR3D": 80, "RDF": 210, "MORSE": 224, "WHIM": 114, "GETAWAY": 273}
+    for kind in zchem.DescriptorVector:
+        values = conformer.descriptor_vector(kind)
+        assert len(values) == sizes[kind.name] and not any(math.isnan(v) for v in values)
+    assert len(flat.descriptor_vector(zchem.DescriptorVector.AUTOCORR2D)) == 192
+    with pytest.raises(ZchemError, match="coordinates"):
+        flat.descriptor_vector(zchem.DescriptorVector.WHIM)
+    matrix = conformer.coulomb_matrix()
+    assert len(matrix) == conformer.num_atoms and all(len(row) == len(matrix) for row in matrix)
+    assert matrix[0][0] == pytest.approx(0.5 * 8**2.4) and matrix[0][1] == matrix[1][0]
+
+    area = conformer.sasa()
+    assert area.total > 100 and sum(area.atoms) == pytest.approx(area.total)
+    assert area.polar + area.apolar == pytest.approx(area.total)
+    assert conformer.sasa(probe_radius=0.0).total < area.total
+    with pytest.raises(ValueError):
+        conformer.sasa(points=0)
+    lattice = conformer.dclv()
+    assert lattice.surface_area == pytest.approx(area.total, rel=0.1)
+    assert lattice.volume > lattice.vdw_volume > 0
+    assert lattice.packing_density == pytest.approx(lattice.vdw_volume / lattice.volume)
+
+
+def test_shape_and_conformer_comparison() -> None:
+    flat = Mol.from_smiles("OCCc1ccccc1")
+    a = flat.embed(seed=42)
+    b = flat.embed(seed=7)
+    ua, ub = a.usr(), b.usr()
+    assert len(ua) == 12 and zchem.usr_score(ua, ua) == pytest.approx(1.0)
+    assert 0 < zchem.usr_score(ua, ub) < 1
+    ca, cb = a.usrcat(), b.usrcat()
+    assert len(ca) == 60 and ca[:12] == ua
+    assert zchem.usr_score(ca, cb, weights=[1, 0, 0, 0, 0]) == pytest.approx(zchem.usr_score(ua, ub))
+    with pytest.raises(ValueError):
+        zchem.usr_score(ua, ca)
+    with pytest.raises(ZchemError):
+        zchem.usr_score(ua[:5], ub[:5])
+    with pytest.raises(ZchemError, match="coordinates"):
+        flat.usr()
+
+    distance = a.shape_tanimoto_distance(b)
+    assert a.shape_tanimoto_distance(a) == 0 and 0 < distance <= 1
+    assert a.shape_tversky_index(b, 1.0, 1.0) == pytest.approx(1 - distance)
+    assert 0 <= a.shape_protrude_distance(b) <= 1
+    assert a.shape_protrude_distance(b) <= a.shape_protrude_distance(b, allow_reordering=False) + 1e-12
+    assert 0 <= a.shape_tanimoto_distance(b, oriented=True) < 1
+    assert a.shape_tanimoto_distance(b, ignore_hs=False) != distance
+
+    assert a.tfd(a) == 0 and 0 <= a.tfd(b) <= 1
+    assert a.tfd(b, max_dev="spec", use_weights=False) >= 0
+    ring = Mol.from_smiles("c1ccccc1").embed(seed=1)
+    with pytest.raises(ZchemError, match="same molecule"):
+        a.tfd(ring)
+    with pytest.raises(ValueError):
+        a.tfd(b, max_dev="most")
+
+    coords = b.coords()
+    score, rmsd = b.o3a_align_to(a, move=False)
+    assert score > 0 and rmsd >= 0 and b.coords() == coords
+    assert b.o3a_align_to(a) == pytest.approx((score, rmsd))
+    assert b.coords() != coords and b.shape_tanimoto_distance(a) < distance
+    crippen_score, _ = ring.o3a_align_to(a, crippen=True, reflect=True)
+    assert crippen_score > 0
+    with pytest.raises(ZchemError):
+        flat.o3a_align_to(a)
+
+
 def test_names_and_data_fields() -> None:
     mol = Mol.from_smiles("CCO")
     assert mol.name == "" and mol.props == {}
