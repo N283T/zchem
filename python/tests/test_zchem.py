@@ -545,6 +545,76 @@ def test_building_and_templates() -> None:
         zchem.retro_run("CC", "CCO")
 
 
+def test_featurizer() -> None:
+    featurizer = zchem.Featurizer("morgan:radius=2,size=64;maccs;desc")
+    assert repr(featurizer) == "zchem.Featurizer('morgan:radius=2,size=64;maccs;desc')"
+    columns = featurizer.columns
+    assert len(columns) == featurizer.num_columns > 64 + 167
+    assert columns[0] == "morgan2_0" and columns[64] == "maccs_0" and not featurizer.all_bits
+    aspirin = Mol.from_smiles(ASPIRIN)
+    row = featurizer.featurize(aspirin)
+    bits = aspirin.fingerprint(FingerprintType.MORGAN, radius=2, n_bits=64)
+    assert [i for i, x in enumerate(row[:64]) if x] == bits.on_bits()
+    assert sum(1 for x in row[64 : 64 + 167] if x) > 10
+
+    mols = [aspirin, Mol.from_smiles("CCO"), Mol.from_smiles("c1ccccc1")]
+    matrix = featurizer.matrix(mols)
+    assert matrix.shape == (3, featurizer.num_columns) and matrix.format == "d"
+    assert matrix.tolist()[0] == row and matrix.tolist()[1] == featurizer.featurize(mols[1])
+    with pytest.raises(ValueError):
+        featurizer.matrix([])
+    assert zchem.Featurizer("pattern:size=128;maccs").all_bits
+    with pytest.raises(ZchemError, match="colours"):
+        zchem.Featurizer("morgan;colours")
+    with pytest.raises(ZchemError, match="spec"):
+        zchem.Featurizer("")
+
+
+def test_split() -> None:
+    smiles = [
+        "c1ccccc1C",
+        "c1ccccc1CC",
+        "c1ccccc1CCC",
+        "c1ccccc1O",
+        "c1ccccc1N",
+        "C1CCCCC1C",
+        "C1CCCCC1O",
+        "c1ccncc1C",
+        "c1ccncc1CC",
+        "CCO",
+    ]
+    mols = [Mol.from_smiles(s) for s in smiles]
+    sets = zchem.split(mols, seed=7)
+    assert sorted(sets) == [0] * 8 + [1, 2]
+    assert zchem.split(mols[::-1], seed=7) == sets[::-1]
+    assert zchem.split(mols, seed=8) != sets
+    assert zchem.split([Mol.from_smiles(m.to_smiles(canonical=False)) for m in mols], seed=7) == sets
+
+    by_scaffold = zchem.split(mols, method="scaffold", fractions=(0.5, 0.5))
+    assert by_scaffold[:5] == [0] * 5 and by_scaffold[5] == by_scaffold[6] != 0 and by_scaffold[7] == by_scaffold[8]
+    generic = zchem.split(mols, method="scaffold_balanced", fractions=(0.5, 0.5), seed=3, generic_scaffold=True)
+    assert generic[0] == generic[5] == generic[7]
+    grouped = zchem.split(mols, method="groups", fractions=(0.5, 0.5), groups=[40] * 4 + [7] * 3 + [900] * 3)
+    assert grouped[0] == grouped[3] == 0 and grouped[4] == grouped[6] and grouped[7] == grouped[9]
+    classes = [1] * 5 + [0] * 5
+    stratified = zchem.split(mols, method="stratified", fractions=(0.5, 0.5), seed=1, groups=classes)
+    assert all(2 <= sum(1 for s, c in zip(stratified, classes, strict=True) if c == k and s == 0) <= 3 for k in (0, 1))
+    by_time = zchem.split(mols, method="time", fractions=(0.6, 0.2, 0.2), values=range(2010, 2020))
+    assert by_time == [0] * 6 + [1, 1, 2, 2]
+    assert sorted(zchem.split(mols, folds=5)) == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
+
+    with pytest.raises(ZchemError, match="fractions"):
+        zchem.split(mols, fractions=(0.5, 0.2))
+    with pytest.raises(ZchemError, match="folds"):
+        zchem.split(mols, folds=1)
+    with pytest.raises(ZchemError, match="value"):
+        zchem.split(mols, method="time")
+    with pytest.raises(ValueError):
+        zchem.split(mols, method="alphabetical")
+    with pytest.raises(ValueError):
+        zchem.split(mols, method="groups", groups=[1, 2])
+
+
 def test_names_and_data_fields() -> None:
     mol = Mol.from_smiles("CCO")
     assert mol.name == "" and mol.props == {}

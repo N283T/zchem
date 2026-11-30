@@ -390,8 +390,8 @@ and excerpts); read the diff afterwards.
   "built without InChI" without `-Dinchi`), `rdMolHash` and the registration
   hash, stereoisomers, protonation states, resonance structures, SELFIES,
   DeepSMILES, R-group decomposition, MMPA, RASCAL, Fraggle, scaffold trees
-  and networks, molzip, the enumerator, abbreviations and rdchiral's
-  templates. Lists come back as
+  and networks, molzip, the enumerator, abbreviations, rdchiral's
+  templates, `zchem_featurizer_*` and `zchem_split`. Lists come back as
   malloc'ed arrays of handles, or as one string with a line per item
 - `python/` — Python package `zchem`: `ctypes` bindings over `libzchem`
   (`zchem/_lib.py` declares the C functions, `zchem/__init__.py` is the API).
@@ -411,8 +411,8 @@ and excerpts); read the diff afterwards.
   handle in `metas`), CDXML/MRV documents, hashes, enumerations, SELFIES,
   DeepSMILES, R groups, MMPA, MaxMin/Butina, the 3D descriptors, shape and
   conformer comparison, RASCAL, Fraggle, scaffold trees and networks, molzip,
-  the enumerator, abbreviations, reaction templates and the extra formats
-  are `full`
+  the enumerator, abbreviations, reaction templates, the featurizer, splits
+  and the extra formats are `full`
   profile only. The module has no InChI (the wasm build does not compile the
   IUPAC library).
   `web/worker.js` (tasks on plain data) and `web/zchem-worker.js` (promise

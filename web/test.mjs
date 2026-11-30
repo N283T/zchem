@@ -30,6 +30,8 @@ import {
   enumerateMolecules,
   extractTemplate,
   retroRun,
+  Featurizer,
+  split,
   findMcs,
   readSdf,
   writeSdf,
@@ -135,6 +137,8 @@ await test("every export of the module is one the wrapper (and these tests) use"
     "zchem_mol_usr", "zchem_usr_score", "zchem_shape_distance", "zchem_mol_tfd", "zchem_mol_o3a",
     "zchem_rascal_mces", "zchem_fraggle_similarity", "zchem_mol_scaffold_tree", "zchem_scaffold_network", "zchem_molzip",
     "zchem_enumerate", "zchem_mol_abbreviate", "zchem_reaction_template", "zchem_retro_run",
+    "zchem_featurizer_new", "zchem_featurizer_free", "zchem_featurizer_columns", "zchem_featurizer_all_bits",
+    "zchem_featurizer_column_names", "zchem_featurizer_compute", "zchem_split",
   ].sort();
   assert.deepEqual(exported, wrapped);
 });
@@ -696,6 +700,52 @@ await test("RASCAL, Fraggle, scaffold trees and networks, building, templates", 
   assert.throws(() => retroRun("CC", "CCO"), /template/);
 });
 
+await test("featurizer and splits", () => {
+  if (!full) return assert.throws(() => new Featurizer("maccs"), /not part of this build/);
+  const featurizer = new Featurizer("morgan:radius=2,size=64;maccs;desc");
+  const columns = featurizer.columns;
+  assert.ok(columns.length === featurizer.numColumns && columns[0] === "morgan2_0" && columns[64] === "maccs_0" && !featurizer.allBits);
+  const aspirin = own(Mol.fromSmiles("CC(=O)Oc1ccccc1C(=O)O"));
+  const row = featurizer.featurize(aspirin);
+  const bits = aspirin.fingerprint(undefined, { radius: 2, nBits: 64 });
+  assert.deepEqual(Array.from(row.slice(0, 64)).flatMap((x, i) => (x ? [i] : [])), bits.onBits());
+  const ethanol = own(Mol.fromSmiles("CCO"));
+  const matrix = featurizer.matrix([aspirin, ethanol]);
+  assert.equal(matrix.length, 2 * featurizer.numColumns);
+  assert.deepEqual(Array.from(matrix.slice(0, row.length)), Array.from(row));
+  featurizer.free();
+  featurizer.free();
+  assert.throws(() => featurizer.numColumns, /freed/);
+  const bitsOnly = new Featurizer("pattern:size=128;maccs");
+  assert.ok(bitsOnly.allBits && bitsOnly.numColumns === 128 + 167);
+  bitsOnly.free();
+  assert.throws(() => new Featurizer("morgan;colours"), /colours/);
+  if (!(features() & FEATURE_MORDRED)) assert.throws(() => new Featurizer("mordred"), /not part of this build/);
+
+  const smiles = ["c1ccccc1C", "c1ccccc1CC", "c1ccccc1CCC", "c1ccccc1O", "c1ccccc1N", "C1CCCCC1C", "C1CCCCC1O", "c1ccncc1C", "c1ccncc1CC", "CCO"];
+  const mols = smiles.map((s) => own(Mol.fromSmiles(s)));
+  const sets = split(mols, { seed: 7 });
+  assert.deepEqual([...sets].sort(), [0, 0, 0, 0, 0, 0, 0, 0, 1, 2]);
+  assert.deepEqual(split([...mols].reverse(), { seed: 7 }), [...sets].reverse());
+  assert.notDeepEqual(split(mols, { seed: 8 }), sets);
+  const byScaffold = split(mols, { method: "scaffold", fractions: [0.5, 0.5] });
+  assert.ok(byScaffold.slice(0, 5).every((x) => x === 0) && byScaffold[5] === byScaffold[6] && byScaffold[5] !== 0 && byScaffold[7] === byScaffold[8]);
+  const generic = split(mols, { method: "scaffoldBalanced", fractions: [0.5, 0.5], seed: 3, genericScaffold: true });
+  assert.ok(generic[0] === generic[5] && generic[0] === generic[7]);
+  const grouped = split(mols, { method: "groups", fractions: [0.5, 0.5], groups: [40, 40, 40, 40, 7, 7, 7, 900, 900, 900] });
+  assert.ok(grouped[0] === 0 && grouped[0] === grouped[3] && grouped[4] === grouped[6] && grouped[7] === grouped[9]);
+  const stratified = split(mols, { method: "stratified", fractions: [0.5, 0.5], seed: 1, groups: [1, 1, 1, 1, 1, 0, 0, 0, 0, 0] });
+  const train = (k) => stratified.filter((s, i) => s === 0 && (i < 5 ? 1 : 0) === k).length;
+  assert.ok(train(0) >= 2 && train(0) <= 3 && train(1) >= 2 && train(1) <= 3);
+  const years = mols.map((_, i) => 2010 + i);
+  assert.deepEqual(split(mols, { method: "time", fractions: [0.6, 0.2, 0.2], values: years }), [0, 0, 0, 0, 0, 0, 1, 1, 2, 2]);
+  assert.deepEqual(split(mols, { folds: 5 }).sort(), [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
+  assert.throws(() => split(mols, { fractions: [0.5, 0.2] }), /fractions/);
+  assert.throws(() => split(mols, { folds: 1 }), /folds/);
+  assert.throws(() => split(mols, { method: "time" }), /value/);
+  assert.throws(() => split(mols, { method: "alphabetical" }), /unknown method/);
+});
+
 await test("names and data fields, documents", () => {
   const mol = own(Mol.fromSmiles("CCO"));
   if (!full) {
@@ -1009,11 +1059,12 @@ if (!corpusFile || !existsSync(cli)) {
     if (!withMordred) return;
     const few = mols.slice(0, 25);
     const rows = runCli(["mordred"], smilesList.slice(0, 25).join("\n") + "\n").split("\n").slice(0, -1).map((l) => l.split("\t"));
-    const header = rows.shift();
-    assert.deepEqual(header.slice(1), mordredNames());
+    // The table starts with the SMILES and ends in the name column.
+    const names = rows.shift().slice(1, -1);
+    assert.deepEqual(names, mordredNames());
     few.forEach((m, i) => {
       const d = m.mordred();
-      header.slice(1).forEach((name, k) => {
+      names.forEach((name, k) => {
         const text = rows[i][k + 1];
         if (text === "" || /^-?(inf|nan)$/i.test(text)) return assert.equal(d[name], null, `${smilesList[i]} ${name}`);
         assert.equal(d[name], Number(text), `${smilesList[i]} ${name}`);

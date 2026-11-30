@@ -3495,3 +3495,210 @@ export fn zchem_retro_run(template: [*]const u8, template_len: usize, smiles: [*
     jsonStringList(outcomes) catch return failOom();
     return done();
 }
+
+// ---------------------------------------------------------------------------
+// Dataset tools: featurization and splits (full profile).
+
+const FeaturizerHandle = struct {
+    spec: zchem.featurize.Spec,
+    featurizer: *zchem.featurize.Featurizer,
+};
+
+/// A featurizer for a spec string; 0 on failure. Without mordred in the
+/// build the `mordred` block is refused.
+export fn zchem_featurizer_new(text: [*]const u8, len: usize) ?*FeaturizerHandle {
+    clearError();
+    if (!full) {
+        unavailable("featurization");
+        return null;
+    }
+    var diag: zchem.featurize.Diagnostic = .{};
+    var spec = zchem.featurize.Spec.parse(gpa, text[0..len], &diag) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("invalid featurizer spec: {s}", .{diag.message()});
+        return null;
+    };
+    if (!with_mordred) {
+        for (spec.blocks) |b| if (b.kind == .mordred) {
+            spec.deinit();
+            unavailable("mordred");
+            return null;
+        };
+    }
+    const handle = gpa.create(FeaturizerHandle) catch {
+        spec.deinit();
+        oom();
+        return null;
+    };
+    handle.spec = spec;
+    handle.featurizer = zchem.featurize.Featurizer.create(gpa, handle.spec) catch {
+        handle.spec.deinit();
+        gpa.destroy(handle);
+        oom();
+        return null;
+    };
+    return handle;
+}
+
+export fn zchem_featurizer_free(handle: ?*FeaturizerHandle) void {
+    const h = handle orelse return;
+    h.featurizer.destroy();
+    h.spec.deinit();
+    gpa.destroy(h);
+}
+
+export fn zchem_featurizer_columns(handle: *const FeaturizerHandle) u32 {
+    return @intCast(handle.featurizer.n_columns);
+}
+
+export fn zchem_featurizer_all_bits(handle: *const FeaturizerHandle) u32 {
+    return @intFromBool(handle.spec.allBits());
+}
+
+/// The column names as a JSON array.
+export fn zchem_featurizer_column_names(handle: *const FeaturizerHandle) i32 {
+    resetResult();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const names = handle.spec.columnNames(arena_state.allocator()) catch return failOom();
+    jsonStringList(names) catch return failOom();
+    return done();
+}
+
+/// The row of a molecule as little-endian doubles in the result buffer;
+/// returns the number of bytes.
+export fn zchem_featurizer_compute(handle: *const FeaturizerHandle, mol: *Mol) i32 {
+    resetResult();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const row = arena.alloc(f64, handle.featurizer.n_columns) catch return failOom();
+    handle.featurizer.compute(arena, mol, row) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidFingerprintSize => setError("invalid fingerprint size in the spec", .{}),
+        }
+        return -1;
+    };
+    result.appendSlice(gpa, std.mem.sliceAsBytes(row)) catch return failOom();
+    return done();
+}
+
+/// Splits molecules into sets or folds: one byte per molecule in the result
+/// buffer. `method` is 0 random, 1 scaffold, 2 scaffold_balanced, 3 groups,
+/// 4 stratified, 5 time; `groups` (u32 per molecule) and `values` (f64 per
+/// molecule) are 0 when the method does not read them. Options: `fractions`
+/// (comma-separated), `seed`, `folds`, `generic_scaffold`.
+export fn zchem_split(mols: [*]const u32, n: usize, method: u32, groups: ?[*]align(1) const u32, values: ?[*]align(1) const f64, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("dataset splits");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    const seed = o.int(u64, "seed") orelse 0;
+    const folds = o.int(u32, "folds") orelse 0;
+    if (bad_option) return -1;
+    var fraction_buf: [3]f64 = .{ 0.8, 0.1, 0.1 };
+    var n_fractions: usize = 3;
+    if (o.get("fractions")) |text| {
+        n_fractions = 0;
+        var parts = std.mem.splitScalar(u8, text, ',');
+        while (parts.next()) |part| {
+            if (n_fractions == 3) {
+                setError("split: two or three fractions", .{});
+                return -1;
+            }
+            fraction_buf[n_fractions] = std.fmt.parseFloat(f64, part) catch {
+                setError("invalid value for option fractions: '{s}'", .{text});
+                return -1;
+            };
+            n_fractions += 1;
+        }
+    }
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const list = handleList(arena, mols, n) catch return failOom();
+    const keys = arena.alloc([]const u8, n) catch return failOom();
+    for (list, keys) |m, *k| k.* = zchem.writeSmiles(arena, m, .{}) catch return failOom();
+    var items: zchem.dataset_split.Items = .{ .keys = keys };
+    const ids = arena.alloc(u32, n) catch return failOom();
+    const split_method: zchem.dataset_split.Method = switch (method) {
+        0 => .random,
+        1, 2 => blk: {
+            const labels = arena.alloc([]const u8, n) catch return failOom();
+            for (list, labels) |m, *l| {
+                l.* = zchem.dataset_split.scaffoldKey(arena, m, o.flag("generic_scaffold")) catch |err| {
+                    if (err == error.OutOfMemory) oom() else setError("split: no scaffold for a molecule: {s}", .{@errorName(err)});
+                    return -1;
+                };
+            }
+            items.group_keys = zchem.dataset_split.groupLabels(arena, labels, ids) catch return failOom();
+            items.groups = ids;
+            break :blk if (method == 1) .scaffold else .scaffold_balanced;
+        },
+        3, 4 => blk: {
+            const given = groups orelse {
+                setError("this split method needs a group for every molecule", .{});
+                return -1;
+            };
+            // Group labels numbered from 0 without gaps, by value.
+            const sorted = arena.alloc(u32, n) catch return failOom();
+            for (sorted, 0..) |*s, i| s.* = given[i];
+            std.mem.sort(u32, sorted, {}, std.sort.asc(u32));
+            var count: usize = 0;
+            for (sorted) |v| {
+                if (count == 0 or sorted[count - 1] != v) {
+                    sorted[count] = v;
+                    count += 1;
+                }
+            }
+            for (ids, 0..) |*id, i| id.* = @intCast(std.mem.indexOfScalar(u32, sorted[0..count], given[i]).?);
+            if (method == 4) {
+                items.classes = ids;
+                break :blk .stratified;
+            }
+            const group_keys = arena.alloc([]const u8, count) catch return failOom();
+            const seen = arena.alloc(bool, count) catch return failOom();
+            @memset(seen, false);
+            for (ids, keys) |g, key| {
+                if (!seen[g] or std.mem.lessThan(u8, key, group_keys[g])) group_keys[g] = key;
+                seen[g] = true;
+            }
+            items.groups = ids;
+            items.group_keys = group_keys;
+            break :blk .cluster;
+        },
+        5 => blk: {
+            const given = values orelse {
+                setError("the time split needs a value for every molecule", .{});
+                return -1;
+            };
+            const copy = arena.alloc(f64, n) catch return failOom();
+            for (copy, 0..) |*v, i| v.* = given[i];
+            items.values = copy;
+            break :blk .time;
+        },
+        else => {
+            setError("unknown split method {d}", .{method});
+            return -1;
+        },
+    };
+    const assigned = zchem.dataset_split.assign(arena, items, .{
+        .method = split_method,
+        .fractions = fraction_buf[0..n_fractions],
+        .seed = seed,
+        .folds = folds,
+    }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidFractions => setError("split: two or three fractions that are not negative and add up to 1", .{}),
+            error.InvalidFolds => setError("split: folds must be 2 to 255, and the time split has none", .{}),
+            error.MissingInput => setError("split: the method lacks its input", .{}),
+        }
+        return -1;
+    };
+    result.appendSlice(gpa, assigned) catch return failOom();
+    return done();
+}

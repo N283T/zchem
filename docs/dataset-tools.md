@@ -7,6 +7,14 @@ A small toolkit for preparing molecule datasets: featurization into matrices
 (fingerprints, descriptors, scaffolds, clustering) follow RDKit. Validation:
 `uv run scripts/compare_dataset_tools.py` (see the end of this file).
 
+The featurizer and the splits are also in the C interface
+(`zchem_featurizer_*`, `zchem_split`), the Python package
+(`zchem.Featurizer`, `zchem.split`) and the WebAssembly module
+(`Featurizer`, `split`). There a molecule is identified by its canonical
+SMILES and the `groups` and `stratified` methods take a label per molecule;
+the clustering and the column handling described below are the command
+line's.
+
 Input files are SMILES files: one molecule per line, the text after the
 SMILES (separated by white space) is the name and, for the tools that take a
 column, further fields. Column 1 is the SMILES. When a line contains a TAB,

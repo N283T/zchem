@@ -231,6 +231,28 @@ def _load() -> ctypes.CDLL:
         "zchem_mol_abbreviate": (c_int, [c_void_p, c_int, c_double]),
         "zchem_reaction_template": (c_void_p, [c_char_p, c_size_t]),
         "zchem_retro_run": (c_void_p, [c_char_p, c_size_t, c_char_p, c_size_t]),
+        "zchem_featurizer_new": (c_void_p, [c_char_p, c_size_t]),
+        "zchem_featurizer_free": (None, [c_void_p]),
+        "zchem_featurizer_columns": (c_size_t, [c_void_p]),
+        "zchem_featurizer_all_bits": (c_int, [c_void_p]),
+        "zchem_featurizer_column_names": (c_void_p, [c_void_p]),
+        "zchem_featurizer_compute": (c_int, [c_void_p, c_void_p, POINTER(c_double)]),
+        "zchem_split": (
+            c_int,
+            [
+                POINTER(c_void_p),
+                c_size_t,
+                c_int,
+                c_int,
+                POINTER(c_double),
+                c_size_t,
+                c_uint64,
+                c_uint32,
+                POINTER(c_uint32),
+                POINTER(c_double),
+                POINTER(c_uint8),
+            ],
+        ),
     }
     for name, (restype, argtypes) in signatures.items():
         function = getattr(lib, name)

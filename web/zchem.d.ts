@@ -493,6 +493,47 @@ export class Reaction {
   [Symbol.dispose](): void;
 }
 
+/**
+ * Turns molecules into rows of numbers described by a spec string: blocks
+ * separated by `;`, each `name` or `name:param,param`, side by side
+ * (`"morgan:radius=2,size=1024;maccs;rdkit217"`). Blocks: morgan, rdkitfp,
+ * pattern, atompair, torsion, maccs, mqn, erg, rdkit217, desc, and mordred
+ * in a build with it. Full build.
+ */
+export class Featurizer {
+  constructor(spec: string);
+  readonly spec: string;
+  readonly numColumns: number;
+  /** The name of each column. */
+  readonly columns: string[];
+  /** Whether every column is 0 or 1. */
+  readonly allBits: boolean;
+  /** The row of one molecule; a descriptor that cannot be computed is NaN. */
+  featurize(mol: Mol): Float64Array;
+  /** The rows of the molecules one after the other: `mols.length * numColumns` numbers. */
+  matrix(mols: Iterable<Mol>): Float64Array;
+  free(): void;
+  [Symbol.dispose](): void;
+}
+
+export interface SplitOptions {
+  method?: "random" | "scaffold" | "scaffoldBalanced" | "groups" | "stratified" | "time";
+  /** Two or three numbers that add up to 1 (default 0.8, 0.1, 0.1). */
+  fractions?: ArrayLike<number>;
+  seed?: number | bigint;
+  /** k-fold when 2 or more: the result is the fold of each molecule. */
+  folds?: number;
+  /** A label per molecule: the groups of "groups", the classes of "stratified". */
+  groups?: ArrayLike<number>;
+  /** A value per molecule for "time": the smallest go to the training set. */
+  values?: ArrayLike<number>;
+  /** The scaffold methods group by the generic scaffold. */
+  genericScaffold?: boolean;
+}
+
+/** Assigns each molecule to the training (0), validation (1) or test (2) set, or to a fold; full build. */
+export function split(mols: Iterable<Mol>, options?: SplitOptions): number[];
+
 export interface McsOptions {
   atoms?: "elements" | "any" | "isotopes";
   bonds?: "order" | "order_exact" | "any";
