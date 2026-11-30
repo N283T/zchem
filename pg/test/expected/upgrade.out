@@ -1,0 +1,37 @@
+-- An installation of 0.1 gains the functions of later versions.
+CREATE EXTENSION zchem VERSION '0.1';
+SELECT extversion FROM pg_extension WHERE extname = 'zchem';
+ extversion 
+------------
+ 0.1
+(1 row)
+
+SELECT mol_sascore('CCO'::mol);
+ERROR:  function mol_sascore(mol) does not exist at character 8
+CREATE TABLE kept (m mol);
+INSERT INTO kept VALUES ('OCCc1ccccc1');
+ALTER EXTENSION zchem UPDATE;
+SELECT extversion FROM pg_extension WHERE extname = 'zchem';
+ extversion 
+------------
+ 0.2
+(1 row)
+
+SELECT mol_brics(m), mol_molhash(m, 'MurckoScaffold'), round(mol_sascore(m)::numeric, 3) FROM kept;
+        mol_brics        | mol_molhash | round 
+-------------------------+-------------+-------
+ {[16*]c1ccccc1,[8*]CCO} | c1ccccc1    | 1.273
+(1 row)
+
+SELECT count(*) FROM mol_scaffold_tree('OCCc1ccccc1'::mol), mol_stereoisomers('CC(N)C(=O)O'::mol);
+ count 
+-------
+     2
+(1 row)
+
+SELECT mol_filter_matches('O=C1C(=Cc2ccccc2)SC(=S)N1'::mol);
+      mol_filter_matches      
+------------------------------
+ {"PAINS_A: ene_rhod_A(235)"}
+(1 row)
+

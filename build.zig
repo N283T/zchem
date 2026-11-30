@@ -236,7 +236,12 @@ fn addPgExtension(
     const install_lib = b.addInstallFileWithDir(lib.getEmittedBin(), .{ .custom = "pg/lib" }, b.fmt("zchem{s}", .{suffix}));
     step.dependOn(&install_lib.step);
     step.dependOn(&b.addInstallFileWithDir(b.path("pg/zchem.control"), .{ .custom = "pg/share/extension" }, "zchem.control").step);
-    step.dependOn(&b.addInstallFileWithDir(b.path("pg/sql/zchem--0.1.sql"), .{ .custom = "pg/share/extension" }, "zchem--0.1.sql").step);
+    // The first version and the scripts that bring it up to the current one:
+    // `CREATE EXTENSION` runs them in turn, `ALTER EXTENSION zchem UPDATE`
+    // the ones an installation lacks.
+    for ([_][]const u8{ "zchem--0.1.sql", "zchem--0.1--0.2.sql" }) |name| {
+        step.dependOn(&b.addInstallFileWithDir(b.path(b.fmt("pg/sql/{s}", .{name})), .{ .custom = "pg/share/extension" }, name).step);
+    }
 }
 
 /// `zig build wasm`: `zig-out/wasm/zchem.wasm`, the library for browsers and

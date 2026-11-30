@@ -109,7 +109,7 @@ repository (`zig fetch --save=zchem ../zchem`), a tarball or a
 .dependencies = .{
     .zchem = .{
         .url = "../zchem",
-        .hash = "zchem-0.1.0-...",
+        .hash = "zchem-0.2.0-...",
     },
 },
 ```

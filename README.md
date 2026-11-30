@@ -5,7 +5,7 @@ bindings for C, Python, WebAssembly and PostgreSQL. It covers what RDKit is
 commonly used for, with RDKit as the reference and test oracle; where the two
 differ on purpose, the difference is [documented](docs/rdkit-differences.md).
 
-> Status: 0.1.0. Interfaces may still change.
+> Status: 0.2.0. Interfaces may still change.
 
 Tested on macOS (arm64) and Linux (aarch64, x86_64), where the same input
 gives the same bytes of output. Windows builds but has not been run, apart

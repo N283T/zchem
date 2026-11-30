@@ -40,6 +40,22 @@ Instead of copying, PostgreSQL 18 can be pointed at the build directory:
 Keep `ReleaseSafe`: a failed safety check then ends the one session with a
 `FATAL` error instead of corrupting memory.
 
+### Versions
+
+`CREATE EXTENSION zchem` installs the current version (0.2). A database
+that has an earlier one keeps it, with the functions it had, until
+
+```sql
+ALTER EXTENSION zchem UPDATE;
+```
+
+which adds what later versions added (0.2: `mol_brics`,
+`mol_filter_matches`, `mol_molhash`, `mol_stereoisomers`,
+`mol_scaffold_tree`, `mol_sascore`). Stored molecules and indexes are not
+touched. The scripts are `sql/zchem--0.1.sql`, the first version, and one
+`sql/zchem--OLD--NEW.sql` per later version; `test/sql/upgrade.sql` runs
+the update.
+
 ## Types
 
 | Type | Text form | Stored as |
