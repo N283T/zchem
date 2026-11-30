@@ -1111,6 +1111,91 @@ static void test_dataset_tools(void) {
     zchem_mol_free(aspirin);
 }
 
+static void test_libraries(void) {
+    static const char *const smiles[6] = {"c1ccccc1O", "CCO", "c1ccccc1N", "CC(=O)O", "c1ccncc1", "OCCc1ccccc1"};
+    zchem_sublib *lib = zchem_sublib_new(0);
+    CHECK(lib && zchem_sublib_size(lib) == 0);
+    for (int i = 0; i < 6; i++) {
+        zchem_mol *m = mol(smiles[i]);
+        CHECK(zchem_sublib_add(lib, m, i == 1 ? "ethanol" : NULL) == i);
+        zchem_mol_free(m);
+    }
+    CHECK(zchem_sublib_size(lib) == 6);
+    zchem_query *benzene = zchem_query_from_smarts("c1ccccc1", 8);
+    zchem_query *hydroxyl = zchem_query_from_smarts("[OH]", 4);
+    zchem_query *iodine = zchem_query_from_smarts("I", 1);
+    uint32_t *hits = NULL;
+    CHECK(zchem_sublib_matches(lib, benzene, 0, 0, &hits) == 3 && hits && hits[0] == 0 && hits[1] == 2 && hits[2] == 5);
+    zchem_free(hits);
+    CHECK(zchem_sublib_matches(lib, hydroxyl, 0, 2, &hits) == 2 && hits && hits[0] == 0 && hits[1] == 1);
+    zchem_free(hits);
+    CHECK(zchem_sublib_matches(lib, iodine, 0, 0, &hits) == 0 && hits == NULL);
+    char *label = zchem_sublib_label(lib, 1);
+    CHECK(label && strcmp(label, "ethanol") == 0);
+    zchem_free(label);
+    label = zchem_sublib_label(lib, 0);
+    CHECK(label && strlen(label) == 0 && zchem_sublib_label(lib, 6) == NULL);
+    zchem_free(label);
+    zchem_mol *stored = zchem_sublib_mol(lib, 5);
+    char *smi = stored ? zchem_mol_to_smiles(stored, ZCHEM_SMILES_DEFAULT) : NULL;
+    CHECK(smi && strcmp(smi, "OCCc1ccccc1") == 0 && zchem_sublib_mol(lib, 6) == NULL);
+    zchem_free(smi);
+    zchem_mol_free(stored);
+
+    size_t len = 0;
+    uint8_t *bytes = zchem_sublib_to_bytes(lib, &len);
+    zchem_sublib *copy = bytes ? zchem_sublib_from_bytes(bytes, len) : NULL;
+    CHECK(bytes && len > 64 && copy && zchem_sublib_size(copy) == 6);
+    CHECK(copy && zchem_sublib_matches(copy, benzene, 0, 0, &hits) == 3);
+    zchem_free(hits);
+    CHECK(zchem_sublib_from_bytes(bytes, 10) == NULL && strstr(zchem_last_error(), "library"));
+    zchem_free(bytes);
+    zchem_sublib_free(copy);
+    zchem_sublib_free(lib);
+    zchem_sublib_free(NULL);
+    lib = zchem_sublib_new(ZCHEM_SUBLIB_SMILES);
+    zchem_mol *phenol = mol("c1ccccc1O");
+    CHECK(lib && zchem_sublib_add(lib, phenol, "phenol") == 0 && zchem_sublib_matches(lib, hydroxyl, 0, 0, &hits) == 1);
+    zchem_free(hits);
+    zchem_sublib_free(lib);
+    zchem_query_free(iodine);
+    zchem_query_free(hydroxyl);
+    zchem_query_free(benzene);
+
+    /* Two families, and two molecules without a neighbour. */
+    static const char *const family[7] = {"c1ccccc1CCN", "c1ccccc1CCO", "c1ccccc1CCC", "C1CCCCC1C(=O)OC",
+                                          "C1CCCCC1C(=O)OCC", "C1CCCCC1C(=O)NC", "S"};
+    zchem_mol *mols[7];
+    for (int i = 0; i < 7; i++) mols[i] = mol(family[i]);
+    char *clusters = zchem_rascal_cluster(mols, 7, 0, -1);
+    CHECK(clusters && strcmp(clusters, "0 1 2\n3 4\n5 6") == 0);
+    zchem_free(clusters);
+    clusters = zchem_rascal_cluster(mols, 7, ZCHEM_RASCAL_CLUSTER_BUTINA, 0.7);
+    int seen[7] = {0, 0, 0, 0, 0, 0, 0}, lines = 1;
+    for (const char *c = clusters; c && *c; c++) {
+        if (*c >= '0' && *c <= '6') seen[*c - '0']++;
+        lines += *c == '\n';
+    }
+    CHECK(clusters && lines == 4 && seen[0] == 1 && seen[1] == 1 && seen[2] == 1 && seen[3] == 1 && seen[4] == 1 && seen[5] == 1 && seen[6] == 1);
+    zchem_free(clusters);
+    for (int i = 0; i < 7; i++) zchem_mol_free(mols[i]);
+
+    /* A search cut short says so. */
+    zchem_mol *phenolate = mol("[O-]c1ccc(cc1)C=CC=CC=O");
+    zchem_mol **structures = NULL;
+    int truncated = -1;
+    long all = zchem_mol_resonance_structures_limited(phenolate, 0, 0, 0, &truncated, &structures);
+    CHECK(all > 1 && truncated == 0);
+    for (long i = 0; i < all; i++) zchem_mol_free(structures[i]);
+    zchem_free(structures);
+    long some = zchem_mol_resonance_structures_limited(phenolate, 0, 0, 3, &truncated, &structures);
+    CHECK(some >= 0 && some <= all && truncated == 1);
+    for (long i = 0; i < some; i++) zchem_mol_free(structures[i]);
+    zchem_free(structures);
+    zchem_mol_free(phenolate);
+    zchem_mol_free(phenol);
+}
+
 static void test_lenient(void) {
     const char *five = "CC(C)(C)(C)C";
     CHECK(zchem_mol_from_smiles_flags(five, strlen(five), 0) == NULL && strstr(zchem_last_error(), "valence"));
@@ -1205,6 +1290,7 @@ int main(void) {
     test_3d();
     test_scaffolds_and_building();
     test_dataset_tools();
+    test_libraries();
     test_lenient();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;

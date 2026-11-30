@@ -453,7 +453,7 @@ export class Mol {
   /** Protonation states between two pH values (Dimorphite-DL). */
   protonationStates(minPh?: number, maxPh?: number, options?: { precision?: number; maxVariants?: number }): ProtonationStates;
   /** The resonance structures, most important first. The caller frees them. */
-  resonanceStructures(options?: ResonanceOptions): Mol[];
+  resonanceStructures(options?: ResonanceOptions): Mol[] & { truncated: boolean };
   /** Matched molecular pair fragmentations as `[core, sideChains]`; the core is `null` for a single cut. */
   mmpa(options?: { minCuts?: number; maxCuts?: number; maxCutBonds?: number; pattern?: string }): [string | null, string][];
   /** SELFIES of the canonical Kekule SMILES. */
@@ -593,6 +593,8 @@ export interface ResonanceOptions {
   unconstrainedAnions?: boolean;
   /** Default 1000. */
   maxStructs?: number;
+  /** Ends the search early (default 2 ** 24); the result then has `truncated` set. */
+  maxSteps?: number;
 }
 
 /** Every molecule of a ChemDraw CDXML document, with the name it has there (full build). The caller frees them. */
@@ -692,6 +694,12 @@ export interface ScaffoldNetwork {
 
 /** The scaffold network of molecules (RDKit's CreateScaffoldNetwork); full build. */
 export function scaffoldNetwork(mols: Iterable<Mol>, options?: ScaffoldNetworkOptions): ScaffoldNetwork;
+/**
+ * Clusters molecules by the similarity of their RASCAL MCES (RDKit's RascalCluster, or with
+ * `butina` RascalButinaCluster): arrays of indices, largest first. The fuzzy clusters may
+ * overlap and end with the molecules that have no neighbour. Full build.
+ */
+export function rascalCluster(mols: Iterable<Mol>, options?: { similarityCutoff?: number; butina?: boolean }): number[][];
 /** Joins molecules at dummy atoms with the same label (RDKit's molzip); full build. */
 export function molzip(mols: Iterable<Mol>, options?: { label?: "atomMap" | "isotope" | "fragmentOnBonds" }): Mol;
 /** The molecules a CXSMILES (or a Molfile) with position variation, link nodes or repeat units stands for; full build. */

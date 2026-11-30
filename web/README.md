@@ -111,7 +111,7 @@ the valence and aromaticity checks reject, marked in `mol.warnings` and
 `enumerateMolecules(cxsmiles)`, `extractTemplate(reactionSmiles)`,
 `retroRun(template, smiles)`, `new Featurizer(spec)` (`featurize(mol)`,
 `matrix(mols)`, `columns`), `split(mols, options)`,
-`maxMinPick(fingerprints, count)`,
+`rascalCluster(mols)`, `maxMinPick(fingerprints, count)`,
 `butinaCluster(fingerprints, cutoff)`, `smilesToDeepsmiles()` and
 `deepsmilesToSmiles()`; `Query.fromSmarts`, `fromMol`, `validateSmarts`,
 `isValidSmarts`, `numAtoms`, `screen()`; `Fingerprint` with `hex()`,

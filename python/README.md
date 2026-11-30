@@ -113,6 +113,15 @@ zchem.split(mols, folds=5, seed=1)  # fold of each molecule
 ```
 
 ```python
+library = zchem.SubstructLibrary()  # SubstructLibrary with pattern fingerprints
+for mol in mols:
+    library.add(mol, mol.name or "")
+library.matches(zchem.Query.from_smarts("c1ccccc1[OH]"))  # indices; pickles, to_bytes()
+zchem.rascal_cluster(mols)  # RascalCluster; butina=True for RascalButinaCluster
+mol.resonance_structures(max_steps=10**6).truncated  # True when the search was cut short
+```
+
+```python
 mol.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2)  # rdMolHash
 mol.registration_hash(zchem.RegHashScheme.STEREO_INSENSITIVE_LAYERS)
 mol.registration_layers()  # {'canonical_smiles': ..., ...}

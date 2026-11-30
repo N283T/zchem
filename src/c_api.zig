@@ -2164,16 +2164,26 @@ const resonance_flags = struct {
 /// The resonance structures (RDKit's `ResonanceMolSupplier`), most important
 /// first. max_structs 0 is RDKit's default of 1000.
 export fn zchem_mol_resonance_structures(handle: *MolHandle, flags: c_int, max_structs: u32, out: *?[*]?*MolHandle) c_long {
+    return zchem_mol_resonance_structures_limited(handle, flags, max_structs, 0, null, out);
+}
+
+/// `zchem_mol_resonance_structures` with a limit on the search: max_steps
+/// (0: the default, 2^24) ends it early, and *truncated (may be NULL) says
+/// whether it did, in which case structures may be missing.
+export fn zchem_mol_resonance_structures_limited(handle: *MolHandle, flags: c_int, max_structs: u32, max_steps: u64, truncated: ?*c_int, out: *?[*]?*MolHandle) c_long {
     clearError();
     out.* = null;
+    if (truncated) |t| t.* = 0;
     var result = zchem.resonance.enumerate(gpa, &handle.mol, .{
         .allow_incomplete_octets = flags & resonance_flags.incomplete_octets != 0,
         .allow_charge_separation = flags & resonance_flags.charge_separation != 0,
         .unconstrained_cations = flags & resonance_flags.unconstrained_cations != 0,
         .unconstrained_anions = flags & resonance_flags.unconstrained_anions != 0,
         .max_structs = if (max_structs == 0) 1000 else max_structs,
+        .max_steps = if (max_steps == 0) zchem.resonance.default_max_steps else std.math.cast(usize, max_steps) orelse std.math.maxInt(usize),
     }) catch return failOomLong();
     defer result.deinit();
+    if (truncated) |t| t.* = @intFromBool(result.truncated);
     return handlesOfMols(result.mols, out);
 }
 
@@ -3128,4 +3138,165 @@ export fn zchem_split(
     };
     @memcpy(out[0..n], assigned);
     return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Substructure library and RASCAL clustering.
+
+const LibraryHandle = struct { lib: zchem.substruct_library.Library };
+
+/// A pool of one worker, the calling thread: a search runs on the thread
+/// that asks for it.
+fn callerPool() Allocator.Error!zchem.parallel.Pool {
+    return zchem.parallel.Pool.init(gpa, std.Io.Threaded.global_single_threaded.io(), 1);
+}
+
+/// An empty substructure library (RDKit's `SubstructLibrary` with pattern
+/// fingerprints). Flag 1 stores canonical SMILES instead of zchem's binary
+/// form.
+export fn zchem_sublib_new(flags: c_int) ?*LibraryHandle {
+    clearError();
+    const handle = gpa.create(LibraryHandle) catch {
+        oom();
+        return null;
+    };
+    handle.lib = zchem.substruct_library.Library.init(gpa, .{ .holder = if (flags & 1 != 0) .smiles else .binary }) catch {
+        gpa.destroy(handle);
+        oom();
+        return null;
+    };
+    return handle;
+}
+
+export fn zchem_sublib_free(handle: ?*LibraryHandle) void {
+    const h = handle orelse return;
+    h.lib.deinit();
+    gpa.destroy(h);
+}
+
+export fn zchem_sublib_size(handle: *const LibraryHandle) usize {
+    return handle.lib.count();
+}
+
+/// Adds a molecule with a label (may be NULL): its index, or -1.
+export fn zchem_sublib_add(handle: *LibraryHandle, mol: *MolHandle, label: ?[*:0]const u8) c_long {
+    clearError();
+    const index = handle.lib.addMol(&mol.mol, if (label) |l| std.mem.span(l) else "") catch return failOomLong();
+    return @intCast(index);
+}
+
+export fn zchem_sublib_mol(handle: *const LibraryHandle, index: usize) ?*MolHandle {
+    clearError();
+    const mol = handle.lib.getMol(gpa, index) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.NoSuchMolecule => setError("the library has no molecule {d}", .{index}),
+            else => setError("the library is damaged: {s}", .{@errorName(err)}),
+        }
+        return null;
+    };
+    return wrapMol(mol);
+}
+
+/// The label of a molecule ("" without one), malloc'ed.
+export fn zchem_sublib_label(handle: *const LibraryHandle, index: usize) ?[*:0]u8 {
+    clearError();
+    if (index >= handle.lib.count()) {
+        setError("the library has no molecule {d}", .{index});
+        return null;
+    }
+    return dupeString(handle.lib.label(index));
+}
+
+/// The indices, ascending, of the molecules that contain the query, at
+/// most max_results (0: all), in *out (malloc'ed; NULL for none). Returns
+/// their number, or -1. flags are those of `zchem_has_substruct_match`.
+export fn zchem_sublib_matches(handle: *const LibraryHandle, query: *const QueryHandle, flags: c_int, max_results: usize, out: *?[*]u32) c_long {
+    clearError();
+    out.* = null;
+    var pool = callerPool() catch return failOomLong();
+    defer pool.deinit();
+    const hits = handle.lib.getMatches(gpa, &pool, &query.query, .{
+        .max_results = if (max_results == 0) std.math.maxInt(usize) else max_results,
+        .match = matchOptions(flags, 1),
+    }) catch return failOomLong();
+    if (hits.len == 0) {
+        gpa.free(hits);
+        return 0;
+    }
+    out.* = hits.ptr;
+    return @intCast(hits.len);
+}
+
+/// The library as bytes (malloc'ed, *len long) that `zchem_sublib_from_bytes`
+/// reads and `zchem sublib` reads as a file.
+export fn zchem_sublib_to_bytes(handle: *const LibraryHandle, len: *usize) ?[*]u8 {
+    clearError();
+    const bytes = handle.lib.toBytes(gpa) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("cannot write the library: {s}", .{@errorName(err)});
+        return null;
+    };
+    len.* = bytes.len;
+    return bytes.ptr;
+}
+
+export fn zchem_sublib_from_bytes(bytes: [*]const u8, len: usize) ?*LibraryHandle {
+    clearError();
+    const handle = gpa.create(LibraryHandle) catch {
+        oom();
+        return null;
+    };
+    handle.lib = zchem.substruct_library.Library.fromBytes(gpa, bytes[0..len]) catch |err| {
+        gpa.destroy(handle);
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.UnsupportedByteOrder => setError("the library was written with the other byte order", .{}),
+            else => setError("not a substructure library", .{}),
+        }
+        return null;
+    };
+    return handle;
+}
+
+/// RASCAL clusters of molecules (RDKit's `RascalCluster`, or with flag 1
+/// `RascalButinaCluster`): one line per cluster, the 0-based indices of its
+/// molecules separated by spaces. The fuzzy clusters may overlap, and
+/// their last line holds the molecules without a neighbour (it is empty
+/// when every molecule has one). A negative similarity_cutoff takes
+/// RDKit's 0.7.
+export fn zchem_rascal_cluster(mols: [*]const *MolHandle, n: usize, flags: c_int, similarity_cutoff: f64) ?[*:0]u8 {
+    clearError();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The clustering reads the molecules through one slice; these are
+    // views, not copies to free.
+    const list = arena.alloc(Mol, n) catch {
+        oom();
+        return null;
+    };
+    for (mols[0..n], list) |h, *slot| slot.* = h.mol;
+    const options: zchem.rascal_cluster.Options = .{ .similarity_cutoff = if (similarity_cutoff < 0) 0.7 else similarity_cutoff };
+    var found = (if (flags & 1 != 0)
+        zchem.rascal_cluster.butinaCluster(gpa, list, options, null)
+    else
+        zchem.rascal_cluster.cluster(gpa, list, options, null)) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("RASCAL clustering: {s}", .{@errorName(err)});
+        return null;
+    };
+    defer found.deinit();
+    var text: std.ArrayList(u8) = .empty;
+    for (found.items, 0..) |members, c| {
+        if (c > 0) text.append(arena, '\n') catch {
+            oom();
+            return null;
+        };
+        for (members, 0..) |m, k| {
+            text.print(arena, "{s}{d}", .{ if (k > 0) " " else "", m }) catch {
+                oom();
+                return null;
+            };
+        }
+    }
+    return dupeString(text.items);
 }

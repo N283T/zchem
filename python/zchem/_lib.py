@@ -237,6 +237,20 @@ def _load() -> ctypes.CDLL:
         "zchem_featurizer_all_bits": (c_int, [c_void_p]),
         "zchem_featurizer_column_names": (c_void_p, [c_void_p]),
         "zchem_featurizer_compute": (c_int, [c_void_p, c_void_p, POINTER(c_double)]),
+        "zchem_mol_resonance_structures_limited": (
+            c_long,
+            [c_void_p, c_int, c_uint32, c_uint64, POINTER(c_int), POINTER(POINTER(c_void_p))],
+        ),
+        "zchem_sublib_new": (c_void_p, [c_int]),
+        "zchem_sublib_free": (None, [c_void_p]),
+        "zchem_sublib_size": (c_size_t, [c_void_p]),
+        "zchem_sublib_add": (c_long, [c_void_p, c_void_p, c_char_p]),
+        "zchem_sublib_mol": (c_void_p, [c_void_p, c_size_t]),
+        "zchem_sublib_label": (c_void_p, [c_void_p, c_size_t]),
+        "zchem_sublib_matches": (c_long, [c_void_p, c_void_p, c_int, c_size_t, POINTER(POINTER(c_uint32))]),
+        "zchem_sublib_to_bytes": (c_void_p, [c_void_p, POINTER(c_size_t)]),
+        "zchem_sublib_from_bytes": (c_void_p, [c_char_p, c_size_t]),
+        "zchem_rascal_cluster": (c_void_p, [POINTER(c_void_p), c_size_t, c_int, c_double]),
         "zchem_split": (
             c_int,
             [
