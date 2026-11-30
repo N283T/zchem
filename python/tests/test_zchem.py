@@ -615,6 +615,54 @@ def test_split() -> None:
         zchem.split(mols, method="groups", groups=[1, 2])
 
 
+def test_substruct_library_and_clusters() -> None:
+    smiles = ["c1ccccc1O", "CCO", "c1ccccc1N", "CC(=O)O", "c1ccncc1", "OCCc1ccccc1"]
+    library = zchem.SubstructLibrary()
+    assert len(library) == 0
+    for i, text in enumerate(smiles):
+        assert library.add(Mol.from_smiles(text), "ethanol" if i == 1 else "") == i
+    assert len(library) == 6
+    benzene = Query.from_smarts("c1ccccc1")
+    assert library.matches(benzene) == [0, 2, 5]
+    assert library.matches(Query.from_smarts("[OH]"), max_results=2) == [0, 1]
+    assert library.matches(Mol.from_smiles("I")) == [] and not library.has_match(Query.from_smarts("I"))
+    assert library.count_matches(benzene) == 3 and library.has_match(benzene)
+    assert library.label(1) == "ethanol" and library.label(0) == ""
+    assert library[5].to_smiles() == "OCCc1ccccc1"
+    with pytest.raises(IndexError):
+        library[6]
+    copy = pickle.loads(pickle.dumps(library))
+    assert len(copy) == 6 and copy.matches(benzene) == [0, 2, 5] and copy.label(1) == "ethanol"
+    with pytest.raises(ZchemError, match="library"):
+        zchem.SubstructLibrary.from_bytes(b"not a library")
+    as_text = zchem.SubstructLibrary(smiles=True)
+    as_text.add(Mol.from_smiles("c1ccccc1O"), "phenol")
+    assert as_text.matches(benzene) == [0]
+
+    family = [
+        "c1ccccc1CCN",
+        "c1ccccc1CCO",
+        "c1ccccc1CCC",
+        "C1CCCCC1C(=O)OC",
+        "C1CCCCC1C(=O)OCC",
+        "C1CCCCC1C(=O)NC",
+        "S",
+    ]
+    mols = [Mol.from_smiles(text) for text in family]
+    assert zchem.rascal_cluster(mols) == [[0, 1, 2], [3, 4], [5, 6]]
+    disjoint = zchem.rascal_cluster(mols, butina=True)
+    assert sorted(i for cluster in disjoint for i in cluster) == list(range(7)) and len(disjoint) == 4
+    assert zchem.rascal_cluster([]) == []
+
+    phenolate = Mol.from_smiles("[O-]c1ccc(cc1)C=CC=CC=O")
+    every = phenolate.resonance_structures()
+    assert len(every) > 1 and not every.truncated
+    some = phenolate.resonance_structures(max_steps=3)
+    assert some.truncated and len(some) <= len(every)
+    with pytest.raises(ValueError):
+        phenolate.resonance_structures(max_steps=0)
+
+
 def test_names_and_data_fields() -> None:
     mol = Mol.from_smiles("CCO")
     assert mol.name == "" and mol.props == {}

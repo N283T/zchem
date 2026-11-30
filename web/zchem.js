@@ -1054,15 +1054,19 @@ export class Mol {
   }
 
   /** The resonance structures (RDKit's `ResonanceMolSupplier`), most important first. The caller frees the molecules. */
-  resonanceStructures({ allowIncompleteOctets = false, allowChargeSeparation = false, unconstrainedCations = false, unconstrainedAnions = false, maxStructs = 1000 } = {}) {
+  resonanceStructures({ allowIncompleteOctets = false, allowChargeSeparation = false, unconstrainedCations = false, unconstrainedAnions = false, maxStructs = 1000, maxSteps } = {}) {
     const o = blob({
       allow_incomplete_octets: allowIncompleteOctets,
       allow_charge_separation: allowChargeSeparation,
       unconstrained_cations: unconstrainedCations,
       unconstrained_anions: unconstrainedAnions,
       max_structs: maxStructs,
+      max_steps: maxSteps,
     });
-    return withBytes(o, (p, n) => molsFromResult(api().zchem_mol_resonance_structures(this._h(), p, n)));
+    const mols = withBytes(o, (p, n) => molsFromResult(api().zchem_mol_resonance_structures(this._h(), p, n)));
+    // The search stopped at `maxSteps`: structures may be missing.
+    mols.truncated = api().zchem_last_flag() !== 0;
+    return mols;
   }
 
   /**
@@ -1424,6 +1428,13 @@ export function scaffoldNetwork(mols, options = {}) {
     (brics ? 512 : 0);
   const raw = withHandles(Array.from(mols), (ptr, n) => resultJson(api().zchem_scaffold_network(ptr, n, flags)));
   return { nodes: raw.nodes, counts: raw.counts, molCounts: raw.mol_counts, edges: raw.edges };
+}
+
+/** Clusters molecules by the similarity of their RASCAL MCES (RDKit's RascalCluster, or with `butina` RascalButinaCluster). */
+export function rascalCluster(mols, { similarityCutoff = 0.7, butina = false } = {}) {
+  const list = Array.from(mols);
+  if (list.length === 0) return [];
+  return withHandles(list, (ptr, n) => resultJson(api().zchem_rascal_cluster(ptr, n, butina ? 1 : 0, similarityCutoff)));
 }
 
 const MOLZIP_LABELS = { atomMap: 0, isotope: 1, fragmentOnBonds: 2 };

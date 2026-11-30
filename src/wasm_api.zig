@@ -2554,6 +2554,8 @@ export fn zchem_mol_resonance_structures(handle: *Mol, opt_ptr: ?[*]const u8, op
     }
     const o = opts(opt_ptr, opt_len);
     const max_structs = o.int(usize, "max_structs") orelse 1000;
+    const max_steps = o.int(usize, "max_steps") orelse zchem.resonance.default_max_steps;
+    last_flag = 0;
     if (bad_option) return -1;
     var found = zchem.resonance.enumerate(gpa, handle, .{
         .allow_incomplete_octets = o.flag("allow_incomplete_octets"),
@@ -2561,11 +2563,14 @@ export fn zchem_mol_resonance_structures(handle: *Mol, opt_ptr: ?[*]const u8, op
         .unconstrained_cations = o.flag("unconstrained_cations"),
         .unconstrained_anions = o.flag("unconstrained_anions"),
         .max_structs = max_structs,
+        .max_steps = max_steps,
     }) catch {
         oom();
         return -1;
     };
     defer found.deinit();
+    // Whether the search stopped at `max_steps`, for `zchem_last_flag`.
+    last_flag = @intFromBool(found.truncated);
     return storeClones(found.mols);
 }
 
@@ -3701,4 +3706,42 @@ export fn zchem_split(mols: [*]const u32, n: usize, method: u32, groups: ?[*]ali
     };
     result.appendSlice(gpa, assigned) catch return failOom();
     return done();
+}
+
+/// RASCAL clusters of the molecules as a JSON array of arrays of indices
+/// (flag 1: the Butina variant, clusters that do not overlap).
+export fn zchem_rascal_cluster(mols: [*]const u32, n: usize, flags: u32, similarity_cutoff: f64) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("RASCAL clustering");
+        return -1;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const handles = handleList(arena, mols, n) catch return failOom();
+    // Views of the molecules in one slice, not copies to free.
+    const list = arena.alloc(Mol, n) catch return failOom();
+    for (handles, list) |h, *slot| slot.* = h.*;
+    const options: zchem.rascal_cluster.Options = .{ .similarity_cutoff = similarity_cutoff };
+    var found = (if (flags & 1 != 0)
+        zchem.rascal_cluster.butinaCluster(gpa, list, options, null)
+    else
+        zchem.rascal_cluster.cluster(gpa, list, options, null)) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("RASCAL clustering: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer found.deinit();
+    writeClusters(found.items) catch return failOom();
+    return done();
+}
+
+fn writeClusters(clusters: []const []const u32) Allocator.Error!void {
+    try put("[");
+    for (clusters, 0..) |members, c| {
+        try put(if (c > 0) ",[" else "[");
+        for (members, 0..) |m, k| try print("{s}{d}", .{ if (k > 0) "," else "", m });
+        try put("]");
+    }
+    try put("]");
 }

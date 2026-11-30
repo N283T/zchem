@@ -32,6 +32,7 @@ import {
   retroRun,
   Featurizer,
   split,
+  rascalCluster,
   findMcs,
   readSdf,
   writeSdf,
@@ -139,6 +140,7 @@ await test("every export of the module is one the wrapper (and these tests) use"
     "zchem_enumerate", "zchem_mol_abbreviate", "zchem_reaction_template", "zchem_retro_run",
     "zchem_featurizer_new", "zchem_featurizer_free", "zchem_featurizer_columns", "zchem_featurizer_all_bits",
     "zchem_featurizer_column_names", "zchem_featurizer_compute", "zchem_split",
+    "zchem_rascal_cluster",
   ].sort();
   assert.deepEqual(exported, wrapped);
 });
@@ -744,6 +746,22 @@ await test("featurizer and splits", () => {
   assert.throws(() => split(mols, { folds: 1 }), /folds/);
   assert.throws(() => split(mols, { method: "time" }), /value/);
   assert.throws(() => split(mols, { method: "alphabetical" }), /unknown method/);
+});
+
+await test("RASCAL clustering and the resonance search limit", () => {
+  if (!full) return assert.throws(() => rascalCluster([Mol.fromSmiles("C")]), /not part of this build/);
+  const family = ["c1ccccc1CCN", "c1ccccc1CCO", "c1ccccc1CCC", "C1CCCCC1C(=O)OC", "C1CCCCC1C(=O)OCC", "C1CCCCC1C(=O)NC", "S"];
+  const mols = family.map((s) => own(Mol.fromSmiles(s)));
+  assert.deepEqual(rascalCluster(mols), [[0, 1, 2], [3, 4], [5, 6]]);
+  const disjoint = rascalCluster(mols, { butina: true });
+  assert.ok(disjoint.length === 4 && disjoint.flat().sort().join() === "0,1,2,3,4,5,6");
+  assert.deepEqual(rascalCluster([]), []);
+  const phenolate = own(Mol.fromSmiles("[O-]c1ccc(cc1)C=CC=CC=O"));
+  const every = phenolate.resonanceStructures().map(own);
+  const some = phenolate.resonanceStructures({ maxSteps: 3 });
+  some.forEach(own);
+  assert.ok(every.length > 1 && phenolate.resonanceStructures().truncated === false);
+  assert.ok(some.truncated === true && some.length <= every.length);
 });
 
 await test("names and data fields, documents", () => {

@@ -44,8 +44,10 @@ __all__ = [
     "Reaction",
     "ReadWarning",
     "RegHashScheme",
+    "ResonanceStructures",
     "ScaffoldLevel",
     "ScaffoldNetwork",
+    "SubstructLibrary",
     "SurfaceArea",
     "ZchemError",
     "__version__",
@@ -61,6 +63,7 @@ __all__ = [
     "max_min_pick",
     "molzip",
     "mordred_names",
+    "rascal_cluster",
     "read_cdxml",
     "read_mrv",
     "read_sdf",
@@ -844,8 +847,12 @@ class Mol:
         unconstrained_cations: bool = False,
         unconstrained_anions: bool = False,
         max_structs: int = 1000,
-    ) -> list[Mol]:
-        """The resonance structures (RDKit's `ResonanceMolSupplier`), most important first."""
+        max_steps: int | None = None,
+    ) -> ResonanceStructures:
+        """The resonance structures (RDKit's `ResonanceMolSupplier`), most
+        important first: a list with a `truncated` attribute, which is True
+        when the search stopped at `max_steps` (default 2**24) and structures
+        may be missing."""
         flags = (
             (1 if allow_incomplete_octets else 0)
             | (2 if allow_charge_separation else 0)
@@ -854,8 +861,16 @@ class Mol:
         )
         handles = ctypes.POINTER(ctypes.c_void_p)()
         max_structs = _unsigned(max_structs, "max_structs")
-        count = lib.zchem_mol_resonance_structures(self._handle, flags, max_structs, ctypes.byref(handles))
-        return _take_mols(handles, count)
+        steps = 0 if max_steps is None else _unsigned(max_steps, "max_steps", 64)
+        if max_steps == 0:
+            raise ValueError("max_steps must be positive")
+        truncated = ctypes.c_int()
+        count = lib.zchem_mol_resonance_structures_limited(
+            self._handle, flags, max_structs, steps, ctypes.byref(truncated), ctypes.byref(handles)
+        )
+        found = ResonanceStructures(_take_mols(handles, count))
+        found.truncated = bool(truncated.value)
+        return found
 
     def mmpa(
         self,
@@ -1573,6 +1588,121 @@ def read_cdxml(text: str) -> list[Mol]:
 def read_mrv(text: str) -> list[Mol]:
     """Every molecule of a Marvin document, with the name it has there."""
     return _read_document(text, 1)
+
+
+class ResonanceStructures(list["Mol"]):
+    """What `Mol.resonance_structures` returns: a list of molecules."""
+
+    truncated: bool = False
+    """The search stopped at `max_steps`: structures may be missing."""
+
+
+class SubstructLibrary:
+    """Molecules stored with their pattern fingerprints for substructure
+    searches (RDKit's `SubstructLibrary`): a search confirms only the
+    molecules the fingerprint lets through.
+
+        >>> library = zchem.SubstructLibrary()
+        >>> library.add(zchem.Mol.from_smiles("c1ccccc1O"), "phenol")
+        0
+        >>> library.matches(zchem.Query.from_smarts("[OH]"))
+        [0]
+
+    `smiles=True` stores canonical SMILES instead of zchem's binary form."""
+
+    __slots__ = ("_handle",)
+
+    def __init__(self, *, smiles: bool = False, _handle: int | None = None) -> None:
+        handle = _handle if _handle is not None else lib.zchem_sublib_new(1 if smiles else 0)
+        if not handle:
+            raise ZchemError(last_error())
+        self._handle = handle
+
+    def __del__(self) -> None:
+        handle = getattr(self, "_handle", None)
+        if handle:
+            lib.zchem_sublib_free(handle)
+            self._handle = None
+
+    def __len__(self) -> int:
+        return lib.zchem_sublib_size(self._handle)
+
+    def __getitem__(self, index: int) -> Mol:
+        """A new molecule equal to the one stored."""
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        return Mol(lib.zchem_sublib_mol(self._handle, index))
+
+    def add(self, mol: Mol, label: str = "") -> int:
+        """Adds a molecule; returns its index."""
+        index = lib.zchem_sublib_add(self._handle, mol._handle, label.encode())
+        _check(index)
+        return index
+
+    def label(self, index: int) -> str:
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        return take_string(lib.zchem_sublib_label(self._handle, index))
+
+    def matches(self, query: Query | Mol, *, use_chirality: bool = False, max_results: int | None = None) -> list[int]:
+        """The indices, ascending, of the molecules that contain the query
+        (`GetMatches`); `max_results` keeps the first ones."""
+        compiled = query if isinstance(query, Query) else Query.from_mol(query)
+        if max_results is not None and max_results <= 0:
+            return []
+        out = ctypes.POINTER(ctypes.c_uint32)()
+        count = lib.zchem_sublib_matches(
+            self._handle, compiled._handle, 1 if use_chirality else 0, max_results or 0, ctypes.byref(out)
+        )
+        _check(count)
+        try:
+            return [out[i] for i in range(count)]
+        finally:
+            if out:
+                lib.zchem_free(ctypes.cast(out, ctypes.c_void_p))
+
+    def count_matches(self, query: Query | Mol, *, use_chirality: bool = False) -> int:
+        return len(self.matches(query, use_chirality=use_chirality))
+
+    def has_match(self, query: Query | Mol, *, use_chirality: bool = False) -> bool:
+        return bool(self.matches(query, use_chirality=use_chirality, max_results=1))
+
+    def to_bytes(self) -> bytes:
+        """The library as bytes: the format of the files of `zchem sublib`."""
+        size = ctypes.c_size_t()
+        pointer = lib.zchem_sublib_to_bytes(self._handle, ctypes.byref(size))
+        if not pointer:
+            raise ZchemError(last_error())
+        try:
+            return ctypes.string_at(pointer, size.value)
+        finally:
+            lib.zchem_free(pointer)
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> SubstructLibrary:
+        handle = lib.zchem_sublib_from_bytes(data, len(data))
+        if not handle:
+            raise ZchemError(last_error())
+        return cls(_handle=handle)
+
+    def __reduce__(self) -> tuple[object, tuple[bytes]]:
+        return SubstructLibrary.from_bytes, (self.to_bytes(),)
+
+
+def rascal_cluster(mols: Iterable[Mol], *, similarity_cutoff: float = 0.7, butina: bool = False) -> list[list[int]]:
+    """Clusters molecules by the similarity of their RASCAL MCES (RDKit's
+    `RascalCluster`, or with `butina` `RascalButinaCluster`): lists of
+    indices, largest first. The fuzzy clusters may overlap and end with the
+    molecules that have no neighbour (an empty list when all have one).
+    Every pair is compared: for hundreds of molecules, not thousands."""
+    if similarity_cutoff < 0:
+        raise ValueError("the similarity cutoff cannot be negative")
+    kept = list(mols)
+    handles = (ctypes.c_void_p * len(kept))(*(m._handle for m in kept))
+    text = take_string(lib.zchem_rascal_cluster(handles, len(kept), 1 if butina else 0, similarity_cutoff))
+    if not kept:
+        return []
+    return [[int(i) for i in line.split()] for line in text.split("\n")]
 
 
 class Featurizer:

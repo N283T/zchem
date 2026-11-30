@@ -597,6 +597,12 @@ enum {
  * their number, or -1; *out as for zchem_mol_fragments. max_structs 0 is
  * RDKit's 1000. */
 long zchem_mol_resonance_structures(zchem_mol *mol, int flags, uint32_t max_structs, zchem_mol ***out);
+/* The same with a limit on the search: max_steps (0: the default, 2^24)
+ * ends it early; *truncated (may be NULL) receives 1 when it did, in which
+ * case structures may be missing. RDKit has no such limit and can run for
+ * hours on large conjugated systems. */
+long zchem_mol_resonance_structures_limited(zchem_mol *mol, int flags, uint32_t max_structs, uint64_t max_steps,
+                                            int *truncated, zchem_mol ***out);
 
 /* --- SELFIES and DeepSMILES --------------------------------------------------------- */
 
@@ -905,6 +911,44 @@ enum {
  * order of the molecules. 0 on success. */
 int zchem_split(zchem_mol *const *mols, size_t n, int method, int flags, const double *fractions, size_t n_fractions,
                 uint64_t seed, uint32_t folds, const uint32_t *groups, const double *values, uint8_t *out);
+
+/* --- substructure library and RASCAL clustering ------------------------------ */
+
+/* A substructure library (RDKit's SubstructLibrary): molecules stored with
+ * their pattern fingerprints, so that a search confirms only the molecules
+ * the fingerprint lets through. A library may be searched from several
+ * threads at once, but not while molecules are added. */
+typedef struct zchem_sublib zchem_sublib;
+#define ZCHEM_SUBLIB_SMILES 1 /* store canonical SMILES instead of zchem's binary form */
+zchem_sublib *zchem_sublib_new(int flags);
+void zchem_sublib_free(zchem_sublib *lib);
+size_t zchem_sublib_size(const zchem_sublib *lib);
+/* Adds a molecule with a label (may be NULL): its index, or -1. */
+long zchem_sublib_add(zchem_sublib *lib, zchem_mol *mol, const char *label);
+/* A new molecule equal to the one stored, and its label ("" without one;
+ * malloc'ed). NULL for an index out of range. */
+zchem_mol *zchem_sublib_mol(const zchem_sublib *lib, size_t index);
+char *zchem_sublib_label(const zchem_sublib *lib, size_t index);
+/* The molecules that contain the query: their number, with the indices in
+ * ascending order in *out (malloc'ed; NULL when there are none), or -1.
+ * max_results 0 is no limit, otherwise the first max_results. flags are
+ * ZCHEM_MATCH_*. The search runs on the calling thread. */
+long zchem_sublib_matches(const zchem_sublib *lib, const zchem_query *query, int flags, size_t max_results,
+                          uint32_t **out);
+/* The library as bytes (malloc'ed, *len long), the format of the files of
+ * `zchem sublib`, and a library from such bytes. */
+uint8_t *zchem_sublib_to_bytes(const zchem_sublib *lib, size_t *len);
+zchem_sublib *zchem_sublib_from_bytes(const uint8_t *bytes, size_t len);
+
+#define ZCHEM_RASCAL_CLUSTER_BUTINA 1 /* RascalButinaCluster: clusters that do not overlap */
+/* Clusters molecules by the similarity of their RASCAL MCES (RDKit's
+ * RascalCluster): one line per cluster, largest first, the 0-based indices
+ * of its molecules separated by spaces. The fuzzy clusters may overlap, and
+ * their last line holds the molecules without a neighbour (an empty line
+ * when every molecule has one). A negative similarity_cutoff takes RDKit's
+ * 0.7. Every pair of molecules is compared: meant for hundreds of
+ * molecules, not thousands. */
+char *zchem_rascal_cluster(zchem_mol *const *mols, size_t n, int flags, double similarity_cutoff);
 
 #ifdef __cplusplus
 }
