@@ -251,6 +251,22 @@ def _load() -> ctypes.CDLL:
         "zchem_sublib_to_bytes": (c_void_p, [c_void_p, POINTER(c_size_t)]),
         "zchem_sublib_from_bytes": (c_void_p, [c_char_p, c_size_t]),
         "zchem_rascal_cluster": (c_void_p, [POINTER(c_void_p), c_size_t, c_int, c_double]),
+        "zchem_mol_embed_multiple": (
+            c_long,
+            [c_void_p, c_uint64, c_uint32, c_double, c_int, POINTER(POINTER(c_void_p)), POINTER(POINTER(c_double))],
+        ),
+        "zchem_conformer_rmsd_matrix": (c_int, [POINTER(c_void_p), c_size_t, c_int, POINTER(c_double)]),
+        "zchem_conformer_tfd_matrix": (c_int, [POINTER(c_void_p), c_size_t, c_int, POINTER(c_double)]),
+        "zchem_cluster_distances": (
+            c_long,
+            [POINTER(c_double), c_size_t, c_double, c_int, POINTER(c_uint32), POINTER(c_uint32)],
+        ),
+        "zchem_mol_features": (c_void_p, [c_void_p, c_char_p]),
+        "zchem_mol_pharmacophore_matches": (
+            c_void_p,
+            [c_void_p, c_char_p, POINTER(c_double), c_size_t, c_int, c_size_t],
+        ),
+        "zchem_featmap_score": (c_int, [c_void_p, c_void_p, c_int, POINTER(c_double)]),
         "zchem_split": (
             c_int,
             [

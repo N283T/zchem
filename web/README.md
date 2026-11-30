@@ -94,6 +94,8 @@ groups included), `toBytes()` / `Mol.fromBytes()` (a pickle of the molecule:
 `sasa()`, `dclv()`, `usr()`, `usrcat()` (compared with `usrScore(a, b)`),
 `shapeTanimotoDistance(other)`, `shapeTverskyIndex(other, alpha, beta)`,
 `shapeProtrudeDistance(other)`, `tfd(other)`, `o3aAlignTo(reference)`,
+`embedMultiple(n)`, `features()`, `pharmacophoreMatches(families, bounds)`,
+`featmapScore(reference)`,
 `rascalMces(other)`, `fraggleSimilarity(query)`, `scaffoldTree()`,
 `abbreviate()`,
 `name`, `props` and `setProp()` (what SD records carry), `molHash(MolHash.*)`,
@@ -111,7 +113,8 @@ the valence and aromaticity checks reject, marked in `mol.warnings` and
 `enumerateMolecules(cxsmiles)`, `extractTemplate(reactionSmiles)`,
 `retroRun(template, smiles)`, `new Featurizer(spec)` (`featurize(mol)`,
 `matrix(mols)`, `columns`), `split(mols, options)`,
-`rascalCluster(mols)`, `maxMinPick(fingerprints, count)`,
+`conformerRmsdMatrix(mols)`, `conformerTfdMatrix(mols)`,
+`clusterDistances(distances, n, cutoff)`, `rascalCluster(mols)`, `maxMinPick(fingerprints, count)`,
 `butinaCluster(fingerprints, cutoff)`, `smilesToDeepsmiles()` and
 `deepsmilesToSmiles()`; `Query.fromSmarts`, `fromMol`, `validateSmarts`,
 `isValidSmarts`, `numAtoms`, `screen()`; `Fingerprint` with `hex()`,

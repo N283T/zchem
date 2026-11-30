@@ -849,6 +849,38 @@ export class Mol {
     return rmsOrThrow(api().zchem_mol_align(this._h(), reference._h(), heavyAtomsOnly ? 1 : 0));
   }
 
+  /** Several conformers, lowest UFF energy first, each with `energy` set (NaN when not optimized). */
+  embedMultiple(conformers = 10, { seed = 42, pruneRms = 0, optimize = true } = {}) {
+    const o = blob({ seed: String(seed), conformers, prune_rms: pruneRms, no_optimize: !optimize });
+    const mols = withBytes(o, (p, n) => molsFromResult(api().zchem_mol_embed_multiple(this._h(), p, n)));
+    for (const mol of mols) {
+      mol.energy = api().zchem_mol_uff_energy(mol._h()) === 0 && optimize ? api().zchem_last_energy() : NaN;
+    }
+    return mols;
+  }
+
+  /** The chemical features by RDKit's BaseFeatures.fdef: `{ family, type, atoms, position }`. */
+  features({ family = "" } = {}) {
+    return withBytes(family, (p, n) => resultJson(api().zchem_mol_features(this._h(), p, n)));
+  }
+
+  /** The ways a pharmacophore fits this molecule's features: per match, `[family, atoms]` for each pharmacophore feature. */
+  pharmacophoreMatches(families, bounds = [], { check3d = true, limit = 0 } = {}) {
+    const flat = new Uint8Array(Float64Array.from(bounds.flatMap(([i, j, low, high]) => [i, j, low, high])).buffer);
+    const run = (bp) =>
+      withBytes(Array.from(families).join(","), (fp, fn) =>
+        resultJson(api().zchem_mol_pharmacophore_matches(this._h(), fp, fn, bp, bounds.length, check3d ? 0 : 1, limit)),
+      );
+    return flat.length ? withBytes(flat, run) : run(0);
+  }
+
+  /** How well this molecule's features, as placed, lie on those of `reference` (RDKit's FeatMaps, default parameters). */
+  featmapScore(reference, { mode = "all" } = {}) {
+    const modes = { all: 0, closest: 1, best: 2 };
+    if (!(mode in modes)) throw new ZchemError(`unknown mode '${mode}': all, closest or best`);
+    return rmsOrThrow(api().zchem_featmap_score(reference._h(), this._h(), modes[mode]));
+  }
+
   /** RASCAL's maximum common edge substructure with `other` (RDKit's rdRascalMCES.FindMCES, the best result). */
   rascalMces(other, options = {}) {
     const o = blob({
@@ -1435,6 +1467,27 @@ export function rascalCluster(mols, { similarityCutoff = 0.7, butina = false } =
   const list = Array.from(mols);
   if (list.length === 0) return [];
   return withHandles(list, (ptr, n) => resultJson(api().zchem_rascal_cluster(ptr, n, butina ? 1 : 0, similarityCutoff)));
+}
+
+/** The best RMSD between every two conformers of one molecule: the lower triangle, (1,0), (2,0), (2,1), ... */
+export function conformerRmsdMatrix(conformers, { heavyAtomsOnly = true, symmetry = true } = {}) {
+  const flags = (heavyAtomsOnly ? 0 : 1) | (symmetry ? 0 : 2);
+  return withHandles(Array.from(conformers), (ptr, n) => resultJson(api().zchem_conformer_matrix(ptr, n, 0, flags)));
+}
+
+/** The torsion fingerprint deviation between every two conformers, in the layout of `conformerRmsdMatrix`. */
+export function conformerTfdMatrix(conformers, { maxDev = "equal", useWeights = true, ignoreColinearBonds = true } = {}) {
+  if (maxDev !== "equal" && maxDev !== "spec") throw new ZchemError(`unknown maxDev '${maxDev}': equal or spec`);
+  const flags = (maxDev === "spec" ? 1 : 0) | (useWeights ? 0 : 2) | (ignoreColinearBonds ? 0 : 4);
+  return withHandles(Array.from(conformers), (ptr, n) => resultJson(api().zchem_conformer_matrix(ptr, n, 1, flags)));
+}
+
+/** Butina clusters of `n` items from the lower triangle of their distances: arrays of indices, the centroid first. */
+export function clusterDistances(distances, n, cutoff, { reordering = false } = {}) {
+  if (distances.length !== (n * (n - 1)) / 2) throw new ZchemError(`${n} items need ${(n * (n - 1)) / 2} distances`);
+  if (n === 0) return [];
+  const bytes = new Uint8Array(Float64Array.from(distances.length ? distances : [0]).buffer);
+  return withBytes(bytes, (p) => resultJson(api().zchem_cluster_distances(p, n, cutoff, reordering ? 1 : 0)));
 }
 
 const MOLZIP_LABELS = { atomMap: 0, isotope: 1, fragmentOnBonds: 2 };

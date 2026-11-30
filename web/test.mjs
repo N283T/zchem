@@ -33,6 +33,9 @@ import {
   Featurizer,
   split,
   rascalCluster,
+  conformerRmsdMatrix,
+  conformerTfdMatrix,
+  clusterDistances,
   findMcs,
   readSdf,
   writeSdf,
@@ -141,6 +144,8 @@ await test("every export of the module is one the wrapper (and these tests) use"
     "zchem_featurizer_new", "zchem_featurizer_free", "zchem_featurizer_columns", "zchem_featurizer_all_bits",
     "zchem_featurizer_column_names", "zchem_featurizer_compute", "zchem_split",
     "zchem_rascal_cluster",
+    "zchem_mol_embed_multiple", "zchem_conformer_matrix", "zchem_cluster_distances", "zchem_mol_features",
+    "zchem_mol_pharmacophore_matches", "zchem_featmap_score",
   ].sort();
   assert.deepEqual(exported, wrapped);
 });
@@ -762,6 +767,44 @@ await test("RASCAL clustering and the resonance search limit", () => {
   some.forEach(own);
   assert.ok(every.length > 1 && phenolate.resonanceStructures().truncated === false);
   assert.ok(some.truncated === true && some.length <= every.length);
+});
+
+await test("conformer sets, features, pharmacophores, feature maps", () => {
+  if (!full) return assert.throws(() => Mol.fromSmiles("C").features(), /not part of this build/);
+  const flat = own(Mol.fromSmiles("OCCc1ccccc1"));
+  const mols = flat.embedMultiple(6, { seed: 42 }).map(own);
+  const n = mols.length;
+  assert.ok(n > 1 && n <= 6 && mols.every((m, i) => i === 0 || mols[i - 1].energy <= m.energy + 1e-9));
+  const three = flat.embedMultiple(3, { seed: 42 }).map(own);
+  assert.deepEqual(three[0].coords(), mols[0].coords());
+  assert.equal(flat.embedMultiple(6, { seed: 42, pruneRms: 5 }).map(own).length, 1);
+  const rmsd = conformerRmsdMatrix(mols);
+  assert.ok(rmsd.length === (n * (n - 1)) / 2 && Math.abs(rmsd[0] - mols[1].bestRms(mols[0], { heavyAtomsOnly: true })) < 1e-6);
+  const tfd = conformerTfdMatrix(mols);
+  assert.ok(Math.abs(tfd[0] - mols[1].tfd(mols[0])) < 1e-9 && tfd.every((t) => t >= 0 && t <= 1));
+  assert.equal(clusterDistances(rmsd, n, 100).length, 1);
+  assert.equal(clusterDistances(rmsd, n, 0).length, n);
+  assert.deepEqual(conformerRmsdMatrix([]), []);
+  assert.throws(() => clusterDistances(rmsd, n + 1, 1), /distances/);
+  assert.throws(() => conformerRmsdMatrix([mols[0], flat]), /coordinates/);
+
+  const features = mols[0].features();
+  assert.ok(features.some((f) => f.family === "Donor" && f.type === "SingleAtomDonor" && f.atoms.join() === "0" && f.position.length === 3));
+  assert.deepEqual(flat.features({ family: "Aromatic" }), [{ family: "Aromatic", type: "Arom6", atoms: [3, 4, 5, 6, 7, 8], position: null }]);
+  const expected = [[["Donor", [0]], ["Aromatic", [3, 4, 5, 6, 7, 8]]]];
+  assert.deepEqual(mols[0].pharmacophoreMatches(["Donor", "Aromatic"]), expected);
+  assert.deepEqual(mols[0].pharmacophoreMatches(["Donor", "Aromatic"], [[0, 1, 0, 1]]), []);
+  assert.deepEqual(mols[0].pharmacophoreMatches(["Donor", "Aromatic"], [[0, 1, 0, 20]]), expected);
+  assert.deepEqual(flat.pharmacophoreMatches(["Donor", "Aromatic"], [], { check3d: false }), expected);
+  assert.throws(() => flat.pharmacophoreMatches(["Donor", "Aromatic"]), /coordinates/);
+  assert.throws(() => flat.pharmacophoreMatches(["Donor", "Colour"]), /Colour/);
+  assert.throws(() => mols[0].pharmacophoreMatches(["Donor", "Aromatic"], [[0, 5, 0, 1]]), /bound/);
+
+  const self = mols[0].featmapScore(mols[0]);
+  const other = mols[1].featmapScore(mols[0]);
+  assert.ok(self > 2 && other >= 0 && other <= self + 1e-9 && mols[1].featmapScore(mols[0], { mode: "closest" }) <= other + 1e-9);
+  assert.throws(() => flat.featmapScore(mols[0]), /coordinates/);
+  assert.throws(() => mols[1].featmapScore(mols[0], { mode: "nearest" }), /unknown mode/);
 });
 
 await test("names and data fields, documents", () => {
