@@ -21,7 +21,7 @@ InChI library into the `zchem` module; without it `zchem.inchi` returns
 `libzchem` (C and Python) its InChI functions (`zig build lib -Dinchi=PATH`
 also installs `libinchi.a`, which `libzchem.a` needs; `zig build test-c
 -Dinchi=PATH` and the Python tests then run the InChI checks); the wasm
-module never has InChI.
+module has InChI with `zig build wasm -Dwasm-inchi -Dinchi=PATH`.
 
 `zig build test` also runs the tests in `src/main.zig` and the `src/cli_*.zig`
 files (the `test` block at the end of `main.zig` imports them).
@@ -416,8 +416,9 @@ and excerpts); read the diff afterwards.
   conformer comparison, RASCAL, Fraggle, scaffold trees and networks, molzip,
   the enumerator, abbreviations, reaction templates, the featurizer, splits
   and the extra formats are `full`
-  profile only. The module has no InChI (the wasm build does not compile the
-  IUPAC library).
+  profile only. InChI is in a build with `-Dwasm-inchi -Dinchi=PATH`, which
+  targets `wasm32-wasi` (the IUPAC library needs a C library; `zchem.js`
+  supplies the WASI imports, `wasiImports`); the default build has none.
   `web/worker.js` (tasks on plain data) and `web/zchem-worker.js` (promise
   client, browsers and Node `worker_threads`) run embedding and the like off
   the main thread

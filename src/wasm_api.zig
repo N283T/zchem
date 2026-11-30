@@ -34,12 +34,14 @@ const fp = zchem.fingerprint;
 
 const full = build_options.full;
 const with_mordred = build_options.mordred;
+const with_inchi = build_options.inchi;
 
 const gpa = std.heap.wasm_allocator;
 
 /// What this build can do; bit values are part of the interface.
 const feature_full: u32 = 1;
 const feature_mordred: u32 = 2;
+const feature_inchi: u32 = 4;
 
 // ---------------------------------------------------------------------------
 // Result and error buffers.
@@ -149,7 +151,7 @@ export fn zchem_error_len() usize {
 
 /// Bit set of `feature_*`.
 export fn zchem_features() u32 {
-    return (if (full) feature_full else 0) | (if (with_mordred) feature_mordred else 0);
+    return (if (full) feature_full else 0) | (if (with_mordred) feature_mordred else 0) | (if (with_inchi) feature_inchi else 0);
 }
 
 /// The energy of the last force-field call (NaN when there is none).
@@ -3509,8 +3511,8 @@ const FeaturizerHandle = struct {
     featurizer: *zchem.featurize.Featurizer,
 };
 
-/// A featurizer for a spec string; 0 on failure. Without mordred in the
-/// build the `mordred` block is refused.
+/// A featurizer for a spec string; 0 on failure. The `mordred` block works
+/// in every full build: the featurizer brings mordred's code with it.
 export fn zchem_featurizer_new(text: [*]const u8, len: usize) ?*FeaturizerHandle {
     clearError();
     if (!full) {
@@ -3522,13 +3524,6 @@ export fn zchem_featurizer_new(text: [*]const u8, len: usize) ?*FeaturizerHandle
         if (err == error.OutOfMemory) oom() else setError("invalid featurizer spec: {s}", .{diag.message()});
         return null;
     };
-    if (!with_mordred) {
-        for (spec.blocks) |b| if (b.kind == .mordred) {
-            spec.deinit();
-            unavailable("mordred");
-            return null;
-        };
-    }
     const handle = gpa.create(FeaturizerHandle) catch {
         spec.deinit();
         oom();
@@ -3545,6 +3540,9 @@ export fn zchem_featurizer_new(text: [*]const u8, len: usize) ?*FeaturizerHandle
 }
 
 export fn zchem_featurizer_free(handle: ?*FeaturizerHandle) void {
+    // No featurizer exists in a build without the full profile; the checks
+    // of this kind below keep its code out of that build.
+    if (!full) return;
     const h = handle orelse return;
     h.featurizer.destroy();
     h.spec.deinit();
@@ -3552,16 +3550,22 @@ export fn zchem_featurizer_free(handle: ?*FeaturizerHandle) void {
 }
 
 export fn zchem_featurizer_columns(handle: *const FeaturizerHandle) u32 {
+    if (!full) return 0;
     return @intCast(handle.featurizer.n_columns);
 }
 
 export fn zchem_featurizer_all_bits(handle: *const FeaturizerHandle) u32 {
+    if (!full) return 0;
     return @intFromBool(handle.spec.allBits());
 }
 
 /// The column names as a JSON array.
 export fn zchem_featurizer_column_names(handle: *const FeaturizerHandle) i32 {
     resetResult();
+    if (!full) {
+        unavailable("featurization");
+        return -1;
+    }
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const names = handle.spec.columnNames(arena_state.allocator()) catch return failOom();
@@ -3573,6 +3577,10 @@ export fn zchem_featurizer_column_names(handle: *const FeaturizerHandle) i32 {
 /// returns the number of bytes.
 export fn zchem_featurizer_compute(handle: *const FeaturizerHandle, mol: *Mol) i32 {
     resetResult();
+    if (!full) {
+        unavailable("featurization");
+        return -1;
+    }
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -4019,4 +4027,84 @@ fn featmapScore(ref: *Mol, probe: *Mol, mode: u32) !f64 {
     var scored = try map.scoreFeats(gpa, points);
     defer scored.deinit();
     return scored.total;
+}
+
+// ---------------------------------------------------------------------------
+// InChI (a build with `-Dwasm-inchi`).
+
+fn inchiError(err: anyerror, diag: zchem.inchi.Diagnostic) void {
+    switch (err) {
+        error.OutOfMemory => oom(),
+        error.InchiNotAvailable => unavailable("InChI"),
+        error.InchiFailed => if (diag.len > 0) setError("InChI failed: {s}", .{diag.message()}) else setError("InChI failed", .{}),
+        else => if (diag.len > 0) setError("InChI: {s}: {s}", .{ @errorName(err), diag.message() }) else setError("InChI: {s}", .{@errorName(err)}),
+    }
+}
+
+/// The version of the InChI library as text.
+export fn zchem_inchi_library_version() i32 {
+    resetResult();
+    if (!with_inchi) {
+        unavailable("InChI");
+        return -1;
+    }
+    const text = zchem.inchi.libraryVersion() catch |err| {
+        inchiError(err, .{});
+        return -1;
+    };
+    return textResult(text);
+}
+
+/// The InChI of a molecule (`key` 0) or its InChIKey (`key` 1). `options`
+/// are the library's, space-separated ("FixedH RecMet").
+export fn zchem_mol_to_inchi(handle: *const Mol, key: u32, options: [*]const u8, options_len: usize) i32 {
+    resetResult();
+    if (!with_inchi) {
+        unavailable("InChI");
+        return -1;
+    }
+    var diag: zchem.inchi.Diagnostic = .{};
+    const o: zchem.inchi.Options = .{ .options = options[0..options_len], .diagnostic = &diag };
+    if (key != 0) {
+        const text = zchem.inchi.keyFromMol(gpa, handle, o) catch |err| {
+            inchiError(err, diag);
+            return -1;
+        };
+        return textResult(&text);
+    }
+    var found = zchem.inchi.fromMol(gpa, handle, o) catch |err| {
+        inchiError(err, diag);
+        return -1;
+    };
+    defer found.deinit(gpa);
+    return textResult(found.inchi);
+}
+
+/// The InChIKey of an InChI string.
+export fn zchem_inchi_to_key(text: [*]const u8, len: usize) i32 {
+    resetResult();
+    if (!with_inchi) {
+        unavailable("InChI");
+        return -1;
+    }
+    const key = zchem.inchi.keyFromInchi(gpa, text[0..len]) catch |err| {
+        inchiError(err, .{});
+        return -1;
+    };
+    return textResult(&key);
+}
+
+/// The molecule an InChI string describes.
+export fn zchem_mol_from_inchi(text: [*]const u8, len: usize) ?*Mol {
+    clearError();
+    if (!with_inchi) {
+        unavailable("InChI");
+        return null;
+    }
+    var diag: zchem.inchi.Diagnostic = .{};
+    const mol = zchem.inchi.toMol(gpa, text[0..len], .{ .diagnostic = &diag }) catch |err| {
+        inchiError(err, diag);
+        return null;
+    };
+    return wrapMol(mol);
 }

@@ -15,7 +15,8 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    const inchi_library = addInchi(b, library, target, optimize);
+    const inchi_source = b.option([]const u8, "inchi", "Path to an IUPAC InChI source tree (1.07.x) to build zchem.inchi with");
+    const inchi_library = addInchi(b, inchi_source, library, target, optimize);
 
     const exe = b.addExecutable(.{
         .name = "zchem",
@@ -48,7 +49,7 @@ pub fn build(b: *std.Build) void {
 
     addPgExtension(b, library, target, optimize);
     addCLibrary(b, target, optimize, inchi_library);
-    addWasm(b, optimize);
+    addWasm(b, optimize, inchi_source);
     addGuide(b, library, exe, target, optimize);
 }
 
@@ -105,8 +106,7 @@ fn addGuide(
 /// holds `INCHI-1-SRC`) into a static library linked into the `zchem`
 /// module. Without the option nothing of it is built, and `zchem.inchi`
 /// returns `error.InchiNotAvailable` (`zchem.inchi.available` is false).
-fn addInchi(b: *std.Build, library: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) ?*std.Build.Step.Compile {
-    const source = b.option([]const u8, "inchi", "Path to an IUPAC InChI source tree (1.07.x) to build zchem.inchi with");
+fn addInchi(b: *std.Build, source: ?[]const u8, library: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) ?*std.Build.Step.Compile {
     const options = b.addOptions();
     options.addOption(bool, "inchi", source != null);
     library.addOptions("zchem_options", options);
@@ -115,7 +115,8 @@ fn addInchi(b: *std.Build, library: *std.Build.Module, target: std.Build.Resolve
     const src = b.pathJoin(&.{ root, "INCHI-1-SRC" });
     const base = b.pathJoin(&.{ src, "INCHI_BASE", "src" });
     const api = b.pathJoin(&.{ src, "INCHI_API", "libinchi", "src" });
-    const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .pic = true });
+    const wasm = target.result.cpu.arch.isWasm();
+    const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .pic = if (wasm) null else true });
     // The library's own build (INCHI_API/libinchi/src/CMakeLists.txt) uses
     // these defines; its code has undefined behaviour that Zig's default
     // C sanitizer would trap on in Debug builds.
@@ -245,16 +246,22 @@ fn addPgExtension(
 /// fingerprints, standardization and 3D embedding; `-Dwasm-mordred` adds
 /// mordred's 2D descriptors. `zig build test-wasm` runs `web/test.mjs` with
 /// Node against the build.
-fn addWasm(b: *std.Build, optimize: std.lang.Optimize) void {
+fn addWasm(b: *std.Build, optimize: std.lang.Optimize, inchi_source: ?[]const u8) void {
     const Profile = enum { full, small };
     const profile = b.option(Profile, "wasm-profile", "Features of the wasm build: full (default) or small") orelse .full;
     const mordred = b.option(bool, "wasm-mordred", "Include mordred's 2D descriptors in the wasm build") orelse false;
     const wasm_optimize: std.lang.Optimize = if (b.user_input_options.contains("optimize")) optimize else .small;
-    const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    // InChI is C that needs a C library: with it the module is built for
+    // WASI (as a reactor: no `main`, the exports are called as before) and
+    // imports a few `wasi_snapshot_preview1` functions, which `web/zchem.js`
+    // supplies.
+    const inchi = (b.option(bool, "wasm-inchi", "Include InChI in the wasm build (needs -Dinchi=PATH)") orelse false) and inchi_source != null;
+    const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = if (inchi) .wasi else .freestanding });
 
     const options = b.addOptions();
     options.addOption(bool, "full", profile == .full);
     options.addOption(bool, "mordred", mordred);
+    options.addOption(bool, "inchi", inchi);
 
     const exe = b.addExecutable(.{
         .name = "zchem",
@@ -266,6 +273,8 @@ fn addWasm(b: *std.Build, optimize: std.lang.Optimize) void {
             .imports = &.{.{ .name = "wasm_options", .module = options.createModule() }},
         }),
     });
+    _ = addInchi(b, if (inchi) inchi_source else null, exe.root_module, wasm_target, wasm_optimize);
+    if (inchi) exe.wasi_exec_model = .reactor;
     exe.entry = .disabled;
     exe.rdynamic = true;
     // Deep recursion (canonical ranking, ring perception) needs more than

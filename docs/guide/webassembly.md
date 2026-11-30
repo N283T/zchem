@@ -10,6 +10,7 @@ details (profiles, sizes, the raw interface, why it is freestanding) are in
 zig build wasm                       # full profile, ReleaseSmall
 zig build wasm -Dwasm-profile=small  # parsing, writers, SVG, substructure, basic descriptors
 zig build wasm -Dwasm-mordred=true   # full, plus mordred's 2D descriptors
+zig build wasm -Dwasm-inchi -Dinchi=PATH  # full, plus InChI
 zig build test-wasm                  # build, then node web/test.mjs (skipped without node)
 ```
 
@@ -78,7 +79,8 @@ set, RDKit's 217, and mordred in a build with it), substructure search,
 fingerprints with similarity, and in the `full` build what the C interface
 has beyond that (reactions, MCS, the other formats, fragmentation, filters,
 MMFF, superposition, 3D descriptors, shape and conformer comparison, hashes,
-enumerations) except InChI; `web/README.md` lists the functions and
+enumerations); InChI is in a build with `-Dwasm-inchi`. `web/README.md`
+lists the functions and
 [bindings](bindings.md) what the C interface itself leaves out. Results are checked against the native build by
 `web/test.mjs` (canonical SMILES, descriptors, fingerprints and drawings of a
 sample of molecules must agree exactly; the comparison needs a SMILES file,

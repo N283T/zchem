@@ -20,6 +20,7 @@ export class ZchemError extends Error {
 /** Bit values of `features()`. */
 export const FEATURE_FULL = 1;
 export const FEATURE_MORDRED = 2;
+export const FEATURE_INCHI = 4;
 
 /** What lenient reading can accept, in the order of the library's warning bits. */
 export const READ_WARNINGS = Object.freeze(["over_valence", "not_kekulized", "aromatic_outside_ring"]);
@@ -132,15 +133,70 @@ async function readSource(source) {
   return { response };
 }
 
+/**
+ * What a build with InChI imports: the IUPAC library is C and comes with a
+ * C library made for WASI. zchem reads and writes no file, so every call
+ * that would is refused; the clock and the random source are real. A build
+ * without InChI imports nothing and ignores this.
+ */
+function wasiImports(memory) {
+  const ENOSYS = 52;
+  const EBADF = 8;
+  const view = () => new DataView(memory().buffer);
+  const calls = {
+    fd_write(fd, iovs, count, written) {
+      // Text for standard output or error goes nowhere.
+      let total = 0;
+      for (let i = 0; i < count; i++) total += view().getUint32(iovs + 8 * i + 4, true);
+      view().setUint32(written, total, true);
+      return 0;
+    },
+    fd_close: () => 0,
+    fd_fdstat_get(fd, out) {
+      if (fd > 2) return EBADF;
+      new Uint8Array(memory().buffer, out, 24).fill(0);
+      view().setUint8(out, 2); // a character device
+      return 0;
+    },
+    // No directory is open for the module.
+    fd_prestat_get: () => EBADF,
+    clock_time_get(id, precision, out) {
+      view().setBigUint64(out, BigInt(Date.now()) * 1000000n, true);
+      return 0;
+    },
+    clock_res_get(id, out) {
+      view().setBigUint64(out, 1000000n, true);
+      return 0;
+    },
+    random_get(buffer, length) {
+      const bytes = new Uint8Array(memory().buffer, buffer, length);
+      for (let at = 0; at < length; at += 65536) globalThis.crypto.getRandomValues(bytes.subarray(at, Math.min(length, at + 65536)));
+      return 0;
+    },
+    proc_exit(code) {
+      throw new ZchemError(`zchem.wasm ended with status ${code}`);
+    },
+  };
+  const refuse = () => ENOSYS;
+  return { wasi_snapshot_preview1: new Proxy(calls, { get: (target, name) => target[name] ?? refuse, has: () => true }) };
+}
+
 async function instantiate(input) {
-  const imports = {};
-  if (input.module) return { instance: await WebAssembly.instantiate(input.module, imports) };
-  if (input.bytes) return await WebAssembly.instantiate(input.bytes, imports);
-  const response = input.response;
-  if (WebAssembly.instantiateStreaming && (response.headers.get("content-type") || "").startsWith("application/wasm")) {
-    return await WebAssembly.instantiateStreaming(response, imports);
+  let instance = null;
+  const imports = wasiImports(() => instance.exports.memory);
+  if (input.module) {
+    instance = await WebAssembly.instantiate(input.module, imports);
+  } else if (input.bytes) {
+    instance = (await WebAssembly.instantiate(input.bytes, imports)).instance;
+  } else {
+    const response = input.response;
+    const streamed = WebAssembly.instantiateStreaming && (response.headers.get("content-type") || "").startsWith("application/wasm");
+    const made = streamed ? await WebAssembly.instantiateStreaming(response, imports) : await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+    instance = made.instance;
   }
-  return await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+  // A WASI build sets its C library up here; the plain build has no such export.
+  if (instance.exports._initialize) instance.exports._initialize();
+  return { instance };
 }
 
 /**
@@ -177,7 +233,7 @@ function api() {
   return wasm;
 }
 
-/** Bit set of FEATURE_FULL and FEATURE_MORDRED. */
+/** Bit set of FEATURE_FULL, FEATURE_MORDRED and FEATURE_INCHI. */
 export function features() {
   return api().zchem_features();
 }
@@ -509,6 +565,11 @@ export class Mol {
 
   static #fromText(text, format) {
     return new Mol(withBytes(text, (p, n) => api().zchem_mol_from_text(p, n, format)));
+  }
+
+  /** The molecule an InChI string describes, as RDKit's MolFromInchi (a build with InChI). */
+  static fromInchi(inchi) {
+    return new Mol(withBytes(inchi, (p, n) => api().zchem_mol_from_inchi(p, n)));
   }
 
   /** The molecule a SELFIES string describes (full build). */
@@ -1112,6 +1173,16 @@ export class Mol {
     return withBytes(o, (p, n) => resultJson(api().zchem_mol_mmpa(this._h(), p, n)));
   }
 
+  /** The InChI; `options` are the library's, separated by blanks ("-FixedH -RecMet"). A build with InChI. */
+  toInchi(options = "") {
+    return withBytes(options, (p, n) => resultText(api().zchem_mol_to_inchi(this._h(), 0, p, n)));
+  }
+
+  /** The InChIKey (27 characters); see `toInchi`. */
+  toInchiKey(options = "") {
+    return withBytes(options, (p, n) => resultText(api().zchem_mol_to_inchi(this._h(), 1, p, n)));
+  }
+
   /** SELFIES (selfies 2.2.0) of the canonical Kekule SMILES. */
   toSelfies() {
     return resultText(api().zchem_mol_to_selfies(this._h()));
@@ -1186,6 +1257,21 @@ export class Mol {
 }
 
 let mordredNameCache = null;
+
+/** Whether this build has InChI (`zig build wasm -Dwasm-inchi -Dinchi=PATH`). */
+export function inchiAvailable() {
+  return (api().zchem_features() & FEATURE_INCHI) !== 0;
+}
+
+/** The version of the InChI library, "1.07.5". */
+export function inchiVersion() {
+  return resultText(api().zchem_inchi_library_version());
+}
+
+/** The InChIKey of an InChI string. */
+export function inchiKey(inchi) {
+  return withBytes(inchi, (p, n) => resultText(api().zchem_inchi_to_key(p, n)));
+}
 
 /** The names of mordred's 2D descriptors; needs a build with mordred. */
 export function mordredNames() {

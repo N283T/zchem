@@ -9,6 +9,8 @@ export class ZchemError extends Error {
 /** Bit values of `features()`. */
 export const FEATURE_FULL: 1;
 export const FEATURE_MORDRED: 2;
+/** The build has InChI (`zig build wasm -Dwasm-inchi -Dinchi=PATH`). */
+export const FEATURE_INCHI: 4;
 
 /** What lenient reading can accept (`Mol.warnings`, `Atom.warnings`). */
 export type ReadWarning = "over_valence" | "not_kekulized" | "aromatic_outside_ring";
@@ -84,7 +86,7 @@ export type WasmSource = string | URL | Response | Promise<Response> | ArrayBuff
 /** Loads the WebAssembly module; call once before anything else. */
 export function init(source?: WasmSource): Promise<void>;
 
-/** Bit set of `FEATURE_FULL` and `FEATURE_MORDRED`. */
+/** Bit set of `FEATURE_FULL`, `FEATURE_MORDRED` and `FEATURE_INCHI`. */
 export function features(): number;
 
 /** Size of the WebAssembly linear memory in bytes. */
@@ -92,6 +94,13 @@ export function memoryBytes(): number;
 
 /** The names of mordred's 2D descriptors (a build with mordred only). */
 export function mordredNames(): string[];
+
+/** Whether this build has InChI. Without it the InChI functions throw. */
+export function inchiAvailable(): boolean;
+/** The version of the InChI library, "1.07.5". */
+export function inchiVersion(): string;
+/** The InChIKey of an InChI string. */
+export function inchiKey(inchi: string): string;
 
 export interface Atom {
   index: number;
@@ -311,6 +320,8 @@ export class Mol {
   /** The first Tripos Mol2 record (full build). */
   static fromMol2(text: string): Mol;
   /** The molecule a SELFIES string describes (full build). */
+  /** The molecule an InChI string describes, as RDKit's MolFromInchi (a build with InChI). */
+  static fromInchi(inchi: string): Mol;
   static fromSelfies(text: string): Mol;
   /** The molecule a DeepSMILES string describes (full build). */
   static fromDeepsmiles(text: string, options?: DeepsmilesOptions): Mol;
@@ -474,6 +485,10 @@ export class Mol {
   /** Matched molecular pair fragmentations as `[core, sideChains]`; the core is `null` for a single cut. */
   mmpa(options?: { minCuts?: number; maxCuts?: number; maxCutBonds?: number; pattern?: string }): [string | null, string][];
   /** SELFIES of the canonical Kekule SMILES. */
+  /** The InChI (a build with InChI); `options` are the library's, separated by blanks ("-FixedH -RecMet"). */
+  toInchi(options?: string): string;
+  /** The InChIKey (27 characters); see `toInchi`. */
+  toInchiKey(options?: string): string;
   toSelfies(): string;
   /** DeepSMILES of the canonical SMILES. */
   toDeepsmiles(options?: DeepsmilesOptions): string;
