@@ -70,6 +70,11 @@ extern int	zpg_mol_warnings(const uint8 *mol, size_t len, uint32 *out);
 extern int	zpg_mol_fragments(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_tautomers(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_cip(const uint8 *mol, size_t len, ZBytes *out);
+extern int	zpg_mol_brics(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
+extern int	zpg_mol_filter_matches(const uint8 *mol, size_t len, const char *name, size_t name_len, uint32 *count, ZBytes *out);
+extern int	zpg_mol_molhash(const uint8 *mol, size_t len, const char *name, size_t name_len, ZBytes *out);
+extern int	zpg_mol_stereoisomers(const uint8 *mol, size_t len, int max, uint32 *count, ZBytes *out);
+extern int	zpg_mol_scaffold_tree(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_from_ctab(const char *text, size_t len, int strict, ZBytes *out);
 
 /* Columns of a component's atom and bond tables (glue.zig's TextColumn and
@@ -1282,6 +1287,99 @@ mol_tautomers(PG_FUNCTION_ARGS)
 	return (Datum) 0;
 }
 
+/* A text[] of count length-prefixed strings, as the glue packs them. */
+static ArrayType *
+packed_text_array(uint32 count, ZBytes packed)
+{
+	Datum	   *values = (Datum *) palloc(sizeof(Datum) * (count + 1));
+	size_t		at = 0;
+
+	for (uint32 i = 0; i < count; i++)
+	{
+		uint32		len;
+
+		memcpy(&len, packed.ptr + at, sizeof(len));
+#ifdef WORDS_BIGENDIAN
+		len = pg_bswap32(len);
+#endif
+		values[i] = PointerGetDatum(cstring_to_text_with_len((const char *) packed.ptr + at + 4, (int) len));
+		at += 4 + (size_t) len;
+	}
+	return construct_array_builtin(values, (int) count, TEXTOID);
+}
+
+/* mol_brics(mol): the BRICS fragments as sorted SMILES. */
+PG_FUNCTION_INFO_V1(mol_brics);
+Datum
+mol_brics(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	uint32		count;
+	ZBytes		packed;
+
+	ZPG_CHECK(zpg_mol_brics(V_DATA(mol), V_LEN(mol), &count, &packed));
+	PG_RETURN_ARRAYTYPE_P(packed_text_array(count, packed));
+}
+
+/* mol_filter_matches(mol, catalog): the matching entries, "SET: entry". */
+PG_FUNCTION_INFO_V1(mol_filter_matches);
+Datum
+mol_filter_matches(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	text	   *name = PG_GETARG_TEXT_PP(1);
+	uint32		count;
+	ZBytes		packed;
+
+	ZPG_CHECK(zpg_mol_filter_matches(V_DATA(mol), V_LEN(mol), VARDATA_ANY(name), VARSIZE_ANY_EXHDR(name), &count, &packed));
+	PG_RETURN_ARRAYTYPE_P(packed_text_array(count, packed));
+}
+
+/* mol_molhash(mol, function): one of RDKit's rdMolHash functions. */
+PG_FUNCTION_INFO_V1(mol_molhash);
+Datum
+mol_molhash(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	text	   *name = PG_GETARG_TEXT_PP(1);
+	ZBytes		out;
+
+	ZPG_CHECK(zpg_mol_molhash(V_DATA(mol), V_LEN(mol), VARDATA_ANY(name), VARSIZE_ANY_EXHDR(name), &out));
+	PG_RETURN_TEXT_P(to_varlena(out));
+}
+
+/* One row per stereoisomer. */
+PG_FUNCTION_INFO_V1(mol_stereoisomers);
+Datum
+mol_stereoisomers(PG_FUNCTION_ARGS)
+{
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	struct varlena *mol = ARG_VARLENA(0);
+	uint32		count;
+	ZBytes		packed;
+
+	InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+	ZPG_CHECK(zpg_mol_stereoisomers(V_DATA(mol), V_LEN(mol), PG_GETARG_INT32(1), &count, &packed));
+	put_packed_mols(rsinfo, count, packed);
+	return (Datum) 0;
+}
+
+/* One row per level of the scaffold tree. */
+PG_FUNCTION_INFO_V1(mol_scaffold_tree);
+Datum
+mol_scaffold_tree(PG_FUNCTION_ARGS)
+{
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	struct varlena *mol = ARG_VARLENA(0);
+	uint32		count;
+	ZBytes		packed;
+
+	InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+	ZPG_CHECK(zpg_mol_scaffold_tree(V_DATA(mol), V_LEN(mol), &count, &packed));
+	put_packed_mols(rsinfo, count, packed);
+	return (Datum) 0;
+}
+
 PG_FUNCTION_INFO_V1(mol_cip);
 Datum
 mol_cip(PG_FUNCTION_ARGS)
@@ -1389,6 +1487,7 @@ MOL_INT_DESCRIPTOR(mol_formal_charge, 14)
 MOL_INT_DESCRIPTOR(mol_numstereocenters, 15)
 MOL_INT_DESCRIPTOR(mol_numunspecifiedstereocenters, 16)
 MOL_FLOAT_DESCRIPTOR(mol_qed, 17)
+MOL_FLOAT_DESCRIPTOR(mol_sascore, 28)
 MOL_FLOAT_DESCRIPTOR(mol_labuteasa, 18)
 MOL_FLOAT_DESCRIPTOR(mol_balabanj, 19)
 MOL_FLOAT_DESCRIPTOR(mol_bertzct, 20)

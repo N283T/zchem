@@ -531,3 +531,76 @@ SET statement_timeout = '200ms';
 SELECT (repeat('CC.', 12) || repeat('C.', 12) || 'CO')::mol @> (repeat('CC.', 12) || 'CC')::mol;
 ERROR:  canceling statement due to statement timeout
 RESET statement_timeout;
+-- Fragments, filters, hashes, stereoisomers, scaffold trees, SA score.
+SELECT mol_brics('CCCOCc1ccccc1'::mol) AS brics, mol_brics('CCO'::mol) AS none;
+                    brics                    | none  
+---------------------------------------------+-------
+ {[16*]c1ccccc1,[3*]O[3*],[4*]CCC,[4*]C[8*]} | {CCO}
+(1 row)
+
+SELECT mol_filter_matches('O=C1C(=Cc2ccccc2)SC(=S)N1'::mol) AS pains;
+            pains             
+------------------------------
+ {"PAINS_A: ene_rhod_A(235)"}
+(1 row)
+
+SELECT cardinality(mol_filter_matches('O=C1C(=Cc2ccccc2)SC(=S)N1'::mol, 'all')) > 1 AS more,
+       mol_filter_matches('CCO'::mol, 'brenk') AS clean;
+ more | clean 
+------+-------
+ t    | {}
+(1 row)
+
+SELECT mol_filter_matches('CCO'::mol, 'colours');
+ERROR:  unknown filter catalog "colours"
+SELECT mol_molhash('Oc1ccccn1'::mol, 'HetAtomTautomer') = mol_molhash('O=c1cccc[nH]1'::mol, 'het_atom_tautomer') AS same_tautomer,
+       mol_molhash('CCO'::mol, 'AnonymousGraph') AS graph,
+       mol_molhash('OCCc1ccccc1'::mol, 'MurckoScaffold') AS scaffold;
+ same_tautomer | graph | scaffold 
+---------------+-------+----------
+ t             | ***   | c1ccccc1
+(1 row)
+
+SELECT mol_molhash('CCO'::mol, 'Colour');
+ERROR:  unknown hash function "Colour"
+SELECT mol_stereoisomers('CC(N)C(=O)O'::mol);
+ mol_stereoisomers 
+-------------------
+ C[C@@H](N)C(=O)O
+ C[C@H](N)C(=O)O
+(2 rows)
+
+SELECT count(*) FROM mol_stereoisomers('CC(N)C(O)C(C)Cl'::mol);
+ count 
+-------
+     8
+(1 row)
+
+SELECT count(*) FROM mol_stereoisomers('CC(N)C(O)C(C)Cl'::mol, 3);
+ count 
+-------
+     3
+(1 row)
+
+SELECT mol_stereoisomers('CCO'::mol, 0);
+ERROR:  the number of stereoisomers must be 1 to 1024
+SELECT mol_scaffold_tree('c1ccc2[nH]ccc2c1CCc1ccccc1'::mol);
+      mol_scaffold_tree       
+------------------------------
+ c1cc2c(cccc2[nH]1)CCc1ccccc1
+ c1cc2ccccc2[nH]1
+ c1cc[nH]c1
+(3 rows)
+
+SELECT count(*) FROM mol_scaffold_tree('CCO'::mol);
+ count 
+-------
+     0
+(1 row)
+
+SELECT round(mol_sascore('CC(=O)Oc1ccccc1C(=O)O'::mol)::numeric, 3) AS aspirin;
+ aspirin 
+---------
+   1.580
+(1 row)
+
