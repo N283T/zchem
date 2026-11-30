@@ -199,6 +199,23 @@ def _load() -> ctypes.CDLL:
             ],
         ),
         "zchem_mol_mmpa": (c_void_p, [c_void_p, c_uint32, c_uint32, c_uint32, c_char_p]),
+        "zchem_descriptors3d_count": (c_size_t, []),
+        "zchem_descriptors3d_name": (c_char_p, [c_size_t]),
+        "zchem_mol_descriptors3d": (c_int, [c_void_p, c_int, POINTER(c_double)]),
+        "zchem_descriptor_vector_size": (c_size_t, [c_int]),
+        "zchem_mol_descriptor_vector": (c_int, [c_void_p, c_int, POINTER(c_double)]),
+        "zchem_mol_coulomb_matrix": (c_long, [c_void_p, POINTER(POINTER(c_double))]),
+        "zchem_mol_sasa": (c_int, [c_void_p, c_double, c_uint32, POINTER(c_double), POINTER(c_double)]),
+        "zchem_mol_dclv": (c_int, [c_void_p, c_double, POINTER(c_double)]),
+        "zchem_mol_usr": (c_int, [c_void_p, POINTER(c_double)]),
+        "zchem_mol_usrcat": (c_int, [c_void_p, POINTER(c_double)]),
+        "zchem_usr_score": (
+            c_int,
+            [POINTER(c_double), POINTER(c_double), c_size_t, POINTER(c_double), POINTER(c_double)],
+        ),
+        "zchem_shape_distance": (c_int, [c_void_p, c_void_p, c_int, c_int, c_double, c_double, POINTER(c_double)]),
+        "zchem_mol_tfd": (c_int, [c_void_p, c_void_p, c_int, POINTER(c_double)]),
+        "zchem_mol_o3a": (c_int, [c_void_p, c_void_p, c_int, POINTER(c_double), POINTER(c_double)]),
     }
     for name, (restype, argtypes) in signatures.items():
         function = getattr(lib, name)

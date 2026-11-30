@@ -2358,3 +2358,238 @@ export fn zchem_mol_mmpa(handle: *MolHandle, min_cuts: u32, max_cuts: u32, max_c
     }
     return joinLines(lines);
 }
+
+// ---------------------------------------------------------------------------
+// 3D descriptors, surfaces, shape and conformer comparison.
+
+/// The message for an error of the functions that read coordinates.
+fn geometryError(err: anyerror, what: []const u8) c_int {
+    switch (err) {
+        error.OutOfMemory => oom(),
+        error.NoCoordinates => setError("{s}: the molecule has no coordinates", .{what}),
+        else => setError("{s}: {s}", .{ what, @errorName(err) }),
+    }
+    return -1;
+}
+
+const desc3d_names_z = blk: {
+    const names = zchem.descriptors3d.Descriptors.names;
+    var out: [names.len][*:0]const u8 = undefined;
+    for (names, &out) |name, *z| z.* = name ++ "";
+    break :blk out;
+};
+
+export fn zchem_descriptors3d_count() usize {
+    return desc3d_names_z.len;
+}
+
+export fn zchem_descriptors3d_name(index: usize) ?[*:0]const u8 {
+    return if (index < desc3d_names_z.len) desc3d_names_z[index] else null;
+}
+
+/// RDKit's `Descriptors3D` in the order of `zchem_descriptors3d_name`. Flag
+/// 1 gives every atom weight 1 instead of its mass.
+export fn zchem_mol_descriptors3d(handle: *const MolHandle, flags: c_int, out: [*]f64) c_int {
+    clearError();
+    const d = zchem.descriptors3d.compute(&handle.mol, .{ .use_atomic_masses = flags & 1 == 0 }) catch |err| return geometryError(err, "3D descriptors");
+    const values = d.values();
+    @memcpy(out[0..values.len], &values);
+    return 0;
+}
+
+const Vector = enum(c_int) { autocorr2d = 0, autocorr3d = 1, rdf = 2, morse = 3, whim = 4, getaway = 5 };
+
+fn vectorLen(kind: Vector) usize {
+    const v = zchem.descriptors3d_vectors;
+    return switch (kind) {
+        .autocorr2d => zchem.autocorr2d.len,
+        .autocorr3d => v.autocorr3d_len,
+        .rdf => v.rdf_len,
+        .morse => v.morse_len,
+        .whim => v.whim_len,
+        .getaway => v.getaway_len,
+    };
+}
+
+/// The number of values of a descriptor vector, 0 for an unknown kind.
+export fn zchem_descriptor_vector_size(kind: c_int) usize {
+    return vectorLen(std.enums.fromInt(Vector, kind) orelse return 0);
+}
+
+/// One of RDKit's descriptor vectors with its default parameters (WHIM
+/// threshold 0.001, GETAWAY precision 2).
+export fn zchem_mol_descriptor_vector(handle: *const MolHandle, kind: c_int, out: [*]f64) c_int {
+    clearError();
+    const which = std.enums.fromInt(Vector, kind) orelse {
+        setError("unknown descriptor vector {d}", .{kind});
+        return -1;
+    };
+    const v = zchem.descriptors3d_vectors;
+    const m = &handle.mol;
+    (switch (which) {
+        .autocorr2d => zchem.autocorr2d.compute(gpa, m, out[0..zchem.autocorr2d.len]),
+        .autocorr3d => v.autocorr3d(gpa, m, out[0..v.autocorr3d_len]),
+        .rdf => v.rdf(gpa, m, out[0..v.rdf_len]),
+        .morse => v.morse(gpa, m, out[0..v.morse_len]),
+        .whim => v.whim(gpa, m, v.whim_default_threshold, out[0..v.whim_len]),
+        .getaway => v.getaway(gpa, m, 2, out[0..v.getaway_len]),
+    }) catch |err| return geometryError(err, "descriptor vector");
+    return 0;
+}
+
+/// RDKit's Coulomb matrix, row by row: the number of atoms n, with n * n
+/// values in *out (malloc'ed), or -1.
+export fn zchem_mol_coulomb_matrix(handle: *const MolHandle, out: *?[*]f64) c_long {
+    clearError();
+    out.* = null;
+    const m = zchem.descriptors3d_vectors.coulombMatrix(gpa, &handle.mol) catch |err| return geometryError(err, "Coulomb matrix");
+    out.* = m.ptr;
+    return @intCast(handle.mol.numAtoms());
+}
+
+/// Shrake-Rupley accessible surface area with RDKit's van der Waals radii:
+/// out receives the total, the polar and the apolar area, per_atom (may be
+/// NULL) the area of each atom. probe_radius < 0 and n_points 0 take
+/// FreeSASA's defaults (1.4, 100).
+export fn zchem_mol_sasa(handle: *const MolHandle, probe_radius: f64, n_points: u32, out: *[3]f64, per_atom: ?[*]f64) c_int {
+    clearError();
+    const radii = zchem.sasa.vdwRadii(gpa, &handle.mol) catch return failOom();
+    defer gpa.free(radii);
+    var found = zchem.sasa.compute(gpa, &handle.mol, radii, .{
+        .probe_radius = if (probe_radius < 0) zchem.sasa.default_probe_radius else probe_radius,
+        .n_points = if (n_points == 0) zchem.sasa.default_points else n_points,
+    }) catch |err| return geometryError(err, "surface area");
+    defer found.deinit();
+    out.* = .{ found.total, found.polar, found.apolar };
+    if (per_atom) |p| @memcpy(p[0..found.atoms.len], found.atoms);
+    return 0;
+}
+
+/// RDKit's `DoubleCubicLatticeVolume`: surface area, volume, van der Waals
+/// volume, compactness, packing density, polar surface area, polar volume.
+/// probe_radius < 0 takes 1.4.
+export fn zchem_mol_dclv(handle: *const MolHandle, probe_radius: f64, out: *[7]f64) c_int {
+    clearError();
+    const r = zchem.dclv.compute(gpa, &handle.mol, null, .{ .probe_radius = if (probe_radius < 0) 1.4 else probe_radius }) catch |err| return geometryError(err, "lattice volume");
+    out.* = .{ r.surface_area, r.volume, r.vdw_volume, r.compactness, r.packing_density, r.polar_surface_area, r.polar_volume };
+    return 0;
+}
+
+/// USRCAT's compiled atom classes.
+const UsrModel = struct {
+    model: zchem.usr.Model,
+
+    fn init(allocator: Allocator) Allocator.Error!UsrModel {
+        return .{
+            .model = zchem.usr.Model.init(allocator) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                // The patterns are constants of `usr.zig`, which its tests read.
+                else => unreachable,
+            },
+        };
+    }
+};
+var usr_model: Shared(UsrModel) = .{};
+
+/// The 12 USR values (RDKit's `GetUSR`).
+export fn zchem_mol_usr(handle: *const MolHandle, out: *[12]f64) c_int {
+    clearError();
+    out.* = zchem.usr.usr(gpa, &handle.mol) catch |err| return geometryError(err, "USR");
+    return 0;
+}
+
+/// The 60 USRCAT values (RDKit's `GetUSRCAT` with its default atom classes).
+export fn zchem_mol_usrcat(handle: *MolHandle, out: *[60]f64) c_int {
+    clearError();
+    const model = usr_model.get() catch return failOom();
+    const values = zchem.usr.usrcat(gpa, &model.model, &handle.mol, null) catch |err| return geometryError(err, "USRCAT");
+    defer gpa.free(values);
+    @memcpy(out, values);
+    return 0;
+}
+
+/// RDKit's `GetUSRScore` of two descriptors of n values (a multiple of 12);
+/// weights (may be NULL) has one entry per block of 12.
+export fn zchem_usr_score(a: [*]const f64, b: [*]const f64, n: usize, weights: ?[*]const f64, out: *f64) c_int {
+    clearError();
+    const w: ?[]const f64 = if (weights) |p| p[0 .. n / 12] else null;
+    out.* = zchem.usr.score(a[0..n], b[0..n], w) catch {
+        setError("USR descriptors need the same length, a multiple of 12", .{});
+        return -1;
+    };
+    return 0;
+}
+
+const ShapeMeasure = enum(c_int) { tanimoto = 0, tversky = 1, protrude = 2, oriented_tanimoto = 3 };
+
+/// A shape measure of two molecules as placed (RDKit's `ShapeTanimotoDist`,
+/// `ShapeTverskyIndex`, `ShapeProtrudeDist`) or, for the oriented Tanimoto
+/// distance, after each is put on its principal axes. alpha and beta are
+/// read for the Tversky index only. Flags: 1 counts hydrogens, 2 keeps the
+/// order of the molecules for the protrude distance, 4 tries the half
+/// turns for the oriented distance.
+export fn zchem_shape_distance(a: *const MolHandle, b: *const MolHandle, measure: c_int, flags: c_int, alpha: f64, beta: f64, out: *f64) c_int {
+    clearError();
+    const which = std.enums.fromInt(ShapeMeasure, measure) orelse {
+        setError("unknown shape measure {d}", .{measure});
+        return -1;
+    };
+    const options: zchem.shape.Options = .{ .ignore_hs = flags & 1 == 0, .allow_reordering = flags & 2 == 0 };
+    const s = zchem.shape;
+    out.* = (switch (which) {
+        .tanimoto => s.tanimotoDist(gpa, &a.mol, &b.mol, options),
+        .tversky => s.tverskyIndex(gpa, &a.mol, &b.mol, alpha, beta, options),
+        .protrude => s.protrudeDist(gpa, &a.mol, &b.mol, options),
+        .oriented_tanimoto => s.orientedTanimotoDist(gpa, &a.mol, &b.mol, options, flags & 4 != 0),
+    }) catch |err| return geometryError(err, "shape comparison");
+    return 0;
+}
+
+/// The torsion fingerprint deviation of two sets of coordinates of one
+/// molecule (RDKit's `GetTFDBetweenMolecules`). Flags: 1 normalizes each
+/// torsion by its own largest deviation, 2 leaves out the weights, 4 keeps
+/// torsions next to triple bonds.
+export fn zchem_mol_tfd(a: *MolHandle, b: *MolHandle, flags: c_int, out: *f64) c_int {
+    clearError();
+    out.* = zchem.tfd.tfdBetweenMolecules(gpa, &a.mol, &b.mol, .{
+        .max_dev = if (flags & 1 != 0) .spec else .equal,
+        .use_weights = flags & 2 == 0,
+        .ignore_colinear_bonds = flags & 4 == 0,
+    }) catch |err| {
+        switch (err) {
+            error.DifferentMolecules => setError("TFD: the two are not the same molecule", .{}),
+            error.NoCentralBond => setError("TFD: the molecule has no central bond", .{}),
+            else => return geometryError(err, "TFD"),
+        }
+        return -1;
+    };
+    return 0;
+}
+
+/// Open3DAlign (RDKit's `GetO3A`, or `GetCrippenO3A` with flag 1): moves
+/// the probe onto the reference. Flags: 2 allows the mirror image, 4
+/// refines the superposition the molecules have, 8 leaves the probe where
+/// it is. *score (may be NULL) receives the O3A score, *rmsd (may be NULL)
+/// the RMSD of the matched atoms.
+export fn zchem_mol_o3a(probe: *MolHandle, ref: *MolHandle, flags: c_int, score: ?*f64, rmsd: ?*f64) c_int {
+    clearError();
+    const options: zchem.o3a.Options = .{ .reflect = flags & 2 != 0, .local_only = flags & 4 != 0 };
+    var found = (if (flags & 1 != 0) blk: {
+        const model = crippen_model.get() catch return failOom();
+        break :blk zchem.o3a.computeCrippenWith(gpa, model, &probe.mol, &ref.mol, options);
+    } else zchem.o3a.computeMmff(gpa, &probe.mol, &ref.mol, options)) catch |err| {
+        if (err == error.MissingAtomTypes) {
+            setError("Open3DAlign: MMFF94 has no parameters for a molecule", .{});
+            return -1;
+        }
+        return geometryError(err, "Open3DAlign");
+    };
+    defer found.deinit();
+    if (score) |s| s.* = found.score;
+    const value = if (flags & 8 != 0)
+        (found.transform(&probe.mol, &ref.mol) catch |err| return geometryError(err, "Open3DAlign")).rmsd
+    else
+        found.apply(&probe.mol, &ref.mol) catch |err| return geometryError(err, "Open3DAlign");
+    if (rmsd) |r| r.* = value;
+    return 0;
+}

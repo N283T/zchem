@@ -75,9 +75,11 @@ Molfile or binary, SMILES, Molfile and SVG output (with options), atom and
 bond tables, coordinates, CIP labels, standardization and parents,
 tautomers, Murcko scaffolds, 3D embedding and UFF, descriptors (the basic
 set, RDKit's 217, and mordred in a build with it), substructure search,
-fingerprints with similarity. Reactions, MCS and the other modules of the C
-interface are not wrapped; see [bindings](bindings.md) for what the C
-interface itself leaves out. Results are checked against the native build by
+fingerprints with similarity, and in the `full` build what the C interface
+has beyond that (reactions, MCS, the other formats, fragmentation, filters,
+MMFF, superposition, 3D descriptors, shape and conformer comparison, hashes,
+enumerations) except InChI; `web/README.md` lists the functions and
+[bindings](bindings.md) what the C interface itself leaves out. Results are checked against the native build by
 `web/test.mjs` (canonical SMILES, descriptors, fingerprints and drawings of a
 sample of molecules must agree exactly; the comparison needs a SMILES file,
 see the header of the test).

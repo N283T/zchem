@@ -27,9 +27,11 @@ __all__ = [
     "Bond",
     "BondOrder",
     "Descriptor",
+    "DescriptorVector",
     "FilterSet",
     "Fingerprint",
     "FingerprintType",
+    "LatticeVolume",
     "McsResult",
     "Mol",
     "MolHash",
@@ -40,10 +42,12 @@ __all__ = [
     "Reaction",
     "ReadWarning",
     "RegHashScheme",
+    "SurfaceArea",
     "ZchemError",
     "__version__",
     "butina_cluster",
     "deepsmiles_to_smiles",
+    "descriptors3d_names",
     "find_mcs",
     "inchi_available",
     "inchi_key",
@@ -55,6 +59,7 @@ __all__ = [
     "read_sdf",
     "rgroup_decompose",
     "smiles_to_deepsmiles",
+    "usr_score",
     "write_sdf",
 ]
 
@@ -174,6 +179,64 @@ class MolHash(IntEnum):
     ARTHOR_SUBSTRUCTURE_ORDER = 16
     HET_ATOM_TAUTOMER_V2 = 17
     HET_ATOM_PROTOMER_V2 = 18
+
+
+class DescriptorVector(IntEnum):
+    """RDKit's descriptor vectors, for `Mol.descriptor_vector`."""
+
+    AUTOCORR2D = 0
+    AUTOCORR3D = 1
+    RDF = 2
+    MORSE = 3
+    WHIM = 4
+    GETAWAY = 5
+
+
+@dataclass(frozen=True)
+class SurfaceArea:
+    """What `Mol.sasa` finds, in square Angstrom."""
+
+    total: float
+    polar: float
+    apolar: float
+    atoms: list[float]
+    """The area of each atom."""
+
+
+@dataclass(frozen=True)
+class LatticeVolume:
+    """What `Mol.dclv` finds (RDKit's `DoubleCubicLatticeVolume`)."""
+
+    surface_area: float
+    volume: float
+    vdw_volume: float
+    compactness: float
+    packing_density: float
+    polar_surface_area: float
+    polar_volume: float
+
+
+def descriptors3d_names() -> list[str]:
+    """Names of RDKit's 3D descriptors, in the order of `Mol.descriptors3d`."""
+    return [lib.zchem_descriptors3d_name(i).decode() for i in range(lib.zchem_descriptors3d_count())]
+
+
+def usr_score(a: Sequence[float], b: Sequence[float], *, weights: Sequence[float] | None = None) -> float:
+    """RDKit's `GetUSRScore` of two USR or USRCAT descriptors: 1 for equal
+    descriptors, towards 0 for different ones. `weights` has one entry per
+    block of 12 values."""
+    if len(a) != len(b):
+        raise ValueError("USR descriptors need the same length, a multiple of 12")
+    n = len(a)
+    array = ctypes.c_double * n
+    w = None
+    if weights is not None:
+        if len(weights) != n // 12:
+            raise ValueError("one weight per block of 12 values")
+        w = (ctypes.c_double * len(weights))(*weights)
+    out = ctypes.c_double()
+    _check(lib.zchem_usr_score(array(*a), array(*b), n, w, ctypes.byref(out)))
+    return out.value
 
 
 class RegHashScheme(IntEnum):
@@ -936,6 +999,124 @@ class Mol:
         out = ctypes.c_double()
         _check(lib.zchem_mol_align(self._handle, reference._handle, 1 if heavy_atoms_only else 0, ctypes.byref(out)))
         return out.value
+
+    def descriptors3d(self, *, use_atomic_masses: bool = True) -> dict[str, float]:
+        """RDKit's `Descriptors3D` (PMI1 to PMI3, NPR1, NPR2,
+        RadiusOfGyration, InertialShapeFactor, Eccentricity, Asphericity,
+        SpherocityIndex, PBF) of the coordinates, by name."""
+        names = descriptors3d_names()
+        out = (ctypes.c_double * len(names))()
+        _check(lib.zchem_mol_descriptors3d(self._handle, 0 if use_atomic_masses else 1, out))
+        return dict(zip(names, out, strict=True))
+
+    def descriptor_vector(self, kind: DescriptorVector) -> list[float]:
+        """One of RDKit's descriptor vectors (`CalcAUTOCORR3D`, `CalcRDF`,
+        `CalcMORSE`, `CalcWHIM`, `CalcGETAWAY`, `CalcAUTOCORR2D`) with its
+        default parameters. All but AUTOCORR2D need 3D coordinates."""
+        size = lib.zchem_descriptor_vector_size(int(kind))
+        out = (ctypes.c_double * max(size, 1))()
+        _check(lib.zchem_mol_descriptor_vector(self._handle, int(kind), out))
+        return list(out[:size])
+
+    def coulomb_matrix(self) -> list[list[float]]:
+        """RDKit's Coulomb matrix (`CalcCoulombMat`), one row per atom."""
+        out = ctypes.POINTER(ctypes.c_double)()
+        n = lib.zchem_mol_coulomb_matrix(self._handle, ctypes.byref(out))
+        _check(n)
+        try:
+            return [list(out[i * n : (i + 1) * n]) for i in range(n)]
+        finally:
+            lib.zchem_free(out)
+
+    def sasa(self, *, probe_radius: float = 1.4, points: int = 100) -> SurfaceArea:
+        """Shrake-Rupley solvent accessible surface area with RDKit's van der
+        Waals radii (`rdFreeSASA.CalcSASA`)."""
+        if probe_radius < 0:
+            raise ValueError("the probe radius cannot be negative")
+        points = _unsigned(points, "points")
+        if points == 0:
+            raise ValueError("at least one point")
+        out = (ctypes.c_double * 3)()
+        atoms = (ctypes.c_double * max(self.num_atoms, 1))()
+        _check(lib.zchem_mol_sasa(self._handle, probe_radius, points, out, atoms))
+        return SurfaceArea(out[0], out[1], out[2], list(atoms[: self.num_atoms]))
+
+    def dclv(self, *, probe_radius: float = 1.4) -> LatticeVolume:
+        """Surface area and volumes on a double cubic lattice (RDKit's
+        `DoubleCubicLatticeVolume`)."""
+        if probe_radius < 0:
+            raise ValueError("the probe radius cannot be negative")
+        out = (ctypes.c_double * 7)()
+        _check(lib.zchem_mol_dclv(self._handle, probe_radius, out))
+        return LatticeVolume(*out)
+
+    def usr(self) -> list[float]:
+        """The 12 USR shape values (RDKit's `GetUSR`); compare with `usr_score`."""
+        out = (ctypes.c_double * 12)()
+        _check(lib.zchem_mol_usr(self._handle, out))
+        return list(out)
+
+    def usrcat(self) -> list[float]:
+        """The 60 USRCAT values (RDKit's `GetUSRCAT`): USR of all atoms and of
+        the hydrophobic, aromatic, acceptor and donor atoms."""
+        out = (ctypes.c_double * 60)()
+        _check(lib.zchem_mol_usrcat(self._handle, out))
+        return list(out)
+
+    def _shape(self, other: Mol, measure: int, flags: int, alpha: float = 0.0, beta: float = 0.0) -> float:
+        out = ctypes.c_double()
+        _check(lib.zchem_shape_distance(self._handle, other._handle, measure, flags, alpha, beta, ctypes.byref(out)))
+        return out.value
+
+    def shape_tanimoto_distance(self, other: Mol, *, ignore_hs: bool = True, oriented: bool = False) -> float:
+        """Shape Tanimoto distance of the two molecules as they are placed
+        (RDKit's `ShapeTanimotoDist`): 0 for the same shape, 1 for no
+        overlap. `oriented` first puts a copy of each on its principal axes
+        and takes the best of the four ways the axes can be matched."""
+        flags = 0 if ignore_hs else 1
+        return self._shape(other, 3, flags | 4) if oriented else self._shape(other, 0, flags)
+
+    def shape_tversky_index(self, other: Mol, alpha: float, beta: float, *, ignore_hs: bool = True) -> float:
+        """Shape Tversky index (RDKit's `ShapeTverskyIndex`): `alpha` weighs
+        the part of this molecule outside the other, `beta` the reverse."""
+        return self._shape(other, 1, 0 if ignore_hs else 1, alpha, beta)
+
+    def shape_protrude_distance(self, other: Mol, *, ignore_hs: bool = True, allow_reordering: bool = True) -> float:
+        """The fraction of the smaller molecule outside the other (RDKit's
+        `ShapeProtrudeDist`); without `allow_reordering`, of this molecule."""
+        return self._shape(other, 2, (0 if ignore_hs else 1) | (0 if allow_reordering else 2))
+
+    def tfd(
+        self, other: Mol, *, max_dev: str = "equal", use_weights: bool = True, ignore_colinear_bonds: bool = True
+    ) -> float:
+        """Torsion fingerprint deviation between this molecule's coordinates
+        and those of `other`, the same molecule (RDKit's
+        `GetTFDBetweenMolecules`). `max_dev` is `equal` or `spec`."""
+        if max_dev not in ("equal", "spec"):
+            raise ValueError(f"unknown max_dev '{max_dev}': equal or spec")
+        flags = (1 if max_dev == "spec" else 0) | (0 if use_weights else 2) | (0 if ignore_colinear_bonds else 4)
+        out = ctypes.c_double()
+        _check(lib.zchem_mol_tfd(self._handle, other._handle, flags, ctypes.byref(out)))
+        return out.value
+
+    def o3a_align_to(
+        self,
+        reference: Mol,
+        *,
+        crippen: bool = False,
+        reflect: bool = False,
+        local_only: bool = False,
+        move: bool = True,
+    ) -> tuple[float, float]:
+        """Open3DAlign (RDKit's `GetO3A`, with `crippen` `GetCrippenO3A`):
+        moves this molecule onto the reference, which need not be related to
+        it, and returns the O3A score and the RMSD of the matched atoms.
+        Both need 3D coordinates and their hydrogens as atoms."""
+        flags = (1 if crippen else 0) | (2 if reflect else 0) | (4 if local_only else 0) | (0 if move else 8)
+        score = ctypes.c_double()
+        rmsd = ctypes.c_double()
+        _check(lib.zchem_mol_o3a(self._handle, reference._handle, flags, ctypes.byref(score), ctypes.byref(rmsd)))
+        return score.value, rmsd.value
 
     def brics(self, *, all_nodes: bool = False, single_pass: bool = False, min_fragment_size: int = 1) -> list[str]:
         """BRICS fragments (RDKit's `BRICSDecompose`): canonical SMILES, sorted,

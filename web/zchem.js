@@ -80,6 +80,9 @@ export const MolHash = Object.freeze({
 });
 
 /** The layers that go into RDKit's registration hash (`Mol.registrationHash`). */
+/** RDKit's descriptor vectors, for `Mol.descriptorVector`. */
+export const DescriptorVector = Object.freeze({ AUTOCORR2D: 0, AUTOCORR3D: 1, RDF: 2, MORSE: 3, WHIM: 4, GETAWAY: 5 });
+
 export const RegHashScheme = Object.freeze({ ALL_LAYERS: 0, STEREO_INSENSITIVE_LAYERS: 1, TAUTOMER_INSENSITIVE_LAYERS: 2 });
 
 const FORMAT = { molfile: 0, mrv: 1, pdb: 2, xyz: 3, mol2: 4 };
@@ -846,6 +849,70 @@ export class Mol {
     return rmsOrThrow(api().zchem_mol_align(this._h(), reference._h(), heavyAtomsOnly ? 1 : 0));
   }
 
+  /** RDKit's Descriptors3D of the coordinates, by name (PMI1, NPR1, RadiusOfGyration, ...). */
+  descriptors3d({ useAtomicMasses = true } = {}) {
+    return resultJson(api().zchem_mol_descriptors3d(this._h(), useAtomicMasses ? 0 : 1));
+  }
+
+  /** One of RDKit's descriptor vectors (`DescriptorVector.*`), with its default parameters. */
+  descriptorVector(kind) {
+    return resultJson(api().zchem_mol_descriptor_vector(this._h(), kind));
+  }
+
+  /** RDKit's Coulomb matrix, one row per atom. */
+  coulombMatrix() {
+    return resultJson(api().zchem_mol_coulomb_matrix(this._h()));
+  }
+
+  /** Shrake-Rupley accessible surface area: `{ total, polar, apolar, atoms }`. */
+  sasa({ probeRadius = 1.4, points = 100 } = {}) {
+    return resultJson(api().zchem_mol_sasa(this._h(), probeRadius, points));
+  }
+
+  /** RDKit's DoubleCubicLatticeVolume: surface area, volumes, compactness, packing density. */
+  dclv({ probeRadius = 1.4 } = {}) {
+    return resultJson(api().zchem_mol_dclv(this._h(), probeRadius));
+  }
+
+  /** The 12 USR shape values (RDKit's GetUSR). */
+  usr() {
+    return resultJson(api().zchem_mol_usr(this._h(), 0));
+  }
+
+  /** The 60 USRCAT values (RDKit's GetUSRCAT). */
+  usrcat() {
+    return resultJson(api().zchem_mol_usr(this._h(), 1));
+  }
+
+  /** Shape Tanimoto distance to `other` as placed; `oriented` puts copies on their principal axes first. */
+  shapeTanimotoDistance(other, { ignoreHs = true, oriented = false } = {}) {
+    const flags = ignoreHs ? 0 : 1;
+    return rmsOrThrow(api().zchem_shape_distance(this._h(), other._h(), oriented ? 3 : 0, oriented ? flags | 4 : flags, 0, 0));
+  }
+
+  /** Shape Tversky index: `alpha` weighs this molecule's part outside `other`, `beta` the reverse. */
+  shapeTverskyIndex(other, alpha, beta, { ignoreHs = true } = {}) {
+    return rmsOrThrow(api().zchem_shape_distance(this._h(), other._h(), 1, ignoreHs ? 0 : 1, alpha, beta));
+  }
+
+  /** The fraction of the smaller molecule outside the other (RDKit's ShapeProtrudeDist). */
+  shapeProtrudeDistance(other, { ignoreHs = true, allowReordering = true } = {}) {
+    return rmsOrThrow(api().zchem_shape_distance(this._h(), other._h(), 2, (ignoreHs ? 0 : 1) | (allowReordering ? 0 : 2), 0, 0));
+  }
+
+  /** Torsion fingerprint deviation to `other`, the same molecule with other coordinates. */
+  tfd(other, { maxDev = "equal", useWeights = true, ignoreColinearBonds = true } = {}) {
+    if (maxDev !== "equal" && maxDev !== "spec") throw new ZchemError(`unknown maxDev '${maxDev}': equal or spec`);
+    const flags = (maxDev === "spec" ? 1 : 0) | (useWeights ? 0 : 2) | (ignoreColinearBonds ? 0 : 4);
+    return rmsOrThrow(api().zchem_mol_tfd(this._h(), other._h(), flags));
+  }
+
+  /** Open3DAlign: moves this molecule onto `reference`; returns `{ score, rmsd }`. */
+  o3aAlignTo(reference, { crippen = false, reflect = false, localOnly = false, move = true } = {}) {
+    const flags = (crippen ? 1 : 0) | (reflect ? 2 : 0) | (localOnly ? 4 : 0) | (move ? 0 : 8);
+    return resultJson(api().zchem_mol_o3a(this._h(), reference._h(), flags));
+  }
+
   // -- name and data fields (full build) ----------------------------------------
 
   #meta() {
@@ -1209,6 +1276,15 @@ function packFingerprints(fingerprints) {
  * 1 - Tanimoto): the first from a Mersenne Twister seeded with `seed`, each
  * next the one farthest from the picks so far (full build).
  */
+/** RDKit's GetUSRScore of two USR or USRCAT descriptors; `weights` has one entry per block of 12. */
+export function usrScore(a, b, { weights } = {}) {
+  if (a.length !== b.length || a.length % 12 !== 0) throw new ZchemError("USR descriptors need the same length, a multiple of 12");
+  if (weights && weights.length !== a.length / 12) throw new ZchemError("one weight per block of 12 values");
+  const n = a.length;
+  const bytes = new Uint8Array(new Float64Array([...a, ...b, ...(weights ?? [])]).buffer);
+  return withBytes(bytes, (p) => rmsOrThrow(api().zchem_usr_score(p, p + 8 * n, n, weights ? p + 16 * n : 0)));
+}
+
 export function maxMinPick(fingerprints, count, { seed = 0 } = {}) {
   const { packed, size, count: n } = packFingerprints(fingerprints);
   return withBytes(packed, (p) => resultJson(api().zchem_max_min_pick(p, n, size, count, seed)));

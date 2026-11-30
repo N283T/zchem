@@ -382,7 +382,8 @@ and excerpts); read the diff afterwards.
   descriptors, fingerprints, search, standardization and tautomers,
   scaffolds, reactions, MCS, BRICS/RECAP, filter catalogs, MaxMin and Butina
   on fingerprints, embedding with UFF and MMFF, `zchem_mol_align` /
-  `zchem_mol_best_rms`, equality and the binary form, names and data fields
+  `zchem_mol_best_rms`, 3D descriptors and descriptor vectors, SASA, DCLV,
+  USR, shape distances, TFD and Open3DAlign, equality and the binary form, names and data fields
   of molecules (what SD records carry: `MolHandle` holds them, SD reading
   fills them, `zchem_mols_to_sdf` and `zchem_mol_clone` use them), CDXML and
   MRV documents, InChI (`zchem_inchi_available`; every InChI function reports
@@ -406,7 +407,8 @@ and excerpts); read the diff afterwards.
   `web/index.html` is the demo page; see `web/README.md`. Reactions, MCS, BRICS, RECAP, filters,
   MMFF, alignment, SD files (with names and data fields, kept beside the
   handle in `metas`), CDXML/MRV documents, hashes, enumerations, SELFIES,
-  DeepSMILES, R groups, MMPA, MaxMin/Butina and the extra formats are `full`
+  DeepSMILES, R groups, MMPA, MaxMin/Butina, the 3D descriptors, shape and
+  conformer comparison and the extra formats are `full`
   profile only. The module has no InChI (the wasm build does not compile the
   IUPAC library).
   `web/worker.js` (tasks on plain data) and `web/zchem-worker.js` (promise
