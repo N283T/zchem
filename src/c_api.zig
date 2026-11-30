@@ -2930,3 +2930,202 @@ export fn zchem_retro_run(template: [*]const u8, template_len: usize, smiles: [*
     };
     return joinLines(outcomes);
 }
+
+// ---------------------------------------------------------------------------
+// Dataset tools: featurization and splits.
+
+const FeaturizerHandle = struct {
+    spec: zchem.featurize.Spec,
+    featurizer: *zchem.featurize.Featurizer,
+};
+
+/// A featurizer for a spec string ("morgan:radius=2,size=1024;maccs"), which
+/// turns a molecule into a row of numbers.
+export fn zchem_featurizer_new(text: [*]const u8, len: usize) ?*FeaturizerHandle {
+    clearError();
+    var diag: zchem.featurize.Diagnostic = .{};
+    var spec = zchem.featurize.Spec.parse(gpa, text[0..len], &diag) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("invalid featurizer spec: {s}", .{diag.message()});
+        return null;
+    };
+    const handle = gpa.create(FeaturizerHandle) catch {
+        spec.deinit();
+        oom();
+        return null;
+    };
+    handle.spec = spec;
+    handle.featurizer = zchem.featurize.Featurizer.create(gpa, handle.spec) catch {
+        handle.spec.deinit();
+        gpa.destroy(handle);
+        oom();
+        return null;
+    };
+    return handle;
+}
+
+export fn zchem_featurizer_free(handle: ?*FeaturizerHandle) void {
+    const h = handle orelse return;
+    h.featurizer.destroy();
+    h.spec.deinit();
+    gpa.destroy(h);
+}
+
+export fn zchem_featurizer_columns(handle: *const FeaturizerHandle) usize {
+    return handle.featurizer.n_columns;
+}
+
+/// 1 when every column is 0 or 1 (bit fingerprints only).
+export fn zchem_featurizer_all_bits(handle: *const FeaturizerHandle) c_int {
+    return @intFromBool(handle.spec.allBits());
+}
+
+/// The column names, one per line.
+export fn zchem_featurizer_column_names(handle: *const FeaturizerHandle) ?[*:0]u8 {
+    clearError();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const names = handle.spec.columnNames(arena_state.allocator()) catch {
+        oom();
+        return null;
+    };
+    return joinLines(names);
+}
+
+/// Fills row (`zchem_featurizer_columns` values) for a molecule; a
+/// descriptor that cannot be computed is NaN.
+export fn zchem_featurizer_compute(handle: *const FeaturizerHandle, mol: *MolHandle, row: [*]f64) c_int {
+    clearError();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    handle.featurizer.compute(arena_state.allocator(), &mol.mol, row[0..handle.featurizer.n_columns]) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidFingerprintSize => setError("invalid fingerprint size in the spec", .{}),
+        }
+        return -1;
+    };
+    return 0;
+}
+
+const SplitMethod = enum(c_int) { random = 0, scaffold = 1, scaffold_balanced = 2, groups = 3, stratified = 4, time = 5 };
+
+/// Numbers arbitrary group labels from 0 without gaps, in the order of
+/// their values; returns the number of groups.
+fn compactGroups(arena: Allocator, labels: []const u32, ids: []u32) Allocator.Error!usize {
+    const sorted = try arena.dupe(u32, labels);
+    std.mem.sort(u32, sorted, {}, std.sort.asc(u32));
+    var n: usize = 0;
+    for (sorted) |v| {
+        if (n == 0 or sorted[n - 1] != v) {
+            sorted[n] = v;
+            n += 1;
+        }
+    }
+    const distinct = sorted[0..n];
+    for (labels, ids) |v, *id| {
+        id.* = @intCast(std.sort.binarySearch(u32, distinct, v, struct {
+            fn order(key: u32, item: u32) std.math.Order {
+                return std.math.order(key, item);
+            }
+        }.order).?);
+    }
+    return n;
+}
+
+/// Assigns each of n molecules to the training (0), validation (1) or test
+/// (2) set, or with folds >= 2 to a fold, into out. See the header for the
+/// methods and what `groups` and `values` mean for each.
+export fn zchem_split(
+    mols: [*]const *MolHandle,
+    n: usize,
+    method: c_int,
+    flags: c_int,
+    fractions: ?[*]const f64,
+    n_fractions: usize,
+    seed: u64,
+    folds: u32,
+    groups: ?[*]const u32,
+    values: ?[*]const f64,
+    out: [*]u8,
+) c_int {
+    clearError();
+    const which = std.enums.fromInt(SplitMethod, method) orelse {
+        setError("unknown split method {d}", .{method});
+        return -1;
+    };
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const keys = arena.alloc([]const u8, n) catch return failOom();
+    for (mols[0..n], keys) |h, *k| k.* = zchem.writeSmiles(arena, &h.mol, .{}) catch return failOom();
+    var items: zchem.dataset_split.Items = .{ .keys = keys };
+    const ids = arena.alloc(u32, n) catch return failOom();
+    switch (which) {
+        .random => {},
+        .scaffold, .scaffold_balanced => {
+            const labels = arena.alloc([]const u8, n) catch return failOom();
+            for (mols[0..n], labels) |h, *l| {
+                l.* = zchem.dataset_split.scaffoldKey(arena, &h.mol, flags & 1 != 0) catch |err| {
+                    if (err == error.OutOfMemory) oom() else setError("split: no scaffold for a molecule: {s}", .{@errorName(err)});
+                    return -1;
+                };
+            }
+            items.group_keys = zchem.dataset_split.groupLabels(arena, labels, ids) catch return failOom();
+            items.groups = ids;
+        },
+        .groups, .stratified => {
+            const given = groups orelse {
+                setError("this split method needs a group for every molecule", .{});
+                return -1;
+            };
+            const count = compactGroups(arena, given[0..n], ids) catch return failOom();
+            if (which == .stratified) {
+                items.classes = ids;
+            } else {
+                // A group is ordered among groups of its size by the
+                // smallest key of its members.
+                const group_keys = arena.alloc([]const u8, count) catch return failOom();
+                const seen = arena.alloc(bool, count) catch return failOom();
+                @memset(seen, false);
+                for (ids, keys) |g, key| {
+                    if (!seen[g] or std.mem.lessThan(u8, key, group_keys[g])) group_keys[g] = key;
+                    seen[g] = true;
+                }
+                items.groups = ids;
+                items.group_keys = group_keys;
+            }
+        },
+        .time => {
+            const given = values orelse {
+                setError("the time split needs a value for every molecule", .{});
+                return -1;
+            };
+            items.values = given[0..n];
+        },
+    }
+    const default_fractions = [_]f64{ 0.8, 0.1, 0.1 };
+    const assigned = zchem.dataset_split.assign(arena, items, .{
+        .method = switch (which) {
+            .random => .random,
+            .scaffold => .scaffold,
+            .scaffold_balanced => .scaffold_balanced,
+            .groups => .cluster,
+            .stratified => .stratified,
+            .time => .time,
+        },
+        .fractions = if (fractions) |f| f[0..n_fractions] else &default_fractions,
+        .seed = seed,
+        .folds = folds,
+    }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidFractions => setError("split: two or three fractions that are not negative and add up to 1", .{}),
+            error.InvalidFolds => setError("split: folds must be 2 to 255, and the time split has none", .{}),
+            error.MissingInput => setError("split: the method lacks its input", .{}),
+        }
+        return -1;
+    };
+    @memcpy(out[0..n], assigned);
+    return 0;
+}

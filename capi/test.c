@@ -1028,6 +1028,89 @@ static void test_scaffolds_and_building(void) {
     zchem_mol_free(amine);
 }
 
+static void test_dataset_tools(void) {
+    const char *spec = "morgan:radius=2,size=64;maccs;desc";
+    zchem_featurizer *f = zchem_featurizer_new(spec, strlen(spec));
+    CHECK(f != NULL);
+    size_t columns = zchem_featurizer_columns(f);
+    CHECK(columns > 64 + 167 && zchem_featurizer_all_bits(f) == 0);
+    char *names = zchem_featurizer_column_names(f);
+    size_t lines = 1;
+    for (const char *c = names; c && *c; c++) lines += *c == '\n';
+    CHECK(names && lines == columns && strncmp(names, "morgan2_0\n", 10) == 0 && strstr(names, "\nmaccs_166\n"));
+    zchem_free(names);
+    zchem_mol *aspirin = mol("CC(=O)Oc1ccccc1C(=O)O");
+    double *row = malloc(columns * sizeof(double));
+    CHECK(row && zchem_featurizer_compute(f, aspirin, row) == 0);
+    uint8_t bits[8];
+    CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_MORGAN, 2, 64, bits) == 0);
+    int same = 1, keys = 0;
+    for (int i = 0; i < 64; i++) same &= row[i] == ((bits[i / 8] >> (i % 8)) & 1);
+    for (int i = 64; i < 64 + 167; i++) keys += row[i] != 0;
+    CHECK(same && keys > 10 && row[64] == 0);
+    free(row);
+    zchem_featurizer_free(f);
+    zchem_featurizer_free(NULL);
+    f = zchem_featurizer_new("pattern:size=128;maccs", 22);
+    CHECK(f && zchem_featurizer_all_bits(f) == 1 && zchem_featurizer_columns(f) == 128 + 167);
+    zchem_featurizer_free(f);
+    CHECK(zchem_featurizer_new("morgan;colours", 14) == NULL && strstr(zchem_last_error(), "colours"));
+    CHECK(zchem_featurizer_new("", 0) == NULL && strstr(zchem_last_error(), "spec"));
+
+    static const char *const smiles[10] = {"c1ccccc1C", "c1ccccc1CC", "c1ccccc1CCC", "c1ccccc1O",   "c1ccccc1N",
+                                           "C1CCCCC1C", "C1CCCCC1O", "c1ccncc1C",   "c1ccncc1CC", "CCO"};
+    zchem_mol *mols[10], *reversed[10];
+    for (int i = 0; i < 10; i++) mols[i] = mol(smiles[i]);
+    for (int i = 0; i < 10; i++) reversed[i] = mols[9 - i];
+    uint8_t set[10], again[10], back[10];
+    int counts[3] = {0, 0, 0};
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_RANDOM, 0, NULL, 0, 7, 0, NULL, NULL, set) == 0);
+    for (int i = 0; i < 10; i++) counts[set[i] < 3 ? set[i] : 0]++;
+    CHECK(counts[0] == 8 && counts[1] == 1 && counts[2] == 1);
+    CHECK(zchem_split(reversed, 10, ZCHEM_SPLIT_RANDOM, 0, NULL, 0, 7, 0, NULL, NULL, back) == 0);
+    same = 1;
+    for (int i = 0; i < 10; i++) same &= back[9 - i] == set[i];
+    CHECK(same);
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_RANDOM, 0, NULL, 0, 8, 0, NULL, NULL, again) == 0);
+    CHECK(memcmp(set, again, 10) != 0);
+
+    /* Scaffolds stay together: the five benzenes, the two cyclohexanes, the two pyridines. */
+    static const double half[2] = {0.5, 0.5};
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_SCAFFOLD, 0, half, 2, 0, 0, NULL, NULL, set) == 0);
+    CHECK(set[0] == 0 && set[1] == 0 && set[2] == 0 && set[3] == 0 && set[4] == 0);
+    CHECK(set[5] == set[6] && set[7] == set[8] && set[5] != 0 && set[5] < 3);
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_SCAFFOLD_BALANCED, ZCHEM_SPLIT_GENERIC_SCAFFOLD, half, 2, 3, 0, NULL, NULL, set) == 0);
+    /* Generic scaffolds: all six-membered rings are one group. */
+    CHECK(set[0] == set[5] && set[0] == set[7]);
+
+    static const uint32_t groups[10] = {40, 40, 40, 40, 7, 7, 7, 900, 900, 900};
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_GROUPS, 0, half, 2, 0, 0, groups, NULL, set) == 0);
+    CHECK(set[0] == set[3] && set[4] == set[6] && set[7] == set[9] && set[0] == 0);
+    static const uint32_t classes[10] = {1, 1, 1, 1, 1, 0, 0, 0, 0, 0};
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_STRATIFIED, 0, half, 2, 1, 0, classes, NULL, set) == 0);
+    int in_train[2] = {0, 0};
+    for (int i = 0; i < 10; i++) in_train[classes[i]] += set[i] == 0;
+    CHECK(in_train[0] >= 2 && in_train[0] <= 3 && in_train[1] >= 2 && in_train[1] <= 3);
+    static const double when[10] = {2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019};
+    static const double thirds[3] = {0.6, 0.2, 0.2};
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_TIME, 0, thirds, 3, 0, 0, NULL, when, set) == 0);
+    CHECK(set[0] == 0 && set[5] == 0 && set[6] == 1 && set[7] == 1 && set[8] == 2 && set[9] == 2);
+
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_RANDOM, 0, NULL, 0, 0, 5, NULL, NULL, set) == 0);
+    int fold[5] = {0, 0, 0, 0, 0};
+    for (int i = 0; i < 10; i++) fold[set[i] < 5 ? set[i] : 0]++;
+    CHECK(fold[0] == 2 && fold[1] == 2 && fold[2] == 2 && fold[3] == 2 && fold[4] == 2);
+
+    static const double bad[2] = {0.5, 0.2};
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_RANDOM, 0, bad, 2, 0, 0, NULL, NULL, set) == -1 && strstr(zchem_last_error(), "fractions"));
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_RANDOM, 0, NULL, 0, 0, 1, NULL, NULL, set) == -1 && strstr(zchem_last_error(), "folds"));
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_TIME, 0, NULL, 0, 0, 0, NULL, NULL, set) == -1 && strstr(zchem_last_error(), "value"));
+    CHECK(zchem_split(mols, 10, ZCHEM_SPLIT_GROUPS, 0, NULL, 0, 0, 0, NULL, NULL, set) == -1 && strstr(zchem_last_error(), "group"));
+    CHECK(zchem_split(mols, 10, 9, 0, NULL, 0, 0, 0, NULL, NULL, set) == -1);
+    for (int i = 0; i < 10; i++) zchem_mol_free(mols[i]);
+    zchem_mol_free(aspirin);
+}
+
 static void test_lenient(void) {
     const char *five = "CC(C)(C)(C)C";
     CHECK(zchem_mol_from_smiles_flags(five, strlen(five), 0) == NULL && strstr(zchem_last_error(), "valence"));
@@ -1121,6 +1204,7 @@ int main(void) {
     test_rgroups_and_mmpa();
     test_3d();
     test_scaffolds_and_building();
+    test_dataset_tools();
     test_lenient();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;

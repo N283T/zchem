@@ -863,6 +863,49 @@ char *zchem_reaction_template(const char *reaction_smiles, size_t len);
  * template does not apply. NULL on error. */
 char *zchem_retro_run(const char *template_smarts, size_t template_len, const char *smiles, size_t smiles_len);
 
+/* --- dataset tools: featurization and splits -------------------------------- */
+
+/* A featurizer turns a molecule into a row of numbers described by a spec
+ * string: blocks separated by ';', each "name" or "name:param,param", side
+ * by side in the order given, e.g. "morgan:radius=2,size=1024,counts;maccs".
+ * Blocks: morgan (radius, size, counts, features, chirality), rdkitfp
+ * (size), pattern (size), atompair and torsion (size, counts, chirality),
+ * maccs, mqn, erg, rdkit217 (RDKit's 217 descriptors), desc, mordred. See
+ * docs/dataset-tools.md. One featurizer serves any number of molecules and
+ * threads. */
+typedef struct zchem_featurizer zchem_featurizer;
+zchem_featurizer *zchem_featurizer_new(const char *spec, size_t len);
+void zchem_featurizer_free(zchem_featurizer *featurizer);
+/* The length of a row. */
+size_t zchem_featurizer_columns(const zchem_featurizer *featurizer);
+/* 1 when every column is 0 or 1 (the spec has bit fingerprints only). */
+int zchem_featurizer_all_bits(const zchem_featurizer *featurizer);
+/* The column names, one per line (malloc'ed). */
+char *zchem_featurizer_column_names(const zchem_featurizer *featurizer);
+/* Fills row, zchem_featurizer_columns values; a descriptor that cannot be
+ * computed is NaN. 0 on success. */
+int zchem_featurizer_compute(const zchem_featurizer *featurizer, zchem_mol *mol, double *row);
+
+enum {
+    ZCHEM_SPLIT_RANDOM = 0,            /* by a hash of the seed and the canonical SMILES */
+    ZCHEM_SPLIT_SCAFFOLD = 1,          /* Murcko scaffolds, largest first (DeepChem's ScaffoldSplitter) */
+    ZCHEM_SPLIT_SCAFFOLD_BALANCED = 2, /* Chemprop's balanced scaffold split, seeded */
+    ZCHEM_SPLIT_GROUPS = 3,            /* as SCAFFOLD with the groups given (clusters, ...) */
+    ZCHEM_SPLIT_STRATIFIED = 4,        /* each class of groups divided by the fractions */
+    ZCHEM_SPLIT_TIME = 5               /* ordered by values, the smallest to the training set */
+};
+#define ZCHEM_SPLIT_GENERIC_SCAFFOLD 1 /* scaffold methods: group by the generic scaffold */
+/* Splits n molecules: out[i] receives 0 (training), 1 (validation) or 2
+ * (test), or with folds >= 2 the fold number (k-fold; not for TIME).
+ * fractions (NULL: 0.8, 0.1, 0.1) has n_fractions (2 or 3) entries that add
+ * up to 1. groups (one label per molecule, any numbers) is read by GROUPS
+ * and STRATIFIED, values by TIME; they may be NULL otherwise. Molecules are
+ * identified by their canonical SMILES, so the result does not depend on
+ * the order of the atoms, and for RANDOM, SCAFFOLD and GROUPS not on the
+ * order of the molecules. 0 on success. */
+int zchem_split(zchem_mol *const *mols, size_t n, int method, int flags, const double *fractions, size_t n_fractions,
+                uint64_t seed, uint32_t folds, const uint32_t *groups, const double *values, uint8_t *out);
+
 #ifdef __cplusplus
 }
 #endif
