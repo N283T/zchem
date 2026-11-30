@@ -732,7 +732,10 @@ await test("featurizer and splits", () => {
   assert.ok(bitsOnly.allBits && bitsOnly.numColumns === 128 + 167);
   bitsOnly.free();
   assert.throws(() => new Featurizer("morgan;colours"), /colours/);
-  if (!(features() & FEATURE_MORDRED)) assert.throws(() => new Featurizer("mordred"), /not part of this build/);
+  // The mordred block does not depend on the build's mordred option.
+  const all = new Featurizer("mordred");
+  assert.equal(all.numColumns, 1613);
+  all.free();
 
   const smiles = ["c1ccccc1C", "c1ccccc1CC", "c1ccccc1CCC", "c1ccccc1O", "c1ccccc1N", "C1CCCCC1C", "C1CCCCC1O", "c1ccncc1C", "c1ccncc1CC", "CCO"];
   const mols = smiles.map((s) => own(Mol.fromSmiles(s)));

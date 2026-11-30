@@ -12,25 +12,28 @@ server.
 zig build wasm                      # zig-out/wasm/zchem.wasm (full profile, ReleaseSmall)
 zig build wasm -Dwasm-profile=small # parsing, writers, SVG, substructure, basic descriptors
 zig build wasm -Dwasm-mordred=true  # full, plus mordred's 2D descriptors
+zig build wasm -Dwasm-inchi -Dinchi=PATH  # full, plus InChI (PATH: a checkout of IUPAC-InChI/InChI)
 zig build test-wasm                 # build, then node web/test.mjs (skipped without node)
 ```
 
-The step builds for `wasm32-freestanding` and uses `ReleaseSmall` unless
-`-Doptimize` is given. The other build steps are not affected.
+The step builds for `wasm32-freestanding` (`wasm32-wasi` with InChI, see
+below) and uses `ReleaseSmall` unless `-Doptimize` is given. The other build
+steps are not affected.
 
-Sizes (ReleaseSmall, Zig 0.17.1; Zig 0.16 gave 892, 2,410 and 2,540 KB):
+Sizes (ReleaseSmall, Zig 0.17.1):
 
 | Build                        | raw       | gzip -9   |
 |------------------------------|-----------|-----------|
-| `small`                      |   917 KB  |   360 KB  |
-| `full` (default)             | 2,466 KB  |   892 KB  |
-| `full` + mordred             | 2,590 KB  |   933 KB  |
+| `small`                      |   944 KB  |   371 KB  |
+| `full` (default)             | 3,389 KB  | 1,239 KB  |
+| `full` + mordred             | 3,390 KB  | 1,240 KB  |
+| `full` + InChI               | 4,331 KB  | 1,610 KB  |
 
-(Reactions, MCS, BRICS, RECAP, the filter catalogs, MMFF, SD files and the
-other formats added about 400 KB to `full`, which was 1,583 KB before; the
-hashes, stereoisomer, protonation and resonance enumeration, SELFIES,
-DeepSMILES, R groups, MMPA, CDXML and picking added another 420 KB, 157 KB
-gzipped, on top of 1,991 KB.)
+(`full` was 2,466 KB before the 3D descriptors, shape comparison, RASCAL,
+scaffold trees and networks, the featurizer, conformer sets and
+pharmacophores were added. The featurizer's `mordred` block brings mordred's
+code into every `full` build, so `-Dwasm-mordred` now only adds
+`mordredNames()` and `mol.mordred()`.)
 
 `small` has no RDKit descriptor list, fingerprints, standardization, 3D
 embedding, force fields, reactions, MCS, BRICS, RECAP, filter catalogs, SD
@@ -252,6 +255,21 @@ needed:
   not the platform's libm. On the test sample (thousands of molecules, all
   217 RDKit descriptors, mordred, 3D embedding) results are bit-for-bit the
   same as the native build's, which is checked by `test.mjs`.
+
+### With InChI: `wasm32-wasi`
+
+The IUPAC InChI library is C and needs a C library, so `-Dwasm-inchi` (with
+`-Dinchi=PATH`) builds the module for WASI as a reactor: the same exports,
+called the same way, plus imports from `wasi_snapshot_preview1` that
+wasi-libc's `stdio` pulls in. `zchem.js` supplies them (`wasiImports`): the
+clock and the random source are real, text written to standard output or
+error is dropped, and every call that would open or read a file is refused,
+since nothing reads one. The build is about 1 MB larger. It adds
+`inchiAvailable()`, `inchiVersion()`, `inchiKey(inchi)`, `mol.toInchi(options)`,
+`mol.toInchiKey(options)` and `Mol.fromInchi(inchi)`; without it these throw
+"not part of this build" and `features() & FEATURE_INCHI` is 0. A host that
+instantiates the module itself, without `zchem.js`, has to supply the same
+imports and call the `_initialize` export once.
 
 ## Tests
 
