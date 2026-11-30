@@ -75,6 +75,11 @@ var crippen_model: ?zchem.crippen.Model = null;
 var uncharger: ?zchem.standardize.Uncharger = null;
 var qed_model: ?zchem.qed.Model = null;
 var feature_patterns: ?zchem.fingerprint.feature.Patterns = null;
+var sa_model: ?zchem.sascore.Model = null;
+var brics_model: ?zchem.brics.Brics = null;
+var molhash_model: ?zchem.molhash.Model = null;
+var filter_catalogs: [filter_ids.len]?zchem.filter_catalog.Catalog = @splat(null);
+const filter_ids = std.enums.values(zchem.filter_catalog.Id);
 
 const Status = enum(c_int) {
     ok = 0,
@@ -1173,6 +1178,7 @@ const Descriptor = enum(c_int) {
     spiro_atoms = 25,
     bridgehead_atoms = 26,
     amide_bonds = 27,
+    sa_score = 28,
 };
 
 fn qedValue(a: Allocator, mol: *Mol) Allocator.Error!f64 {
@@ -1222,6 +1228,10 @@ fn descriptor(a: Allocator, mol: *Mol, which: Descriptor) Allocator.Error!f64 {
         .spiro_atoms => @floatFromInt(try d.spiroAtomCount(mol)),
         .bridgehead_atoms => @floatFromInt(try d.bridgeheadAtomCount(mol)),
         .amide_bonds => @floatFromInt(try d.amideBondCount(mol)),
+        .sa_score => blk: {
+            if (sa_model == null) sa_model = try zchem.sascore.Model.init(gpa);
+            break :blk (try sa_model.?.calc(a, mol)) orelse std.math.nan(f64);
+        },
     };
 }
 
@@ -1344,4 +1354,167 @@ export fn zpg_fingerprint(
 export fn zpg_version(out: *Bytes) void {
     const text = zchem.version;
     out.* = .{ .ptr = text, .len = text.len };
+}
+
+// ---------------------------------------------------------------------------
+// Fragments, filters, hashes, stereoisomers and scaffold trees.
+
+/// Appends one length-prefixed item to `result` (what `put_packed_mols` and
+/// `packed_text_array` of `zchem_pg.c` read).
+fn appendPacked(bytes: []const u8) Allocator.Error!void {
+    var len: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len, @intCast(bytes.len), .little);
+    try result.appendSlice(gpa, &len);
+    try result.appendSlice(gpa, bytes);
+}
+
+fn appendPackedMol(mol: *const Mol) Allocator.Error!void {
+    const at = result.items.len;
+    try result.appendNTimes(gpa, 0, 4);
+    try zchem.serialize.writeTo(gpa, &result, mol);
+    std.mem.writeInt(u32, result.items[at..][0..4], @intCast(result.items.len - at - 4), .little);
+}
+
+/// BRICS fragments (RDKit's `BRICSDecompose`) as sorted SMILES.
+export fn zpg_mol_brics(ptr: [*]const u8, len: usize, count: *u32, out: *Bytes) c_int {
+    const a = scratch();
+    const mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    if (brics_model == null) brics_model = zchem.brics.Brics.init(gpa) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        else => unreachable, // the reactions are built in
+    };
+    const list = brics_model.?.decompose(a, &mol, .{}) catch |err| {
+        if (err == error.OutOfMemory) return oom();
+        setError("BRICS decomposition failed: {s}", .{@errorName(err)});
+        return status(.unsupported);
+    };
+    result.clearRetainingCapacity();
+    for (list) |smiles| appendPacked(smiles) catch return oom();
+    count.* = @intCast(list.len);
+    return emit(out);
+}
+
+fn equalIgnoreCase(a: []const u8, b: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(a, b);
+}
+
+/// Whether the catalog name the user gave selects the set.
+fn catalogSelects(name: []const u8, id: zchem.filter_catalog.Id) bool {
+    if (equalIgnoreCase(name, "ALL")) return true;
+    if (equalIgnoreCase(name, id.setName())) return true;
+    const tag = @tagName(id);
+    if (equalIgnoreCase(name, "PAINS")) return std.mem.startsWith(u8, tag, "pains_");
+    if (equalIgnoreCase(name, "CHEMBL")) return std.mem.startsWith(u8, tag, "chembl_");
+    return false;
+}
+
+/// The entries of RDKit's filter catalogs that match, as "SET: entry".
+/// `name` is a set (PAINS_A, BRENK, ChEMBL23_Glaxo, ...), PAINS, CHEMBL or
+/// ALL.
+export fn zpg_mol_filter_matches(ptr: [*]const u8, len: usize, name: [*]const u8, name_len: usize, count: *u32, out: *Bytes) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const wanted = name[0..name_len];
+    var any = false;
+    var n: u32 = 0;
+    result.clearRetainingCapacity();
+    for (filter_ids, 0..) |id, k| {
+        if (!catalogSelects(wanted, id)) continue;
+        any = true;
+        if (interruptPending()) return status(.interrupted);
+        if (filter_catalogs[k] == null) {
+            filter_catalogs[k] = zchem.filter_catalog.Catalog.init(gpa, &.{id}) catch |err| switch (err) {
+                error.OutOfMemory => return oom(),
+                error.InvalidSmarts => unreachable, // the tables are built in
+            };
+        }
+        const found = filter_catalogs[k].?.matches(a, &mol) catch return oom();
+        for (found.items) |m| {
+            const line = std.fmt.allocPrint(a, "{s}: {s}", .{ id.setName(), m.entry.name }) catch return oom();
+            appendPacked(line) catch return oom();
+            n += 1;
+        }
+    }
+    if (!any) {
+        setError("unknown filter catalog \"{s}\"", .{wanted});
+        return status(.invalid_input);
+    }
+    count.* = n;
+    return emit(out);
+}
+
+/// One of RDKit's molecular hashes by name: the function's name in RDKit
+/// (HetAtomTautomer, MurckoScaffold, ...) or zchem's (het_atom_tautomer),
+/// whatever the case.
+export fn zpg_mol_molhash(ptr: [*]const u8, len: usize, name: [*]const u8, name_len: usize, out: *Bytes) c_int {
+    const a = scratch();
+    const mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    var wanted: [64]u8 = undefined;
+    var w: usize = 0;
+    for (name[0..name_len]) |c| {
+        if (c == '_') continue;
+        if (w == wanted.len) break;
+        wanted[w] = std.ascii.toLower(c);
+        w += 1;
+    }
+    const func = inline for (comptime std.enums.values(zchem.molhash.Function)) |f| {
+        const plain = comptime blk: {
+            var buf: [@tagName(f).len]u8 = undefined;
+            var k: usize = 0;
+            for (@tagName(f)) |c| {
+                if (c == '_') continue;
+                buf[k] = c;
+                k += 1;
+            }
+            const final = buf[0..k].*;
+            break :blk final;
+        };
+        if (std.mem.eql(u8, wanted[0..w], &plain)) break f;
+    } else {
+        setError("unknown hash function \"{s}\"", .{name[0..name_len]});
+        return status(.invalid_input);
+    };
+    if (molhash_model == null) molhash_model = zchem.molhash.Model.init(gpa) catch return oom();
+    const text = molhash_model.?.hash(a, &mol, func, .{}) catch return oom();
+    result.clearRetainingCapacity();
+    result.appendSlice(gpa, text) catch return oom();
+    return emit(out);
+}
+
+/// The stereoisomers of the stereo elements that are not set, at most
+/// `max` (1 to 1024), sorted by canonical SMILES.
+export fn zpg_mol_stereoisomers(ptr: [*]const u8, len: usize, max: c_int, count: *u32, out: *Bytes) c_int {
+    const a = scratch();
+    const mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    if (max < 1 or max > 1024) {
+        setError("the number of stereoisomers must be 1 to 1024", .{});
+        return status(.invalid_input);
+    }
+    const found = zchem.stereoisomers.enumerate(a, &mol, .{ .max_isomers = @intCast(max) }) catch |err| switch (err) {
+        error.OutOfMemory => return oom(),
+        error.TooManyStereoElements => {
+            setError("more than 62 stereo elements", .{});
+            return status(.unsupported);
+        },
+    };
+    result.clearRetainingCapacity();
+    for (found.mols) |*m| appendPackedMol(m) catch return oom();
+    count.* = @intCast(found.mols.len);
+    return emit(out);
+}
+
+/// The scaffold tree: the Murcko scaffold, then each parent down to one
+/// ring.
+export fn zpg_mol_scaffold_tree(ptr: [*]const u8, len: usize, count: *u32, out: *Bytes) c_int {
+    const a = scratch();
+    var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
+    const chain = zchem.scaffold_tree.tree(a, &mol) catch |err| {
+        if (err == error.OutOfMemory) return oom();
+        setError("no scaffold tree: {s}", .{@errorName(err)});
+        return status(.unsupported);
+    };
+    result.clearRetainingCapacity();
+    for (chain) |*s| appendPackedMol(&s.mol) catch return oom();
+    count.* = @intCast(chain.len);
+    return emit(out);
 }

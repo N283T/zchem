@@ -179,10 +179,24 @@ used as a pattern. Stereochemistry of the pattern counts only with
   `mol_numunspecifiedstereocenters`
 - mordred: `mol_mordred(mol)` returns the 1,613 2D descriptors of mordred as
   an array parallel to `mordred_names()`; `mol_mordred(mol, name)` one of them
-- Scaffolds: `mol_murckoscaffold(mol, generic)`
+- Scaffolds: `mol_murckoscaffold(mol, generic)`; `mol_scaffold_tree(mol)`
+  returns one row per level of the scaffold tree, from the Murcko scaffold
+  down to one ring
+- Fragments: `mol_brics(mol)`, the BRICS fragments as an array of SMILES
+- Structural alerts: `mol_filter_matches(mol, catalog)` returns the entries of
+  RDKit's filter catalogs that match, as `SET: entry`; the catalog is
+  `PAINS` (the default), `BRENK`, `NIH`, `ZINC`, `CHEMBL`, `ALL` or one set
+  (`PAINS_A`, `ChEMBL23_Glaxo`, ...)
+- Hashes: `mol_molhash(mol, function)` with the names of RDKit's `rdMolHash`
+  (`HetAtomTautomer`, `MurckoScaffold`, `AnonymousGraph`, ...): an expression
+  index on it finds tautomers or scaffold classes
+- Stereoisomers: `mol_stereoisomers(mol, max_isomers)`, one row per isomer of
+  the centres and double bonds that are not set (64 at most by default,
+  1024 at most)
 - More descriptors: `mol_qed`, `mol_labuteasa`, `mol_balabanj`, `mol_bertzct`,
   `mol_hallkieralpha`, `mol_kappa1` to `mol_kappa3`, `mol_numspiroatoms`,
-  `mol_numbridgeheadatoms`, `mol_numamidebonds`
+  `mol_numbridgeheadatoms`, `mol_numamidebonds`, `mol_sascore` (Ertl's
+  synthetic accessibility score)
 - Fingerprints: `featmorganbv_fp(mol, radius, nbits)`, `atompairbv_fp(mol,
   nbits)`, `torsionbv_fp(mol, nbits)`, `morganbv_fp(mol, radius, nbits)`, `rdkit_fp(mol, max_path,
   nbits)`, `pattern_fp(mol, nbits)`, `maccs_fp(mol)`, `bfp_size`,

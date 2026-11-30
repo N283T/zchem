@@ -174,3 +174,21 @@ SELECT bfp_popcount(morganbv_fp(repeat('CN', 50000)::mol, 32, 65536)) AS long_ch
 SET statement_timeout = '200ms';
 SELECT (repeat('CC.', 12) || repeat('C.', 12) || 'CO')::mol @> (repeat('CC.', 12) || 'CC')::mol;
 RESET statement_timeout;
+
+-- Fragments, filters, hashes, stereoisomers, scaffold trees, SA score.
+SELECT mol_brics('CCCOCc1ccccc1'::mol) AS brics, mol_brics('CCO'::mol) AS none;
+SELECT mol_filter_matches('O=C1C(=Cc2ccccc2)SC(=S)N1'::mol) AS pains;
+SELECT cardinality(mol_filter_matches('O=C1C(=Cc2ccccc2)SC(=S)N1'::mol, 'all')) > 1 AS more,
+       mol_filter_matches('CCO'::mol, 'brenk') AS clean;
+SELECT mol_filter_matches('CCO'::mol, 'colours');
+SELECT mol_molhash('Oc1ccccn1'::mol, 'HetAtomTautomer') = mol_molhash('O=c1cccc[nH]1'::mol, 'het_atom_tautomer') AS same_tautomer,
+       mol_molhash('CCO'::mol, 'AnonymousGraph') AS graph,
+       mol_molhash('OCCc1ccccc1'::mol, 'MurckoScaffold') AS scaffold;
+SELECT mol_molhash('CCO'::mol, 'Colour');
+SELECT mol_stereoisomers('CC(N)C(=O)O'::mol);
+SELECT count(*) FROM mol_stereoisomers('CC(N)C(O)C(C)Cl'::mol);
+SELECT count(*) FROM mol_stereoisomers('CC(N)C(O)C(C)Cl'::mol, 3);
+SELECT mol_stereoisomers('CCO'::mol, 0);
+SELECT mol_scaffold_tree('c1ccc2[nH]ccc2c1CCc1ccccc1'::mol);
+SELECT count(*) FROM mol_scaffold_tree('CCO'::mol);
+SELECT round(mol_sascore('CC(=O)Oc1ccccc1C(=O)O'::mol)::numeric, 3) AS aspirin;

@@ -424,7 +424,9 @@ and excerpts); read the diff afterwards.
 - `pg/` — PostgreSQL extension (`mol`, `qmol`, `bfp` types, substructure and
   similarity operators, GiST indexes); see `pg/README.md`. Input is lenient
   by default (`zchem.strict_input`, `mol_warnings`); `mol_from_ccd` builds
-  CCD components from a block or from table columns. `pg/src/zchem_pg.c`
+  CCD components from a block or from table columns. Beyond rdkit-cartridge
+  style functions it has `mol_brics`, `mol_filter_matches`, `mol_molhash`,
+  `mol_stereoisomers`, `mol_scaffold_tree` and `mol_sascore`. `pg/src/zchem_pg.c`
   is the only code that calls the server, `pg/src/glue.zig` the only code it
   calls
 - `src/sanitize.zig` — clean-up and the sanitization pipeline;
