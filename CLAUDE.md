@@ -429,7 +429,9 @@ and excerpts); read the diff afterwards.
   style functions it has `mol_brics`, `mol_filter_matches`, `mol_molhash`,
   `mol_stereoisomers`, `mol_scaffold_tree` and `mol_sascore`. `pg/src/zchem_pg.c`
   is the only code that calls the server, `pg/src/glue.zig` the only code it
-  calls
+  calls. SQL added after a release goes into an upgrade script
+  (`pg/sql/zchem--0.1--0.2.sql`), not into the script of a released
+  version; `pg/test/sql/upgrade.sql` updates an installation of 0.1
 - `src/sanitize.zig` — clean-up and the sanitization pipeline;
   `Options.lenient` (`ParseOptions.lenient` and the other readers' options,
   `--lenient` on the line commands and `ccd`) keeps what the checks reject

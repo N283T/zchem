@@ -2,7 +2,7 @@ CREATE EXTENSION zchem;
 SELECT zchem_version();
  zchem_version 
 ---------------
- 0.1.0
+ 0.2.0
 (1 row)
 
 -- Molecules are written back as canonical SMILES.

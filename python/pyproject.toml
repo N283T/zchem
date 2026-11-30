@@ -1,6 +1,6 @@
 [project]
 name = "zchem"
-version = "0.1.0"
+version = "0.2.0"
 description = "Cheminformatics toolkit in Zig: Python bindings over the C interface"
 readme = "README.md"
 requires-python = ">=3.10"

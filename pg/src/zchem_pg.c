@@ -27,7 +27,7 @@
 #include "varatt.h"
 
 #ifdef PG_MODULE_MAGIC_EXT
-PG_MODULE_MAGIC_EXT(.name = "zchem", .version = "0.1.0");
+PG_MODULE_MAGIC_EXT(.name = "zchem", .version = "0.2.0");
 #else
 PG_MODULE_MAGIC;
 #endif
