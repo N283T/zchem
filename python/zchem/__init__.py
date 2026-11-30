@@ -39,25 +39,33 @@ __all__ = [
     "Query",
     "RGroupDecomposition",
     "RGroupRow",
+    "RascalResult",
     "Reaction",
     "ReadWarning",
     "RegHashScheme",
+    "ScaffoldLevel",
+    "ScaffoldNetwork",
     "SurfaceArea",
     "ZchemError",
     "__version__",
     "butina_cluster",
     "deepsmiles_to_smiles",
     "descriptors3d_names",
+    "enumerate_molecules",
+    "extract_template",
     "find_mcs",
     "inchi_available",
     "inchi_key",
     "inchi_version",
     "max_min_pick",
+    "molzip",
     "mordred_names",
     "read_cdxml",
     "read_mrv",
     "read_sdf",
+    "retro_run",
     "rgroup_decompose",
+    "scaffold_network",
     "smiles_to_deepsmiles",
     "usr_score",
     "write_sdf",
@@ -179,6 +187,47 @@ class MolHash(IntEnum):
     ARTHOR_SUBSTRUCTURE_ORDER = 16
     HET_ATOM_TAUTOMER_V2 = 17
     HET_ATOM_PROTOMER_V2 = 18
+
+
+@dataclass(frozen=True)
+class RascalResult:
+    """What `Mol.rascal_mces` finds: `smarts` is empty when the molecules are
+    less similar than the threshold or share nothing."""
+
+    smarts: str
+    similarity: float
+    """Johnson similarity of the two molecules over the common part."""
+    num_bonds: int
+    num_atoms: int
+    timed_out: bool
+
+    @property
+    def query(self) -> Query | None:
+        """The common part as a pattern; None when it has several fragments or is empty."""
+        return Query.from_smarts(self.smarts) if self.smarts and "." not in self.smarts else None
+
+
+@dataclass(frozen=True)
+class ScaffoldLevel:
+    """One level of a scaffold tree."""
+
+    smiles: str
+    num_rings: int
+    rule: str
+    """The rule that chose it, by ScaffoldGraph's name; `none` for the first."""
+
+
+@dataclass(frozen=True)
+class ScaffoldNetwork:
+    """What `scaffold_network` builds (RDKit's `ScaffoldNetwork`)."""
+
+    nodes: list[str]
+    counts: list[int]
+    """How often each node was reached."""
+    mol_counts: list[int]
+    """From how many molecules each node was reached."""
+    edges: list[tuple[int, int, str]]
+    """(from, to, type): Fragment, Generic, GenericBond, RemoveAttachment or Initialize."""
 
 
 class DescriptorVector(IntEnum):
@@ -1118,6 +1167,88 @@ class Mol:
         _check(lib.zchem_mol_o3a(self._handle, reference._handle, flags, ctypes.byref(score), ctypes.byref(rmsd)))
         return score.value, rmsd.value
 
+    def rascal_mces(
+        self,
+        other: Mol,
+        *,
+        similarity_threshold: float = 0.7,
+        ring_matches_ring_only: bool = False,
+        complete_smallest_rings: bool = False,
+        exact_connections_match: bool = False,
+        single_largest_frag: bool = False,
+        ignore_bond_orders: bool = False,
+        complete_aromatic_rings: bool = True,
+        ignore_atom_aromaticity: bool = True,
+        canonical_order: bool = False,
+        max_steps: int = 0,
+    ) -> RascalResult:
+        """RASCAL's maximum common edge substructure with `other` (RDKit's
+        `rdRascalMCES.FindMCES`, the best result). The options are RDKit's
+        `RascalOptions`; `canonical_order` makes the result independent of
+        the order the atoms were written in, and `max_steps` ends a long
+        search early (0: no limit)."""
+        flags = (
+            (1 if ring_matches_ring_only else 0)
+            | (2 if complete_smallest_rings else 0)
+            | (4 if exact_connections_match else 0)
+            | (8 if single_largest_frag else 0)
+            | (16 if ignore_bond_orders else 0)
+            | (0 if complete_aromatic_rings else 32)
+            | (0 if ignore_atom_aromaticity else 64)
+            | (128 if canonical_order else 0)
+        )
+        out = (ctypes.c_double * 3)()
+        timed_out = ctypes.c_int()
+        smarts = take_string(
+            lib.zchem_rascal_mces(
+                self._handle,
+                other._handle,
+                flags,
+                similarity_threshold,
+                _unsigned(max_steps, "max_steps", 64),
+                out,
+                ctypes.byref(timed_out),
+            )
+        )
+        return RascalResult(smarts, out[0], int(out[1]), int(out[2]), bool(timed_out.value))
+
+    def fraggle_similarity(self, query: Mol, *, tversky_threshold: float = 0.8) -> tuple[float, str | None]:
+        """Fraggle similarity of this molecule to `query` (RDKit's
+        `GetFraggleSimilarity(query, mol)`) and the part of the query that
+        gave it (None when the similarity is 0)."""
+        if tversky_threshold < 0:
+            raise ValueError("the Tversky threshold cannot be negative")
+        out = ctypes.c_double()
+        fragment = ctypes.c_void_p()
+        _check(
+            lib.zchem_fraggle_similarity(
+                query._handle, self._handle, tversky_threshold, ctypes.byref(out), ctypes.byref(fragment)
+            )
+        )
+        return out.value, take_string(fragment.value) if fragment.value else None
+
+    def scaffold_tree(self, *, rule7: bool = False) -> list[ScaffoldLevel]:
+        """The scaffold tree (Schuffenhauer's rules as ScaffoldGraph applies
+        them): the Murcko scaffold without stereo, then the parent chosen at
+        each step down to one ring. Empty for a molecule without rings."""
+        levels = []
+        for line in _lines(take_string(lib.zchem_mol_scaffold_tree(self._handle, 1 if rule7 else 0))):
+            smiles, rings, rule = line.split("\t")
+            levels.append(ScaffoldLevel(smiles, int(rings), rule))
+        return levels
+
+    def abbreviate(self, *, linkers: bool = False, max_coverage: float = 0.4) -> Mol:
+        """A copy with groups replaced by labelled dummy atoms (RDKit's
+        `CondenseMolAbbreviations` with its default abbreviations, or its
+        default linkers); `to_smiles(cx=True)` writes the labels. A group is
+        replaced while the replaced atoms stay within `max_coverage` of the
+        molecule."""
+        if max_coverage < 0:
+            raise ValueError("max_coverage cannot be negative")
+        copy = self.copy()
+        _check(lib.zchem_mol_abbreviate(copy._handle, 1 if linkers else 0, max_coverage))
+        return copy
+
     def brics(self, *, all_nodes: bool = False, single_pass: bool = False, min_fragment_size: int = 1) -> list[str]:
         """BRICS fragments (RDKit's `BRICSDecompose`): canonical SMILES, sorted,
         with labelled dummy atoms such as `[4*]` on the cut bonds. A molecule
@@ -1440,6 +1571,94 @@ def read_cdxml(text: str) -> list[Mol]:
 def read_mrv(text: str) -> list[Mol]:
     """Every molecule of a Marvin document, with the name it has there."""
     return _read_document(text, 1)
+
+
+def scaffold_network(
+    mols: Iterable[Mol],
+    *,
+    include_generic_scaffolds: bool = True,
+    include_generic_bond_scaffolds: bool = False,
+    include_scaffolds_without_attachments: bool = True,
+    include_scaffolds_with_attachments: bool = True,
+    keep_only_first_fragment: bool | None = None,
+    prune_before_fragmenting: bool = True,
+    flatten_isotopes: bool = True,
+    flatten_chirality: bool = True,
+    flatten_keep_largest: bool = True,
+    brics: bool = False,
+) -> ScaffoldNetwork:
+    """The scaffold network of molecules (RDKit's `CreateScaffoldNetwork`;
+    the options are `ScaffoldNetworkParams`). `brics` cuts at the BRICS
+    bonds and keeps both fragments (`getBRICSNetworkParams`);
+    `keep_only_first_fragment` is on by default without it."""
+    kept = list(mols)
+    handles = (ctypes.c_void_p * len(kept))(*(m._handle for m in kept))
+    keep_all = brics if keep_only_first_fragment is None else not keep_only_first_fragment
+    if brics and keep_only_first_fragment:
+        raise ValueError("the BRICS network keeps both fragments")
+    flags = (
+        (0 if include_generic_scaffolds else 1)
+        | (2 if include_generic_bond_scaffolds else 0)
+        | (0 if include_scaffolds_without_attachments else 4)
+        | (0 if include_scaffolds_with_attachments else 8)
+        | (16 if keep_all else 0)
+        | (0 if prune_before_fragmenting else 32)
+        | (0 if flatten_isotopes else 64)
+        | (0 if flatten_chirality else 128)
+        | (0 if flatten_keep_largest else 256)
+        | (512 if brics else 0)
+    )
+    node_text = ctypes.c_void_p()
+    edge_text = ctypes.c_void_p()
+    _check(lib.zchem_scaffold_network(handles, len(kept), flags, ctypes.byref(node_text), ctypes.byref(edge_text)))
+    edge_lines = _lines(take_string(edge_text.value))
+    rows = [line.split("\t") for line in _lines(take_string(node_text.value))]
+    edges = [(int(a), int(b), kind) for a, b, kind in (line.split("\t") for line in edge_lines)]
+    return ScaffoldNetwork([r[0] for r in rows], [int(r[1]) for r in rows], [int(r[2]) for r in rows], edges)
+
+
+def molzip(*mols: Mol, label: str = "atom_map") -> Mol:
+    """Joins molecules at dummy atoms with the same label (RDKit's `molzip`):
+    the dummies go and their neighbours are bonded. One molecule with
+    several fragments works too. `label` is `atom_map` (`[*:1]`), `isotope`
+    (`[1*]`) or `fragment_on_bonds`."""
+    kinds = {"atom_map": 0, "isotope": 1, "fragment_on_bonds": 2}
+    if label not in kinds:
+        raise ValueError(f"unknown label '{label}': {', '.join(kinds)}")
+    handles = (ctypes.c_void_p * len(mols))(*(m._handle for m in mols))
+    handle = lib.zchem_molzip(handles, len(mols), kinds[label])
+    if not handle:
+        raise ZchemError(last_error())
+    return Mol(handle)
+
+
+def enumerate_molecules(text: str, *, molblock: bool = False, max_per_operation: int = 1000) -> list[Mol]:
+    """The molecules a structure with position variation, link nodes or
+    repeat units stands for (RDKit's `MolEnumerator.Enumerate`), from a
+    SMILES with a CXSMILES block (`*C1CCCCC1.CO |m:0:7.8|`) or, with
+    `molblock`, a Molfile. Empty when there is nothing to enumerate."""
+    data = text.encode()
+    out = ctypes.POINTER(ctypes.c_void_p)()
+    limit = _unsigned(max_per_operation, "max_per_operation")
+    count = lib.zchem_enumerate(data, len(data), 0 if molblock else 1, limit, ctypes.byref(out))
+    return _take_mols(out, count)
+
+
+def extract_template(reaction_smiles: str) -> str:
+    """The retro template of an atom-mapped reaction SMILES (rdchiral's
+    `extract_from_reaction`), `products>>reactants`. Raises `ZchemError`
+    when the reaction gives none (no mapped atom changes, a molecule does
+    not read)."""
+    data = reaction_smiles.encode()
+    return take_string(lib.zchem_reaction_template(data, len(data)))
+
+
+def retro_run(template: str, smiles: str) -> list[str]:
+    """Applies a retro template to a molecule (rdchiral's `rdchiralRunText`):
+    the precursor sets as SMILES; empty when the template does not apply."""
+    t = template.encode()
+    m = smiles.encode()
+    return _lines(take_string(lib.zchem_retro_run(t, len(t), m, len(m))))
 
 
 def rgroup_decompose(

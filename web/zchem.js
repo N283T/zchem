@@ -849,6 +849,46 @@ export class Mol {
     return rmsOrThrow(api().zchem_mol_align(this._h(), reference._h(), heavyAtomsOnly ? 1 : 0));
   }
 
+  /** RASCAL's maximum common edge substructure with `other` (RDKit's rdRascalMCES.FindMCES, the best result). */
+  rascalMces(other, options = {}) {
+    const o = blob({
+      similarity_threshold: options.similarityThreshold,
+      ring_matches_ring_only: options.ringMatchesRingOnly,
+      complete_smallest_rings: options.completeSmallestRings,
+      exact_connections_match: options.exactConnectionsMatch,
+      single_largest_frag: options.singleLargestFrag,
+      ignore_bond_orders: options.ignoreBondOrders,
+      partial_aromatic_rings: options.completeAromaticRings === false,
+      match_atom_aromaticity: options.ignoreAtomAromaticity === false,
+      canonical_order: options.canonicalOrder,
+      max_steps: options.maxSteps === undefined ? undefined : String(options.maxSteps),
+    });
+    const raw = withBytes(o, (p, n) => resultJson(api().zchem_rascal_mces(this._h(), other._h(), p, n)));
+    return { smarts: raw.smarts, similarity: raw.similarity, numBonds: raw.num_bonds, numAtoms: raw.num_atoms, timedOut: raw.timed_out };
+  }
+
+  /** Fraggle similarity of this molecule to `query` and the part of the query that gave it (or null). */
+  fraggleSimilarity(query, { tverskyThreshold = 0.8 } = {}) {
+    return resultJson(api().zchem_fraggle_similarity(query._h(), this._h(), tverskyThreshold));
+  }
+
+  /** The scaffold tree: `{ smiles, numRings, rule }` from the Murcko scaffold down to one ring. */
+  scaffoldTree({ rule7 = false } = {}) {
+    return resultJson(api().zchem_mol_scaffold_tree(this._h(), rule7 ? 1 : 0)).map((l) => ({ smiles: l.smiles, numRings: l.num_rings, rule: l.rule }));
+  }
+
+  /** A copy with groups replaced by labelled dummy atoms (RDKit's CondenseMolAbbreviations). */
+  abbreviate({ linkers = false, maxCoverage = 0.4 } = {}) {
+    const copy = this.copy();
+    try {
+      check(api().zchem_mol_abbreviate(copy._h(), linkers ? 1 : 0, maxCoverage));
+    } catch (error) {
+      copy.free();
+      throw error;
+    }
+    return copy;
+  }
+
   /** RDKit's Descriptors3D of the coordinates, by name (PMI1, NPR1, RadiusOfGyration, ...). */
   descriptors3d({ useAtomicMasses = true } = {}) {
     return resultJson(api().zchem_mol_descriptors3d(this._h(), useAtomicMasses ? 0 : 1));
@@ -1276,6 +1316,49 @@ function packFingerprints(fingerprints) {
  * 1 - Tanimoto): the first from a Mersenne Twister seeded with `seed`, each
  * next the one farthest from the picks so far (full build).
  */
+/** The scaffold network of molecules (RDKit's CreateScaffoldNetwork; the options are ScaffoldNetworkParams). */
+export function scaffoldNetwork(mols, options = {}) {
+  const brics = options.brics === true;
+  if (brics && options.keepOnlyFirstFragment === true) throw new ZchemError("the BRICS network keeps both fragments");
+  const keepAll = options.keepOnlyFirstFragment === undefined ? brics : !options.keepOnlyFirstFragment;
+  const flags =
+    (options.includeGenericScaffolds === false ? 1 : 0) |
+    (options.includeGenericBondScaffolds ? 2 : 0) |
+    (options.includeScaffoldsWithoutAttachments === false ? 4 : 0) |
+    (options.includeScaffoldsWithAttachments === false ? 8 : 0) |
+    (keepAll ? 16 : 0) |
+    (options.pruneBeforeFragmenting === false ? 32 : 0) |
+    (options.flattenIsotopes === false ? 64 : 0) |
+    (options.flattenChirality === false ? 128 : 0) |
+    (options.flattenKeepLargest === false ? 256 : 0) |
+    (brics ? 512 : 0);
+  const raw = withHandles(Array.from(mols), (ptr, n) => resultJson(api().zchem_scaffold_network(ptr, n, flags)));
+  return { nodes: raw.nodes, counts: raw.counts, molCounts: raw.mol_counts, edges: raw.edges };
+}
+
+const MOLZIP_LABELS = { atomMap: 0, isotope: 1, fragmentOnBonds: 2 };
+
+/** Joins molecules at dummy atoms with the same label (RDKit's molzip). */
+export function molzip(mols, { label = "atomMap" } = {}) {
+  if (!(label in MOLZIP_LABELS)) throw new ZchemError(`unknown label '${label}': atomMap, isotope or fragmentOnBonds`);
+  return new Mol(withHandles(Array.from(mols), (ptr, n) => api().zchem_molzip(ptr, n, MOLZIP_LABELS[label])));
+}
+
+/** The molecules a CXSMILES (or with `molblock` a Molfile) with position variation, link nodes or repeat units stands for. */
+export function enumerateMolecules(text, { molblock = false, maxPerOperation = 1000 } = {}) {
+  return withBytes(text, (p, n) => molsFromResult(api().zchem_enumerate(p, n, molblock ? 0 : 1, maxPerOperation)));
+}
+
+/** The retro template of an atom-mapped reaction SMILES (rdchiral's extract_from_reaction). */
+export function extractTemplate(reactionSmiles) {
+  return withBytes(reactionSmiles, (p, n) => resultText(api().zchem_reaction_template(p, n)));
+}
+
+/** Applies a retro template to a SMILES (rdchiral's rdchiralRunText): the precursor sets. */
+export function retroRun(template, smiles) {
+  return withBytes(template, (tp, tn) => withBytes(smiles, (sp, sn) => resultJson(api().zchem_retro_run(tp, tn, sp, sn))));
+}
+
 /** RDKit's GetUSRScore of two USR or USRCAT descriptors; `weights` has one entry per block of 12. */
 export function usrScore(a, b, { weights } = {}) {
   if (a.length !== b.length || a.length % 12 !== 0) throw new ZchemError("USR descriptors need the same length, a multiple of 12");

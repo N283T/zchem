@@ -384,6 +384,16 @@ export class Mol {
   /** Moves this molecule onto `reference` as `bestRms` maps it; returns the RMSD. */
   alignTo(reference: Mol, options?: { heavyAtomsOnly?: boolean }): number;
 
+  // Similarity by common parts, scaffold trees, abbreviations (full build).
+  /** RASCAL's maximum common edge substructure with `other` (RDKit's rdRascalMCES.FindMCES, the best result). */
+  rascalMces(other: Mol, options?: RascalOptions): RascalResult;
+  /** Fraggle similarity of this molecule to `query` (RDKit's GetFraggleSimilarity) and the part of the query that gave it. */
+  fraggleSimilarity(query: Mol, options?: { tverskyThreshold?: number }): { similarity: number; fragment: string | null };
+  /** The scaffold tree (Schuffenhauer's rules as ScaffoldGraph applies them), from the Murcko scaffold down to one ring. */
+  scaffoldTree(options?: { rule7?: boolean }): ScaffoldLevel[];
+  /** A copy with groups replaced by labelled dummy atoms (RDKit's CondenseMolAbbreviations); CXSMILES carries the labels. */
+  abbreviate(options?: { linkers?: boolean; maxCoverage?: number }): Mol;
+
   // 3D descriptors, surfaces, shape and conformer comparison (full build).
   /** RDKit's Descriptors3D of the coordinates, by name (PMI1, NPR1, RadiusOfGyration, ...). */
   descriptors3d(options?: { useAtomicMasses?: boolean }): Record<string, number>;
@@ -582,6 +592,74 @@ export function rgroupDecompose(
 ): RGroupDecomposition;
 
 /** Indices of `count` diverse fingerprints (RDKit's MaxMinPicker on 1 - Tanimoto); full build. */
+/** RDKit's RascalOptions, as far as they are wrapped. */
+export interface RascalOptions {
+  similarityThreshold?: number;
+  ringMatchesRingOnly?: boolean;
+  completeSmallestRings?: boolean;
+  exactConnectionsMatch?: boolean;
+  singleLargestFrag?: boolean;
+  ignoreBondOrders?: boolean;
+  completeAromaticRings?: boolean;
+  ignoreAtomAromaticity?: boolean;
+  /** The result does not depend on the order the atoms were written in. */
+  canonicalOrder?: boolean;
+  /** Ends a long search early (0: no limit). */
+  maxSteps?: number | bigint;
+}
+
+export interface RascalResult {
+  /** Empty when the molecules are less similar than the threshold or share nothing. */
+  smarts: string;
+  /** Johnson similarity. */
+  similarity: number;
+  numBonds: number;
+  numAtoms: number;
+  timedOut: boolean;
+}
+
+export interface ScaffoldLevel {
+  smiles: string;
+  numRings: number;
+  /** The rule that chose this level, by ScaffoldGraph's name; `none` for the first. */
+  rule: string;
+}
+
+export interface ScaffoldNetworkOptions {
+  includeGenericScaffolds?: boolean;
+  includeGenericBondScaffolds?: boolean;
+  includeScaffoldsWithoutAttachments?: boolean;
+  includeScaffoldsWithAttachments?: boolean;
+  keepOnlyFirstFragment?: boolean;
+  pruneBeforeFragmenting?: boolean;
+  flattenIsotopes?: boolean;
+  flattenChirality?: boolean;
+  flattenKeepLargest?: boolean;
+  /** The BRICS bond breakers, both fragments kept (getBRICSNetworkParams). */
+  brics?: boolean;
+}
+
+export interface ScaffoldNetwork {
+  nodes: string[];
+  /** How often each node was reached. */
+  counts: number[];
+  /** From how many molecules each node was reached. */
+  molCounts: number[];
+  /** [from, to, type]: Fragment, Generic, GenericBond, RemoveAttachment or Initialize. */
+  edges: [number, number, string][];
+}
+
+/** The scaffold network of molecules (RDKit's CreateScaffoldNetwork); full build. */
+export function scaffoldNetwork(mols: Iterable<Mol>, options?: ScaffoldNetworkOptions): ScaffoldNetwork;
+/** Joins molecules at dummy atoms with the same label (RDKit's molzip); full build. */
+export function molzip(mols: Iterable<Mol>, options?: { label?: "atomMap" | "isotope" | "fragmentOnBonds" }): Mol;
+/** The molecules a CXSMILES (or a Molfile) with position variation, link nodes or repeat units stands for; full build. */
+export function enumerateMolecules(text: string, options?: { molblock?: boolean; maxPerOperation?: number }): Mol[];
+/** The retro template of an atom-mapped reaction SMILES (rdchiral's extract_from_reaction); full build. */
+export function extractTemplate(reactionSmiles: string): string;
+/** Applies a retro template to a SMILES (rdchiral's rdchiralRunText): the precursor sets; full build. */
+export function retroRun(template: string, smiles: string): string[];
+
 export const DescriptorVector: {
   readonly AUTOCORR2D: 0;
   readonly AUTOCORR3D: 1;

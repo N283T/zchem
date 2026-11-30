@@ -216,6 +216,21 @@ def _load() -> ctypes.CDLL:
         "zchem_shape_distance": (c_int, [c_void_p, c_void_p, c_int, c_int, c_double, c_double, POINTER(c_double)]),
         "zchem_mol_tfd": (c_int, [c_void_p, c_void_p, c_int, POINTER(c_double)]),
         "zchem_mol_o3a": (c_int, [c_void_p, c_void_p, c_int, POINTER(c_double), POINTER(c_double)]),
+        "zchem_rascal_mces": (
+            c_void_p,
+            [c_void_p, c_void_p, c_int, c_double, c_uint64, POINTER(c_double), POINTER(c_int)],
+        ),
+        "zchem_fraggle_similarity": (c_int, [c_void_p, c_void_p, c_double, POINTER(c_double), POINTER(c_void_p)]),
+        "zchem_mol_scaffold_tree": (c_void_p, [c_void_p, c_int]),
+        "zchem_scaffold_network": (
+            c_long,
+            [POINTER(c_void_p), c_size_t, c_int, POINTER(c_void_p), POINTER(c_void_p)],
+        ),
+        "zchem_molzip": (c_void_p, [POINTER(c_void_p), c_size_t, c_int]),
+        "zchem_enumerate": (c_long, [c_char_p, c_size_t, c_int, c_uint32, POINTER(POINTER(c_void_p))]),
+        "zchem_mol_abbreviate": (c_int, [c_void_p, c_int, c_double]),
+        "zchem_reaction_template": (c_void_p, [c_char_p, c_size_t]),
+        "zchem_retro_run": (c_void_p, [c_char_p, c_size_t, c_char_p, c_size_t]),
     }
     for name, (restype, argtypes) in signatures.items():
         function = getattr(lib, name)

@@ -466,6 +466,85 @@ def test_shape_and_conformer_comparison() -> None:
         flat.o3a_align_to(a)
 
 
+def test_rascal_fraggle_and_scaffolds() -> None:
+    amine = Mol.from_smiles("c1ccccc1CCN")
+    alcohol = Mol.from_smiles("c1ccccc1CCO")
+    found = amine.rascal_mces(alcohol, canonical_order=True)
+    assert (found.num_bonds, found.num_atoms, found.timed_out) == (8, 8, False)
+    assert found.similarity == pytest.approx(256 / 324)
+    assert found.query is not None
+    assert amine.has_substruct_match(found.query) and alcohol.has_substruct_match(found.query)
+    nothing = amine.rascal_mces(alcohol, similarity_threshold=0.95)
+    assert nothing.smarts == "" and nothing.num_bonds == 0 and nothing.query is None
+    assert amine.rascal_mces(alcohol, exact_connections_match=True, single_largest_frag=True).num_bonds <= 8
+
+    similarity, part = alcohol.fraggle_similarity(amine)
+    assert 0.5 < similarity <= 1 and part is not None and "*" in part
+    assert amine.fraggle_similarity(amine)[0] == pytest.approx(1.0)
+    assert Mol.from_smiles("CCCCCCCC").fraggle_similarity(amine)[0] < 0.2
+    assert amine.fraggle_similarity(Mol.from_smiles("C")) == (0.0, None)
+
+    indole = Mol.from_smiles("c1ccc2[nH]ccc2c1CCc1ccccc1")
+    tree = indole.scaffold_tree()
+    assert [(level.smiles, level.num_rings) for level in tree] == [
+        ("c1cc2c(cccc2[nH]1)CCc1ccccc1", 3),
+        ("c1cc2ccccc2[nH]1", 2),
+        ("c1cc[nH]c1", 1),
+    ]
+    assert tree[0].rule == "none" and tree[1].rule == "original rule 03"
+    assert Mol.from_smiles("CCO").scaffold_tree(rule7=True) == []
+
+    network = zchem.scaffold_network([indole, amine])
+    assert len(network.nodes) == len(network.counts) == len(network.mol_counts) > 4
+    assert "c1ccccc1" in network.nodes and network.mol_counts[network.nodes.index("c1ccccc1")] == 2
+    kinds = {kind for _, _, kind in network.edges}
+    assert {"Fragment", "Generic"} <= kinds
+    assert all(0 <= a < len(network.nodes) and 0 <= b < len(network.nodes) for a, b, _ in network.edges)
+    plain = zchem.scaffold_network([indole, amine], include_generic_scaffolds=False)
+    assert len(plain.nodes) < len(network.nodes) and "Generic" not in {kind for _, _, kind in plain.edges}
+    assert zchem.scaffold_network([indole], brics=True).nodes
+    with pytest.raises(ZchemError, match="attachment"):
+        zchem.scaffold_network(
+            [indole], include_scaffolds_with_attachments=False, include_scaffolds_without_attachments=False
+        )
+
+
+def test_building_and_templates() -> None:
+    joined = zchem.molzip(Mol.from_smiles("[*:1]CC"), Mol.from_smiles("[*:1]c1ccccc1"))
+    assert joined.to_smiles() == "CCc1ccccc1"
+    assert zchem.molzip(Mol.from_smiles("C[1*].[1*]O"), label="isotope").to_smiles() == "CO"
+    with pytest.raises(ZchemError, match="labels"):
+        zchem.molzip(Mol.from_smiles("[*:1]C.[*:1]N.[*:1]O"))
+    with pytest.raises(ValueError):
+        zchem.molzip(joined, label="colour")
+
+    made = zchem.enumerate_molecules("*C1CCCCC1.CO |m:0:7.8|")
+    assert [m.to_smiles() for m in made] == ["OCC1CCCCC1", "COC1CCCCC1"]
+    assert zchem.enumerate_molecules("CCO") == []
+    assert zchem.enumerate_molecules(Mol.from_smiles("CCO").to_molblock(), molblock=True) == []
+    with pytest.raises(ZchemError, match="SMILES"):
+        zchem.enumerate_molecules("C1CC")
+
+    fluorinated = Mol.from_smiles("OC1CCC(CC1)C(F)(F)F")
+    short = fluorinated.abbreviate()
+    assert short.num_atoms == 8 and fluorinated.num_atoms == 11
+    assert "$CF3;" in short.to_smiles(cx=True)
+    small = Mol.from_smiles("CC(F)(F)F")
+    assert small.abbreviate().num_atoms == 5 and small.abbreviate(max_coverage=1.0).num_atoms == 2
+    assert Mol.from_smiles("CCO").abbreviate(linkers=True).num_atoms == 3
+
+    template = zchem.extract_template("[CH3:1][C:2](=[O:3])[OH:4].[CH3:5][NH2:6]>>[CH3:1][C:2](=[O:3])[NH:6][CH3:5]")
+    assert template.startswith("[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[NH;D2;+0:6]-[C;D1;H3:5]>>")
+    assert zchem.retro_run(template, "CNC(C)=O") == ["CC(=O)O.CN"]
+    assert zchem.retro_run(template, "CCCC") == []
+    with pytest.raises(ZchemError, match="no template"):
+        zchem.extract_template("[CH3:1][OH:2]>>[CH3:1][OH:2]")
+    with pytest.raises(ZchemError, match="reaction SMILES"):
+        zchem.extract_template("CCO")
+    with pytest.raises(ZchemError, match="template"):
+        zchem.retro_run("CC", "CCO")
+
+
 def test_names_and_data_fields() -> None:
     mol = Mol.from_smiles("CCO")
     assert mol.name == "" and mol.props == {}

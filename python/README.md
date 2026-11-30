@@ -93,6 +93,18 @@ score, rmsd = probe.o3a_align_to(conformer)  # Open3DAlign; crippen=True for Get
 ```
 
 ```python
+mol.rascal_mces(other).smarts  # rdRascalMCES.FindMCES; also .similarity, .num_bonds
+mol.fraggle_similarity(query)  # (similarity, part of the query)
+mol.scaffold_tree()  # [ScaffoldLevel(smiles, num_rings, rule), ...]
+zchem.scaffold_network(mols).nodes  # CreateScaffoldNetwork; also .edges, .counts
+zchem.molzip(zchem.Mol.from_smiles("[*:1]CC"), zchem.Mol.from_smiles("[*:1]O"))  # CCO
+zchem.enumerate_molecules("*C1CCCCC1.CO |m:0:7.8|")  # MolEnumerator
+mol.abbreviate().to_smiles(cx=True)  # CondenseMolAbbreviations: '*C1CCC(O)CC1 |$CF3;;;;;;;$|'
+template = zchem.extract_template(mapped_reaction_smiles)  # rdchiral
+zchem.retro_run(template, "CNC(C)=O")  # ['CC(=O)O.CN']
+```
+
+```python
 mol.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2)  # rdMolHash
 mol.registration_hash(zchem.RegHashScheme.STEREO_INSENSITIVE_LAYERS)
 mol.registration_layers()  # {'canonical_smiles': ..., ...}

@@ -895,6 +895,139 @@ static void test_3d(void) {
     zchem_mol_free(flat);
 }
 
+static void test_scaffolds_and_building(void) {
+    zchem_mol *amine = mol("c1ccccc1CCN");
+    zchem_mol *alcohol = mol("c1ccccc1CCO");
+    double mces[3] = {-1, -1, -1};
+    int timed_out = -1;
+    char *smarts = zchem_rascal_mces(amine, alcohol, ZCHEM_RASCAL_CANONICAL_ORDER, 0.7, 0, mces, &timed_out);
+    CHECK(smarts && strlen(smarts) > 0 && mces[1] == 8 && mces[2] == 8 && timed_out == 0);
+    /* Johnson: (8 + 8)^2 / ((9 + 9) * (9 + 9)). */
+    CHECK(fabs(mces[0] - 256.0 / 324.0) < 1e-12);
+    zchem_query *common = zchem_query_from_smarts(smarts, strlen(smarts));
+    CHECK(common && zchem_has_substruct_match(amine, common, 0) == 1 && zchem_has_substruct_match(alcohol, common, 0) == 1);
+    zchem_query_free(common);
+    zchem_free(smarts);
+    smarts = zchem_rascal_mces(amine, alcohol, 0, 0.95, 0, mces, NULL);
+    CHECK(smarts && strlen(smarts) == 0 && mces[1] == 0);
+    zchem_free(smarts);
+
+    double fraggle = -1;
+    char *part = NULL;
+    CHECK(zchem_fraggle_similarity(amine, alcohol, -1, &fraggle, &part) == 0 && fraggle > 0.5 && fraggle <= 1);
+    CHECK(part && strchr(part, '*'));
+    zchem_free(part);
+    CHECK(zchem_fraggle_similarity(amine, amine, 0.8, &fraggle, NULL) == 0 && fabs(fraggle - 1) < 1e-12);
+
+    zchem_mol *indole = mol("c1ccc2[nH]ccc2c1CCc1ccccc1");
+    char *tree = zchem_mol_scaffold_tree(indole, 0);
+    CHECK(tree && strcmp(tree, "c1cc2c(cccc2[nH]1)CCc1ccccc1\t3\tnone\n"
+                               "c1cc2ccccc2[nH]1\t2\toriginal rule 03\n"
+                               "c1cc[nH]c1\t1\toriginal rule 08") == 0);
+    zchem_free(tree);
+    zchem_mol *chain = mol("CCO");
+    tree = zchem_mol_scaffold_tree(chain, ZCHEM_SCAFFOLD_TREE_RULE7);
+    CHECK(tree && strlen(tree) == 0);
+    zchem_free(tree);
+
+    zchem_mol *inputs[2] = {indole, amine};
+    char *nodes = NULL, *edges = NULL;
+    long n_nodes = zchem_scaffold_network(inputs, 2, 0, &nodes, &edges);
+    CHECK(n_nodes > 4 && nodes && edges && strstr(nodes, "c1ccccc1\t") && strstr(edges, "\tFragment"));
+    CHECK(strstr(edges, "\tGeneric") && strstr(nodes, "*"));
+    zchem_free(nodes);
+    zchem_free(edges);
+    long fewer = zchem_scaffold_network(inputs, 2, ZCHEM_NETWORK_NO_GENERIC | ZCHEM_NETWORK_NO_WITH_ATTACHMENTS, &nodes, &edges);
+    CHECK(fewer > 0 && fewer < n_nodes && !strstr(edges, "Generic"));
+    zchem_free(nodes);
+    zchem_free(edges);
+    CHECK(zchem_scaffold_network(inputs, 2, ZCHEM_NETWORK_NO_WITHOUT_ATTACHMENTS | ZCHEM_NETWORK_NO_WITH_ATTACHMENTS, &nodes, &edges) == -1);
+    CHECK(nodes == NULL && edges == NULL && strstr(zchem_last_error(), "attachment"));
+    CHECK(zchem_scaffold_network(inputs, 2, ZCHEM_NETWORK_BRICS, &nodes, &edges) > 0);
+    zchem_free(nodes);
+    zchem_free(edges);
+
+    zchem_mol *left = mol("[*:1]CC"), *right = mol("[*:1]c1ccccc1"), *both = mol("C[1*].[1*]O");
+    zchem_mol *parts[2] = {left, right}, *one[1] = {both};
+    zchem_mol *joined = zchem_molzip(parts, 2, ZCHEM_MOLZIP_ATOM_MAP);
+    char *smi = joined ? zchem_mol_to_smiles(joined, ZCHEM_SMILES_DEFAULT) : NULL;
+    CHECK(smi && strcmp(smi, "CCc1ccccc1") == 0);
+    zchem_free(smi);
+    zchem_mol_free(joined);
+    joined = zchem_molzip(one, 1, ZCHEM_MOLZIP_ISOTOPE);
+    smi = joined ? zchem_mol_to_smiles(joined, ZCHEM_SMILES_DEFAULT) : NULL;
+    CHECK(smi && strcmp(smi, "CO") == 0);
+    zchem_free(smi);
+    zchem_mol_free(joined);
+    zchem_mol *thrice = mol("[*:1]C.[*:1]N.[*:1]O");
+    zchem_mol *three[1] = {thrice};
+    CHECK(zchem_molzip(three, 1, ZCHEM_MOLZIP_ATOM_MAP) == NULL && strstr(zchem_last_error(), "labels"));
+    zchem_mol_free(thrice);
+    CHECK(zchem_molzip(parts, 2, 7) == NULL);
+
+    const char *variable = "*C1CCCCC1.CO |m:0:7.8|";
+    zchem_mol **made = NULL;
+    long n_made = zchem_enumerate(variable, strlen(variable), ZCHEM_ENUMERATE_CXSMILES, 0, &made);
+    CHECK(n_made == 2 && made);
+    if (n_made == 2) {
+        char *first = zchem_mol_to_smiles(made[0], ZCHEM_SMILES_DEFAULT);
+        char *second = zchem_mol_to_smiles(made[1], ZCHEM_SMILES_DEFAULT);
+        CHECK(first && second && strcmp(first, "OCC1CCCCC1") == 0 && strcmp(second, "COC1CCCCC1") == 0);
+        zchem_free(first);
+        zchem_free(second);
+    }
+    for (long i = 0; i < n_made; i++) zchem_mol_free(made[i]);
+    zchem_free(made);
+    CHECK(zchem_enumerate("C1CC", 4, ZCHEM_ENUMERATE_CXSMILES, 0, &made) == -1 && made == NULL);
+    CHECK(zchem_enumerate("CCO", 3, 5, 0, &made) == -1);
+    zchem_mol *plain = mol("CCO");
+    char *block = zchem_mol_to_molblock(plain, 0);
+    /* Nothing to enumerate gives no molecule, as RDKit's empty bundle. */
+    CHECK(block && zchem_enumerate(block, strlen(block), ZCHEM_ENUMERATE_MOLBLOCK, 0, &made) == 0);
+    zchem_free(made);
+    zchem_free(block);
+
+    zchem_mol *fluorinated = mol("OC1CCC(CC1)C(F)(F)F");
+    CHECK(zchem_mol_abbreviate(fluorinated, 0, -1) == 0 && zchem_mol_num_atoms(fluorinated) == 8);
+    smi = zchem_mol_to_smiles(fluorinated, ZCHEM_SMILES_CX);
+    CHECK(smi && strstr(smi, "$CF3;") && smi[0] == '*');
+    zchem_free(smi);
+    zchem_mol *small = mol("CC(F)(F)F");
+    CHECK(zchem_mol_abbreviate(small, 0, -1) == 0 && zchem_mol_num_atoms(small) == 5);
+    CHECK(zchem_mol_abbreviate(small, 0, 1.0) == 0 && zchem_mol_num_atoms(small) == 2);
+    CHECK(zchem_mol_abbreviate(chain, ZCHEM_ABBREVIATE_LINKERS, -1) == 0 && zchem_mol_num_atoms(chain) == 3);
+
+    const char *amidation = "[CH3:1][C:2](=[O:3])[OH:4].[CH3:5][NH2:6]>>[CH3:1][C:2](=[O:3])[NH:6][CH3:5]";
+    char *templ = zchem_reaction_template(amidation, strlen(amidation));
+    CHECK(templ && strcmp(templ, "[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[NH;D2;+0:6]-[C;D1;H3:5]>>"
+                                 "[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[OH;D1;+0:4].[C;D1;H3:5]-[NH2;D1;+0:6]") == 0);
+    if (templ) {
+        char *precursors = zchem_retro_run(templ, strlen(templ), "CNC(C)=O", 8);
+        CHECK(precursors && strcmp(precursors, "CC(=O)O.CN") == 0);
+        zchem_free(precursors);
+        precursors = zchem_retro_run(templ, strlen(templ), "CCCC", 4);
+        CHECK(precursors && strlen(precursors) == 0);
+        zchem_free(precursors);
+        CHECK(zchem_retro_run(templ, strlen(templ), "C1CC", 4) == NULL && strstr(zchem_last_error(), "SMILES"));
+    }
+    zchem_free(templ);
+    CHECK(zchem_retro_run("CC", 2, "CCO", 3) == NULL && strstr(zchem_last_error(), "template"));
+    CHECK(zchem_reaction_template("CCO", 3) == NULL && strstr(zchem_last_error(), "reaction SMILES"));
+    const char *unchanged = "[CH3:1][OH:2]>>[CH3:1][OH:2]";
+    CHECK(zchem_reaction_template(unchanged, strlen(unchanged)) == NULL && strstr(zchem_last_error(), "no template"));
+
+    zchem_mol_free(small);
+    zchem_mol_free(fluorinated);
+    zchem_mol_free(plain);
+    zchem_mol_free(both);
+    zchem_mol_free(right);
+    zchem_mol_free(left);
+    zchem_mol_free(chain);
+    zchem_mol_free(indole);
+    zchem_mol_free(alcohol);
+    zchem_mol_free(amine);
+}
+
 static void test_lenient(void) {
     const char *five = "CC(C)(C)(C)C";
     CHECK(zchem_mol_from_smiles_flags(five, strlen(five), 0) == NULL && strstr(zchem_last_error(), "valence"));
@@ -987,6 +1120,7 @@ int main(void) {
     test_encodings();
     test_rgroups_and_mmpa();
     test_3d();
+    test_scaffolds_and_building();
     test_lenient();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;
