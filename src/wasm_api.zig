@@ -3187,3 +3187,311 @@ export fn zchem_mol_o3a(probe: *Mol, ref: *Mol, flags: u32) i32 {
     jsonFields(&.{ "score", "rmsd" }, &.{ found.score, rmsd }) catch return failOom();
     return done();
 }
+
+// ---------------------------------------------------------------------------
+// RASCAL, Fraggle, scaffold trees and networks, molzip, enumeration,
+// abbreviations, reaction templates (full profile).
+
+/// RASCAL's MCES of two molecules as JSON: smarts, similarity, num_bonds,
+/// num_atoms, timed_out. Options are the field names of `rascal.Options`
+/// this reads below.
+export fn zchem_rascal_mces(a: *Mol, b: *Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("RASCAL");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    const options: zchem.rascal.Options = .{
+        .similarity_threshold = o.float("similarity_threshold") orelse 0.7,
+        .ring_matches_ring_only = o.flag("ring_matches_ring_only"),
+        .complete_smallest_rings = o.flag("complete_smallest_rings"),
+        .exact_connections_match = o.flag("exact_connections_match"),
+        .single_largest_frag = o.flag("single_largest_frag"),
+        .ignore_bond_orders = o.flag("ignore_bond_orders"),
+        .complete_aromatic_rings = !o.flag("partial_aromatic_rings"),
+        .ignore_atom_aromaticity = !o.flag("match_atom_aromaticity"),
+        .canonical_order = o.flag("canonical_order"),
+        .max_steps = o.int(u64, "max_steps") orelse 0,
+    };
+    if (bad_option) return -1;
+    var found = zchem.rascal.findMces(gpa, a, b, options) catch return failOom();
+    defer found.deinit();
+    const best: zchem.rascal.Result = if (found.items.len > 0) found.items[0] else .{};
+    writeMces(&best) catch return failOom();
+    return done();
+}
+
+fn writeMces(best: *const zchem.rascal.Result) Allocator.Error!void {
+    try put("{\"smarts\":");
+    try jsonString(best.smarts);
+    try put(",\"similarity\":");
+    try jsonNumber(best.similarity);
+    try print(",\"num_bonds\":{d},\"num_atoms\":{d},\"timed_out\":{}}}", .{ best.bond_matches.len, best.atom_matches.len, best.timed_out });
+}
+
+/// Fraggle similarity of `handle` to `query` as JSON: similarity, fragment
+/// (null when the similarity is 0).
+export fn zchem_fraggle_similarity(query: *Mol, handle: *Mol, tversky_threshold: f64) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("Fraggle");
+        return -1;
+    }
+    var found = zchem.fraggle.similarity(gpa, query, handle, .{ .tversky_threshold = tversky_threshold }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.UnreadableFragment => setError("Fraggle: a fragment of the query cannot be read back", .{}),
+        }
+        return -1;
+    };
+    defer found.deinit(gpa);
+    writeFraggle(&found) catch return failOom();
+    return done();
+}
+
+fn writeFraggle(found: *const zchem.fraggle.Result) Allocator.Error!void {
+    try put("{\"similarity\":");
+    try jsonNumber(found.similarity);
+    try put(",\"fragment\":");
+    if (found.fragment) |f| try jsonString(f) else try put("null");
+    try put("}");
+}
+
+/// The scaffold tree as a JSON array of {smiles, num_rings, rule}. Flag 1
+/// applies the paper's rule 7.
+export fn zchem_mol_scaffold_tree(handle: *Mol, flags: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("scaffold trees");
+        return -1;
+    }
+    const chain = zchem.scaffold_tree.treeWith(gpa, handle, .{ .rule7 = flags & 1 != 0 }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("scaffold tree: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer zchem.scaffold_tree.freeScaffolds(gpa, chain);
+    writeTree(chain) catch return failOom();
+    return done();
+}
+
+fn writeTree(chain: []const zchem.scaffold_tree.Scaffold) Allocator.Error!void {
+    try put("[");
+    for (chain, 0..) |s, i| {
+        if (i > 0) try put(",");
+        try put("{\"smiles\":");
+        try jsonString(s.smiles);
+        try print(",\"num_rings\":{d},\"rule\":", .{s.n_rings});
+        try jsonString(s.rule.name());
+        try put("}");
+    }
+    try put("]");
+}
+
+/// The scaffold network of the molecules as JSON: nodes, counts,
+/// mol_counts, edges ([from, to, type]). The flags are those of the C
+/// interface (`ZCHEM_NETWORK_*`).
+export fn zchem_scaffold_network(mols: [*]const u32, n: usize, flags: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("scaffold networks");
+        return -1;
+    }
+    var params: zchem.scaffold_network.Params = if (flags & 512 != 0) .brics() else .{};
+    params.include_generic_scaffolds = flags & 1 == 0;
+    params.include_generic_bond_scaffolds = flags & 2 != 0;
+    params.include_scaffolds_without_attachments = flags & 4 == 0;
+    params.include_scaffolds_with_attachments = flags & 8 == 0;
+    if (flags & 16 != 0) params.keep_only_first_fragment = false;
+    params.prune_before_fragmenting = flags & 32 == 0;
+    params.flatten_isotopes = flags & 64 == 0;
+    params.flatten_chirality = flags & 128 == 0;
+    params.flatten_keep_largest = flags & 256 == 0;
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const list = handleList(arena, mols, n) catch return failOom();
+    const inputs = arena.alloc(zchem.scaffold_network.Generator.Input, n) catch return failOom();
+    for (list, inputs) |m, *slot| slot.* = .{ .mol = m };
+    var generator = zchem.scaffold_network.Generator.init(gpa, params) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("scaffold network: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer generator.deinit();
+    var net = generator.create(gpa, inputs) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.NothingIncluded => setError("scaffold network: scaffolds with or without attachment points must be included", .{}),
+            else => setError("scaffold network: {s}", .{@errorName(err)}),
+        }
+        return -1;
+    };
+    defer net.deinit();
+    writeNetwork(&net) catch return failOom();
+    return done();
+}
+
+fn writeNetwork(net: *const zchem.scaffold_network.Network) Allocator.Error!void {
+    try put("{\"nodes\":");
+    try jsonStringList(@ptrCast(net.nodes.items));
+    try put(",\"counts\":[");
+    for (net.counts.items, 0..) |c, i| try print("{s}{d}", .{ if (i > 0) "," else "", c });
+    try put("],\"mol_counts\":[");
+    for (0..net.nodes.items.len) |i| try print("{s}{d}", .{ if (i > 0) "," else "", net.molCount(i) });
+    try put("],\"edges\":[");
+    for (net.edges.items, 0..) |e, i| try print("{s}[{d},{d},\"{s}\"]", .{ if (i > 0) "," else "", e.begin, e.end, e.type.name() });
+    try put("]}");
+}
+
+/// Joins molecules at dummy atoms with the same label: 0 atom maps, 1
+/// isotopes, 2 the labels of `FragmentOnBonds`.
+export fn zchem_molzip(mols: [*]const u32, n: usize, label: u32) ?*Mol {
+    clearError();
+    if (!full) {
+        unavailable("molzip");
+        return null;
+    }
+    const which: zchem.molzip.Label = switch (label) {
+        0 => .atom_map,
+        1 => .isotope,
+        2 => .fragment_on_bonds,
+        else => {
+            setError("unknown molzip label {d}", .{label});
+            return null;
+        },
+    };
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const list = handleList(arena_state.allocator(), mols, n) catch {
+        oom();
+        return null;
+    };
+    const zipped = zchem.molzip.zip(gpa, @ptrCast(list), .{ .label = which, .real_atom_labels = true }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidLabels => setError("molzip: the labels do not pair up (each needs two atoms with one neighbour)", .{}),
+            error.DuplicateBond => setError("molzip: the atoms to join are bonded already", .{}),
+        }
+        return null;
+    };
+    return wrapMol(zipped);
+}
+
+/// The molecules a Molfile (format 0) or CXSMILES line (format 1) with
+/// position variation, link nodes or repeat units stands for; the handles
+/// are in the result as for `zchem_mol_fragments`.
+export fn zchem_enumerate(text: [*]const u8, len: usize, format: u32, max_per_operation: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("enumeration");
+        return -1;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var raw = switch (format) {
+        0 => blk: {
+            var diag: zchem.molfile.Diagnostic = .{};
+            break :blk zchem.molfile.parseRaw(arena, text[0..len], &diag) catch |err| {
+                if (err == error.OutOfMemory) oom() else setError("invalid Molfile: {s}", .{if (diag.message.len != 0) diag.message else @errorName(err)});
+                return -1;
+            };
+        },
+        1 => blk: {
+            var diag: zchem.Diagnostic = .{};
+            break :blk zchem.mol_enumerator.rawFromCxsmiles(arena, std.mem.trim(u8, text[0..len], " \t\r\n"), .{ .diagnostic = &diag }) catch |err| {
+                inputError(err, "SMILES", diag);
+                return -1;
+            };
+        },
+        else => {
+            setError("unknown input format {d}", .{format});
+            return -1;
+        },
+    };
+    var ediag: zchem.mol_enumerator.Diagnostic = .{};
+    var found = zchem.mol_enumerator.enumerate(gpa, &raw, .{ .max_per_operation = if (max_per_operation == 0) 1000 else max_per_operation }, &ediag) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.CannotEnumerate => setError("cannot enumerate: {s}", .{ediag.message}),
+        }
+        return -1;
+    };
+    defer found.deinit();
+    return storeClones(found.mols);
+}
+
+var abbreviation_groups: ?zchem.abbreviations.Definitions = null;
+var abbreviation_linkers: ?zchem.abbreviations.Definitions = null;
+
+/// Replaces groups by labelled dummy atoms in place (flag 1: the linkers).
+export fn zchem_mol_abbreviate(handle: *Mol, flags: u32, max_coverage: f64) i32 {
+    clearError();
+    if (!full) {
+        unavailable("abbreviations");
+        return -1;
+    }
+    const slot = if (flags & 1 != 0) &abbreviation_linkers else &abbreviation_groups;
+    if (slot.* == null) {
+        slot.* = (if (flags & 1 != 0) zchem.abbreviations.defaultLinkers(gpa) else zchem.abbreviations.defaultAbbreviations(gpa)) catch return failOom();
+    }
+    zchem.abbreviations.condense(gpa, handle, slot.*.?.items, max_coverage) catch return failOom();
+    return 0;
+}
+
+var template_extractor: ?zchem.reaction_template.Extractor = null;
+
+/// The retro template of an atom-mapped reaction SMILES as text.
+export fn zchem_reaction_template(text: [*]const u8, len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("template extraction");
+        return -1;
+    }
+    if (template_extractor == null) template_extractor = zchem.reaction_template.Extractor.init(gpa) catch return failOom();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const outcome = template_extractor.?.extractReactionSmiles(arena_state.allocator(), text[0..len]) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.NotAReaction => setError("not a reaction SMILES (reactants>agents>products)", .{}),
+        }
+        return -1;
+    };
+    switch (outcome) {
+        .template => |t| return textResult(t.reaction_smarts),
+        .failure => |f| {
+            setError("no template: {s}", .{switch (f) {
+                .unreadable => "a molecule cannot be read",
+                .too_many_unmapped => "a product has more than five unmapped atoms",
+                .no_change => "no mapped atom changes",
+                .inconsistent_stereo => "the tetrahedral marks of a fragment are inconsistent",
+                .invalid => "the template is not a valid reaction",
+            }});
+            return -1;
+        },
+    }
+}
+
+/// Applies a retro template to a SMILES: a JSON array of precursor sets.
+export fn zchem_retro_run(template: [*]const u8, template_len: usize, smiles: [*]const u8, smiles_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("retro templates");
+        return -1;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const outcomes = zchem.reaction_retro.runText(arena_state.allocator(), template[0..template_len], smiles[0..smiles_len]) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidTemplate => setError("invalid template", .{}),
+            error.InvalidReactant => setError("invalid SMILES", .{}),
+            error.ReactantCountMismatch => setError("the template needs exactly one reactant template", .{}),
+        }
+        return -1;
+    };
+    jsonStringList(outcomes) catch return failOom();
+    return done();
+}

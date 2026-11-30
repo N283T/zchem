@@ -765,6 +765,104 @@ enum {
  * coordinates and their hydrogens as atoms. */
 int zchem_mol_o3a(zchem_mol *probe, zchem_mol *ref, int flags, double *score, double *rmsd);
 
+/* --- RASCAL, Fraggle, scaffold trees and networks --------------------------- */
+
+enum {
+    ZCHEM_RASCAL_RING_MATCHES_RING_ONLY = 1,
+    ZCHEM_RASCAL_COMPLETE_SMALLEST_RINGS = 2,
+    ZCHEM_RASCAL_EXACT_CONNECTIONS = 4,     /* atoms match atoms of the same degree */
+    ZCHEM_RASCAL_SINGLE_LARGEST_FRAG = 8,
+    ZCHEM_RASCAL_IGNORE_BOND_ORDERS = 16,
+    ZCHEM_RASCAL_PARTIAL_AROMATIC_RINGS = 32, /* completeAromaticRings off */
+    ZCHEM_RASCAL_MATCH_AROMATICITY = 64,    /* aromatic and aliphatic atoms differ */
+    ZCHEM_RASCAL_CANONICAL_ORDER = 128      /* the result does not depend on the atom order */
+};
+/* RASCAL's maximum common edge substructure of two molecules (RDKit's
+ * rdRascalMCES.FindMCES): the SMARTS of the best one (fragments separated by
+ * dots), "" when the molecules are less similar than threshold (RDKit's
+ * default 0.7) or share nothing. out (may be NULL) receives the Johnson
+ * similarity, the number of bonds and the number of atoms of the MCES;
+ * *timed_out (may be NULL) whether max_steps (0: no limit) ended the search
+ * early. NULL on error. */
+char *zchem_rascal_mces(zchem_mol *a, zchem_mol *b, int flags, double threshold, uint64_t max_steps, double out[3],
+                        int *timed_out);
+/* Fraggle similarity of mol to query (RDKit's GetFraggleSimilarity).
+ * *fragment (may be NULL) receives the part of the query that gave it, a
+ * malloc'ed SMILES, or NULL when the similarity is 0. A negative
+ * tversky_threshold takes RDKit's 0.8. 0 on success. */
+int zchem_fraggle_similarity(zchem_mol *query, zchem_mol *mol, double tversky_threshold, double *similarity,
+                             char **fragment);
+
+#define ZCHEM_SCAFFOLD_TREE_RULE7 1 /* apply the paper's rule 7 (ScaffoldGraph leaves it out) */
+/* The scaffold tree of a molecule (Schuffenhauer's rules as ScaffoldGraph
+ * applies them): a line per level, "SMILES<TAB>rings<TAB>rule", from the
+ * Murcko scaffold (without stereo) down to a single ring; the rule is the
+ * one that chose the level, by ScaffoldGraph's name ("original rule 03";
+ * "none" for the first). "" for a molecule without rings. */
+char *zchem_mol_scaffold_tree(zchem_mol *mol, int flags);
+
+enum {
+    ZCHEM_NETWORK_NO_GENERIC = 1,             /* includeGenericScaffolds off */
+    ZCHEM_NETWORK_GENERIC_BONDS = 2,          /* includeGenericBondScaffolds on */
+    ZCHEM_NETWORK_NO_WITHOUT_ATTACHMENTS = 4, /* includeScaffoldsWithoutAttachments off */
+    ZCHEM_NETWORK_NO_WITH_ATTACHMENTS = 8,    /* includeScaffoldsWithAttachments off */
+    ZCHEM_NETWORK_KEEP_ALL_FRAGMENTS = 16,    /* keepOnlyFirstFragment off */
+    ZCHEM_NETWORK_NO_PRUNING = 32,            /* pruneBeforeFragmenting off */
+    ZCHEM_NETWORK_KEEP_ISOTOPES = 64,         /* flattenIsotopes off */
+    ZCHEM_NETWORK_KEEP_CHIRALITY = 128,       /* flattenChirality off */
+    ZCHEM_NETWORK_KEEP_ALL_COMPONENTS = 256,  /* flattenKeepLargest off */
+    ZCHEM_NETWORK_BRICS = 512                 /* the BRICS bond breakers (getBRICSNetworkParams) */
+};
+/* The scaffold network of n molecules (RDKit's CreateScaffoldNetwork).
+ * *nodes receives a line per node, "SMILES<TAB>count<TAB>molecules" (how
+ * often the scaffold was reached and from how many molecules), *edges a line
+ * per edge, "from<TAB>to<TAB>type" with 0-based node numbers and RDKit's
+ * edge types (Fragment, Generic, GenericBond, RemoveAttachment,
+ * Initialize). Both are malloc'ed. Returns the number of nodes, or -1. */
+long zchem_scaffold_network(zchem_mol *const *mols, size_t n, int flags, char **nodes, char **edges);
+
+/* --- joining, enumeration and abbreviations --------------------------------- */
+
+enum {
+    ZCHEM_MOLZIP_ATOM_MAP = 0,          /* [*:1] */
+    ZCHEM_MOLZIP_ISOTOPE = 1,           /* [1*] */
+    ZCHEM_MOLZIP_FRAGMENT_ON_BONDS = 2  /* the labels FragmentOnBonds writes */
+};
+/* Joins molecules at dummy atoms with the same label (RDKit's molzip): the
+ * two dummies go and their neighbours are bonded. The n molecules together
+ * are the input, so one molecule with several fragments works as well. A
+ * label without a partner stays. */
+zchem_mol *zchem_molzip(zchem_mol *const *mols, size_t n, int label);
+
+enum { ZCHEM_ENUMERATE_MOLBLOCK = 0, ZCHEM_ENUMERATE_CXSMILES = 1 };
+/* The molecules a query structure with position variation, link nodes or
+ * repeat units stands for (RDKit's MolEnumerator.Enumerate), from a Molfile
+ * or a SMILES with a CXSMILES block ("*C1CCCCC1.CO |m:0:7.8|").
+ * max_per_operation 0 is RDKit's 1000. Returns their number with a
+ * malloc'ed array of handles in *out as for zchem_mol_fragments, or -1.
+ * A structure without such features gives none (0), as RDKit's empty
+ * bundle. */
+long zchem_enumerate(const char *text, size_t len, int format, uint32_t max_per_operation, zchem_mol ***out);
+
+#define ZCHEM_ABBREVIATE_LINKERS 1 /* RDKit's default linkers (PEG3, Hept, ...) instead of the groups */
+/* Replaces groups by labelled dummy atoms in place (RDKit's
+ * CondenseMolAbbreviations with its default abbreviations: CF3, Boc, ...);
+ * SMILES written with ZCHEM_SMILES_CX carries the labels. A group is
+ * replaced only while the replaced atoms stay at or below max_coverage of
+ * the molecule's atoms (negative: RDKit's 0.4). 0 on success. */
+int zchem_mol_abbreviate(zchem_mol *mol, int flags, double max_coverage);
+
+/* --- reaction templates ------------------------------------------------------ */
+
+/* The retro template of an atom-mapped reaction SMILES (rdchiral's
+ * extract_from_reaction), "products>>reactants". NULL when the reaction
+ * gives no template; zchem_last_error says why. */
+char *zchem_reaction_template(const char *reaction_smiles, size_t len);
+/* Applies a retro template to a molecule given as SMILES (rdchiral's
+ * rdchiralRunText): the precursor sets as SMILES, one per line; "" when the
+ * template does not apply. NULL on error. */
+char *zchem_retro_run(const char *template_smarts, size_t template_len, const char *smiles, size_t smiles_len);
+
 #ifdef __cplusplus
 }
 #endif

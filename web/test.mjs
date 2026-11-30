@@ -25,6 +25,11 @@ import {
   FilterSet,
   DescriptorVector,
   usrScore,
+  scaffoldNetwork,
+  molzip,
+  enumerateMolecules,
+  extractTemplate,
+  retroRun,
   findMcs,
   readSdf,
   writeSdf,
@@ -128,6 +133,8 @@ await test("every export of the module is one the wrapper (and these tests) use"
     "zchem_rgroup_decompose", "zchem_mol_mmpa", "zchem_max_min_pick", "zchem_butina_cluster",
     "zchem_mol_descriptors3d", "zchem_mol_descriptor_vector", "zchem_mol_coulomb_matrix", "zchem_mol_sasa", "zchem_mol_dclv",
     "zchem_mol_usr", "zchem_usr_score", "zchem_shape_distance", "zchem_mol_tfd", "zchem_mol_o3a",
+    "zchem_rascal_mces", "zchem_fraggle_similarity", "zchem_mol_scaffold_tree", "zchem_scaffold_network", "zchem_molzip",
+    "zchem_enumerate", "zchem_mol_abbreviate", "zchem_reaction_template", "zchem_retro_run",
   ].sort();
   assert.deepEqual(exported, wrapped);
 });
@@ -625,6 +632,68 @@ await test("3D descriptors, surfaces, shape and conformer comparison", () => {
   assert.ok(b.shapeTanimotoDistance(a) < distance);
   assert.ok(ring.o3aAlignTo(a, { crippen: true, reflect: true }).score > 0);
   assert.throws(() => flat.o3aAlignTo(a), /coordinates|MMFF/);
+});
+
+await test("RASCAL, Fraggle, scaffold trees and networks, building, templates", () => {
+  if (!full) return assert.throws(() => Mol.fromSmiles("C").scaffoldTree(), /not part of this build/);
+  const amine = own(Mol.fromSmiles("c1ccccc1CCN"));
+  const alcohol = own(Mol.fromSmiles("c1ccccc1CCO"));
+  const found = amine.rascalMces(alcohol, { canonicalOrder: true });
+  assert.ok(found.numBonds === 8 && found.numAtoms === 8 && !found.timedOut && Math.abs(found.similarity - 256 / 324) < 1e-12);
+  const common = own(Query.fromSmarts(found.smarts));
+  assert.ok(amine.hasSubstructMatch(common) && alcohol.hasSubstructMatch(common));
+  const nothing = amine.rascalMces(alcohol, { similarityThreshold: 0.95 });
+  assert.ok(nothing.smarts === "" && nothing.numBonds === 0);
+  assert.throws(() => amine.rascalMces(alcohol, { similarityThreshold: "x" }), /similarity_threshold/);
+  const fraggle = alcohol.fraggleSimilarity(amine);
+  assert.ok(fraggle.similarity > 0.5 && fraggle.similarity <= 1 && fraggle.fragment.includes("*"));
+  assert.deepEqual(amine.fraggleSimilarity(own(Mol.fromSmiles("C"))), { similarity: 0, fragment: null });
+
+  const indole = own(Mol.fromSmiles("c1ccc2[nH]ccc2c1CCc1ccccc1"));
+  assert.deepEqual(indole.scaffoldTree(), [
+    { smiles: "c1cc2c(cccc2[nH]1)CCc1ccccc1", numRings: 3, rule: "none" },
+    { smiles: "c1cc2ccccc2[nH]1", numRings: 2, rule: "original rule 03" },
+    { smiles: "c1cc[nH]c1", numRings: 1, rule: "original rule 08" },
+  ]);
+  assert.deepEqual(own(Mol.fromSmiles("CCO")).scaffoldTree({ rule7: true }), []);
+  const network = scaffoldNetwork([indole, amine]);
+  assert.ok(network.nodes.length > 4 && network.counts.length === network.nodes.length);
+  assert.equal(network.molCounts[network.nodes.indexOf("c1ccccc1")], 2);
+  assert.ok(network.edges.some(([, , kind]) => kind === "Fragment") && network.edges.some(([, , kind]) => kind === "Generic"));
+  const plain = scaffoldNetwork([indole, amine], { includeGenericScaffolds: false });
+  assert.ok(plain.nodes.length < network.nodes.length && plain.edges.every(([, , kind]) => kind !== "Generic"));
+  assert.ok(scaffoldNetwork([indole], { brics: true }).nodes.length > 0);
+  assert.throws(
+    () => scaffoldNetwork([indole], { includeScaffoldsWithAttachments: false, includeScaffoldsWithoutAttachments: false }),
+    /attachment/,
+  );
+
+  const joined = own(molzip([own(Mol.fromSmiles("[*:1]CC")), own(Mol.fromSmiles("[*:1]c1ccccc1"))]));
+  assert.equal(joined.toSmiles(), "CCc1ccccc1");
+  assert.equal(own(molzip([own(Mol.fromSmiles("C[1*].[1*]O"))], { label: "isotope" })).toSmiles(), "CO");
+  assert.throws(() => molzip([own(Mol.fromSmiles("[*:1]C.[*:1]N.[*:1]O"))]), /labels/);
+  assert.throws(() => molzip([joined], { label: "colour" }), /unknown label/);
+  const made = enumerateMolecules("*C1CCCCC1.CO |m:0:7.8|").map(own);
+  assert.deepEqual(made.map((m) => m.toSmiles()), ["OCC1CCCCC1", "COC1CCCCC1"]);
+  assert.deepEqual(enumerateMolecules("CCO"), []);
+  assert.deepEqual(enumerateMolecules(own(Mol.fromSmiles("CCO")).toMolblock(), { molblock: true }), []);
+  assert.throws(() => enumerateMolecules("C1CC"), /SMILES/);
+
+  const fluorinated = own(Mol.fromSmiles("OC1CCC(CC1)C(F)(F)F"));
+  const short = own(fluorinated.abbreviate());
+  assert.ok(short.numAtoms === 8 && fluorinated.numAtoms === 11 && short.toSmiles({ cx: true }).includes("$CF3;"));
+  const small = own(Mol.fromSmiles("CC(F)(F)F"));
+  assert.equal(own(small.abbreviate()).numAtoms, 5);
+  assert.equal(own(small.abbreviate({ maxCoverage: 1 })).numAtoms, 2);
+  assert.equal(own(own(Mol.fromSmiles("CCO")).abbreviate({ linkers: true })).numAtoms, 3);
+
+  const template = extractTemplate("[CH3:1][C:2](=[O:3])[OH:4].[CH3:5][NH2:6]>>[CH3:1][C:2](=[O:3])[NH:6][CH3:5]");
+  assert.ok(template.startsWith("[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[NH;D2;+0:6]-[C;D1;H3:5]>>"));
+  assert.deepEqual(retroRun(template, "CNC(C)=O"), ["CC(=O)O.CN"]);
+  assert.deepEqual(retroRun(template, "CCCC"), []);
+  assert.throws(() => extractTemplate("[CH3:1][OH:2]>>[CH3:1][OH:2]"), /no template/);
+  assert.throws(() => extractTemplate("CCO"), /reaction SMILES/);
+  assert.throws(() => retroRun("CC", "CCO"), /template/);
 });
 
 await test("names and data fields, documents", () => {

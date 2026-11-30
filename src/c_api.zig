@@ -2593,3 +2593,340 @@ export fn zchem_mol_o3a(probe: *MolHandle, ref: *MolHandle, flags: c_int, score:
     if (rmsd) |r| r.* = value;
     return 0;
 }
+
+// ---------------------------------------------------------------------------
+// RASCAL, Fraggle, scaffold trees and networks, molzip, enumeration,
+// abbreviations, reaction templates.
+
+const rascal_flags = struct {
+    const ring_matches_ring_only: c_int = 1;
+    const complete_smallest_rings: c_int = 2;
+    const exact_connections_match: c_int = 4;
+    const single_largest_frag: c_int = 8;
+    const ignore_bond_orders: c_int = 16;
+    const partial_aromatic_rings: c_int = 32;
+    const match_atom_aromaticity: c_int = 64;
+    const canonical_order: c_int = 128;
+};
+
+/// RASCAL's maximum common edge substructure of two molecules (RDKit's
+/// `rdRascalMCES.FindMCES`): the SMARTS of the best one, "" when the
+/// molecules are less similar than the threshold or share nothing. out
+/// (may be NULL) receives the Johnson similarity, the number of bonds and
+/// the number of atoms; *timed_out (may be NULL) whether max_steps (0: no
+/// limit) ended the search.
+export fn zchem_rascal_mces(a: *MolHandle, b: *MolHandle, flags: c_int, threshold: f64, max_steps: u64, out: ?*[3]f64, timed_out: ?*c_int) ?[*:0]u8 {
+    clearError();
+    if (out) |o| o.* = .{ 0, 0, 0 };
+    if (timed_out) |t| t.* = 0;
+    var found = zchem.rascal.findMces(gpa, &a.mol, &b.mol, .{
+        .similarity_threshold = threshold,
+        .ring_matches_ring_only = flags & rascal_flags.ring_matches_ring_only != 0,
+        .complete_smallest_rings = flags & rascal_flags.complete_smallest_rings != 0,
+        .exact_connections_match = flags & rascal_flags.exact_connections_match != 0,
+        .single_largest_frag = flags & rascal_flags.single_largest_frag != 0,
+        .ignore_bond_orders = flags & rascal_flags.ignore_bond_orders != 0,
+        .complete_aromatic_rings = flags & rascal_flags.partial_aromatic_rings == 0,
+        .ignore_atom_aromaticity = flags & rascal_flags.match_atom_aromaticity == 0,
+        .canonical_order = flags & rascal_flags.canonical_order != 0,
+        .max_steps = max_steps,
+    }) catch {
+        oom();
+        return null;
+    };
+    defer found.deinit();
+    if (found.items.len == 0) return dupeString("");
+    const best = found.items[0];
+    if (out) |o| o.* = .{ best.similarity, @floatFromInt(best.bond_matches.len), @floatFromInt(best.atom_matches.len) };
+    if (timed_out) |t| t.* = @intFromBool(best.timed_out);
+    return dupeString(best.smarts);
+}
+
+/// Fraggle similarity of a molecule to a query (RDKit's
+/// `GetFraggleSimilarity`); *fragment (may be NULL) receives the part of
+/// the query that gave it (malloc'ed; NULL when the similarity is 0). A
+/// negative tversky_threshold takes RDKit's 0.8.
+export fn zchem_fraggle_similarity(query: *MolHandle, handle: *MolHandle, tversky_threshold: f64, similarity: *f64, fragment: ?*?[*:0]u8) c_int {
+    clearError();
+    if (fragment) |f| f.* = null;
+    var found = zchem.fraggle.similarity(gpa, &query.mol, &handle.mol, .{
+        .tversky_threshold = if (tversky_threshold < 0) 0.8 else tversky_threshold,
+    }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.UnreadableFragment => setError("Fraggle: a fragment of the query cannot be read back", .{}),
+        }
+        return -1;
+    };
+    defer found.deinit(gpa);
+    similarity.* = found.similarity;
+    if (fragment) |f| {
+        if (found.fragment) |text| f.* = dupeString(text) orelse return -1;
+    }
+    return 0;
+}
+
+/// The scaffold tree of a molecule (Schuffenhauer's rules as ScaffoldGraph
+/// applies them): one line per level, "SMILES<TAB>rings<TAB>rule", from
+/// the Murcko scaffold down to one ring; "" without rings. Flag 1 applies
+/// the paper's rule 7.
+export fn zchem_mol_scaffold_tree(handle: *MolHandle, flags: c_int) ?[*:0]u8 {
+    clearError();
+    const chain = zchem.scaffold_tree.treeWith(gpa, &handle.mol, .{ .rule7 = flags & 1 != 0 }) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("scaffold tree: {s}", .{@errorName(err)});
+        return null;
+    };
+    defer zchem.scaffold_tree.freeScaffolds(gpa, chain);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const lines = arena.alloc([]const u8, chain.len) catch {
+        oom();
+        return null;
+    };
+    for (chain, lines) |s, *line| {
+        line.* = std.fmt.allocPrint(arena, "{s}\t{d}\t{s}", .{ s.smiles, s.n_rings, s.rule.name() }) catch {
+            oom();
+            return null;
+        };
+    }
+    return joinLines(lines);
+}
+
+const network_flags = struct {
+    const no_generic: c_int = 1;
+    const generic_bonds: c_int = 2;
+    const no_without_attachments: c_int = 4;
+    const no_with_attachments: c_int = 8;
+    const keep_all_fragments: c_int = 16;
+    const no_pruning: c_int = 32;
+    const keep_isotopes: c_int = 64;
+    const keep_chirality: c_int = 128;
+    const keep_all_components: c_int = 256;
+    const brics: c_int = 512;
+};
+
+/// The scaffold network of molecules (RDKit's `CreateScaffoldNetwork`).
+/// *nodes receives a line per node, "SMILES<TAB>count<TAB>molecules", and
+/// *edges a line per edge, "from<TAB>to<TAB>type" with 0-based node
+/// numbers. Returns the number of nodes, or -1.
+export fn zchem_scaffold_network(mols: [*]const *MolHandle, n: usize, flags: c_int, nodes: *?[*:0]u8, edges: *?[*:0]u8) c_long {
+    clearError();
+    nodes.* = null;
+    edges.* = null;
+    var params: zchem.scaffold_network.Params = if (flags & network_flags.brics != 0) .brics() else .{};
+    params.include_generic_scaffolds = flags & network_flags.no_generic == 0;
+    params.include_generic_bond_scaffolds = flags & network_flags.generic_bonds != 0;
+    params.include_scaffolds_without_attachments = flags & network_flags.no_without_attachments == 0;
+    params.include_scaffolds_with_attachments = flags & network_flags.no_with_attachments == 0;
+    if (flags & network_flags.keep_all_fragments != 0) params.keep_only_first_fragment = false;
+    params.prune_before_fragmenting = flags & network_flags.no_pruning == 0;
+    params.flatten_isotopes = flags & network_flags.keep_isotopes == 0;
+    params.flatten_chirality = flags & network_flags.keep_chirality == 0;
+    params.flatten_keep_largest = flags & network_flags.keep_all_components == 0;
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const inputs = arena.alloc(zchem.scaffold_network.Generator.Input, n) catch return failOomLong();
+    for (mols[0..n], inputs) |h, *slot| slot.* = .{ .mol = &h.mol };
+    var generator = zchem.scaffold_network.Generator.init(gpa, params) catch |err| {
+        if (err == error.OutOfMemory) oom() else setError("scaffold network: {s}", .{@errorName(err)});
+        return -1;
+    };
+    defer generator.deinit();
+    var net = generator.create(gpa, inputs) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.NothingIncluded => setError("scaffold network: scaffolds with or without attachment points must be included", .{}),
+            else => setError("scaffold network: {s}", .{@errorName(err)}),
+        }
+        return -1;
+    };
+    defer net.deinit();
+
+    var node_text: std.ArrayList(u8) = .empty;
+    for (net.nodes.items, 0..) |smiles, i| {
+        if (i > 0) node_text.append(arena, '\n') catch return failOomLong();
+        node_text.print(arena, "{s}\t{d}\t{d}", .{ smiles, net.counts.items[i], net.molCount(i) }) catch return failOomLong();
+    }
+    var edge_text: std.ArrayList(u8) = .empty;
+    for (net.edges.items, 0..) |e, i| {
+        if (i > 0) edge_text.append(arena, '\n') catch return failOomLong();
+        edge_text.print(arena, "{d}\t{d}\t{s}", .{ e.begin, e.end, e.type.name() }) catch return failOomLong();
+    }
+    const node_copy = dupeString(node_text.items) orelse return -1;
+    edges.* = dupeString(edge_text.items) orelse {
+        gpa.free(std.mem.span(node_copy));
+        return -1;
+    };
+    nodes.* = node_copy;
+    return @intCast(net.nodes.items.len);
+}
+
+/// Joins molecules at their labelled dummy atoms (RDKit's `molzip`): the
+/// molecules together are one input, so one molecule with several
+/// fragments works too. label: 0 atom map numbers, 1 isotopes, 2 the
+/// isotope labels `FragmentOnBonds` writes.
+export fn zchem_molzip(mols: [*]const *MolHandle, n: usize, label: c_int) ?*MolHandle {
+    clearError();
+    const which: zchem.molzip.Label = switch (label) {
+        0 => .atom_map,
+        1 => .isotope,
+        2 => .fragment_on_bonds,
+        else => {
+            setError("unknown molzip label {d}", .{label});
+            return null;
+        },
+    };
+    const list = gpa.alloc(*const Mol, n) catch {
+        oom();
+        return null;
+    };
+    defer gpa.free(list);
+    for (mols[0..n], list) |h, *slot| slot.* = &h.mol;
+    const zipped = zchem.molzip.zip(gpa, list, .{ .label = which, .real_atom_labels = true }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidLabels => setError("molzip: the labels do not pair up (each needs two atoms with one neighbour)", .{}),
+            error.DuplicateBond => setError("molzip: the atoms to join are bonded already", .{}),
+        }
+        return null;
+    };
+    return wrapMol(zipped);
+}
+
+/// The molecules a Molfile (format 0) or a CXSMILES line (format 1) with
+/// position variation, link nodes or repeat units describes (RDKit's
+/// `MolEnumerator.Enumerate`). max_per_operation 0 is RDKit's 1000.
+/// Returns their number with the handles in *out, or -1.
+export fn zchem_enumerate(text: [*]const u8, len: usize, format: c_int, max_per_operation: u32, out: *?[*]?*MolHandle) c_long {
+    clearError();
+    out.* = null;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var raw = switch (format) {
+        0 => blk: {
+            var diag: zchem.molfile.Diagnostic = .{};
+            break :blk zchem.molfile.parseRaw(arena, text[0..len], &diag) catch |err| {
+                if (err == error.OutOfMemory) oom() else setError("invalid Molfile: {s}", .{if (diag.message.len != 0) diag.message else @errorName(err)});
+                return -1;
+            };
+        },
+        1 => blk: {
+            var diag: zchem.Diagnostic = .{};
+            break :blk zchem.mol_enumerator.rawFromCxsmiles(arena, std.mem.trim(u8, text[0..len], " \t\r\n"), .{ .diagnostic = &diag }) catch |err| {
+                inputError(err, "SMILES", diag);
+                return -1;
+            };
+        },
+        else => {
+            setError("unknown input format {d}", .{format});
+            return -1;
+        },
+    };
+    var ediag: zchem.mol_enumerator.Diagnostic = .{};
+    var found = zchem.mol_enumerator.enumerate(gpa, &raw, .{ .max_per_operation = if (max_per_operation == 0) 1000 else max_per_operation }, &ediag) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.CannotEnumerate => setError("cannot enumerate: {s}", .{ediag.message}),
+        }
+        return -1;
+    };
+    defer found.deinit();
+    return handlesOfMols(found.mols, out);
+}
+
+const Abbreviations = struct {
+    groups: zchem.abbreviations.Definitions,
+    linkers: zchem.abbreviations.Definitions,
+
+    fn init(allocator: Allocator) Allocator.Error!Abbreviations {
+        var groups = try zchem.abbreviations.defaultAbbreviations(allocator);
+        errdefer groups.deinit();
+        return .{ .groups = groups, .linkers = try zchem.abbreviations.defaultLinkers(allocator) };
+    }
+};
+var abbreviation_tables: Shared(Abbreviations) = .{};
+
+/// Replaces groups by labelled dummy atoms, in place (RDKit's
+/// `CondenseMolAbbreviations` with its default abbreviations, or with flag
+/// 1 its default linkers); CXSMILES output carries the labels. A group is
+/// only replaced while the replaced atoms stay below max_coverage of the
+/// molecule (negative: RDKit's 0.4).
+export fn zchem_mol_abbreviate(handle: *MolHandle, flags: c_int, max_coverage: f64) c_int {
+    clearError();
+    const tables = abbreviation_tables.get() catch return failOom();
+    const defs = if (flags & 1 != 0) tables.linkers else tables.groups;
+    zchem.abbreviations.condense(gpa, &handle.mol, defs.items, if (max_coverage < 0) 0.4 else max_coverage) catch return failOom();
+    return 0;
+}
+
+/// The compiled special groups of the template extractor.
+const TemplateExtractor = struct {
+    extractor: zchem.reaction_template.Extractor,
+
+    fn init(allocator: Allocator) Allocator.Error!TemplateExtractor {
+        return .{
+            .extractor = zchem.reaction_template.Extractor.init(allocator) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                // The patterns are constants of `reaction_template.zig`.
+                else => unreachable,
+            },
+        };
+    }
+};
+var template_extractor: Shared(TemplateExtractor) = .{};
+
+/// The retro template of an atom-mapped reaction SMILES (rdchiral's
+/// `extract_from_reaction`), `products>>reactants`. NULL when there is no
+/// template; the message says why.
+export fn zchem_reaction_template(text: [*]const u8, len: usize) ?[*:0]u8 {
+    clearError();
+    const shared = template_extractor.get() catch {
+        oom();
+        return null;
+    };
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const outcome = shared.extractor.extractReactionSmiles(arena_state.allocator(), text[0..len]) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.NotAReaction => setError("not a reaction SMILES (reactants>agents>products)", .{}),
+        }
+        return null;
+    };
+    switch (outcome) {
+        .template => |t| return dupeString(t.reaction_smarts),
+        .failure => |f| {
+            setError("no template: {s}", .{switch (f) {
+                .unreadable => "a molecule cannot be read",
+                .too_many_unmapped => "a product has more than five unmapped atoms",
+                .no_change => "no mapped atom changes",
+                .inconsistent_stereo => "the tetrahedral marks of a fragment are inconsistent",
+                .invalid => "the template is not a valid reaction",
+            }});
+            return null;
+        },
+    }
+}
+
+/// Applies a retro template to a molecule given as SMILES (rdchiral's
+/// `rdchiralRunText`): the precursor sets, one per line, sorted; "" when
+/// the template does not apply.
+export fn zchem_retro_run(template: [*]const u8, template_len: usize, smiles: [*]const u8, smiles_len: usize) ?[*:0]u8 {
+    clearError();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const outcomes = zchem.reaction_retro.runText(arena_state.allocator(), template[0..template_len], smiles[0..smiles_len]) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.InvalidTemplate => setError("invalid template", .{}),
+            error.InvalidReactant => setError("invalid SMILES", .{}),
+            error.ReactantCountMismatch => setError("the template needs exactly one reactant template", .{}),
+        }
+        return null;
+    };
+    return joinLines(outcomes);
+}
