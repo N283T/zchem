@@ -1216,6 +1216,96 @@ const reactionRegistry = new FinalizationRegistry((handle) => {
   if (wasm) wasm.zchem_reaction_free(handle);
 });
 
+const featurizerRegistry = new FinalizationRegistry((handle) => {
+  if (wasm) wasm.zchem_featurizer_free(handle);
+});
+
+/**
+ * Turns molecules into rows of numbers described by a spec string: blocks
+ * separated by `;`, each `name` or `name:param,param`
+ * (`"morgan:radius=2,size=1024;maccs;rdkit217"`), side by side (full build).
+ */
+export class Featurizer {
+  #handle;
+
+  constructor(spec) {
+    const handle = withBytes(spec, (p, n) => api().zchem_featurizer_new(p, n));
+    if (!handle) throw new ZchemError(lastError());
+    this.#handle = handle;
+    this.spec = spec;
+    featurizerRegistry.register(this, handle, this);
+  }
+
+  _h() {
+    if (!this.#handle) throw new ZchemError("featurizer has been freed");
+    return this.#handle;
+  }
+
+  get numColumns() {
+    return api().zchem_featurizer_columns(this._h());
+  }
+
+  /** The name of each column. */
+  get columns() {
+    return resultJson(api().zchem_featurizer_column_names(this._h()));
+  }
+
+  /** Whether every column is 0 or 1. */
+  get allBits() {
+    return api().zchem_featurizer_all_bits(this._h()) !== 0;
+  }
+
+  /** The row of one molecule; a descriptor that cannot be computed is NaN. */
+  featurize(mol) {
+    const bytes = resultBytes(api().zchem_featurizer_compute(this._h(), mol._h()));
+    return new Float64Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 8);
+  }
+
+  /** The rows of the molecules, one after the other, in one array of `mols.length * numColumns` numbers. */
+  matrix(mols) {
+    const list = Array.from(mols);
+    const width = this.numColumns;
+    const out = new Float64Array(list.length * width);
+    list.forEach((mol, i) => out.set(this.featurize(mol), i * width));
+    return out;
+  }
+
+  free() {
+    if (!this.#handle) return;
+    featurizerRegistry.unregister(this);
+    api().zchem_featurizer_free(this.#handle);
+    this.#handle = 0;
+  }
+
+  [Symbol.dispose]() {
+    this.free();
+  }
+}
+
+const SPLIT_METHODS = { random: 0, scaffold: 1, scaffoldBalanced: 2, groups: 3, stratified: 4, time: 5 };
+
+/**
+ * Assigns each molecule to the training (0), validation (1) or test (2) set
+ * by `fractions`, or with `folds` of 2 or more to a fold (full build).
+ * `method`: "random", "scaffold", "scaffoldBalanced", "groups" (a label per
+ * molecule in `groups`), "stratified" (classes in `groups`) or "time"
+ * (ordered by `values`).
+ */
+export function split(mols, { method = "random", fractions = [0.8, 0.1, 0.1], seed = 0, folds = 0, groups, values, genericScaffold = false } = {}) {
+  if (!(method in SPLIT_METHODS)) throw new ZchemError(`unknown method '${method}'`);
+  const list = Array.from(mols);
+  if (groups && groups.length !== list.length) throw new ZchemError("one group per molecule");
+  if (values && values.length !== list.length) throw new ZchemError("one value per molecule");
+  const o = blob({ fractions: Array.from(fractions), seed: String(seed), folds, generic_scaffold: genericScaffold });
+  const g = groups ? new Uint8Array(Uint32Array.from(groups).buffer) : null;
+  const v = values ? new Uint8Array(Float64Array.from(values).buffer) : null;
+  const withOptional = (bytes, fn) => (bytes ? withBytes(bytes, fn) : fn(0));
+  const sets = withHandles(list, (ptr, n) =>
+    withOptional(g, (gp) => withOptional(v, (vp) => withBytes(o, (p, len) => resultBytes(api().zchem_split(ptr, n, SPLIT_METHODS[method], gp, vp, p, len))))),
+  );
+  return Array.from(sets);
+}
+
 const MCS_ATOMS = new Set(["elements", "any", "isotopes"]);
 const MCS_BONDS = new Set(["order", "order_exact", "any"]);
 

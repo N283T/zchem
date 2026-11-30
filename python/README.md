@@ -105,6 +105,14 @@ zchem.retro_run(template, "CNC(C)=O")  # ['CC(=O)O.CN']
 ```
 
 ```python
+featurizer = zchem.Featurizer("morgan:radius=2,size=1024;maccs;rdkit217")
+x = numpy.asarray(featurizer.matrix(mols))  # shape (len(mols), featurizer.num_columns)
+featurizer.columns  # ['morgan2_0', ..., 'maccs_0', ..., 'MaxAbsEStateIndex', ...]
+zchem.split(mols, method="scaffold", fractions=(0.8, 0.1, 0.1))  # [0, 0, 2, 1, ...]
+zchem.split(mols, folds=5, seed=1)  # fold of each molecule
+```
+
+```python
 mol.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2)  # rdMolHash
 mol.registration_hash(zchem.RegHashScheme.STEREO_INSENSITIVE_LAYERS)
 mol.registration_layers()  # {'canonical_smiles': ..., ...}

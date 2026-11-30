@@ -28,6 +28,7 @@ __all__ = [
     "BondOrder",
     "Descriptor",
     "DescriptorVector",
+    "Featurizer",
     "FilterSet",
     "Fingerprint",
     "FingerprintType",
@@ -67,6 +68,7 @@ __all__ = [
     "rgroup_decompose",
     "scaffold_network",
     "smiles_to_deepsmiles",
+    "split",
     "usr_score",
     "write_sdf",
 ]
@@ -1571,6 +1573,134 @@ def read_cdxml(text: str) -> list[Mol]:
 def read_mrv(text: str) -> list[Mol]:
     """Every molecule of a Marvin document, with the name it has there."""
     return _read_document(text, 1)
+
+
+class Featurizer:
+    """Turns molecules into rows of numbers described by a spec string:
+    blocks separated by `;`, each `name` or `name:param,param`, side by side
+    in the order given.
+
+        >>> f = zchem.Featurizer("morgan:radius=2,size=1024;maccs;rdkit217")
+        >>> row = f.featurize(mol)          # list of floats, len(f.columns) long
+        >>> x = numpy.asarray(f.matrix(mols))  # shape (len(mols), f.num_columns)
+
+    Blocks: `morgan` (`radius`, `size`, `counts`, `features`, `chirality`),
+    `rdkitfp` and `pattern` (`size`), `atompair` and `torsion` (`size`,
+    `counts`, `chirality`), `maccs`, `mqn`, `erg`, `rdkit217` (RDKit's 217
+    descriptors), `desc` and `mordred`. A descriptor that cannot be computed
+    is NaN."""
+
+    __slots__ = ("_handle", "spec")
+
+    def __init__(self, spec: str) -> None:
+        text = spec.encode()
+        handle = lib.zchem_featurizer_new(text, len(text))
+        if not handle:
+            raise ZchemError(last_error())
+        self._handle = handle
+        self.spec = spec
+
+    def __del__(self) -> None:
+        handle = getattr(self, "_handle", None)
+        if handle:
+            lib.zchem_featurizer_free(handle)
+            self._handle = None
+
+    def __repr__(self) -> str:
+        return f"zchem.Featurizer({self.spec!r})"
+
+    @property
+    def num_columns(self) -> int:
+        return lib.zchem_featurizer_columns(self._handle)
+
+    @property
+    def columns(self) -> list[str]:
+        """The name of each column."""
+        return take_string(lib.zchem_featurizer_column_names(self._handle)).split("\n")
+
+    @property
+    def all_bits(self) -> bool:
+        """Whether every column is 0 or 1 (the spec has bit fingerprints only)."""
+        return bool(lib.zchem_featurizer_all_bits(self._handle))
+
+    def featurize(self, mol: Mol) -> list[float]:
+        """The row of one molecule."""
+        row = (ctypes.c_double * self.num_columns)()
+        _check(lib.zchem_featurizer_compute(self._handle, mol._handle, row))
+        return list(row)
+
+    def matrix(self, mols: Iterable[Mol]) -> memoryview[float]:
+        """The rows of the molecules as a two-dimensional buffer of doubles,
+        one row per molecule (`numpy.asarray` takes it without copying;
+        `.tolist()` gives lists). At least one molecule: a buffer cannot have
+        no rows."""
+        kept = list(mols)
+        if not kept:
+            raise ValueError("no molecules")
+        columns = self.num_columns
+        data = (ctypes.c_double * (len(kept) * columns))()
+        row_type = ctypes.c_double * columns
+        for i, mol in enumerate(kept):
+            row = row_type.from_buffer(data, i * columns * ctypes.sizeof(ctypes.c_double))
+            _check(lib.zchem_featurizer_compute(self._handle, mol._handle, row))
+        return memoryview(data).cast("B").cast("d", shape=[len(kept), columns])
+
+
+_SPLIT_METHODS = {"random": 0, "scaffold": 1, "scaffold_balanced": 2, "groups": 3, "stratified": 4, "time": 5}
+
+
+def split(
+    mols: Iterable[Mol],
+    *,
+    method: str = "random",
+    fractions: Sequence[float] = (0.8, 0.1, 0.1),
+    seed: int = 0,
+    folds: int = 0,
+    groups: Sequence[int] | None = None,
+    values: Sequence[float] | None = None,
+    generic_scaffold: bool = False,
+) -> list[int]:
+    """Assigns each molecule to the training (0), validation (1) or test (2)
+    set by `fractions` (two or three numbers that add up to 1), or with
+    `folds` of 2 or more to a fold.
+
+    `method`: `random` (a hash of the seed and the canonical SMILES),
+    `scaffold` (Murcko scaffolds, largest first, as DeepChem's
+    `ScaffoldSplitter`), `scaffold_balanced` (Chemprop's seeded variant),
+    `groups` (as `scaffold` with a group label per molecule in `groups`,
+    clusters for one), `stratified` (each class of `groups` divided by the
+    fractions) and `time` (ordered by `values`, the smallest to the training
+    set). The result does not depend on the order of the atoms, and for
+    `random`, `scaffold` and `groups` not on the order of the molecules."""
+    if method not in _SPLIT_METHODS:
+        raise ValueError(f"unknown method '{method}': {', '.join(_SPLIT_METHODS)}")
+    kept = list(mols)
+    n = len(kept)
+    handles = (ctypes.c_void_p * n)(*(m._handle for m in kept))
+    if groups is not None and len(groups) != n:
+        raise ValueError("one group per molecule")
+    if values is not None and len(values) != n:
+        raise ValueError("one value per molecule")
+    group_array = None if groups is None else (ctypes.c_uint32 * n)(*(_unsigned(g, "group") for g in groups))
+    value_array = None if values is None else (ctypes.c_double * n)(*values)
+    parts = (ctypes.c_double * len(fractions))(*fractions)
+    out = (ctypes.c_uint8 * n)()
+    _check(
+        lib.zchem_split(
+            handles,
+            n,
+            _SPLIT_METHODS[method],
+            1 if generic_scaffold else 0,
+            parts,
+            len(fractions),
+            _unsigned(seed, "seed", 64),
+            _unsigned(folds, "folds"),
+            group_array,
+            value_array,
+            out,
+        )
+    )
+    return list(out)
 
 
 def scaffold_network(

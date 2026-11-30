@@ -145,8 +145,9 @@ package has a wrapper for each), so they cover the same things:
 | Fingerprints | Morgan, feature Morgan, RDKit, pattern, MACCS, atom-pair, torsion, with chirality; Tanimoto, Dice, subset test; MaxMin picking and Butina clustering | count fingerprints, layered, ErG, 2D pharmacophores, MHFP, MAP4, 3D fingerprints, index files |
 | Reactions and fragments | reaction SMARTS and `run`; BRICS and RECAP decomposition, R-group decomposition, matched molecular pairs, molzip, enumeration of position variation, link nodes and repeat units, rdchiral's template extraction and retro application | reaction files, reaction fingerprints, library enumeration, BRICS building |
 | Hashes | RDKit's molecular hashes and the registration hash (and its layers) | |
+| Datasets | featurization by a spec string (`Featurizer`), splits (random, scaffold, balanced scaffold, groups, stratified, time, k-fold) | duplicate keys, summaries, SD file tools |
 
-Also not there: parallel processing (`--threads`) and the dataset tools.
+Also not there: parallel processing (`--threads`).
 The WebAssembly module (`web/`) has a few of these the C interface lacks,
 drawing options among them; see `web/README.md`.
 
