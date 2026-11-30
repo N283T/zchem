@@ -14,7 +14,7 @@ different objects can be.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 
@@ -26,6 +26,7 @@ __all__ = [
     "Atom",
     "Bond",
     "BondOrder",
+    "ChemicalFeature",
     "Descriptor",
     "DescriptorVector",
     "Featurizer",
@@ -52,6 +53,9 @@ __all__ = [
     "ZchemError",
     "__version__",
     "butina_cluster",
+    "cluster_distances",
+    "conformer_rmsd_matrix",
+    "conformer_tfd_matrix",
     "deepsmiles_to_smiles",
     "descriptors3d_names",
     "enumerate_molecules",
@@ -1032,6 +1036,89 @@ class Mol:
         _check(status)
         return status == 0, out.value
 
+    def embed_multiple(
+        self, conformers: int = 10, *, seed: int = 42, prune_rms: float = 0.0, optimize: bool = True
+    ) -> list[tuple[Mol, float]]:
+        """Several 3D conformers (RDKit's `EmbedMultipleConfs` followed by
+        UFF), each as `embed` returns one, with its UFF energy in kcal/mol
+        (NaN when it was not optimized), lowest energy first. Asking for
+        more conformers does not change the first ones. `prune_rms` drops a
+        conformer whose heavy-atom RMSD to one already kept is below it."""
+        handles = ctypes.POINTER(ctypes.c_void_p)()
+        energies = ctypes.POINTER(ctypes.c_double)()
+        count = lib.zchem_mol_embed_multiple(
+            self._handle,
+            _unsigned(seed, "seed", 64),
+            _unsigned(conformers, "conformers"),
+            prune_rms,
+            0 if optimize else 1,
+            ctypes.byref(handles),
+            ctypes.byref(energies),
+        )
+        try:
+            values = [energies[i] for i in range(max(count, 0))]
+        finally:
+            if energies:
+                lib.zchem_free(ctypes.cast(energies, ctypes.c_void_p))
+        return list(zip(_take_mols(handles, count), values, strict=True))
+
+    def features(self, *, family: str | None = None) -> list[ChemicalFeature]:
+        """The chemical features by RDKit's `BaseFeatures.fdef`
+        (`GetFeaturesForMol`): donors, acceptors, aromatic rings,
+        hydrophobes, ionizable groups. `family` keeps one family."""
+        text = take_string(lib.zchem_mol_features(self._handle, None if family is None else family.encode()))
+        found = []
+        for line in _lines(text):
+            name, kind, atoms, x, y, z = line.split("\t")
+            position = (float(x), float(y), float(z)) if x else None
+            found.append(ChemicalFeature(name, kind, tuple(int(a) for a in atoms.split(",")), position))
+        return found
+
+    def pharmacophore_matches(
+        self,
+        families: Sequence[str],
+        bounds: Mapping[tuple[int, int], tuple[float, float]] | None = None,
+        *,
+        check_3d: bool = True,
+        limit: int = 0,
+    ) -> list[list[tuple[str, tuple[int, ...]]]]:
+        """The ways a pharmacophore fits this molecule's features on its own
+        coordinates (RDKit's `EmbedLib.GetAllPharmacophoreMatches`).
+        `families` names the family of each pharmacophore feature and
+        `bounds` maps pairs of them to the lowest and highest distance in
+        Angstrom, `{(0, 1): (2.5, 4.0)}`; pairs not listed are free. Each
+        match lists, per pharmacophore feature, the family and the atoms of
+        the molecule feature assigned to it. `check_3d=False` ignores the
+        distances."""
+        flat = [float(v) for (i, j), (low, high) in (bounds or {}).items() for v in (i, j, low, high)]
+        array = (ctypes.c_double * max(len(flat), 1))(*flat)
+        text = take_string(
+            lib.zchem_mol_pharmacophore_matches(
+                self._handle,
+                ",".join(families).encode(),
+                array,
+                len(flat) // 4,
+                0 if check_3d else 1,
+                _unsigned(limit, "limit", 64),
+            )
+        )
+        matches = []
+        for line in _lines(text):
+            parts = (item.split("@") for item in line.split(" "))
+            matches.append([(name, tuple(int(a) for a in atoms.split(","))) for name, atoms in parts])
+        return matches
+
+    def featmap_score(self, reference: Mol, *, mode: str = "all") -> float:
+        """How well this molecule's features, as it is placed, lie on the
+        features of `reference` of the same family (RDKit's `FeatMaps` with
+        its default parameters). `mode`: `all`, `closest` or `best`."""
+        modes = {"all": 0, "closest": 1, "best": 2}
+        if mode not in modes:
+            raise ValueError(f"unknown mode '{mode}': all, closest or best")
+        out = ctypes.c_double()
+        _check(lib.zchem_featmap_score(reference._handle, self._handle, modes[mode], ctypes.byref(out)))
+        return out.value
+
     def mmff_energy(self, *, variant: str = "mmff94") -> float:
         """MMFF energy in kcal/mol (`variant` `mmff94` or `mmff94s`); needs
         explicit hydrogens and 3D coordinates, as `embed` returns them."""
@@ -1588,6 +1675,73 @@ def read_cdxml(text: str) -> list[Mol]:
 def read_mrv(text: str) -> list[Mol]:
     """Every molecule of a Marvin document, with the name it has there."""
     return _read_document(text, 1)
+
+
+@dataclass(frozen=True)
+class ChemicalFeature:
+    """A feature `Mol.features` finds (RDKit's `MolChemicalFeature`)."""
+
+    family: str
+    type: str
+    atoms: tuple[int, ...]
+    position: tuple[float, float, float] | None
+    """Where the feature is; None for a molecule without coordinates."""
+
+
+def _condensed(n: int) -> int:
+    return n * (n - 1) // 2
+
+
+def _conformer_matrix(function: Callable[..., int], conformers: Sequence[Mol], flags: int) -> list[float]:
+    n = len(conformers)
+    handles = (ctypes.c_void_p * n)(*(m._handle for m in conformers))
+    out = (ctypes.c_double * max(_condensed(n), 1))()
+    _check(function(handles, n, flags, out))
+    return list(out[: _condensed(n)])
+
+
+def conformer_rmsd_matrix(
+    conformers: Sequence[Mol], *, heavy_atoms_only: bool = True, symmetry: bool = True
+) -> list[float]:
+    """The best RMSD between every two conformers of one molecule (the same
+    atoms in the same order, as `Mol.embed_multiple` returns), after
+    superposition and over the molecule's symmetries: the lower triangle,
+    (1,0), (2,0), (2,1), (3,0), ... as RDKit's `GetConformerRMSMatrix`."""
+    flags = (0 if heavy_atoms_only else 1) | (0 if symmetry else 2)
+    return _conformer_matrix(lib.zchem_conformer_rmsd_matrix, conformers, flags)
+
+
+def conformer_tfd_matrix(
+    conformers: Sequence[Mol], *, max_dev: str = "equal", use_weights: bool = True, ignore_colinear_bonds: bool = True
+) -> list[float]:
+    """The torsion fingerprint deviation between every two conformers of one
+    molecule, in the layout of `conformer_rmsd_matrix` (RDKit's `GetTFDMatrix`)."""
+    if max_dev not in ("equal", "spec"):
+        raise ValueError(f"unknown max_dev '{max_dev}': equal or spec")
+    flags = (1 if max_dev == "spec" else 0) | (0 if use_weights else 2) | (0 if ignore_colinear_bonds else 4)
+    return _conformer_matrix(lib.zchem_conformer_tfd_matrix, conformers, flags)
+
+
+def cluster_distances(
+    distances: Sequence[float], n: int, cutoff: float, *, reordering: bool = False
+) -> list[list[int]]:
+    """Butina clustering of `n` items from the lower triangle of their
+    distance matrix (`conformer_rmsd_matrix`, `conformer_tfd_matrix`):
+    clusters of indices, the centroid first, as `butina_cluster`."""
+    if len(distances) != _condensed(n):
+        raise ValueError(f"{n} items need {_condensed(n)} distances")
+    if n == 0:
+        return []
+    values = (ctypes.c_double * max(len(distances), 1))(*distances)
+    cluster_of = (ctypes.c_uint32 * n)()
+    centroids = (ctypes.c_uint32 * n)()
+    count = lib.zchem_cluster_distances(values, n, cutoff, 1 if reordering else 0, cluster_of, centroids)
+    _check(count)
+    clusters: list[list[int]] = [[centroids[c]] for c in range(count)]
+    for item in range(n):
+        if item != centroids[cluster_of[item]]:
+            clusters[cluster_of[item]].append(item)
+    return clusters
 
 
 class ResonanceStructures(list["Mol"]):

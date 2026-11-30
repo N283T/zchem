@@ -3300,3 +3300,307 @@ export fn zchem_rascal_cluster(mols: [*]const *MolHandle, n: usize, flags: c_int
     }
     return dupeString(text.items);
 }
+
+// ---------------------------------------------------------------------------
+// Conformer sets, chemical features, pharmacophores and feature maps.
+
+/// Several conformers (RDKit's `EmbedMultipleConfs` followed by UFF), each
+/// a new molecule with its hydrogens as atoms, lowest energy first.
+/// prune_rms > 0 drops conformers closer than that to one already kept.
+/// *energies (may be NULL) receives a malloc'ed array of UFF energies, NaN
+/// for a conformer that was not optimized. Flag 1 skips the optimization.
+export fn zchem_mol_embed_multiple(handle: *const MolHandle, seed: u64, conformers: u32, prune_rms: f64, flags: c_int, out: *?[*]?*MolHandle, energies: ?*?[*]f64) c_long {
+    clearError();
+    out.* = null;
+    if (energies) |e| e.* = null;
+    var info: zchem.embed.Diagnostic = .{};
+    var set = zchem.embed.embedMultiple(gpa, &handle.mol, .{
+        .seed = seed,
+        .optimize = flags & 1 == 0,
+        .diagnostic = &info,
+    }, .{ .num_conformers = @max(conformers, 1), .prune_rms_thresh = prune_rms }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.EmbedFailed => setError("no 3D conformer found in {d} attempts", .{info.attempts}),
+        }
+        return -1;
+    };
+    defer set.deinit();
+    const n = set.conformers.len;
+    const mols = gpa.alloc(Mol, n) catch return failOomLong();
+    defer gpa.free(mols);
+    var made: usize = 0;
+    defer for (mols[0..made]) |*m| m.deinit();
+    for (set.conformers) |c| {
+        mols[made] = set.mol.clone(gpa) catch return failOomLong();
+        made += 1;
+        mols[made - 1].setCoords(c.coords, true) catch return failOomLong();
+    }
+    var values: ?[]f64 = null;
+    if (energies != null) {
+        values = gpa.alloc(f64, n) catch return failOomLong();
+        for (set.conformers, values.?) |c, *v| v.* = c.energy orelse std.math.nan(f64);
+    }
+    const count = handlesOfMols(mols, out);
+    if (count < 0) {
+        if (values) |v| gpa.free(v);
+        return count;
+    }
+    if (energies) |e| e.* = values.?.ptr;
+    return count;
+}
+
+/// The coordinates of n conformers of one molecule, given as molecules
+/// with the same atoms in the same order.
+fn conformerCoords(arena: Allocator, mols: [*]const *MolHandle, n: usize) ?[]const []const zchem.mol.Coord {
+    const slices = arena.alloc([]const zchem.mol.Coord, n) catch {
+        oom();
+        return null;
+    };
+    for (mols[0..n], slices, 0..) |h, *slot, i| {
+        const coords = h.mol.coords orelse {
+            setError("conformer {d} has no coordinates", .{i});
+            return null;
+        };
+        if (coords.len != mols[0].mol.numAtoms()) {
+            setError("conformer {d} has another number of atoms than the first", .{i});
+            return null;
+        }
+        slot.* = coords;
+    }
+    return slices;
+}
+
+/// The best RMSD between every two of n conformers of one molecule, after
+/// superposition and over the molecule's symmetries: n * (n - 1) / 2 values,
+/// (1,0), (2,0), (2,1), (3,0), ... Flags: 1 counts hydrogens, 2 compares
+/// atom i with atom i only.
+export fn zchem_conformer_rmsd_matrix(mols: [*]const *MolHandle, n: usize, flags: c_int, out: [*]f64) c_int {
+    clearError();
+    if (n == 0) return 0;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const slices = conformerCoords(arena_state.allocator(), mols, n) orelse return -1;
+    const matrix = zchem.conformers.rmsdMatrix(gpa, null, &mols[0].mol, slices, .{
+        .heavy_atoms_only = flags & 1 == 0,
+        .symmetry = flags & 2 == 0,
+    }) catch return failOom();
+    defer gpa.free(matrix);
+    @memcpy(out[0..matrix.len], matrix);
+    return 0;
+}
+
+/// The torsion fingerprint deviation between every two of n conformers, in
+/// the layout of `zchem_conformer_rmsd_matrix`; flags as `zchem_mol_tfd`.
+export fn zchem_conformer_tfd_matrix(mols: [*]const *MolHandle, n: usize, flags: c_int, out: [*]f64) c_int {
+    clearError();
+    if (n == 0) return 0;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const slices = conformerCoords(arena_state.allocator(), mols, n) orelse return -1;
+    const matrix = zchem.tfd.tfdMatrix(gpa, &mols[0].mol, slices, .{
+        .max_dev = if (flags & 1 != 0) .spec else .equal,
+        .use_weights = flags & 2 == 0,
+        .ignore_colinear_bonds = flags & 4 == 0,
+    }) catch |err| {
+        switch (err) {
+            error.NoCentralBond => setError("TFD: the molecule has no central bond", .{}),
+            else => return geometryError(err, "TFD"),
+        }
+        return -1;
+    };
+    defer gpa.free(matrix);
+    @memcpy(out[0..matrix.len], matrix);
+    return 0;
+}
+
+/// Butina clustering of n items from their distances in the layout of
+/// `zchem_conformer_rmsd_matrix`; the outputs as `zchem_butina_cluster`.
+export fn zchem_cluster_distances(distances: [*]const f64, n: usize, cutoff: f64, flags: c_int, cluster_of: [*]u32, centroids: ?[*]u32) c_long {
+    clearError();
+    const condensed: zchem.diversity.Condensed = .{ .values = distances[0 .. n * (n -| 1) / 2] };
+    var clusters = zchem.diversity.butina(gpa, n, condensed.distance(), cutoff, .{ .reordering = flags & 1 != 0 }) catch return failOomLong();
+    defer clusters.deinit();
+    for (0..clusters.len()) |c| {
+        const members = clusters.get(c);
+        if (centroids) |cs| cs[c] = members[0];
+        for (members) |m| cluster_of[m] = @intCast(c);
+    }
+    return @intCast(clusters.len());
+}
+
+/// RDKit's `BaseFeatures.fdef`, compiled.
+const BaseFeatures = struct {
+    factory: zchem.features.Factory,
+
+    fn init(allocator: Allocator) Allocator.Error!BaseFeatures {
+        return .{ .factory = try zchem.features.Factory.initBase(allocator) };
+    }
+};
+var base_features: Shared(BaseFeatures) = .{};
+
+/// The chemical features of a molecule (RDKit's `BuildFeatureFactory` on
+/// `BaseFeatures.fdef` and `GetFeaturesForMol`): one line per feature,
+/// "family<TAB>type<TAB>atoms<TAB>x<TAB>y<TAB>z" with the atoms separated
+/// by commas and empty coordinates for a molecule without any. `family`
+/// (may be NULL) keeps one family.
+export fn zchem_mol_features(handle: *MolHandle, family: ?[*:0]const u8) ?[*:0]u8 {
+    clearError();
+    const shared = base_features.get() catch {
+        oom();
+        return null;
+    };
+    var list = shared.factory.features(gpa, &handle.mol, .{ .family = if (family) |f| std.mem.span(f) else null }) catch {
+        oom();
+        return null;
+    };
+    defer list.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    writeFeatures(arena, &text, list.items) catch {
+        oom();
+        return null;
+    };
+    return dupeString(text.items);
+}
+
+fn writeFeatures(arena: Allocator, text: *std.ArrayList(u8), items: []const zchem.features.Feature) Allocator.Error!void {
+    for (items, 0..) |f, i| {
+        if (i > 0) try text.append(arena, '\n');
+        try text.print(arena, "{s}\t{s}\t", .{ f.family, f.name });
+        for (f.atoms, 0..) |atom, k| try text.print(arena, "{s}{d}", .{ if (k > 0) "," else "", atom });
+        if (f.position) |p| {
+            try text.print(arena, "\t{d}\t{d}\t{d}", .{ p[0], p[1], p[2] });
+        } else {
+            try text.appendSlice(arena, "\t\t\t");
+        }
+    }
+}
+
+/// The ways a pharmacophore fits a molecule (RDKit's
+/// `EmbedLib.GetAllPharmacophoreMatches`). `families` names the family of
+/// each pharmacophore feature, separated by commas; `bounds` holds
+/// n_bounds entries of four numbers, the two features (0-based) and the
+/// lowest and highest distance between them in Angstrom (pairs not listed
+/// are free). One line per match: for each pharmacophore feature in order,
+/// "Family@atoms", separated by spaces. Flag 1 ignores the distances (the
+/// molecule needs no coordinates). limit 0 is no limit.
+export fn zchem_mol_pharmacophore_matches(handle: *MolHandle, families: [*:0]const u8, bounds: ?[*]const f64, n_bounds: usize, flags: c_int, limit: usize) ?[*:0]u8 {
+    clearError();
+    const shared = base_features.get() catch {
+        oom();
+        return null;
+    };
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var specs: std.ArrayList(zchem.pharm3d.Feature) = .empty;
+    var names = std.mem.splitScalar(u8, std.mem.span(families), ',');
+    while (names.next()) |raw| {
+        const name = std.mem.trim(u8, raw, " \t");
+        var known = false;
+        for (shared.factory.definitions) |d| known = known or std.mem.eql(u8, d.family, name);
+        if (!known) {
+            setError("unknown feature family '{s}'", .{name});
+            return null;
+        }
+        specs.append(arena, .{ .family = name, .pos = .{ 0, 0, 0 } }) catch {
+            oom();
+            return null;
+        };
+    }
+    var p = zchem.pharm3d.Pharmacophore.initUnbounded(gpa, specs.items) catch {
+        oom();
+        return null;
+    };
+    defer p.deinit();
+    if (bounds) |b| {
+        for (0..n_bounds) |k| {
+            const row = b[4 * k ..][0..4];
+            const n: f64 = @floatFromInt(specs.items.len);
+            if (!(row[0] >= 0 and row[1] >= 0 and row[0] < n and row[1] < n and row[0] != row[1] and row[2] <= row[3])) {
+                setError("bound {d}: two different features of the pharmacophore and a lowest distance not above the highest", .{k});
+                return null;
+            }
+            const i: usize = @intFromFloat(row[0]);
+            const j: usize = @intFromFloat(row[1]);
+            p.setLowerBound(i, j, row[2]) catch unreachable;
+            p.setUpperBound(i, j, row[3]) catch unreachable;
+        }
+    }
+    var list = shared.factory.features(gpa, &handle.mol, .{}) catch {
+        oom();
+        return null;
+    };
+    defer list.deinit();
+    var matches = zchem.pharm3d.getAllPharmacophoreMatches(gpa, &handle.mol, list.items, &p, .{
+        .check_3d = flags & 1 == 0,
+        .limit = limit,
+    }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.NoCoordinates => setError("the molecule has no coordinates", .{}),
+            error.IndexOutOfBounds => setError("pharmacophore: feature out of range", .{}),
+        }
+        return null;
+    };
+    defer matches.deinit();
+    var text: std.ArrayList(u8) = .empty;
+    writeMatches(arena, &text, matches.items, list.items) catch {
+        oom();
+        return null;
+    };
+    return dupeString(text.items);
+}
+
+fn writeMatches(arena: Allocator, text: *std.ArrayList(u8), matches: []const []const usize, feats: []const zchem.features.Feature) Allocator.Error!void {
+    for (matches, 0..) |m, mi| {
+        if (mi > 0) try text.append(arena, '\n');
+        for (m, 0..) |fi, k| {
+            if (k > 0) try text.append(arena, ' ');
+            const f = feats[fi];
+            try text.print(arena, "{s}@", .{f.family});
+            for (f.atoms, 0..) |atom, ai| try text.print(arena, "{s}{d}", .{ if (ai > 0) "," else "", atom });
+        }
+    }
+}
+
+/// The feature map score of a probe against the features of a reference
+/// molecule (RDKit's `FeatMap.ScoreFeats` with the default parameters: a
+/// Gaussian of width 1 cut off at 2.5 Angstrom, every pair of features of
+/// one family counted). Both molecules need coordinates and are compared
+/// as placed. mode: 0 all, 1 closest, 2 best.
+export fn zchem_featmap_score(ref: *MolHandle, probe: *MolHandle, mode: c_int, out: *f64) c_int {
+    clearError();
+    const shared = base_features.get() catch return failOom();
+    if (ref.mol.coords == null or probe.mol.coords == null) {
+        setError("both molecules need coordinates", .{});
+        return -1;
+    }
+    var map = zchem.featmap.FeatMap.init(gpa);
+    defer map.deinit();
+    map.score_mode = switch (mode) {
+        0 => .all,
+        1 => .closest,
+        2 => .best,
+        else => {
+            setError("unknown score mode {d}", .{mode});
+            return -1;
+        },
+    };
+    for (shared.factory.definitions) |d| map.setParams(d.family, .{}) catch return failOom();
+    var ref_list = shared.factory.features(gpa, &ref.mol, .{}) catch return failOom();
+    defer ref_list.deinit();
+    for (ref_list.items) |f| map.addFeature(f, 1.0) catch |err| return geometryError(err, "feature map");
+    var probe_list = shared.factory.features(gpa, &probe.mol, .{}) catch return failOom();
+    defer probe_list.deinit();
+    const points = gpa.alloc(zchem.featmap.Point, probe_list.items.len) catch return failOom();
+    defer gpa.free(points);
+    for (probe_list.items, points) |f, *slot| slot.* = zchem.featmap.pointFromFeature(f, 0).?;
+    var result = map.scoreFeats(gpa, points) catch |err| return geometryError(err, "feature map");
+    defer result.deinit();
+    out.* = result.total;
+    return 0;
+}

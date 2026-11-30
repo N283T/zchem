@@ -384,6 +384,23 @@ export class Mol {
   /** Moves this molecule onto `reference` as `bestRms` maps it; returns the RMSD. */
   alignTo(reference: Mol, options?: { heavyAtomsOnly?: boolean }): number;
 
+  // Conformer sets, chemical features and pharmacophores (full build).
+  /** Several conformers (RDKit's EmbedMultipleConfs followed by UFF), lowest energy first, each with `energy`. */
+  embedMultiple(conformers?: number, options?: { seed?: number | bigint; pruneRms?: number; optimize?: boolean }): Mol[];
+  /** The chemical features by RDKit's BaseFeatures.fdef (GetFeaturesForMol). */
+  features(options?: { family?: string }): ChemicalFeature[];
+  /**
+   * The ways a pharmacophore fits this molecule's features on its own coordinates (RDKit's
+   * GetAllPharmacophoreMatches). `bounds` lists `[feature, feature, lowest, highest]` distances.
+   */
+  pharmacophoreMatches(
+    families: Iterable<string>,
+    bounds?: [number, number, number, number][],
+    options?: { check3d?: boolean; limit?: number },
+  ): [string, number[]][][];
+  /** How well this molecule's features, as placed, lie on those of `reference` (RDKit's FeatMaps). */
+  featmapScore(reference: Mol, options?: { mode?: "all" | "closest" | "best" }): number;
+
   // Similarity by common parts, scaffold trees, abbreviations (full build).
   /** RASCAL's maximum common edge substructure with `other` (RDKit's rdRascalMCES.FindMCES, the best result). */
   rascalMces(other: Mol, options?: RascalOptions): RascalResult;
@@ -635,6 +652,24 @@ export function rgroupDecompose(
 ): RGroupDecomposition;
 
 /** Indices of `count` diverse fingerprints (RDKit's MaxMinPicker on 1 - Tanimoto); full build. */
+export interface ChemicalFeature {
+  family: string;
+  type: string;
+  atoms: number[];
+  /** Null for a molecule without coordinates. */
+  position: [number, number, number] | null;
+}
+
+/** The best RMSD between every two conformers of one molecule: the lower triangle, (1,0), (2,0), (2,1), ...; full build. */
+export function conformerRmsdMatrix(conformers: Iterable<Mol>, options?: { heavyAtomsOnly?: boolean; symmetry?: boolean }): number[];
+/** The torsion fingerprint deviation between every two conformers, in the same layout; full build. */
+export function conformerTfdMatrix(
+  conformers: Iterable<Mol>,
+  options?: { maxDev?: "equal" | "spec"; useWeights?: boolean; ignoreColinearBonds?: boolean },
+): number[];
+/** Butina clusters of `n` items from the lower triangle of their distances, the centroid first; full build. */
+export function clusterDistances(distances: ArrayLike<number>, n: number, cutoff: number, options?: { reordering?: boolean }): number[][];
+
 /** RDKit's RascalOptions, as far as they are wrapped. */
 export interface RascalOptions {
   similarityThreshold?: number;

@@ -3745,3 +3745,278 @@ fn writeClusters(clusters: []const []const u32) Allocator.Error!void {
     }
     try put("]");
 }
+
+// ---------------------------------------------------------------------------
+// Conformer sets, chemical features, pharmacophores, feature maps (full).
+
+/// Several conformers; the handles are in the result as for
+/// `zchem_mol_fragments`, lowest energy first. Options: `seed`,
+/// `conformers`, `prune_rms`, `no_optimize`. Each molecule's UFF energy is
+/// read with `zchem_mol_uff_energy`.
+export fn zchem_mol_embed_multiple(handle: *const Mol, opt_ptr: ?[*]const u8, opt_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("3D embedding");
+        return -1;
+    }
+    const o = opts(opt_ptr, opt_len);
+    const seed = o.int(u64, "seed") orelse 42;
+    const conformers = @max(o.int(u32, "conformers") orelse 10, 1);
+    const prune_rms = o.float("prune_rms") orelse 0;
+    if (bad_option) return -1;
+    var info: zchem.embed.Diagnostic = .{};
+    var set = zchem.embed.embedMultiple(gpa, handle, .{
+        .seed = seed,
+        .optimize = !o.flag("no_optimize"),
+        .diagnostic = &info,
+    }, .{ .num_conformers = conformers, .prune_rms_thresh = prune_rms }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.EmbedFailed => setError("no 3D conformer found in {d} attempts", .{info.attempts}),
+        }
+        return -1;
+    };
+    defer set.deinit();
+    for (set.conformers) |c| {
+        var copy = set.mol.clone(gpa) catch {
+            freeStoredHandles();
+            return failOom();
+        };
+        copy.setCoords(c.coords, true) catch {
+            copy.deinit();
+            freeStoredHandles();
+            return failOom();
+        };
+        var one = [_]Mol{copy};
+        if (storeMols(&one) < 0) return -1;
+    }
+    return @intCast(set.conformers.len);
+}
+
+fn conformerCoords(arena: Allocator, list: []const *Mol) ?[]const []const zchem.mol.Coord {
+    const slices = arena.alloc([]const zchem.mol.Coord, list.len) catch {
+        oom();
+        return null;
+    };
+    for (list, slices, 0..) |m, *slot, i| {
+        const coords = m.coords orelse {
+            setError("conformer {d} has no coordinates", .{i});
+            return null;
+        };
+        if (coords.len != list[0].numAtoms()) {
+            setError("conformer {d} has another number of atoms than the first", .{i});
+            return null;
+        }
+        slot.* = coords;
+    }
+    return slices;
+}
+
+/// The RMSD (kind 0) or TFD (kind 1) between every two conformers as a
+/// JSON array, the lower triangle row by row. flags as in the C interface.
+export fn zchem_conformer_matrix(mols: [*]const u32, n: usize, kind: u32, flags: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("conformer matrices");
+        return -1;
+    }
+    if (n == 0) return textResult("[]");
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const list = handleList(arena, mols, n) catch return failOom();
+    const slices = conformerCoords(arena, list) orelse return -1;
+    const matrix = (if (kind == 0)
+        zchem.conformers.rmsdMatrix(arena, null, list[0], slices, .{ .heavy_atoms_only = flags & 1 == 0, .symmetry = flags & 2 == 0 })
+    else
+        zchem.tfd.tfdMatrix(arena, list[0], slices, .{
+            .max_dev = if (flags & 1 != 0) .spec else .equal,
+            .use_weights = flags & 2 == 0,
+            .ignore_colinear_bonds = flags & 4 == 0,
+        })) catch |err| {
+        if (err == error.NoCentralBond) setError("TFD: the molecule has no central bond", .{}) else geometryError(err, "conformer matrix");
+        return -1;
+    };
+    jsonNumbers(matrix) catch return failOom();
+    return done();
+}
+
+/// Butina clusters of n items from the lower triangle of their distances
+/// (doubles): a JSON array of clusters, the centroid first.
+export fn zchem_cluster_distances(distances: [*]align(1) const f64, n: usize, cutoff: f64, flags: u32) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("clustering");
+        return -1;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const values = arena.alloc(f64, n * (n -| 1) / 2) catch return failOom();
+    for (values, 0..) |*v, i| v.* = distances[i];
+    const condensed: zchem.diversity.Condensed = .{ .values = values };
+    var clusters = zchem.diversity.butina(gpa, n, condensed.distance(), cutoff, .{ .reordering = flags & 1 != 0 }) catch return failOom();
+    defer clusters.deinit();
+    put("[") catch return failOom();
+    for (0..clusters.len()) |c| {
+        put(if (c > 0) ",[" else "[") catch return failOom();
+        for (clusters.get(c), 0..) |m, k| print("{s}{d}", .{ if (k > 0) "," else "", m }) catch return failOom();
+        put("]") catch return failOom();
+    }
+    put("]") catch return failOom();
+    return done();
+}
+
+var base_features: ?zchem.features.Factory = null;
+
+fn baseFeatures() Allocator.Error!*const zchem.features.Factory {
+    if (base_features == null) base_features = try zchem.features.Factory.initBase(gpa);
+    return &base_features.?;
+}
+
+/// The chemical features as a JSON array of {family, type, atoms,
+/// position}; `family` (length 0: all) keeps one family.
+export fn zchem_mol_features(handle: *Mol, family: [*]const u8, family_len: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("chemical features");
+        return -1;
+    }
+    const factory = baseFeatures() catch return failOom();
+    var list = factory.features(gpa, handle, .{ .family = if (family_len > 0) family[0..family_len] else null }) catch return failOom();
+    defer list.deinit();
+    writeFeatureList(list.items) catch return failOom();
+    return done();
+}
+
+fn writeFeatureList(items: []const zchem.features.Feature) Allocator.Error!void {
+    try put("[");
+    for (items, 0..) |f, i| {
+        if (i > 0) try put(",");
+        try put("{\"family\":");
+        try jsonString(f.family);
+        try put(",\"type\":");
+        try jsonString(f.name);
+        try put(",\"atoms\":[");
+        for (f.atoms, 0..) |atom, k| try print("{s}{d}", .{ if (k > 0) "," else "", atom });
+        try put("],\"position\":");
+        if (f.position) |p| try jsonNumbers(&p) else try put("null");
+        try put("}");
+    }
+    try put("]");
+}
+
+/// The matches of a pharmacophore as JSON: an array of matches, each an
+/// array of [family, atoms]. `families` is comma-separated; `bounds` holds
+/// n_bounds groups of four doubles (feature, feature, lowest, highest).
+/// Flag 1 ignores the distances.
+export fn zchem_mol_pharmacophore_matches(handle: *Mol, families: [*]const u8, families_len: usize, bounds: ?[*]align(1) const f64, n_bounds: usize, flags: u32, limit: usize) i32 {
+    resetResult();
+    if (!full) {
+        unavailable("pharmacophores");
+        return -1;
+    }
+    const factory = baseFeatures() catch return failOom();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var specs: std.ArrayList(zchem.pharm3d.Feature) = .empty;
+    var names = std.mem.splitScalar(u8, families[0..families_len], ',');
+    while (names.next()) |raw| {
+        const name = std.mem.trim(u8, raw, " \t");
+        var known = false;
+        for (factory.definitions) |d| known = known or std.mem.eql(u8, d.family, name);
+        if (!known) {
+            setError("unknown feature family '{s}'", .{name});
+            return -1;
+        }
+        specs.append(arena, .{ .family = name, .pos = .{ 0, 0, 0 } }) catch return failOom();
+    }
+    var p = zchem.pharm3d.Pharmacophore.initUnbounded(gpa, specs.items) catch return failOom();
+    defer p.deinit();
+    if (bounds) |b| {
+        const count: f64 = @floatFromInt(specs.items.len);
+        for (0..n_bounds) |k| {
+            const row = [4]f64{ b[4 * k], b[4 * k + 1], b[4 * k + 2], b[4 * k + 3] };
+            if (!(row[0] >= 0 and row[1] >= 0 and row[0] < count and row[1] < count and row[0] != row[1] and row[2] <= row[3])) {
+                setError("bound {d}: two different features of the pharmacophore and a lowest distance not above the highest", .{k});
+                return -1;
+            }
+            p.setLowerBound(@intFromFloat(row[0]), @intFromFloat(row[1]), row[2]) catch unreachable;
+            p.setUpperBound(@intFromFloat(row[0]), @intFromFloat(row[1]), row[3]) catch unreachable;
+        }
+    }
+    var list = factory.features(gpa, handle, .{}) catch return failOom();
+    defer list.deinit();
+    var matches = zchem.pharm3d.getAllPharmacophoreMatches(gpa, handle, list.items, &p, .{ .check_3d = flags & 1 == 0, .limit = limit }) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.NoCoordinates => setError("the molecule has no coordinates", .{}),
+            error.IndexOutOfBounds => setError("pharmacophore: feature out of range", .{}),
+        }
+        return -1;
+    };
+    defer matches.deinit();
+    writePharmacophoreMatches(matches.items, list.items) catch return failOom();
+    return done();
+}
+
+fn writePharmacophoreMatches(matches: []const []const usize, feats: []const zchem.features.Feature) Allocator.Error!void {
+    try put("[");
+    for (matches, 0..) |m, mi| {
+        try put(if (mi > 0) ",[" else "[");
+        for (m, 0..) |fi, k| {
+            try put(if (k > 0) ",[" else "[");
+            try jsonString(feats[fi].family);
+            try put(",[");
+            for (feats[fi].atoms, 0..) |atom, ai| try print("{s}{d}", .{ if (ai > 0) "," else "", atom });
+            try put("]]");
+        }
+        try put("]");
+    }
+    try put("]");
+}
+
+/// The feature map score of `probe` on the features of `ref`; NaN on
+/// failure. mode: 0 all, 1 closest, 2 best.
+export fn zchem_featmap_score(ref: *Mol, probe: *Mol, mode: u32) f64 {
+    clearError();
+    if (!full) {
+        unavailable("feature maps");
+        return fail(f64);
+    }
+    return featmapScore(ref, probe, mode) catch |err| {
+        switch (err) {
+            error.OutOfMemory => oom(),
+            error.BadMode => setError("unknown score mode {d}", .{mode}),
+            error.NoCoordinates => setError("both molecules need coordinates", .{}),
+            else => setError("feature map: {s}", .{@errorName(err)}),
+        }
+        return fail(f64);
+    };
+}
+
+fn featmapScore(ref: *Mol, probe: *Mol, mode: u32) !f64 {
+    const factory = try baseFeatures();
+    if (ref.coords == null or probe.coords == null) return error.NoCoordinates;
+    var map = zchem.featmap.FeatMap.init(gpa);
+    defer map.deinit();
+    map.score_mode = switch (mode) {
+        0 => .all,
+        1 => .closest,
+        2 => .best,
+        else => return error.BadMode,
+    };
+    for (factory.definitions) |d| try map.setParams(d.family, .{});
+    var ref_list = try factory.features(gpa, ref, .{});
+    defer ref_list.deinit();
+    for (ref_list.items) |f| try map.addFeature(f, 1.0);
+    var probe_list = try factory.features(gpa, probe, .{});
+    defer probe_list.deinit();
+    const points = try gpa.alloc(zchem.featmap.Point, probe_list.items.len);
+    defer gpa.free(points);
+    for (probe_list.items, points) |f, *slot| slot.* = zchem.featmap.pointFromFeature(f, 0).?;
+    var scored = try map.scoreFeats(gpa, points);
+    defer scored.deinit();
+    return scored.total;
+}

@@ -122,6 +122,15 @@ mol.resonance_structures(max_steps=10**6).truncated  # True when the search was 
 ```
 
 ```python
+conformers = [m for m, energy in mol.embed_multiple(20, prune_rms=0.5)]  # EmbedMultipleConfs + UFF
+rmsd = zchem.conformer_rmsd_matrix(conformers)  # lower triangle; conformer_tfd_matrix too
+zchem.cluster_distances(rmsd, len(conformers), 1.0)  # Butina on any such matrix
+conformers[0].features()  # [ChemicalFeature('Donor', 'SingleAtomDonor', (0,), (x, y, z)), ...]
+conformers[0].pharmacophore_matches(["Donor", "Aromatic"], {(0, 1): (3.0, 5.0)})
+probe.featmap_score(conformers[0])  # FeatMaps score on the reference's features
+```
+
+```python
 mol.mol_hash(zchem.MolHash.HET_ATOM_TAUTOMER_V2)  # rdMolHash
 mol.registration_hash(zchem.RegHashScheme.STEREO_INSENSITIVE_LAYERS)
 mol.registration_layers()  # {'canonical_smiles': ..., ...}

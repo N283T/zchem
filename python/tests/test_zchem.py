@@ -663,6 +663,59 @@ def test_substruct_library_and_clusters() -> None:
         phenolate.resonance_structures(max_steps=0)
 
 
+def test_conformer_sets_and_features() -> None:
+    flat = Mol.from_smiles("OCCc1ccccc1")
+    found = flat.embed_multiple(6, seed=42)
+    mols = [m for m, _ in found]
+    energies = [e for _, e in found]
+    assert 1 < len(found) <= 6 and energies == sorted(energies)
+    assert mols[0].coords() == flat.embed_multiple(3, seed=42)[0][0].coords()
+    assert len(flat.embed_multiple(6, seed=42, prune_rms=5.0)) == 1
+
+    n = len(mols)
+    rmsd = zchem.conformer_rmsd_matrix(mols)
+    assert len(rmsd) == n * (n - 1) // 2
+    assert rmsd[0] == pytest.approx(mols[1].best_rms(mols[0], heavy_atoms_only=True), abs=1e-6)
+    tfd = zchem.conformer_tfd_matrix(mols)
+    assert tfd[0] == pytest.approx(mols[1].tfd(mols[0])) and all(0 <= t <= 1 for t in tfd)
+    assert zchem.conformer_rmsd_matrix(mols, heavy_atoms_only=False, symmetry=False)[0] >= rmsd[0] - 1e-9
+    together = zchem.cluster_distances(rmsd, n, 100.0)
+    assert len(together) == 1 and sorted(together[0]) == list(range(n))
+    assert len(zchem.cluster_distances(rmsd, n, 0.0)) == n
+    assert zchem.cluster_distances([], 0, 1.0) == [] and zchem.conformer_rmsd_matrix([]) == []
+    with pytest.raises(ValueError):
+        zchem.cluster_distances(rmsd, n + 1, 1.0)
+    with pytest.raises(ZchemError, match="coordinates"):
+        zchem.conformer_rmsd_matrix([mols[0], flat])
+
+    features = mols[0].features()
+    kinds = {(f.family, f.type, f.atoms) for f in features}
+    assert ("Donor", "SingleAtomDonor", (0,)) in kinds and ("Aromatic", "Arom6", (3, 4, 5, 6, 7, 8)) in kinds
+    assert all(f.position is not None and len(f.position) == 3 for f in features)
+    assert flat.features(family="Aromatic") == [zchem.ChemicalFeature("Aromatic", "Arom6", (3, 4, 5, 6, 7, 8), None)]
+
+    ring = ("Aromatic", (3, 4, 5, 6, 7, 8))
+    assert mols[0].pharmacophore_matches(["Donor", "Aromatic"]) == [[("Donor", (0,)), ring]]
+    assert mols[0].pharmacophore_matches(["Donor", "Aromatic"], {(0, 1): (0.0, 1.0)}) == []
+    assert mols[0].pharmacophore_matches(["Donor", "Aromatic"], {(0, 1): (0.0, 20.0)}) == [[("Donor", (0,)), ring]]
+    assert flat.pharmacophore_matches(["Donor", "Aromatic"], check_3d=False) == [[("Donor", (0,)), ring]]
+    with pytest.raises(ZchemError, match="coordinates"):
+        flat.pharmacophore_matches(["Donor", "Aromatic"])
+    with pytest.raises(ZchemError, match="Colour"):
+        flat.pharmacophore_matches(["Donor", "Colour"], check_3d=False)
+    with pytest.raises(ZchemError, match="bound"):
+        mols[0].pharmacophore_matches(["Donor", "Aromatic"], {(0, 5): (0.0, 1.0)})
+
+    own = mols[0].featmap_score(mols[0])
+    other = mols[1].featmap_score(mols[0])
+    assert own > 2 and 0 <= other <= own + 1e-9
+    assert mols[1].featmap_score(mols[0], mode="closest") <= other + 1e-9
+    with pytest.raises(ValueError):
+        mols[1].featmap_score(mols[0], mode="nearest")
+    with pytest.raises(ZchemError, match="coordinates"):
+        flat.featmap_score(mols[0])
+
+
 def test_names_and_data_fields() -> None:
     mol = Mol.from_smiles("CCO")
     assert mol.name == "" and mol.props == {}

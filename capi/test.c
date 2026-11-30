@@ -1196,6 +1196,80 @@ static void test_libraries(void) {
     zchem_mol_free(phenol);
 }
 
+static void test_conformers_and_features(void) {
+    zchem_mol *flat = mol("OCCc1ccccc1");
+    zchem_mol **confs = NULL;
+    double *energies = NULL;
+    long n = zchem_mol_embed_multiple(flat, 42, 6, 0, 0, &confs, &energies);
+    CHECK(n > 1 && n <= 6 && confs && energies);
+    if (n > 1) {
+        for (long i = 1; i < n; i++) CHECK(energies[i - 1] <= energies[i] + 1e-9);
+        CHECK(zchem_mol_num_atoms(confs[0]) > zchem_mol_num_atoms(flat));
+        /* The first conformer of a set does not depend on how many were asked for. */
+        double pair = -1, rms[15], tfd[15], best = -1;
+        size_t m = (size_t)n * ((size_t)n - 1) / 2;
+        CHECK(zchem_conformer_rmsd_matrix(confs, (size_t)n, 0, rms) == 0);
+        CHECK(zchem_mol_best_rms(confs[1], confs[0], ZCHEM_RMS_HEAVY_ATOMS, &best) == 0 && fabs(rms[0] - best) < 1e-6);
+        CHECK(zchem_conformer_tfd_matrix(confs, (size_t)n, 0, tfd) == 0);
+        CHECK(zchem_mol_tfd(confs[1], confs[0], 0, &pair) == 0 && fabs(tfd[0] - pair) < 1e-9);
+        for (size_t i = 0; i < m; i++) CHECK(rms[i] >= 0 && tfd[i] >= 0 && tfd[i] <= 1);
+        double all_atoms[15];
+        CHECK(zchem_conformer_rmsd_matrix(confs, (size_t)n, ZCHEM_CONFORMER_RMS_ALL_ATOMS | ZCHEM_CONFORMER_RMS_NO_SYMMETRY, all_atoms) == 0);
+        CHECK(all_atoms[0] >= rms[0] - 1e-9);
+        uint32_t cluster_of[6], centroids[6];
+        long everything = zchem_cluster_distances(rms, (size_t)n, 100, 0, cluster_of, centroids);
+        long nothing = zchem_cluster_distances(rms, (size_t)n, 0, 0, cluster_of, centroids);
+        CHECK(everything == 1 && nothing == n);
+        zchem_mol *pair_of[2] = {confs[0], flat};
+        CHECK(zchem_conformer_rmsd_matrix(pair_of, 2, 0, rms) == -1 && strstr(zchem_last_error(), "coordinates"));
+    }
+    /* Nothing is 5 Angstrom from the first conformer: pruning leaves it alone. */
+    zchem_mol **kept = NULL;
+    long pruned = zchem_mol_embed_multiple(flat, 42, 6, 5.0, 0, &kept, NULL);
+    CHECK(pruned == 1 && kept);
+    for (long i = 0; i < pruned; i++) zchem_mol_free(kept[i]);
+    zchem_free(kept);
+
+    zchem_mol *conformer = n > 0 ? confs[0] : NULL;
+    char *features = conformer ? zchem_mol_features(conformer, NULL) : NULL;
+    CHECK(features && strstr(features, "Donor\tSingleAtomDonor\t0\t") && strstr(features, "Aromatic\tArom6\t3,4,5,6,7,8\t"));
+    CHECK(features && strstr(features, "Acceptor\tSingleAtomAcceptor\t0\t"));
+    zchem_free(features);
+    features = zchem_mol_features(flat, "Aromatic");
+    CHECK(features && strcmp(features, "Aromatic\tArom6\t3,4,5,6,7,8\t\t\t") == 0);
+    zchem_free(features);
+
+    /* A donor and a ring: found whatever the distance, and within the right one. */
+    char *matches = conformer ? zchem_mol_pharmacophore_matches(conformer, "Donor,Aromatic", NULL, 0, 0, 0) : NULL;
+    CHECK(matches && strcmp(matches, "Donor@0 Aromatic@3,4,5,6,7,8") == 0);
+    zchem_free(matches);
+    static const double near[4] = {0, 1, 0.0, 1.0}, anywhere[4] = {0, 1, 0.0, 20.0}, bad[4] = {0, 5, 0.0, 1.0};
+    matches = conformer ? zchem_mol_pharmacophore_matches(conformer, "Donor,Aromatic", near, 1, 0, 0) : NULL;
+    CHECK(matches && strlen(matches) == 0);
+    zchem_free(matches);
+    matches = conformer ? zchem_mol_pharmacophore_matches(conformer, "Donor,Aromatic", anywhere, 1, 0, 0) : NULL;
+    CHECK(matches && strlen(matches) > 0);
+    zchem_free(matches);
+    matches = zchem_mol_pharmacophore_matches(flat, "Donor,Aromatic", NULL, 0, ZCHEM_PHARMACOPHORE_NO_3D, 0);
+    CHECK(matches && strlen(matches) > 0);
+    zchem_free(matches);
+    CHECK(zchem_mol_pharmacophore_matches(flat, "Donor,Aromatic", NULL, 0, 0, 0) == NULL && strstr(zchem_last_error(), "coordinates"));
+    CHECK(zchem_mol_pharmacophore_matches(flat, "Donor,Colour", NULL, 0, 0, 0) == NULL && strstr(zchem_last_error(), "Colour"));
+    CHECK(conformer && zchem_mol_pharmacophore_matches(conformer, "Donor,Aromatic", bad, 1, 0, 0) == NULL);
+
+    double self = -1, other = -1, closest = -1;
+    if (n > 1) {
+        CHECK(zchem_featmap_score(confs[0], confs[0], ZCHEM_FEATMAP_ALL, &self) == 0 && self > 2);
+        CHECK(zchem_featmap_score(confs[0], confs[1], ZCHEM_FEATMAP_ALL, &other) == 0 && other >= 0 && other <= self + 1e-9);
+        CHECK(zchem_featmap_score(confs[0], confs[1], ZCHEM_FEATMAP_CLOSEST, &closest) == 0 && closest <= other + 1e-9);
+        CHECK(zchem_featmap_score(confs[0], flat, 0, &other) == -1 && zchem_featmap_score(confs[0], confs[1], 7, &other) == -1);
+    }
+    for (long i = 0; i < n; i++) zchem_mol_free(confs[i]);
+    zchem_free(confs);
+    zchem_free(energies);
+    zchem_mol_free(flat);
+}
+
 static void test_lenient(void) {
     const char *five = "CC(C)(C)(C)C";
     CHECK(zchem_mol_from_smiles_flags(five, strlen(five), 0) == NULL && strstr(zchem_last_error(), "valence"));
@@ -1291,6 +1365,7 @@ int main(void) {
     test_scaffolds_and_building();
     test_dataset_tools();
     test_libraries();
+    test_conformers_and_features();
     test_lenient();
     if (failures == 0) printf("C interface: all checks passed\n");
     return failures == 0 ? 0 : 1;

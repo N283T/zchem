@@ -392,7 +392,9 @@ and excerpts); read the diff afterwards.
   DeepSMILES, R-group decomposition, MMPA, RASCAL, Fraggle, scaffold trees
   and networks, molzip, the enumerator, abbreviations, rdchiral's
   templates, `zchem_featurizer_*`, `zchem_split`, `zchem_sublib_*` (searched
-  on the calling thread) and RASCAL clustering. Lists come back as
+  on the calling thread), RASCAL clustering, conformer sets with their RMSD
+  and TFD matrices, chemical features, pharmacophore matches and feature map
+  scores. Lists come back as
   malloc'ed arrays of handles, or as one string with a line per item
 - `python/` — Python package `zchem`: `ctypes` bindings over `libzchem`
   (`zchem/_lib.py` declares the C functions, `zchem/__init__.py` is the API).

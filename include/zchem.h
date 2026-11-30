@@ -950,6 +950,67 @@ zchem_sublib *zchem_sublib_from_bytes(const uint8_t *bytes, size_t len);
  * molecules, not thousands. */
 char *zchem_rascal_cluster(zchem_mol *const *mols, size_t n, int flags, double similarity_cutoff);
 
+/* --- conformer sets ---------------------------------------------------------- */
+
+/* Several conformers of a molecule (RDKit's EmbedMultipleConfs followed by
+ * UFF): each a new molecule as zchem_mol_embed returns one, lowest energy
+ * first. Conformer k comes from the random numbers of round k, so asking for
+ * more does not change the first ones. prune_rms > 0 drops a conformer whose
+ * heavy-atom RMSD to one already kept is below it (pruneRmsThresh).
+ * *energies (may be NULL) receives a malloc'ed array with the UFF energy of
+ * each, NaN where a conformer was not optimized. flags: ZCHEM_EMBED_*.
+ * Returns the number of conformers with the handles in *out as for
+ * zchem_mol_fragments, or -1 when not one was found. */
+long zchem_mol_embed_multiple(const zchem_mol *mol, uint64_t seed, uint32_t conformers, double prune_rms, int flags,
+                              zchem_mol ***out, double **energies);
+enum {
+    ZCHEM_CONFORMER_RMS_ALL_ATOMS = 1,  /* hydrogens count */
+    ZCHEM_CONFORMER_RMS_NO_SYMMETRY = 2 /* atom i against atom i only */
+};
+/* The matrices below take n conformers of one molecule: molecules with the
+ * same atoms in the same order (as zchem_mol_embed_multiple returns), and
+ * write n * (n - 1) / 2 values in the order (1,0), (2,0), (2,1), (3,0), ...,
+ * the layout of RDKit's GetConformerRMSMatrix. 0 on success. */
+/* The best RMSD after superposition, over the symmetries of the molecule. */
+int zchem_conformer_rmsd_matrix(zchem_mol *const *conformers, size_t n, int flags, double *out);
+/* The torsion fingerprint deviation; flags are ZCHEM_TFD_*. */
+int zchem_conformer_tfd_matrix(zchem_mol *const *conformers, size_t n, int flags, double *out);
+/* Butina clustering of n items from distances in that layout (items within
+ * cutoff are neighbours); cluster_of, centroids, the flag and the result as
+ * for zchem_butina_cluster. */
+long zchem_cluster_distances(const double *distances, size_t n, double cutoff, int flags, uint32_t *cluster_of,
+                             uint32_t *centroids);
+
+/* --- chemical features, pharmacophores and feature maps ---------------------- */
+
+/* The chemical features of a molecule by RDKit's BaseFeatures.fdef
+ * (GetFeaturesForMol): one line per feature,
+ * "family<TAB>type<TAB>atoms<TAB>x<TAB>y<TAB>z", the atoms separated by
+ * commas, the position empty for a molecule without coordinates. family
+ * (may be NULL) keeps the features of one family (Donor, Acceptor,
+ * Aromatic, Hydrophobe, LumpedHydrophobe, PosIonizable, NegIonizable,
+ * ZnBinder). */
+char *zchem_mol_features(zchem_mol *mol, const char *family);
+#define ZCHEM_PHARMACOPHORE_NO_3D 1 /* ignore the distances: the molecule needs no coordinates */
+/* The ways a pharmacophore fits a molecule's features (RDKit's
+ * EmbedLib.GetAllPharmacophoreMatches on the molecule's own coordinates).
+ * families lists the family of each pharmacophore feature, separated by
+ * commas ("Donor,Acceptor,Aromatic"). bounds (may be NULL) holds n_bounds
+ * groups of four numbers: two feature numbers (0-based) and the lowest and
+ * highest distance between them in Angstrom; pairs not listed are free. One
+ * line per match: for each pharmacophore feature in order "Family@atoms",
+ * separated by spaces; "" when there is none. No two features of a match
+ * share an atom. limit 0 is no limit. NULL on error. */
+char *zchem_mol_pharmacophore_matches(zchem_mol *mol, const char *families, const double *bounds, size_t n_bounds,
+                                      int flags, size_t limit);
+enum { ZCHEM_FEATMAP_ALL = 0, ZCHEM_FEATMAP_CLOSEST = 1, ZCHEM_FEATMAP_BEST = 2 };
+/* The feature map score of probe against a map made of the features of ref
+ * (RDKit's FeatMaps with its default parameters: a Gaussian of width 1 cut
+ * off at 2.5 Angstrom, weight 1): how well the probe's features, as the
+ * molecule is placed, lie on features of the same family. mode says which
+ * map features a probe feature is scored against. 0 on success. */
+int zchem_featmap_score(zchem_mol *ref, zchem_mol *probe, int mode, double *out);
+
 #ifdef __cplusplus
 }
 #endif
