@@ -888,11 +888,11 @@ uv run scripts/compare_rdkit_props.py work/ccd_openeye.smi
 The values of RDKit's atom and bond getters (`rdkit_props.zig`, `zchem
 graph atoms --smiles-dialect rdkit`), about half a minute. `zfail`,
 `structure` and every `other` class must stay at 0, and every value except
-the chiral tag at 0 for the organic molecules. Chiral tags: `cage` (137
+the chiral tag at 0 for the organic molecules. Chiral tags: `cage` (140
 organic, 1 metal), `dative_n` (3: nitrogens with a dative bond to a metal,
 whose marks RDKit drops); bonds: `dative` (12 metal complexes, with their
-ring flags) and `no_inchi` (1, A1L9L). On 20,000 ChEMBL molecules: `cage` 8
-and `redundant` 4. With `--rdkit-marks` every chiral tag class is 0 on
+ring flags) and `no_inchi` (1, A1L9L). On 20,000 ChEMBL molecules: `cage`
+8 and `redundant` 4. With `--rdkit-marks` every chiral tag class is 0 on
 both, also with `--stress marks` and `--stress order` (random marks or
 atom orders on `--sample` molecules; with random marks a five-place carbon
 donating to a metal can show up, see the document). See "Values of RDKit's
