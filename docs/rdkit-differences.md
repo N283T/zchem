@@ -374,7 +374,14 @@ RDKit uses heuristics here. Known consequences:
 - RDKit's randomized SMILES can describe the enantiomer for all-ring-stereo
   molecules such as hexachlorocyclohexane isomers (InChI confirms the change).
 - RDKit keeps a redundant mark in some dispiro compounds; zchem and InChI
-  agree on the smaller set.
+  agree on the smaller set. In the cyclic peroxides of antimalarial series
+  (1,2,4-trioxolanes such as arterolane and artefenomel, 1,2,4,5-tetraoxanes,
+  1,2,4-trioxepanes, spiro to an adamantane or a cyclohexane) InChI keeps
+  the mark too: the spiro carbon on the adamantane side (or on a
+  4-piperidine) has two neighbours that the peroxide ring's mirror plane
+  exchanges, so its mark says nothing, and RDKit's own canonical SMILES and
+  InChI are the same for both settings of it. zchem drops it; RDKit writes
+  it, so `compare_rdkit.py` counts such a molecule in `rt` and `inchi`.
 - RDKit drops cis/trans marks on exocyclic double bonds whose ring end has two
   equivalent neighbours, e.g. `C/C=C1/CC/C(=C/C)CC1`. zchem keeps them: the
   two isomers are different molecules.
@@ -758,6 +765,22 @@ perception) in these cases:
   neighbours, never tell the atoms apart. The cage has one configuration
   ("Cage bridgeheads"), so neither count is a stereoisomer count; zchem
   counts these like the bridgeheads of a tropane, as RDKit does there.
+- RDKit counts a three-coordinate aromatic sulfur, selenium or tellurium
+  (thiophene and benzothiophene S-oxides, 1,2,5-thiadiazole 1-oxides,
+  `c1ccc2c(c1)ccc[s+]2[O-]`, an S-methyl benzothiazolium) as a possible
+  centre, although both toolkits (and InChI) drop a mark written on it;
+  zchem does not count it. RDKit also counts four-coordinate S(IV), Se(IV)
+  and Te(IV) with a lone pair (sulfuranes and selenuranes such as
+  `CNS1(O)CC(C)(c2ccccc2)NC(=N)N1C`, which have a see-saw shape, not a
+  tetrahedral one); zchem does not. On the ChEMBL 37 subset of the
+  benchmarks these are 76 of the 81 molecules where RDKit's count is the
+  larger (the other 5 are `[PH2]` and `PH3` again). The 11,089 where
+  zchem's is the larger have marked ring stereo, which the legacy count
+  leaves out. For 10,672 of them zchem's count equals the tetrahedral
+  centres of RDKit's new perception (`FindPotentialStereo`); the other 417
+  differ from that too, by what the new perception counts and zchem does
+  not (the bridgeheads of a cage, unmarked ring stereo: 400) or the other
+  way round (marked spiro centres of small rings: 17).
 
 An atom whose two branches differ only in which atom of an aromatic ring
 carries a formal charge (`C1n2cnc[n+]2CC1` substituted on the middle carbon,
@@ -986,6 +1009,11 @@ same happens to its hydrogens. Already 1001 hydrogens on carbon are enough,
 so `MolLogP` of the alkane C502 is 195.34 in RDKit and 196.08 in zchem. zchem
 has no such limit. Nothing in the Chemical Component Dictionary is large
 enough to show the difference: logP and MR agree for all 49,268 molecules.
+The ChEMBL 37 subset of the benchmarks (1,000,000 compounds) has four:
+triterpenoid dendrimers of about 500 heavy atoms with twelve oleanane
+units, where the many gem-dimethyl groups give RDKit's `C2` pattern 1,296
+mappings. logP and MR differ by about 1 there, and with MR the `SMR_VSA4`
+and `SMR_VSA7` bins.
 
 Below that size the values are RDKit's to the last bit of the double: the
 contributions are added in the same order. `zchem desc` prints four

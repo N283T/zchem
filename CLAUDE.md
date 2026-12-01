@@ -763,11 +763,15 @@ and excerpts); read the diff afterwards.
 - `scripts/bench_all.py` — wall-clock table of zchem against RDKit for
   parsing, descriptors, fingerprints, search, standardization, tautomers,
   scaffolds, BRICS, depiction, embedding, force fields, MCS, `featurize`
-  (best of three, spread flagged above 20%). Rerun with `zig build
-  -Doptimize=ReleaseFast && uv run scripts/bench_all.py --smi
-  work/ccd_openeye.smi` (`--ops a,b`, `--memory`, `--index`, `--inchi-zchem
-  PATH`), then `--write-docs docs/benchmarks.md`; results accumulate in
-  `work/bench/results.json`
+  (best of three, spread flagged above 20%). The input is a fixed ChEMBL
+  subset (`scripts/make_chembl_subset.py chembl_37_chemreps.txt.gz -n
+  1000000 > work/chembl.smi`). Rerun with `zig build -Doptimize=ReleaseFast
+  && uv run scripts/bench_all.py --smi work/chembl.smi --input-note TEXT`
+  (`--ops a,b`, `--memory`, `--index`, `--inchi-zchem PATH`), then
+  `--write-docs docs/benchmarks.md`; results accumulate in
+  `work/bench/results.json`, which refuses results of another input or
+  machine (start a new file there). Real-time malware scanning (Defender)
+  is recorded in the document
 - `scripts/stress.py` — time and peak memory on pathological SMILES families
   at growing sizes (worst-case scaling), with an order-independence check
 - `scripts/fuzz_dummies.py` — order independence on SMILES with atoms
@@ -840,6 +844,28 @@ bridgeheads of an achiral cage that zchem drops and RDKit and InChI keep
 ("Cage bridgeheads" in `docs/rdkit-differences.md`). `rt` and `rdinv` include known RDKit
 quirks; check new entries against
 `docs/rdkit-differences.md`. `work/` is git-ignored.
+
+```bash
+python3 scripts/make_chembl_subset.py chembl_37_chemreps.txt.gz -n 1000000 > work/chembl.smi
+uv run scripts/compare_rdkit.py --brief work/chembl.smi
+split -l 250000 -d -a 1 work/chembl.smi work/split/chembl_part   # then rename to .smi
+uv run scripts/compare_descriptors.py work/split/chembl_part0.smi   # one per part, in parallel
+```
+
+The benchmark input (ChEMBL 37, 1,000,000 compounds; about half an hour
+for `compare_rdkit.py`, forty minutes for the four parts). `compare_rdkit`:
+`zrej`, `zacc` and `self` 0, `lonepair` 99, `cage` 630, `rt` 181 and
+`inchi` 179: in every one zchem drops a single mark whose inversion gives
+RDKit's own canonical SMILES unchanged (115 spiro-cyclobutanes,
+"Lone-pair stereocentres" on spiro[3.3]heptanes; 64 cyclic peroxides,
+"Ring stereo is canonicalized exactly"; 2 adamantanes whose marks no cage
+can have; 1 bispidine). `compare_descriptors`: `crippen_logp`,
+`crippen_mr`, `smr_vsa4` and `smr_vsa7` 4 (RDKit's match limit, "Crippen
+logP and MR of very large molecules"), `stereocenters` 11,170 and
+`unspecified_stereocenters` 83 ("Stereocentre counts"; 2 of the latter are
+the hexaazaisowurtzitanes there), `specified_stereocenters`
+the `rt` set, the chiral fingerprints only `lonepair` molecules; every
+other column 0.
 
 ```bash
 uv run scripts/compare_smiles_dialect.py work/ccd_openeye.smi
@@ -1568,9 +1594,9 @@ passed"). Tanimoto and Dice are compared exactly; Tversky within 1e-12
 (RDKit fuses multiply-adds, see "Fingerprint index searches" in
 `docs/rdkit-differences.md`). The Morgan line is information (the metal
 complexes of `fp_bits`). For timings:
-`uv run scripts/bench_index.py corpus work/ccd_openeye.smi work/ccd_cactvs.smi -o work/index_corpus.smi`
-(about 2.5 minutes, 1M lines) and
-`uv run scripts/bench_index.py bench work/index_corpus.smi`.
+`uv run scripts/bench_index.py bench work/chembl.smi` (the 1M-line ChEMBL
+subset of `bench_all.py`; for a smaller input, `bench_index.py corpus`
+pads it with RDKit-made variants).
 
 ```bash
 zig build -Doptimize=ReleaseFast

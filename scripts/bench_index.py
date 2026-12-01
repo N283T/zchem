@@ -8,8 +8,9 @@
 
 Three steps, each its own subcommand:
 
-corpus  Writes a large SMILES file: the given files (the CCD SMILES of
-        OpenEye and CACTVS) followed by variants made with RDKit (an atom
+corpus  Writes a large SMILES file: the given files (for a small input
+        such as the CCD SMILES of OpenEye and CACTVS) followed by variants
+        made with RDKit (an atom
         changed to another element, a methyl added, a terminal atom
         removed, the largest fragment or the Murcko scaffold), up to
         --size lines. Variants change the fingerprints, unlike random
@@ -40,6 +41,7 @@ Usage:
     uv run scripts/bench_index.py corpus work/ccd_openeye.smi work/ccd_cactvs.smi -o work/index_corpus.smi --size 1000000
     uv run scripts/bench_index.py check work/ccd_openeye.smi
     uv run scripts/bench_index.py bench work/index_corpus.smi
+    uv run scripts/bench_index.py bench work/chembl.smi   # 1M ChEMBL lines, no variants needed
 """
 
 from __future__ import annotations
