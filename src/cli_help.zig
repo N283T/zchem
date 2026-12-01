@@ -1414,7 +1414,7 @@ pub const commands = [_]Entry{
         ,
     },
     // Graphs, rings and aromaticity
-    .{ .name = "graph", .group = .graphs, .synopsis = "zchem graph distances|paths|rings|symmetry|automorphisms ...", .summary = "Distances, paths, rings, symmetry classes, automorphisms" },
+    .{ .name = "graph", .group = .graphs, .synopsis = "zchem graph distances|paths|rings|symmetry|automorphisms|atoms ...", .summary = "Distances, paths, rings, symmetry classes, automorphisms, RDKit's atom values" },
     .{ .name = "aromaticity", .group = .graphs, .synopsis = "zchem aromaticity --model M [FILE.smi]", .summary = "Aromaticity under another model (see zchem graph --help)" },
     .{ .name = "rings", .group = .graphs, .synopsis = "zchem rings [--pucker] [FILE]", .summary = "Ring systems and puckering (zchem scaffold-tree --help)" },
     // Datasets and machine learning

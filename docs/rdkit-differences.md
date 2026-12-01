@@ -521,6 +521,99 @@ Consequences:
   with two settings, and sets them to match where the cage already has a
   mark (see "Fragmentation and stereoisomers").
 
+### Values of RDKit's atom and bond getters
+
+`rdkit_props.zig` (`zchem graph atoms`) gives what RDKit's `GetAtomicNum`,
+`GetTotalDegree`, `GetFormalCharge`, `GetChiralTag`, `GetTotalNumHs`,
+`GetHybridization`, `GetIsAromatic`, `GetMass`, `GetBondType`,
+`GetIsConjugated`, `IsInRing` and `GetStereo` report on the molecule
+`MolFromSmiles` builds, with RDKit's enum numbers.
+`scripts/compare_rdkit_props.py` compares them value by value.
+
+RDKit stores a tetrahedral tag relative to the atom's bonds in the order its
+SMILES reader numbers them: the bonds as written, then the ring closures,
+which `SmilesParseOps::CloseMolRings` makes after the whole string is read,
+by ring number and, for a number used again, from left to right. zchem
+makes a ring-closure bond where the ring closes. The two orders differ when
+rings close in another order than their numbers (`O[C@@]21CCCC[C@@H]2CCC1`:
+zchem's bond list of atom 1 has the ring-2 bond before the ring-1 bond,
+RDKit's the other way round, so the same configuration has the opposite
+tag). `ParseOptions.rdkit_bond_order` gives RDKit's index of every bond,
+and `rdkit_props.chiralTag` the tag relative to it. (Before, the rdchiral
+template extractor ordered ring closures by where they close, and wrote `@@`
+where rdchiral writes `@` for such atoms.)
+
+On the OpenEye SMILES of the CCD (49,150 molecules of non-metals, 889 with
+a metal) and 20,000 ChEMBL molecules, read with `--smiles-dialect rdkit`,
+every value agrees except:
+
+- Chiral tags of bridgeheads of an achiral cage, which zchem drops ("Cage
+  bridgeheads"; 137 CCD molecules, 1 of them with a metal, and 8 ChEMBL),
+  and marks RDKit's own canonical SMILES ignores (4 ChEMBL molecules: the
+  spiro[3.3]heptanes of "Lone-pair stereocentres with a ring-closure digit"
+  and a cyclic peroxide of "Ring stereo is canonicalized exactly").
+- A nitrogen made four-coordinate by a dative bond to a metal keeps its mark
+  in zchem: the bond holds the lone pair, so the nitrogen cannot invert.
+  RDKit 2026.09.2's `MolFromSmiles` drops the mark (`C[N@@](CC)(CCC)->[Cu]`
+  and `CC[N@@H](CCC)[Cu+2]` come out unmarked), treating the atom like a
+  three-coordinate amine; 3 CCD molecules (a copper cyclam, two iron
+  complexes).
+- Bonds to metals that one toolkit makes dative and the other leaves single
+  ("Dative bonds to metals are assigned until the valence fits"; 12 CCD
+  molecules), and with them ring membership, since a dative bond closes no
+  ring (9 of those).
+- A cobalt complex of a phthalocyanine-like macrocycle written with aromatic
+  atoms and direction marks (A1L9L): RDKit keeps four E/Z labels on the
+  Kekule C=N bonds of the macrocycle; zchem keeps no cis/trans mark there.
+  RDKit's own InChI of the molecule has no double-bond layer, and without
+  the metal RDKit perceives the macrocycle as aromatic (see "Molfile:
+  cis/trans labels RDKit keeps but does not write").
+
+With the default dialect the tags of lone-pair centres with one ring-closure
+digit are RDKit's inverted ("Lone-pair stereocentres with a ring-closure
+digit"; `chiral_tag_opensmiles`, 171 CCD and 14 ChEMBL molecules).
+
+The marks themselves are a deliberate difference, but a model trained on
+RDKit's features needs RDKit's. `ParseOptions.rdkit_chiral_tags` (`zchem
+graph atoms --rdkit-marks`) gives them without changing the molecule
+returned: on a copy of the molecule with its marks as read (sanitized,
+before `stereo.cleanup`), `legacy_cip.cleanupLikeRdkit` does what
+`MolFromSmiles` does in Release_2026_09_2 with legacy stereo perception,
+the default: `cleanupChirality` (no tetrahedral mark on an atom that is not
+SP3, with the hybridization perceived while the mark is there), then
+`legacyStereoPerception` with `cleanIt`, which keeps a mark when the atom
+gets a legacy CIP label (`isAtomPotentialChiralCenter`, all neighbours of
+different rank, ranks refined with the labels found) or is paired with
+another marked ring stereo candidate by `findChiralAtomSpecialCases`.
+`ParseOptions.rdkit_hybridizations` gives the hybridization from the marks
+as read, including marks zchem's reader cannot read (`[S@@H2]`, five
+places), which RDKit's hybridization sees: a marked four-coordinate atom is
+SP3 even where the mark goes later.
+
+With both, every chiral tag and hybridization agrees on the ChEMBL 37 subset
+of the benchmarks (1,000,000 molecules), 20,000 ChEMBL molecules and the
+CCD, also with random `@`/`@@` on half the atoms of 20,000 molecules of
+each (`--stress marks`, three variants each: 552 tags in 302 molecules and
+326 + 189 tags in 245 molecules differ with zchem's own marks) and in
+RDKit's randomized atom orders (`--stress order`). One kind is left: a mark
+on an atom with five places, one of them a dative bond it donates (a carbon
+of a cyclopentadienyl bound to iridium, `[C@H]->[Ir]` with three more
+bonds). zchem's reader drops a mark it cannot read as tetrahedral; RDKit
+keeps it, does not count the dative bond, and labels the atom from the four
+others. Only the random marks produce it (2 of 14,877 stressed CCD
+molecules in one run, none in another of 59,553, none in any corpus as
+written); matching it would need the reader to keep a mark without a
+tetrahedral meaning.
+
+RDKit's hybridization (`rdkit_props.hybridization`) is assigned during
+sanitization, before stereo perception drops marks; a four-coordinate atom
+whose tetrahedral mark zchem's clean-up dropped and that has five or six
+bonds plus lone pairs (hypervalent sulfur, a metal) is `SP3` in RDKit and
+`SP3D`/`SP3D2` or unspecified from `rdkit_props.hybridization`. None of the
+corpora as written has one; with random marks 15 + 74 atoms of the CCD
+do, and `rdkit_hybridizations` gives RDKit's value for all of them. SMARTS `^n` (`topological.hybridization`)
+is unchanged: it has no number for `SP2D`.
+
 ### Dative bonds to metals are assigned until the valence fits
 
 Both toolkits turn a single bond from an overvalent non-metal to a metal into

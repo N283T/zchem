@@ -366,7 +366,8 @@ pub const Reactants = struct {
 
     /// `rdchiralReactants.__init__`.
     pub fn init(arena: Allocator, smiles: []const u8) Error!Reactants {
-        var m = root.parseSmiles(arena, smiles, .{ .smiles_dialect = .rdkit, .cx_extensions = false }) catch |err| switch (err) {
+        var rank_list: std.ArrayList(u32) = .empty;
+        var m = root.parseSmiles(arena, smiles, .{ .smiles_dialect = .rdkit, .cx_extensions = false, .rdkit_bond_order = &rank_list }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.InvalidReactant,
         };
@@ -388,9 +389,9 @@ pub const Reactants = struct {
         achiral.stereo_groups.clearRetainingCapacity();
 
         var self: Reactants = .{ .mol = m, .achiral = achiral, .dirs = dirs, .possible = possible, .dir_entries = &.{}, .across = &.{} };
-        // RDKit's bond order (ring closures last), which rdchiral's loops
-        // follow.
-        const rank = try reaction_template.rdkitBondOrder(arena, &m);
+        // RDKit's bond order (ring closures last, by ring number), which
+        // rdchiral's loops follow.
+        const rank = rank_list.items;
         const order = try arena.alloc(BondIdx, m.numBonds());
         for (rank, 0..) |rk, bi| order[rk] = @intCast(bi);
         var entries: std.ArrayList(DirEntry) = .empty;
