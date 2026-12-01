@@ -11,7 +11,9 @@
 //!
 //! `find` collects these constraints from pairs of rings that share one
 //! path of bonds (a bicycle, its three bridges being the shared path and
-//! the rest of each ring). Its bridgeheads X and Y are locked when the
+//! the rest of each ring), and from each ring with the shortest path
+//! between two of its atoms outside it (`lockEars`: bicycles whose larger
+//! rings are in no ring set). Its bridgeheads X and Y are locked when the
 //! bicycle is small: every ring of it has at most eight atoms (in/out
 //! isomers need larger rings, from bicyclo[4.4.4]tetradecane on), or, for
 //! two rings fused at a bond, both have at most four atoms (trans-fused
@@ -304,6 +306,7 @@ pub fn find(allocator: Allocator, mol: *const Mol, info: *const RingInfo, conjug
             }
         }
     }
+    try lockEars(allocator, mol, conjugated, info, usable, &forest, linked);
 
     // Components with two or more atoms, in atom order.
     var out: Locks = .{
@@ -425,6 +428,127 @@ fn lockPair(
     forest.join(x, y, 1 ^ parity_x ^ parity_y);
     linked[x] = true;
     linked[y] = true;
+}
+
+/// Adds the constraints of bicycles made of a ring of the ring set and an
+/// ear: the shortest path between two of its atoms that runs outside it.
+/// Not every small bicycle is a pair of rings of the ring set. In
+/// hexaazaisowurtzitane the bridgeheads C3 and C9 are joined by a six-membered
+/// ring and a path of five bonds outside it, a bicycle with two rings of
+/// eight atoms that no ring set holds (the 8-rings are sums of smaller ones);
+/// without it the two halves of the cage invert apart. The ear is the
+/// shortest such path, which locks whenever a longer one would.
+fn lockEars(
+    allocator: Allocator,
+    mol: *const Mol,
+    conjugated: []const bool,
+    info: *const RingInfo,
+    usable: []const bool,
+    forest: *Forest,
+    linked: []bool,
+) Allocator.Error!void {
+    const n_atoms = mol.numAtoms();
+    // 0 unknown, 1 variable, 2 not.
+    const kind = try allocator.alloc(u2, n_atoms);
+    defer allocator.free(kind);
+    @memset(kind, 0);
+    const in_ring = try allocator.alloc(bool, n_atoms);
+    defer allocator.free(in_ring);
+    @memset(in_ring, false);
+    const dist = try allocator.alloc(u8, n_atoms);
+    defer allocator.free(dist);
+    @memset(dist, 0xff);
+    // First atom of the path from the source to each atom.
+    const first = try allocator.alloc(AtomIdx, n_atoms);
+    defer allocator.free(first);
+    var queue: std.ArrayList(AtomIdx) = .empty;
+    defer queue.deinit(allocator);
+
+    for (info.atom_rings, 0..) |ring, r| {
+        if (!usable[r]) continue;
+        const n = ring.len;
+        for (ring) |a| in_ring[a] = true;
+        defer for (ring) |a| {
+            in_ring[a] = false;
+        };
+        for (0..n) |i| {
+            const x = ring[i];
+            if (!isVariableCached(mol, info, conjugated, kind, x)) continue;
+            for (i + 1..n) |j| {
+                const y = ring[j];
+                if (!isVariableCached(mol, info, conjugated, kind, y)) continue;
+                const a = j - i;
+                const b = n - a;
+                // The longest ear that could still lock.
+                var max_ear: usize = 0;
+                for (2..max_ring + 1) |e| {
+                    if (locks(.{ a, b, e })) max_ear = e;
+                }
+                if (max_ear < 2) continue;
+                const ear = try shortestEar(allocator, mol, in_ring, dist, first, &queue, x, y, max_ear) orelse continue;
+                const px = ring[i + 1];
+                const qx = ring[(i + n - 1) % n];
+                const py = ring[j - 1];
+                const qy = ring[(j + 1) % n];
+                const parity_x = bridgeParity(mol, x, px, qx, ear.rx) orelse continue;
+                const parity_y = bridgeParity(mol, y, py, qy, ear.ry) orelse continue;
+                forest.join(x, y, 1 ^ parity_x ^ parity_y);
+                linked[x] = true;
+                linked[y] = true;
+            }
+        }
+    }
+}
+
+fn isVariableCached(mol: *const Mol, info: *const RingInfo, conjugated: []const bool, kind: []u2, atom: AtomIdx) bool {
+    if (kind[atom] == 0) kind[atom] = if (isVariable(mol, info, conjugated, atom)) 1 else 2;
+    return kind[atom] == 1;
+}
+
+/// Breadth-first search from `x` to `y` through atoms outside the ring
+/// (`in_ring`), at most `max_len` bonds, over bonds a ring may use. Gives
+/// the first and the last atom inside the path; null without one of two or
+/// more bonds (a single bond between `x` and `y` is a fused ring pair, which
+/// `lockPair` sees).
+fn shortestEar(
+    allocator: Allocator,
+    mol: *const Mol,
+    in_ring: []const bool,
+    dist: []u8,
+    first: []AtomIdx,
+    queue: *std.ArrayList(AtomIdx),
+    x: AtomIdx,
+    y: AtomIdx,
+    max_len: usize,
+) Allocator.Error!?struct { rx: AtomIdx, ry: AtomIdx } {
+    queue.clearRetainingCapacity();
+    defer for (queue.items) |a| {
+        dist[a] = 0xff;
+    };
+    try queue.append(allocator, x);
+    dist[x] = 0;
+    var head: usize = 0;
+    while (head < queue.items.len) : (head += 1) {
+        const cur = queue.items[head];
+        const d = dist[cur];
+        if (d + 1 > max_len) break;
+        for (mol.bondsOf(cur)) |bi| {
+            switch (mol.bonds.items[bi].order) {
+                .zero, .dative => continue,
+                else => {},
+            }
+            const nb = mol.neighbor(cur, bi);
+            if (nb == y) {
+                if (cur == x) continue;
+                return .{ .rx = first[cur], .ry = cur };
+            }
+            if (in_ring[nb] or dist[nb] != 0xff) continue;
+            dist[nb] = d + 1;
+            first[nb] = if (cur == x) nb else first[cur];
+            try queue.append(allocator, nb);
+        }
+    }
+    return null;
 }
 
 /// The neighbour of `atom` in a ring (atoms in walk order) other than `not`.

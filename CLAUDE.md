@@ -835,7 +835,7 @@ uv run scripts/compare_descriptors.py work/ccd_openeye.smi
 
 `self` (order independence) and `inchi` (round trip) must stay at 0.
 `lonepair` counts inputs RDKit reads differently from zchem (lone-pair
-centres with a ring-closure digit), `cage` (136) inputs with marks on the
+centres with a ring-closure digit), `cage` (139) inputs with marks on the
 bridgeheads of an achiral cage that zchem drops and RDKit and InChI keep
 ("Cage bridgeheads" in `docs/rdkit-differences.md`). `rt` and `rdinv` include known RDKit
 quirks; check new entries against

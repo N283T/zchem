@@ -405,6 +405,15 @@ fused at a bond both have at most four. For the out-out arrangement the
 three bridges turn one way seen from the outside of one bridgehead and the
 other way from the other; for fused rings this is the cis fusion. The
 constraints chain through shared bridgeheads into one component per cage.
+Not every such bicycle is a pair of rings of the ring set: in
+hexaazaisowurtzitane (the cage of CL-20) the bridgeheads C3 and C9 are
+joined by the six-membered ring and by a path of five bonds outside it, a
+bicycle with two rings of eight atoms that are sums of smaller rings and
+so in no ring set. Without it the two halves of the cage were separate
+components, and marks read from 3D coordinates stayed (two canonical
+SMILES for one molecule, and a second "stereoisomer" no cage can have).
+So each ring is also paired with the shortest path between two of its
+atoms that runs outside it, under the same size rule.
 
 `stereo.cleanup` then inverts the marks of a component together, with the
 bridgeheads the given marks leave out filled in for the test: when that
@@ -435,9 +444,11 @@ Consequences:
   exo not given), memantine, 3,8-diazabicyclo[3.2.1]octanes. RDKit and
   InChI keep them (InChI writes the bridgeheads as defined and the
   substituted carbon as undefined). `compare_rdkit.py` counts these as
-  `cage` (136 on the OpenEye set): the round trip matches once the marks
-  on the locked bridgeheads of the input are removed. The other
-  comparisons count the same class apart: `compare_molfile.py` `cage`
+  `cage` (139 on the OpenEye set): the round trip matches once the marks
+  on the locked bridgeheads of the input are removed. The counts of the
+  other comparisons below predate the ear rule above, which added three
+  (two chlordecones, 27E and A1AQV, and A1BD9, a tetramethyl cage) to
+  `compare_rdkit.py`'s 136; they count the same class apart: `compare_molfile.py` `cage`
   (136 of the 2D blocks; 7 of the 3D ones, where every bridgehead was read
   from the geometry), `compare_cxsmiles.py` `cage` (11 without
   coordinates, 11 in 2D and 1 in 3D: the molecules whose random groups are all
@@ -739,6 +750,14 @@ perception) in these cases:
 - zchem counts arsenic like phosphorus, and nitrogen atoms made
   four-coordinate by a dative bond to a metal; RDKit keeps marks on such
   atoms but does not count unmarked ones.
+- In hexaazaisowurtzitane every bridgehead carbon has three neighbours in
+  different symmetry classes, and zchem counts four unspecified centres
+  (C3, C5, C9, C11; C1 and C7 lie on a mirror plane). RDKit counts none:
+  every carbon of the cage has two nitrogen and one carbon neighbour and
+  every nitrogen two carbons, so its legacy ranks, refined from the
+  neighbours, never tell the atoms apart. The cage has one configuration
+  ("Cage bridgeheads"), so neither count is a stereoisomer count; zchem
+  counts these like the bridgeheads of a tropane, as RDKit does there.
 
 An atom whose two branches differ only in which atom of an aromatic ring
 carries a formal charge (`C1n2cnc[n+]2CC1` substituted on the middle carbon,
