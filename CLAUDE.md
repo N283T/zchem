@@ -869,11 +869,11 @@ that `fp_bits` lists (9 on the CCD), plus one polyoxovanadate for `fp_rdkit`.
 three-coordinate centres with a ring-closure digit and molecules whose stereo
 marks differ (`specified_stereocenters`); see "Fingerprints with chirality"
 in `docs/rdkit-differences.md`. The `cage` column counts inputs whose cage
-bridgehead marks zchem drops ("Cage bridgeheads"; 136 on the CCD) where
+bridgehead marks zchem drops ("Cage bridgeheads"; 139 on the CCD) where
 RDKit agrees once given the input without them, atoms in the same order:
-`specified_stereocenters` 136, `stereocenters` 87,
-`unspecified_stereocenters` 113, `fp_chiral*` 114, `fp_atompair_chiral`
-and `fp_torsion_chiral` 136; every other column 0.
+`specified_stereocenters` 139, `stereocenters` 90,
+`unspecified_stereocenters` 114, `fp_chiral*` 114, `fp_atompair_chiral`
+and `fp_torsion_chiral` 139; every other column 0.
 
 The columns appended later (ring kinds, topological indices, QED, Labute ASA,
 the VSA families) are compared with a tolerance of the printed four decimals

@@ -962,7 +962,7 @@ with different marks on nitrogen) and the torsions for 32 (29 and the same
 bridgehead marks zchem drops (see "Cage bridgeheads"): RDKit labels those
 bridgeheads R and S from the marks of its input, and given the input
 without them, atoms in the same order, it agrees with zchem (Morgan 114,
-atom pairs and torsions 136). The atom order matters: RDKit's torsions
+atom pairs and torsions 139). The atom order matters: RDKit's torsions
 with chirality of an unmarked 5-hydroxy-2-adamantyl amide differ between
 two atom orders of the same SMILES, and zchem's follow RDKit's in each.
 RDKit switches
