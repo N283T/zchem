@@ -468,7 +468,7 @@ def operations() -> list[Op]:
             lambda f: ["scaffold", f],
             None,
             True,
-            rd_timed="parse, `GetScaffoldForMol`, canonical SMILES (RDKit 2025.9.1 child: 2026.09.2's MurckoDecompose raises)",
+            rd_timed="parse, `GetScaffoldForMol`, canonical SMILES (RDKit 2025.9.1 child: 2026.09's MurckoDecompose raises)",
         ),
         Op(
             "brics",
@@ -1048,6 +1048,15 @@ def environment(zchem: str) -> dict:
     }
 
 
+def command_text(cmdline: str, inp: dict) -> str:
+    """A recorded command line for the document: home paths shortened and
+    the --input-note text, quoted under Input, replaced by TEXT."""
+    text = cmdline.replace(str(ROOT.parent.parent.parent) + "/", "")
+    if inp.get("note"):
+        text = text.replace(shlex.quote(inp["note"]), "TEXT")
+    return text
+
+
 def machine_name() -> str:
     try:
         r = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, check=False)
@@ -1284,6 +1293,8 @@ def render(
         a("")
     a("## Not measured")
     a("")
+    if "inchi" not in results:
+        a("- InChI, unless run with `--inchi-zchem PATH` (a `-Dinchi` build); skipped otherwise.")
     for s in NOT_MEASURED:
         a(f"- {s}")
     if env["load_start"] >= QUIET_LOAD:
@@ -1293,7 +1304,6 @@ def render(
 
 
 NOT_MEASURED = [
-    "InChI, unless run with `--inchi-zchem PATH` (a `-Dinchi` build); skipped otherwise.",
     "Reactions, resonance, MMPA, RECAP, clustering and picking, 3D descriptors, alignment, shape and the many other commands: no equivalent RDKit loop was written.",
     "RDKit multi-process runs (`multiprocessing`, `rdkit.Chem.PandasTools` parallelism): RDKit is measured on one thread only; the all-threads zchem column is not a like-for-like comparison.",
     "Large-molecule worst cases: see `scripts/stress.py`.",
@@ -1428,7 +1438,7 @@ def main() -> None:
             state["env"],
             state["input"],
             pool_stats(),
-            " ; ".join(dict.fromkeys(c.replace(str(ROOT.parent.parent.parent) + "/", "") for c in state["cmdlines"])),
+            " ; ".join(dict.fromkeys(command_text(c, state["input"]) for c in state["cmdlines"])),
             state.get("memory"),
             state.get("index"),
             ORDER,
