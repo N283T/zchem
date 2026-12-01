@@ -67,7 +67,20 @@ pub const Options = struct {
     /// as zchem stores them all). RDKit's reading of atropisomer wedges
     /// without coordinates depends on which atom begins the bond.
     closing_begins: ?*std.ArrayList(BondIdx) = null,
+    /// Receives, for every bond, the index RDKit's SMILES reader gives it
+    /// (`rdkitBondOrder`): the bonds as written, then the ring closures
+    /// by ring number and, for a number used again, from left to right.
+    /// Cleared first.
+    rdkit_bond_order: ?*std.ArrayList(u32) = null,
+    /// Receives every atom written with a tetrahedral mark (`@`, `@@`),
+    /// also where the mark cannot be read as one (more than four places,
+    /// two hydrogens) and is dropped. RDKit keeps such marks until its
+    /// stereo clean-up, and its hybridization sees them.
+    written_marks: ?*std.ArrayList(AtomIdx) = null,
 };
+
+/// A ring-closure bond with what RDKit numbers it by.
+const ClosureKey = struct { bond: BondIdx, ring: u32, open_atom: AtomIdx };
 
 /// Neighbour sequence of an atom carrying a chiral mark.
 const ChiralSlots = struct {
@@ -106,6 +119,10 @@ const Parser = struct {
     dialect: Dialect = .opensmiles,
     ring_closures: ?*std.ArrayList(BondIdx) = null,
     closing_begins: ?*std.ArrayList(BondIdx) = null,
+    /// Every ring-closure bond, kept when `Options.rdkit_bond_order` is
+    /// asked for.
+    closure_keys: ?std.ArrayList(ClosureKey) = null,
+    written_marks: ?*std.ArrayList(AtomIdx) = null,
 
     prev: ?AtomIdx = null,
     pending_order: ?BondOrder = null,
@@ -127,6 +144,7 @@ const Parser = struct {
         self.rings.deinit(self.allocator);
         for (self.chiral_slots.values()) |*cs| cs.list.deinit(self.allocator);
         self.chiral_slots.deinit(self.allocator);
+        if (self.closure_keys) |*k| k.deinit(self.allocator);
     }
 
     fn fail(self: *Parser, pos: usize, message: []const u8) ParseError {
@@ -518,6 +536,7 @@ const Parser = struct {
             else
                 try self.mol.addBond(open.atom, atom, order);
             if (self.ring_closures) |list| try list.append(self.allocator, bi);
+            if (self.closure_keys) |*keys| try keys.append(self.allocator, .{ .bond = bi, .ring = ring, .open_atom = open.atom });
             if (self.closing_begins) |list| {
                 if (open.order == null) try list.append(self.allocator, bi);
             }
@@ -553,6 +572,9 @@ const Parser = struct {
             const atom = &self.mol.atoms.items[idx];
             const bonds = self.mol.bondsOf(idx);
 
+            if (atom.nontet.shape == .none) {
+                if (self.written_marks) |w| try w.append(self.allocator, idx);
+            }
             if (atom.nontet.shape != .none) {
                 atom.nontet = nonTetFromSmilesOrder(self.mol, idx, slots, entry.value_ptr.has_prev);
                 continue;
@@ -679,10 +701,46 @@ pub fn parseRawOptions(allocator: Allocator, smiles: []const u8, options: Option
         .dialect = options.dialect,
         .ring_closures = options.ring_closures,
         .closing_begins = options.closing_begins,
+        .closure_keys = if (options.rdkit_bond_order != null) .empty else null,
+        .written_marks = options.written_marks,
     };
     defer parser.deinit();
     try parser.run();
+    if (options.rdkit_bond_order) |out| try rdkitBondOrder(allocator, &mol, parser.closure_keys.?.items, out);
     return mol;
+}
+
+fn closureLess(_: void, x: ClosureKey, y: ClosureKey) bool {
+    if (x.ring != y.ring) return x.ring < y.ring;
+    return x.open_atom < y.open_atom;
+}
+
+/// The index RDKit's SMILES reader gives each bond. RDKit makes the bonds
+/// between atoms as it reads them, and the ring closures only after the
+/// whole string (`SmilesParseOps::CloseMolRings`), looping over its atom
+/// bookmarks: by ring number, and for each number pairing the atoms that
+/// carry it from left to right. zchem makes a ring-closure bond where the
+/// ring closes, so the two orders differ wherever rings close in another
+/// order than their numbers (`C1CC2CCC2C1`) or a number is used again.
+fn rdkitBondOrder(allocator: Allocator, mol: *const Mol, closures: []ClosureKey, out: *std.ArrayList(u32)) Allocator.Error!void {
+    const n = mol.numBonds();
+    out.clearRetainingCapacity();
+    try out.resize(allocator, n);
+    const is_closure = try allocator.alloc(bool, n);
+    defer allocator.free(is_closure);
+    @memset(is_closure, false);
+    for (closures) |c| is_closure[c.bond] = true;
+    var next: u32 = 0;
+    for (is_closure, out.items) |c, *r| {
+        if (c) continue;
+        r.* = next;
+        next += 1;
+    }
+    std.mem.sort(ClosureKey, closures, {}, closureLess);
+    for (closures) |c| {
+        out.items[c.bond] = next;
+        next += 1;
+    }
 }
 
 const testing = std.testing;

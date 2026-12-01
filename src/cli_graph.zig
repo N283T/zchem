@@ -18,6 +18,7 @@ pub const usage_text =
     \\  zchem graph rings [FILE.smi]
     \\  zchem graph symmetry [--no-stereo] [FILE.smi]
     \\  zchem graph automorphisms [--max N] [FILE.smi]
+    \\  zchem graph atoms [--rdkit-marks] [FILE.smi]
     \\
     \\Input is one SMILES per line, the text after it is the name ("-" or no
     \\file: standard input). With --3d, or a file ending in .sdf, input is an
@@ -54,6 +55,16 @@ pub const usage_text =
     \\  automorphisms  the number of automorphisms (up to --max, default 5000),
     \\               1 if the count is complete, 0 if not, and the orbit of
     \\               every atom (its lowest atom).
+    \\  atoms        what RDKit's getters report on MolFromSmiles's molecule,
+    \\               with RDKit's enum numbers: for every atom (";"-separated)
+    \\               the atomic number, total degree, formal charge, chiral
+    \\               tag (relative to RDKit's bond order), total hydrogens,
+    \\               hybridization, aromatic flag and mass; then for every
+    \\               bond A-B (A < B), its type, conjugated and ring flags and
+    \\               stereo (legacy E/Z), comma-separated. --rdkit-marks
+    \\               gives the tetrahedral marks RDKit keeps instead of
+    \\               zchem's (RDKit's legacy clean-up of the marks as read)
+    \\               and RDKit's hybridization from the marks as read.
     \\
 ;
 
@@ -165,12 +176,30 @@ fn forEachMolecule(init: std.process.Init, a: *Args, path: ?[]const u8, sd: bool
         line_no += 1;
         const line = splitLine(raw) orelse continue;
         number += 1;
-        var mol = zchem.parseSmiles(gpa, line.smiles, .{ .smiles_dialect = dialect }) catch |err| {
+        const wants_order = @hasField(@TypeOf(handler.*), "rdkit_bond_order");
+        const wants_marks = wants_order and handler.rdkit_marks;
+        var order: std.ArrayList(u32) = .empty;
+        defer order.deinit(gpa);
+        var marks: std.ArrayList(zchem.rdkit_props.ChiralType) = .empty;
+        defer marks.deinit(gpa);
+        var hybs: std.ArrayList(zchem.rdkit_props.Hybridization) = .empty;
+        defer hybs.deinit(gpa);
+        var mol = zchem.parseSmiles(gpa, line.smiles, .{
+            .smiles_dialect = dialect,
+            .rdkit_bond_order = if (wants_order) &order else null,
+            .rdkit_chiral_tags = if (wants_marks) &marks else null,
+            .rdkit_hybridizations = if (wants_marks) &hybs else null,
+        }) catch |err| {
             failures.* += 1;
             try a.stderr.print("line {d}: {t}: {s}\n", .{ line_no, err, line.smiles });
             continue;
         };
         defer mol.deinit();
+        if (wants_order) handler.rdkit_bond_order = order.items;
+        if (wants_marks) {
+            handler.rdkit_chiral_tags = marks.items;
+            handler.rdkit_hybridizations = hybs.items;
+        }
         handler.molecule(&mol, line.name, number) catch |err| {
             failures.* += 1;
             try a.stderr.print("line {d}: {t}: {s}\n", .{ line_no, err, line.smiles });
@@ -261,7 +290,7 @@ fn aromaticityRun(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
     return if (failures > 0) 2 else 0;
 }
 
-const Sub = enum { distances, paths, rings, symmetry, automorphisms };
+const Sub = enum { distances, paths, rings, symmetry, automorphisms, atoms };
 const Mode = enum { paths, subgraphs, unique, env, shortest };
 
 pub fn graphCommand(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer, stderr: *Io.Writer) !u8 {
@@ -280,7 +309,7 @@ fn graphRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const sub_name = a.args[0];
     a.next = 1;
     const sub = std.meta.stringToEnum(Sub, sub_name) orelse
-        return a.fail("unknown subcommand '{s}' (distances, paths, rings, symmetry or automorphisms)", .{sub_name});
+        return a.fail("unknown subcommand '{s}' (distances, paths, rings, symmetry, automorphisms or atoms)", .{sub_name});
     var path: ?[]const u8 = null;
     var dialect: zchem.smiles_parser.Dialect = .opensmiles;
     var use_bo = false;
@@ -292,6 +321,7 @@ fn graphRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var max_maps: u32 = 5000;
     var bond_atoms = false;
     var no_stereo = false;
+    var rdkit_marks = false;
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
@@ -305,6 +335,8 @@ fn graphRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             bond_atoms = true;
         } else if (std.mem.eql(u8, arg, "--no-stereo")) {
             no_stereo = true;
+        } else if (std.mem.eql(u8, arg, "--rdkit-marks")) {
+            rdkit_marks = true;
         } else if (std.mem.eql(u8, arg, "--mode")) {
             const text = try a.value(arg);
             mode = std.meta.stringToEnum(Mode, text) orelse return a.fail("unknown mode '{s}'", .{text});
@@ -338,6 +370,14 @@ fn graphRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         max_maps: u32,
         bond_atoms: bool,
         no_stereo: bool,
+        /// RDKit's index of every bond, set by `forEachMolecule` for
+        /// molecules read from SMILES.
+        rdkit_bond_order: ?[]const u32 = null,
+        /// With --rdkit-marks: RDKit's tag of every atom, set by
+        /// `forEachMolecule` like `rdkit_bond_order`.
+        rdkit_marks: bool,
+        rdkit_chiral_tags: ?[]const zchem.rdkit_props.ChiralType = null,
+        rdkit_hybridizations: ?[]const zchem.rdkit_props.Hybridization = null,
 
         /// Bond indices, or with --bond-atoms their end atoms (A-B).
         fn bonds(self: *@This(), mol: *const zchem.Mol, items: []const u32) !void {
@@ -444,6 +484,44 @@ fn graphRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
                         try out.print("{d}", .{c});
                     }
                 },
+                .atoms => {
+                    const props = zchem.rdkit_props;
+                    const hyb = try props.hybridizations(gpa, mol);
+                    defer gpa.free(hyb);
+                    const conj = try props.conjugatedBonds(gpa, mol);
+                    defer gpa.free(conj);
+                    const st = try props.bondStereo(gpa, mol);
+                    defer gpa.free(st);
+                    const info = try mol.ringInfo();
+                    try out.writeByte('\t');
+                    for (mol.atoms.items, 0..) |atom, i| {
+                        const idx: zchem.AtomIdx = @intCast(i);
+                        if (i > 0) try out.writeByte(';');
+                        try out.print("{d},{d},{d},{d},{d},{d},{d},{d}", .{
+                            atom.atomic_num,
+                            props.totalDegree(mol, idx),
+                            atom.formal_charge,
+                            @backingInt(if (self.rdkit_chiral_tags) |t| t[i] else props.chiralTag(mol, idx, self.rdkit_bond_order)),
+                            atom.totalHs(),
+                            @backingInt(if (self.rdkit_hybridizations) |h| h[i] else hyb[i]),
+                            @intFromBool(mol.isAromaticAtom(idx)),
+                            props.mass(atom),
+                        });
+                    }
+                    try out.writeByte('\t');
+                    for (mol.bonds.items, 0..) |b, i| {
+                        const bi: zchem.BondIdx = @intCast(i);
+                        if (i > 0) try out.writeByte(';');
+                        try out.print("{d}-{d},{d},{d},{d},{d}", .{
+                            @min(b.begin, b.end),
+                            @max(b.begin, b.end),
+                            @backingInt(props.bondType(mol, bi)),
+                            @intFromBool(conj[i]),
+                            @intFromBool(info.isBondInRing(bi)),
+                            @backingInt(st[i]),
+                        });
+                    }
+                },
                 .automorphisms => {
                     var auts = try graph.automorphisms(gpa, mol, self.max_maps);
                     defer auts.deinit();
@@ -472,6 +550,7 @@ fn graphRun(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         .max_maps = max_maps,
         .bond_atoms = bond_atoms,
         .no_stereo = no_stereo,
+        .rdkit_marks = rdkit_marks and sub == .atoms,
     };
     var failures: usize = 0;
     try forEachMolecule(init, a, path, three_d or isSdPath(path), dialect, &handler, &failures);

@@ -14,16 +14,22 @@
 //! What is ported, from `Code/GraphMol/Chirality.cpp` of RDKit 2026.09.2:
 //! `buildCIPInvariants`, `iterateCIPRanks`, `assignAtomChiralCodes`,
 //! `assignBondStereoCodes`, `rerankAtoms` and the loop of
-//! `legacyStereoPerception` that alternates them. What is not: the clean-up
-//! that RDKit's legacy perception does on the way (removing marks), which
-//! zchem does by its own rules in `stereo.cleanup`. The labels are computed
-//! for the marks zchem kept, so where zchem and RDKit keep different marks
-//! the labels can differ too.
+//! `legacyStereoPerception` that alternates them. `assign` labels the marks
+//! zchem kept (`stereo.cleanup`, zchem's own rules), so where zchem and RDKit
+//! keep different marks the labels can differ too. `cleanupLikeRdkit` is the
+//! other use: on a molecule whose marks are still as read, it removes the
+//! tetrahedral marks RDKit's `MolFromSmiles` removes, with the rest of
+//! RDKit's clean-up ported for that (`cleanupChirality` of sanitization,
+//! `isAtomPotentialChiralCenter`, `atomIsCandidateForRingStereochem`,
+//! `findChiralAtomSpecialCases` and the `cleanIt` pass of
+//! `legacyStereoPerception`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const element = @import("element.zig");
+const stereo = @import("stereo.zig");
+const rdkit_props = @import("rdkit_props.zig");
 
 const Mol = mol_mod.Mol;
 const AtomIdx = mol_mod.AtomIdx;
@@ -56,6 +62,16 @@ const min_ring_size_for_bond_stereo = 8;
 /// The legacy labels of the marked centres and double bonds of a sanitized
 /// molecule. The caller owns the result.
 pub fn assign(allocator: Allocator, mol: *Mol) Allocator.Error!Labels {
+    var ranks: []u32 = &.{};
+    defer allocator.free(ranks);
+    return run(allocator, mol, null, &ranks);
+}
+
+/// The legacy loop. With `legal`, only atoms it allows get a label (RDKit's
+/// `isAtomPotentialChiralCenter`; `assign` leaves that to `stereo.cleanup`).
+/// `ranks_out` receives the final ranks (empty when nothing is marked);
+/// the caller frees them.
+fn run(allocator: Allocator, mol: *Mol, legal: ?[]const bool, ranks_out: *[]u32) Allocator.Error!Labels {
     const n_atoms = mol.numAtoms();
     const atoms = try allocator.alloc(AtomLabel, n_atoms);
     errdefer allocator.free(atoms);
@@ -74,7 +90,7 @@ pub fn assign(allocator: Allocator, mol: *Mol) Allocator.Error!Labels {
 
     const info = try mol.ringInfo();
     const ranks = try allocator.alloc(u32, n_atoms);
-    defer allocator.free(ranks);
+    ranks_out.* = ranks;
     var ranker = try Ranker.init(allocator, mol);
     defer ranker.deinit();
     try ranker.initialRanks(ranks);
@@ -85,6 +101,7 @@ pub fn assign(allocator: Allocator, mol: *Mol) Allocator.Error!Labels {
         var changed = false;
         for (mol.atoms.items, 0..) |a, i| {
             if (a.chiral_tag == .none or labels.atoms[i] != .none) continue;
+            if (legal) |l| if (!l[i]) continue;
             const label = atomLabel(mol, ranks, @intCast(i)) orelse continue;
             labels.atoms[i] = label;
             changed = true;
@@ -102,6 +119,189 @@ pub fn assign(allocator: Allocator, mol: *Mol) Allocator.Error!Labels {
         try ranker.rerank(ranks, labels);
     }
     return labels;
+}
+
+// ---------------------------------------------------------------------------
+// RDKit's clean-up of tetrahedral marks.
+
+/// Removes the tetrahedral marks that RDKit's `MolFromSmiles` (legacy
+/// stereo perception, the default in 2026.09) removes from the same
+/// molecule, and keeps the others, whatever zchem's own rules say. `mol` is
+/// sanitized, with its marks as read (not yet through `stereo.cleanup`);
+/// bond stereo is read but not changed.
+///
+/// RDKit first drops marks on atoms it does not call SP3 (`cleanupChirality`
+/// during sanitization, with the hybridization perceived while the mark is
+/// still there). `legacyStereoPerception` with `cleanIt` then keeps a mark
+/// when the atom got a CIP label (a legal centre whose neighbours all have
+/// different ranks, in the loop that refines ranks with the labels), or
+/// when it is a ring stereo atom paired with another marked candidate of
+/// its ring system (`findChiralAtomSpecialCases`). Non-tetrahedral marks
+/// and allene axes are not touched here.
+pub fn cleanupLikeRdkit(allocator: Allocator, mol: *Mol) Allocator.Error!void {
+    const n = mol.numAtoms();
+    var any = false;
+    for (mol.atoms.items) |a| any = any or a.chiral_tag != .none;
+    if (!any) return;
+
+    const conjugated = try allocator.alloc(bool, mol.numBonds());
+    defer allocator.free(conjugated);
+    stereo.findConjugatedBonds(mol, conjugated);
+    // `cleanupChirality`.
+    for (mol.atoms.items, 0..) |*a, i| {
+        if (a.chiral_tag == .none) continue;
+        if (rdkit_props.hybridization(mol, conjugated, @intCast(i)) != .sp3) a.chiral_tag = .none;
+    }
+
+    const info = try mol.ringInfo();
+    const legal = try allocator.alloc(bool, n);
+    defer allocator.free(legal);
+    for (legal, 0..) |*l, i| l.* = legalCenter(mol, info, conjugated, @intCast(i));
+
+    var ranks: []u32 = &.{};
+    defer allocator.free(ranks);
+    var labels = try run(allocator, mol, legal, &ranks);
+    defer labels.deinit();
+    if (ranks.len == 0) return;
+
+    // `findChiralAtomSpecialCases`: ring stereo atoms found by a walk over
+    // ring bonds from each marked, unlabelled candidate.
+    const paired = try allocator.alloc(bool, n);
+    defer allocator.free(paired);
+    @memset(paired, false);
+    const seen = try allocator.alloc(bool, n);
+    defer allocator.free(seen);
+    @memset(seen, false);
+    const used = try allocator.alloc(bool, n);
+    defer allocator.free(used);
+    @memset(used, false);
+    const bonds_seen = try allocator.alloc(bool, mol.numBonds());
+    defer allocator.free(bonds_seen);
+    @memset(bonds_seen, false);
+    const candidate = try allocator.alloc(?bool, n);
+    defer allocator.free(candidate);
+    @memset(candidate, null);
+    var queue: std.ArrayList(AtomIdx) = .empty;
+    defer queue.deinit(allocator);
+
+    const isCandidate = struct {
+        fn f(m: *const Mol, ri: anytype, rk: []const u32, cache: []?bool, atom: AtomIdx) bool {
+            if (cache[atom]) |c| return c;
+            const c = ringStereoCandidate(m, ri, rk, atom);
+            cache[atom] = c;
+            return c;
+        }
+    }.f;
+
+    for (0..n) |i| {
+        const atom: AtomIdx = @intCast(i);
+        if (seen[atom]) continue;
+        if (mol.atoms.items[atom].chiral_tag == .none or labels.atoms[atom] != .none or
+            !info.isAtomInRing(atom) or !isCandidate(mol, info, ranks, candidate, atom)) continue;
+        queue.clearRetainingCapacity();
+        for (mol.bondsOf(atom)) |bi| {
+            if (bonds_seen[bi]) continue;
+            bonds_seen[bi] = true;
+            if (!info.isBondInRing(bi)) continue;
+            const o = mol.neighbor(atom, bi);
+            if (!seen[o]) {
+                try queue.append(allocator, o);
+                used[o] = true;
+            }
+        }
+        var partners: usize = 0;
+        var head: usize = 0;
+        while (head < queue.items.len) : (head += 1) {
+            const r = queue.items[head];
+            seen[r] = true;
+            if (mol.atoms.items[r].chiral_tag != .none and labels.atoms[r] == .none and
+                isCandidate(mol, info, ranks, candidate, r))
+            {
+                partners += 1;
+                paired[r] = true;
+            }
+            for (mol.bondsOf(r)) |bi| {
+                if (bonds_seen[bi]) continue;
+                bonds_seen[bi] = true;
+                if (!info.isBondInRing(bi)) continue;
+                const o = mol.neighbor(r, bi);
+                if (!seen[o] and !used[o]) {
+                    try queue.append(allocator, o);
+                    used[o] = true;
+                }
+            }
+        }
+        if (partners > 0) paired[atom] = true;
+        seen[atom] = true;
+    }
+
+    for (mol.atoms.items, 0..) |*a, i| {
+        if (a.chiral_tag == .none or a.nontet.shape != .none) continue;
+        if (labels.atoms[i] == .none and !paired[i]) a.chiral_tag = .none;
+    }
+}
+
+/// The `legalCenter` half of `isAtomPotentialChiralCenter`.
+fn legalCenter(mol: *const Mol, info: anytype, conjugated: []const bool, atom: AtomIdx) bool {
+    const a = mol.atoms.items[atom];
+    var nz: u32 = 0;
+    for (mol.bondsOf(atom)) |bi| nz += @intFromBool(affectsChirality(mol.bonds.items[bi], atom));
+    const hs: u32 = @intCast(a.totalHs());
+    const tnz = nz + hs;
+    if (tnz > 4 or tnz < 3) return false;
+    if (nz < 3 and a.atomic_num != 15 and a.atomic_num != 33) return false;
+    if (nz != 3) return true;
+    if (hs == 1) {
+        // Three-coordinate with a hydrogen: not when a neighbour is a
+        // hydrogen atom (protium) as well.
+        for (mol.bondsOf(atom)) |bi| {
+            const nbr = mol.atoms.items[mol.neighbor(atom, bi)];
+            if (nbr.atomic_num == 1 and nbr.isotope == 0) return false;
+        }
+        return true;
+    }
+    return switch (a.atomic_num) {
+        7 => rdkit_props.hybridization(mol, conjugated, atom) == .sp3 and
+            !stereo.hasConjugatedBond(mol, conjugated, atom) and
+            (info.minAtomRingSize(atom) == 3 or stereo.isBridgehead(mol, info, atom)),
+        15, 33 => true,
+        16, 34 => a.explicit_valence == 4 or (a.explicit_valence == 3 and a.formal_charge == 1),
+        else => false,
+    };
+}
+
+/// `atomIsCandidateForRingStereochem`.
+fn ringStereoCandidate(mol: *const Mol, info: anytype, ranks: []const u32, atom: AtomIdx) bool {
+    if (!info.isAtomInRing(atom)) return false;
+    const a = mol.atoms.items[atom];
+    const total_degree = mol.degree(atom) + @as(u32, @intCast(a.totalHs()));
+    if (a.atomic_num == 7 and total_degree == 3 and info.minAtomRingSize(atom) != 3 and
+        !stereo.isBridgehead(mol, info, atom)) return false;
+    var non_ring: [8]AtomIdx = undefined;
+    var n_non_ring: usize = 0;
+    var n_ring: usize = 0;
+    var ring_ranks: [8]u32 = undefined;
+    var n_ring_ranks: usize = 0;
+    for (mol.bondsOf(atom)) |bi| {
+        const nbr = mol.neighbor(atom, bi);
+        if (!info.isBondInRing(bi)) {
+            if (n_non_ring < non_ring.len) non_ring[n_non_ring] = nbr;
+            n_non_ring += 1;
+        } else {
+            n_ring += 1;
+            const r = ranks[nbr];
+            if (std.mem.indexOfScalar(u32, ring_ranks[0..n_ring_ranks], r) == null and n_ring_ranks < ring_ranks.len) {
+                ring_ranks[n_ring_ranks] = r;
+                n_ring_ranks += 1;
+            }
+        }
+    }
+    return switch (n_non_ring) {
+        2 => ranks[non_ring[0]] != ranks[non_ring[1]] and n_ring != n_ring_ranks,
+        1 => n_ring > n_ring_ranks,
+        0 => (n_ring == 4 and n_ring_ranks == 3) or (n_ring == 3 and n_ring_ranks == 2),
+        else => false,
+    };
 }
 
 // ---------------------------------------------------------------------------

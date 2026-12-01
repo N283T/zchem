@@ -173,7 +173,7 @@ fn isSp3Opt(mol: *const Mol, conjugated: []const bool, atom: AtomIdx, dummy_cent
 
 /// Three or more ring bonds, each in a ring that shares at least two bonds
 /// with another ring through this atom.
-fn isBridgehead(mol: *const Mol, info: *const RingInfo, atom: AtomIdx) bool {
+pub fn isBridgehead(mol: *const Mol, info: *const RingInfo, atom: AtomIdx) bool {
     var ring_bonds: [8]BondIdx = undefined;
     var n_ring_bonds: usize = 0;
     for (mol.bondsOf(atom)) |bi| {

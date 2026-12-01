@@ -37,6 +37,7 @@ const reaction = @import("reaction.zig");
 const frag_smiles = @import("fingerprint_mhfp_smiles.zig");
 const legacy_cip = @import("legacy_cip.zig");
 const root = @import("root.zig");
+const rdkit_props = @import("rdkit_props.zig");
 
 const Mol = mol_mod.Mol;
 const Atom = mol_mod.Atom;
@@ -166,8 +167,10 @@ pub const Extractor = struct {
 
     /// `extract_from_reaction` on the reactant and product SMILES.
     pub fn extract(self: *const Extractor, arena: Allocator, reactant_smiles: []const u8, product_smiles: []const u8) Allocator.Error!Outcome {
-        const reactants = (try molsFromSmilesList(arena, reactant_smiles)) orelse return .{ .failure = .unreadable };
-        const products = (try molsFromSmilesList(arena, product_smiles)) orelse return .{ .failure = .unreadable };
+        const reactant_list = (try molsFromSmilesList(arena, reactant_smiles)) orelse return .{ .failure = .unreadable };
+        const product_list = (try molsFromSmilesList(arena, product_smiles)) orelse return .{ .failure = .unreadable };
+        const reactants = reactant_list.mols;
+        const products = product_list.mols;
 
         // Unmapped product atoms become the "necessary reagent".
         var reagent_parts: std.ArrayList([]const u8) = .empty;
@@ -211,10 +214,10 @@ pub const Extractor = struct {
             a.isotope = 0;
         };
 
-        const reactant_side = (try self.getFragmentsForChangedAtoms(arena, reactants, changed.items, 1, .reactants, &.{})) orelse
+        const reactant_side = (try self.getFragmentsForChangedAtoms(arena, reactants, reactant_list.bond_orders, changed.items, 1, .reactants, &.{})) orelse
             return .{ .failure = .inconsistent_stereo };
         const expansion = try expandChangedAtomTags(arena, changed.items, reactant_side.fragments);
-        const product_side = (try self.getFragmentsForChangedAtoms(arena, products, changed.items, 0, .products, expansion)) orelse
+        const product_side = (try self.getFragmentsForChangedAtoms(arena, products, product_list.bond_orders, changed.items, 0, .products, expansion)) orelse
             return .{ .failure = .inconsistent_stereo };
 
         const rxn_string = try std.fmt.allocPrint(arena, "{s}>>{s}", .{ reactant_side.fragments, product_side.fragments });
@@ -255,6 +258,7 @@ pub const Extractor = struct {
         self: *const Extractor,
         arena: Allocator,
         mols: []Mol,
+        bond_orders: []const []const u32,
         changed: []const u32,
         radius: usize,
         category: Category,
@@ -262,10 +266,9 @@ pub const Extractor = struct {
     ) Allocator.Error!?Fragments {
         var fragments: std.ArrayList(u8) = .empty;
         var mols_changed: std.ArrayList([]const u8) = .empty;
-        for (mols) |*m| {
+        for (mols, bond_orders) |*m, bond_rank| {
             const n = m.numAtoms();
             const atom_smarts = try arena.alloc([]const u8, n);
-            const bond_rank = try rdkitBondOrder(arena, m);
             for (atom_smarts, 0..) |*s, i| s.* = try atomSmarts(arena, m, @intCast(i), bond_rank);
 
             var replacements: std.ArrayList(Replacement) = .empty;
@@ -355,22 +358,33 @@ fn lessString(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
 
+const MolList = struct {
+    mols: []Mol,
+    /// Per molecule, the index RDKit gives each bond
+    /// (`ParseOptions.rdkit_bond_order`), which RDKit's chirality tags
+    /// and rdchiral's loops follow.
+    bond_orders: []const []const u32,
+};
+
 /// `mols_from_smiles_list` after `replace_deuterated`, then `RemoveHs` and
 /// sanitization: one molecule per `.`-separated piece. Null when a piece
 /// cannot be read.
-fn molsFromSmilesList(arena: Allocator, text: []const u8) Allocator.Error!?[]Mol {
+fn molsFromSmilesList(arena: Allocator, text: []const u8) Allocator.Error!?MolList {
     const replaced = try std.mem.replaceOwned(u8, arena, text, "[2H]", "[H]");
     var mols: std.ArrayList(Mol) = .empty;
+    var orders: std.ArrayList([]const u32) = .empty;
     var it = std.mem.splitScalar(u8, replaced, '.');
     while (it.next()) |piece| {
         if (piece.len == 0) continue;
-        const m = root.parseSmiles(arena, piece, .{ .smiles_dialect = .rdkit, .cx_extensions = false }) catch |err| switch (err) {
+        var order: std.ArrayList(u32) = .empty;
+        const m = root.parseSmiles(arena, piece, .{ .smiles_dialect = .rdkit, .cx_extensions = false, .rdkit_bond_order = &order }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
         try mols.append(arena, m);
+        try orders.append(arena, order.items);
     }
-    return mols.items;
+    return .{ .mols = mols.items, .bond_orders = orders.items };
 }
 
 /// The bond directions (`/`, `\`) written in `smiles` for the bonds of
@@ -605,56 +619,17 @@ fn sameBond(m1: *const Mol, b1: BondIdx, m2: *const Mol, b2: BondIdx) bool {
     return x.order == y.order;
 }
 
-/// The index RDKit's SMILES reader gives each bond of a molecule zchem
-/// read from SMILES: bonds as written, then the ring closures in the order
-/// they close (RDKit closes rings after reading the whole string). zchem
-/// creates a ring-closure bond where the ring closes; it is any bond after
-/// the first that leads to an atom from atoms before it.
-pub fn rdkitBondOrder(arena: Allocator, m: *const Mol) Allocator.Error![]u32 {
-    const n = m.numBonds();
-    const rank = try arena.alloc(u32, n);
-    const has_chain = try arena.alloc(bool, m.numAtoms());
-    @memset(has_chain, false);
-    const closure = try arena.alloc(bool, n);
-    for (m.bonds.items, closure) |b, *c| {
-        const hi = @max(b.begin, b.end);
-        c.* = has_chain[hi];
-        has_chain[hi] = true;
-    }
-    var next: u32 = 0;
-    for (closure, rank) |c, *r| {
-        if (!c) {
-            r.* = next;
-            next += 1;
-        }
-    }
-    for (closure, rank) |c, *r| {
-        if (c) {
-            r.* = next;
-            next += 1;
-        }
-    }
-    return rank;
-}
-
 /// The chiral tag RDKit stores for an atom: relative to its bonds in
-/// RDKit's order (`rdkitBondOrder`) rather than zchem's.
+/// RDKit's order (`ParseOptions.rdkit_bond_order`) rather than zchem's.
 fn rdkitChiralTag(m: *const Mol, idx: AtomIdx, bond_rank: ?[]const u32) ChiralTag {
-    const tag = m.atoms.items[idx].chiral_tag;
-    const rank = bond_rank orelse return tag;
-    if (tag != .cw and tag != .ccw) return tag;
-    const bonds = m.bondsOf(idx);
-    var inversions: usize = 0;
-    for (bonds, 0..) |x, i| for (bonds[i + 1 ..]) |y| {
-        if (rank[x] > rank[y]) inversions += 1;
-    };
-    return if (inversions % 2 == 1) tag.flipped() else tag;
+    const rank = bond_rank orelse return m.atoms.items[idx].chiral_tag;
+    return rdkit_props.relativeTo(m, idx, rank);
 }
 
 /// RDKit's `Atom.GetSmarts()` of an atom read from SMILES: its SMILES with
 /// isomeric information (`SmilesWrite::GetAtomSmiles`); the mark is the
 /// stored tag, relative to RDKit's bond order (`bond_rank`, see
-/// `rdkitBondOrder`; null for zchem's own).
+/// `ParseOptions.rdkit_bond_order`; null for zchem's own).
 pub fn atomSmarts(arena: Allocator, m: *const Mol, idx: AtomIdx, bond_rank: ?[]const u32) Allocator.Error![]const u8 {
     const a = m.atoms.items[idx];
     const z = a.atomic_num;
@@ -1327,5 +1302,16 @@ test "rdchiral templates" {
     try expectTemplate(
         "[CH3:1][C:2](=[O:3])[OH:4].[NH2:5][CH3:6]>>[CH3:1][C:2](=[O:3])[NH:5][CH3:6]",
         "[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[NH;D2;+0:6]-[C;D1;H3:5]>>[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[OH;D1;+0:4].[C;D1;H3:5]-[NH2;D1;+0:6]",
+    );
+}
+
+test "chirality of an atom whose ring closures close out of number order" {
+    // Atom 2 opens rings 2 and 1; ring 2 closes first. RDKit numbers the
+    // ring-1 bond first all the same, and the `@` in the template is
+    // relative to that order (rdchiral 1.1 with RDKit 2026.09.2 gives this
+    // template; zchem gave `@@` when it ordered closures as they close).
+    try expectTemplate(
+        "[Cl:11][S:12](=[O:13])[Cl:14].[OH:1][C@@:2]21[CH2:3][CH2:4][CH2:5][CH2:6][C@@H:7]2[CH2:8][CH2:9][CH2:10]1>>[Cl:11][C@@:2]21[CH2:3][CH2:4][CH2:5][CH2:6][C@@H:7]2[CH2:8][CH2:9][CH2:10]1",
+        "[C:1]-[C@;H0;D4;+0:2](-[Cl;H0;D1;+0:6])(-[C:4])-[C:5]>>[C:1]-[C@;H0;D4;+0:2](-[OH;D1;+0:3])(-[C:4])-[C:5].[Cl;H0;D1;+0:6]-[S;H0;D3;+0:7](-[Cl;H0;D1;+0:8])=[O;H0;D1;+0:9]",
     );
 }

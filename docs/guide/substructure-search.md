@@ -520,7 +520,14 @@ topological distance matrix, or `--bond-order`, or `--3d` from an SD file's
 coordinates), `paths` (`--mode paths|subgraphs|unique|env|shortest`,
 `--length N` bonds), `rings` (the rings of each molecule, `:s` for an SSSR ring
 and `:r` for another relevant cycle), `symmetry` (the symmetry class of every
-atom) and `automorphisms` (their number and the orbit of every atom).
+atom), `automorphisms` (their number and the orbit of every atom) and
+`atoms` (the values RDKit's atom and bond getters report, with RDKit's enum
+numbers: for every atom the atomic number, total degree, charge, chiral tag
+in RDKit's bond order, total hydrogens, hybridization, aromatic flag and
+mass, then for every bond its type, conjugation, ring flag and E/Z label;
+`--smiles-dialect rdkit` reads lone-pair centres as `MolFromSmiles` does,
+and `--rdkit-marks` reports the tetrahedral marks RDKit keeps instead of
+zchem's).
 
 ```console
 $ echo 'CC(C)O isopropanol' | zchem graph symmetry
@@ -533,6 +540,8 @@ $ echo 'CCO ethanol' | zchem graph paths --length 2 --bond-atoms
 ethanol	1	0-1,1-2
 $ echo 'CCCO propanol' | zchem graph distances
 propanol	4	0.00000000 1.00000000 2.00000000 3.00000000 1.00000000 0.00000000 1.00000000 2.00000000 2.00000000 1.00000000 0.00000000 1.00000000 3.00000000 2.00000000 1.00000000 0.00000000
+$ echo 'O[C@@]21CCCC[C@@H]2CCC1 decalinol' | zchem graph atoms
+decalinol	8,2,0,0,1,4,0,15.999;6,4,0,2,0,4,0,12.011;6,4,0,0,2,4,0,12.011;6,4,0,0,2,4,0,12.011;6,4,0,0,2,4,0,12.011;6,4,0,0,2,4,0,12.011;6,4,0,2,1,4,0,12.011;6,4,0,0,2,4,0,12.011;6,4,0,0,2,4,0,12.011;6,4,0,0,2,4,0,12.011	0-1,1,0,0,0;1-2,1,0,1,0;2-3,1,0,1,0;3-4,1,0,1,0;4-5,1,0,1,0;5-6,1,0,1,0;1-6,1,0,1,0;6-7,1,0,1,0;7-8,1,0,1,0;8-9,1,0,1,0;1-9,1,0,1,0
 ```
 
 <!-- zig: examples/zig/search_more.zig#graph -->

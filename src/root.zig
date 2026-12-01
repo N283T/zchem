@@ -201,6 +201,12 @@ pub const isotope_pattern = @import("isotope_pattern.zig");
 pub const adduct = @import("adduct.zig");
 /// Candidate formulas for an accurate mass, with the Seven Golden Rules.
 pub const formula_search = @import("formula_search.zig");
+/// Atom and bond values as RDKit's getters report them (hybridization,
+/// chirality tag in RDKit's bond order, bond type and legacy E/Z stereo,
+/// conjugation, mass), with RDKit's enum numbers.
+pub const rdkit_props = @import("rdkit_props.zig");
+/// RDKit's legacy CIP ranks and R/S, E/Z labels (`_CIPCode`).
+pub const legacy_cip = @import("legacy_cip.zig");
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
@@ -252,6 +258,31 @@ pub const ParseOptions = struct {
     /// `sanitize.Options.lenient`. Syntax errors still fail.
     lenient: bool = false,
     diagnostic: ?*Diagnostic = null,
+    /// SMILES only: receives, for every bond of the result, the index
+    /// RDKit's `MolFromSmiles` gives the same bond (its bonds as written,
+    /// then the ring closures by ring number; explicit hydrogens removed
+    /// as here). Chirality tags as RDKit stores them are relative to that
+    /// order: see `rdkit_props.chiralTag`. Cleared first; the caller owns
+    /// the list, which is filled with the allocator given to the parser.
+    rdkit_bond_order: ?*std.ArrayList(u32) = null,
+    /// SMILES only: receives, for every atom of the result, the chirality
+    /// tag RDKit's `MolFromSmiles` stores on it (`GetChiralTag`), relative
+    /// to RDKit's bond order: the tetrahedral marks RDKit keeps, which are
+    /// not always the ones zchem keeps ("Cage bridgeheads", redundant ring
+    /// marks, nitrogens bound to metals and others in
+    /// docs/rdkit-differences.md). Found by running RDKit's legacy clean-up
+    /// (`legacy_cip.cleanupLikeRdkit`) on a copy of the molecule with its
+    /// marks as read; the molecule returned is the same with or without
+    /// this option. Use with `.smiles_dialect = .rdkit` to read lone-pair
+    /// centres as RDKit does. Cleared first; the caller owns the list.
+    rdkit_chiral_tags: ?*std.ArrayList(rdkit_props.ChiralType) = null,
+    /// SMILES only, with `rdkit_chiral_tags`: receives RDKit's
+    /// `GetHybridization` of every atom. RDKit perceives it during
+    /// sanitization, with the tetrahedral marks as read (a marked
+    /// four-coordinate atom is SP3), before its clean-up drops marks;
+    /// `rdkit_props.hybridization` of the molecule returned uses zchem's
+    /// marks, which differs where a mark zchem drops was on such an atom.
+    rdkit_hybridizations: ?*std.ArrayList(rdkit_props.Hybridization) = null,
 };
 
 /// Parses a SMILES string, optionally followed by CXSMILES extensions, into
@@ -277,15 +308,27 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
     var pdiag: smiles_parser.Diagnostic = .{};
     var closing_begins: std.ArrayList(BondIdx) = .empty;
     defer closing_begins.deinit(allocator);
+    var raw_order: std.ArrayList(u32) = .empty;
+    defer raw_order.deinit(allocator);
+    var written_marks: std.ArrayList(AtomIdx) = .empty;
+    defer written_marks.deinit(allocator);
     var m = smiles_parser.parseRawOptions(allocator, text, .{
         .dialect = options.smiles_dialect,
         .diagnostic = &pdiag,
         .closing_begins = if (block != null) &closing_begins else null,
+        .rdkit_bond_order = if (options.rdkit_bond_order != null or options.rdkit_chiral_tags != null) &raw_order else null,
+        .written_marks = if (options.rdkit_chiral_tags != null) &written_marks else null,
     }) catch |err| {
         if (options.diagnostic) |d| d.* = .{ .pos = pdiag.pos, .message = pdiag.message };
         return err;
     };
     errdefer m.deinit();
+    // For `rdkit_bond_order`: the raw bonds by their atoms, and where each
+    // atom of the result came from.
+    const wants_rdkit = options.rdkit_bond_order != null or options.rdkit_chiral_tags != null;
+    var tracker: ?RdkitBondTracker = if (wants_rdkit) try RdkitBondTracker.init(allocator, &m, raw_order.items) else null;
+    defer if (tracker) |*t| t.deinit(allocator);
+    const origin: ?[]AtomIdx = if (tracker) |t| t.origin else null;
     var applied: cxsmiles.Applied = .{};
     defer applied.deinit(allocator);
     if (block) |b| {
@@ -294,7 +337,17 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
             return err;
         };
     }
-    if (!options.sanitize) return m;
+    if (!options.sanitize) {
+        if (tracker) |*t| {
+            if (options.rdkit_chiral_tags) |out| {
+                var tags = try RdkitTags.init(allocator, &m, t, false, written_marks.items);
+                defer tags.deinit(allocator);
+                try tags.finish(allocator, &m, t, out, options.rdkit_hybridizations);
+            }
+            if (options.rdkit_bond_order) |out| try t.finish(allocator, &m, out);
+        }
+        return m;
+    }
 
     stereo.assignBondStereoFromDirections(&m);
     if (applied.coords) {
@@ -315,7 +368,7 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
         cxsmiles.applyAtropWedgesNoCoords(&m, w, closing_begins.items);
     }
     if (applied.wedges) |w| cxsmiles.applyWavyBonds(&m, w);
-    if (options.remove_hs) try hydrogens.removeHs(&m);
+    if (options.remove_hs) _ = try hydrogens.removeHsTracked(&m, origin);
     var sdiag: sanitize_mod.Diagnostic = .{};
     sanitize_mod.sanitizeWith(allocator, &m, .{ .lenient = options.lenient }, &sdiag) catch |err| {
         if (options.diagnostic) |d| d.* = .{
@@ -329,11 +382,129 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
         };
         return err;
     };
+    // RDKit's marks, from the marks as read.
+    var rdkit_tags: ?RdkitTags = if (options.rdkit_chiral_tags != null) try RdkitTags.init(allocator, &m, &tracker.?, true, written_marks.items) else null;
+    defer if (rdkit_tags) |*r| r.deinit(allocator);
     try stereo.cleanup(allocator, &m);
     // A hydrogen kept to carry a cis/trans mark that clean-up then removed.
-    if (options.remove_hs) try hydrogens.removeHs(&m);
+    if (options.remove_hs) _ = try hydrogens.removeHsTracked(&m, origin);
+    if (tracker) |*t| {
+        if (rdkit_tags) |*r| try r.finish(allocator, &m, t, options.rdkit_chiral_tags.?, options.rdkit_hybridizations);
+        if (options.rdkit_bond_order) |out| try t.finish(allocator, &m, out);
+    }
     return m;
 }
+
+/// RDKit's chirality tags for `ParseOptions.rdkit_chiral_tags`, by the
+/// atom's index in the raw SMILES graph.
+const RdkitTags = struct {
+    /// Raw atom index to RDKit's tag, for the atoms present when taken.
+    by_raw: std.AutoHashMapUnmanaged(AtomIdx, rdkit_props.ChiralType),
+    /// Raw atom index to RDKit's hybridization (from the marks as read).
+    hyb_by_raw: std.AutoHashMapUnmanaged(AtomIdx, rdkit_props.Hybridization),
+
+    /// Takes the tags of `m` as RDKit would leave them: with `clean`, after
+    /// RDKit's legacy clean-up on a copy (the molecule is sanitized and its
+    /// marks are as read), otherwise as they are.
+    /// `written` lists the raw atoms written with a tetrahedral mark.
+    fn init(allocator: std.mem.Allocator, m: *const Mol, tracker: *const RdkitBondTracker, clean: bool, written: []const AtomIdx) std.mem.Allocator.Error!RdkitTags {
+        var copy = try m.clone(allocator);
+        defer copy.deinit();
+        var hyb_by_raw: std.AutoHashMapUnmanaged(AtomIdx, rdkit_props.Hybridization) = .empty;
+        errdefer hyb_by_raw.deinit(allocator);
+        {
+            // RDKit's hybridization sees every mark as written, also those
+            // zchem's reader drops as unreadable (two hydrogens, five
+            // places): a stand-in mark for those, on a second copy.
+            var marked = try copy.clone(allocator);
+            defer marked.deinit();
+            for (marked.atoms.items, 0..) |*a, i| {
+                if (a.chiral_tag == .none and a.nontet.shape == .none and
+                    std.mem.indexOfScalar(AtomIdx, written, tracker.origin[i]) != null) a.chiral_tag = .ccw;
+            }
+            const hyb = try rdkit_props.hybridizations(allocator, &marked);
+            defer allocator.free(hyb);
+            for (hyb, 0..) |h, i| try hyb_by_raw.put(allocator, tracker.origin[i], h);
+        }
+        if (clean) try legacy_cip.cleanupLikeRdkit(allocator, &copy);
+        var order: std.ArrayList(u32) = .empty;
+        defer order.deinit(allocator);
+        try tracker.finish(allocator, &copy, &order);
+        var by_raw: std.AutoHashMapUnmanaged(AtomIdx, rdkit_props.ChiralType) = .empty;
+        errdefer by_raw.deinit(allocator);
+        for (0..copy.numAtoms()) |i| {
+            const tag = rdkit_props.chiralTag(&copy, @intCast(i), order.items);
+            if (tag != .unspecified) try by_raw.put(allocator, tracker.origin[i], tag);
+        }
+        return .{ .by_raw = by_raw, .hyb_by_raw = hyb_by_raw };
+    }
+
+    fn deinit(self: *RdkitTags, allocator: std.mem.Allocator) void {
+        self.by_raw.deinit(allocator);
+        self.hyb_by_raw.deinit(allocator);
+    }
+
+    /// One tag per atom of `m`, the parsed molecule.
+    fn finish(self: *const RdkitTags, allocator: std.mem.Allocator, m: *const Mol, tracker: *const RdkitBondTracker, out: *std.ArrayList(rdkit_props.ChiralType), hyb_out: ?*std.ArrayList(rdkit_props.Hybridization)) std.mem.Allocator.Error!void {
+        if (hyb_out) |h| {
+            h.clearRetainingCapacity();
+            try h.resize(allocator, m.numAtoms());
+            for (h.items, 0..) |*x, i| x.* = self.hyb_by_raw.get(tracker.origin[i]) orelse .unspecified;
+        }
+        out.clearRetainingCapacity();
+        try out.resize(allocator, m.numAtoms());
+        for (out.items, 0..) |*o, i| {
+            const own = rdkit_props.chiralTag(m, @intCast(i), null);
+            o.* = switch (own) {
+                .square_planar, .trigonal_bipyramidal, .octahedral => own,
+                else => self.by_raw.get(tracker.origin[i]) orelse .unspecified,
+            };
+        }
+    }
+};
+
+/// Carries RDKit's bond numbering of the raw SMILES graph through the
+/// removal of hydrogens in `parseSmiles` (RDKit's `RemoveHs` keeps the
+/// relative order of the bonds that stay, as `hydrogens.removeHs` does).
+const RdkitBondTracker = struct {
+    /// Raw atom pair (smaller index first) to RDKit's raw bond index.
+    raw: std.AutoHashMapUnmanaged([2]AtomIdx, u32),
+    origin: []AtomIdx,
+
+    fn init(allocator: std.mem.Allocator, m: *const Mol, raw_order: []const u32) std.mem.Allocator.Error!RdkitBondTracker {
+        var raw: std.AutoHashMapUnmanaged([2]AtomIdx, u32) = .empty;
+        errdefer raw.deinit(allocator);
+        try raw.ensureTotalCapacity(allocator, m.numBonds());
+        for (m.bonds.items, raw_order) |b, r| raw.putAssumeCapacity(.{ @min(b.begin, b.end), @max(b.begin, b.end) }, r);
+        const origin = try allocator.alloc(AtomIdx, m.numAtoms());
+        for (origin, 0..) |*o, i| o.* = @intCast(i);
+        return .{ .raw = raw, .origin = origin };
+    }
+
+    fn deinit(self: *RdkitBondTracker, allocator: std.mem.Allocator) void {
+        self.raw.deinit(allocator);
+        allocator.free(self.origin);
+    }
+
+    /// Ranks the bonds of `m` by their raw RDKit index. The parsing
+    /// pipeline only removes atoms, so every bond is found; one that is
+    /// not would go last.
+    fn finish(self: *const RdkitBondTracker, allocator: std.mem.Allocator, m: *const Mol, out: *std.ArrayList(u32)) std.mem.Allocator.Error!void {
+        const n = m.numBonds();
+        const keys = try allocator.alloc(u64, n);
+        defer allocator.free(keys);
+        for (m.bonds.items, keys, 0..) |b, *k, i| {
+            const x = self.origin[b.begin];
+            const y = self.origin[b.end];
+            const r: u64 = self.raw.get(.{ @min(x, y), @max(x, y) }) orelse std.math.maxInt(u32);
+            k.* = (r << 32) | i;
+        }
+        std.mem.sort(u64, keys, {}, std.sort.asc(u64));
+        out.clearRetainingCapacity();
+        try out.resize(allocator, n);
+        for (keys, 0..) |k, rank| out.items[@as(u32, @truncate(k))] = @intCast(rank);
+    }
+};
 
 pub const WriteOptions = smiles_writer.Options;
 

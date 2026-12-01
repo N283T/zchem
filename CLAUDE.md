@@ -152,6 +152,19 @@ and excerpts); read the diff afterwards.
   `atrop.carryMarks`), `fromPositions` (3D, RDKit's
   `assignNontetrahedralChiralTypeFrom3D`). Hydrogens on such a centre stay
   atoms; `scripts/compare_nontetrahedral.py` is the differential test
+- `src/rdkit_props.zig` — atom and bond values as RDKit's getters report
+  them on `MolFromSmiles`'s molecule, with RDKit's enum numbers
+  (`zchem.rdkit_props`: `Hybridization`/`hybridization`, following
+  `ConjugHybrid.cpp`; `ChiralType`/`chiralTag`, the tag relative to RDKit's
+  bond order, which `ParseOptions.rdkit_bond_order` gives: ring closures
+  after the other bonds, by ring number; `BondType`, `BondStereo`/
+  `bondStereo` with legacy E/Z from `legacy_cip`, `conjugatedBonds`, `mass`,
+  `totalDegree`); the CLI is `zchem graph atoms`. Opt-in
+  `ParseOptions.rdkit_chiral_tags` / `rdkit_hybridizations` give the marks
+  RDKit keeps (`legacy_cip.cleanupLikeRdkit`: RDKit's legacy clean-up run
+  on a copy with the marks as read; `graph atoms --rdkit-marks`), not
+  zchem's; the molecule returned is the same with or without them.
+  `scripts/compare_rdkit_props.py` is the differential test
 - `src/hydrogens.zig` — explicit hydrogen removal, and `addHs`, which turns
   the hydrogen counts of a molecule into atoms
 - `src/forcefield.zig`, `src/forcefield/uff.zig` — UFF as RDKit implements
@@ -866,6 +879,24 @@ logP and MR of very large molecules"), `stereocenters` 11,170 and
 the hexaazaisowurtzitanes there), `specified_stereocenters`
 the `rt` set, the chiral fingerprints only `lonepair` molecules; every
 other column 0.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_rdkit_props.py work/ccd_openeye.smi
+```
+
+The values of RDKit's atom and bond getters (`rdkit_props.zig`, `zchem
+graph atoms --smiles-dialect rdkit`), about half a minute. `zfail`,
+`structure` and every `other` class must stay at 0, and every value except
+the chiral tag at 0 for the organic molecules. Chiral tags: `cage` (140
+organic, 1 metal), `dative_n` (3: nitrogens with a dative bond to a metal,
+whose marks RDKit drops); bonds: `dative` (12 metal complexes, with their
+ring flags) and `no_inchi` (1, A1L9L). On 20,000 ChEMBL molecules: `cage`
+8 and `redundant` 4. With `--rdkit-marks` every chiral tag class is 0 on
+both, also with `--stress marks` and `--stress order` (random marks or
+atom orders on `--sample` molecules; with random marks a five-place carbon
+donating to a metal can show up, see the document). See "Values of RDKit's
+atom and bond getters" in `docs/rdkit-differences.md`.
 
 ```bash
 uv run scripts/compare_smiles_dialect.py work/ccd_openeye.smi
