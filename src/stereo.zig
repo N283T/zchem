@@ -960,6 +960,13 @@ test "cage bridgeheads go with their cage" {
     // One bridgehead stands for the whole cage: without the 2-position it
     // says nothing either.
     try expectCanonical("OC1[C@H]2CC3CC1CC(F)(C3)C2", "OC1C2CC3CC1CC(F)(C3)C2");
+    // Hexaazaisowurtzitane: C3 and C9 (and C5 and C11) are bridgeheads of
+    // a bicycle with two rings of eight atoms, sums of the rings of the ring
+    // set; it joins the two halves of the cage.
+    try expectCanonical(
+        "CC(=O)N1[C@H]2[C@@H]3N(C(C)=O)[C@@H]4[C@H](N2C(C)=O)N(C(C)=O)[C@H]([C@H]1N3C(C)=O)N4C(C)=O",
+        "CC(=O)N1C2C3N(C(C)=O)C1C1N(C(C)=O)C(C(N1C(C)=O)N3C(C)=O)N2C(C)=O",
+    );
     // Marks no cage can have are left as they are.
     try expectCanonical("O[C@@H]1[C@H]2C[C@H]3C[C@@H]1C[C@@](F)(C3)C2", "O[C@@H]1[C@H]2C[C@H]3C[C@@H]1C[C@@](F)(C3)C2");
 

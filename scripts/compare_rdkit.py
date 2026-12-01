@@ -91,6 +91,61 @@ def _bicycle_bridgeheads(ring1: tuple[int, ...], ring2: tuple[int, ...]) -> tupl
     return ring1[k[0]], ring1[(k[0] + s) % n1]
 
 
+def _locks(lens: list[int]) -> bool:
+    lens = sorted(lens)
+    if lens[0] == 1:
+        return lens[2] <= 3
+    return lens[1] + lens[2] <= 8
+
+
+def _ear_bicycles(mol: Chem.Mol, rings: list[tuple[int, ...]]) -> list[tuple[int, int, set[int]]]:
+    """Bicycles of a ring and an ear (src/cage_locks.zig, `lockEars`): the
+    shortest path of two or more bonds between two atoms of the ring that
+    runs outside it. Bridgeheads and the atoms of the bicycle."""
+    out = []
+    for ring in rings:
+        n = len(ring)
+        inside = set(ring)
+        for i in range(n):
+            for j in range(i + 1, n):
+                a = j - i
+                max_ear = max((e for e in range(2, 9) if _locks([a, n - a, e])), default=0)
+                if max_ear < 2:
+                    continue
+                x, y = ring[i], ring[j]
+                prev = {x: None}
+                frontier = [x]
+                found = None
+                for _ in range(max_ear):
+                    nxt = []
+                    for cur in frontier:
+                        for b in mol.GetAtomWithIdx(cur).GetBonds():
+                            if b.GetBondType() in (Chem.BondType.ZERO, Chem.BondType.DATIVE):
+                                continue
+                            nb = b.GetOtherAtomIdx(cur)
+                            if nb == y and cur != x:
+                                found = cur
+                                break
+                            if nb in inside or nb in prev:
+                                continue
+                            prev[nb] = cur
+                            nxt.append(nb)
+                        if found is not None:
+                            break
+                    if found is not None or not nxt:
+                        break
+                    frontier = nxt
+                if found is None:
+                    continue
+                path = set()
+                cur = found
+                while cur != x:
+                    path.add(cur)
+                    cur = prev[cur]
+                out.append((x, y, inside | path))
+    return out
+
+
 def cage_variants(mol: Chem.Mol, limit: int = 4, cx: bool = False, keep_order: bool = False) -> list[Chem.Mol]:
     """The molecule without the marks on locked bridgeheads, for every subset
     of the ring systems that have such marks. With `cx`, the variants keep
@@ -99,22 +154,25 @@ def cage_variants(mol: Chem.Mol, limit: int = 4, cx: bool = False, keep_order: b
     rings = [r for r in mol.GetRingInfo().AtomRings() if len(r) <= 8]
     marked = {a.GetIdx() for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED}
     systems: list[dict[str, set[int]]] = []
+    bicycles = []
     for i, r1 in enumerate(rings):
         for r2 in rings[i + 1 :]:
             ends = _bicycle_bridgeheads(r1, r2)
-            if ends is None:
-                continue
-            atoms = {a for a in ends if a in marked}
-            if not atoms:
-                continue
-            ring_atoms = set(r1) | set(r2)
-            merged = [x for x in systems if x["ring"] & ring_atoms]
-            entry = {"ring": ring_atoms, "marks": atoms}
-            for x in merged:
-                entry["ring"] |= x["ring"]
-                entry["marks"] |= x["marks"]
-                systems.remove(x)
-            systems.append(entry)
+            if ends is not None:
+                bicycles.append((ends, set(r1) | set(r2)))
+    if any(a.GetIdx() in marked for a in mol.GetAtoms() if sum(b.IsInRing() for b in a.GetBonds()) >= 3):
+        bicycles += [((x, y), atoms) for x, y, atoms in _ear_bicycles(mol, rings)]
+    for ends, ring_atoms in bicycles:
+        atoms = {a for a in ends if a in marked}
+        if not atoms:
+            continue
+        merged = [x for x in systems if x["ring"] & ring_atoms]
+        entry = {"ring": ring_atoms, "marks": atoms}
+        for x in merged:
+            entry["ring"] |= x["ring"]
+            entry["marks"] |= x["marks"]
+            systems.remove(x)
+        systems.append(entry)
     if not systems or len(systems) > limit:
         return []
     out = []
@@ -124,6 +182,9 @@ def cage_variants(mol: Chem.Mol, limit: int = 4, cx: bool = False, keep_order: b
             if mask >> k & 1:
                 for idx in system["marks"]:
                     variant.GetAtomWithIdx(idx).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+        # Stale ring stereo flags (`_ringStereoAtoms`) would make the writer
+        # put a mark back on an unmarked cage atom.
+        variant.ClearComputedProps()
         # Only the groups: written wedges or coordinates would bring the
         # marks back on reading.
         params = Chem.SmilesWriteParams()

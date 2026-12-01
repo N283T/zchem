@@ -839,7 +839,7 @@ uv run scripts/compare_descriptors.py work/ccd_openeye.smi
 
 `self` (order independence) and `inchi` (round trip) must stay at 0.
 `lonepair` counts inputs RDKit reads differently from zchem (lone-pair
-centres with a ring-closure digit), `cage` (136) inputs with marks on the
+centres with a ring-closure digit), `cage` (139) inputs with marks on the
 bridgeheads of an achiral cage that zchem drops and RDKit and InChI keep
 ("Cage bridgeheads" in `docs/rdkit-differences.md`). `rt` and `rdinv` include known RDKit
 quirks; check new entries against
@@ -854,16 +854,16 @@ uv run scripts/compare_descriptors.py work/split/chembl_part0.smi   # one per pa
 
 The benchmark input (ChEMBL 37, 1,000,000 compounds; about half an hour
 for `compare_rdkit.py`, forty minutes for the four parts). `compare_rdkit`:
-`zrej`, `zacc` and `self` 0, `lonepair` 99, `cage` 630, `rt` 181 and
-`inchi` 179: in every one zchem drops a single mark whose inversion gives
+`zrej`, `zacc` and `self` 0, `lonepair` 99, `cage` 640, `rt` 180 and
+`inchi` 178: in every one zchem drops a single mark whose inversion gives
 RDKit's own canonical SMILES unchanged (115 spiro-cyclobutanes,
-"Lone-pair stereocentres" on spiro[3.3]heptanes; 64 cyclic peroxides,
+"Lone-pair stereocentres" on spiro[3.3]heptanes; 63 cyclic peroxides,
 "Ring stereo is canonicalized exactly"; 2 adamantanes whose marks no cage
 can have; 1 bispidine). `compare_descriptors`: `crippen_logp`,
 `crippen_mr`, `smr_vsa4` and `smr_vsa7` 4 (RDKit's match limit, "Crippen
 logP and MR of very large molecules"), `stereocenters` 11,170 and
 `unspecified_stereocenters` 83 ("Stereocentre counts"; 2 of the latter are
-the isowurtzitane gap under "Cage bridgeheads"), `specified_stereocenters`
+the hexaazaisowurtzitanes there), `specified_stereocenters`
 the `rt` set, the chiral fingerprints only `lonepair` molecules; every
 other column 0.
 
@@ -895,11 +895,11 @@ that `fp_bits` lists (9 on the CCD), plus one polyoxovanadate for `fp_rdkit`.
 three-coordinate centres with a ring-closure digit and molecules whose stereo
 marks differ (`specified_stereocenters`); see "Fingerprints with chirality"
 in `docs/rdkit-differences.md`. The `cage` column counts inputs whose cage
-bridgehead marks zchem drops ("Cage bridgeheads"; 136 on the CCD) where
+bridgehead marks zchem drops ("Cage bridgeheads"; 139 on the CCD) where
 RDKit agrees once given the input without them, atoms in the same order:
-`specified_stereocenters` 136, `stereocenters` 87,
-`unspecified_stereocenters` 113, `fp_chiral*` 114, `fp_atompair_chiral`
-and `fp_torsion_chiral` 136; every other column 0.
+`specified_stereocenters` 139, `stereocenters` 90,
+`unspecified_stereocenters` 114, `fp_chiral*` 114, `fp_atompair_chiral`
+and `fp_torsion_chiral` 139; every other column 0.
 
 The columns appended later (ring kinds, topological indices, QED, Labute ASA,
 the VSA families) are compared with a tolerance of the printed four decimals

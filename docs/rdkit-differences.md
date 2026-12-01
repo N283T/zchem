@@ -412,6 +412,15 @@ fused at a bond both have at most four. For the out-out arrangement the
 three bridges turn one way seen from the outside of one bridgehead and the
 other way from the other; for fused rings this is the cis fusion. The
 constraints chain through shared bridgeheads into one component per cage.
+Not every such bicycle is a pair of rings of the ring set: in
+hexaazaisowurtzitane (the cage of CL-20) the bridgeheads C3 and C9 are
+joined by the six-membered ring and by a path of five bonds outside it, a
+bicycle with two rings of eight atoms that are sums of smaller rings and
+so in no ring set. Without it the two halves of the cage were separate
+components, and marks read from 3D coordinates stayed (two canonical
+SMILES for one molecule, and a second "stereoisomer" no cage can have).
+So each ring is also paired with the shortest path between two of its
+atoms that runs outside it, under the same size rule.
 
 `stereo.cleanup` then inverts the marks of a component together, with the
 bridgeheads the given marks leave out filled in for the test: when that
@@ -442,9 +451,11 @@ Consequences:
   exo not given), memantine, 3,8-diazabicyclo[3.2.1]octanes. RDKit and
   InChI keep them (InChI writes the bridgeheads as defined and the
   substituted carbon as undefined). `compare_rdkit.py` counts these as
-  `cage` (136 on the OpenEye set): the round trip matches once the marks
-  on the locked bridgeheads of the input are removed. The other
-  comparisons count the same class apart: `compare_molfile.py` `cage`
+  `cage` (139 on the OpenEye set): the round trip matches once the marks
+  on the locked bridgeheads of the input are removed. The counts of the
+  other comparisons below predate the ear rule above, which added three
+  (two chlordecones, 27E and A1AQV, and A1BD9, a tetramethyl cage) to
+  `compare_rdkit.py`'s 136; they count the same class apart: `compare_molfile.py` `cage`
   (136 of the 2D blocks; 7 of the 3D ones, where every bridgehead was read
   from the geometry), `compare_cxsmiles.py` `cage` (11 without
   coordinates, 11 in 2D and 1 in 3D: the molecules whose random groups are all
@@ -509,14 +520,6 @@ Consequences:
 - `stereoisomers` sets the unmarked bridgeheads of a cage as one element
   with two settings, and sets them to match where the cage already has a
   mark (see "Fragmentation and stereoisomers").
-- Known gap: the hexaazaisowurtzitane cage (hexabenzyl- and
-  hexaacetylhexaazaisowurtzitane, the precursors of CL-20; 2 of the
-  1,000,000 ChEMBL compounds of the benchmarks) is not recognized as
-  locked. zchem counts four of its six bridgehead CH atoms as unspecified
-  stereocentres (RDKit none), keeps the six marks read from 3D
-  coordinates, so the embedded cage and the unmarked SMILES give two
-  canonical SMILES, and `stereoisomers` gives two isomers, one with marks
-  no cage can have (RDKit cannot embed it). RDKit enumerates 24.
 
 ### Dative bonds to metals are assigned until the valence fits
 
@@ -754,6 +757,14 @@ perception) in these cases:
 - zchem counts arsenic like phosphorus, and nitrogen atoms made
   four-coordinate by a dative bond to a metal; RDKit keeps marks on such
   atoms but does not count unmarked ones.
+- In hexaazaisowurtzitane every bridgehead carbon has three neighbours in
+  different symmetry classes, and zchem counts four unspecified centres
+  (C3, C5, C9, C11; C1 and C7 lie on a mirror plane). RDKit counts none:
+  every carbon of the cage has two nitrogen and one carbon neighbour and
+  every nitrogen two carbons, so its legacy ranks, refined from the
+  neighbours, never tell the atoms apart. The cage has one configuration
+  ("Cage bridgeheads"), so neither count is a stereoisomer count; zchem
+  counts these like the bridgeheads of a tropane, as RDKit does there.
 - RDKit counts a three-coordinate aromatic sulfur, selenium or tellurium
   (thiophene and benzothiophene S-oxides, 1,2,5-thiadiazole 1-oxides,
   `c1ccc2c(c1)ccc[s+]2[O-]`, an S-methyl benzothiazolium) as a possible
@@ -974,7 +985,7 @@ with different marks on nitrogen) and the torsions for 32 (29 and the same
 bridgehead marks zchem drops (see "Cage bridgeheads"): RDKit labels those
 bridgeheads R and S from the marks of its input, and given the input
 without them, atoms in the same order, it agrees with zchem (Morgan 114,
-atom pairs and torsions 136). The atom order matters: RDKit's torsions
+atom pairs and torsions 139). The atom order matters: RDKit's torsions
 with chirality of an unmarked 5-hydroxy-2-adamantyl amide differ between
 two atom orders of the same SMILES, and zchem's follow RDKit's in each.
 RDKit switches

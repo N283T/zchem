@@ -710,6 +710,9 @@ test "stereoisomers: cage bridgeheads are set together" {
     try expectIsomers("c1cn(nn1)CCNC(=O)C23C4C5C2C6C5C4C36", .{}, &.{"O=C(NCCn1ccnn1)C12C3C4C5C3C2C5C41"});
     try expectIsomers("C1CC2(CCC1N)C3CC4CC(C3)CC2C4", .{}, &.{"NC1CCC2(CC1)C1CC3CC(C1)CC2C3"});
     try expectIsomers("FC12C3C4C1C5C2C3C45", .{ .only_unassigned = false }, &.{"FC12C3C4C5C3C2C5C41"});
+    // Hexaacetylhexaazaisowurtzitane: the two halves of the cage are held
+    // together by a bicycle that is no pair of rings of the ring set.
+    try expectIsomers("CC(=O)N1C2C3N(C(C)=O)C1C1N(C(C)=O)C(C(N1C(C)=O)N3C(C)=O)N2C(C)=O", .{}, &.{"CC(=O)N1C2C3N(C(C)=O)C4C(N3C(C)=O)N(C(C)=O)C(C1N4C(C)=O)N2C(C)=O"});
     // A 2,6-disubstituted adamantane is a pair of enantiomers, also with
     // its marks enumerated again.
     const pair = [_][]const u8{
