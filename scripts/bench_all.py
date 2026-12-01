@@ -33,17 +33,26 @@ thread run, only for commands that have --threads.
 Usage:
     zig build -Doptimize=ReleaseFast
     uv run scripts/bench_all.py [--zchem PATH] [--ops canon,fp_morgan,...]
-        [--smi work/ccd_openeye.smi] [--write-docs docs/benchmarks.md]
+        [--smi work/chembl.smi] [--input-note TEXT] [--write-docs docs/benchmarks.md]
         [--results work/bench/results.json] [--inchi-zchem PATH]
         [--list] [--memory] [--index]
 
 Results accumulate in --results, so operations can be measured in several
-runs; --write-docs renders docs/benchmarks.md from that file.
+runs; --write-docs renders docs/benchmarks.md from that file. The results
+file records the input (path, SHA-256, line count, --input-note) and the
+machine; a run with another input or on another machine refuses to add to
+it, since a table mixing two of either means nothing. The caches under
+work/bench (the pool, start structures, MCS pairs, the index corpus) are
+rebuilt when the input changes.
+
+The input used for docs/benchmarks.md is a fixed ChEMBL subset:
+    python3 scripts/make_chembl_subset.py chembl_37_chemreps.txt.gz -n 1000000 > work/chembl.smi
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -86,16 +95,44 @@ FALLBACK_RDKIT = "rdkit==2025.9.1"
 # ---------------------------------------------------------------- input
 
 
-def build_pool(src: Path) -> list[str]:
-    """Organic molecules (no metals, 1..60 heavy atoms), seeded shuffle, cached."""
+def input_info(src: Path, note: str | None) -> dict:
+    """What identifies the input: path, SHA-256 and line count."""
+    data = src.read_bytes()
+    try:
+        shown = str(src.resolve().relative_to(ROOT))
+    except ValueError:
+        shown = src.name
+    return {
+        "path": shown,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "lines": sum(1 for ln in data.splitlines() if ln.strip()),
+        "note": note,
+    }
+
+
+# Files under WORK derived from the pool; removed when the input changes.
+DERIVED_CACHES = ("pool.smi", "pool.json", "start_*.sdf", "mcs_pairs_*.tsv", "mcs_one.smi", "index_corpus.smi")
+
+
+def build_pool(src: Path, info: dict) -> list[str]:
+    """Organic molecules (no metals, 1..60 heavy atoms), seeded shuffle, cached.
+
+    The cache belongs to one input (by SHA-256); for another input it and
+    every file made from it are removed first."""
     WORK.mkdir(parents=True, exist_ok=True)
     cache = WORK / "pool.smi"
-    if cache.exists():
+    meta = WORK / "pool.json"
+    if cache.exists() and meta.exists() and json.loads(meta.read_text()).get("sha256") == info["sha256"]:
         return cache.read_text().split()
+    for pattern in DERIVED_CACHES:
+        for f in WORK.glob(pattern):
+            f.unlink()
     lines = [ln.split()[0] for ln in src.read_text().splitlines() if ln.split()]
     random.Random(SEED).shuffle(lines)
     out: list[str] = []
+    scanned = 0
     for s in lines:
+        scanned += 1
         m = Chem.MolFromSmiles(s)
         if m is None or not 1 <= m.GetNumHeavyAtoms() <= 60:
             continue
@@ -105,7 +142,13 @@ def build_pool(src: Path) -> list[str]:
         if len(out) == POOL_SIZE:
             break
     cache.write_text("\n".join(out) + "\n")
+    meta.write_text(json.dumps({"sha256": info["sha256"], "scanned": scanned, "kept": len(out)}))
     return out
+
+
+def pool_stats() -> dict:
+    meta = WORK / "pool.json"
+    return json.loads(meta.read_text()) if meta.exists() else {}
 
 
 def write_smi(name: str, items: list[str]) -> Path:
@@ -605,8 +648,8 @@ def make_pairs(pool: list[str], n: int) -> Path:
 # ---------------------------------------------------------------- timing
 
 
-# A one-minute load average below this (of 12 cores here) counts as a quiet
-# machine in the generated document.
+# A one-minute load average below this counts as a quiet machine in the
+# generated document.
 QUIET_LOAD = 3.0
 
 
@@ -914,11 +957,19 @@ def bench_memory(ops: list[Op], pool: list[str], zchem: str) -> dict:
 # ---------------------------------------------------------------- similarity index
 
 
-def bench_index(zchem: str, smi: Path) -> str:
+def bench_index(zchem: str, smi: Path, size: int) -> str:
+    """bench_index.py bench on `size` lines: the first lines of the input
+    when it has that many, else the input plus RDKit-made variants
+    (`bench_index.py corpus`)."""
     corpus = WORK / "index_corpus.smi"
     base = smi
     idx = ROOT / "scripts" / "bench_index.py"
-    if not corpus.exists():
+    if corpus.exists() and sum(1 for _ in corpus.open()) != size:
+        corpus.unlink()
+    lines = [ln for ln in smi.read_text().splitlines() if ln.strip()]
+    if not corpus.exists() and len(lines) >= size:
+        corpus.write_text("\n".join(lines[:size]) + "\n")
+    elif not corpus.exists():
         subprocess.run(
             [
                 "uv",
@@ -929,7 +980,7 @@ def bench_index(zchem: str, smi: Path) -> str:
                 "-o",
                 str(corpus),
                 "--size",
-                "200000",
+                str(size),
             ],
             check=True,
             stdout=subprocess.DEVNULL,
@@ -978,8 +1029,10 @@ def environment(zchem: str) -> dict:
     import numpy
 
     return {
+        "defender": defender(),
+        "process_start_ms": process_start_ms(zchem),
         "date": time.strftime("%Y-%m-%d %H:%M"),
-        "machine": sh("sysctl", "-n", "machdep.cpu.brand_string") or platform.processor(),
+        "machine": machine_name(),
         "cores": os.cpu_count(),
         "memory_gib": round(int(sh("sysctl", "-n", "hw.memsize") or 0) / 2**30),
         "os": f"{platform.system()} {platform.release()} (macOS {platform.mac_ver()[0]})"
@@ -995,6 +1048,44 @@ def environment(zchem: str) -> dict:
     }
 
 
+def machine_name() -> str:
+    try:
+        r = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, check=False)
+        name = r.stdout.strip()
+    except OSError:
+        name = ""
+    return name or platform.processor() or platform.machine()
+
+
+def defender() -> str:
+    """Microsoft Defender's real-time protection, which scans every process
+    start and file read: "on", "off", or "not installed"."""
+    try:
+        r = subprocess.run(
+            ["mdatp", "health", "--field", "real_time_protection_enabled"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "not installed"
+    v = r.stdout.strip().split()[0] if r.stdout.strip() else ""
+    return {"true": "on", "false": "off"}.get(v, f"unknown ({r.stdout.strip() or r.stderr.strip()})")
+
+
+def process_start_ms(zchem: str) -> float:
+    """Median wall time of `zchem --help`, 31 runs: what starting one process
+    costs on this machine (with any real-time scanning)."""
+    ts = []
+    for _ in range(31):
+        t = time.perf_counter()
+        subprocess.run([zchem, "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        ts.append(time.perf_counter() - t)
+    ts.sort()
+    return ts[len(ts) // 2] * 1000
+
+
 def fmt_rate(n: int, m: dict) -> str:
     if not m["reliable"]:
         return f"unreliable (spread {m['spread'] * 100:.0f}%)"
@@ -1005,9 +1096,11 @@ def fmt_rate(n: int, m: dict) -> str:
 def render(
     results: dict,
     env: dict,
+    inp: dict,
+    pool: dict,
     cmdline: str,
     memory: dict | None,
-    index_out: str | None,
+    index_out: dict | None,
     order: list[str],
 ) -> str:
     L: list[str] = []
@@ -1018,10 +1111,21 @@ def render(
     a("")
     a("## Method")
     a("")
-    a("Input: `work/ccd_openeye.smi` (the CCD in OpenEye SMILES), restricted to ordinary organic molecules")
-    a("(elements H, B, C, N, O, F, Si, P, S, Cl, Br, I, Se; 1 to 60 heavy atoms), shuffled with a fixed seed")
-    a(f"({SEED}); every operation takes the first N molecules of that shuffle, N chosen so the RDKit side runs for")
-    a("a few seconds.")
+    a(
+        f"Input: `{inp['path']}`, {inp['lines']:,} lines (SHA-256 `{inp['sha256'][:16]}...`)"
+        + (f": {inp['note']}." if inp.get("note") else ".")
+    )
+    a(f"The file is shuffled with a fixed seed ({SEED}) and read in that order, keeping ordinary organic molecules")
+    a(
+        f"(elements {', '.join(sorted(ALLOWED, key=lambda e: Chem.GetPeriodicTable().GetAtomicNumber(e)))}; 1 to 60 heavy atoms)"
+    )
+    if pool:
+        a(
+            f"until {pool['kept']:,} are found ({pool['scanned']:,} lines read, {pool['scanned'] - pool['kept']:,} left out);"
+        )
+    else:
+        a(f"until {POOL_SIZE:,} are found;")
+    a("every operation takes the first N of them, N chosen so the RDKit side runs for a few seconds.")
     a("")
     a("What is timed (also in each table row's notes):")
     a("")
@@ -1068,8 +1172,14 @@ def render(
     a(
         f"- RDKit {env['rdkit']} (Python {env['python']}, NumPy {env['numpy']}, mordredcommunity {env['mordredcommunity']});"
     )
-    a("  the scaffold row uses RDKit 2025.9.1 because 2026.09.2's `MurckoDecompose` raises")
+    a(f"  the scaffold row uses RDKit {FALLBACK_RDKIT.split('==')[1]} because 2026.09's `MurckoDecompose` raises")
     a(f"- Run on {env['date']}; load average (1 min) when the run started: {env['load_start']:.1f}")
+    if "defender" in env:
+        a(
+            f"- Real-time malware scanning (Microsoft Defender): {env['defender']}. Starting one zchem process"
+            f" (`zchem --help`) took {env['process_start_ms']:.1f} ms (median of 31);"
+        )
+        a("  every zchem time above includes one such start, the RDKit times none.")
     a(f"- Command: `{cmdline}`")
     a("")
     a("## Results")
@@ -1162,18 +1272,22 @@ def render(
         a("## Similarity search")
         a("")
         a(
-            "Output of `scripts/bench_index.py bench` on a 200,000-line corpus made by `bench_index.py corpus` (the CCD plus"
+            f"Output of `scripts/bench_index.py bench` on the first {index_out['size']:,} lines of the input"
+            + (" (padded with RDKit-made variants by `bench_index.py corpus`)" if index_out["padded"] else "")
+            + ","
         )
-        a("RDKit-made variants), 500 queries, 10 RDKit queries, best of three. See that script for what it times.")
+        a("500 queries, 10 RDKit queries, best of three. See that script for what it times.")
         a("")
         a("```text")
-        a(index_out.rstrip().replace(str(ROOT) + "/", ""))
+        a(index_out["output"].rstrip().replace(str(ROOT) + "/", ""))
         a("```")
         a("")
     a("## Not measured")
     a("")
     for s in NOT_MEASURED:
         a(f"- {s}")
+    if env["load_start"] >= QUIET_LOAD:
+        a("- Anything on a quiet machine: these numbers were taken while other jobs were running.")
     a("")
     return "\n".join(L)
 
@@ -1183,7 +1297,6 @@ NOT_MEASURED = [
     "Reactions, resonance, MMPA, RECAP, clustering and picking, 3D descriptors, alignment, shape and the many other commands: no equivalent RDKit loop was written.",
     "RDKit multi-process runs (`multiprocessing`, `rdkit.Chem.PandasTools` parallelism): RDKit is measured on one thread only; the all-threads zchem column is not a like-for-like comparison.",
     "Large-molecule worst cases: see `scripts/stress.py`.",
-    "Anything on a quiet machine: these numbers were taken while other jobs were running.",
 ]
 
 ORDER = [
@@ -1223,7 +1336,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zchem", default=str(ROOT / "zig-out/bin/zchem"))
     ap.add_argument("--inchi-zchem", help="a zchem built with -Dinchi; enables the InChI row")
-    ap.add_argument("--smi", type=Path, default=ROOT / "work" / "ccd_openeye.smi")
+    ap.add_argument("--smi", type=Path, default=ROOT / "work" / "chembl.smi")
+    ap.add_argument(
+        "--input-note",
+        help="what the input is and how to rebuild it (the generated document quotes it); kept in the results file",
+    )
     ap.add_argument("--ops", help="comma-separated operation keys (default: all); --list shows them")
     ap.add_argument("--list", action="store_true")
     ap.add_argument(
@@ -1234,8 +1351,9 @@ def main() -> None:
     ap.add_argument(
         "--index",
         action="store_true",
-        help="run bench_index.py bench (builds a 200k corpus once)",
+        help="run bench_index.py bench on --index-size lines of the input",
     )
+    ap.add_argument("--index-size", type=int, default=1_000_000)
     ap.add_argument("--results", type=Path, default=WORK / "results.json")
     ap.add_argument(
         "--write-docs",
@@ -1253,11 +1371,24 @@ def main() -> None:
     WORK.mkdir(parents=True, exist_ok=True)
     state = json.loads(args.results.read_text()) if args.results.exists() else {"results": {}}
     cmdline = "uv run scripts/bench_all.py " + " ".join(shlex.quote(a) for a in sys.argv[1:])
+    measuring = args.ops is not None or args.memory or args.index or not args.write_docs
+    info = None
+    if measuring:
+        info = input_info(args.smi, args.input_note)
+        old = state.get("input")
+        if old and old["sha256"] != info["sha256"]:
+            sys.exit(f"{args.results} holds results for another input ({old['path']}); use another --results file")
+        if old and args.input_note is None:
+            info["note"] = old.get("note")
+        old_machine = state.get("env", {}).get("machine")
+        if old_machine and old_machine != machine_name():
+            sys.exit(f"{args.results} holds results from another machine ({old_machine}); use another --results file")
+        state["input"] = info
 
     selected = args.ops.split(",") if args.ops else None
     ran = selected is not None or not (args.memory or args.index or args.write_docs)
     if ran:
-        pool = build_pool(args.smi)
+        pool = build_pool(args.smi, info)
         env = environment(args.zchem)
         print(
             f"pool {len(pool)} molecules; load {env['load_start']:.1f}; RDKit {env['rdkit']}",
@@ -1280,16 +1411,23 @@ def main() -> None:
     if (args.memory or args.index) and not ran:
         state.setdefault("cmdlines", []).append(cmdline)
     if args.memory:
-        pool = build_pool(args.smi)
+        pool = build_pool(args.smi, info)
         state["memory"] = bench_memory(ops, pool, args.zchem)
         args.results.write_text(json.dumps(state, indent=1))
     if args.index:
-        state["index"] = bench_index(args.zchem, args.smi)
+        lines = info["lines"]
+        state["index"] = {
+            "output": bench_index(args.zchem, args.smi, args.index_size),
+            "size": args.index_size,
+            "padded": lines < args.index_size,
+        }
         args.results.write_text(json.dumps(state, indent=1))
     if args.write_docs:
         text = render(
             state["results"],
             state["env"],
+            state["input"],
+            pool_stats(),
             " ; ".join(dict.fromkeys(c.replace(str(ROOT.parent.parent.parent) + "/", "") for c in state["cmdlines"])),
             state.get("memory"),
             state.get("index"),
