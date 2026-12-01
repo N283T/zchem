@@ -854,10 +854,10 @@ uv run scripts/compare_descriptors.py work/split/chembl_part0.smi   # one per pa
 
 The benchmark input (ChEMBL 37, 1,000,000 compounds; about half an hour
 for `compare_rdkit.py`, forty minutes for the four parts). `compare_rdkit`:
-`zrej`, `zacc` and `self` 0, `lonepair` 99, `cage` 630, `rt` 181 and
-`inchi` 179: in every one zchem drops a single mark whose inversion gives
+`zrej`, `zacc` and `self` 0, `lonepair` 99, `cage` 640, `rt` 180 and
+`inchi` 178: in every one zchem drops a single mark whose inversion gives
 RDKit's own canonical SMILES unchanged (115 spiro-cyclobutanes,
-"Lone-pair stereocentres" on spiro[3.3]heptanes; 64 cyclic peroxides,
+"Lone-pair stereocentres" on spiro[3.3]heptanes; 63 cyclic peroxides,
 "Ring stereo is canonicalized exactly"; 2 adamantanes whose marks no cage
 can have; 1 bispidine). `compare_descriptors`: `crippen_logp`,
 `crippen_mr`, `smr_vsa4` and `smr_vsa7` 4 (RDKit's match limit, "Crippen

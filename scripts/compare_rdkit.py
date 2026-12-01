@@ -182,6 +182,9 @@ def cage_variants(mol: Chem.Mol, limit: int = 4, cx: bool = False, keep_order: b
             if mask >> k & 1:
                 for idx in system["marks"]:
                     variant.GetAtomWithIdx(idx).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+        # Stale ring stereo flags (`_ringStereoAtoms`) would make the writer
+        # put a mark back on an unmarked cage atom.
+        variant.ClearComputedProps()
         # Only the groups: written wedges or coordinates would bring the
         # marks back on reading.
         params = Chem.SmilesWriteParams()
