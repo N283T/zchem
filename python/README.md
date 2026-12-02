@@ -52,6 +52,12 @@ They are not hashable, because `remove_stereo()`, `remove_isotopes()` and
 `add_hs()` change a molecule in place: for a dictionary key or a set, use
 `mol.to_smiles(cx=True)`, the text `==` compares.
 
+A `Fingerprint` has `n_bits` bits (`len(fp)`) in `data`; the bits that fill
+the last byte (a 7-bit fingerprint, the 167 MACCS keys) are not part of it.
+Fingerprints of different sizes are not comparable: `tanimoto`, `dice`,
+`is_subset_of`, `max_min_pick` and `butina_cluster` raise `ValueError`.
+`Fingerprint(bytes.fromhex(text), n_bits)` reads back what `hex()` wrote.
+
 Other file formats: `Mol.from_mrv`, `from_pdb`, `from_xyz` and `from_mol2` read the
 first molecule of a Marvin, PDB, XYZ or Mol2 text (XYZ and PDB take bonds,
 orders and stereo from the geometry), `to_mrv`, `to_pdb`, `to_xyz` and

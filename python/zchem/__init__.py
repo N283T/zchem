@@ -14,6 +14,7 @@ different objects can be.
 from __future__ import annotations
 
 import ctypes
+import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum, IntFlag
@@ -448,29 +449,62 @@ class Bond:
 
 @dataclass(frozen=True)
 class Fingerprint:
-    """A bit vector: bit i is bit i % 8 of byte i // 8."""
+    """A bit vector of `n_bits` bits: bit i is bit i % 8 of byte i // 8.
+
+    `data` holds (n_bits + 7) // 8 bytes. When `n_bits` is not a multiple of
+    8 (a Morgan fingerprint of 7 bits, the 167 MACCS keys) the last byte has
+    padding bits, which are not part of the fingerprint: `len`, indexing,
+    iteration and `on_bits` stop at `n_bits`, and a padding bit that is set
+    is refused. `n_bits` left out means eight per byte.
+
+    Two fingerprints are comparable only when they have the same number of
+    bits: `tanimoto`, `dice`, `is_subset_of`, `max_min_pick` and
+    `butina_cluster` raise `ValueError` otherwise, also when the two take
+    the same number of bytes."""
 
     data: bytes
+    n_bits: int = -1
+
+    def __post_init__(self) -> None:
+        n_bits = len(self.data) * 8 if self.n_bits == -1 else self.n_bits
+        if isinstance(n_bits, bool) or not isinstance(n_bits, int) or n_bits < 0:
+            raise ValueError(f"n_bits must be a non-negative integer, not {self.n_bits!r}")
+        if (n_bits + 7) // 8 != len(self.data):
+            raise ValueError(f"{n_bits} bits take {(n_bits + 7) // 8} bytes, not {len(self.data)}")
+        if n_bits % 8 and self.data[-1] >> (n_bits % 8):
+            raise ValueError(f"bits past the {n_bits} of the fingerprint are set")
+        object.__setattr__(self, "data", bytes(self.data))
+        object.__setattr__(self, "n_bits", n_bits)
 
     def __len__(self) -> int:
-        return len(self.data) * 8
+        return self.n_bits
 
     def __getitem__(self, bit: int) -> bool:
-        return bool(self.data[bit // 8] >> (bit % 8) & 1)
+        """Bit `bit`; a negative index counts from the end, as for a list."""
+        index = operator.index(bit)
+        if index < 0:
+            index += self.n_bits
+        if not 0 <= index < self.n_bits:
+            raise IndexError(f"bit {bit} out of range for a fingerprint of {self.n_bits} bits")
+        return bool(self.data[index // 8] >> (index % 8) & 1)
+
+    def __iter__(self) -> Iterator[bool]:
+        return (bool(self.data[i // 8] >> (i % 8) & 1) for i in range(self.n_bits))
 
     def popcount(self) -> int:
         return int.from_bytes(self.data, "little").bit_count()
 
     def on_bits(self) -> list[int]:
-        return [i for i in range(len(self)) if self[i]]
+        return [i for i, bit in enumerate(self) if bit]
 
     def hex(self) -> str:
-        """Hexadecimal in FPS byte order."""
+        """Hexadecimal in FPS byte order. The number of bits is not part of
+        it: `Fingerprint(bytes.fromhex(text), n_bits)` reads it back."""
         return self.data.hex()
 
     def _checked(self, other: Fingerprint) -> bytes:
-        if len(other.data) != len(self.data):
-            raise ValueError(f"fingerprints have different sizes ({len(self)} and {len(other)} bits)")
+        if other.n_bits != self.n_bits:
+            raise ValueError(f"fingerprints have different sizes ({self.n_bits} and {other.n_bits} bits)")
         return other.data
 
     def tanimoto(self, other: Fingerprint) -> float:
@@ -1513,7 +1547,7 @@ class Mol:
         buffer = (ctypes.c_uint8 * size)()
         flags = 0x100 if chirality else 0
         _check(lib.zchem_mol_fingerprint(self._handle, int(kind) | flags, param, n_bits, buffer))
-        return Fingerprint(bytes(buffer))
+        return Fingerprint(bytes(buffer), lib.zchem_fingerprint_bits(int(kind), n_bits))
 
 
 class Query:
@@ -1548,12 +1582,12 @@ class Query:
 
     def screen(self, n_bits: int = 2048) -> Fingerprint:
         """Bits every matching molecule has in its pattern fingerprint of `n_bits` bits."""
-        size = lib.zchem_fingerprint_bytes(int(FingerprintType.PATTERN), n_bits)
+        size = lib.zchem_fingerprint_bytes(int(FingerprintType.PATTERN), _unsigned(n_bits, "n_bits"))
         if size == 0:
             raise ValueError(f"unsupported fingerprint size: {n_bits} bits")
         buffer = (ctypes.c_uint8 * size)()
         _check(lib.zchem_query_screen(self._handle, n_bits, buffer))
-        return Fingerprint(bytes(buffer))
+        return Fingerprint(bytes(buffer), n_bits)
 
 
 class Reaction:
@@ -1631,10 +1665,15 @@ def write_sdf(mols: Iterable[Mol]) -> str:
 
 
 def _packed(fingerprints: Sequence[Fingerprint]) -> tuple[bytes, int]:
-    size = len(fingerprints[0].data) if fingerprints else 0
-    if any(len(f.data) != size for f in fingerprints):
-        raise ValueError("fingerprints have different sizes")
-    return b"".join(f.data for f in fingerprints), size
+    """The fingerprints one after the other and the bytes of each; they must
+    all have the same number of bits."""
+    if not fingerprints:
+        return b"", 0
+    n_bits = fingerprints[0].n_bits
+    for i, f in enumerate(fingerprints):
+        if f.n_bits != n_bits:
+            raise ValueError(f"fingerprints have different sizes ({n_bits} bits, and {f.n_bits} at index {i})")
+    return b"".join(f.data for f in fingerprints), len(fingerprints[0].data)
 
 
 def max_min_pick(fingerprints: Sequence[Fingerprint], count: int, *, seed: int = 0) -> list[int]:

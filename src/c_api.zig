@@ -1199,6 +1199,15 @@ fn storeBits(words: []const u64, n_bytes: usize, out: [*]u8) void {
     for (0..n_bytes) |i| out[i] = @truncate(words[i / 8] >> @intCast(8 * (i % 8)));
 }
 
+/// The number of bits of a fingerprint of this type and size: `n_bits`, or
+/// 167 for MACCS keys; 0 where `zchem_fingerprint_bytes` gives 0. The bits
+/// from there to the end of the last byte are padding and always 0.
+export fn zchem_fingerprint_bits(kind: c_int, n_bits: u32) u32 {
+    const t = std.enums.fromInt(FingerprintType, kind) orelse return 0;
+    if (t == .maccs) return fp.maccs.Bits.bit_count;
+    return if (fingerprintBytes(t, n_bits) == 0) 0 else n_bits;
+}
+
 export fn zchem_mol_fingerprint(handle: *MolHandle, kind_and_flags: c_int, param: u32, n_bits: u32, out: [*]u8) c_int {
     clearError();
     const chirality = kind_and_flags & fp_chirality_flag != 0;

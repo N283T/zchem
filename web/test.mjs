@@ -373,6 +373,39 @@ await test("fingerprints, Tanimoto, Dice, subset, hex", () => {
   assert.notEqual(chiral.fingerprint(FingerprintType.MORGAN, { chirality: true }).hex(), other.fingerprint(FingerprintType.MORGAN, { chirality: true }).hex());
   assert.equal(chiral.fingerprint().hex(), other.fingerprint().hex());
   assert.throws(() => fa.tanimoto(a.fingerprint(FingerprintType.MORGAN, { nBits: 512 })), ZchemError);
+  // The number of bits, not of bytes, is the size of a fingerprint (issue 171).
+  {
+    const seven = a.fingerprint(FingerprintType.MORGAN, { nBits: 7 });
+    const eight = a.fingerprint(FingerprintType.MORGAN, { nBits: 8 });
+    assert.deepEqual([seven.length, eight.length, seven.bytes.length, eight.bytes.length], [7, 8, 1, 1]);
+    for (const op of ["tanimoto", "dice", "isSubsetOf"]) {
+      assert.throws(() => seven[op](eight), /different sizes \(7 and 8 bits\)/, op);
+      assert.throws(() => eight[op](seven), /different sizes \(8 and 7 bits\)/, op);
+    }
+    assert.equal(seven.tanimoto(seven), 1);
+    assert.throws(() => maxMinPick([seven, eight], 1), /different sizes \(7 bits, and 8 at index 1\)/);
+    assert.throws(() => butinaCluster([eight, eight, seven], 0.5), /different sizes \(8 bits, and 7 at index 2\)/);
+    assert.deepEqual(butinaCluster([seven, seven], 0.5).map((c) => c.slice().sort()), [[0, 1]]);
+    // Padding bits are not bits: no index reaches them, none is ever set.
+    assert.throws(() => seven.bit(7), RangeError);
+    assert.throws(() => seven.bit(-1), RangeError);
+    assert.ok(seven.onBits().every((i) => i < 7) && seven.onBits().length === seven.popcount());
+    assert.equal(seven.bytes[0] & 0x80, 0);
+    const keys = a.fingerprint(FingerprintType.MACCS);
+    assert.deepEqual([keys.length, keys.bytes.length, keys.bytes[20] & 0x80], [167, 21, 0]);
+    assert.throws(() => keys.bit(167), RangeError);
+    assert.throws(() => keys.tanimoto(a.fingerprint(FingerprintType.MORGAN, { nBits: 168 })), /different sizes \(167 and 168 bits\)/);
+    // A fingerprint built by hand follows the same rules.
+    assert.equal(Fingerprint.fromHex(seven.hex(), 7).tanimoto(seven), 1);
+    assert.equal(Fingerprint.fromHex(seven.hex()).length, 8);
+    assert.throws(() => Fingerprint.fromHex(seven.hex()).tanimoto(seven), /different sizes/);
+    assert.throws(() => new Fingerprint(new Uint8Array([0x80]), 7), /bits past the 7/);
+    assert.throws(() => new Fingerprint(new Uint8Array(2), 7), /7 bits take 1 bytes, not 2/);
+    assert.throws(() => new Fingerprint(new Uint8Array(1), 9), /9 bits take 2 bytes, not 1/);
+    assert.throws(() => new Fingerprint(new Uint8Array(1), 7.5), /invalid number of fingerprint bits/);
+    assert.equal(Fingerprint.fromHex(keys.hex(), 167).tanimoto(keys), 1);
+    assert.throws(() => Fingerprint.fromHex(keys.hex(), 160), /160 bits take 20 bytes, not 21/);
+  }
   assert.throws(() => a.fingerprint(FingerprintType.MORGAN, { nBits: 0 }), ZchemError);
   assert.throws(() => a.fingerprint(99), /unknown fingerprint type/);
   assert.throws(() => a.fingerprint(FingerprintType.RDKIT, { maxPath: 0 }), /path length/);

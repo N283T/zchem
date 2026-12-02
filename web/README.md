@@ -120,8 +120,14 @@ the valence and aromaticity checks reject, marked in `mol.warnings` and
 `clusterDistances(distances, n, cutoff)`, `rascalCluster(mols)`, `maxMinPick(fingerprints, count)`,
 `butinaCluster(fingerprints, cutoff)`, `smilesToDeepsmiles()` and
 `deepsmilesToSmiles()`; `Query.fromSmarts`, `fromMol`, `validateSmarts`,
-`isValidSmarts`, `numAtoms`, `screen()`; `Fingerprint` with `hex()`,
-`popcount()`, `onBits()`, `tanimoto()`, `dice()`, `isSubsetOf()`. Not in the
+`isValidSmarts`, `numAtoms`, `screen()`; `Fingerprint` with `nBits`,
+`length`, `bit(i)`, `hex()`, `Fingerprint.fromHex(text, nBits)`,
+`popcount()`, `onBits()`, `tanimoto()`, `dice()`, `isSubsetOf()`. The size
+of a fingerprint is its number of bits, not of bytes (the MACCS keys are
+167 bits in 21 bytes; the bits that fill the last byte are padding, never
+set and not indexable): comparing fingerprints of different sizes, 7 and 8
+bits included, and passing them together to `maxMinPick` or `butinaCluster`,
+throws a `ZchemError`. Not in the
 Python package: `descriptorsRdkit()`, `mordred()` (a build with mordred),
 `Query.validateSmarts` and the SVG options. InChI is not in the module (it
 would need the IUPAC library built for wasm); everything else of the C

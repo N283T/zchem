@@ -137,6 +137,14 @@ defined on, `mol.to_smiles(cx=True)`, as the key:
 (Up to version 0.2.0 a `Mol` hashed by that text, and a molecule changed while it
 was a key could no longer be found.)
 
+A `Fingerprint` knows its number of bits (`len(fp)`, `fp.n_bits`), which is
+not always eight per byte: the MACCS keys are 167 bits in 21 bytes.
+Indexing, iteration and `on_bits()` stop there, and `tanimoto`, `dice`,
+`is_subset_of`, `max_min_pick` and `butina_cluster` raise `ValueError` for
+fingerprints of different sizes, 7 and 8 bits included. In C the number is
+`zchem_fingerprint_bits(type, n_bits)`, and the caller compares it: the
+similarity functions take a length in bytes only.
+
 ## What the bindings cover
 
 Both bindings wrap the same C functions (`include/zchem.h`; the Python
