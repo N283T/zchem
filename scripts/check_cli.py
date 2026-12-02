@@ -93,6 +93,38 @@ def checks(zchem: Path) -> None:
     result = run(zchem, ["depict", "in.smi", "-o", "out.svg"])
     expect("depict -o another file", result, 0)
 
+    # index build: the index, and the files written while it is built, may
+    # not be the SMILES file.
+    os.link("in.smi", "hard.smi")
+    os.mkdir("sub")
+    for command in (
+        ["index", "build", "--size", "64", "-o", "in.smi", "in.smi"],
+        ["index", "build", "--size", "64", "-o", "sub/../in.smi", "in.smi"],
+        ["index", "build", "--size", "64", "-o", "link.smi", "in.smi"],
+        ["index", "build", "--size", "64", "-o", "in.smi", "link.smi"],
+        ["index", "build", "--size", "64", "-o", "hard.smi", "in.smi"],
+    ):
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "is an input file")
+        check(
+            " ".join(command) + " keeps the input",
+            Path("in.smi").read_bytes() == smiles.encode() and Path("hard.smi").read_bytes() == smiles.encode(),
+        )
+    for suffix in (".part", ".fp.tmp", ".str.tmp"):
+        Path("x.zfp" + suffix).write_text(smiles)
+        command = ["index", "build", "--size", "64", "-o", "x.zfp", "x.zfp" + suffix]
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "would destroy the input")
+        check(
+            " ".join(command) + " keeps the input",
+            Path("x.zfp" + suffix).read_bytes() == smiles.encode() and not Path("x.zfp").exists(),
+        )
+        os.remove("x.zfp" + suffix)
+    result = run(zchem, ["index", "build", "--size", "64", "-o", "in.zfp", "in.smi"])
+    expect("index build -o another file", result, 0, "3 entries")
+    check("index build leaves the input", Path("in.smi").read_bytes() == smiles.encode())
+    os.remove("hard.smi")
+
     # dataset filter: NaN is no bound of a range, alone or in an interval.
     for value in ("nan", "NaN", "nan:10", "1:nan", "nan:", ":nan", "3:1", "x", ""):
         for name in ("heavy", "MolWt"):
