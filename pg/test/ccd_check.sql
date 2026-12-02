@@ -92,6 +92,22 @@ SELECT 'mismatch' AS check,
                               (TABLE similar_idx EXCEPT TABLE similar_seq)) d) AS similar,
        (SELECT count(*) FROM ((TABLE nearest_seq EXCEPT ALL TABLE nearest_idx) UNION ALL
                               (TABLE nearest_idx EXCEPT ALL TABLE nearest_seq)) d) AS nearest;
+\echo -- typed fingerprints: the same searches through a tfp index
+CREATE TABLE tfps AS SELECT id, tfp_from_bfp(fp, 'morgan', 2) AS fp FROM fps;
+CREATE TABLE tprobes AS SELECT pid, tfp_from_bfp(probe, 'morgan', 2) AS probe FROM probes;
+CREATE INDEX tfps_fp ON tfps USING gist (fp);
+ANALYZE tfps;
+SET enable_seqscan = off;
+CREATE TABLE similar_tfp AS SELECT pid, id FROM tprobes, tfps WHERE fp % probe;
+CREATE TABLE nearest_tfp AS
+    SELECT pid, d FROM tprobes, LATERAL (SELECT fp <%> probe AS d FROM tfps ORDER BY fp <%> probe LIMIT 10) n;
+RESET enable_seqscan;
+SELECT 'mismatch' AS check,
+       (SELECT count(*) FROM ((TABLE similar_seq EXCEPT TABLE similar_tfp) UNION ALL
+                              (TABLE similar_tfp EXCEPT TABLE similar_seq)) d) AS typed_similar,
+       (SELECT count(*) FROM ((TABLE nearest_seq EXCEPT ALL TABLE nearest_tfp) UNION ALL
+                              (TABLE nearest_tfp EXCEPT ALL TABLE nearest_seq)) d) AS typed_nearest,
+       (SELECT count(*) FROM mols JOIN tfps USING (id) WHERE morgan_tfp(m) <> fp) AS typed_bits;
 \echo -- descriptors over the table
 SELECT round(avg(mol_amw(m))::numeric, 2) AS amw, round(avg(mol_logp(m))::numeric, 3) AS logp,
        round(avg(mol_tpsa(m))::numeric, 2) AS tpsa, sum(mol_numrings(m)) AS rings FROM mols;
