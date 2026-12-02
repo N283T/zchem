@@ -11,6 +11,7 @@ texts. `zig build test-cli` runs it on the debug build.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -90,6 +91,66 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command), result, 1, "is an input file")
         check(" ".join(command) + " keeps the input", Path("in.sdf").read_bytes() == sdf.encode())
         Path("in.sdf").write_text(sdf)
+    # featurize: the sidecars it names itself and --names are outputs too.
+    spec = ["featurize", "--spec", "morgan:size=16"]
+    os.mkdir("feat")
+    for name in ("in.rows.tsv", "in.json", "in.valid.npy", "in.valid.bin"):
+        Path("feat", name).write_text(smiles)
+        fmt = "bin" if name.endswith(".bin") else "npy"
+        command = [*spec, "--format", fmt, "-o", "feat/in.out", f"feat/{name}"]
+        expect(" ".join(command), run(zchem, command), 1, "is an input file")
+        check(" ".join(command) + " keeps the input", Path("feat", name).read_text() == smiles)
+        check(" ".join(command) + " writes nothing", os.listdir("feat") == [name], str(os.listdir("feat")))
+        os.remove(Path("feat", name))
+    os.symlink("../in.smi", "feat/soft.json")
+    os.link("in.smi", "feat/hard.rows.tsv")
+    for output in ("feat/soft.npy", "feat/hard.npy"):
+        command = [*spec, "-o", output, "in.smi"]
+        expect(" ".join(command), run(zchem, command), 1, "is an input file")
+        check(" ".join(command) + " keeps the input", Path("in.smi").read_text() == smiles)
+        check(" ".join(command) + " writes nothing", not Path(output).exists())
+    os.remove("feat/soft.json")
+    os.remove("feat/hard.rows.tsv")
+    for command, message in (
+        ([*spec, "-o", "feat/m.tsv", "--names", "in.smi", "in.smi"], "is an input file"),
+        ([*spec, "-o", "feat/m.tsv", "--names", "link.smi", "in.smi"], "is an input file"),
+        ([*spec, "-o", "feat/m.npy", "--names", "feat/m.npy", "in.smi"], "two outputs would be written"),
+        ([*spec, "-o", "feat/m.npy", "--names", "feat/./m.json", "in.smi"], "are the same file"),
+        ([*spec, "-o", "feat/m.npy", "--names", "feat/m.rows.tsv", "in.smi"], "two outputs would be written"),
+        ([*spec, "-o", "feat/m.json", "--format", "npy", "in.smi"], "two outputs would be written"),
+    ):
+        expect(" ".join(command), run(zchem, command), 1, message)
+        check(" ".join(command) + " keeps the input", Path("in.smi").read_text() == smiles)
+        check(" ".join(command) + " writes nothing", os.listdir("feat") == [], str(os.listdir("feat")))
+
+    # Its metadata names the matrix as written, in JSON strings; a name
+    # with tabs is one field of the row table.
+    tabbed = "CCO\ta\tb\n\nCC |$x\ty$| c d\n"
+    for output, fmt in (("feat/out.data", "npy"), ('feat/q"x\\y.npy', "npy"), ("feat/raw.bin", "bin")):
+        command = [*spec, "--format", fmt, "-o", output]
+        result = run(zchem, command, stdin=tabbed)
+        expect(" ".join(command), result, 2, "1 of 3 rows failed")
+        stem = output.rsplit(".", 1)[0]
+        try:
+            meta = json.loads(Path(stem + ".json").read_text())
+        except ValueError as err:
+            meta = {"error": str(err)}
+        names = [meta.get(key) for key in ("file", "rows_file", "valid_file")]
+        base = os.path.basename(stem)
+        check(
+            " ".join(command) + " metadata",
+            names == [os.path.basename(output), base + ".rows.tsv", f"{base}.valid.{fmt}"]
+            and all(Path("feat", str(n)).is_file() for n in names)
+            and meta.get("shape") == [3, 16],
+            str(meta)[:300],
+        )
+        rows = Path(stem + ".rows.tsv").read_text().splitlines()
+        check(
+            " ".join(command) + " row table",
+            rows == ["row\tname\tstatus\tsmiles", "0\ta b\tok\tCCO", "1\t2\tempty\t", "2\tc d\tok\tCC |$x y$|"],
+            repr(rows),
+        )
+
     result = run(zchem, ["depict", "in.smi", "-o", "out.svg"])
     expect("depict -o another file", result, 0)
 

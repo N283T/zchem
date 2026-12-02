@@ -261,7 +261,12 @@ drugs.valid.npy
 
 A `.npy` output comes with sidecar files: a `.json` with the shape and the
 column names, `.rows.tsv` with the row names and status, and `.valid.npy` with
-one byte per row. NumPy reads the matrix with `numpy.load`.
+one byte per row. NumPy reads the matrix with `numpy.load`. A row of
+`.rows.tsv` always has four tab-separated fields (`row`, `name`, `status`,
+`smiles`): a tab inside a name is written as a space, and `row` is the
+zero-based line of the input, where the name stands as it was. None of
+these files may be the input file; the command checks that before it
+writes anything.
 
 <!-- zig: examples/zig/datasets_basic.zig#featurize -->
 ```zig
