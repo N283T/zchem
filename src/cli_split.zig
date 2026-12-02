@@ -32,6 +32,9 @@ pub const usage_text =
     \\                  it, ...) that stratified and time read; on a line
     \\                  with a TAB, fields are separated by TABs (an empty
     \\                  field counts), otherwise by runs of blanks
+    \\                  time: a number on every line, or a date on every
+    \\                  line (YYYY, YYYY-MM or YYYY-MM-DD, a day of the
+    \\                  calendar; a time hh:mm[:ss] may follow a full date)
     \\  --classes       stratified: the column holds labels, not numbers
     \\                  (otherwise labels are recognised by there being at
     \\                  most 20 distinct numbers)
@@ -282,9 +285,26 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             const numeric = parseNumbers(column_text, values);
             if (numeric == .missing) return a.fail("column {d} is empty or missing in some lines (first: line {d})", .{ column, line_numbers.items[valid.items[numeric.missing]] });
             if (m == .time) {
-                if (numeric != .all) {
-                    if (!parseDates(column_text, values)) return a.fail("column {d} holds neither numbers nor dates (YYYY-MM-DD)", .{column});
-                }
+                // Not all numbers: then every one must be a date.
+                if (numeric != .all) if (parseDates(column_text, values)) |first| {
+                    const bad = firstUnreadable(column_text) orelse {
+                        // Every line can be read, but not all the same way.
+                        const number = for (column_text, 0..) |t, i| {
+                            if (parseDate(t) == null) break i;
+                        } else first;
+                        const date = for (column_text, 0..) |t, i| {
+                            if (!isNumber(t)) break i;
+                        } else first;
+                        return a.fail("column {d} holds numbers (line {d}: '{s}') and dates (line {d}: '{s}'); a time split needs one kind on every line", .{
+                            column,
+                            line_numbers.items[valid.items[number]],
+                            column_text[number],
+                            line_numbers.items[valid.items[date]],
+                            column_text[date],
+                        });
+                    };
+                    return a.fail("line {d}: column {d} holds '{s}', which is neither a number nor a date (YYYY, YYYY-MM or YYYY-MM-DD)", .{ line_numbers.items[valid.items[bad]], column, column_text[bad] });
+                };
                 split_items.values = values;
             } else {
                 const distinct = if (numeric == .all) countDistinct(arena, values) else 0;
@@ -432,21 +452,116 @@ fn parseNumbers(text: []const []const u8, out: []f64) Numbers {
     return if (all) .all else .some;
 }
 
-/// `YYYY`, `YYYY-MM` or `YYYY-MM-DD` (also with `/` or `.`), as a number
-/// that orders like the date.
-fn parseDates(text: []const []const u8, out: []f64) bool {
-    for (text, out) |t, *o| {
-        var parts: [3]u32 = .{ 0, 0, 0 };
-        var it = std.mem.tokenizeAny(u8, t, "-/.T ");
-        var k: usize = 0;
-        while (it.next()) |p| : (k += 1) {
-            if (k == 3) break;
-            parts[k] = std.fmt.parseInt(u32, p, 10) catch return false;
-        }
-        if (k == 0) return false;
-        o.* = @floatFromInt(parts[0] * 10000 + parts[1] * 100 + parts[2]);
+fn isNumber(text: []const u8) bool {
+    const x = std.fmt.parseFloat(f64, text) catch return false;
+    return !std.math.isNan(x);
+}
+
+/// The position of the first text that is neither a number nor a date.
+fn firstUnreadable(text: []const []const u8) ?usize {
+    for (text, 0..) |t, i| {
+        if (!isNumber(t) and parseDate(t) == null) return i;
     }
-    return true;
+    return null;
+}
+
+/// Parses the texts as dates into `out`; null if every one is a date, or
+/// the position of the first that is not.
+fn parseDates(text: []const []const u8, out: []f64) ?usize {
+    for (text, out, 0..) |t, *o, i| o.* = parseDate(t) orelse return i;
+    return null;
+}
+
+/// A date as a number that orders like it: `YYYY`, `YYYY-MM` or
+/// `YYYY-MM-DD` (four digits for the year, one or two for the others; `/`
+/// or `.` instead of `-`, the same one twice), which must be a day of the
+/// calendar. A date with a day may be followed by `T` or a blank and a time
+/// `hh:mm`, `hh:mm:ss` or `hh:mm:ss.fff`, with or without a final `Z`; it
+/// orders the molecules of one day. Null for anything else: nothing may
+/// follow, and a time zone offset is not read, since ordering by it would
+/// need every row to have one.
+fn parseDate(text: []const u8) ?f64 {
+    var pos: usize = 0;
+    const year = digits(text, &pos, 4, 4) orelse return null;
+    var month: u32 = 0;
+    var day: u32 = 0;
+    var seconds: f64 = 0;
+    if (pos < text.len) {
+        const separator = text[pos];
+        if (separator != '-' and separator != '/' and separator != '.') return null;
+        pos += 1;
+        month = digits(text, &pos, 1, 2) orelse return null;
+        if (month < 1 or month > 12) return null;
+        if (pos < text.len) {
+            if (text[pos] != separator) return null;
+            pos += 1;
+            day = digits(text, &pos, 1, 2) orelse return null;
+            if (day < 1 or day > daysInMonth(year, month)) return null;
+            if (pos < text.len) {
+                if (text[pos] != 'T' and text[pos] != ' ') return null;
+                pos += 1;
+                seconds = parseTime(text[pos..]) orelse return null;
+            }
+        }
+    }
+    const date: f64 = @floatFromInt(year * 10000 + month * 100 + day);
+    return date + seconds / 86400.0;
+}
+
+/// `hh:mm`, `hh:mm:ss` or `hh:mm:ss.fff` with an optional final `Z`, as
+/// seconds since midnight (at most 86399.999: no leap second, no `24:00`;
+/// times are told apart to about a millisecond).
+fn parseTime(text_in: []const u8) ?f64 {
+    var text = text_in;
+    if (text.len > 0 and text[text.len - 1] == 'Z') text = text[0 .. text.len - 1];
+    var pos: usize = 0;
+    const hour = digits(text, &pos, 2, 2) orelse return null;
+    if (pos >= text.len or text[pos] != ':') return null;
+    pos += 1;
+    const minute = digits(text, &pos, 2, 2) orelse return null;
+    if (hour > 23 or minute > 59) return null;
+    var seconds: f64 = @floatFromInt(hour * 3600 + minute * 60);
+    if (pos == text.len) return seconds;
+    if (text[pos] != ':') return null;
+    pos += 1;
+    const second = digits(text, &pos, 2, 2) orelse return null;
+    if (second > 59) return null;
+    seconds += @floatFromInt(second);
+    if (pos == text.len) return seconds;
+    if (text[pos] != '.') return null;
+    pos += 1;
+    const start = pos;
+    var scale: f64 = 1;
+    while (pos < text.len and std.ascii.isDigit(text[pos])) : (pos += 1) {
+        scale /= 10;
+        seconds += scale * @as(f64, @floatFromInt(text[pos] - '0'));
+    }
+    if (pos == start or pos != text.len) return null;
+    // The date is a number near 2e7, which leaves a third of a millisecond
+    // of a day: the last millisecond stays apart from the next day.
+    return @min(seconds, 86399.999);
+}
+
+/// The number written with `min` to `max` digits at `pos`, which moves
+/// past it; null when there are fewer or more digits.
+fn digits(text: []const u8, pos: *usize, min: usize, max: usize) ?u32 {
+    const start = pos.*;
+    var value: u32 = 0;
+    while (pos.* < text.len and std.ascii.isDigit(text[pos.*])) : (pos.* += 1) {
+        if (pos.* - start == max) return null;
+        value = value * 10 + (text[pos.*] - '0');
+    }
+    if (pos.* - start < min) return null;
+    return value;
+}
+
+/// Days of a month of the Gregorian calendar.
+fn daysInMonth(year: u32, month: u32) u32 {
+    return switch (month) {
+        4, 6, 9, 11 => 30,
+        2 => if (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)) 29 else 28,
+        else => 31,
+    };
 }
 
 fn countDistinct(arena: Allocator, values: []const f64) usize {
@@ -505,4 +620,56 @@ fn clusterGroups(
     }
     split_items.groups = group_ids;
     split_items.group_keys = group_keys;
+}
+
+const testing = std.testing;
+
+test "dates of a time split" {
+    // Shapes that are read, as numbers that order like the dates.
+    try testing.expectEqual(@as(?f64, 20240000), parseDate("2024"));
+    try testing.expectEqual(@as(?f64, 20240500), parseDate("2024-05"));
+    try testing.expectEqual(@as(?f64, 20240517), parseDate("2024-05-17"));
+    try testing.expectEqual(@as(?f64, 20240517), parseDate("2024/05/17"));
+    try testing.expectEqual(@as(?f64, 20240517), parseDate("2024.05.17"));
+    try testing.expectEqual(@as(?f64, 20240507), parseDate("2024-5-7"));
+    try testing.expectEqual(@as(?f64, 20240229), parseDate("2024-02-29"));
+    try testing.expectEqual(@as(?f64, 20000229), parseDate("2000-02-29"));
+    try testing.expectEqual(@as(?f64, 20241231), parseDate("2024-12-31"));
+    try testing.expectEqual(@as(?f64, 20240517.5), parseDate("2024-05-17T12:00"));
+    try testing.expectEqual(@as(?f64, 20240517.5), parseDate("2024-05-17 12:00:00"));
+    try testing.expectEqual(@as(?f64, 20240517.5), parseDate("2024-05-17T12:00:00.000Z"));
+    const order = [_][]const u8{
+        "1999",       "1999-12",             "1999-12-31",            "2000",
+        "2000-01-01", "2000-01-01T00:00:01", "2000-01-01T00:00:01.5", "2000-01-01 23:59:59.999999999",
+        "2000-01-02", "2000-02",             "2000-02-29",            "2000-03-01",
+    };
+    for (order[0 .. order.len - 1], order[1..]) |a, b| {
+        testing.expect(parseDate(a).? < parseDate(b).?) catch |err| {
+            std.debug.print("{s} is not before {s}\n", .{ a, b });
+            return err;
+        };
+    }
+    // No day of the calendar, or not the whole field.
+    for ([_][]const u8{
+        "2024-99-01",             "2024-00-10",              "2024-13-01",           "2024-01-00",
+        "2024-01-32",             "2024-04-31",              "2023-02-29",           "1900-02-29",
+        "2100-02-29",             "2024-02-30",              "",                     "24-01-01",
+        "02024-01-01",            "2024-001-01",             "2024-01-001",          "2024-",
+        "2024-01-",               "2024--01",                "2024-01/02",           "2024-01-02-03",
+        "2024-01-02x",            "2024-01-02 ",             "2024-01-02T",          "2024-01T10:00",
+        "2024T10:00",             "2024-01-02T24:00",        "2024-01-02T10:60",     "2024-01-02T10:00:60",
+        "2024-01-02T10",          "2024-01-02T1:00",         "2024-01-02T10:00:00.", "2024-01-02T10:00:00.5x",
+        "2024-01-02T10:00+01:00", "2024-01-02T10:00:00 UTC", "-2024-01-02",          "+2024",
+        "2024 01 02",             "x",                       "Jan 2024",             "2024-01-02T10:00ZZ",
+    }) |text| {
+        testing.expectEqual(@as(?f64, null), parseDate(text)) catch |err| {
+            std.debug.print("'{s}' was read as a date\n", .{text});
+            return err;
+        };
+    }
+    var out: [3]f64 = undefined;
+    try testing.expectEqual(@as(?usize, null), parseDates(&.{ "2024", "2024-05", "2023-01-09" }, &out));
+    try testing.expectEqual(@as(?usize, 1), parseDates(&.{ "2025-01-01", "2024-99-01", "x" }, &out));
+    try testing.expectEqual(@as(?usize, 2), firstUnreadable(&.{ "1", "2024-01-01", "nan" }));
+    try testing.expectEqual(@as(?usize, null), firstUnreadable(&.{ "1.5", "2024-01-01" }));
 }

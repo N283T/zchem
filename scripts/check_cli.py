@@ -2,7 +2,8 @@
 
 Runs `zchem` (from `--bin DIR`, default `zig-out/bin`) in a temporary
 directory on small generated inputs and checks exit statuses, messages and
-files: an output file that is an input file, unreadable inputs, closed
+files: an output file that is an input file or another output file,
+unreadable inputs, impossible dates and NaN ranges, closed
 standard output and broken pipes, option values out of range, CXSMILES
 blocks and line numbers in the commands with their own line loop, help
 texts. `zig build test-cli` runs it on the debug build.
@@ -195,6 +196,42 @@ def checks(zchem: Path) -> None:
     )
     result = run(zchem, [*scaffold, "--groups", "-", "--assign", "-", "in.smi"])
     check("split --groups - --assign -", result.returncode == 0 and len(result.stdout.splitlines()) == 6, result.stderr)
+
+    # split --method time: a number or a day of the calendar on every line.
+    time_split = ["split", "--method", "time", "--column", "3", "--frac", "0.5,0.5"]
+    for field, line in (
+        ("2024-99-01", 3),
+        ("2023-02-29", 3),
+        ("2024-04-31", 3),
+        ("2024-01-01x", 3),
+        ("2024-01-01-05", 3),
+        ("2024-01-01T25:00", 3),
+        ("nan", 3),
+    ):
+        rows = f"CCO\ta\t2025-01-01\n\nCCC\tb\t{field}\n"
+        Path("dates.smi").write_text(rows)
+        for output in (["--assign", "-"], ["--assign", "dates.tsv"], ["-o", "dates"]):
+            result = run(zchem, [*time_split, *output, "dates.smi"])
+            name = f"split --method time with {field} ({' '.join(output)})"
+            expect(name, result, 1, f"line {line}: column 3 holds '{field}'")
+            check(
+                name + " writes nothing",
+                result.stdout == "" and [str(f) for f in Path(".").glob("dates*")] == ["dates.smi"],
+                result.stdout,
+            )
+    result = run(zchem, [*time_split, "--assign", "-"], stdin="CCO a 5\nCCC b 2024-01-01\nCCN c 7\n")
+    expect("split --method time with numbers and dates", result, 1, "numbers (line 1: '5') and dates (line 2")
+    result = run(
+        zchem,
+        [*time_split, "--assign", "-"],
+        stdin="CCO\ta\t2024-02-29\nCCC\tb\t2023\nCCN\tc\t2024-02-28T23:59\nCCCC\td\t2024/03\n",
+    )
+    check(
+        "split --method time orders dates",
+        result.returncode == 0
+        and [row.rsplit("\t", 1)[1] for row in result.stdout.splitlines()] == ["test", "train", "train", "test"],
+        result.stdout + result.stderr,
+    )
 
     # dataset filter: NaN is no bound of a range, alone or in an interval.
     for value in ("nan", "NaN", "nan:10", "1:nan", "nan:", ":nan", "3:1", "x", ""):

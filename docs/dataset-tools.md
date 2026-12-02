@@ -173,7 +173,14 @@ uses the key, never the line number. The methods:
 - `time`: molecules ordered by the column `--column N` (numbers, or dates
   `YYYY`, `YYYY-MM`, `YYYY-MM-DD`; ties by the random hash), the oldest to
   training, then validation, then test (see Sheridan, J. Chem. Inf. Model. 53,
-  783, 2013, for the case for time splits).
+  783, 2013, for the case for time splits). The column holds a number on
+  every line or a date on every line. A date has a four-digit year, `-`, `/`
+  or `.` between its parts (the same one twice) and must be a day of the
+  calendar: `2024-99-01` and `2023-02-29` are refused. A full date may be
+  followed by `T` or a blank and a time (`hh:mm`, `hh:mm:ss`,
+  `hh:mm:ss.fff`, with or without a final `Z`), which orders the molecules
+  of one day; a time zone offset is not read. A value that is neither stops
+  the command with its line number, before anything is written.
 
 The files a split writes (`--groups`, the `PREFIX.*.smi` files of `-o`,
 `--assign`) are checked before the input is read: none may be the input

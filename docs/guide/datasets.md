@@ -152,7 +152,7 @@ written.
 | `scaffold-balanced` | the same, with the large groups spread over the sets |
 | `cluster` | Butina clusters of Morgan fingerprints (`--cutoff` 0.4 on 1 - Tanimoto) |
 | `stratified` | the distribution of a label or of the quantile bins of a number in `--column` |
-| `time` | order by the numeric `--column`: the lowest values train, the highest test |
+| `time` | order by `--column`, numbers or dates (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`): the lowest values train, the highest test |
 
 ```console
 $ zchem split --method random --seed 1 --frac 0.5,0.5 --assign - drugs.smi
