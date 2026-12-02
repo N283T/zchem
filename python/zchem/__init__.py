@@ -897,15 +897,22 @@ class Mol:
         return f"zchem.Mol({self.to_smiles()!r})"
 
     def __eq__(self, other: object) -> bool:
-        """Same canonical SMILES, enhanced stereo groups included."""
+        """Same canonical SMILES, enhanced stereo groups included: the text
+        `to_smiles(cx=True)` gives.
+
+        A `Mol` is not hashable: `remove_stereo`, `remove_isotopes` and
+        `add_hs` change it in place, and a dictionary key or set member must
+        not change its hash. Use `mol.to_smiles(cx=True)` as the key (equal
+        molecules give the same string) and take it again after changing the
+        molecule."""
         if not isinstance(other, Mol):
             return NotImplemented
         status = lib.zchem_mol_equals(self._handle, other._handle)
         _check(status)
         return status == 1
 
-    def __hash__(self) -> int:
-        return hash(self.to_smiles(cx=True))
+    # No __hash__: a class that defines __eq__ without it has __hash__ None,
+    # which is what a molecule that can change in place needs.
 
     @property
     def num_atoms(self) -> int:

@@ -46,8 +46,11 @@ geometry and UFF); `uff_energy()` and `uff_optimize()` work on it, and
 `mol.to_svg(highlight=match)` draws the molecule, and in Jupyter a `Mol` shows
 as its drawing.
 
-`Mol` objects compare and hash by canonical SMILES, pickle through zchem's
+`Mol` objects compare by canonical SMILES (`==`), pickle through zchem's
 binary form, and read and write Molfiles (`from_molblock`, `to_molblock`).
+They are not hashable, because `remove_stereo()`, `remove_isotopes()` and
+`add_hs()` change a molecule in place: for a dictionary key or a set, use
+`mol.to_smiles(cx=True)`, the text `==` compares.
 
 Other file formats: `Mol.from_mrv`, `from_pdb`, `from_xyz` and `from_mol2` read the
 first molecule of a Marvin, PDB, XYZ or Mol2 text (XYZ and PDB take bonds,

@@ -125,9 +125,17 @@ CC(=O)O
 ({3: 'S'}, {1: 'E'})
 ```
 
-A `Mol` compares and hashes by canonical SMILES, pickles through zchem's
+A `Mol` compares by canonical SMILES (`==`), pickles through zchem's
 binary form, and shows as a drawing in Jupyter (`_repr_svg_`). Objects free
 their handle when garbage collected.
+
+A `Mol` is not hashable, so it cannot be a dictionary key or a member of a
+set: `remove_stereo()`, `remove_isotopes()` and `add_hs()` change a molecule
+in place, and a key must not change its hash. Use the text equality is
+defined on, `mol.to_smiles(cx=True)`, as the key:
+`{m.to_smiles(cx=True): m for m in mols}` keeps one molecule of each kind.
+(Up to version 0.2.0 a `Mol` hashed by that text, and a molecule changed while it
+was a key could no longer be found.)
 
 ## What the bindings cover
 

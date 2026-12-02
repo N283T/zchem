@@ -1,5 +1,6 @@
 import math
 import pickle
+from collections.abc import Hashable
 
 import pytest
 
@@ -41,10 +42,38 @@ def test_atoms_and_bonds() -> None:
     assert {b.order for b in mol.bonds()} == {zchem.BondOrder.SINGLE, zchem.BondOrder.AROMATIC}
 
 
-def test_equality_and_hash() -> None:
+def test_equality() -> None:
     assert Mol.from_smiles("OCC") == Mol.from_smiles("CCO")
     assert Mol.from_smiles("OCC") != Mol.from_smiles("CCN")
-    assert len({Mol.from_smiles(s) for s in ["OCC", "CCO", "C(O)C", "CCN"]}) == 2
+    assert Mol.from_smiles("CCO") != "CCO"
+
+
+def test_mol_is_not_hashable() -> None:
+    # A molecule changes in place, so it must not be a dictionary key (issue 170).
+    mol = Mol.from_smiles("[13CH4]")
+    assert Mol.__hash__ is None and not isinstance(mol, Hashable)
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(mol)
+    with pytest.raises(TypeError, match="unhashable"):
+        dict.fromkeys([mol], "value")
+    with pytest.raises(TypeError, match="unhashable"):
+        set().add(mol)
+    # The text equality is defined on is the key.
+    mols = [Mol.from_smiles(s) for s in ["OCC", "CCO", "C(O)C", "CCN"]]
+    assert len({m.to_smiles(cx=True) for m in mols}) == 2
+    table = {mol.to_smiles(cx=True): "value"}
+    mol.remove_isotopes()
+    assert mol.to_smiles(cx=True) not in table and mol == Mol.from_smiles("C")
+    for a in mols:
+        for b in mols:
+            assert (a == b) == (a.to_smiles(cx=True) == b.to_smiles(cx=True))
+    # Enhanced stereo groups are part of equality and of the key.
+    racemic, either = Mol.from_smiles("C[C@H](N)O |&1:1|"), Mol.from_smiles("C[C@H](N)O |o1:1|")
+    assert racemic != either and racemic.to_smiles(cx=True) != either.to_smiles(cx=True)
+    stereo = Mol.from_smiles("C[C@H](N)O")
+    key = stereo.to_smiles(cx=True)
+    stereo.remove_stereo()
+    assert stereo.to_smiles(cx=True) != key
 
 
 def test_binary_and_pickle() -> None:
