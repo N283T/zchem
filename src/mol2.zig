@@ -640,7 +640,12 @@ pub fn write(allocator: Allocator, out: *std.Io.Writer, given: *Mol, options: Wr
         const sym = if (a.atomic_num == 0) "Du" else a.symbol();
         const atom_name = std.fmt.bufPrint(&name_buf, "{s}{d}", .{ sym, per_element[a.atomic_num] }) catch sym;
         const q = partial[i] + h_charge[i];
-        try out.print("{d:>7} {s:<8}{d:>10.4}{d:>10.4}{d:>10.4} {s:<8} 1  UNL1   {d:>10.4}\n", .{
+        // The format is free: fields are told apart by white space, not by
+        // columns. Each coordinate therefore carries its own leading space
+        // (one space and a width of 9 is a width of 10 for every value that
+        // fits), so that a wide value pushes the line out and does not run
+        // into its neighbour.
+        try out.print("{d:>7} {s:<8} {d:>9.4} {d:>9.4} {d:>9.4} {s:<8} 1  UNL1   {d:>10.4}\n", .{
             i + 1, atom_name, c[0], c[1], if (m.coords_3d) c[2] else 0.0, sybylType(m, @intCast(i)), if (std.math.isFinite(q)) q else 0.0,
         });
     }
@@ -655,7 +660,7 @@ pub fn write(allocator: Allocator, out: *std.Io.Writer, given: *Mol, options: Wr
     }
     try out.writeAll("@<TRIPOS>BOND\n");
     for (m.bonds.items, 0..) |b, i| {
-        try out.print("{d:>6}{d:>6}{d:>6}   {s}\n", .{ i + 1, b.begin + 1, b.end + 1, bondType(m, i) });
+        try out.print("{d:>6} {d:>5} {d:>5}   {s}\n", .{ i + 1, b.begin + 1, b.end + 1, bondType(m, i) });
     }
 }
 
@@ -791,6 +796,32 @@ test "several molecules and the writer" {
         k += 1;
     }
     try testing.expectEqual(@as(usize, 2), k);
+}
+
+test "wide values do not run together" {
+    // Issue 179: `-12345.0000-23456.0000` could not be read back.
+    var m = Mol.init(testing.allocator);
+    defer m.deinit();
+    _ = try m.addAtom(.{ .atomic_num = 6 });
+    _ = try m.addAtom(.{ .atomic_num = 6 });
+    _ = try m.addBond(0, 1, .single);
+    const coords = [_]Coord{ .{ -12345, -23456, -34567.125 }, .{ -12346, -23457, 1e12 } };
+    try m.setCoords(&coords, true);
+    const text = try writeAlloc(testing.allocator, &m, .{});
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, " -12345.0000 -23456.0000 -34567.1250 ") != null);
+    var back = try parse(testing.allocator, text, .{ .cleanup = false }, null);
+    defer back.deinit();
+    try testing.expectEqual(@as(u32, 2), back.numAtoms());
+    try testing.expectEqual(@as(u32, 1), back.numBonds());
+    for (coords, back.coords.?) |want, got| try testing.expectEqual(want, got);
+
+    // Values that fit keep their columns.
+    try m.setCoords(&.{ .{ -1234.5678, 0, 0 }, .{ 1.5, 0, 0 } }, true);
+    const narrow = try writeAlloc(testing.allocator, &m, .{});
+    defer testing.allocator.free(narrow);
+    try testing.expect(std.mem.indexOf(u8, narrow, "      1 C1       -1234.5678    0.0000    0.0000 C.3      1  UNL1   ") != null);
+    try testing.expect(std.mem.indexOf(u8, narrow, "\n     1     1     2   1\n") != null);
 }
 
 test "format errors" {
