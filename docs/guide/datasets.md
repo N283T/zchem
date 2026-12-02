@@ -141,6 +141,9 @@ const same = std.mem.eql(u8, key_salt, key_acid);
 `PREFIX.fold0.smi` and so on with `--folds K`) or every input line followed by
 its set (`--assign FILE`, `-` for standard output). `--frac A,B,C` sets the
 fractions (default 0.8,0.1,0.1) and `--seed` the random numbers.
+A file to write that is the input, or the same file as another one to
+write (`--assign result.test.smi -o result`), is refused before anything is
+written.
 
 | method | what stays together or is balanced |
 |---|---|

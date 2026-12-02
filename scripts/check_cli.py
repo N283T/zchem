@@ -125,6 +125,77 @@ def checks(zchem: Path) -> None:
     check("index build leaves the input", Path("in.smi").read_bytes() == smiles.encode())
     os.remove("hard.smi")
 
+    # split: no file it writes may be the input or another file it writes.
+    def split_files() -> dict[str, bytes]:
+        return {str(f): f.read_bytes() for f in sorted(Path(".").glob("res*")) if not f.is_symlink()}
+
+    os.symlink("res.test.smi", "res_link.smi")
+    os.symlink("sub", "subdir")
+    random_split = ["split", "--method", "random", "--frac", "0.5,0.5"]
+    scaffold = ["split", "--method", "scaffold", "--frac", "0.5,0.5"]
+    for existing in (False, True):
+        for command, message in (
+            ([*random_split, "--assign", "res.test.smi", "-o", "res", "in.smi"], "the --assign file 'res.test.smi'"),
+            ([*random_split, "--assign", "./res.train.smi", "-o", "res", "in.smi"], "are the same file"),
+            ([*random_split, "--assign", "sub/../res.test.smi", "-o", "res", "in.smi"], "are the same file"),
+            ([*random_split, "--assign", "res_link.smi", "-o", "res", "in.smi"], "are the same file"),
+            ([*random_split, "--assign", "subdir/res.test.smi", "-o", "sub/res", "in.smi"], "are the same file"),
+            ([*random_split, "--folds", "3", "--assign", "res.fold2.smi", "-o", "res", "in.smi"], "are the same file"),
+            ([*scaffold, "--groups", "res.train.smi", "-o", "res", "in.smi"], "the --groups file 'res.train.smi'"),
+            ([*scaffold, "--groups", "res.tsv", "--assign", "./res.tsv", "in.smi"], "are the same file"),
+            ([*random_split, "--assign", "in.smi", "in.smi"], "is an input file"),
+            ([*random_split, "--assign", "link.smi", "in.smi"], "is an input file"),
+            ([*scaffold, "--groups", "in.smi", "--assign", "res.tsv", "in.smi"], "is an input file"),
+        ):
+            before = split_files()
+            result = run(zchem, command)
+            name = " ".join(command) + (" (files exist)" if existing else "")
+            expect(name, result, 1, message)
+            check(name + " writes nothing", split_files() == before, f"{sorted(split_files())}")
+            check(name + " keeps the input", Path("in.smi").read_bytes() == smiles.encode())
+        if not existing:
+            for name in ("res.train.smi", "res.test.smi", "res.fold2.smi", "res.tsv", "sub/res.test.smi"):
+                Path(name).write_text("kept\n")
+    for name in ("res.train.smi", "res.test.smi", "res.fold2.smi", "res.tsv", "sub/res.test.smi", "res_link.smi"):
+        os.remove(name)
+    # The same prefix under two names where case does not count: found
+    # when the second file is about to be created.
+    Path("CaseProbe").write_text("")
+    if Path("caseprobe").exists():
+        command = [*random_split, "--assign", "RES.TEST.SMI", "-o", "res", "in.smi"]
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "are the same file")
+        check(
+            " ".join(command) + " keeps the test set",
+            Path("res.test.smi").read_text() in ("", *smiles.splitlines(keepends=True))
+            and "\ttrain" not in Path("res.test.smi").read_text(),
+            Path("res.test.smi").read_text(),
+        )
+    # Destinations that differ are written, standard output and a device
+    # twice included.
+    command = [*scaffold, "--groups", "res.groups", "--assign", "res.assign", "-o", "res", "in.smi"]
+    result = run(zchem, command)
+    expect(" ".join(command), result, 0, "3 molecules")
+    table = Path("res.assign").read_text().splitlines()
+    members = {
+        "train": Path("res.train.smi").read_text().splitlines(),
+        "test": Path("res.test.smi").read_text().splitlines(),
+    }
+    check(
+        "split files agree with the assignment table",
+        all(row.rsplit("\t", 1)[0] in members[row.rsplit("\t", 1)[1]] for row in table)
+        and len(table) == 3 == len(members["train"]) + len(members["test"])
+        and len(Path("res.groups").read_text().splitlines()) == 3,
+        f"{table} {members}",
+    )
+    expect(
+        "split --groups /dev/null --assign /dev/null",
+        run(zchem, [*scaffold, "--groups", "/dev/null", "--assign", "/dev/null", "in.smi"]),
+        0,
+    )
+    result = run(zchem, [*scaffold, "--groups", "-", "--assign", "-", "in.smi"])
+    check("split --groups - --assign -", result.returncode == 0 and len(result.stdout.splitlines()) == 6, result.stderr)
+
     # dataset filter: NaN is no bound of a range, alone or in an interval.
     for value in ("nan", "NaN", "nan:10", "1:nan", "nan:", ":nan", "3:1", "x", ""):
         for name in ("heavy", "MolWt"):

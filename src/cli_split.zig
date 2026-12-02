@@ -6,6 +6,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const zchem = @import("zchem");
 const util = @import("cli_dataset_util.zig");
+const cli_common = @import("cli_common.zig");
 
 const dataset_split = zchem.dataset_split;
 const parallel = zchem.parallel;
@@ -52,6 +53,8 @@ pub const usage_text =
     \\                  without a ring; "-" for unreadable lines) after the
     \\                  line number, tab-separated; groups of equal size are
     \\                  ordered by this text
+    \\                  None of these files may be the input or the same
+    \\                  file as another of them
     \\  --threads N     Threads for reading the molecules (0: one per CPU,
     \\                  the default)
     \\  --smiles-dialect D   opensmiles (default) or rdkit
@@ -195,6 +198,28 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     if (folds == 1 or folds > 255) return a.fail("--folds must be between 2 and 255", .{});
     if (folds > 0 and m == .time) return a.fail("time cannot be split into folds", .{});
 
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // Every file that will be written, in the order they are written. None
+    // may be the input and no two the same file: checked before anything is
+    // read or written.
+    const n_sets: usize = if (folds > 0) folds else if (n_fractions == 2) 2 else 3;
+    var destinations: std.ArrayList(Destination) = .empty;
+    if (groups_path) |p| try destinations.append(arena, .{ .path = p, .what = "the --groups file" });
+    const set_paths = try arena.alloc([]const u8, if (prefix != null) n_sets else 0);
+    if (prefix) |p| for (set_paths, 0..) |*set_path, k| {
+        set_path.* = if (folds > 0)
+            try std.fmt.allocPrint(arena, "{s}.fold{d}.smi", .{ p, k })
+        else
+            try std.fmt.allocPrint(arena, "{s}.{s}.smi", .{ p, setLabel(k, n_fractions) });
+        try destinations.append(arena, .{ .path = set_path.*, .what = "the -o file" });
+    };
+    if (assign_path) |p| try destinations.append(arena, .{ .path = p, .what = "the --assign file" });
+    try checkDestinations(init, a, path, destinations.items);
+    var written: Written = .{ .init = init, .a = a };
+
     // Everything is read first: the groups need the whole file.
     var file = try util.Lines.read(init, a, path);
     defer file.deinit();
@@ -218,10 +243,6 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         .dialect = dialect,
     };
     pool.forEach(n, .{ .grain = 16 }, &work, Work.body);
-
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
 
     // The readable lines, as positions into `lines`.
     var valid: std.ArrayList(u32) = .empty;
@@ -292,7 +313,6 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     @memset(set_of, -1);
     for (valid.items, result) |i, s| set_of[i] = s;
 
-    const n_sets: usize = if (folds > 0) folds else if (n_fractions == 2) 2 else 3;
     const set_counts = try arena.alloc(usize, n_sets);
     @memset(set_counts, 0);
     for (result) |s| {
@@ -302,7 +322,7 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
 
     if (groups_path) |p| {
         const gk = split_items.group_keys orelse return a.fail("--groups needs a scaffold or cluster method", .{});
-        const output = try util.Output.create(init, a, p, stdout);
+        const output = try written.create(arena, p, stdout);
         const out = output.out();
         const label = try arena.alloc(?[]const u8, n);
         @memset(label, null);
@@ -310,26 +330,20 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         for (label, line_numbers.items) |l, number| try out.print("{d}\t{s}\n", .{ number, l orelse "-" });
         try output.close();
     }
-    if (prefix) |p| {
-        for (0..n_sets) |k| {
-            const file_path = if (folds > 0)
-                try std.fmt.allocPrint(arena, "{s}.fold{d}.smi", .{ p, k })
-            else
-                try std.fmt.allocPrint(arena, "{s}.{s}.smi", .{ p, setLabel(k, n_fractions) });
-            const output = try util.Output.create(init, a, file_path, stdout);
-            const out = output.out();
-            for (lines.items, set_of) |line, s| {
-                if (s < 0) continue;
-                const idx: usize = if (folds == 0 and n_fractions == 2 and s == 2) 1 else @intCast(s);
-                if (idx != k) continue;
-                try out.writeAll(line);
-                try out.writeByte('\n');
-            }
-            try output.close();
+    for (set_paths, 0..) |set_path, k| {
+        const output = try written.create(arena, set_path, stdout);
+        const out = output.out();
+        for (lines.items, set_of) |line, s| {
+            if (s < 0) continue;
+            const idx: usize = if (folds == 0 and n_fractions == 2 and s == 2) 1 else @intCast(s);
+            if (idx != k) continue;
+            try out.writeAll(line);
+            try out.writeByte('\n');
         }
+        try output.close();
     }
     if (assign_path) |p| {
-        const output = try util.Output.create(init, a, p, stdout);
+        const output = try written.create(arena, p, stdout);
         const out = output.out();
         for (lines.items, set_of) |line, s| {
             try out.writeAll(line);
@@ -349,6 +363,52 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     try a.stderr.writeByte('\n');
     return if (failures > 0) 2 else 0;
 }
+
+/// A file the command writes, and what to call it in a message.
+const Destination = struct {
+    path: []const u8,
+    what: []const u8,
+};
+
+/// Refuses a destination that is the input file, or the same file as
+/// another destination: the file written later would replace the earlier
+/// one (the assignment table in place of the test set, say), and the
+/// command would report success.
+fn checkDestinations(init: std.process.Init, a: *Args, input: ?[]const u8, destinations: []const Destination) !void {
+    for (destinations, 0..) |d, i| {
+        if (input) |p| if (cli_common.sameFile(init.io, p, d.path)) {
+            try cli_common.reportSameFile(a.stderr, a.command, d.path);
+            return error.Usage;
+        };
+        for (destinations[0..i]) |earlier| {
+            if (try cli_common.sameOutput(init.gpa, init.io, earlier.path, d.path)) {
+                return a.fail("{s} '{s}' and {s} '{s}' are the same file; nothing was written", .{ earlier.what, earlier.path, d.what, d.path });
+            }
+        }
+    }
+}
+
+/// The files written so far. `checkDestinations` compares paths; this
+/// looks at the files themselves just before each is created, which also
+/// finds two names of one file that only the file system knows to be the
+/// same (names that differ in case where case does not count).
+const Written = struct {
+    init: std.process.Init,
+    a: *Args,
+    paths: std.ArrayList([]const u8) = .empty,
+
+    fn create(self: *Written, arena: Allocator, path: []const u8, stdout: *Io.Writer) !*util.Output {
+        for (self.paths.items) |earlier| {
+            if (cli_common.sameFile(self.init.io, earlier, path)) {
+                return self.a.fail("'{s}' and '{s}' are the same file; '{s}' was not written again", .{ earlier, path, earlier });
+            }
+        }
+        const output = try util.Output.create(self.init, self.a, path, stdout);
+        errdefer output.close() catch {};
+        try self.paths.append(arena, path);
+        return output;
+    }
+};
 
 fn setLabel(k: usize, n_fractions: usize) []const u8 {
     if (n_fractions == 2 and k == 1) return "test";

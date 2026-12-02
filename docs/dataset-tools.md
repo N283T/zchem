@@ -175,6 +175,12 @@ uses the key, never the line number. The methods:
   training, then validation, then test (see Sheridan, J. Chem. Inf. Model. 53,
   783, 2013, for the case for time splits).
 
+The files a split writes (`--groups`, the `PREFIX.*.smi` files of `-o`,
+`--assign`) are checked before the input is read: none may be the input
+file, and no two the same file (the same path written differently, or a
+symbolic or hard link), since the one written later would replace the
+other.
+
 k-fold (`--folds K`, 2 to 255; not for `time`): `random` deals the hash
 order round-robin; `scaffold`, `scaffold-balanced` and `cluster` put each
 group, largest first, into the fold that has fewest molecules so far (ties:

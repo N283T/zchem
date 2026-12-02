@@ -88,6 +88,53 @@ fn fileId(path: []const u8) ?struct { dev: u64, ino: u64 } {
     }
 }
 
+/// Whether creating `a` and creating `b` would write the same file: two
+/// outputs of one command of which the second would replace the first.
+/// Unlike `sameFile` this also holds for files that do not exist yet:
+/// the paths are compared after resolving their directories and following
+/// symbolic links (a dangling one included, since creating it creates its
+/// target). "-" is never the same as anything, and of files that exist
+/// only regular ones count, as for `sameFile`.
+pub fn sameOutput(gpa: std.mem.Allocator, io: Io, a: []const u8, b: []const u8) std.mem.Allocator.Error!bool {
+    if (std.mem.eql(u8, a, "-") or std.mem.eql(u8, b, "-")) return false;
+    // Two files that exist are compared as files, which also settles that
+    // `/dev/null` twice is harmless.
+    const cwd = Io.Dir.cwd();
+    const exists_a = if (cwd.statFile(io, a, .{})) |_| true else |_| false;
+    const exists_b = if (cwd.statFile(io, b, .{})) |_| true else |_| false;
+    if (exists_a and exists_b) return sameFile(io, a, b);
+    if (exists_a != exists_b) return false;
+    const path_a = try outputPath(gpa, io, a);
+    defer gpa.free(path_a);
+    const path_b = try outputPath(gpa, io, b);
+    defer gpa.free(path_b);
+    return std.mem.eql(u8, path_a, path_b);
+}
+
+/// The absolute path of the file that creating `path` writes; owned by the
+/// caller. Where the directory does not exist (creating fails anyway) the
+/// path is only tidied up.
+fn outputPath(gpa: std.mem.Allocator, io: Io, path: []const u8) std.mem.Allocator.Error![]u8 {
+    const cwd = Io.Dir.cwd();
+    var current = try gpa.dupe(u8, path);
+    defer gpa.free(current);
+    // As many links as the system follows before it gives up.
+    for (0..40) |_| {
+        var real: [Io.Dir.max_path_bytes]u8 = undefined;
+        if (cwd.realPathFile(io, current, &real)) |len| return gpa.dupe(u8, real[0..len]) else |_| {}
+        const dir_len = cwd.realPathFile(io, std.fs.path.dirname(current) orelse ".", &real) catch break;
+        const dir = real[0..dir_len];
+        const candidate = try std.fs.path.resolveAlloc(gpa, &.{ dir, std.fs.path.basename(current) });
+        var target: [Io.Dir.max_path_bytes]u8 = undefined;
+        const target_len = cwd.readLink(io, candidate, &target) catch return candidate;
+        defer gpa.free(candidate);
+        const next = try std.fs.path.resolveAlloc(gpa, &.{ dir, target[0..target_len] });
+        gpa.free(current);
+        current = next;
+    }
+    return std.fs.path.resolveAlloc(gpa, &.{current});
+}
+
 /// Writes the message for an output file that is one of the inputs.
 pub fn reportSameFile(stderr: *Io.Writer, command: []const u8, output: []const u8) Io.Writer.Error!void {
     try stderr.print("zchem {s}: the output file '{s}' is an input file; writing it would destroy the input\n", .{ command, output });
@@ -140,6 +187,49 @@ test "sameFile" {
     try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&linked, "{s}/hard.smi", .{dir})));
     try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&linked, "{s}/soft.smi", .{dir})));
     try std.testing.expectError(error.IsDir, openInput(io, dir));
+}
+
+test "sameOutput" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "sub", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "old.smi", .data = "CCO\n" });
+    try tmp.dir.symLink(io, "old.smi", "soft.smi", .{});
+    try tmp.dir.symLink(io, "new.smi", "dangling.smi", .{});
+    try tmp.dir.symLink(io, "sub", "dir", .{});
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const dir = buffer[0..try tmp.dir.realPath(io, &buffer)];
+    const Case = struct { a: []const u8, b: []const u8, same: bool };
+    for ([_]Case{
+        // Files that do not exist yet.
+        .{ .a = "new.smi", .b = "new.smi", .same = true },
+        .{ .a = "new.smi", .b = "./new.smi", .same = true },
+        .{ .a = "new.smi", .b = "sub/../new.smi", .same = true },
+        .{ .a = "sub/new.smi", .b = "dir/new.smi", .same = true },
+        .{ .a = "new.smi", .b = "dangling.smi", .same = true },
+        .{ .a = "new.smi", .b = "other.smi", .same = false },
+        .{ .a = "new.smi", .b = "sub/new.smi", .same = false },
+        .{ .a = "nodir/new.smi", .b = "nodir/./new.smi", .same = true },
+        // Files that exist.
+        .{ .a = "old.smi", .b = "soft.smi", .same = true },
+        .{ .a = "old.smi", .b = "new.smi", .same = false },
+        .{ .a = "old.smi", .b = "sub/../old.smi", .same = true },
+        .{ .a = "old.smi", .b = "dangling.smi", .same = false },
+        .{ .a = "sub", .b = "dir", .same = false },
+    }) |case| {
+        const a = try std.fs.path.join(gpa, &.{ dir, case.a });
+        defer gpa.free(a);
+        const b = try std.fs.path.join(gpa, &.{ dir, case.b });
+        defer gpa.free(b);
+        std.testing.expectEqual(case.same, try sameOutput(gpa, io, a, b)) catch |err| {
+            std.debug.print("{s} and {s}\n", .{ case.a, case.b });
+            return err;
+        };
+    }
+    try std.testing.expect(!try sameOutput(gpa, io, "-", "-"));
+    try std.testing.expect(!try sameOutput(gpa, io, "/dev/null", "/dev/null"));
 }
 
 test "name column" {
