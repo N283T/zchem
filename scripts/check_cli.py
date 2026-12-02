@@ -2,7 +2,8 @@
 
 Runs `zchem` (from `--bin DIR`, default `zig-out/bin`) in a temporary
 directory on small generated inputs and checks exit statuses, messages and
-files: an output file that is an input file, unreadable inputs, closed
+files: an output file that is an input file or another output file,
+unreadable inputs, impossible dates and NaN ranges, closed
 standard output and broken pipes, option values out of range, CXSMILES
 blocks and line numbers in the commands with their own line loop, help
 texts. `zig build test-cli` runs it on the debug build.
@@ -11,6 +12,7 @@ texts. `zig build test-cli` runs it on the debug build.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -90,8 +92,221 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command), result, 1, "is an input file")
         check(" ".join(command) + " keeps the input", Path("in.sdf").read_bytes() == sdf.encode())
         Path("in.sdf").write_text(sdf)
+    # featurize: the sidecars it names itself and --names are outputs too.
+    spec = ["featurize", "--spec", "morgan:size=16"]
+    os.mkdir("feat")
+    for name in ("in.rows.tsv", "in.json", "in.valid.npy", "in.valid.bin"):
+        Path("feat", name).write_text(smiles)
+        fmt = "bin" if name.endswith(".bin") else "npy"
+        command = [*spec, "--format", fmt, "-o", "feat/in.out", f"feat/{name}"]
+        expect(" ".join(command), run(zchem, command), 1, "is an input file")
+        check(" ".join(command) + " keeps the input", Path("feat", name).read_text() == smiles)
+        check(" ".join(command) + " writes nothing", os.listdir("feat") == [name], str(os.listdir("feat")))
+        os.remove(Path("feat", name))
+    os.symlink("../in.smi", "feat/soft.json")
+    os.link("in.smi", "feat/hard.rows.tsv")
+    for output in ("feat/soft.npy", "feat/hard.npy"):
+        command = [*spec, "-o", output, "in.smi"]
+        expect(" ".join(command), run(zchem, command), 1, "is an input file")
+        check(" ".join(command) + " keeps the input", Path("in.smi").read_text() == smiles)
+        check(" ".join(command) + " writes nothing", not Path(output).exists())
+    os.remove("feat/soft.json")
+    os.remove("feat/hard.rows.tsv")
+    for command, message in (
+        ([*spec, "-o", "feat/m.tsv", "--names", "in.smi", "in.smi"], "is an input file"),
+        ([*spec, "-o", "feat/m.tsv", "--names", "link.smi", "in.smi"], "is an input file"),
+        ([*spec, "-o", "feat/m.npy", "--names", "feat/m.npy", "in.smi"], "two outputs would be written"),
+        ([*spec, "-o", "feat/m.npy", "--names", "feat/./m.json", "in.smi"], "are the same file"),
+        ([*spec, "-o", "feat/m.npy", "--names", "feat/m.rows.tsv", "in.smi"], "two outputs would be written"),
+        ([*spec, "-o", "feat/m.json", "--format", "npy", "in.smi"], "two outputs would be written"),
+    ):
+        expect(" ".join(command), run(zchem, command), 1, message)
+        check(" ".join(command) + " keeps the input", Path("in.smi").read_text() == smiles)
+        check(" ".join(command) + " writes nothing", os.listdir("feat") == [], str(os.listdir("feat")))
+
+    # Its metadata names the matrix as written, in JSON strings; a name
+    # with tabs is one field of the row table.
+    tabbed = "CCO\ta\tb\n\nCC |$x\ty$| c d\n"
+    for output, fmt in (("feat/out.data", "npy"), ('feat/q"x\\y.npy', "npy"), ("feat/raw.bin", "bin")):
+        command = [*spec, "--format", fmt, "-o", output]
+        result = run(zchem, command, stdin=tabbed)
+        expect(" ".join(command), result, 2, "1 of 3 rows failed")
+        stem = output.rsplit(".", 1)[0]
+        try:
+            meta = json.loads(Path(stem + ".json").read_text())
+        except ValueError as err:
+            meta = {"error": str(err)}
+        names = [meta.get(key) for key in ("file", "rows_file", "valid_file")]
+        base = os.path.basename(stem)
+        check(
+            " ".join(command) + " metadata",
+            names == [os.path.basename(output), base + ".rows.tsv", f"{base}.valid.{fmt}"]
+            and all(Path("feat", str(n)).is_file() for n in names)
+            and meta.get("shape") == [3, 16],
+            str(meta)[:300],
+        )
+        rows = Path(stem + ".rows.tsv").read_text().splitlines()
+        check(
+            " ".join(command) + " row table",
+            rows == ["row\tname\tstatus\tsmiles", "0\ta b\tok\tCCO", "1\t2\tempty\t", "2\tc d\tok\tCC |$x y$|"],
+            repr(rows),
+        )
+
     result = run(zchem, ["depict", "in.smi", "-o", "out.svg"])
     expect("depict -o another file", result, 0)
+
+    # index build: the index, and the files written while it is built, may
+    # not be the SMILES file.
+    os.link("in.smi", "hard.smi")
+    os.mkdir("sub")
+    for command in (
+        ["index", "build", "--size", "64", "-o", "in.smi", "in.smi"],
+        ["index", "build", "--size", "64", "-o", "sub/../in.smi", "in.smi"],
+        ["index", "build", "--size", "64", "-o", "link.smi", "in.smi"],
+        ["index", "build", "--size", "64", "-o", "in.smi", "link.smi"],
+        ["index", "build", "--size", "64", "-o", "hard.smi", "in.smi"],
+    ):
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "is an input file")
+        check(
+            " ".join(command) + " keeps the input",
+            Path("in.smi").read_bytes() == smiles.encode() and Path("hard.smi").read_bytes() == smiles.encode(),
+        )
+    for suffix in (".part", ".fp.tmp", ".str.tmp"):
+        Path("x.zfp" + suffix).write_text(smiles)
+        command = ["index", "build", "--size", "64", "-o", "x.zfp", "x.zfp" + suffix]
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "would destroy the input")
+        check(
+            " ".join(command) + " keeps the input",
+            Path("x.zfp" + suffix).read_bytes() == smiles.encode() and not Path("x.zfp").exists(),
+        )
+        os.remove("x.zfp" + suffix)
+    result = run(zchem, ["index", "build", "--size", "64", "-o", "in.zfp", "in.smi"])
+    expect("index build -o another file", result, 0, "3 entries")
+    check("index build leaves the input", Path("in.smi").read_bytes() == smiles.encode())
+    os.remove("hard.smi")
+
+    # split: no file it writes may be the input or another file it writes.
+    def split_files() -> dict[str, bytes]:
+        return {str(f): f.read_bytes() for f in sorted(Path(".").glob("res*")) if not f.is_symlink()}
+
+    os.symlink("res.test.smi", "res_link.smi")
+    os.symlink("sub", "subdir")
+    random_split = ["split", "--method", "random", "--frac", "0.5,0.5"]
+    scaffold = ["split", "--method", "scaffold", "--frac", "0.5,0.5"]
+    for existing in (False, True):
+        for command, message in (
+            ([*random_split, "--assign", "res.test.smi", "-o", "res", "in.smi"], "the --assign file 'res.test.smi'"),
+            ([*random_split, "--assign", "./res.train.smi", "-o", "res", "in.smi"], "are the same file"),
+            ([*random_split, "--assign", "sub/../res.test.smi", "-o", "res", "in.smi"], "are the same file"),
+            ([*random_split, "--assign", "res_link.smi", "-o", "res", "in.smi"], "are the same file"),
+            ([*random_split, "--assign", "subdir/res.test.smi", "-o", "sub/res", "in.smi"], "are the same file"),
+            ([*random_split, "--folds", "3", "--assign", "res.fold2.smi", "-o", "res", "in.smi"], "are the same file"),
+            ([*scaffold, "--groups", "res.train.smi", "-o", "res", "in.smi"], "the --groups file 'res.train.smi'"),
+            ([*scaffold, "--groups", "res.tsv", "--assign", "./res.tsv", "in.smi"], "are the same file"),
+            ([*random_split, "--assign", "in.smi", "in.smi"], "is an input file"),
+            ([*random_split, "--assign", "link.smi", "in.smi"], "is an input file"),
+            ([*scaffold, "--groups", "in.smi", "--assign", "res.tsv", "in.smi"], "is an input file"),
+        ):
+            before = split_files()
+            result = run(zchem, command)
+            name = " ".join(command) + (" (files exist)" if existing else "")
+            expect(name, result, 1, message)
+            check(name + " writes nothing", split_files() == before, f"{sorted(split_files())}")
+            check(name + " keeps the input", Path("in.smi").read_bytes() == smiles.encode())
+        if not existing:
+            for name in ("res.train.smi", "res.test.smi", "res.fold2.smi", "res.tsv", "sub/res.test.smi"):
+                Path(name).write_text("kept\n")
+    for name in ("res.train.smi", "res.test.smi", "res.fold2.smi", "res.tsv", "sub/res.test.smi", "res_link.smi"):
+        os.remove(name)
+    # The same prefix under two names where case does not count: found
+    # when the second file is about to be created.
+    Path("CaseProbe").write_text("")
+    if Path("caseprobe").exists():
+        command = [*random_split, "--assign", "RES.TEST.SMI", "-o", "res", "in.smi"]
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "are the same file")
+        check(
+            " ".join(command) + " keeps the test set",
+            Path("res.test.smi").read_text() in ("", *smiles.splitlines(keepends=True))
+            and "\ttrain" not in Path("res.test.smi").read_text(),
+            Path("res.test.smi").read_text(),
+        )
+    # Destinations that differ are written, standard output and a device
+    # twice included.
+    command = [*scaffold, "--groups", "res.groups", "--assign", "res.assign", "-o", "res", "in.smi"]
+    result = run(zchem, command)
+    expect(" ".join(command), result, 0, "3 molecules")
+    table = Path("res.assign").read_text().splitlines()
+    members = {
+        "train": Path("res.train.smi").read_text().splitlines(),
+        "test": Path("res.test.smi").read_text().splitlines(),
+    }
+    check(
+        "split files agree with the assignment table",
+        all(row.rsplit("\t", 1)[0] in members[row.rsplit("\t", 1)[1]] for row in table)
+        and len(table) == 3 == len(members["train"]) + len(members["test"])
+        and len(Path("res.groups").read_text().splitlines()) == 3,
+        f"{table} {members}",
+    )
+    expect(
+        "split --groups /dev/null --assign /dev/null",
+        run(zchem, [*scaffold, "--groups", "/dev/null", "--assign", "/dev/null", "in.smi"]),
+        0,
+    )
+    result = run(zchem, [*scaffold, "--groups", "-", "--assign", "-", "in.smi"])
+    check("split --groups - --assign -", result.returncode == 0 and len(result.stdout.splitlines()) == 6, result.stderr)
+
+    # split --method time: a number or a day of the calendar on every line.
+    time_split = ["split", "--method", "time", "--column", "3", "--frac", "0.5,0.5"]
+    for field, line in (
+        ("2024-99-01", 3),
+        ("2023-02-29", 3),
+        ("2024-04-31", 3),
+        ("2024-01-01x", 3),
+        ("2024-01-01-05", 3),
+        ("2024-01-01T25:00", 3),
+        ("nan", 3),
+    ):
+        rows = f"CCO\ta\t2025-01-01\n\nCCC\tb\t{field}\n"
+        Path("dates.smi").write_text(rows)
+        for output in (["--assign", "-"], ["--assign", "dates.tsv"], ["-o", "dates"]):
+            result = run(zchem, [*time_split, *output, "dates.smi"])
+            name = f"split --method time with {field} ({' '.join(output)})"
+            expect(name, result, 1, f"line {line}: column 3 holds '{field}'")
+            check(
+                name + " writes nothing",
+                result.stdout == "" and [str(f) for f in Path(".").glob("dates*")] == ["dates.smi"],
+                result.stdout,
+            )
+    result = run(zchem, [*time_split, "--assign", "-"], stdin="CCO a 5\nCCC b 2024-01-01\nCCN c 7\n")
+    expect("split --method time with numbers and dates", result, 1, "numbers (line 1: '5') and dates (line 2")
+    result = run(
+        zchem,
+        [*time_split, "--assign", "-"],
+        stdin="CCO\ta\t2024-02-29\nCCC\tb\t2023\nCCN\tc\t2024-02-28T23:59\nCCCC\td\t2024/03\n",
+    )
+    check(
+        "split --method time orders dates",
+        result.returncode == 0
+        and [row.rsplit("\t", 1)[1] for row in result.stdout.splitlines()] == ["test", "train", "train", "test"],
+        result.stdout + result.stderr,
+    )
+
+    # dataset filter: NaN is no bound of a range, alone or in an interval.
+    for value in ("nan", "NaN", "nan:10", "1:nan", "nan:", ":nan", "3:1", "x", ""):
+        for name in ("heavy", "MolWt"):
+            result = run(zchem, ["dataset", "filter", "--desc", f"{name}={value}"], stdin="CCO\n")
+            expect(f"dataset filter --desc {name}={value}", result, 1, f"invalid range '{value}'")
+            check(f"dataset filter --desc {name}={value} writes nothing", result.stdout == "", result.stdout)
+    for value, kept in (("3", 1), ("4", 0), ("2:3", 1), (":2", 0), ("3:", 1), ("inf", 0)):
+        result = run(zchem, ["dataset", "filter", "--desc", f"heavy={value}"], stdin="CCO\n")
+        check(
+            f"dataset filter --desc heavy={value}",
+            result.returncode == 0 and len(result.stdout.splitlines()) == kept,
+            result.stdout + result.stderr,
+        )
 
     # A missing input of the conformer commands (a double free once).
     for command in (
@@ -225,6 +440,25 @@ def checks(zchem: Path) -> None:
     expect(
         "sdf fields with two inputs", run(zchem, ["sdf", "fields", "in.sdf", "in.sdf"]), 1, "more than one input file"
     )
+    # sdf to-table: the row of a record that cannot be read has the header's
+    # columns, with the fields named and with the fields found in the file.
+    Path("table.tsv").write_text("smiles\tname\tID\tNOTE\nCCO\tethanol\t$$$$100\tplain\n")
+    made = run(zchem, ["sdf", "from-table", "--smiles-column", "smiles", "--name-column", "name", "table.tsv"])
+    Path("bad.sdf").write_text("bad\n$$$$\n" + made.stdout)
+    for options in (["--fields", "ID,NOTE"], [], ["--fields", "ID,NOTE", "--no-header"]):
+        result = run(zchem, ["sdf", "to-table", *options, "bad.sdf"])
+        rows = result.stdout.splitlines()
+        name = " ".join(["sdf to-table", *options])
+        expect(name + " reports the bad record", result, 2, "record 1 (line 1)")
+        check(
+            name + " writes four cells in every row",
+            len(rows) == (2 if "--no-header" in options else 3) and all(row.count("\t") == 3 for row in rows),
+            result.stdout,
+        )
+        # A value that begins with $$$$ is not the end of its record.
+        check(name + " keeps the value $$$$100", rows[-1:] == ["CCO\tethanol\t$$$$100\tplain"], result.stdout)
+    result = run(zchem, ["sdf", "fields", "bad.sdf"])
+    check("sdf fields counts two records", result.stdout == "ID\t1\nNOTE\t1\nrecords\t2\n", result.stdout)
     result = run(zchem, ["dataset", "dedupe", "in.smi"])
     expect("dataset dedupe summary", result, 0, "zchem dataset dedupe:")
 

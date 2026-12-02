@@ -264,16 +264,26 @@ export interface Descriptors {
   [vsa: `${"peoe" | "smr" | "slogp"}_vsa${number}`]: number;
 }
 
-/** A bit vector: bit i is bit i % 8 of byte i / 8. */
+/**
+ * A bit vector of `nBits` bits: bit i is bit i % 8 of byte i / 8. The bits
+ * that fill the last byte (a 7-bit fingerprint, the 167 MACCS keys) are
+ * padding and not part of it. Fingerprints are comparable only when they
+ * have the same number of bits: `tanimoto`, `dice`, `isSubsetOf`,
+ * `maxMinPick` and `butinaCluster` throw a `ZchemError` otherwise.
+ */
 export class Fingerprint {
+  /** ceil(nBits / 8) bytes. */
   readonly bytes: Uint8Array;
   readonly nBits: number;
+  /** `nBits` defaults to eight per byte. Throws when it does not fit `bytes` or a padding bit is set. */
   constructor(bytes: Uint8Array, nBits?: number);
+  /** The number of bits, `nBits`. */
   get length(): number;
+  /** Bit `i`; a `RangeError` outside 0 to `nBits - 1`. */
   bit(i: number): boolean;
   popcount(): number;
   onBits(): number[];
-  /** Lower-case hexadecimal, two digits per byte. */
+  /** Lower-case hexadecimal, two digits per byte. The number of bits is not part of it. */
   hex(): string;
   static fromHex(text: string, nBits?: number): Fingerprint;
   tanimoto(other: Fingerprint): number;

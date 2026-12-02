@@ -141,6 +141,9 @@ const same = std.mem.eql(u8, key_salt, key_acid);
 `PREFIX.fold0.smi` and so on with `--folds K`) or every input line followed by
 its set (`--assign FILE`, `-` for standard output). `--frac A,B,C` sets the
 fractions (default 0.8,0.1,0.1) and `--seed` the random numbers.
+A file to write that is the input, or the same file as another one to
+write (`--assign result.test.smi -o result`), is refused before anything is
+written.
 
 | method | what stays together or is balanced |
 |---|---|
@@ -149,7 +152,7 @@ fractions (default 0.8,0.1,0.1) and `--seed` the random numbers.
 | `scaffold-balanced` | the same, with the large groups spread over the sets |
 | `cluster` | Butina clusters of Morgan fingerprints (`--cutoff` 0.4 on 1 - Tanimoto) |
 | `stratified` | the distribution of a label or of the quantile bins of a number in `--column` |
-| `time` | order by the numeric `--column`: the lowest values train, the highest test |
+| `time` | order by `--column`, numbers or dates (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`): the lowest values train, the highest test |
 
 ```console
 $ zchem split --method random --seed 1 --frac 0.5,0.5 --assign - drugs.smi
@@ -261,7 +264,12 @@ drugs.valid.npy
 
 A `.npy` output comes with sidecar files: a `.json` with the shape and the
 column names, `.rows.tsv` with the row names and status, and `.valid.npy` with
-one byte per row. NumPy reads the matrix with `numpy.load`.
+one byte per row. NumPy reads the matrix with `numpy.load`. A row of
+`.rows.tsv` always has four tab-separated fields (`row`, `name`, `status`,
+`smiles`): a tab inside a name is written as a space, and `row` is the
+zero-based line of the input, where the name stands as it was. None of
+these files may be the input file; the command checks that before it
+writes anything.
 
 <!-- zig: examples/zig/datasets_basic.zig#featurize -->
 ```zig

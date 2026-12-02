@@ -355,7 +355,7 @@ pub fn enumerate(init: std.process.Init, args: []const []const u8, stdout: *Io.W
         var line_start = pos;
         while (line_start < text.len) {
             const nl = std.mem.indexOfScalarPos(u8, text, line_start, '\n') orelse text.len;
-            if (std.mem.startsWith(u8, text[line_start..nl], "$$$$")) {
+            if (zchem.sdf.isDelimiter(text[line_start..nl])) {
                 end = line_start;
                 next = @min(nl + 1, text.len);
                 break;

@@ -1438,6 +1438,34 @@ RDKit's own round trip of its block keeps `23-15-`.
   accepts them: a nitrogen with a dative bond to a metal, or a ring carbon
   whose two ring neighbours differ only by where a charge is drawn.
 
+### SD files: data fields
+
+Both readers keep a value line that only begins with `$$$$` (`$$$$100`) or
+with `>` (`> comparison x < y`). They differ where a file leaves out the
+blank line that ends a value, and in what their writers do with a value the
+format cannot hold (checked by hand against RDKit 2026.09.2, not by a
+comparison script):
+
+- A line of `$$$$` alone (blanks or a carriage return may follow) ends the
+  record wherever it stands, so a record whose last value has no blank line
+  after it reads as that value. RDKit reads a value up to the next empty
+  line: there the `$$$$` line becomes text of the value and the record ends
+  at a later one.
+- Inside a value, a well-formed data header (`> <NAME>`, with nothing but
+  field numbers and registry numbers around the name) begins the next
+  field. RDKit keeps it as text of the value. Any other line that begins
+  with `>` is text for both.
+- A line of blanks ends a value. RDKit ends it only at an empty line.
+- Between fields zchem takes every line that begins with `>` for a header,
+  named by what follows the `>` when there are no angle brackets (`> DT12`).
+  RDKit skips such a field.
+- Writing: a value line that would read as the delimiter or as a data
+  header is written with a space before it, and blank lines of a value are
+  dropped, so the record keeps its fields and both toolkits read the same
+  text back. RDKit writes such lines as they are (its own reader takes them
+  back, zchem's and other tools' do not) and leaves out a property that
+  has an empty line.
+
 ### 2D coordinates
 
 `compute2DCoords` is zchem's own layout, written to the same recipe as
@@ -2808,6 +2836,17 @@ where RDKit's results depend on atom order or are plainly wrong.
   across a small ring are not joined. Where no bond has an order and the
   file has hydrogens, the orders come from the solver (RDKit keeps every
   bond single), with the charges of columns 79-80 when there are any.
+- PDB files with models: the format gives the connectivity once, after the
+  last `ENDMDL`, for every model. RDKit reads the later models as conformers of the
+  first and uses only the `CONECT` records inside the first model: two
+  atoms 3 Å apart with `CONECT    1    2` after the models (or before the
+  first `MODEL`) stay unbonded with `proximityBonding=False`. zchem reads each model as a molecule and gives every model
+  up to the next `END` the `CONECT` records outside the models (after the
+  last `ENDMDL`, or before the first `MODEL`) that name its serial numbers;
+  records inside a model are that model's alone, and a bond listed inside
+  and outside is one bond. `zchem convert --in pdb` holds the lines up to
+  the next `END` in memory for this (all the models of such a file; one
+  record of a file of `END`-terminated records, as before).
 - Files without hydrogens are read as written, with implied hydrogens:
   bond orders cannot be told from heavy atoms alone. An inorganic ion
   written without its orders (phosphate, sulfate, nitrite, cyanide in a PDB

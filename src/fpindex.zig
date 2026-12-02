@@ -683,17 +683,22 @@ fn writeStrings(w: *Io.Writer, pos: *u64, at: u64, meta: []const Meta, order: []
     pos.* += (order.len + 1) * 8 + offset;
 }
 
+/// What `build` appends to the index path for the files it writes while
+/// building (and removes or renames at the end): each is created anew, so
+/// none may be the file the SMILES are read from.
+pub const temporary_suffixes = [_][]const u8{ ".part", ".fp.tmp", ".str.tmp" };
+
 const TempNames = struct {
     part: []u8,
     fps: []u8,
     strings: []u8,
 
     fn init(gpa: Allocator, path: []const u8) Allocator.Error!TempNames {
-        const part = try std.fmt.allocPrint(gpa, "{s}.part", .{path});
+        const part = try std.mem.concat(gpa, u8, &.{ path, temporary_suffixes[0] });
         errdefer gpa.free(part);
-        const fps = try std.fmt.allocPrint(gpa, "{s}.fp.tmp", .{path});
+        const fps = try std.mem.concat(gpa, u8, &.{ path, temporary_suffixes[1] });
         errdefer gpa.free(fps);
-        return .{ .part = part, .fps = fps, .strings = try std.fmt.allocPrint(gpa, "{s}.str.tmp", .{path}) };
+        return .{ .part = part, .fps = fps, .strings = try std.mem.concat(gpa, u8, &.{ path, temporary_suffixes[2] }) };
     }
 
     fn deinit(self: TempNames, gpa: Allocator) void {

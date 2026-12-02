@@ -120,8 +120,14 @@ the valence and aromaticity checks reject, marked in `mol.warnings` and
 `clusterDistances(distances, n, cutoff)`, `rascalCluster(mols)`, `maxMinPick(fingerprints, count)`,
 `butinaCluster(fingerprints, cutoff)`, `smilesToDeepsmiles()` and
 `deepsmilesToSmiles()`; `Query.fromSmarts`, `fromMol`, `validateSmarts`,
-`isValidSmarts`, `numAtoms`, `screen()`; `Fingerprint` with `hex()`,
-`popcount()`, `onBits()`, `tanimoto()`, `dice()`, `isSubsetOf()`. Not in the
+`isValidSmarts`, `numAtoms`, `screen()`; `Fingerprint` with `nBits`,
+`length`, `bit(i)`, `hex()`, `Fingerprint.fromHex(text, nBits)`,
+`popcount()`, `onBits()`, `tanimoto()`, `dice()`, `isSubsetOf()`. The size
+of a fingerprint is its number of bits, not of bytes (the MACCS keys are
+167 bits in 21 bytes; the bits that fill the last byte are padding, never
+set and not indexable): comparing fingerprints of different sizes, 7 and 8
+bits included, and passing them together to `maxMinPick` or `butinaCluster`,
+throws a `ZchemError`. Not in the
 Python package: `descriptorsRdkit()`, `mordred()` (a build with mordred),
 `Query.validateSmarts` and the SVG options. InChI is not in the module (it
 would need the IUPAC library built for wasm); everything else of the C
@@ -193,8 +199,21 @@ RECAP), `filter` and `describe`; `worker.call(name, args)` runs any of them by
 name (`worker.js` exports the table as `tasks`, to add one). A molecule never
 crosses the thread boundary: a task takes SMILES, `{smiles}` or `{molblock}`
 and returns text and numbers, and frees what it made before it answers. The
-worker loads its own copy of `zchem.wasm` (pass `wasm` as a URL string or
-bytes; a `URL` object does not survive `postMessage` in Node). `worker.js`
+worker loads its own copy of `zchem.wasm`: `wasm` is anything `init()`
+takes, and without it the worker looks where `init()` does. A `URL` is sent
+as its text, bytes (an `ArrayBuffer`, a typed array, a Node `Buffer`) are
+copied once, so the buffer you passed stays usable, for a second worker
+too, and a `Response` is read on the calling thread.
+
+A worker that has stopped answers nothing, so the client settles every call
+itself. `worker.terminate()`, an uncaught error in the worker, an answer
+that cannot be read and, in Node, the end of the thread for any reason
+(`process.exit()` in a task included) close the client: the calls still
+waiting are rejected with a `ZchemError` that says which it was, every later
+call is rejected at once ("the worker is closed: ..."), and `worker.closed`
+is true. `terminate()` may be called any number of times. A browser does
+not tell a page that a worker closed itself (`self.close()`), so calls to
+such a worker stay pending there; `worker.js` never does that. `worker.js`
 is a module worker (`new Worker(url, { type: "module" })`) in browsers and a
 `worker_threads` worker in Node 22, which is how `test.mjs` runs it. Serve
 `zchem.js`, `worker.js`, `zchem-worker.js` and `zchem.wasm` from one origin.

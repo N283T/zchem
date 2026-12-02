@@ -149,6 +149,29 @@ pub const Output = struct {
     }
 };
 
+/// Refuses a set of files a command is about to write when one of them is
+/// the input file, or two of them are the same file (the same path, or two
+/// names of one file: see `cli_common.sameFile` and `sameOutput`). Call it
+/// before the first of them is created; "-" entries are skipped.
+pub fn checkOutputs(gpa: std.mem.Allocator, io: Io, a: *Args, input: ?[]const u8, outputs: []const []const u8) (Error || std.mem.Allocator.Error)!void {
+    for (outputs, 0..) |output, i| {
+        if (input) |in| if (cli_common.sameFile(io, in, output)) {
+            try cli_common.reportSameFile(a.stderr, a.command, output);
+            return error.Usage;
+        };
+        for (outputs[0..i]) |earlier| if (try cli_common.sameOutput(gpa, io, earlier, output)) {
+            if (std.mem.eql(u8, earlier, output)) return a.fail("two outputs would be written to '{s}'", .{output});
+            return a.fail("the output files '{s}' and '{s}' are the same file", .{ earlier, output });
+        };
+    }
+}
+
+/// A value as one field of a tab-separated line: every tab, line feed and
+/// carriage return is written as a space (as `sdf to-table` writes values).
+pub fn tsvField(out: *Io.Writer, text: []const u8) Io.Writer.Error!void {
+    for (text) |c| try out.writeByte(if (c == '\t' or c == '\n' or c == '\r') ' ' else c);
+}
+
 /// The path without its extension, and whether it had `.ext`.
 pub fn stem(path: []const u8) []const u8 {
     const base_start = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0;
@@ -283,6 +306,43 @@ test "fields of a line" {
     try testing.expectEqualStrings("name", b.field(2));
     try testing.expectEqualStrings("3", b.field(3));
     try testing.expectEqualStrings("name\t1.5", l.rest);
+}
+
+test "tsvField" {
+    var buffer: [64]u8 = undefined;
+    var out: Io.Writer = .fixed(&buffer);
+    try tsvField(&out, "a\tb c\r\\t\"");
+    try testing.expectEqualStrings("a b c \\t\"", out.buffered());
+}
+
+test "checkOutputs" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "in.smi", .data = "CCO\n" });
+    try tmp.dir.symLink(io, "in.smi", "link.tsv", .{});
+    var dir_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const dir = dir_buffer[0..try tmp.dir.realPath(io, &dir_buffer)];
+    var paths: [5][Io.Dir.max_path_bytes]u8 = undefined;
+    const input = try std.fmt.bufPrint(&paths[0], "{s}/in.smi", .{dir});
+    const link = try std.fmt.bufPrint(&paths[1], "{s}/link.tsv", .{dir});
+    const out = try std.fmt.bufPrint(&paths[2], "{s}/out.npy", .{dir});
+    const json = try std.fmt.bufPrint(&paths[3], "{s}/out.json", .{dir});
+    const json_again = try std.fmt.bufPrint(&paths[4], "{s}/./out.json", .{dir});
+    var message: [1024]u8 = undefined;
+    var stderr: Io.Writer = .fixed(&message);
+    var a: Args = .{ .args = &.{}, .stderr = &stderr, .command = "test" };
+    try checkOutputs(testing.allocator, io, &a, input, &.{ out, json, "-" });
+    try checkOutputs(testing.allocator, io, &a, null, &.{ out, link });
+    try testing.expectEqualStrings("", stderr.buffered());
+    try testing.expectError(error.Usage, checkOutputs(testing.allocator, io, &a, input, &.{ out, link }));
+    try testing.expect(std.mem.indexOf(u8, stderr.buffered(), "is an input file") != null);
+    stderr.end = 0;
+    try testing.expectError(error.Usage, checkOutputs(testing.allocator, io, &a, input, &.{ out, json, json_again }));
+    try testing.expect(std.mem.indexOf(u8, stderr.buffered(), "are the same file") != null);
+    stderr.end = 0;
+    try testing.expectError(error.Usage, checkOutputs(testing.allocator, io, &a, null, &.{ json, out, json }));
+    try testing.expect(std.mem.indexOf(u8, stderr.buffered(), "two outputs would be written") != null);
 }
 
 test "stem" {

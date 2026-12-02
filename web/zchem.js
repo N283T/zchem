@@ -355,9 +355,18 @@ function fingerprintBits(kind, nBits) {
   return kind === FingerprintType.MACCS ? 167 : nBits;
 }
 
-/** A bit vector: bit i is bit i % 8 of byte i / 8. */
+/**
+ * A bit vector of `nBits` bits: bit i is bit i % 8 of byte i / 8. `bytes`
+ * holds ceil(nBits / 8) of them; the bits that fill the last byte (a 7-bit
+ * fingerprint, the 167 MACCS keys) are padding, not part of the fingerprint,
+ * and a set one is refused. Two fingerprints are comparable only when they
+ * have the same number of bits, whatever their length in bytes.
+ */
 export class Fingerprint {
   constructor(bytes, nBits = bytes.length * 8) {
+    if (!Number.isInteger(nBits) || nBits < 0) throw new ZchemError(`invalid number of fingerprint bits: ${nBits}`);
+    if (Math.ceil(nBits / 8) !== bytes.length) throw new ZchemError(`${nBits} bits take ${Math.ceil(nBits / 8)} bytes, not ${bytes.length}`);
+    if (nBits % 8 !== 0 && bytes[bytes.length - 1] >> nBits % 8 !== 0) throw new ZchemError(`bits past the ${nBits} of the fingerprint are set`);
     this.bytes = bytes;
     this.nBits = nBits;
   }
@@ -389,13 +398,14 @@ export class Fingerprint {
     return out;
   }
 
-  /** Lower-case hexadecimal, two digits per byte (RDKit's FPS order). */
+  /** Lower-case hexadecimal, two digits per byte (RDKit's FPS order). The number of bits is not part of it. */
   hex() {
     let text = "";
     for (const b of this.bytes) text += b.toString(16).padStart(2, "0");
     return text;
   }
 
+  /** The fingerprint `hex()` wrote; `nBits` is its number of bits, eight per byte when left out. */
   static fromHex(text, nBits) {
     if (text.length % 2 !== 0 || /[^0-9a-f]/i.test(text)) throw new ZchemError("invalid fingerprint hex");
     const bytes = new Uint8Array(text.length / 2);
@@ -404,7 +414,7 @@ export class Fingerprint {
   }
 
   #checked(other) {
-    if (this.bytes.length !== other.bytes.length) throw new ZchemError("fingerprints differ in length");
+    if (this.nBits !== other.nBits) throw new ZchemError(`fingerprints have different sizes (${this.nBits} and ${other.nBits} bits)`);
     return other.bytes;
   }
 
@@ -1513,11 +1523,12 @@ export function rgroupDecompose(core, mols, { coreIsSmarts = false, onlyMatchAtR
   );
 }
 
-/** The fingerprints one after the other, and the size of each. */
+/** The fingerprints one after the other, and the size of each in bytes; all must have the same number of bits. */
 function packFingerprints(fingerprints) {
   const list = Array.from(fingerprints);
   const size = list.length ? list[0].bytes.length : 0;
-  if (list.some((f) => f.bytes.length !== size)) throw new ZchemError("fingerprints have different sizes");
+  const other = list.findIndex((f) => f.nBits !== list[0].nBits);
+  if (other !== -1) throw new ZchemError(`fingerprints have different sizes (${list[0].nBits} bits, and ${list[other].nBits} at index ${other})`);
   const packed = new Uint8Array(size * list.length);
   list.forEach((f, i) => packed.set(f.bytes, i * size));
   return { packed, size, count: list.length };

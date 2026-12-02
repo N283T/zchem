@@ -133,6 +133,7 @@ def _load() -> ctypes.CDLL:
         "zchem_has_substruct_match": (c_int, [c_void_p, c_void_p, c_int]),
         "zchem_substruct_matches": (c_long, [c_void_p, c_void_p, c_int, c_size_t, POINTER(POINTER(c_uint32))]),
         "zchem_fingerprint_bytes": (c_size_t, [c_int, c_uint32]),
+        "zchem_fingerprint_bits": (c_uint32, [c_int, c_uint32]),
         "zchem_mol_fingerprint": (c_int, [c_void_p, c_int, c_uint32, c_uint32, POINTER(c_uint8)]),
         "zchem_query_screen": (c_int, [c_void_p, c_uint32, POINTER(c_uint8)]),
         "zchem_tanimoto": (c_double, [c_char_p, c_char_p, c_size_t]),

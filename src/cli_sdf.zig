@@ -28,7 +28,7 @@ pub const usage_text =
     \\every field of the file, in order of first appearance; --fields A,B
     \\chooses and orders them). Tabs and line breaks in values become single
     \\spaces. Records that cannot be read are reported on standard error and
-    \\written with an empty SMILES (exit status 2).
+    \\written as a row of empty cells, one per column (exit status 2).
     \\
     \\from-table reads a table with a header line (tab-separated) and writes an
     \\SD file: the molecule from the SMILES column, the other columns as data
@@ -69,18 +69,14 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     };
 }
 
-/// The name in a data field header line, `> <NAME>` (a number may come
-/// first, and text after the name).
-fn fieldName(line: []const u8) ?[]const u8 {
-    if (line.len < 3 or line[0] != '>') return null;
-    const open = std.mem.indexOfScalar(u8, line, '<') orelse return null;
-    const close = std.mem.lastIndexOfScalar(u8, line, '>') orelse return null;
-    if (close <= open + 1 or close == 0) return null;
-    // `> <NAME>`: the last '>' closes the name. Anything else before '<'
-    // must be blank or a number.
-    for (line[1..open]) |c| if (c != ' ' and !std.ascii.isDigit(c)) return null;
-    return line[open + 1 .. close];
-}
+/// The name in a data field header line, `> <NAME>`: the commands that
+/// scan the text take the lines the reader takes for a header wherever
+/// they stand (`sdf.dataHeaderName`).
+const fieldName = zchem.sdf.dataHeaderName;
+
+/// The line that ends a record: `$$$$` alone, not a value such as
+/// `$$$$100`.
+const isDelimiter = zchem.sdf.isDelimiter;
 
 const InOut = struct {
     path: ?[]const u8 = null,
@@ -112,7 +108,7 @@ fn fields(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var in_record = false;
     while (try input.interface().takeDelimiter('\n')) |raw| {
         const line = std.mem.trimEnd(u8, raw, "\r");
-        if (std.mem.startsWith(u8, line, "$$$$")) {
+        if (isDelimiter(line)) {
             records += 1;
             in_record = false;
             seen.clearRetainingCapacity();
@@ -157,6 +153,13 @@ fn cleanCell(out: *Io.Writer, text: []const u8) !void {
         wrote = true;
         try out.writeByte(c);
     }
+}
+
+/// The row of a record that could not be read: every cell empty, as many
+/// cells as the header has (`smiles`, `name` and `fields` field columns).
+fn writeEmptyRow(out: *Io.Writer, fields_len: usize) !void {
+    try out.splatByteAll('\t', fields_len + 1);
+    try out.writeByte('\n');
 }
 
 fn toTable(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
@@ -224,8 +227,7 @@ fn toTable(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             else => {
                 failures += 1;
                 try a.stderr.print("zchem sdf: record {d} (line {d}): {t}\n", .{ reader.record_no, reader.record_line, err });
-                try out.writeAll("\t");
-                try out.writeByte('\n');
+                try writeEmptyRow(out, columns.items.len);
                 continue;
             },
         } orelse break;
@@ -402,7 +404,7 @@ fn splitFile(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         try out.writeAll(raw);
         try out.writeByte('\n');
         if (!blank) open_record = true;
-        if (std.mem.startsWith(u8, raw, "$$$$")) {
+        if (isDelimiter(raw)) {
             open_record = false;
             records += 1;
             in_file += 1;
@@ -415,4 +417,20 @@ fn splitFile(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     if (output) |o| try o.close();
     try a.stderr.print("zchem sdf: {d} records in {d} files\n", .{ records + @intFromBool(open_record), files });
     return 0;
+}
+
+test "the row of a failed record has a cell for every column" {
+    var buffer: [16]u8 = undefined;
+    var out: Io.Writer = .fixed(&buffer);
+    // smiles, name and two fields: four cells, three tabs.
+    try writeEmptyRow(&out, 2);
+    try writeEmptyRow(&out, 0);
+    try std.testing.expectEqualStrings("\t\t\t\n\t\n", out.buffered());
+}
+
+test "data lines are not delimiters or headers" {
+    try std.testing.expect(isDelimiter("$$$$\r"));
+    try std.testing.expect(!isDelimiter("$$$$100"));
+    try std.testing.expectEqualStrings("NOTE", fieldName(">  <NOTE>  (1)").?);
+    try std.testing.expectEqual(@as(?[]const u8, null), fieldName("> comparison x < y"));
 }

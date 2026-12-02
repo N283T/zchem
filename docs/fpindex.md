@@ -88,7 +88,9 @@ section by section, gathering fingerprints and strings from the mapped
 temporary files. The result appears under its name only when complete
 (written as `NAME.part`, then renamed); the temporary files are removed
 whatever happens. The file is the same byte for byte for any thread count
-and chunk size.
+and chunk size. `zchem index build` refuses an output that is its input
+file (the same path, or a symbolic or hard link to it), and an input that
+is one of the temporary files (`NAME.part`, `NAME.fp.tmp`, `NAME.str.tmp`).
 
 ## Similarity measures
 

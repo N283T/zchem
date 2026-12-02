@@ -40,9 +40,11 @@ pub const usage_text =
     \\
     \\npy and bin outputs come with sidecars next to them (the output
     \\without its extension, then): .json (shape, dtype, columns, failures),
-    \\.rows.tsv (row, name, status, SMILES) and .valid.npy or .valid.bin
-    \\(one byte per row, 1 for a valid row). csv and tsv have a header line
-    \\and the row name in the first column; failed rows are empty.
+    \\.rows.tsv (row, name, status, SMILES; a tab in a name is written as a
+    \\space) and .valid.npy or .valid.bin (one byte per row, 1 for a valid
+    \\row). csv and tsv have a header line and the row name in the first
+    \\column; failed rows are empty. No output may be the input file or
+    \\another output.
     \\
 ;
 
@@ -84,8 +86,12 @@ const Context = struct {
             .npy, .bin => {
                 try featurize.writeRow(out, ctx.dtype, values, valid);
                 try log.print("{d}\t", .{number - 1});
-                if (name.len > 0) try log.writeAll(name) else try log.print("{d}", .{number});
-                try log.print("\t{s}\t{s}\n", .{ status, parsed.smiles });
+                // One field each: a name can have tabs in it, and so can a
+                // CXSMILES block.
+                if (name.len > 0) try util.tsvField(log, name) else try log.print("{d}", .{number});
+                try log.print("\t{s}\t", .{status});
+                try util.tsvField(log, parsed.smiles);
+                try log.writeByte('\n');
             },
             .csv, .tsv => {
                 const sep: u8 = if (ctx.format == .csv) ',' else '\t';
@@ -187,11 +193,31 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     defer names_arena.deinit();
     const names = try spec.columnNames(names_arena.allocator());
 
+    // Every file this command writes, checked against the input and each
+    // other before the first is created: the sidecars' names come from the
+    // output's, and one of them can be the input (`in.rows.tsv` with `-o
+    // in.npy`) or the file `--names` gives.
+    const sidecars: ?Sidecars = if (binary) try Sidecars.of(names_arena.allocator(), out_path.?, fmt) else null;
+    {
+        var outputs: [5][]const u8 = undefined;
+        var n: usize = 0;
+        if (!to_stdout) {
+            outputs[n] = out_path.?;
+            n += 1;
+        }
+        if (names_path) |p| {
+            outputs[n] = p;
+            n += 1;
+        }
+        if (sidecars) |sc| {
+            outputs[n..][0..3].* = .{ sc.rows, sc.valid, sc.json };
+            n += 3;
+        }
+        const input_path: ?[]const u8 = if (path) |p| (if (std.mem.eql(u8, p, "-")) null else p) else null;
+        try util.checkOutputs(init.gpa, init.io, a, input_path, outputs[0..n]);
+    }
+
     if (names_path) |p| {
-        if (path) |input| if (@import("cli_common.zig").sameFile(init.io, input, p)) {
-            try @import("cli_common.zig").reportSameFile(a.stderr, a.command, p);
-            return error.Usage;
-        };
         const file = Io.Dir.cwd().createFile(init.io, p, .{}) catch |err| return a.fail("cannot create '{s}': {t}", .{ p, err });
         defer file.close(init.io);
         var buf: [16 * 1024]u8 = undefined;
@@ -222,10 +248,8 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var discard_buffer: [64]u8 = undefined;
     var discarding: Io.Writer.Discarding = .init(&discard_buffer);
     var log: *Io.Writer = &discarding.writer;
-    const base = util.stem(out_path orelse "");
-    if (binary) {
-        const rows_path = try std.fmt.allocPrint(gpa, "{s}.rows.tsv", .{base});
-        defer gpa.free(rows_path);
+    if (sidecars) |sc| {
+        const rows_path = sc.rows;
         rows_file = Io.Dir.cwd().createFile(init.io, rows_path, .{}) catch |err| return a.fail("cannot create '{s}': {t}", .{ rows_path, err });
         rows_writer = .init(rows_file.?, init.io, &rows_buffer);
         log = &rows_writer.interface;
@@ -275,7 +299,7 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         output.file.?.writePositionalAll(init.io, npyHeader(&header_buffer, dtype, &shape), 0) catch |err|
             return a.fail("cannot rewrite the header: {t}", .{err});
     }
-    if (binary) try writeSidecars(init, a, base, fmt, dtype, text, names, rows, spec.columns(), failed.items);
+    if (sidecars) |sc| try writeSidecars(init, a, sc, out_path.?, fmt, dtype, text, names, rows, spec.columns(), failed.items);
     try output.close();
     output_open = false;
 
@@ -294,10 +318,28 @@ fn npyHeader(buffer: *[128]u8, dtype: featurize.DType, shape: *const [2]usize) [
     return featurize.npyHeader(buffer, dtype.descr(), shape, 128);
 }
 
+/// The files written next to an npy or bin output: its path without the
+/// extension, then `.rows.tsv`, `.valid.npy` or `.valid.bin`, and `.json`.
+const Sidecars = struct {
+    rows: []const u8,
+    valid: []const u8,
+    json: []const u8,
+
+    fn of(arena: Allocator, out_path: []const u8, fmt: Format) !Sidecars {
+        const base = util.stem(out_path);
+        return .{
+            .rows = try std.fmt.allocPrint(arena, "{s}.rows.tsv", .{base}),
+            .valid = try std.fmt.allocPrint(arena, "{s}.valid.{s}", .{ base, if (fmt == .npy) "npy" else "bin" }),
+            .json = try std.fmt.allocPrint(arena, "{s}.json", .{base}),
+        };
+    }
+};
+
 fn writeSidecars(
     init: std.process.Init,
     a: *Args,
-    base: []const u8,
+    sidecars: Sidecars,
+    out_path: []const u8,
     fmt: Format,
     dtype: featurize.DType,
     spec_text: []const u8,
@@ -306,12 +348,9 @@ fn writeSidecars(
     columns: usize,
     failed: []const usize,
 ) !void {
-    const gpa = init.gpa;
-    const ext = if (fmt == .npy) "npy" else "bin";
     // The validity mask.
     {
-        const path = try std.fmt.allocPrint(gpa, "{s}.valid.{s}", .{ base, ext });
-        defer gpa.free(path);
+        const path = sidecars.valid;
         const file = Io.Dir.cwd().createFile(init.io, path, .{}) catch |err| return a.fail("cannot create '{s}': {t}", .{ path, err });
         defer file.close(init.io);
         var buf: [64 * 1024]u8 = undefined;
@@ -330,14 +369,29 @@ fn writeSidecars(
         }
         try w.interface.flush();
     }
-    const path = try std.fmt.allocPrint(gpa, "{s}.json", .{base});
-    defer gpa.free(path);
+    const path = sidecars.json;
     const file = Io.Dir.cwd().createFile(init.io, path, .{}) catch |err| return a.fail("cannot create '{s}': {t}", .{ path, err });
     defer file.close(init.io);
     var buf: [64 * 1024]u8 = undefined;
     var fw: Io.File.Writer = .init(file, init.io, &buf);
-    const w = &fw.interface;
-    const base_name = if (std.mem.lastIndexOfScalar(u8, base, '/')) |i| base[i + 1 ..] else base;
+    try writeMetadata(&fw.interface, sidecars, out_path, dtype, spec_text, names, rows, columns, failed);
+    try fw.interface.flush();
+}
+
+/// The `.json` sidecar. The files are named without their directory (they
+/// are next to this one), as JSON strings.
+fn writeMetadata(
+    w: *Io.Writer,
+    sidecars: Sidecars,
+    out_path: []const u8,
+    dtype: featurize.DType,
+    spec_text: []const u8,
+    names: []const []const u8,
+    rows: usize,
+    columns: usize,
+    failed: []const usize,
+) !void {
+    const basename = std.fs.path.basename;
     const dtype_name: []const u8 = switch (dtype) {
         .f32 => "float32",
         .f64 => "float64",
@@ -345,10 +399,15 @@ fn writeSidecars(
     };
     try w.writeAll("{\n  \"format\": \"zchem-featurize-1\",\n  \"spec\": ");
     try util.jsonString(w, spec_text);
-    try w.print(",\n  \"file\": \"{s}.{s}\",\n  \"order\": \"C\",\n  \"byte_order\": \"little\"", .{ base_name, ext });
+    try w.writeAll(",\n  \"file\": ");
+    try util.jsonString(w, basename(out_path));
+    try w.writeAll(",\n  \"order\": \"C\",\n  \"byte_order\": \"little\"");
     try w.print(",\n  \"dtype\": \"{s}\",\n  \"packed_bits\": {s}", .{ dtype_name, if (dtype == .packed_bits) "true" else "false" });
     try w.print(",\n  \"shape\": [{d}, {d}],\n  \"columns_count\": {d}", .{ rows, dtype.rowElements(columns), columns });
-    try w.print(",\n  \"rows_file\": \"{s}.rows.tsv\",\n  \"valid_file\": \"{s}.valid.{s}\"", .{ base_name, base_name, ext });
+    try w.writeAll(",\n  \"rows_file\": ");
+    try util.jsonString(w, basename(sidecars.rows));
+    try w.writeAll(",\n  \"valid_file\": ");
+    try util.jsonString(w, basename(sidecars.valid));
     try w.print(",\n  \"failures_count\": {d},\n  \"failures\": [", .{failed.len});
     for (failed, 0..) |f, i| {
         if (i > 0) try w.writeAll(", ");
@@ -360,5 +419,34 @@ fn writeSidecars(
         try util.jsonString(w, n);
     }
     try w.writeAll("]\n}\n");
-    try w.flush();
+}
+
+test "metadata names the output and is JSON" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    // An output without a known extension keeps its name; quotes, a
+    // backslash and a control character in it are escaped.
+    const out_path = "dir/q\"x\\y\x01.data";
+    const sidecars = try Sidecars.of(arena.allocator(), out_path, .npy);
+    try std.testing.expectEqualStrings("dir/q\"x\\y\x01.rows.tsv", sidecars.rows);
+    var buffer: [2048]u8 = undefined;
+    var w: Io.Writer = .fixed(&buffer);
+    try writeMetadata(&w, sidecars, out_path, .f32, "morgan:size=16", &.{ "morgan2_0", "morgan2_1" }, 3, 2, &.{1});
+    const Metadata = struct {
+        file: []const u8,
+        rows_file: []const u8,
+        valid_file: []const u8,
+        shape: [2]usize,
+        failures: []const usize,
+        columns: []const []const u8,
+    };
+    const parsed = try std.json.parseFromSlice(Metadata, gpa, w.buffered(), .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("q\"x\\y\x01.data", parsed.value.file);
+    try std.testing.expectEqualStrings("q\"x\\y\x01.rows.tsv", parsed.value.rows_file);
+    try std.testing.expectEqualStrings("q\"x\\y\x01.valid.npy", parsed.value.valid_file);
+    try std.testing.expectEqual([2]usize{ 3, 2 }, parsed.value.shape);
+    try std.testing.expectEqualSlices(usize, &.{1}, parsed.value.failures);
+    try std.testing.expectEqual(2, parsed.value.columns.len);
 }
