@@ -214,7 +214,7 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             n += 3;
         }
         const input_path: ?[]const u8 = if (path) |p| (if (std.mem.eql(u8, p, "-")) null else p) else null;
-        try util.checkOutputs(init.io, a, input_path, outputs[0..n]);
+        try util.checkOutputs(init.gpa, init.io, a, input_path, outputs[0..n]);
     }
 
     if (names_path) |p| {

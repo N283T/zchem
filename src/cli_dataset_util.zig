@@ -151,15 +151,15 @@ pub const Output = struct {
 
 /// Refuses a set of files a command is about to write when one of them is
 /// the input file, or two of them are the same file (the same path, or two
-/// names of one file: see `cli_common.sameFile` and `sameTarget`). Call it
+/// names of one file: see `cli_common.sameFile` and `sameOutput`). Call it
 /// before the first of them is created; "-" entries are skipped.
-pub fn checkOutputs(io: Io, a: *Args, input: ?[]const u8, outputs: []const []const u8) Error!void {
+pub fn checkOutputs(gpa: std.mem.Allocator, io: Io, a: *Args, input: ?[]const u8, outputs: []const []const u8) (Error || std.mem.Allocator.Error)!void {
     for (outputs, 0..) |output, i| {
         if (input) |in| if (cli_common.sameFile(io, in, output)) {
             try cli_common.reportSameFile(a.stderr, a.command, output);
             return error.Usage;
         };
-        for (outputs[0..i]) |earlier| if (cli_common.sameTarget(io, earlier, output)) {
+        for (outputs[0..i]) |earlier| if (try cli_common.sameOutput(gpa, io, earlier, output)) {
             if (std.mem.eql(u8, earlier, output)) return a.fail("two outputs would be written to '{s}'", .{output});
             return a.fail("the output files '{s}' and '{s}' are the same file", .{ earlier, output });
         };
@@ -332,16 +332,16 @@ test "checkOutputs" {
     var message: [1024]u8 = undefined;
     var stderr: Io.Writer = .fixed(&message);
     var a: Args = .{ .args = &.{}, .stderr = &stderr, .command = "test" };
-    try checkOutputs(io, &a, input, &.{ out, json, "-" });
-    try checkOutputs(io, &a, null, &.{ out, link });
+    try checkOutputs(testing.allocator, io, &a, input, &.{ out, json, "-" });
+    try checkOutputs(testing.allocator, io, &a, null, &.{ out, link });
     try testing.expectEqualStrings("", stderr.buffered());
-    try testing.expectError(error.Usage, checkOutputs(io, &a, input, &.{ out, link }));
+    try testing.expectError(error.Usage, checkOutputs(testing.allocator, io, &a, input, &.{ out, link }));
     try testing.expect(std.mem.indexOf(u8, stderr.buffered(), "is an input file") != null);
     stderr.end = 0;
-    try testing.expectError(error.Usage, checkOutputs(io, &a, input, &.{ out, json, json_again }));
+    try testing.expectError(error.Usage, checkOutputs(testing.allocator, io, &a, input, &.{ out, json, json_again }));
     try testing.expect(std.mem.indexOf(u8, stderr.buffered(), "are the same file") != null);
     stderr.end = 0;
-    try testing.expectError(error.Usage, checkOutputs(io, &a, null, &.{ json, out, json }));
+    try testing.expectError(error.Usage, checkOutputs(testing.allocator, io, &a, null, &.{ json, out, json }));
     try testing.expect(std.mem.indexOf(u8, stderr.buffered(), "two outputs would be written") != null);
 }
 

@@ -64,36 +64,6 @@ pub fn sameFile(io: Io, input: []const u8, output: []const u8) bool {
     return std.mem.eql(u8, buffers[0][0..len_a], buffers[1][0..len_b]);
 }
 
-/// Whether two paths a command is about to write name the same file. Files
-/// that exist are compared as `sameFile` compares them; a file that does
-/// not exist yet is compared by its name in its directory as the system
-/// resolves that (`./x` and `x`, a directory reached through a symbolic
-/// link). "-" is never a file. Names that differ only in case are different
-/// here, also on a file system that ignores case.
-pub fn sameTarget(io: Io, a: []const u8, b: []const u8) bool {
-    if (std.mem.eql(u8, a, "-") or std.mem.eql(u8, b, "-")) return false;
-    if (std.mem.eql(u8, a, b) or sameFile(io, a, b)) return true;
-    var buffers: [2][Io.Dir.max_path_bytes]u8 = undefined;
-    const resolved_a = resolveTarget(io, a, &buffers[0]) orelse return false;
-    const resolved_b = resolveTarget(io, b, &buffers[1]) orelse return false;
-    return std.mem.eql(u8, resolved_a, resolved_b);
-}
-
-/// The absolute path of a file to write: the file's own when it exists,
-/// else its directory's with the file name. Null when the directory cannot
-/// be looked at (creating the file fails then, too).
-fn resolveTarget(io: Io, path: []const u8, buffer: *[Io.Dir.max_path_bytes]u8) ?[]const u8 {
-    const cwd = Io.Dir.cwd();
-    if (cwd.realPathFile(io, path, buffer)) |len| return buffer[0..len] else |_| {}
-    const base = std.fs.path.basename(path);
-    const dir = std.fs.path.dirname(path) orelse ".";
-    const len = cwd.realPathFile(io, dir, buffer) catch return null;
-    if (len + 1 + base.len > buffer.len) return null;
-    buffer[len] = '/';
-    @memcpy(buffer[len + 1 ..][0..base.len], base);
-    return buffer[0 .. len + 1 + base.len];
-}
-
 const builtin = @import("builtin");
 const has_file_id = builtin.os.tag == .linux or builtin.os.tag.isDarwin();
 
@@ -217,21 +187,6 @@ test "sameFile" {
     try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&linked, "{s}/hard.smi", .{dir})));
     try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&linked, "{s}/soft.smi", .{dir})));
     try std.testing.expectError(error.IsDir, openInput(io, dir));
-    // Two outputs: files that do not exist yet are the same by their place.
-    const tb = buffer[2][0..b.len];
-    try std.testing.expect(sameTarget(io, a, a));
-    try std.testing.expect(!sameTarget(io, a, tb));
-    try std.testing.expect(sameTarget(io, a, try std.fmt.bufPrint(&linked, "{s}/soft.smi", .{dir})));
-    var new: [2][Io.Dir.max_path_bytes]u8 = undefined;
-    const new_a = try std.fmt.bufPrint(&new[0], "{s}/new.json", .{dir});
-    try std.testing.expect(sameTarget(io, new_a, new_a));
-    try std.testing.expect(sameTarget(io, new_a, try std.fmt.bufPrint(&new[1], "{s}/./new.json", .{dir})));
-    try std.testing.expect(!sameTarget(io, new_a, try std.fmt.bufPrint(&new[1], "{s}/other.json", .{dir})));
-    try std.testing.expect(!sameTarget(io, new_a, a));
-    try tmp.dir.symLink(io, ".", "sub", .{});
-    try std.testing.expect(sameTarget(io, new_a, try std.fmt.bufPrint(&new[1], "{s}/sub/new.json", .{dir})));
-    try std.testing.expect(!sameTarget(io, new_a, "-"));
-    try std.testing.expect(!sameTarget(io, "-", "-"));
 }
 
 test "sameOutput" {

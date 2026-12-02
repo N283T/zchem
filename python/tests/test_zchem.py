@@ -340,8 +340,9 @@ def test_mol2_wide_coordinates_stay_apart() -> None:
     assert " -12345.0000 -23456.0000 " in text
     back = Mol.from_mol2(text)
     assert back.to_smiles() == "CC"
-    coords, _ = back.coords()
-    assert [c[:2] for c in coords] == [(-12345.0, -23456.0), (-12346.0, -23457.0)]
+    placed = back.coords()
+    assert placed is not None
+    assert [c[:2] for c in placed[0]] == [(-12345.0, -23456.0), (-12346.0, -23457.0)]
 
 
 def test_pdb_conect_after_the_last_model() -> None:
