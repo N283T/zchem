@@ -173,5 +173,9 @@ cross-compiling:
 uv run scripts/build_wheels.py        # writes dist/zchem-*.whl
 ```
 
+CI builds them on Linux and then installs each one on a runner of its own
+platform (the Intel macOS wheel on `macos-26-intel`) and runs
+`python/tests/test_zchem.py` against the installed package.
+
 The library is looked for in `ZCHEM_LIBRARY` (path of the shared library),
 next to the package, and in `zig-out/lib` of the source tree, in that order.

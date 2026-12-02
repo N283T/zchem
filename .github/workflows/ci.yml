@@ -30,9 +30,18 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+      # scripts/check_cli.py (test-cli) needs python3 on PATH.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: zig fmt --check src pg/src build.zig
-      # Unit tests and the command line tool's own tests (scripts/check_cli.py).
+      # Unit tests of the library and of the command line tool's Zig code
+      # (src/main.zig, src/cli_*.zig).
       - run: zig build test --summary all
+      # The debug binary run by scripts/check_cli.py: exit statuses, messages
+      # and files (an output that is an input, closed standard output, broken
+      # pipes, unreadable inputs). A separate step: `test` does not run it.
+      - run: zig build test-cli
       - run: zig build test-c
       - run: zig build -Doptimize=ReleaseSafe
 
@@ -116,6 +125,12 @@ jobs:
             wheel: manylinux_2_17_aarch64
           - os: macos-latest
             wheel: macosx_11_0_arm64
+          # The Intel wheel is cross-compiled on Linux like the others; only
+          # this job loads its dylib. `macos-26-intel` is the standard x86_64
+          # macOS runner (actions/runner-images lists it and `macos-15-intel`);
+          # move to the next `-intel` label when this image is retired.
+          - os: macos-26-intel
+            wheel: macosx_11_0_x86_64
           - os: windows-latest
             wheel: win_amd64
     runs-on: ${{ matrix.os }}

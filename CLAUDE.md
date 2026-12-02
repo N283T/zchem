@@ -44,9 +44,12 @@ hook a generic function looks for (`begin`, `thread_safe`, `after`) must be
 `pub` or it is silently skipped.
 
 CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to
-`main`: unit tests on Linux and macOS, the tests with InChI, the user guide
-(`test-guide`, `check-docs`), `test-wasm`, ruff on `scripts`, the Python
-bindings, wheels for every platform and the PostgreSQL extension. It does
+`main`: `zig build test`, `test-cli` and `test-c` on Linux and macOS (`test`
+does not run `scripts/check_cli.py`; `test-cli` is its own step there), the
+tests with InChI, the user guide (`test-guide`, `check-docs`), `test-wasm`,
+ruff on `scripts`, the Python bindings, the wheels (built on Linux, each of
+the five installed and tested on a runner of its platform, the Intel macOS
+one on `macos-26-intel`) and the PostgreSQL extension. It does
 not run the comparison scripts below: run locally the ones the change
 touches.
 
