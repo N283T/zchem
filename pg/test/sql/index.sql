@@ -87,3 +87,30 @@ SELECT id, round(d::numeric, 4) AS distance FROM nearest_idx WHERE pid = '06K' O
 
 -- Fingerprints of two sizes cannot share an index.
 INSERT INTO fps VALUES ('small', morganbv_fp('CCO'::mol, 2, 64));
+
+-- tfp: the same searches on typed fingerprints give the same rows.
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+CREATE TABLE tfps AS SELECT id, morgan_tfp(m) AS fp FROM mols;
+CREATE TABLE tprobes AS SELECT id AS pid, fp AS probe FROM tfps WHERE id IN ('03G', '06K', '0C5', 'new1');
+CREATE INDEX tfps_fp ON tfps USING gist (fp);
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT id FROM tfps WHERE fp % (SELECT probe FROM tprobes LIMIT 1);
+EXPLAIN (COSTS OFF) SELECT id FROM tfps ORDER BY fp <%> (SELECT probe FROM tprobes LIMIT 1) LIMIT 10;
+CREATE TABLE ttanimoto_idx AS SELECT pid, id FROM tprobes, tfps WHERE fp % probe;
+CREATE TABLE tdice_idx AS SELECT pid, id FROM tprobes, tfps WHERE fp # probe;
+CREATE TABLE tnearest_idx AS
+    SELECT pid, id, d FROM tprobes, LATERAL (SELECT id, fp <%> probe AS d FROM tfps ORDER BY fp <%> probe LIMIT 10) n;
+SELECT (SELECT count(*) FROM ((TABLE tanimoto_seq EXCEPT TABLE ttanimoto_idx) UNION ALL
+                              (TABLE ttanimoto_idx EXCEPT TABLE tanimoto_seq)) d) AS tanimoto,
+       (SELECT count(*) FROM ((TABLE dice_seq EXCEPT TABLE tdice_idx) UNION ALL
+                              (TABLE tdice_idx EXCEPT TABLE dice_seq)) d) AS dice,
+       (SELECT count(*) FROM ((SELECT pid, d FROM nearest_seq EXCEPT ALL SELECT pid, d FROM tnearest_idx) UNION ALL
+                              (SELECT pid, d FROM tnearest_idx EXCEPT ALL SELECT pid, d FROM nearest_seq)) d) AS nearest;
+-- Another kind, radius or size cannot share the index, nor search it.
+INSERT INTO tfps VALUES ('feat', featmorgan_tfp('CCO'::mol));
+INSERT INTO tfps VALUES ('radius', morgan_tfp('CCO'::mol, 3));
+INSERT INTO tfps VALUES ('small', morgan_tfp('CCO'::mol, 2, 64));
+SELECT count(*) FROM tfps WHERE fp % pattern_tfp('CCO'::mol);
+SELECT id FROM tfps ORDER BY fp <%> morgan_tfp('CCO'::mol, 3) LIMIT 1;

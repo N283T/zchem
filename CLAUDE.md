@@ -438,7 +438,7 @@ and excerpts); read the diff afterwards.
   `web/worker.js` (tasks on plain data) and `web/zchem-worker.js` (promise
   client, browsers and Node `worker_threads`) run embedding and the like off
   the main thread
-- `pg/` — PostgreSQL extension (`mol`, `qmol`, `bfp` types, substructure and
+- `pg/` — PostgreSQL extension (`mol`, `qmol`, `bfp`, `tfp` types, substructure and
   similarity operators, GiST indexes); see `pg/README.md`. Input is lenient
   by default (`zchem.strict_input`, `mol_warnings`); `mol_from_ccd` builds
   CCD components from a block or from table columns. Beyond rdkit-cartridge
@@ -446,8 +446,11 @@ and excerpts); read the diff afterwards.
   `mol_stereoisomers`, `mol_scaffold_tree` and `mol_sascore`. `pg/src/zchem_pg.c`
   is the only code that calls the server, `pg/src/glue.zig` the only code it
   calls. SQL added after a release goes into an upgrade script
-  (`pg/sql/zchem--0.1--0.2.sql`), not into the script of a released
-  version; `pg/test/sql/upgrade.sql` updates an installation of 0.1
+  (`pg/sql/zchem--0.2--0.3.sql`, listed in `build.zig`), not into the script
+  of a released version; `pg/test/sql/upgrade.sql` updates an installation
+  of 0.1. `tfp` is a `bfp` behind a header (kind, parameter, number of
+  bits; `TFP_VERSION` in `zchem_pg.c`): a change to it needs a new version
+  number, and a kind keeps its number (`FingerprintKind` in `glue.zig`)
 - `src/sanitize.zig` — clean-up and the sanitization pipeline;
   `Options.lenient` (`ParseOptions.lenient` and the other readers' options,
   `--lenient` on the line commands and `ccd`) keeps what the checks reject

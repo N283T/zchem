@@ -629,3 +629,136 @@ SELECT round(mol_sascore('CC(=O)Oc1ccccc1C(=O)O'::mol)::numeric, 3) AS aspirin;
    1.580
 (1 row)
 
+-- tfp: fingerprints that carry their kind, parameter and number of bits.
+SELECT morgan_tfp('CCO'::mol, 2, 64), maccs_tfp('CCO'::mol), rdkit_tfp('CCO'::mol, 5, 32), pattern_tfp('CCO'::mol, 16);
+          morgan_tfp           |                       maccs_tfp                       |      rdkit_tfp       |   pattern_tfp    
+-------------------------------+-------------------------------------------------------+----------------------+------------------
+ morgan(2,64):04000140c2000000 | maccs(167):000000000000000000000400002004000008002a11 | rdkit(5,32):01100498 | pattern(16):f4e6
+(1 row)
+
+SELECT tfp_kind(f), tfp_param(f), tfp_size(f), tfp_popcount(f), octet_length(f::bfp::bytea) AS bytes
+FROM (VALUES (maccs_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol)), (morgan_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol)),
+             (featmorgan_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol, 3, 512)), (atompair_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol)),
+             (torsion_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol, 1024))) v(f);
+  tfp_kind  | tfp_param | tfp_size | tfp_popcount | bytes 
+------------+-----------+----------+--------------+-------
+ maccs      |           |      167 |           21 |    21
+ morgan     |         2 |     2048 |           24 |   256
+ featmorgan |         3 |      512 |           29 |    64
+ atompair   |           |     2048 |           68 |   256
+ torsion    |           |     1024 |           17 |   128
+(5 rows)
+
+-- The bits are those of the bfp functions.
+SELECT morgan_tfp(m)::bfp = morganbv_fp(m) AS morgan, featmorgan_tfp(m, 1)::bfp = featmorganbv_fp(m, 1) AS featmorgan,
+       rdkit_tfp(m)::bfp = rdkit_fp(m) AS rdkit, pattern_tfp(m)::bfp = pattern_fp(m) AS pattern,
+       atompair_tfp(m)::bfp = atompairbv_fp(m) AS atompair, torsion_tfp(m)::bfp = torsionbv_fp(m) AS torsion,
+       maccs_tfp(m)::bfp = maccs_fp(m) AS maccs
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+ morgan | featmorgan | rdkit | pattern | atompair | torsion | maccs 
+--------+------------+-------+---------+----------+---------+-------
+ t      | t          | t     | t       | t        | t       | t
+(1 row)
+
+SELECT round(tanimoto_sml(a, b)::numeric, 4) AS tanimoto, round(dice_sml(a, b)::numeric, 4) AS dice,
+       round((a <%> b)::numeric, 4) AS tanimoto_dist, round((a <#> b)::numeric, 4) AS dice_dist,
+       a % b AS similar, a # b AS dice_similar, tanimoto_sml(a, a) AS self
+FROM (SELECT morgan_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol) AS a, morgan_tfp('OC(=O)c1ccccc1O'::mol) AS b);
+ tanimoto |  dice  | tanimoto_dist | dice_dist | similar | dice_similar | self 
+----------+--------+---------------+-----------+---------+--------------+------
+   0.4483 | 0.6190 |        0.5517 |    0.3810 | t       | t            |    1
+(1 row)
+
+-- Another kind, parameter or size is an error, also where the bytes are as many.
+SELECT tanimoto_sml(maccs_tfp('CCO'::mol), morgan_tfp('CCO'::mol, 2, 168));
+ERROR:  fingerprints differ (maccs(167) and morgan(2,168))
+SELECT tanimoto_sml(pattern_tfp('CCO'::mol), morgan_tfp('CCO'::mol));
+ERROR:  fingerprints differ (pattern(2048) and morgan(2,2048))
+SELECT dice_sml(morgan_tfp('CCO'::mol, 2), morgan_tfp('CCO'::mol, 3));
+ERROR:  fingerprints differ (morgan(2,2048) and morgan(3,2048))
+SELECT morgan_tfp('CCO'::mol, 2, 64) % morgan_tfp('CCO'::mol, 2, 128);
+ERROR:  fingerprints differ (morgan(2,64) and morgan(2,128))
+SELECT morgan_tfp('CCO'::mol) <%> featmorgan_tfp('CCO'::mol);
+ERROR:  fingerprints differ (morgan(2,2048) and featmorgan(2,2048))
+-- Text and binary forms.
+SELECT f::text::tfp = f AS text_round_trip FROM (SELECT maccs_tfp('CCO'::mol) AS f);
+ text_round_trip 
+-----------------
+ t
+(1 row)
+
+CREATE TABLE tfp_binary (f tfp);
+INSERT INTO tfp_binary VALUES (maccs_tfp('CCO'::mol)), (morgan_tfp('CCO'::mol, 3, 64));
+SELECT current_setting('data_directory') || '/tfp_binary.copy' AS tfp_file \gset
+COPY tfp_binary TO :'tfp_file' (FORMAT binary);
+COPY tfp_binary FROM :'tfp_file' (FORMAT binary);
+SELECT f, count(*) FROM tfp_binary GROUP BY f ORDER BY f;
+                           f                           | count 
+-------------------------------------------------------+-------
+ morgan(3,64):04000140c2000000                         |     2
+ maccs(167):000000000000000000000400002004000008002a11 |     2
+(2 rows)
+
+SELECT 'pattern(16):ff01'::tfp, tfp_popcount('pattern(16):ff01'), 'morgan(2,8):0f'::tfp = 'morgan(2,8):0F'::tfp AS same;
+       tfp        | tfp_popcount | same 
+------------------+--------------+------
+ pattern(16):ff01 |            9 | t
+(1 row)
+
+SELECT v, pg_input_is_valid(v, 'tfp') AS valid, (pg_input_error_info(v, 'tfp')).message
+FROM (VALUES ('maccs(167):' || repeat('00', 21)), ('maccs(168):' || repeat('00', 21)), ('maccs(167):' || repeat('00', 20) || '80'),
+             ('morgan(16):ffff'), ('pattern(2,16):ffff'), ('pattern(16):ff'), ('pattern(16):fffg'), ('pattern(16):fff'),
+             ('ecfp(2,16):ffff'), ('ffff'), ('morgan(2,0):'), ('morgan(2,99999999999):00'), ('morgan(70000,8):00'),
+             ('pattern(12):ff0f'), ('pattern(12):ff1f')) t(v);
+                           v                           | valid |                             message                              
+-------------------------------------------------------+-------+------------------------------------------------------------------
+ maccs(167):000000000000000000000000000000000000000000 | t     | 
+ maccs(168):000000000000000000000000000000000000000000 | f     | invalid fingerprint: MACCS keys have 167 bits
+ maccs(167):000000000000000000000000000000000000000080 | f     | invalid fingerprint: bits beyond the number of bits are set
+ morgan(16):ffff                                       | f     | invalid fingerprint: expected KIND(...):HEX
+ pattern(2,16):ffff                                    | f     | invalid fingerprint: expected KIND(...):HEX
+ pattern(16):ff                                        | f     | invalid fingerprint: number of bits and number of bytes disagree
+ pattern(16):fffg                                      | f     | invalid fingerprint: not a hexadecimal digit
+ pattern(16):fff                                       | f     | invalid fingerprint: odd number of hexadecimal digits
+ ecfp(2,16):ffff                                       | f     | invalid fingerprint: expected KIND(...):HEX with a known kind
+ ffff                                                  | f     | invalid fingerprint: expected KIND(...):HEX with a known kind
+ morgan(2,0):                                          | f     | invalid fingerprint: number of bits out of range
+ morgan(2,99999999999):00                              | f     | invalid fingerprint: expected KIND(...):HEX
+ morgan(70000,8):00                                    | f     | invalid fingerprint: expected KIND(...):HEX
+ pattern(12):ff0f                                      | t     | 
+ pattern(12):ff1f                                      | f     | invalid fingerprint: bits beyond the number of bits are set
+(15 rows)
+
+-- A stored bfp gets its name; MACCS keys their 167 bits.
+SELECT tfp_from_bfp(morganbv_fp(m), 'morgan', 2) = morgan_tfp(m) AS morgan, tfp_from_bfp(maccs_fp(m), 'maccs') = maccs_tfp(m) AS maccs,
+       tfp_size(tfp_from_bfp(maccs_fp(m), 'maccs')) AS maccs_size, tfp_from_bfp(NULL, 'maccs') IS NULL AS null_in
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+ morgan | maccs | maccs_size | null_in 
+--------+-------+------------+---------
+ t      | t     |        167 | t
+(1 row)
+
+SELECT tfp_from_bfp(morganbv_fp('CCO'::mol), 'morgan');
+ERROR:  a morgan fingerprint needs its radius
+SELECT tfp_from_bfp(morganbv_fp('CCO'::mol), 'maccs');
+ERROR:  not a maccs fingerprint: number of bits and number of bytes disagree
+SELECT tfp_from_bfp(maccs_fp('CCO'::mol), 'maccs', 2);
+ERROR:  a maccs fingerprint has no parameter
+SELECT tfp_from_bfp(maccs_fp('CCO'::mol), 'ecfp');
+ERROR:  unknown fingerprint kind "ecfp"
+SELECT tfp_from_bfp(('\x' || repeat('00', 20) || '80')::bytea::bfp, 'maccs');
+ERROR:  not a maccs fingerprint: bits beyond the number of bits are set
+-- Parameters are checked as for bfp.
+SELECT morgan_tfp('CCO'::mol, 2, 100);
+ERROR:  fingerprint size must be a multiple of 8 between 8 and 65536 bits
+SELECT rdkit_tfp('CCO'::mol, 17);
+ERROR:  path length must be between 1 and 16
+-- Equality, ordering and hashing see the header.
+SELECT count(DISTINCT f) AS "distinct", (array_agg(f ORDER BY f))[1] = morgan_tfp('CCO'::mol, 0, 8) AS morgan_first
+FROM (VALUES (morgan_tfp('CCO'::mol, 0, 8)), (featmorgan_tfp('CCO'::mol, 0, 8)), (pattern_tfp('CCO'::mol, 8)),
+             (morgan_tfp('CCO'::mol, 0, 8)), (morgan_tfp('CCO'::mol, 1, 8))) v(f);
+ distinct | morgan_first 
+----------+--------------
+        4 | t
+(1 row)
+

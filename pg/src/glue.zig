@@ -1258,6 +1258,8 @@ export fn zpg_mol_formula(ptr: [*]const u8, len: usize, out: *Bytes) c_int {
 // ---------------------------------------------------------------------------
 // Fingerprints.
 
+/// The numbers are stored in every `tfp` value (`tfp_kinds` in
+/// `zchem_pg.c`): a kind keeps its number, a new one takes the next.
 const FingerprintKind = enum(c_int) { morgan = 0, rdkit = 1, pattern = 2, maccs = 3, atom_pair = 4, torsion = 5, feature_morgan = 6 };
 
 /// Largest fingerprint a caller may ask for, in bits.
