@@ -186,6 +186,23 @@ fn build(init: std.process.Init, a: *Args, stderr: *Io.Writer) !u8 {
     options.spec = options.spec.normalized() catch
         return a.fail("these options do not apply to {t} fingerprints (or the size is not 1 to {d})", .{ options.spec.kind, fpindex.Spec.max_bits });
 
+    const gpa = init.gpa;
+    // The index replaces whatever its path names, and so do the files
+    // written while building: none of them may be the input.
+    if (input) |p| if (!std.mem.eql(u8, p, "-")) {
+        const cli_common = @import("cli_common.zig");
+        if (cli_common.sameFile(io, p, out_path)) {
+            try cli_common.reportSameFile(stderr, "index build", out_path);
+            return 1;
+        }
+        for (fpindex.temporary_suffixes) |suffix| {
+            const temporary = try std.mem.concat(gpa, u8, &.{ out_path, suffix });
+            defer gpa.free(temporary);
+            if (cli_common.sameFile(io, p, temporary)) {
+                return a.fail("the input file '{s}' is '{s}', a file written while '{s}' is built; writing it would destroy the input", .{ p, temporary, out_path });
+            }
+        }
+    };
     var file: Io.File = .stdin();
     var close_file = false;
     if (input) |p| if (!std.mem.eql(u8, p, "-")) {
@@ -193,7 +210,6 @@ fn build(init: std.process.Init, a: *Args, stderr: *Io.Writer) !u8 {
         close_file = true;
     };
     defer if (close_file) file.close(io);
-    const gpa = init.gpa;
     const read_buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
     defer gpa.free(read_buffer);
     var reader = file.readerStreaming(io, read_buffer);

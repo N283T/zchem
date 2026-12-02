@@ -144,10 +144,13 @@ pub const Range = struct {
 
     pub const ParseError = error{InvalidRange};
 
-    /// `A:B`, `A:` (at least A), `:B` (at most B) or `A` (exactly A).
+    /// `A:B`, `A:` (at least A), `:B` (at most B) or `A` (exactly A). NaN
+    /// is no bound in any of them: nothing compares equal to it, so a range
+    /// with one would silently hold nothing.
     pub fn parse(text: []const u8) ParseError!Range {
         const colon = std.mem.indexOfScalar(u8, text, ':') orelse {
             const x = std.fmt.parseFloat(f64, text) catch return error.InvalidRange;
+            if (std.math.isNan(x)) return error.InvalidRange;
             return .{ .min = x, .max = x };
         };
         var r: Range = .{};
@@ -313,6 +316,10 @@ test "ranges and element sets" {
     try testing.expect((try Range.parse("4")).contains(4));
     try testing.expectError(error.InvalidRange, Range.parse("3:1"));
     try testing.expectError(error.InvalidRange, Range.parse("a:b"));
+    // NaN is refused in every form, an exact value included.
+    for ([_][]const u8{ "nan", "NaN", "-nan", "nan:10", "1:nan", "nan:", ":nan", "nan:nan", "", "x", "1:2:3" }) |text| {
+        try testing.expectError(error.InvalidRange, Range.parse(text));
+    }
     const set = try ElementSet.parse("C, N,O,Cl");
     var m = try parse("CC(=O)Nc1ccc(Cl)cc1");
     defer m.deinit();
