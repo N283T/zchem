@@ -69,18 +69,10 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     };
 }
 
-/// The name in a data field header line, `> <NAME>` (a number may come
-/// first, and text after the name).
-fn fieldName(line: []const u8) ?[]const u8 {
-    if (line.len < 3 or line[0] != '>') return null;
-    const open = std.mem.indexOfScalar(u8, line, '<') orelse return null;
-    const close = std.mem.lastIndexOfScalar(u8, line, '>') orelse return null;
-    if (close <= open + 1 or close == 0) return null;
-    // `> <NAME>`: the last '>' closes the name. Anything else before '<'
-    // must be blank or a number.
-    for (line[1..open]) |c| if (c != ' ' and !std.ascii.isDigit(c)) return null;
-    return line[open + 1 .. close];
-}
+/// The name in a data field header line, `> <NAME>`: the commands that
+/// scan the text take the lines the reader takes for a header wherever
+/// they stand (`sdf.dataHeaderName`).
+const fieldName = zchem.sdf.dataHeaderName;
 
 /// The line that ends a record: `$$$$` alone, not a value such as
 /// `$$$$100`.
@@ -421,7 +413,9 @@ fn splitFile(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     return 0;
 }
 
-test "a data line that begins with $$$$ is not the delimiter" {
+test "data lines are not delimiters or headers" {
     try std.testing.expect(isDelimiter("$$$$\r"));
     try std.testing.expect(!isDelimiter("$$$$100"));
+    try std.testing.expectEqualStrings("NOTE", fieldName(">  <NOTE>  (1)").?);
+    try std.testing.expectEqual(@as(?[]const u8, null), fieldName("> comparison x < y"));
 }

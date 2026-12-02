@@ -53,8 +53,53 @@ pub fn isDelimiter(line: []const u8) bool {
     return std.mem.eql(u8, std.mem.trimEnd(u8, line, " \t\r"), "$$$$");
 }
 
+fn isFieldNumber(token: []const u8) bool {
+    const digits = if (std.mem.startsWith(u8, token, "DT")) token[2..] else token;
+    if (digits.len == 0) return false;
+    for (digits) |c| if (!std.ascii.isDigit(c)) return false;
+    return true;
+}
+
+/// The field name of a well-formed data header line, or null when `line`
+/// (without its line end) is not one. A data header (CTfile formats, "SD
+/// files") is
+///
+///     > [DTn | number]... <NAME> [DTn | number | (registry number)]...
+///
+/// a `>` in the first column, the name in angle brackets (not empty, with
+/// no `<` or `>` in it), and around it nothing but blanks, field numbers
+/// (`DT12`), registry numbers and registry numbers in parentheses.
+/// `>  <ID>  (1)` is one; `> comparison x < y` and `> x <y> z` are not.
+pub fn dataHeaderName(line: []const u8) ?[]const u8 {
+    if (line.len == 0 or line[0] != '>') return null;
+    const open = std.mem.indexOfScalarPos(u8, line, 1, '<') orelse return null;
+    const close = std.mem.indexOfScalarPos(u8, line, open + 1, '>') orelse return null;
+    const name = line[open + 1 .. close];
+    if (name.len == 0 or std.mem.indexOfScalar(u8, name, '<') != null) return null;
+    var before = std.mem.tokenizeAny(u8, line[1..open], " \t");
+    while (before.next()) |token| if (!isFieldNumber(token)) return null;
+    var rest = std.mem.trim(u8, line[close + 1 ..], " \t");
+    while (rest.len > 0) {
+        const end = if (rest[0] == '(')
+            (std.mem.indexOfScalar(u8, rest, ')') orelse return null) + 1
+        else blk: {
+            const end = std.mem.indexOfAny(u8, rest, " \t(") orelse rest.len;
+            if (!isFieldNumber(rest[0..end])) return null;
+            break :blk end;
+        };
+        if (std.mem.indexOfAny(u8, rest[0..end], "<>") != null) return null;
+        rest = std.mem.trimStart(u8, rest[end..], " \t");
+    }
+    return name;
+}
+
 /// Parses the data fields that follow a Molfile. Strings are copied into
 /// `arena`.
+///
+/// A value runs from the line after its header to the next blank line.
+/// Where that blank line is missing, a well-formed header
+/// (`dataHeaderName`) still begins the next field; any other line that
+/// begins with `>` is text of the value.
 fn parseFields(arena: Allocator, text: []const u8) Allocator.Error![]const Field {
     var fields: std.ArrayList(Field) = .empty;
     var value: std.ArrayList(u8) = .empty;
@@ -62,9 +107,10 @@ fn parseFields(arena: Allocator, text: []const u8) Allocator.Error![]const Field
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trimEnd(u8, raw, "\r");
-        // A header inside a value means the blank line that should end the
-        // previous field is missing.
-        const is_header = line.len > 0 and line[0] == '>' and (name == null or std.mem.indexOfScalar(u8, line, '<') != null);
+        const strict = dataHeaderName(line);
+        // Between fields every line that begins with `>` is a header, also
+        // one without a name in angle brackets (a field number alone).
+        const is_header = strict != null or (name == null and line.len > 0 and line[0] == '>');
         if (is_header or (name != null and isBlank(line))) {
             if (name) |n| {
                 try fields.append(arena, .{ .name = n, .value = try arena.dupe(u8, value.items) });
@@ -73,14 +119,16 @@ fn parseFields(arena: Allocator, text: []const u8) Allocator.Error![]const Field
             }
         }
         if (is_header) {
-            // `> <NAME>`, possibly with a field number or registry number
-            // around it; without angle brackets, whatever follows the `>`.
-            const open = std.mem.indexOfScalar(u8, line, '<');
-            const close = std.mem.lastIndexOfScalar(u8, line, '>').?;
-            const label = if (open != null and close > open.?)
-                line[open.? + 1 .. close]
-            else
-                std.mem.trim(u8, line[1..], " \t");
+            // Without a well-formed header: what the angle brackets hold,
+            // or whatever follows the `>`.
+            const label = strict orelse blk: {
+                const open = std.mem.indexOfScalar(u8, line, '<');
+                const close = std.mem.lastIndexOfScalar(u8, line, '>').?;
+                break :blk if (open != null and close > open.?)
+                    line[open.? + 1 .. close]
+                else
+                    std.mem.trim(u8, line[1..], " \t");
+            };
             name = try arena.dupe(u8, label);
         } else if (name != null) {
             if (value.items.len > 0) try value.append(arena, '\n');
@@ -219,7 +267,9 @@ pub const Writer = struct {
     /// hold is changed so that the record reads back with the same fields:
     /// blank lines inside a value are dropped (a blank line ends the
     /// value), and a line that would read as the record delimiter
-    /// (`isDelimiter`) is written with a space before it.
+    /// (`isDelimiter`) or as a data header (`dataHeaderName`) is written
+    /// with a space before it. Every other value comes back from `Reader`
+    /// as it was, apart from carriage returns at line ends.
     pub fn write(self: *Writer, mol: *Mol, name: []const u8, fields: []const Field) Error!void {
         const text = try molfile.write(self.allocator, mol, .{
             .name = name,
@@ -235,7 +285,7 @@ pub const Writer = struct {
             while (lines.next()) |raw| {
                 const line = std.mem.trimEnd(u8, raw, "\r");
                 if (isBlank(line)) continue;
-                if (isDelimiter(line)) try self.output.writeByte(' ');
+                if (isDelimiter(line) or dataHeaderName(line) != null) try self.output.writeByte(' ');
                 try self.output.writeAll(line);
                 try self.output.writeByte('\n');
             }
@@ -442,9 +492,63 @@ test "only a line of $$$$ ends a record" {
     try testing.expectEqual(@as(?Record, null), try reader.next());
 }
 
+test "data headers" {
+    try testing.expectEqualStrings("ID", dataHeaderName("> <ID>").?);
+    try testing.expectEqualStrings("ID", dataHeaderName("><ID>").?);
+    try testing.expectEqualStrings("ID", dataHeaderName(">  <ID>  (1) ").?);
+    try testing.expectEqualStrings("melting point", dataHeaderName("> 25 DT12 <melting point> 7 (MFCD 1)").?);
+    const not_headers = [_][]const u8{
+        "",
+        "<ID>",
+        " > <ID>",
+        ">",
+        "> DT12",
+        "> <>",
+        "> comparison x < y",
+        "> x <y> z",
+        "> <a> < b",
+        "> <a<b>",
+        "> <ID> (1",
+        "> 1 > 0 <ID>",
+    };
+    for (not_headers) |line| try testing.expectEqual(@as(?[]const u8, null), dataHeaderName(line));
+}
+
+test "a value line that begins with > stays in its field" {
+    for ([_][]const u8{ "first\n> comparison x < y\nlast", "> 5", "a\n>\n> x <y> z\n<b>" }) |value| {
+        var rec = try roundTripValue(value);
+        defer rec.deinit();
+        try testing.expectEqual(@as(usize, 1), rec.fields.len);
+        try testing.expectEqualStrings(value, rec.get("NOTE").?);
+    }
+}
+
+test "a missing blank line before a data header is recovered" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const fields = try parseFields(
+        arena.allocator(),
+        "> <A>\n1\n> comparison x < y\n>  <B>  (2)\n2\n\n> DT7\n3\n> 4\n\n> x < y\n5\n",
+    );
+    const expected = [_]Field{
+        .{ .name = "A", .value = "1\n> comparison x < y" },
+        .{ .name = "B", .value = "2" },
+        // Between fields a line that begins with `>` is a header anyway.
+        .{ .name = "DT7", .value = "3\n> 4" },
+        .{ .name = "x < y", .value = "5" },
+    };
+    try testing.expectEqual(expected.len, fields.len);
+    for (expected, fields) |e, f| {
+        try testing.expectEqualStrings(e.name, f.name);
+        try testing.expectEqualStrings(e.value, f.value);
+    }
+}
+
 test "values the format cannot hold keep the record whole" {
     const cases = [_][2][]const u8{
-        // A line that is the delimiter: a space before it.
+        // A line that is a data header, or the delimiter: a space before it.
+        .{ "a\n> <Q>\nb", "a\n > <Q>\nb" },
+        .{ ">  <Q>  (1)", " >  <Q>  (1)" },
         .{ "a\n$$$$\nb", "a\n $$$$\nb" },
         .{ "$$$$ ", " $$$$ " },
         // Blank lines are dropped, carriage returns at line ends too.

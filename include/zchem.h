@@ -435,8 +435,10 @@ long zchem_mols_from_document(const char *text, size_t len, int format, zchem_mo
  * functions that make a molecule do not carry them over. Texts are
  * NUL-terminated copies, so a name, field name or value with a NUL is
  * refused (-1); a name or field name cannot hold a line break, a field name
- * not '>' either (-1). Empty lines of a
- * field value are lost in an SD file. */
+ * not '>' either (-1). An SD file cannot hold every value: blank lines of a
+ * field value are lost in it, and a line of the value that would read as
+ * the record delimiter ("$$$$") or as a data header ("> <NAME>") is written
+ * with a space before it. */
 int zchem_mol_set_name(zchem_mol *mol, const char *name, size_t len);
 /* "" when there is no name. Valid until the name is set again or the molecule
  * is freed. */

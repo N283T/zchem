@@ -755,10 +755,18 @@ def test_sdf_values_that_look_like_structure() -> None:
     # A value that only begins with the record delimiter.
     for value in ("$$$$100", "a\n$$$$ b", "$$$$$"):
         assert _sdf_round_trip({"P": value, "Q": "after"}) == {"P": value, "Q": "after"}
-    # What the format cannot hold: a line that is the delimiter gets a space
-    # in front, blank lines go; the fields stay apart.
+    # Lines that begin with '>' but are not data headers.
+    for value in ("first\n> comparison x < y\nlast", "> 5", ">\n> x <y> z"):
+        assert _sdf_round_trip({"NOTE": value, "Q": "after"}) == {"NOTE": value, "Q": "after"}
+    # What the format cannot hold: a line that is the delimiter or a data
+    # header gets a space in front, blank lines go; the fields stay apart.
+    assert _sdf_round_trip({"NOTE": "a\n> <Q>\nb", "Z": "1"}) == {"NOTE": "a\n > <Q>\nb", "Z": "1"}
     assert _sdf_round_trip({"NOTE": "a\n$$$$\nb", "Z": "1"}) == {"NOTE": "a\n $$$$\nb", "Z": "1"}
     assert _sdf_round_trip({"NOTE": "a\n\nb", "Z": "1"}) == {"NOTE": "a\nb", "Z": "1"}
+    # A missing blank line before a well-formed header is still recovered.
+    block = zchem.write_sdf([Mol.from_smiles("CCO")]).replace("$$$$\n", "")
+    mols, _ = zchem.read_sdf(block + ">  <A>  (1)\n1\n> not a header\n> 7 <B>\n2\n$$$$\n")
+    assert mols[0].props == {"A": "1\n> not a header", "B": "2"}
 
 
 def test_documents() -> None:
