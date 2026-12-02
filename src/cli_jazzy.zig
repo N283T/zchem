@@ -85,11 +85,13 @@ const Args = struct {
 fn reason(err: zchem.jazzy.Error) []const u8 {
     return switch (err) {
         error.NoCoordinates => "no coordinates",
+        error.InvalidCoordinates => "a coordinate is not a finite number",
         error.ImplicitHydrogens => "hydrogens are not atoms (zchem addhs adds them)",
         error.UnsupportedElement => "an element outside H to Rn",
         error.ChargesFailed => "the charge equations have no solution",
         error.PolarizabilityFailed => "a polarizability is undefined",
         error.NegativeLonePairs => "an atom with more bonds than valence electrons",
+        error.FreeEnergyFailed => "the free energy is not a finite number",
         error.OutOfMemory => "out of memory",
     };
 }

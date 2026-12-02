@@ -54,6 +54,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import random
 import subprocess
@@ -240,6 +241,17 @@ def run_zchem(zchem: str, sdf: Path, extra: list[str]) -> list[list[str]]:
     return [line.split("\t") for line in done.stdout.splitlines()[1:]]
 
 
+def distance(a: float, b: float) -> float:
+    """|a - b|, infinite when either is not a finite number.
+
+    A NaN compares false with everything, so `abs(a - b) > tolerance` would
+    let one through as agreement.
+    """
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return math.inf
+    return abs(a - b)
+
+
 def compare(result: dict, z_vector: list[str] | None, z_atoms: list[list[str]], details: list[str]) -> dict:
     """Flags for one molecule."""
     name = f"m{result['index']}"
@@ -262,7 +274,7 @@ def compare(result: dict, z_vector: list[str] | None, z_atoms: list[list[str]], 
             for k, (ja, za) in enumerate(zip(jazzy["atoms"], z_atoms)):
                 values = dict(zip(["eeq", "alp", "hyb", "num_lp", "sdc", "sdx", "sa"], za[4:]))
                 for key in ATOM_FLOATS:
-                    delta = abs(ja[key] - float(values[key]))
+                    delta = distance(ja[key], float(values[key]))
                     if delta > 1.5e-4:
                         flags["atoms"] = True
                         details.append(f"{name}\t{result['smiles']}\tatom {k} {key}\t{ja[key]}\t{values[key]}")
@@ -277,14 +289,15 @@ def compare(result: dict, z_vector: list[str] | None, z_atoms: list[list[str]], 
     if not j_fail and not z_fail:
         tolerance = 0.05 if flags["rounding"] else 1.5e-4
         expected = dict(jazzy["vector"])
-        extra = round((float(z_vector[3]) - expected["dga"]) / GR)
-        if extra != 0 and abs(expected["dga"] + extra * GR - float(z_vector[3])) <= tolerance:
+        shift = (float(z_vector[3]) - expected["dga"]) / GR
+        extra = round(shift) if math.isfinite(shift) else 0
+        if extra != 0 and distance(expected["dga"] + extra * GR, float(z_vector[3])) <= tolerance:
             flags["rings"] = True
             details.append(f"{name}\t{result['smiles']}\trings\t{jazzy['rings']}\t{jazzy['rings'] + extra}")
             expected["dga"] += extra * GR
             expected["dgtot"] += extra * GR
         for key, text in zip(VECTOR, z_vector):
-            if abs(expected[key] - float(text)) > tolerance:
+            if distance(expected[key], float(text)) > tolerance:
                 flags["molecule"] = True
                 details.append(f"{name}\t{result['smiles']}\t{key}\t{jazzy['vector'][key]}\t{text}")
     return flags

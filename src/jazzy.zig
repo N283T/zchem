@@ -80,6 +80,8 @@ pub const Options = struct {
 pub const Error = error{
     /// The molecule has no coordinates.
     NoCoordinates,
+    /// A coordinate is not a finite number.
+    InvalidCoordinates,
     /// An atom carries a hydrogen count: add the hydrogens as atoms first.
     ImplicitHydrogens,
     /// An element outside hydrogen to radon.
@@ -92,6 +94,8 @@ pub const Error = error{
     /// An atom has more bonds than valence electrons (Jazzy's
     /// `NegativeLonePairsError`); only raised for the free energy.
     NegativeLonePairs,
+    /// A part of the free energy is not a finite number.
+    FreeEnergyFailed,
 } || Allocator.Error;
 
 /// One entry of Jazzy's atomic map.
@@ -239,7 +243,12 @@ pub fn compute(allocator: Allocator, mol: *Mol, options: Options) Error!Result {
     const coords = try allocator.alloc(kallisto.Coord, n);
     defer allocator.free(coords);
     for (positions, coords) |from, *to| {
-        for (from, to) |v, *b| b.* = (@round(v * 1e6) / 1e6) / kallisto.bohr;
+        for (from, to) |v, *b| {
+            // Checked here: a comparison with a NaN is false, so one would
+            // pass every distance cutoff below and come out as a number.
+            if (!std.math.isFinite(v)) return error.InvalidCoordinates;
+            b.* = (@round(v * 1e6) / 1e6) / kallisto.bohr;
+        }
     }
 
     const work = try allocator.alloc(f64, 4 * @as(usize, n));
@@ -389,6 +398,7 @@ pub fn compute(allocator: Allocator, mol: *Mol, options: Options) Error!Result {
     }
     dgi = p.gi * dgi;
 
+    for ([_]f64{ dga, dgp, dgi }) |v| if (!std.math.isFinite(v)) return error.FreeEnergyFailed;
     result.free_energy = .{
         .apolar = round4(dga),
         .polar = round4(dgp),
@@ -460,6 +470,37 @@ test "what the molecule must be" {
     for (flat, 0..) |*c, i| c.* = .{ @floatFromInt(i), 0, 0 };
     try m.setCoords(flat, true);
     try testing.expectError(error.ImplicitHydrogens, compute(testing.allocator, &m, .{}));
+}
+
+test "coordinates that are not numbers are refused" {
+    const root = @import("root.zig");
+    var m = try root.parseSmiles(testing.allocator, "O", .{});
+    defer m.deinit();
+    var e = try root.embed.embed(testing.allocator, &m, .{});
+    defer e.deinit();
+    const good = try testing.allocator.dupe(mol_mod.Coord, e.coords.?);
+    defer testing.allocator.free(good);
+    const bad = try testing.allocator.alloc(mol_mod.Coord, good.len);
+    defer testing.allocator.free(bad);
+    for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64) }) |value| {
+        for (0..good.len) |atom| {
+            for (0..3) |axis| {
+                @memcpy(bad, good);
+                bad[atom][axis] = value;
+                try e.setCoords(bad, true);
+                try testing.expectError(error.InvalidCoordinates, compute(testing.allocator, &e, .{}));
+                try testing.expectError(error.InvalidCoordinates, compute(testing.allocator, &e, .{ .free_energy = false }));
+            }
+        }
+    }
+    try e.setCoords(good, true);
+    var r = try compute(testing.allocator, &e, .{});
+    defer r.deinit();
+    for (r.atoms) |a| {
+        for ([_]f64{ a.eeq, a.alp, a.sdc, a.sdx, a.sa }) |v| try testing.expect(std.math.isFinite(v));
+    }
+    const f = r.free_energy.?;
+    for ([_]f64{ r.sdc, r.sdx, r.sa, f.apolar, f.polar, f.interaction, f.total }) |v| try testing.expect(std.math.isFinite(v));
 }
 
 test "strengths without the free energy" {
