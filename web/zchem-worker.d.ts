@@ -21,11 +21,26 @@ export interface WorkerEmbedOptions {
 export class ZchemWorker {
   /**
    * Starts worker.js and loads the module in it. `worker`: URL of worker.js
-   * (default: next to this file); `wasm`: where zchem.wasm is (a URL string,
-   * or bytes), as `init()` takes it.
+   * (default: next to this file); `wasm`: where zchem.wasm is, as `init()`
+   * takes it (default: as `init()` finds it). A URL is sent as text and a
+   * relative one is resolved against zchem.js; bytes (`ArrayBuffer`, typed
+   * array, Node `Buffer`) are copied once and stay usable by the caller; a
+   * `Response` is read on the calling thread. Rejects with a `ZchemError`
+   * for anything else, and when the module cannot be loaded.
    */
-  static create(options?: { worker?: string | URL; wasm?: Exclude<WasmSource, Response | Promise<Response> | WebAssembly.Module> }): Promise<ZchemWorker>;
-  /** Runs a task of worker.js by name. */
+  static create(options?: { worker?: string | URL; wasm?: WasmSource }): Promise<ZchemWorker>;
+  /**
+   * True once the worker was terminated, failed (an uncaught error, an
+   * answer that could not be read) or exited: it runs nothing any more.
+   */
+  readonly closed: boolean;
+  /**
+   * Runs a task of worker.js by name. Like every task method, it rejects
+   * with a `ZchemError` when the task fails, when the worker stops before
+   * it answers ("the worker was terminated", "the worker exited (code N)",
+   * "the worker failed: ...") and, without waiting, when the worker is
+   * closed already ("the worker is closed: ...", the reason as `cause`).
+   */
   call<T = unknown>(op: string, ...args: unknown[]): Promise<T>;
   /** A conformer: its 3D Molfile, the SMILES of the input, the energy and whether the optimization converged. */
   embed(options: WorkerEmbedOptions): Promise<{ molblock: string; smiles: string; energy: number; converged: boolean }>;
@@ -43,6 +58,6 @@ export class ZchemWorker {
   enumerate(options: { mol: MolInput; kind: "mmpa"; minCuts?: number; maxCuts?: number; maxCutBonds?: number; pattern?: string }): Promise<[string | null, string][]>;
   rgroups(options: { core: string; mols: MolInput[]; coreIsSmarts?: boolean; onlyMatchAtRgroups?: boolean; keepHydrogenRgroups?: boolean }): Promise<RGroupDecomposition>;
   describe(options: { mol: MolInput }): Promise<{ smiles: string; descriptors: Record<string, number | string | null> }>;
-  /** Stops the worker; calls still waiting are rejected. */
+  /** Stops the worker; calls still waiting and every later call are rejected. Calling it again does nothing. */
   terminate(): void;
 }

@@ -148,12 +148,22 @@ async function handle(message) {
   }
 }
 
+/** Answers `message` through `post`: every call gets an answer, also when its result cannot be sent. */
+async function answer(post, message) {
+  const reply = await handle(message);
+  try {
+    post(reply);
+  } catch (err) {
+    post({ id: reply.id, ok: false, error: `the result cannot be sent: ${(err && err.message) || err}` });
+  }
+}
+
 const isNode = typeof process !== "undefined" && process.versions != null && process.versions.node != null;
 if (isNode) {
   const { parentPort } = await import("node:worker_threads");
   if (parentPort) {
-    parentPort.on("message", async (message) => parentPort.postMessage(await handle(message)));
+    parentPort.on("message", (message) => answer((reply) => parentPort.postMessage(reply), message));
   }
 } else if (typeof self !== "undefined" && typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope) {
-  self.addEventListener("message", async (event) => self.postMessage(await handle(event.data)));
+  self.addEventListener("message", (event) => answer((reply) => self.postMessage(reply), event.data));
 }
