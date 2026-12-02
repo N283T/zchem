@@ -555,3 +555,94 @@ tell the two groups apart, so which of them gets the lower number depends
 on the input. `rdkit_differ` (12) counts reactions whose molecules, read
 without map numbers, RDKit and zchem write with different marks: the same
 kind of marks, which RDKit keeps or drops by other rules.
+
+## Jazzy and kallisto
+
+`src/jazzy.zig` follows the Jazzy package (AstraZeneca, 0.1.3: hydrogen-bond
+strengths and the free energy of hydration, Ghiandoni and Caldeweyher, Sci.
+Rep. 2023, 13, 4143) and `src/kallisto.zig` the functions of the kallisto
+package (1.0.10) it calls: covalent coordination numbers, EEQ partial
+charges, the static polarizabilities of the D4 reference systems and Rahm's
+van der Waals radii. Both are ports, function by function, with kallisto's
+tables generated into `src/kallisto_data.zig`. Jazzy pins RDKit 2024.03.1,
+which the comparison therefore uses.
+
+What is the same, quirks included: the charges are those of a neutral
+molecule whatever its formal charges (Jazzy passes 0); positions go to
+kallisto with the six decimals of RDKit's XYZ block; every atomic value is
+rounded to four decimals before the sums and the energies are computed from
+the rounded values; the neighbour shells count the atom across a
+four-membered ring twice and, in a three-membered ring, the ring partners
+as second neighbours and the atom itself as its own third neighbour; lone
+pairs are RDKit's outer electrons minus explicit valence minus formal
+charge, halved towards zero, and a negative count is an error
+(`NegativeLonePairsError`, here `error.NegativeLonePairs`) for the energy
+only; kallisto reads the reference charge scaling of an element's
+polarizability at the index of the secondary reference system (H2, C6H6,
+NH3), not at the element.
+
+### An atom is not its own neighbour
+
+kallisto's `getCoordinationNumbers` skips an atom's own term with
+`if i is j`, which Python answers by object identity. Integers up to 256
+are shared objects; from 257 on two equal integers out of two `range`
+loops are different objects, so every atom with an index of 257 or more is
+counted as its own neighbour at distance 0, and its coordination number
+comes out 0.98 too high. The charges of the whole molecule and the
+polarizability of those atoms follow. zchem never counts an atom as its own
+neighbour, so molecules of more than 257 atoms (hydrogens included) differ
+from the package as shipped. With `is` replaced by `==` in kallisto's loop
+the two agree (`big_atoms`, `big_molecule` of the comparison).
+
+### Rings
+
+The ring term of the apolar energy uses RDKit's `CalcNumRings`. In the
+RDKit Jazzy pins that is the size of the symmetrized SSSR; since RDKit
+2024.09 it is the number of relevant cycles, which is what zchem counts
+(`relevant_cycles.zig`, as for `RingCount` everywhere else). The two are
+equal except for macrocycles and cages with several equally long rings:
+3 kJ/mol (`gr`) per ring of difference (`rings` in the comparison).
+
+### Conformers
+
+Jazzy's numbers for a SMILES come from the conformer RDKit embeds (ETDG,
+seed 11, no minimization). zchem has its own embedder, so `zchem embed
+FILE.smi | zchem jazzy` gives other coordinates and, through the EEQ
+charges, strengths that differ by a few percent (paracetamol: -53.9 kJ/mol
+against Jazzy's -54.2). The comparison gives both sides the same
+coordinates.
+
+### Rounding
+
+The EEQ charges come out of two linear solvers (LAPACK there, plain
+Gaussian elimination with partial pivoting here) and agree to about 1e-13.
+Since Jazzy rounds atomic values to four decimals and multiplies the
+rounded strengths by up to 16, a value at a rounding boundary can move an
+energy by 0.01 kJ/mol (`rounding` in the comparison).
+
+### Hybridization of hypervalent atoms read from 3D
+
+Not a difference in Jazzy's own route (SMILES, then hydrogens), but one to
+know when feeding RDKit a Mol block: RDKit then gives a four-coordinate
+sulfur or phosphorus with a lone pair a chirality mark from the
+coordinates and calls it `sp3`, where the same atom from SMILES is `sp3d`
+("Values of RDKit's atom and bond getters" in `rdkit-differences.md`).
+zchem reports `sp3d` either way, as Jazzy's route does.
+
+### Comparison
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_jazzy.py work/ccd_openeye.smi
+```
+
+3,000 organic molecules of the CCD (at most 60 heavy atoms and 257 atoms)
+embedded as Jazzy embeds them, and six built chains of more than 257
+atoms; about fifteen minutes, nearly all of it kallisto's Python loops. Of
+the 2,992 RDKit embeds, no atom differs in `eeq`, `alp`, `num_lp`, `sdc`,
+`sdx`, `sa` or the hybridization of a heavy atom, and no molecule in a sum
+or an energy (`atoms`, `molecule`, `rounding`, `fail_jazzy`, `fail_zchem`
+all 0); `rings` is 1, a macrocyclic lactam with a spiro ring that has 10
+rings for Jazzy's RDKit and 11 relevant cycles. The six chains agree with
+kallisto's loop corrected (`big_atoms`, `big_molecule` 0) and all six
+differ from the package as shipped (`big_as_shipped`).

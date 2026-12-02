@@ -20,6 +20,7 @@ No parameter was fitted or tuned here.
 | Boettcher complexity | Boettcher, J. Chem. Inf. Model. 56 (2016) 462 | structure | `bottcher`, `zchem complexity` |
 | Pfizer 3/75 | Hughes et al., Bioorg. Med. Chem. Lett. 18 (2008) 4872 | logP, TPSA | `rules.ExtendedRule`, `zchem rules --all` |
 | GSK 4/400 | Gleeson, J. Med. Chem. 51 (2008) 817 | MW, logP | same |
+| Jazzy: hydrogen-bond strengths, hydration free energy | Ghiandoni, Caldeweyher, Sci. Rep. 13 (2023) 4143 | a conformer with hydrogens; kallisto's EEQ charges and polarizabilities | `jazzy`, `kallisto`, `zchem jazzy` |
 
 ## Sources of the parameters and caveats
 
@@ -61,6 +62,11 @@ No parameter was fitted or tuned here.
   risk of in vivo toxicity); GSK 4/400 asks MW <= 400 and logP <= 4. Both
   use Crippen logP where the papers used ClogP, and are population
   guidelines.
+
+Jazzy is the one model here that needs coordinates. It is a port of the
+Jazzy and kallisto packages with its own test
+(`scripts/compare_jazzy.py`); see "Jazzy and kallisto" in
+[other-tools-differences.md](other-tools-differences.md).
 
 ## Not implemented
 
