@@ -2808,6 +2808,17 @@ where RDKit's results depend on atom order or are plainly wrong.
   across a small ring are not joined. Where no bond has an order and the
   file has hydrogens, the orders come from the solver (RDKit keeps every
   bond single), with the charges of columns 79-80 when there are any.
+- PDB files with models: the format gives the connectivity once, after the
+  last `ENDMDL`, for every model. RDKit reads the later models as conformers of the
+  first and uses only the `CONECT` records inside the first model: two
+  atoms 3 Å apart with `CONECT    1    2` after the models (or before the
+  first `MODEL`) stay unbonded with `proximityBonding=False`. zchem reads each model as a molecule and gives every model
+  up to the next `END` the `CONECT` records outside the models (after the
+  last `ENDMDL`, or before the first `MODEL`) that name its serial numbers;
+  records inside a model are that model's alone, and a bond listed inside
+  and outside is one bond. `zchem convert --in pdb` holds the lines up to
+  the next `END` in memory for this (all the models of such a file; one
+  record of a file of `END`-terminated records, as before).
 - Files without hydrogens are read as written, with implied hydrogens:
   bond orders cannot be told from heavy atoms alone. An inorganic ion
   written without its orders (phosphate, sulfate, nitrite, cyanide in a PDB

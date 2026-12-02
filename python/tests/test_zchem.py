@@ -333,6 +333,32 @@ def test_file_formats_round_trip(fmt: str) -> None:
     assert back.to_smiles() == "C[C@H](N)C(=O)O"
 
 
+def test_mol2_wide_coordinates_stay_apart() -> None:
+    # Issue 179: the coordinates were written as -12345.0000-23456.0000.
+    mol = Mol.from_smiles("CC |(-12345,-23456,;-12346,-23457,)|")
+    text = mol.to_mol2()
+    assert " -12345.0000 -23456.0000 " in text
+    back = Mol.from_mol2(text)
+    assert back.to_smiles() == "CC"
+    coords, _ = back.coords()
+    assert [c[:2] for c in coords] == [(-12345.0, -23456.0), (-12346.0, -23457.0)]
+
+
+def test_pdb_conect_after_the_last_model() -> None:
+    # Issue 180: connectivity is given once, after the last ENDMDL. The
+    # atoms are 3 A apart, so only the CONECT record can bond them.
+    atoms = (
+        "HETATM    1  C1  UNL     1       0.000   0.000   0.000  1.00  0.00           C\n"
+        "HETATM    2  O1  UNL     1       3.000   0.000   0.000  1.00  0.00           O\n"
+    )
+    models = f"MODEL        1\n{atoms}ENDMDL\nMODEL        2\n{atoms}ENDMDL\n"
+    assert Mol.from_pdb(models + "END\n").to_smiles() == "C.O"
+    assert Mol.from_pdb(models + "CONECT    1    2\nEND\n").to_smiles() == "CO"
+    assert Mol.from_pdb(models + "CONECT    1    2    2\nCONECT    2    1    1\nEND\n").to_smiles() == "C=O"
+    # Records after END belong to the next entry of the file.
+    assert Mol.from_pdb(models + "END\n" + atoms + "CONECT    1    2\nEND\n").to_smiles() == "C.O"
+
+
 def test_format_errors() -> None:
     mol = Mol.from_smiles("CCO")
     with pytest.raises(ZchemError, match="coordinates"):
