@@ -1524,6 +1524,11 @@ zchem_version(PG_FUNCTION_ARGS)
  *
  * Stored as its bytes, bit i being bit i % 8 of byte i / 8. The text form
  * is hexadecimal, two digits per byte (the FPS convention).
+ *
+ * The value has no header: the type is binary coercible with bytea, and
+ * its comparison and hash functions are bytea's. So the number of bits is
+ * not stored, and sizes are byte counts times 8 (168 for the 167 MACCS
+ * keys, whose last bit is never set; see "Fingerprint sizes" in README.md).
  */
 
 static int

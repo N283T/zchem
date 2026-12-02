@@ -154,6 +154,19 @@ SELECT round(tanimoto_sml(a, b)::numeric, 4) AS tanimoto, round(dice_sml(a, b)::
        round((a <%> b)::numeric, 4) AS tanimoto_dist, a % b AS similar, tanimoto_sml(a, a) AS self
 FROM (SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) AS a, morganbv_fp('OC(=O)c1ccccc1O'::mol) AS b);
 SELECT tanimoto_sml('ff'::bfp, 'ffff'::bfp);
+-- A bfp is its bytes: the 167 MACCS keys are stored in 21, bfp_size says
+-- 168 (as RDKit's cartridge does) and the last bit is never set.
+SELECT bfp_size(maccs_fp(m)) AS maccs_size, octet_length(maccs_fp(m)::bytea) AS bytes,
+       get_bit(maccs_fp(m)::bytea, 167) AS pad_bit
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+SELECT tanimoto_sml(maccs_fp('CCO'::mol), morganbv_fp('CCO'::mol, 2, 160));
+SELECT maccs_fp('CCO'::mol) % morganbv_fp('CCO'::mol, 2, 176);
+-- The check is on the stored size, not on the kind of fingerprint: a
+-- 168-bit one is compared with MACCS keys, as fingerprints of two kinds
+-- and one size are (README, "Fingerprint sizes").
+SELECT tanimoto_sml(maccs_fp(m), morganbv_fp(m, 2, 168)) IS NOT NULL AS maccs_and_168_bits,
+       tanimoto_sml(pattern_fp(m), morganbv_fp(m)) IS NOT NULL AS two_kinds
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
 SET zchem.tanimoto_threshold = 0.3;
 SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) % morganbv_fp('OC(=O)c1ccccc1O'::mol) AS similar_at_03;
 

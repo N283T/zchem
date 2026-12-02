@@ -219,6 +219,22 @@ used as a pattern. Stereochemistry of the pattern counts only with
   `bfp_popcount`, `tanimoto_sml`, `dice_sml`, `tanimoto_dist`, `dice_dist`
 - `zchem_version()`
 
+### Fingerprint sizes
+
+A `bfp` holds the bytes of a fingerprint and nothing else: neither which
+kind it is nor how many bits it has. `bfp_size` is the stored size, a
+multiple of 8. The sizes the hashed fingerprints accept are multiples of 8,
+so only `maccs_fp` differs: its 167 keys take 21 bytes and `bfp_size` says
+168, as `bfp_size` of RDKit's cartridge does (the C and Python interfaces,
+which keep the count, say 167). Bit 167 is never set, so no count and no
+similarity changes.
+
+The similarity functions, the operators and the GiST index refuse
+fingerprints of different stored sizes. That is a check of lengths, not of
+kinds: `maccs_fp` and a 168-bit `morganbv_fp` are compared without an
+error, as `morganbv_fp` and `pattern_fp` of 2048 bits are, and the number
+means nothing. Keep one kind and one size per column.
+
 ## Indexes
 
 - `USING gist (mol_column)` serves `@>`, `<@` and `=` between molecules.
