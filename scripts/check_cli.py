@@ -93,6 +93,20 @@ def checks(zchem: Path) -> None:
     result = run(zchem, ["depict", "in.smi", "-o", "out.svg"])
     expect("depict -o another file", result, 0)
 
+    # dataset filter: NaN is no bound of a range, alone or in an interval.
+    for value in ("nan", "NaN", "nan:10", "1:nan", "nan:", ":nan", "3:1", "x", ""):
+        for name in ("heavy", "MolWt"):
+            result = run(zchem, ["dataset", "filter", "--desc", f"{name}={value}"], stdin="CCO\n")
+            expect(f"dataset filter --desc {name}={value}", result, 1, f"invalid range '{value}'")
+            check(f"dataset filter --desc {name}={value} writes nothing", result.stdout == "", result.stdout)
+    for value, kept in (("3", 1), ("4", 0), ("2:3", 1), (":2", 0), ("3:", 1), ("inf", 0)):
+        result = run(zchem, ["dataset", "filter", "--desc", f"heavy={value}"], stdin="CCO\n")
+        check(
+            f"dataset filter --desc heavy={value}",
+            result.returncode == 0 and len(result.stdout.splitlines()) == kept,
+            result.stdout + result.stderr,
+        )
+
     # A missing input of the conformer commands (a double free once).
     for command in (
         ["conformers", "cluster", "nope.sdf"],
