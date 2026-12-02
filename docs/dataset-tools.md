@@ -95,14 +95,27 @@ output (its path without the extension, then):
 - `.json`: `format` (`zchem-featurize-1`), `spec`, `file`, `order`,
   `byte_order`, `dtype`, `packed_bits`, `shape`, `columns_count`,
   `rows_file`, `valid_file`, `failures_count`, `failures` (zero-based row
-  numbers) and `columns` (the names).
+  numbers) and `columns` (the names). `file`, `rows_file` and `valid_file`
+  are the names of the matrix as given to `-o` and of the two other
+  sidecars, without their directory (they are next to the `.json`).
 - `.rows.tsv`: `row`, `name`, `status` (`ok` or the error), `smiles` for every
-  row.
+  row. Every line has these four tab-separated fields: a tab (or carriage
+  return) inside a name, or inside a CXSMILES block, is written as a space,
+  as the `csv` and `tsv` formats and `sdf to-table` write names. Where the
+  exact text matters, `row` finds it: it is the zero-based number of the
+  line in the input (not counting the line `--skip-header` skips), whose
+  text after the SMILES is the name; a row without a name has its one-based
+  line number as `name`.
 - `.valid.npy` or `.valid.bin`: the validity mask, one byte per row (1 for a
   valid row; `.npy` has dtype bool).
 
 `--names FILE` writes the column names one per line. `--skip-header` ignores
 the first line of the input.
+
+The output, the `--names` file and the sidecars are checked before any of
+them is created: the command stops if one of them is the input file (the
+same path or another name of the file, such as a link), or if two of them
+are the same file, as `-o x.npy --names x.json` would be.
 
 Library: `zchem.featurize.Spec.parse`, `Featurizer.create` and
 `Featurizer.compute(allocator, mol, row)` (one `f64` row; the caller
