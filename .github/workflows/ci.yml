@@ -30,9 +30,18 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+      # scripts/check_cli.py (test-cli) needs python3 on PATH.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: zig fmt --check src pg/src build.zig
-      # Unit tests and the command line tool's own tests (scripts/check_cli.py).
+      # Unit tests of the library and of the command line tool's Zig code
+      # (src/main.zig, src/cli_*.zig).
       - run: zig build test --summary all
+      # The debug binary run by scripts/check_cli.py: exit statuses, messages
+      # and files (an output that is an input, closed standard output, broken
+      # pipes, unreadable inputs). A separate step: `test` does not run it.
+      - run: zig build test-cli
       - run: zig build test-c
       - run: zig build -Doptimize=ReleaseSafe
 
