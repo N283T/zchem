@@ -197,7 +197,17 @@ worker loads its own copy of `zchem.wasm`: `wasm` is anything `init()`
 takes, and without it the worker looks where `init()` does. A `URL` is sent
 as its text, bytes (an `ArrayBuffer`, a typed array, a Node `Buffer`) are
 copied once, so the buffer you passed stays usable, for a second worker
-too, and a `Response` is read on the calling thread. `worker.js`
+too, and a `Response` is read on the calling thread.
+
+A worker that has stopped answers nothing, so the client settles every call
+itself. `worker.terminate()`, an uncaught error in the worker, an answer
+that cannot be read and, in Node, the end of the thread for any reason
+(`process.exit()` in a task included) close the client: the calls still
+waiting are rejected with a `ZchemError` that says which it was, every later
+call is rejected at once ("the worker is closed: ..."), and `worker.closed`
+is true. `terminate()` may be called any number of times. A browser does
+not tell a page that a worker closed itself (`self.close()`), so calls to
+such a worker stay pending there; `worker.js` never does that. `worker.js`
 is a module worker (`new Worker(url, { type: "module" })`) in browsers and a
 `worker_threads` worker in Node 22, which is how `test.mjs` runs it. Serve
 `zchem.js`, `worker.js`, `zchem-worker.js` and `zchem.wasm` from one origin.

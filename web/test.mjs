@@ -1302,6 +1302,76 @@ await test("ZchemWorker.create takes every source init() takes", async () => {
   await assert.rejects(ZchemWorker.create({ wasm: new Uint8Array([1, 2, 3]) }), /cannot load zchem\.wasm/);
 });
 
+await test("ZchemWorker settles every call when the worker stops", async () => {
+  const { ZchemWorker } = await import("./zchem-worker.js");
+  const wasm = new URL(`file://${path.resolve(wasmPath)}`);
+  // A call that neither resolves nor rejects fails the test instead of hanging it.
+  const settled = (promise, label) => {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label}: still pending after 10 s`)), 10000);
+    });
+    return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+  };
+  // Workers that speak the protocol of worker.js and stop in some way.
+  const script = (body) => new URL(`data:text/javascript,${encodeURIComponent(`import { parentPort } from "node:worker_threads";\nparentPort.on("message", ({ id, op }) => {\n${body}\n});`)}`);
+  const answersInit = 'if (op === "init") return parentPort.postMessage({ id, ok: true });';
+
+  // terminate(): waiting calls and later calls are rejected, a second terminate() is harmless.
+  {
+    const worker = await ZchemWorker.create({ wasm });
+    assert.equal(worker.closed, false);
+    const waiting = [worker.describe({ mol: "CCO" }), worker.call("nope")];
+    worker.terminate();
+    assert.equal(worker.closed, true);
+    for (const call of waiting) await assert.rejects(settled(call, "waiting call"), { name: "ZchemError", message: "the worker was terminated" });
+    await assert.rejects(settled(worker.describe({ mol: "CCO" }), "call after terminate"), { name: "ZchemError", message: /the worker is closed: the worker was terminated/ });
+    worker.terminate();
+    worker.terminate();
+    await assert.rejects(settled(worker.call("describe", { mol: "C" }), "call after three terminates"), /the worker is closed/);
+  }
+
+  // A worker that exits on its own: with calls waiting, and before the next call.
+  {
+    const worker = await ZchemWorker.create({ worker: script(`${answersInit}\nif (op === "quit") process.exit(3);`) });
+    const waiting = [worker.call("wait"), worker.call("wait"), worker.call("quit")];
+    for (const call of waiting) await assert.rejects(settled(call, "call at exit"), { name: "ZchemError", message: "the worker exited (code 3)" });
+    assert.equal(worker.closed, true);
+    await assert.rejects(settled(worker.call("wait"), "call after exit"), /the worker is closed: the worker exited \(code 3\)/);
+    worker.terminate();
+  }
+  {
+    const worker = await ZchemWorker.create({ worker: script(`${answersInit}\nparentPort.postMessage({ id, ok: true, result: op });\nif (op === "quit") parentPort.close();`) });
+    assert.equal(await worker.call("quit"), "quit");
+    await new Promise((resolve) => setTimeout(resolve, 200)); // nothing waits while the thread ends
+    assert.equal(worker.closed, true);
+    await assert.rejects(settled(worker.call("wait"), "call after a quiet exit"), /the worker is closed: the worker exited \(code 0\)/);
+  }
+
+  // A worker that throws outside a task.
+  {
+    const worker = await ZchemWorker.create({ worker: script(`${answersInit}\nif (op === "boom") throw new Error("boom");`) });
+    const waiting = [worker.call("wait"), worker.call("boom")];
+    for (const call of waiting) await assert.rejects(settled(call, "call at a crash"), { name: "ZchemError", message: "the worker failed: boom" });
+    await assert.rejects(settled(worker.call("wait"), "call after a crash"), /the worker is closed: the worker failed: boom/);
+  }
+
+  // A worker that stops while it loads, and one that cannot start.
+  await assert.rejects(settled(ZchemWorker.create({ worker: script("process.exit(5);") }), "exit during init"), /the worker exited \(code 5\)/);
+  await assert.rejects(settled(ZchemWorker.create({ worker: new URL("./no-such-worker.js", import.meta.url) }), "missing worker.js"), /no-such-worker/);
+
+  // An argument that cannot be sent rejects that call only; a result that cannot be sent is an error answer.
+  {
+    const worker = await ZchemWorker.create({ wasm });
+    try {
+      await assert.rejects(settled(worker.call("describe", { mol: () => {} }), "uncloneable argument"), /could not be cloned/);
+      assert.equal((await settled(worker.describe({ mol: "OCC" }), "call after a refused one")).smiles, "CCO");
+    } finally {
+      worker.terminate();
+    }
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Memory.
 

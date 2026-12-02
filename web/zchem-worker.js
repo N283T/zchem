@@ -13,22 +13,68 @@ import { ZchemError } from "./zchem.js";
 
 const isNode = typeof process !== "undefined" && process.versions != null && process.versions.node != null;
 
+function closedError(message, cause) {
+  const err = new ZchemError(message);
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/**
+ * The two kinds of worker behind one interface. `listen(onMessage,
+ * onClosed)` reports every answer and, once, the reason (a `ZchemError`)
+ * the worker will give no more of them; it returns a function that removes
+ * the listeners.
+ */
 async function startWorker(url) {
   if (isNode) {
     const { Worker } = await import("node:worker_threads");
     const worker = new Worker(url);
     return {
       post: (message, transfer) => worker.postMessage(message, transfer),
-      onMessage: (callback) => worker.on("message", callback),
-      onError: (callback) => worker.on("error", callback),
-      terminate: () => worker.terminate(),
+      listen(onMessage, onClosed) {
+        // An uncaught exception in the worker: Node stops the thread.
+        const onError = (err) => onClosed(closedError(`the worker failed: ${(err && err.message) || err}`, err));
+        // An answer that could not be read: the call it was for would wait forever.
+        const onMessageError = (err) => onClosed(closedError(`an answer of the worker could not be read: ${(err && err.message) || err}`, err));
+        // The thread is gone, whatever ended it (process.exit() in the worker included).
+        const onExit = (code) => onClosed(closedError(`the worker exited (code ${code})`));
+        worker.on("message", onMessage);
+        worker.on("error", onError);
+        worker.on("messageerror", onMessageError);
+        worker.on("exit", onExit);
+        return () => {
+          worker.off("message", onMessage);
+          worker.off("messageerror", onMessageError);
+          worker.off("exit", onExit);
+          // An "error" event nobody listens for is thrown in this thread:
+          // one that is still on its way must find a listener.
+          worker.off("error", onError);
+          worker.on("error", () => {});
+        };
+      },
+      terminate: () => {
+        worker.terminate().catch(() => {});
+      },
     };
   }
   const worker = new Worker(url, { type: "module" });
   return {
     post: (message, transfer) => worker.postMessage(message, transfer),
-    onMessage: (callback) => worker.addEventListener("message", (event) => callback(event.data)),
-    onError: (callback) => worker.addEventListener("error", (event) => callback(new Error(event.message))),
+    listen(onMessage, onClosed) {
+      const message = (event) => onMessage(event.data);
+      // worker.js could not be loaded, or threw outside a task. A browser
+      // keeps such a worker, but the call the error belongs to is unknown.
+      const error = (event) => onClosed(closedError(`the worker failed: ${event.message || "worker.js could not be loaded or run"}`, event.error ?? undefined));
+      const messageError = () => onClosed(closedError("an answer of the worker could not be read"));
+      worker.addEventListener("message", message);
+      worker.addEventListener("error", error);
+      worker.addEventListener("messageerror", messageError);
+      return () => {
+        worker.removeEventListener("message", message);
+        worker.removeEventListener("error", error);
+        worker.removeEventListener("messageerror", messageError);
+      };
+    },
     terminate: () => worker.terminate(),
   };
 }
@@ -66,20 +112,42 @@ export class ZchemWorker {
   #worker;
   #pending = new Map();
   #next = 1;
+  #closed = null; // why the worker takes no more calls (a ZchemError), once it does not
+  #unlisten;
 
   constructor(worker) {
     this.#worker = worker;
-    worker.onMessage((message) => {
-      const entry = this.#pending.get(message.id);
-      if (!entry) return;
-      this.#pending.delete(message.id);
-      if (message.ok) entry.resolve(message.result);
-      else entry.reject(new ZchemError(message.error));
-    });
-    worker.onError((err) => {
-      for (const entry of this.#pending.values()) entry.reject(err);
-      this.#pending.clear();
-    });
+    this.#unlisten = worker.listen(
+      (message) => {
+        const entry = message ? this.#pending.get(message.id) : undefined;
+        if (!entry) return;
+        this.#pending.delete(message.id);
+        if (message.ok) entry.resolve(message.result);
+        else entry.reject(new ZchemError(message.error));
+      },
+      (reason) => this.#close(reason),
+    );
+  }
+
+  /**
+   * The one way out, for `terminate()`, a worker that failed and one that
+   * exited: no more calls, the thread stopped, the listeners removed and
+   * every call still waiting rejected with `reason`. Only the first reason
+   * counts.
+   */
+  #close(reason) {
+    if (this.#closed) return;
+    this.#closed = reason;
+    this.#unlisten();
+    this.#worker.terminate();
+    const waiting = [...this.#pending.values()];
+    this.#pending.clear();
+    for (const entry of waiting) entry.reject(reason);
+  }
+
+  /** True once the worker was terminated, failed or exited: every call is rejected from then on. */
+  get closed() {
+    return this.#closed !== null;
   }
 
   /**
@@ -104,13 +172,21 @@ export class ZchemWorker {
     return started;
   }
 
-  /** Runs the task `op` of worker.js with `args`; resolves with its result. */
+  /**
+   * Runs the task `op` of worker.js with `args`; resolves with its result.
+   * Rejects with a `ZchemError` when the task fails, when the worker stops
+   * before it answers, and at once when the worker is already closed.
+   */
   call(op, ...args) {
     return this.#send(op, args);
   }
 
   #send(op, args, transfer = []) {
     return new Promise((resolve, reject) => {
+      if (this.#closed) {
+        reject(closedError(`the worker is closed: ${this.#closed.message}`, this.#closed));
+        return;
+      }
       const id = this.#next++;
       this.#pending.set(id, { resolve, reject });
       try {
@@ -173,10 +249,11 @@ export class ZchemWorker {
     return this.call("describe", options);
   }
 
-  /** Stops the worker; calls still waiting for an answer are rejected. */
+  /**
+   * Stops the worker. Calls still waiting for an answer are rejected, and so
+   * is every later call, with a `ZchemError`. Calling it again does nothing.
+   */
   terminate() {
-    this.#worker.terminate();
-    for (const entry of this.#pending.values()) entry.reject(new ZchemError("the worker was terminated"));
-    this.#pending.clear();
+    this.#close(new ZchemError("the worker was terminated"));
   }
 }
