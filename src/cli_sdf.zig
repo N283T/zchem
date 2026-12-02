@@ -28,7 +28,7 @@ pub const usage_text =
     \\every field of the file, in order of first appearance; --fields A,B
     \\chooses and orders them). Tabs and line breaks in values become single
     \\spaces. Records that cannot be read are reported on standard error and
-    \\written with an empty SMILES (exit status 2).
+    \\written as a row of empty cells, one per column (exit status 2).
     \\
     \\from-table reads a table with a header line (tab-separated) and writes an
     \\SD file: the molecule from the SMILES column, the other columns as data
@@ -155,6 +155,13 @@ fn cleanCell(out: *Io.Writer, text: []const u8) !void {
     }
 }
 
+/// The row of a record that could not be read: every cell empty, as many
+/// cells as the header has (`smiles`, `name` and `fields` field columns).
+fn writeEmptyRow(out: *Io.Writer, fields_len: usize) !void {
+    try out.splatByteAll('\t', fields_len + 1);
+    try out.writeByte('\n');
+}
+
 fn toTable(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const gpa = init.gpa;
     var io_args: InOut = .{};
@@ -220,8 +227,7 @@ fn toTable(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             else => {
                 failures += 1;
                 try a.stderr.print("zchem sdf: record {d} (line {d}): {t}\n", .{ reader.record_no, reader.record_line, err });
-                try out.writeAll("\t");
-                try out.writeByte('\n');
+                try writeEmptyRow(out, columns.items.len);
                 continue;
             },
         } orelse break;
@@ -411,6 +417,15 @@ fn splitFile(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     if (output) |o| try o.close();
     try a.stderr.print("zchem sdf: {d} records in {d} files\n", .{ records + @intFromBool(open_record), files });
     return 0;
+}
+
+test "the row of a failed record has a cell for every column" {
+    var buffer: [16]u8 = undefined;
+    var out: Io.Writer = .fixed(&buffer);
+    // smiles, name and two fields: four cells, three tabs.
+    try writeEmptyRow(&out, 2);
+    try writeEmptyRow(&out, 0);
+    try std.testing.expectEqualStrings("\t\t\t\n\t\n", out.buffered());
 }
 
 test "data lines are not delimiters or headers" {

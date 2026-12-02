@@ -225,6 +225,25 @@ def checks(zchem: Path) -> None:
     expect(
         "sdf fields with two inputs", run(zchem, ["sdf", "fields", "in.sdf", "in.sdf"]), 1, "more than one input file"
     )
+    # sdf to-table: the row of a record that cannot be read has the header's
+    # columns, with the fields named and with the fields found in the file.
+    Path("table.tsv").write_text("smiles\tname\tID\tNOTE\nCCO\tethanol\t$$$$100\tplain\n")
+    made = run(zchem, ["sdf", "from-table", "--smiles-column", "smiles", "--name-column", "name", "table.tsv"])
+    Path("bad.sdf").write_text("bad\n$$$$\n" + made.stdout)
+    for options in (["--fields", "ID,NOTE"], [], ["--fields", "ID,NOTE", "--no-header"]):
+        result = run(zchem, ["sdf", "to-table", *options, "bad.sdf"])
+        rows = result.stdout.splitlines()
+        name = " ".join(["sdf to-table", *options])
+        expect(name + " reports the bad record", result, 2, "record 1 (line 1)")
+        check(
+            name + " writes four cells in every row",
+            len(rows) == (2 if "--no-header" in options else 3) and all(row.count("\t") == 3 for row in rows),
+            result.stdout,
+        )
+        # A value that begins with $$$$ is not the end of its record.
+        check(name + " keeps the value $$$$100", rows[-1:] == ["CCO\tethanol\t$$$$100\tplain"], result.stdout)
+    result = run(zchem, ["sdf", "fields", "bad.sdf"])
+    check("sdf fields counts two records", result.stdout == "ID\t1\nNOTE\t1\nrecords\t2\n", result.stdout)
     result = run(zchem, ["dataset", "dedupe", "in.smi"])
     expect("dataset dedupe summary", result, 0, "zchem dataset dedupe:")
 
