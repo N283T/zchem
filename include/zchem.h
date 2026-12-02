@@ -369,6 +369,10 @@ typedef enum zchem_fingerprint_type {
 /* Bytes a fingerprint of this type and size takes: (n_bits + 7) / 8, or 21
  * for MACCS keys. 0 if n_bits is not acceptable. */
 size_t zchem_fingerprint_bytes(zchem_fingerprint_type type, uint32_t n_bits);
+/* Bits a fingerprint of this type and size has: n_bits, or 167 for MACCS
+ * keys. 0 if n_bits is not acceptable. The bits from there to the end of
+ * the last byte are padding: always 0, and not part of the fingerprint. */
+uint32_t zchem_fingerprint_bits(zchem_fingerprint_type type, uint32_t n_bits);
 /* Writes the fingerprint into out, zchem_fingerprint_bytes(type, n_bits)
  * bytes: bit i is bit i % 8 of byte i / 8. 0 on success. Atom-pair and
  * torsion fingerprints are folded with count simulation (four bits per
@@ -380,6 +384,10 @@ int zchem_mol_fingerprint(zchem_mol *mol, int type, uint32_t param,
  * n_bits bits: a molecule lacking one of them cannot match. 0 on success. */
 int zchem_query_screen(const zchem_query *query, uint32_t n_bits, uint8_t *out);
 
+/* The next three compare two fingerprints of len bytes each. They must have
+ * the same number of bits (zchem_fingerprint_bits), which the caller checks:
+ * fingerprints of 7 and 8 bits are both one byte long and still not
+ * comparable. */
 double zchem_tanimoto(const uint8_t *a, const uint8_t *b, size_t len);
 double zchem_dice(const uint8_t *a, const uint8_t *b, size_t len);
 /* 1 if every bit of sub is set in super. */
@@ -645,8 +653,8 @@ char *zchem_mol_mmpa(zchem_mol *mol, uint32_t min_cuts, uint32_t max_cuts, uint3
 /* --- picking and clustering ------------------------------------------------ */
 
 /* Fingerprints for the next two functions are n of them stored one after the
- * other, each bytes long (as zchem_mol_fingerprint writes them); the distance
- * is 1 - Tanimoto. */
+ * other, each bytes long (as zchem_mol_fingerprint writes them) and all of
+ * the same number of bits; the distance is 1 - Tanimoto. */
 /* MaxMin picking (RDKit's MaxMinPicker): n_pick indices into out, the first
  * from a Mersenne Twister seeded with seed, each next the one farthest from
  * the picks so far. Returns n_pick (0 for an n_pick of 0), or -1. */

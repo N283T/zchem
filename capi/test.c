@@ -156,6 +156,18 @@ static void test_fingerprints(void) {
     zchem_mol *aspirin = mol("CC(=O)Oc1ccccc1C(=O)O"), *salicylic = mol("OC(=O)c1ccccc1O");
     size_t len = zchem_fingerprint_bytes(ZCHEM_FP_MORGAN, 2048);
     CHECK(len == 256 && zchem_fingerprint_bytes(ZCHEM_FP_MACCS, 0) == 21 && zchem_fingerprint_bytes(ZCHEM_FP_MORGAN, 0) == 0);
+    /* The number of bits is not the number of bytes times 8. */
+    CHECK(zchem_fingerprint_bits(ZCHEM_FP_MORGAN, 2048) == 2048 && zchem_fingerprint_bits(ZCHEM_FP_MACCS, 0) == 167);
+    CHECK(zchem_fingerprint_bits(ZCHEM_FP_MACCS, 2048) == 167 && zchem_fingerprint_bits(ZCHEM_FP_MORGAN, 0) == 0);
+    CHECK(zchem_fingerprint_bits(ZCHEM_FP_MORGAN, 7) == 7 && zchem_fingerprint_bytes(ZCHEM_FP_MORGAN, 7) == 1);
+    CHECK(zchem_fingerprint_bits(ZCHEM_FP_MORGAN, 1u << 25) == 0 && zchem_fingerprint_bits((zchem_fingerprint_type)99, 64) == 0);
+    {
+        /* Padding bits stay 0: 7 bits never set bit 7, MACCS keys never bit 167. */
+        uint8_t small = 0xff, maccs[21];
+        memset(maccs, 0xff, sizeof maccs);
+        CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_MORGAN, 2, 7, &small) == 0 && (small & 0x80) == 0 && small != 0);
+        CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_MACCS, 0, 0, maccs) == 0 && (maccs[20] & 0x80) == 0);
+    }
     uint8_t a[256], b[256];
     CHECK(zchem_mol_fingerprint(aspirin, ZCHEM_FP_MORGAN, 2, 2048, a) == 0);
     CHECK(zchem_mol_fingerprint(salicylic, ZCHEM_FP_MORGAN, 2, 2048, b) == 0);

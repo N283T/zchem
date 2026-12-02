@@ -1,10 +1,11 @@
 import math
 import pickle
+from collections.abc import Hashable
 
 import pytest
 
 import zchem
-from zchem import Descriptor, FingerprintType, Mol, Query, Reaction, ZchemError
+from zchem import Descriptor, Fingerprint, FingerprintType, Mol, Query, Reaction, ZchemError
 
 ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O"
 
@@ -41,10 +42,38 @@ def test_atoms_and_bonds() -> None:
     assert {b.order for b in mol.bonds()} == {zchem.BondOrder.SINGLE, zchem.BondOrder.AROMATIC}
 
 
-def test_equality_and_hash() -> None:
+def test_equality() -> None:
     assert Mol.from_smiles("OCC") == Mol.from_smiles("CCO")
     assert Mol.from_smiles("OCC") != Mol.from_smiles("CCN")
-    assert len({Mol.from_smiles(s) for s in ["OCC", "CCO", "C(O)C", "CCN"]}) == 2
+    assert Mol.from_smiles("CCO") != "CCO"
+
+
+def test_mol_is_not_hashable() -> None:
+    # A molecule changes in place, so it must not be a dictionary key (issue 170).
+    mol = Mol.from_smiles("[13CH4]")
+    assert Mol.__hash__ is None and not isinstance(mol, Hashable)
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(mol)
+    with pytest.raises(TypeError, match="unhashable"):
+        dict.fromkeys([mol], "value")
+    with pytest.raises(TypeError, match="unhashable"):
+        set().add(mol)
+    # The text equality is defined on is the key.
+    mols = [Mol.from_smiles(s) for s in ["OCC", "CCO", "C(O)C", "CCN"]]
+    assert len({m.to_smiles(cx=True) for m in mols}) == 2
+    table = {mol.to_smiles(cx=True): "value"}
+    mol.remove_isotopes()
+    assert mol.to_smiles(cx=True) not in table and mol == Mol.from_smiles("C")
+    for a in mols:
+        for b in mols:
+            assert (a == b) == (a.to_smiles(cx=True) == b.to_smiles(cx=True))
+    # Enhanced stereo groups are part of equality and of the key.
+    racemic, either = Mol.from_smiles("C[C@H](N)O |&1:1|"), Mol.from_smiles("C[C@H](N)O |o1:1|")
+    assert racemic != either and racemic.to_smiles(cx=True) != either.to_smiles(cx=True)
+    stereo = Mol.from_smiles("C[C@H](N)O")
+    key = stereo.to_smiles(cx=True)
+    stereo.remove_stereo()
+    assert stereo.to_smiles(cx=True) != key
 
 
 def test_binary_and_pickle() -> None:
@@ -110,7 +139,7 @@ def test_fingerprints() -> None:
     assert a.tanimoto(b) == pytest.approx(0.4483, abs=1e-4)
     assert a.dice(b) == pytest.approx(0.6190, abs=1e-4)
     assert a.tanimoto(a) == 1.0
-    assert len(aspirin.fingerprint(FingerprintType.MACCS)) == 168
+    assert len(aspirin.fingerprint(FingerprintType.MACCS)) == 167
     assert len(aspirin.fingerprint(radius=3, n_bits=512)) == 512
     assert bytes.fromhex(a.hex()) == a.data
     with pytest.raises(ValueError):
@@ -344,6 +373,71 @@ def test_filter_catalogs() -> None:
     assert rhodanine.filter_matches(zchem.FilterSet.ALL) != []
     assert rhodanine.filter_matches(zchem.FilterSet(0)) == []
     assert zchem.FilterSet.PAINS == zchem.FilterSet.PAINS_A | zchem.FilterSet.PAINS_B | zchem.FilterSet.PAINS_C
+
+
+def test_fingerprint_bit_counts() -> None:
+    # The number of bits, not of bytes, is the size of a fingerprint (issue 171).
+    mol = Mol.from_smiles("CCO")
+    seven, eight = mol.fingerprint(n_bits=7), mol.fingerprint(n_bits=8)
+    assert (len(seven), seven.n_bits, len(seven.data)) == (7, 7, 1)
+    assert (len(eight), eight.n_bits, len(eight.data)) == (8, 8, 1)
+    assert seven != eight
+    for a, b in [(seven, eight), (eight, seven)]:
+        for compare in (a.tanimoto, a.dice, a.is_subset_of):
+            with pytest.raises(ValueError, match=f"different sizes \\({len(a)} and {len(b)} bits\\)"):
+                compare(b)
+    assert seven.tanimoto(seven) == 1.0 and seven.is_subset_of(seven)
+    with pytest.raises(ValueError, match="7 bits, and 8 at index 1"):
+        zchem.max_min_pick([seven, eight], 1)
+    with pytest.raises(ValueError, match="8 bits, and 7 at index 2"):
+        zchem.butina_cluster([eight, eight, seven], 0.5)
+    assert [sorted(c) for c in zchem.butina_cluster([seven, seven], 0.5)] == [[0, 1]]
+
+    # Padding bits are not bits: no index reaches them and none is ever set.
+    assert list(seven) == [seven[i] for i in range(7)] and len(list(seven)) == 7
+    assert seven.on_bits() == [i for i in range(7) if seven[i]] and len(seven.on_bits()) == seven.popcount() > 0
+    assert seven[-1] == seven[6] and seven[-7] == seven[0]
+    for index in (7, 8, -8, 100):
+        with pytest.raises(IndexError):
+            seven[index]
+    with pytest.raises(TypeError):
+        seven[1.0]  # ty: ignore[invalid-argument-type]
+    assert seven.data[0] & 0x80 == 0
+
+    keys = mol.fingerprint(FingerprintType.MACCS)
+    assert (len(keys), len(keys.data), len(list(keys))) == (167, 21, 167)
+    assert keys.data[20] & 0x80 == 0 and max(keys.on_bits()) < 167
+    with pytest.raises(IndexError):
+        keys[167]
+    with pytest.raises(ValueError, match="167 and 168 bits"):
+        keys.tanimoto(mol.fingerprint(n_bits=168))
+    assert mol.fingerprint(FingerprintType.MACCS, n_bits=64) == keys  # n_bits is not used
+
+    for kind in FingerprintType:
+        for n_bits in (61, 64, 2048):
+            fp = mol.fingerprint(kind, n_bits=n_bits)
+            expected = 167 if kind == FingerprintType.MACCS else n_bits
+            assert len(fp) == expected and len(fp.data) == (expected + 7) // 8
+            assert all(i < expected for i in fp.on_bits()) and len(fp.on_bits()) == fp.popcount()
+    assert len(Query.from_smarts("CO").screen(n_bits=61)) == 61
+    with pytest.raises(ValueError, match="61 and 64 bits"):
+        Query.from_smarts("CO").screen(n_bits=61).is_subset_of(mol.fingerprint(FingerprintType.PATTERN, n_bits=64))
+
+    # A fingerprint built by hand follows the same rules.
+    assert Fingerprint(seven.data, 7) == seven and Fingerprint(bytes.fromhex(seven.hex()), 7).tanimoto(seven) == 1.0
+    assert len(Fingerprint(b"\x01\x02")) == 16 and Fingerprint(b"") == Fingerprint(b"", 0)
+    with pytest.raises(ValueError, match="different sizes"):
+        Fingerprint(seven.data).tanimoto(seven)
+    with pytest.raises(ValueError, match="bits past the 7"):
+        Fingerprint(b"\x80", 7)
+    with pytest.raises(ValueError, match="7 bits take 1 bytes, not 2"):
+        Fingerprint(b"\x00\x00", 7)
+    with pytest.raises(ValueError, match="9 bits take 2 bytes, not 1"):
+        Fingerprint(b"\x00", 9)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        Fingerprint(b"", -2)
+    assert pickle.loads(pickle.dumps(keys)) == keys and len(pickle.loads(pickle.dumps(keys))) == 167
+    assert len({seven, Fingerprint(seven.data, 7), eight}) == 2
 
 
 def test_picking_and_clustering() -> None:
