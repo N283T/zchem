@@ -239,7 +239,7 @@ fn addPgExtension(
     // The first version and the scripts that bring it up to the current one:
     // `CREATE EXTENSION` runs them in turn, `ALTER EXTENSION zchem UPDATE`
     // the ones an installation lacks.
-    for ([_][]const u8{ "zchem--0.1.sql", "zchem--0.1--0.2.sql" }) |name| {
+    for ([_][]const u8{ "zchem--0.1.sql", "zchem--0.1--0.2.sql", "zchem--0.2--0.3.sql" }) |name| {
         step.dependOn(&b.addInstallFileWithDir(b.path(b.fmt("pg/sql/{s}", .{name})), .{ .custom = "pg/share/extension" }, name).step);
     }
 }

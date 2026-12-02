@@ -42,7 +42,7 @@ Keep `ReleaseSafe`: a failed safety check then ends the one session with a
 
 ### Versions
 
-`CREATE EXTENSION zchem` installs the current version (0.2). A database
+`CREATE EXTENSION zchem` installs the current version (0.3). A database
 that has an earlier one keeps it, with the functions it had, until
 
 ```sql
@@ -51,8 +51,9 @@ ALTER EXTENSION zchem UPDATE;
 
 which adds what later versions added (0.2: `mol_brics`,
 `mol_filter_matches`, `mol_molhash`, `mol_stereoisomers`,
-`mol_scaffold_tree`, `mol_sascore`). Stored molecules and indexes are not
-touched. The scripts are `sql/zchem--0.1.sql`, the first version, and one
+`mol_scaffold_tree`, `mol_sascore`; 0.3: the `tfp` type with its functions,
+operators and index classes). Stored molecules, fingerprints and indexes are
+not touched. The scripts are `sql/zchem--0.1.sql`, the first version, and one
 `sql/zchem--OLD--NEW.sql` per later version; `test/sql/upgrade.sql` runs
 the update.
 
@@ -63,6 +64,7 @@ the update.
 | `mol` | SMILES or CXSMILES in, canonical SMILES out (with the enhanced stereo groups, if any) | zchem's binary form after perception (`src/serialize.zig`) |
 | `qmol` | SMARTS | the SMARTS text |
 | `bfp` | hexadecimal, FPS byte order | the bytes; casts to and from `bytea` |
+| `tfp` | `morgan(2,2048):` and the bytes in hexadecimal | a header (kind, parameter, number of bits) and the bytes; casts to `bfp` |
 
 A `mol` is parsed and sanitized once, when it is stored. The cast from text
 and `mol_from_smiles` raise an error on invalid input, `try_mol_from_smiles`
@@ -156,6 +158,7 @@ seconds (Apple M-series, two parallel workers).
 | `bfp % bfp` | Tanimoto similarity at least `zchem.tanimoto_threshold` (0.5) |
 | `bfp # bfp` | Dice similarity at least `zchem.dice_threshold` (0.5) |
 | `bfp <%> bfp`, `bfp <#> bfp` | Tanimoto and Dice distance, for `ORDER BY ... LIMIT` |
+| `tfp % tfp`, `tfp # tfp`, `tfp <%> tfp`, `tfp <#> tfp` | the same for typed fingerprints; an error when the two differ in kind, parameter or size |
 
 A molecule on the right of `@>` is matched the way RDKit matches a molecule
 used as a pattern. Stereochemistry of the pattern counts only with
@@ -219,6 +222,58 @@ used as a pattern. Stereochemistry of the pattern counts only with
   `bfp_popcount`, `tanimoto_sml`, `dice_sml`, `tanimoto_dist`, `dice_dist`
 - `zchem_version()`
 
+### Fingerprint sizes
+
+A `bfp` holds the bytes of a fingerprint and nothing else: neither which
+kind it is nor how many bits it has. `bfp_size` is the stored size, a
+multiple of 8. The sizes the hashed fingerprints accept are multiples of 8,
+so only `maccs_fp` differs: its 167 keys take 21 bytes and `bfp_size` says
+168, as `bfp_size` of RDKit's cartridge does (the C and Python interfaces,
+which keep the count, say 167). Bit 167 is never set, so no count and no
+similarity changes.
+
+The similarity functions, the operators and the GiST index refuse
+fingerprints of different stored sizes. That is a check of lengths, not of
+kinds: `maccs_fp` and a 168-bit `morganbv_fp` are compared without an
+error, as `morganbv_fp` and `pattern_fp` of 2048 bits are, and the number
+means nothing. Keep one kind and one size per column, or use `tfp`.
+
+### Typed fingerprints
+
+A `tfp` is a fingerprint that says what it is: the kind (`morgan`,
+`featmorgan`, `rdkit`, `pattern`, `maccs`, `atompair`, `torsion`), the
+radius or the longest path for the kinds that have one, and the number of
+bits, in 8 bytes before the bits.
+
+| `tfp` | `bfp` with the same bits |
+| --- | --- |
+| `morgan_tfp(mol, radius, nbits)` | `morganbv_fp` |
+| `featmorgan_tfp(mol, radius, nbits)` | `featmorganbv_fp` |
+| `rdkit_tfp(mol, max_path, nbits)` | `rdkit_fp` |
+| `pattern_tfp(mol, nbits)` | `pattern_fp` |
+| `atompair_tfp(mol, nbits)` | `atompairbv_fp` |
+| `torsion_tfp(mol, nbits)` | `torsionbv_fp` |
+| `maccs_tfp(mol)` | `maccs_fp` |
+
+- `tfp_size` (167 for MACCS keys), `tfp_kind`, `tfp_param` (NULL for a
+  kind without a parameter), `tfp_popcount`
+- `tanimoto_sml`, `dice_sml`, `tanimoto_dist`, `dice_dist` and the
+  operators `%`, `#`, `<%>`, `<#>`: as for `bfp`, and an error when the two
+  fingerprints differ in kind, parameter or size
+  (`fingerprints differ (maccs(167) and morgan(2,168))`)
+- `=`, ordering and hashing compare the header first, then the bits:
+  fingerprints of one kind, parameter and size sort together (the order
+  between two headers is that of their bytes, not of the numbers)
+- `fp::bfp` gives the bytes alone. `tfp_from_bfp(bfp, kind, param)` names a
+  `bfp` a table already has, without computing it again:
+  `tfp_from_bfp(fp, 'morgan', 2)`, `tfp_from_bfp(fp, 'maccs')`. Nothing can
+  check that the name is true
+- The text form is the call and the bytes in hexadecimal
+  (`pattern(16):ff01`, `morgan(2,2048):...`); input that contradicts itself
+  (bytes that do not fit the number of bits, bits set beyond it, MACCS keys
+  of another size) is refused, and so is a radius, a longest path or a
+  number of bits that the functions above do not accept
+
 ## Indexes
 
 - `USING gist (mol_column)` serves `@>`, `<@` and `=` between molecules.
@@ -230,6 +285,9 @@ used as a pattern. Stereochemistry of the pattern counts only with
   checked against every row.
 - `USING gist (bfp_column)` serves `%`, `#` and nearest-neighbour ordering
   by `<%>` and `<#>`. All fingerprints in one index must have the same size.
+- `USING gist (tfp_column)` serves the same for typed fingerprints. All
+  fingerprints in one index must have the same kind, parameter and size,
+  and so must what it is searched for.
 - `mol` also has btree and hash operator classes (primary keys, unique
   indexes, `DISTINCT`, hash joins).
 

@@ -154,6 +154,19 @@ SELECT round(tanimoto_sml(a, b)::numeric, 4) AS tanimoto, round(dice_sml(a, b)::
        round((a <%> b)::numeric, 4) AS tanimoto_dist, a % b AS similar, tanimoto_sml(a, a) AS self
 FROM (SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) AS a, morganbv_fp('OC(=O)c1ccccc1O'::mol) AS b);
 SELECT tanimoto_sml('ff'::bfp, 'ffff'::bfp);
+-- A bfp is its bytes: the 167 MACCS keys are stored in 21, bfp_size says
+-- 168 (as RDKit's cartridge does) and the last bit is never set.
+SELECT bfp_size(maccs_fp(m)) AS maccs_size, octet_length(maccs_fp(m)::bytea) AS bytes,
+       get_bit(maccs_fp(m)::bytea, 167) AS pad_bit
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+SELECT tanimoto_sml(maccs_fp('CCO'::mol), morganbv_fp('CCO'::mol, 2, 160));
+SELECT maccs_fp('CCO'::mol) % morganbv_fp('CCO'::mol, 2, 176);
+-- The check is on the stored size, not on the kind of fingerprint: a
+-- 168-bit one is compared with MACCS keys, as fingerprints of two kinds
+-- and one size are (README, "Fingerprint sizes").
+SELECT tanimoto_sml(maccs_fp(m), morganbv_fp(m, 2, 168)) IS NOT NULL AS maccs_and_168_bits,
+       tanimoto_sml(pattern_fp(m), morganbv_fp(m)) IS NOT NULL AS two_kinds
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
 SET zchem.tanimoto_threshold = 0.3;
 SELECT morganbv_fp('CC(=O)Oc1ccccc1C(=O)O'::mol) % morganbv_fp('OC(=O)c1ccccc1O'::mol) AS similar_at_03;
 
@@ -192,3 +205,57 @@ SELECT mol_stereoisomers('CCO'::mol, 0);
 SELECT mol_scaffold_tree('c1ccc2[nH]ccc2c1CCc1ccccc1'::mol);
 SELECT count(*) FROM mol_scaffold_tree('CCO'::mol);
 SELECT round(mol_sascore('CC(=O)Oc1ccccc1C(=O)O'::mol)::numeric, 3) AS aspirin;
+
+-- tfp: fingerprints that carry their kind, parameter and number of bits.
+SELECT morgan_tfp('CCO'::mol, 2, 64), maccs_tfp('CCO'::mol), rdkit_tfp('CCO'::mol, 5, 32), pattern_tfp('CCO'::mol, 16);
+SELECT tfp_kind(f), tfp_param(f), tfp_size(f), tfp_popcount(f), octet_length(f::bfp::bytea) AS bytes
+FROM (VALUES (maccs_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol)), (morgan_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol)),
+             (featmorgan_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol, 3, 512)), (atompair_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol)),
+             (torsion_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol, 1024))) v(f);
+-- The bits are those of the bfp functions.
+SELECT morgan_tfp(m)::bfp = morganbv_fp(m) AS morgan, featmorgan_tfp(m, 1)::bfp = featmorganbv_fp(m, 1) AS featmorgan,
+       rdkit_tfp(m)::bfp = rdkit_fp(m) AS rdkit, pattern_tfp(m)::bfp = pattern_fp(m) AS pattern,
+       atompair_tfp(m)::bfp = atompairbv_fp(m) AS atompair, torsion_tfp(m)::bfp = torsionbv_fp(m) AS torsion,
+       maccs_tfp(m)::bfp = maccs_fp(m) AS maccs
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+SELECT round(tanimoto_sml(a, b)::numeric, 4) AS tanimoto, round(dice_sml(a, b)::numeric, 4) AS dice,
+       round((a <%> b)::numeric, 4) AS tanimoto_dist, round((a <#> b)::numeric, 4) AS dice_dist,
+       a % b AS similar, a # b AS dice_similar, tanimoto_sml(a, a) AS self
+FROM (SELECT morgan_tfp('CC(=O)Oc1ccccc1C(=O)O'::mol) AS a, morgan_tfp('OC(=O)c1ccccc1O'::mol) AS b);
+-- Another kind, parameter or size is an error, also where the bytes are as many.
+SELECT tanimoto_sml(maccs_tfp('CCO'::mol), morgan_tfp('CCO'::mol, 2, 168));
+SELECT tanimoto_sml(pattern_tfp('CCO'::mol), morgan_tfp('CCO'::mol));
+SELECT dice_sml(morgan_tfp('CCO'::mol, 2), morgan_tfp('CCO'::mol, 3));
+SELECT morgan_tfp('CCO'::mol, 2, 64) % morgan_tfp('CCO'::mol, 2, 128);
+SELECT morgan_tfp('CCO'::mol) <%> featmorgan_tfp('CCO'::mol);
+-- Text and binary forms.
+SELECT f::text::tfp = f AS text_round_trip FROM (SELECT maccs_tfp('CCO'::mol) AS f);
+CREATE TABLE tfp_binary (f tfp);
+INSERT INTO tfp_binary VALUES (maccs_tfp('CCO'::mol)), (morgan_tfp('CCO'::mol, 3, 64));
+SELECT current_setting('data_directory') || '/tfp_binary.copy' AS tfp_file \gset
+COPY tfp_binary TO :'tfp_file' (FORMAT binary);
+COPY tfp_binary FROM :'tfp_file' (FORMAT binary);
+SELECT f, count(*) FROM tfp_binary GROUP BY f ORDER BY f;
+SELECT 'pattern(16):ff01'::tfp, tfp_popcount('pattern(16):ff01'), 'morgan(2,8):0f'::tfp = 'morgan(2,8):0F'::tfp AS same;
+SELECT v, pg_input_is_valid(v, 'tfp') AS valid, (pg_input_error_info(v, 'tfp')).message
+FROM (VALUES ('maccs(167):' || repeat('00', 21)), ('maccs(168):' || repeat('00', 21)), ('maccs(167):' || repeat('00', 20) || '80'),
+             ('morgan(16):ffff'), ('pattern(2,16):ffff'), ('pattern(16):ff'), ('pattern(16):fffg'), ('pattern(16):fff'),
+             ('ecfp(2,16):ffff'), ('ffff'), ('morgan(2,0):'), ('morgan(2,99999999999):00'), ('morgan(70000,8):00'),
+             ('pattern(12):ff0f'), ('pattern(12):ff1f'), ('morgan(32,8):00'), ('morgan(33,8):00'), ('featmorgan(33,8):00'),
+             ('rdkit(16,8):00'), ('rdkit(0,8):00'), ('rdkit(17,8):00')) t(v);
+-- A stored bfp gets its name; MACCS keys their 167 bits.
+SELECT tfp_from_bfp(morganbv_fp(m), 'morgan', 2) = morgan_tfp(m) AS morgan, tfp_from_bfp(maccs_fp(m), 'maccs') = maccs_tfp(m) AS maccs,
+       tfp_size(tfp_from_bfp(maccs_fp(m), 'maccs')) AS maccs_size, tfp_from_bfp(NULL, 'maccs') IS NULL AS null_in
+FROM (SELECT 'CC(=O)Oc1ccccc1C(=O)O'::mol AS m);
+SELECT tfp_from_bfp(morganbv_fp('CCO'::mol), 'morgan');
+SELECT tfp_from_bfp(morganbv_fp('CCO'::mol), 'maccs');
+SELECT tfp_from_bfp(maccs_fp('CCO'::mol), 'maccs', 2);
+SELECT tfp_from_bfp(maccs_fp('CCO'::mol), 'ecfp');
+SELECT tfp_from_bfp(('\x' || repeat('00', 20) || '80')::bytea::bfp, 'maccs');
+-- Parameters are checked as for bfp.
+SELECT morgan_tfp('CCO'::mol, 2, 100);
+SELECT rdkit_tfp('CCO'::mol, 17);
+-- Equality, ordering and hashing see the header.
+SELECT count(DISTINCT f) AS "distinct", (array_agg(f ORDER BY f))[1] = morgan_tfp('CCO'::mol, 0, 8) AS morgan_first
+FROM (VALUES (morgan_tfp('CCO'::mol, 0, 8)), (featmorgan_tfp('CCO'::mol, 0, 8)), (pattern_tfp('CCO'::mol, 8)),
+             (morgan_tfp('CCO'::mol, 0, 8)), (morgan_tfp('CCO'::mol, 1, 8))) v(f);

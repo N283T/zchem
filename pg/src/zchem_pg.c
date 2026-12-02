@@ -1524,6 +1524,11 @@ zchem_version(PG_FUNCTION_ARGS)
  *
  * Stored as its bytes, bit i being bit i % 8 of byte i / 8. The text form
  * is hexadecimal, two digits per byte (the FPS convention).
+ *
+ * The value has no header: the type is binary coercible with bytea, and
+ * its comparison and hash functions are bytea's. So the number of bits is
+ * not stored, and sizes are byte counts times 8 (168 for the 167 MACCS
+ * keys, whose last bit is never set; see "Fingerprint sizes" in README.md).
  */
 
 static int
@@ -1828,19 +1833,531 @@ bfp_popcount(PG_FUNCTION_ARGS)
 	PG_RETURN_INT32((int32) bits_set(V_DATA(fp), V_LEN(fp)));
 }
 
+/* --- tfp: a fingerprint that says what it is ----------------------------
+ *
+ * The bytes of a bfp behind a header of TFP_HEADER bytes:
+ *
+ *   0     layout version (TFP_VERSION)
+ *   1     kind, a `FingerprintKind` of glue.zig
+ *   2-3   parameter (radius or longest path; 0 for kinds without one)
+ *   4-7   number of bits
+ *
+ * the numbers with the low byte first. Bits beyond the number of bits are
+ * zero. The text form is the call that makes the value and the bytes in
+ * hexadecimal: `morgan(2,2048):...`, `maccs(167):...`. Two fingerprints
+ * are compared only when their headers are equal. Stored values outlive
+ * the code: a change to the layout needs a new version number here, and
+ * the kinds keep their numbers.
+ */
+
+#define TFP_VERSION		1
+#define TFP_HEADER		8
+#define TFP_MAX_BITS	65536	/* `max_fp_bits` in glue.zig */
+#define TFP_MACCS		3
+#define TFP_MACCS_BITS	167
+#define TFP_RDKIT		1
+#define TFP_MAX_RADIUS	32		/* the limits of `zpg_fingerprint` in glue.zig */
+#define TFP_MAX_PATH	16
+
+typedef struct TfpKind
+{
+	const char *name;
+	const char *param;			/* what the parameter is, NULL without one */
+} TfpKind;
+
+/* By `FingerprintKind`. */
+static const TfpKind tfp_kinds[] = {
+	{"morgan", "radius"},
+	{"rdkit", "longest path"},
+	{"pattern", NULL},
+	{"maccs", NULL},
+	{"atompair", NULL},
+	{"torsion", NULL},
+	{"featmorgan", "radius"},
+};
+
+static inline uint32
+tfp_param_of(const uint8 *value)
+{
+	return (uint32) value[2] | (uint32) value[3] << 8;
+}
+
+static inline uint32
+tfp_bits_of(const uint8 *value)
+{
+	return (uint32) value[4] | (uint32) value[5] << 8 | (uint32) value[6] << 16 | (uint32) value[7] << 24;
+}
+
+static struct varlena *
+tfp_alloc(int kind, uint32 param, uint32 bits, size_t n_bytes)
+{
+	struct varlena *out = (struct varlena *) palloc0(VARHDRSZ + TFP_HEADER + n_bytes);
+	uint8	   *value = (uint8 *) VARDATA(out);
+
+	SET_VARSIZE(out, VARHDRSZ + TFP_HEADER + n_bytes);
+	value[0] = TFP_VERSION;
+	value[1] = (uint8) kind;
+	value[2] = (uint8) param;
+	value[3] = (uint8) (param >> 8);
+	value[4] = (uint8) bits;
+	value[5] = (uint8) (bits >> 8);
+	value[6] = (uint8) (bits >> 16);
+	value[7] = (uint8) (bits >> 24);
+	return out;
+}
+
+/* What is wrong with a value that comes from outside, or NULL. */
+static const char *
+tfp_fault(const uint8 *value, size_t len)
+{
+	uint32		bits;
+
+	if (len < TFP_HEADER)
+		return "shorter than its header";
+	if (value[0] != TFP_VERSION)
+		return "unknown layout version";
+	if (value[1] >= lengthof(tfp_kinds))
+		return "unknown kind";
+	if (tfp_kinds[value[1]].param == NULL && tfp_param_of(value) != 0)
+		return "this kind has no parameter";
+	/* Only what the functions that compute fingerprints can make. */
+	if (value[1] == TFP_RDKIT && (tfp_param_of(value) < 1 || tfp_param_of(value) > TFP_MAX_PATH))
+		return "longest path out of range";
+	if (tfp_kinds[value[1]].param != NULL && tfp_param_of(value) > TFP_MAX_RADIUS)
+		return "radius out of range";
+	bits = tfp_bits_of(value);
+	if (bits < 1 || bits > TFP_MAX_BITS)
+		return "number of bits out of range";
+	if (value[1] == TFP_MACCS && bits != TFP_MACCS_BITS)
+		return "MACCS keys have 167 bits";
+	if (value[1] != TFP_MACCS && bits % 8 != 0)
+		return "number of bits is not a multiple of 8";
+	if (len - TFP_HEADER != (bits + 7) / 8)
+		return "number of bits and number of bytes disagree";
+	if (bits % 8 != 0 && value[len - 1] >> (bits % 8) != 0)
+		return "bits beyond the number of bits are set";
+	return NULL;
+}
+
+#define TFP_DESCRIPTION 64
+
+/* `morgan(2,2048)`: the kind, its parameter and the number of bits. */
+static void
+tfp_describe(const uint8 *value, size_t len, char *out)
+{
+	if (len < TFP_HEADER || value[1] >= lengthof(tfp_kinds))
+		snprintf(out, TFP_DESCRIPTION, "?");
+	else if (tfp_kinds[value[1]].param != NULL)
+		snprintf(out, TFP_DESCRIPTION, "%s(%u,%u)", tfp_kinds[value[1]].name, tfp_param_of(value), tfp_bits_of(value));
+	else
+		snprintf(out, TFP_DESCRIPTION, "%s(%u)", tfp_kinds[value[1]].name, tfp_bits_of(value));
+}
+
+static void
+require_same_tfp(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len)
+{
+	char		left[TFP_DESCRIPTION];
+	char		right[TFP_DESCRIPTION];
+
+	if (a_len == b_len && a_len >= TFP_HEADER && memcmp(a, b, TFP_HEADER) == 0)
+		return;
+	tfp_describe(a, a_len, left);
+	tfp_describe(b, b_len, right);
+	ereport(ERROR,
+			(errcode(ERRCODE_DATA_EXCEPTION),
+			 errmsg("fingerprints differ (%s and %s)", left, right)));
+}
+
+static int
+tfp_kind_named(const char *name, size_t len)
+{
+	for (int i = 0; i < (int) lengthof(tfp_kinds); i++)
+	{
+		if (strlen(tfp_kinds[i].name) == len && memcmp(tfp_kinds[i].name, name, len) == 0)
+			return i;
+	}
+	return -1;
+}
+
+/* Reads decimal digits up to `end`; false without digits or above `max`. */
+static bool
+tfp_number(const char **text, char end, uint32 max, uint32 *out)
+{
+	const char *p = *text;
+	uint64		n = 0;
+
+	if (*p < '0' || *p > '9')
+		return false;
+	for (; *p >= '0' && *p <= '9'; p++)
+	{
+		n = n * 10 + (uint64) (*p - '0');
+		if (n > max)
+			return false;
+	}
+	if (*p != end)
+		return false;
+	*text = p + 1;
+	*out = (uint32) n;
+	return true;
+}
+
+PG_FUNCTION_INFO_V1(tfp_in);
+Datum
+tfp_in(PG_FUNCTION_ARGS)
+{
+	const char *text = PG_GETARG_CSTRING(0);
+	const char *open = strchr(text, '(');
+	const char *p;
+	const char *fault = NULL;
+	int			kind = open == NULL ? -1 : tfp_kind_named(text, (size_t) (open - text));
+	uint32		param = 0;
+	uint32		bits = 0;
+	struct varlena *out = NULL;
+
+	if (kind < 0)
+		fault = "expected KIND(...):HEX with a known kind";
+	else
+	{
+		p = open + 1;
+		if ((tfp_kinds[kind].param != NULL && !tfp_number(&p, ',', 0xffff, &param)) ||
+			!tfp_number(&p, ')', TFP_MAX_BITS, &bits) || *p != ':')
+			fault = "expected KIND(...):HEX";
+		else
+		{
+			size_t		digits = strlen(++p);
+			uint8	   *bytes;
+
+			if (digits % 2 != 0)
+				fault = "odd number of hexadecimal digits";
+			else
+			{
+				out = tfp_alloc(kind, param, bits, digits / 2);
+				bytes = (uint8 *) VARDATA(out) + TFP_HEADER;
+				for (size_t i = 0; i < digits / 2 && fault == NULL; i++)
+				{
+					int			hi = hex_value(p[2 * i]);
+					int			lo = hex_value(p[2 * i + 1]);
+
+					if (hi < 0 || lo < 0)
+						fault = "not a hexadecimal digit";
+					else
+						bytes[i] = (uint8) (hi << 4 | lo);
+				}
+				if (fault == NULL)
+					fault = tfp_fault((const uint8 *) VARDATA(out), TFP_HEADER + digits / 2);
+			}
+		}
+	}
+	if (fault != NULL)
+		ereturn(fcinfo->context, (Datum) 0,
+				(errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
+				 errmsg("invalid fingerprint: %s", fault)));
+	PG_RETURN_POINTER(out);
+}
+
+PG_FUNCTION_INFO_V1(tfp_out);
+Datum
+tfp_out(PG_FUNCTION_ARGS)
+{
+	static const char digits[] = "0123456789abcdef";
+	struct varlena *fp = ARG_VARLENA(0);
+	const uint8 *value = V_DATA(fp);
+	size_t		len = V_LEN(fp);
+	size_t		n_bytes = len < TFP_HEADER ? 0 : len - TFP_HEADER;
+	char	   *out = (char *) palloc(TFP_DESCRIPTION + 1 + 2 * n_bytes + 1);
+	size_t		at;
+
+	tfp_describe(value, len, out);
+	at = strlen(out);
+	out[at++] = ':';
+	for (size_t i = 0; i < n_bytes; i++)
+	{
+		out[at++] = digits[value[TFP_HEADER + i] >> 4];
+		out[at++] = digits[value[TFP_HEADER + i] & 0xf];
+	}
+	out[at] = '\0';
+	PG_RETURN_CSTRING(out);
+}
+
+PG_FUNCTION_INFO_V1(tfp_recv);
+Datum
+tfp_recv(PG_FUNCTION_ARGS)
+{
+	StringInfo	buf = (StringInfo) PG_GETARG_POINTER(0);
+	int			len = buf->len - buf->cursor;
+	struct varlena *out = (struct varlena *) palloc(VARHDRSZ + len);
+	const char *fault;
+
+	SET_VARSIZE(out, VARHDRSZ + len);
+	pq_copymsgbytes(buf, VARDATA(out), len);
+	fault = tfp_fault((const uint8 *) VARDATA(out), (size_t) len);
+	if (fault != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
+				 errmsg("invalid fingerprint: %s", fault)));
+	PG_RETURN_POINTER(out);
+}
+
+PG_FUNCTION_INFO_V1(tfp_send);
+Datum
+tfp_send(PG_FUNCTION_ARGS)
+{
+	struct varlena *fp = ARG_VARLENA(0);
+	StringInfoData buf;
+
+	pq_begintypsend(&buf);
+	pq_sendbytes(&buf, V_DATA(fp), (int) V_LEN(fp));
+	PG_RETURN_BYTEA_P(pq_endtypsend(&buf));
+}
+
+/* glue.zig checks the parameter and the size before it returns bytes. */
+static Datum
+typed_fingerprint(FunctionCallInfo fcinfo, int kind, int param, int n_bits)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	struct varlena *result;
+	ZBytes		out;
+
+	ZPG_CHECK_INTERRUPTIBLE(zpg_fingerprint(V_DATA(mol), V_LEN(mol), kind, param, n_bits, interruptible, &out));
+	result = tfp_alloc(kind, (uint32) param, kind == TFP_MACCS ? TFP_MACCS_BITS : (uint32) n_bits, out.len);
+	memcpy((uint8 *) VARDATA(result) + TFP_HEADER, out.ptr, out.len);
+	return PointerGetDatum(result);
+}
+
+PG_FUNCTION_INFO_V1(morgan_tfp);
+Datum
+morgan_tfp(PG_FUNCTION_ARGS)
+{
+	return typed_fingerprint(fcinfo, 0, PG_GETARG_INT32(1), PG_GETARG_INT32(2));
+}
+
+PG_FUNCTION_INFO_V1(rdkit_tfp);
+Datum
+rdkit_tfp(PG_FUNCTION_ARGS)
+{
+	return typed_fingerprint(fcinfo, 1, PG_GETARG_INT32(1), PG_GETARG_INT32(2));
+}
+
+PG_FUNCTION_INFO_V1(pattern_tfp);
+Datum
+pattern_tfp(PG_FUNCTION_ARGS)
+{
+	return typed_fingerprint(fcinfo, 2, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(maccs_tfp);
+Datum
+maccs_tfp(PG_FUNCTION_ARGS)
+{
+	return typed_fingerprint(fcinfo, TFP_MACCS, 0, 0);
+}
+
+PG_FUNCTION_INFO_V1(atompair_tfp);
+Datum
+atompair_tfp(PG_FUNCTION_ARGS)
+{
+	return typed_fingerprint(fcinfo, 4, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(torsion_tfp);
+Datum
+torsion_tfp(PG_FUNCTION_ARGS)
+{
+	return typed_fingerprint(fcinfo, 5, 0, PG_GETARG_INT32(1));
+}
+
+PG_FUNCTION_INFO_V1(featmorgan_tfp);
+Datum
+featmorgan_tfp(PG_FUNCTION_ARGS)
+{
+	return typed_fingerprint(fcinfo, 6, PG_GETARG_INT32(1), PG_GETARG_INT32(2));
+}
+
+/*
+ * tfp_from_bfp(bfp, kind, param): a bfp under the name of what made it. A
+ * bfp has whole bytes, so the size is theirs, except for MACCS keys. Not
+ * strict: the parameter is NULL for the kinds without one.
+ */
+PG_FUNCTION_INFO_V1(tfp_from_bfp);
+Datum
+tfp_from_bfp(PG_FUNCTION_ARGS)
+{
+	struct varlena *fp;
+	char	   *name;
+	int			kind;
+	int32		param = 0;
+	struct varlena *out;
+	const char *fault;
+
+	if (PG_ARGISNULL(0) || PG_ARGISNULL(1))
+		PG_RETURN_NULL();
+	fp = ARG_VARLENA(0);
+	name = text_to_cstring(PG_GETARG_TEXT_PP(1));
+	kind = tfp_kind_named(name, strlen(name));
+	if (kind < 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("unknown fingerprint kind \"%s\"", name),
+				 errhint("The kinds are morgan, featmorgan, rdkit, pattern, maccs, atompair and torsion.")));
+	if (tfp_kinds[kind].param != NULL)
+	{
+		if (PG_ARGISNULL(2))
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("a %s fingerprint needs its %s", name, tfp_kinds[kind].param)));
+		param = PG_GETARG_INT32(2);
+		if (param < 0 || param > 0xffff)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("%s out of range", tfp_kinds[kind].param)));
+	}
+	else if (!PG_ARGISNULL(2))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("a %s fingerprint has no parameter", name)));
+	if (V_LEN(fp) > TFP_MAX_BITS / 8)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg("fingerprint is larger than %d bits", TFP_MAX_BITS)));
+	out = tfp_alloc(kind, (uint32) param,
+					kind == TFP_MACCS ? TFP_MACCS_BITS : (uint32) (V_LEN(fp) * 8), V_LEN(fp));
+	memcpy((uint8 *) VARDATA(out) + TFP_HEADER, V_DATA(fp), V_LEN(fp));
+	fault = tfp_fault((const uint8 *) VARDATA(out), TFP_HEADER + V_LEN(fp));
+	if (fault != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 errmsg("not a %s fingerprint: %s", name, fault)));
+	PG_RETURN_POINTER(out);
+}
+
+/* The bytes without the header. */
+PG_FUNCTION_INFO_V1(tfp_to_bfp);
+Datum
+tfp_to_bfp(PG_FUNCTION_ARGS)
+{
+	struct varlena *fp = ARG_VARLENA(0);
+	size_t		len = V_LEN(fp) - TFP_HEADER;
+	struct varlena *out = (struct varlena *) palloc(VARHDRSZ + len);
+
+	SET_VARSIZE(out, VARHDRSZ + len);
+	memcpy(VARDATA(out), V_DATA(fp) + TFP_HEADER, len);
+	PG_RETURN_POINTER(out);
+}
+
+PG_FUNCTION_INFO_V1(tfp_size);
+Datum
+tfp_size(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_INT32((int32) tfp_bits_of(V_DATA(ARG_VARLENA(0))));
+}
+
+PG_FUNCTION_INFO_V1(tfp_kind);
+Datum
+tfp_kind(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TEXT_P(cstring_to_text(tfp_kinds[V_DATA(ARG_VARLENA(0))[1]].name));
+}
+
+/* The radius or the longest path; NULL for a kind without a parameter. */
+PG_FUNCTION_INFO_V1(tfp_param);
+Datum
+tfp_param(PG_FUNCTION_ARGS)
+{
+	const uint8 *value = V_DATA(ARG_VARLENA(0));
+
+	if (tfp_kinds[value[1]].param == NULL)
+		PG_RETURN_NULL();
+	PG_RETURN_INT32((int32) tfp_param_of(value));
+}
+
+PG_FUNCTION_INFO_V1(tfp_popcount);
+Datum
+tfp_popcount(PG_FUNCTION_ARGS)
+{
+	struct varlena *fp = ARG_VARLENA(0);
+
+	PG_RETURN_INT32((int32) bits_set(V_DATA(fp) + TFP_HEADER, V_LEN(fp) - TFP_HEADER));
+}
+
+static double
+tfp_similarity(struct varlena *a, struct varlena *b, Similarity measure)
+{
+	size_t		len = V_LEN(a) - TFP_HEADER;
+	const uint8 *x = V_DATA(a) + TFP_HEADER;
+	const uint8 *y = V_DATA(b) + TFP_HEADER;
+
+	require_same_tfp(V_DATA(a), V_LEN(a), V_DATA(b), V_LEN(b));
+	return measure(bits_set(x, len), bits_set(y, len), bits_common(x, y, len));
+}
+
+PG_FUNCTION_INFO_V1(tfp_tanimoto_sml);
+Datum
+tfp_tanimoto_sml(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_FLOAT8(tfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), tanimoto_from));
+}
+
+PG_FUNCTION_INFO_V1(tfp_dice_sml);
+Datum
+tfp_dice_sml(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_FLOAT8(tfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), dice_from));
+}
+
+PG_FUNCTION_INFO_V1(tfp_tanimoto_dist);
+Datum
+tfp_tanimoto_dist(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_FLOAT8(1.0 - tfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), tanimoto_from));
+}
+
+PG_FUNCTION_INFO_V1(tfp_dice_dist);
+Datum
+tfp_dice_dist(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_FLOAT8(1.0 - tfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), dice_from));
+}
+
+/* tfp % tfp */
+PG_FUNCTION_INFO_V1(tfp_tanimoto_sml_op);
+Datum
+tfp_tanimoto_sml_op(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(tfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), tanimoto_from) >= zchem_tanimoto_threshold);
+}
+
+/* tfp # tfp */
+PG_FUNCTION_INFO_V1(tfp_dice_sml_op);
+Datum
+tfp_dice_sml_op(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_BOOL(tfp_similarity(ARG_VARLENA(0), ARG_VARLENA(1), dice_from) >= zchem_dice_threshold);
+}
+
 /* --- GiST: keys are bit strings -----------------------------------------
  *
  * Both operator classes keep a bit string per entry: for mol the screening
  * signature, for bfp the fingerprint itself. The key of an inner entry is
  * the union (bitwise or) of everything below it, so the tree functions are
- * shared; only `consistent` differs.
+ * shared; only `consistent` differs. A tfp is the key as it is, header
+ * included: the keys of one tree must have one header (`header` below is
+ * its length, 0 for the other classes), and then the union keeps it and no
+ * count of bits sees it.
  */
+
+static void
+require_same_keys(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len, size_t header)
+{
+	if (header == 0)
+		require_same_size(a_len, b_len);
+	else
+		require_same_tfp(a, a_len, b, b_len);
+}
 
 #define KEY(entry)		((struct varlena *) PG_DETOAST_DATUM((entry).key))
 
-PG_FUNCTION_INFO_V1(zbits_union);
-Datum
-zbits_union(PG_FUNCTION_ARGS)
+static Datum
+bits_union(FunctionCallInfo fcinfo, size_t header)
 {
 	GistEntryVector *entryvec = (GistEntryVector *) PG_GETARG_POINTER(0);
 	int		   *size = (int *) PG_GETARG_POINTER(1);
@@ -1855,12 +2372,26 @@ zbits_union(PG_FUNCTION_ARGS)
 		struct varlena *key = KEY(entryvec->vector[i]);
 		const uint8 *other = (const uint8 *) VARDATA(key);
 
-		require_same_size(len, VARSIZE(key) - VARHDRSZ);
+		require_same_keys(bits, len, other, VARSIZE(key) - VARHDRSZ, header);
 		for (size_t k = 0; k < len; k++)
 			bits[k] |= other[k];
 	}
 	*size = VARSIZE(out);
 	PG_RETURN_POINTER(out);
+}
+
+PG_FUNCTION_INFO_V1(zbits_union);
+Datum
+zbits_union(PG_FUNCTION_ARGS)
+{
+	return bits_union(fcinfo, 0);
+}
+
+PG_FUNCTION_INFO_V1(gtfp_union);
+Datum
+gtfp_union(PG_FUNCTION_ARGS)
+{
+	return bits_union(fcinfo, TFP_HEADER);
 }
 
 PG_FUNCTION_INFO_V1(zbits_same);
@@ -1877,9 +2408,8 @@ zbits_same(PG_FUNCTION_ARGS)
 }
 
 /* Cost of adding an entry below a node: the bits its key would gain. */
-PG_FUNCTION_INFO_V1(zbits_penalty);
-Datum
-zbits_penalty(PG_FUNCTION_ARGS)
+static Datum
+bits_penalty(FunctionCallInfo fcinfo, size_t header)
 {
 	GISTENTRY  *orig = (GISTENTRY *) PG_GETARG_POINTER(0);
 	GISTENTRY  *added = (GISTENTRY *) PG_GETARG_POINTER(1);
@@ -1888,9 +2418,23 @@ zbits_penalty(PG_FUNCTION_ARGS)
 	struct varlena *b = KEY(*added);
 	size_t		len = VARSIZE(a) - VARHDRSZ;
 
-	require_same_size(len, VARSIZE(b) - VARHDRSZ);
+	require_same_keys((const uint8 *) VARDATA(a), len, (const uint8 *) VARDATA(b), VARSIZE(b) - VARHDRSZ, header);
 	*penalty = (float) bits_missing((const uint8 *) VARDATA(b), (const uint8 *) VARDATA(a), len);
 	PG_RETURN_POINTER(penalty);
+}
+
+PG_FUNCTION_INFO_V1(zbits_penalty);
+Datum
+zbits_penalty(PG_FUNCTION_ARGS)
+{
+	return bits_penalty(fcinfo, 0);
+}
+
+PG_FUNCTION_INFO_V1(gtfp_penalty);
+Datum
+gtfp_penalty(PG_FUNCTION_ARGS)
+{
+	return bits_penalty(fcinfo, TFP_HEADER);
 }
 
 typedef struct SplitCost
@@ -1916,9 +2460,8 @@ compare_split_cost(const void *a, const void *b)
  * rest go to the side whose union they change least, the clearest cases
  * first.
  */
-PG_FUNCTION_INFO_V1(zbits_picksplit);
-Datum
-zbits_picksplit(PG_FUNCTION_ARGS)
+static Datum
+bits_picksplit(FunctionCallInfo fcinfo, size_t header)
 {
 	GistEntryVector *entryvec = (GistEntryVector *) PG_GETARG_POINTER(0);
 	GIST_SPLITVEC *v = (GIST_SPLITVEC *) PG_GETARG_POINTER(1);
@@ -1938,11 +2481,11 @@ zbits_picksplit(PG_FUNCTION_ARGS)
 	{
 		struct varlena *key = KEY(entryvec->vector[k]);
 
+		keys[k] = (const uint8 *) VARDATA(key);
 		if (k == FirstOffsetNumber)
 			len = VARSIZE(key) - VARHDRSZ;
 		else
-			require_same_size(len, VARSIZE(key) - VARHDRSZ);
-		keys[k] = (const uint8 *) VARDATA(key);
+			require_same_keys(keys[FirstOffsetNumber], len, keys[k], VARSIZE(key) - VARHDRSZ, header);
 	}
 
 	for (OffsetNumber k = FirstOffsetNumber; k < maxoff; k = OffsetNumberNext(k))
@@ -2019,6 +2562,20 @@ zbits_picksplit(PG_FUNCTION_ARGS)
 	v->spl_ldatum = PointerGetDatum(union_left);
 	v->spl_rdatum = PointerGetDatum(union_right);
 	PG_RETURN_POINTER(v);
+}
+
+PG_FUNCTION_INFO_V1(zbits_picksplit);
+Datum
+zbits_picksplit(PG_FUNCTION_ARGS)
+{
+	return bits_picksplit(fcinfo, 0);
+}
+
+PG_FUNCTION_INFO_V1(gtfp_picksplit);
+Datum
+gtfp_picksplit(PG_FUNCTION_ARGS)
+{
+	return bits_picksplit(fcinfo, TFP_HEADER);
 }
 
 /* --- GiST for mol ------------------------------------------------------- */
@@ -2134,7 +2691,7 @@ gmol_consistent(PG_FUNCTION_ARGS)
 	PG_RETURN_BOOL(false);
 }
 
-/* --- GiST for bfp ------------------------------------------------------- */
+/* --- GiST for bfp and tfp ----------------------------------------------- */
 
 #define BFP_TANIMOTO_STRATEGY		1	/* column % bfp */
 #define BFP_DICE_STRATEGY			2	/* column # bfp */
@@ -2148,17 +2705,20 @@ gmol_consistent(PG_FUNCTION_ARGS)
  * with the shared bits and shrink with |x| >= c.
  */
 static double
-bfp_entry_similarity(GISTENTRY *entry, struct varlena *query, bool tanimoto)
+bfp_entry_similarity(GISTENTRY *entry, struct varlena *query, bool tanimoto, size_t header)
 {
 	struct varlena *key = KEY(*entry);
 	const uint8 *bits = (const uint8 *) VARDATA(key);
 	size_t		len = VARSIZE(key) - VARHDRSZ;
 	uint32		q;
 	uint32		both;
+	const uint8 *wanted = V_DATA(query) + header;
 
-	require_same_size(len, V_LEN(query));
-	q = bits_set(V_DATA(query), len);
-	both = bits_common(V_DATA(query), bits, len);
+	require_same_keys(bits, len, V_DATA(query), V_LEN(query), header);
+	bits += header;
+	len -= header;
+	q = bits_set(wanted, len);
+	both = bits_common(wanted, bits, len);
 	if (GIST_LEAF(entry))
 	{
 		uint32		x = bits_set(bits, len);
@@ -2170,9 +2730,8 @@ bfp_entry_similarity(GISTENTRY *entry, struct varlena *query, bool tanimoto)
 	return tanimoto ? (double) both / (double) q : dice_from(q, both, both);
 }
 
-PG_FUNCTION_INFO_V1(gbfp_consistent);
-Datum
-gbfp_consistent(PG_FUNCTION_ARGS)
+static Datum
+bits_consistent(FunctionCallInfo fcinfo, size_t header)
 {
 	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
 	struct varlena *query = ARG_VARLENA(1);
@@ -2183,18 +2742,31 @@ gbfp_consistent(PG_FUNCTION_ARGS)
 	switch (strategy)
 	{
 		case BFP_TANIMOTO_STRATEGY:
-			PG_RETURN_BOOL(bfp_entry_similarity(entry, query, true) >= zchem_tanimoto_threshold);
+			PG_RETURN_BOOL(bfp_entry_similarity(entry, query, true, header) >= zchem_tanimoto_threshold);
 		case BFP_DICE_STRATEGY:
-			PG_RETURN_BOOL(bfp_entry_similarity(entry, query, false) >= zchem_dice_threshold);
+			PG_RETURN_BOOL(bfp_entry_similarity(entry, query, false, header) >= zchem_dice_threshold);
 		default:
 			elog(ERROR, "unknown strategy number: %d", strategy);
 	}
 	PG_RETURN_BOOL(false);
 }
 
-PG_FUNCTION_INFO_V1(gbfp_distance);
+PG_FUNCTION_INFO_V1(gbfp_consistent);
 Datum
-gbfp_distance(PG_FUNCTION_ARGS)
+gbfp_consistent(PG_FUNCTION_ARGS)
+{
+	return bits_consistent(fcinfo, 0);
+}
+
+PG_FUNCTION_INFO_V1(gtfp_consistent);
+Datum
+gtfp_consistent(PG_FUNCTION_ARGS)
+{
+	return bits_consistent(fcinfo, TFP_HEADER);
+}
+
+static Datum
+bits_distance(FunctionCallInfo fcinfo, size_t header)
 {
 	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
 	struct varlena *query = ARG_VARLENA(1);
@@ -2205,11 +2777,25 @@ gbfp_distance(PG_FUNCTION_ARGS)
 	switch (strategy)
 	{
 		case BFP_TANIMOTO_DIST_STRATEGY:
-			PG_RETURN_FLOAT8(1.0 - bfp_entry_similarity(entry, query, true));
+			PG_RETURN_FLOAT8(1.0 - bfp_entry_similarity(entry, query, true, header));
 		case BFP_DICE_DIST_STRATEGY:
-			PG_RETURN_FLOAT8(1.0 - bfp_entry_similarity(entry, query, false));
+			PG_RETURN_FLOAT8(1.0 - bfp_entry_similarity(entry, query, false, header));
 		default:
 			elog(ERROR, "unknown strategy number: %d", strategy);
 	}
 	PG_RETURN_FLOAT8(0.0);
+}
+
+PG_FUNCTION_INFO_V1(gbfp_distance);
+Datum
+gbfp_distance(PG_FUNCTION_ARGS)
+{
+	return bits_distance(fcinfo, 0);
+}
+
+PG_FUNCTION_INFO_V1(gtfp_distance);
+Datum
+gtfp_distance(PG_FUNCTION_ARGS)
+{
+	return bits_distance(fcinfo, TFP_HEADER);
 }
