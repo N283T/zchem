@@ -21,10 +21,14 @@ export interface WorkerEmbedOptions {
 export class ZchemWorker {
   /**
    * Starts worker.js and loads the module in it. `worker`: URL of worker.js
-   * (default: next to this file); `wasm`: where zchem.wasm is (a URL string,
-   * or bytes), as `init()` takes it.
+   * (default: next to this file); `wasm`: where zchem.wasm is, as `init()`
+   * takes it (default: as `init()` finds it). A URL is sent as text and a
+   * relative one is resolved against zchem.js; bytes (`ArrayBuffer`, typed
+   * array, Node `Buffer`) are copied once and stay usable by the caller; a
+   * `Response` is read on the calling thread. Rejects with a `ZchemError`
+   * for anything else, and when the module cannot be loaded.
    */
-  static create(options?: { worker?: string | URL; wasm?: Exclude<WasmSource, Response | Promise<Response> | WebAssembly.Module> }): Promise<ZchemWorker>;
+  static create(options?: { worker?: string | URL; wasm?: WasmSource }): Promise<ZchemWorker>;
   /** Runs a task of worker.js by name. */
   call<T = unknown>(op: string, ...args: unknown[]): Promise<T>;
   /** A conformer: its 3D Molfile, the SMILES of the input, the energy and whether the optimization converged. */

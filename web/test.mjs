@@ -1265,6 +1265,43 @@ await test("ZchemWorker runs tasks on a worker thread", async () => {
   }
 });
 
+await test("ZchemWorker.create takes every source init() takes", async () => {
+  const { ZchemWorker } = await import("./zchem-worker.js");
+  const wasmUrl = new URL(`file://${path.resolve(wasmPath)}`);
+  const buffer = readFileSync(wasmPath); // a Node Buffer
+  const check = async (label, wasm) => {
+    const worker = await ZchemWorker.create(wasm === undefined ? undefined : { wasm });
+    try {
+      assert.equal((await worker.describe({ mol: "OCC" })).smiles, "CCO", label);
+    } finally {
+      worker.terminate();
+    }
+  };
+  const size = buffer.byteLength;
+  await check("Buffer", buffer);
+  assert.equal(buffer.byteLength, size, "the caller's bytes are not detached");
+  await check("the same Buffer again", buffer);
+  await check("Uint8Array", new Uint8Array(buffer));
+  const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+  await check("ArrayBuffer", arrayBuffer);
+  assert.equal(arrayBuffer.byteLength, buffer.byteLength);
+  // A view that is part of a bigger buffer sends its own bytes only.
+  const padded = new Uint8Array(buffer.byteLength + 24);
+  padded.set(buffer, 16);
+  await check("view with an offset", new DataView(padded.buffer, 16, buffer.byteLength));
+  await check("URL", wasmUrl);
+  await check("URL string", wasmUrl.href);
+  await check("Response", new Response(buffer, { headers: { "content-type": "application/wasm" } }));
+  await check("promise of a Response", Promise.resolve(new Response(buffer)));
+  await check("WebAssembly.Module", await WebAssembly.compile(buffer));
+  // No argument: init() looks next to zchem.js, then in ../zig-out/wasm, which
+  // need not be the build under test (ZCHEM_WASM); a worker that starts is the check.
+  if (path.resolve(wasmPath) === path.resolve(here, "../zig-out/wasm/zchem.wasm")) await check("default lookup", undefined);
+  await assert.rejects(ZchemWorker.create({ wasm: 42 }), /expected a URL/);
+  await assert.rejects(ZchemWorker.create({ wasm: new Response("no", { status: 404, statusText: "Not Found" }) }), /404 Not Found/);
+  await assert.rejects(ZchemWorker.create({ wasm: new Uint8Array([1, 2, 3]) }), /cannot load zchem\.wasm/);
+});
+
 // ---------------------------------------------------------------------------
 // Memory.
 

@@ -193,8 +193,11 @@ RECAP), `filter` and `describe`; `worker.call(name, args)` runs any of them by
 name (`worker.js` exports the table as `tasks`, to add one). A molecule never
 crosses the thread boundary: a task takes SMILES, `{smiles}` or `{molblock}`
 and returns text and numbers, and frees what it made before it answers. The
-worker loads its own copy of `zchem.wasm` (pass `wasm` as a URL string or
-bytes; a `URL` object does not survive `postMessage` in Node). `worker.js`
+worker loads its own copy of `zchem.wasm`: `wasm` is anything `init()`
+takes, and without it the worker looks where `init()` does. A `URL` is sent
+as its text, bytes (an `ArrayBuffer`, a typed array, a Node `Buffer`) are
+copied once, so the buffer you passed stays usable, for a second worker
+too, and a `Response` is read on the calling thread. `worker.js`
 is a module worker (`new Worker(url, { type: "module" })`) in browsers and a
 `worker_threads` worker in Node 22, which is how `test.mjs` runs it. Serve
 `zchem.js`, `worker.js`, `zchem-worker.js` and `zchem.wasm` from one origin.
