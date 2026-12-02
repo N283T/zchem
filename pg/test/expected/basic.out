@@ -709,7 +709,8 @@ SELECT v, pg_input_is_valid(v, 'tfp') AS valid, (pg_input_error_info(v, 'tfp')).
 FROM (VALUES ('maccs(167):' || repeat('00', 21)), ('maccs(168):' || repeat('00', 21)), ('maccs(167):' || repeat('00', 20) || '80'),
              ('morgan(16):ffff'), ('pattern(2,16):ffff'), ('pattern(16):ff'), ('pattern(16):fffg'), ('pattern(16):fff'),
              ('ecfp(2,16):ffff'), ('ffff'), ('morgan(2,0):'), ('morgan(2,99999999999):00'), ('morgan(70000,8):00'),
-             ('pattern(12):ff0f'), ('pattern(12):ff1f')) t(v);
+             ('pattern(12):ff0f'), ('pattern(12):ff1f'), ('morgan(32,8):00'), ('morgan(33,8):00'), ('featmorgan(33,8):00'),
+             ('rdkit(16,8):00'), ('rdkit(0,8):00'), ('rdkit(17,8):00')) t(v);
                            v                           | valid |                             message                              
 -------------------------------------------------------+-------+------------------------------------------------------------------
  maccs(167):000000000000000000000000000000000000000000 | t     | 
@@ -725,9 +726,15 @@ FROM (VALUES ('maccs(167):' || repeat('00', 21)), ('maccs(168):' || repeat('00',
  morgan(2,0):                                          | f     | invalid fingerprint: number of bits out of range
  morgan(2,99999999999):00                              | f     | invalid fingerprint: expected KIND(...):HEX
  morgan(70000,8):00                                    | f     | invalid fingerprint: expected KIND(...):HEX
- pattern(12):ff0f                                      | t     | 
- pattern(12):ff1f                                      | f     | invalid fingerprint: bits beyond the number of bits are set
-(15 rows)
+ pattern(12):ff0f                                      | f     | invalid fingerprint: number of bits is not a multiple of 8
+ pattern(12):ff1f                                      | f     | invalid fingerprint: number of bits is not a multiple of 8
+ morgan(32,8):00                                       | t     | 
+ morgan(33,8):00                                       | f     | invalid fingerprint: radius out of range
+ featmorgan(33,8):00                                   | f     | invalid fingerprint: radius out of range
+ rdkit(16,8):00                                        | t     | 
+ rdkit(0,8):00                                         | f     | invalid fingerprint: longest path out of range
+ rdkit(17,8):00                                        | f     | invalid fingerprint: longest path out of range
+(21 rows)
 
 -- A stored bfp gets its name; MACCS keys their 167 bits.
 SELECT tfp_from_bfp(morganbv_fp(m), 'morgan', 2) = morgan_tfp(m) AS morgan, tfp_from_bfp(maccs_fp(m), 'maccs') = maccs_tfp(m) AS maccs,

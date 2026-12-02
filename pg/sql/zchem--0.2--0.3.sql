@@ -26,8 +26,9 @@ CREATE TYPE tfp (
     STORAGE = extended
 );
 
--- Equal and ordered as their bytes, the header first: by kind, parameter
--- and size before the bits.
+-- Equal and ordered as their bytes, the header first: fingerprints of one
+-- kind, parameter and size sort together, then by their bits. The order of
+-- the headers is that of their bytes, not of the numbers.
 CREATE FUNCTION tfp_eq(tfp, tfp) RETURNS boolean AS 'byteaeq' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
 CREATE FUNCTION tfp_ne(tfp, tfp) RETURNS boolean AS 'byteane' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;
 CREATE FUNCTION tfp_lt(tfp, tfp) RETURNS boolean AS 'bytealt' LANGUAGE internal IMMUTABLE STRICT PARALLEL SAFE;

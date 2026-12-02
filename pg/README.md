@@ -261,7 +261,9 @@ bits, in 8 bytes before the bits.
   operators `%`, `#`, `<%>`, `<#>`: as for `bfp`, and an error when the two
   fingerprints differ in kind, parameter or size
   (`fingerprints differ (maccs(167) and morgan(2,168))`)
-- `=`, ordering and hashing compare the header first, then the bits
+- `=`, ordering and hashing compare the header first, then the bits:
+  fingerprints of one kind, parameter and size sort together (the order
+  between two headers is that of their bytes, not of the numbers)
 - `fp::bfp` gives the bytes alone. `tfp_from_bfp(bfp, kind, param)` names a
   `bfp` a table already has, without computing it again:
   `tfp_from_bfp(fp, 'morgan', 2)`, `tfp_from_bfp(fp, 'maccs')`. Nothing can
@@ -269,7 +271,8 @@ bits, in 8 bytes before the bits.
 - The text form is the call and the bytes in hexadecimal
   (`pattern(16):ff01`, `morgan(2,2048):...`); input that contradicts itself
   (bytes that do not fit the number of bits, bits set beyond it, MACCS keys
-  of another size) is refused
+  of another size) is refused, and so is a radius, a longest path or a
+  number of bits that the functions above do not accept
 
 ## Indexes
 

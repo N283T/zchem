@@ -241,7 +241,8 @@ SELECT v, pg_input_is_valid(v, 'tfp') AS valid, (pg_input_error_info(v, 'tfp')).
 FROM (VALUES ('maccs(167):' || repeat('00', 21)), ('maccs(168):' || repeat('00', 21)), ('maccs(167):' || repeat('00', 20) || '80'),
              ('morgan(16):ffff'), ('pattern(2,16):ffff'), ('pattern(16):ff'), ('pattern(16):fffg'), ('pattern(16):fff'),
              ('ecfp(2,16):ffff'), ('ffff'), ('morgan(2,0):'), ('morgan(2,99999999999):00'), ('morgan(70000,8):00'),
-             ('pattern(12):ff0f'), ('pattern(12):ff1f')) t(v);
+             ('pattern(12):ff0f'), ('pattern(12):ff1f'), ('morgan(32,8):00'), ('morgan(33,8):00'), ('featmorgan(33,8):00'),
+             ('rdkit(16,8):00'), ('rdkit(0,8):00'), ('rdkit(17,8):00')) t(v);
 -- A stored bfp gets its name; MACCS keys their 167 bits.
 SELECT tfp_from_bfp(morganbv_fp(m), 'morgan', 2) = morgan_tfp(m) AS morgan, tfp_from_bfp(maccs_fp(m), 'maccs') = maccs_tfp(m) AS maccs,
        tfp_size(tfp_from_bfp(maccs_fp(m), 'maccs')) AS maccs_size, tfp_from_bfp(NULL, 'maccs') IS NULL AS null_in

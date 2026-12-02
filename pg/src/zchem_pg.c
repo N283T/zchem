@@ -1855,6 +1855,9 @@ bfp_popcount(PG_FUNCTION_ARGS)
 #define TFP_MAX_BITS	65536	/* `max_fp_bits` in glue.zig */
 #define TFP_MACCS		3
 #define TFP_MACCS_BITS	167
+#define TFP_RDKIT		1
+#define TFP_MAX_RADIUS	32		/* the limits of `zpg_fingerprint` in glue.zig */
+#define TFP_MAX_PATH	16
 
 typedef struct TfpKind
 {
@@ -1917,11 +1920,18 @@ tfp_fault(const uint8 *value, size_t len)
 		return "unknown kind";
 	if (tfp_kinds[value[1]].param == NULL && tfp_param_of(value) != 0)
 		return "this kind has no parameter";
+	/* Only what the functions that compute fingerprints can make. */
+	if (value[1] == TFP_RDKIT && (tfp_param_of(value) < 1 || tfp_param_of(value) > TFP_MAX_PATH))
+		return "longest path out of range";
+	if (tfp_kinds[value[1]].param != NULL && tfp_param_of(value) > TFP_MAX_RADIUS)
+		return "radius out of range";
 	bits = tfp_bits_of(value);
 	if (bits < 1 || bits > TFP_MAX_BITS)
 		return "number of bits out of range";
 	if (value[1] == TFP_MACCS && bits != TFP_MACCS_BITS)
 		return "MACCS keys have 167 bits";
+	if (value[1] != TFP_MACCS && bits % 8 != 0)
+		return "number of bits is not a multiple of 8";
 	if (len - TFP_HEADER != (bits + 7) / 8)
 		return "number of bits and number of bytes disagree";
 	if (bits % 8 != 0 && value[len - 1] >> (bits % 8) != 0)
@@ -2030,7 +2040,8 @@ tfp_in(PG_FUNCTION_ARGS)
 
 					if (hi < 0 || lo < 0)
 						fault = "not a hexadecimal digit";
-					bytes[i] = (uint8) (hi << 4 | lo);
+					else
+						bytes[i] = (uint8) (hi << 4 | lo);
 				}
 				if (fault == NULL)
 					fault = tfp_fault((const uint8 *) VARDATA(out), TFP_HEADER + digits / 2);
