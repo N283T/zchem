@@ -45,6 +45,14 @@ fn isBlank(line: []const u8) bool {
     return std.mem.trim(u8, line, " \t\r").len == 0;
 }
 
+/// Whether `line` (without its line feed) is the line that ends a record:
+/// `$$$$` and nothing else, apart from blanks or a carriage return after
+/// it. A line that only begins with `$$$$`, such as the value `$$$$100`,
+/// is data.
+pub fn isDelimiter(line: []const u8) bool {
+    return std.mem.eql(u8, std.mem.trimEnd(u8, line, " \t\r"), "$$$$");
+}
+
 /// Parses the data fields that follow a Molfile. Strings are copied into
 /// `arena`.
 fn parseFields(arena: Allocator, text: []const u8) Allocator.Error![]const Field {
@@ -153,7 +161,7 @@ pub const Reader = struct {
                 return !blank;
             };
             self.lines_read += 1;
-            if (std.mem.startsWith(u8, line, "$$$$")) return true;
+            if (isDelimiter(line)) return true;
             blank = blank and isBlank(line);
             try self.buffer.appendSlice(self.allocator, line);
             try self.buffer.append(self.allocator, '\n');
@@ -205,8 +213,13 @@ pub const Writer = struct {
         return .{ .allocator = allocator, .output = output };
     }
 
-    /// Writes one record. Empty lines inside a field value are dropped,
-    /// because an empty line ends the value.
+    /// Writes one record.
+    ///
+    /// The format cannot hold every text as a value, and what it cannot
+    /// hold is changed so that the record reads back with the same fields:
+    /// blank lines inside a value are dropped (a blank line ends the
+    /// value), and a line that would read as the record delimiter
+    /// (`isDelimiter`) is written with a space before it.
     pub fn write(self: *Writer, mol: *Mol, name: []const u8, fields: []const Field) Error!void {
         const text = try molfile.write(self.allocator, mol, .{
             .name = name,
@@ -222,6 +235,7 @@ pub const Writer = struct {
             while (lines.next()) |raw| {
                 const line = std.mem.trimEnd(u8, raw, "\r");
                 if (isBlank(line)) continue;
+                if (isDelimiter(line)) try self.output.writeByte(' ');
                 try self.output.writeAll(line);
                 try self.output.writeByte('\n');
             }
@@ -365,4 +379,86 @@ test "writer output is read back" {
     try testing.expectEqualStrings("again", second.name);
     try testing.expectEqualStrings("a\nb", second.get("K").?);
     try testing.expectEqual(@as(?Record, null), try reader2.next());
+}
+
+/// Writes ethanol with one field, then a second record, and reads the
+/// first back.
+fn roundTripValue(value: []const u8) !Record {
+    var first: std.Io.Reader = .fixed(sample);
+    var reader = Reader.init(testing.allocator, &first, .{});
+    defer reader.deinit();
+    var rec = (try reader.next()).?;
+    defer rec.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var writer = Writer.init(testing.allocator, &out.writer);
+    try writer.write(&rec.mol, "ethanol", &.{.{ .name = "NOTE", .value = value }});
+    try writer.write(&rec.mol, "after", &.{});
+
+    var input: std.Io.Reader = .fixed(out.written());
+    var reader2 = Reader.init(testing.allocator, &input, .{});
+    defer reader2.deinit();
+    var back = (try reader2.next()).?;
+    errdefer back.deinit();
+    var after = (try reader2.next()).?;
+    defer after.deinit();
+    try testing.expectEqualStrings("after", after.name);
+    try testing.expectEqual(@as(?Record, null), try reader2.next());
+    return back;
+}
+
+test "only a line of $$$$ ends a record" {
+    try testing.expect(isDelimiter("$$$$"));
+    try testing.expect(isDelimiter("$$$$\r"));
+    try testing.expect(isDelimiter("$$$$ \t\r"));
+    try testing.expect(!isDelimiter("$$$$100"));
+    try testing.expect(!isDelimiter("$$$$ 100"));
+    try testing.expect(!isDelimiter(" $$$$"));
+    try testing.expect(!isDelimiter("$$$"));
+
+    // A value that begins with the delimiter stays in its record.
+    for ([_][]const u8{ "$$$$100", "a\n$$$$ x\nb", "$$$$$" }) |value| {
+        var rec = try roundTripValue(value);
+        defer rec.deinit();
+        try testing.expectEqual(@as(usize, 1), rec.fields.len);
+        try testing.expectEqualStrings(value, rec.get("NOTE").?);
+    }
+
+    // CRLF line ends, and blanks after the delimiter.
+    const crlf = "x\r\n\r\n\r\n  1  0  0  0  0  0  0  0  0  0999 V2000\r\n" ++
+        "    0.0000    0.0000    0.0000 N   0  0\r\nM  END\r\n> <P>\r\n$$$$100\r\n\r\n$$$$ \r\n" ++
+        "y\r\n\r\n\r\n  1  0  0  0  0  0  0  0  0  0999 V2000\r\n" ++
+        "    0.0000    0.0000    0.0000 O   0  0\r\nM  END\r\n$$$$\r\n";
+    var input: std.Io.Reader = .fixed(crlf);
+    var reader = Reader.init(testing.allocator, &input, .{});
+    defer reader.deinit();
+    var first = (try reader.next()).?;
+    defer first.deinit();
+    try testing.expectEqualStrings("$$$$100", first.get("P").?);
+    var second = (try reader.next()).?;
+    defer second.deinit();
+    try testing.expectEqualStrings("y", second.name);
+    try testing.expectEqual(@as(?Record, null), try reader.next());
+}
+
+test "values the format cannot hold keep the record whole" {
+    const cases = [_][2][]const u8{
+        // A line that is the delimiter: a space before it.
+        .{ "a\n$$$$\nb", "a\n $$$$\nb" },
+        .{ "$$$$ ", " $$$$ " },
+        // Blank lines are dropped, carriage returns at line ends too.
+        .{ "a\n\n \nb\n", "a\nb" },
+        .{ "a\r\nb\r", "a\nb" },
+    };
+    for (cases) |case| {
+        var rec = try roundTripValue(case[0]);
+        defer rec.deinit();
+        try testing.expectEqual(@as(usize, 1), rec.fields.len);
+        try testing.expectEqualStrings(case[1], rec.get("NOTE").?);
+        // What was read is written unchanged.
+        var again = try roundTripValue(rec.get("NOTE").?);
+        defer again.deinit();
+        try testing.expectEqualStrings(case[1], again.get("NOTE").?);
+    }
 }

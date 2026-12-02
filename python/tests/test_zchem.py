@@ -743,6 +743,24 @@ def test_names_and_data_fields() -> None:
     assert clone == mol and clone.name == "ethanol" and clone.props == mol.props
 
 
+def _sdf_round_trip(props: dict[str, str]) -> dict[str, str]:
+    mol = Mol.from_smiles("CCO")
+    mol.props = props
+    mols, skipped = zchem.read_sdf(zchem.write_sdf([mol, Mol.from_smiles("C")]))
+    assert skipped == 0 and len(mols) == 2 and mols[1].props == {}
+    return mols[0].props
+
+
+def test_sdf_values_that_look_like_structure() -> None:
+    # A value that only begins with the record delimiter.
+    for value in ("$$$$100", "a\n$$$$ b", "$$$$$"):
+        assert _sdf_round_trip({"P": value, "Q": "after"}) == {"P": value, "Q": "after"}
+    # What the format cannot hold: a line that is the delimiter gets a space
+    # in front, blank lines go; the fields stay apart.
+    assert _sdf_round_trip({"NOTE": "a\n$$$$\nb", "Z": "1"}) == {"NOTE": "a\n $$$$\nb", "Z": "1"}
+    assert _sdf_round_trip({"NOTE": "a\n\nb", "Z": "1"}) == {"NOTE": "a\nb", "Z": "1"}
+
+
 def test_documents() -> None:
     cdxml = (
         '<?xml version="1.0" encoding="UTF-8" ?>\n<CDXML BondLength="14.4"><page>'

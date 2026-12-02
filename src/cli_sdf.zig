@@ -82,6 +82,10 @@ fn fieldName(line: []const u8) ?[]const u8 {
     return line[open + 1 .. close];
 }
 
+/// The line that ends a record: `$$$$` alone, not a value such as
+/// `$$$$100`.
+const isDelimiter = zchem.sdf.isDelimiter;
+
 const InOut = struct {
     path: ?[]const u8 = null,
     out_path: ?[]const u8 = null,
@@ -112,7 +116,7 @@ fn fields(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var in_record = false;
     while (try input.interface().takeDelimiter('\n')) |raw| {
         const line = std.mem.trimEnd(u8, raw, "\r");
-        if (std.mem.startsWith(u8, line, "$$$$")) {
+        if (isDelimiter(line)) {
             records += 1;
             in_record = false;
             seen.clearRetainingCapacity();
@@ -402,7 +406,7 @@ fn splitFile(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         try out.writeAll(raw);
         try out.writeByte('\n');
         if (!blank) open_record = true;
-        if (std.mem.startsWith(u8, raw, "$$$$")) {
+        if (isDelimiter(raw)) {
             open_record = false;
             records += 1;
             in_file += 1;
@@ -415,4 +419,9 @@ fn splitFile(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     if (output) |o| try o.close();
     try a.stderr.print("zchem sdf: {d} records in {d} files\n", .{ records + @intFromBool(open_record), files });
     return 0;
+}
+
+test "a data line that begins with $$$$ is not the delimiter" {
+    try std.testing.expect(isDelimiter("$$$$\r"));
+    try std.testing.expect(!isDelimiter("$$$$100"));
 }
