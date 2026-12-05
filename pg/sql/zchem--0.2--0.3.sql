@@ -139,8 +139,16 @@ CREATE OPERATOR <#> (
     COMMUTATOR = <#>
 );
 
--- GiST: the keys are the fingerprints, header included, and the tree
--- functions refuse two that differ in it.
+-- GiST: the keys are the fingerprints, header included. The operator class
+-- option `fingerprint` says which header an index holds, and `compress`
+-- refuses any other: the tree functions only see keys once the tree has
+-- more than one page, so they cannot be what keeps an index to one kind.
+CREATE FUNCTION gtfp_options(internal) RETURNS void
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION gtfp_compress(internal) RETURNS internal
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION gtfp_fetch(internal) RETURNS internal
+    AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 CREATE FUNCTION gtfp_union(internal, internal) RETURNS tfp
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 CREATE FUNCTION gtfp_penalty(internal, internal, internal) RETURNS internal
@@ -155,7 +163,9 @@ CREATE FUNCTION gtfp_distance(internal, tfp, smallint, oid, internal) RETURNS do
     AS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 -- Similarity search and nearest neighbours. All fingerprints in one index
--- must have the same kind, parameter and size.
+-- have the kind, parameter and size of its `fingerprint` option
+-- (`USING gist (fp gist_tfp_ops (fingerprint = 'maccs(167)'))`; without it
+-- `morgan(2,2048)`, what `morgan_tfp(mol)` makes).
 CREATE OPERATOR CLASS gist_tfp_ops DEFAULT FOR TYPE tfp USING gist AS
     OPERATOR 1 % (tfp, tfp),
     OPERATOR 2 # (tfp, tfp),
@@ -163,7 +173,10 @@ CREATE OPERATOR CLASS gist_tfp_ops DEFAULT FOR TYPE tfp USING gist AS
     OPERATOR 4 <#> (tfp, tfp) FOR ORDER BY pg_catalog.float_ops,
     FUNCTION 1 gtfp_consistent(internal, tfp, smallint, oid, internal),
     FUNCTION 2 gtfp_union(internal, internal),
+    FUNCTION 3 gtfp_compress(internal),
     FUNCTION 5 gtfp_penalty(internal, internal, internal),
     FUNCTION 6 gtfp_picksplit(internal, internal),
     FUNCTION 7 gtfp_same(tfp, tfp, internal),
-    FUNCTION 8 gtfp_distance(internal, tfp, smallint, oid, internal);
+    FUNCTION 8 gtfp_distance(internal, tfp, smallint, oid, internal),
+    FUNCTION 9 gtfp_fetch(internal),
+    FUNCTION 10 gtfp_options(internal);
