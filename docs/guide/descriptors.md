@@ -289,6 +289,29 @@ area 330 volume 473
 area 331 volume 476
 ```
 
+`zchem jazzy` gives the hydrogen-bond strengths and the free energy of
+hydration of the Jazzy model (Ghiandoni and Caldeweyher, 2023), computed from
+kallisto's EEQ partial charges: per record the summed donor strength of the
+hydrogens on carbon (`sdc`) and on other atoms (`sdx`), the summed acceptor
+strength (`sa`), and the apolar, polar and interaction parts of the free
+energy in kJ/mol with their sum. A hydrogen and a lone pair of water are
+about 1 on these scales. `--atoms` writes one line per atom (EEQ charge,
+polarizability, hybridization, lone pairs and the three strengths),
+`--strengths` leaves out the energy. The records need their hydrogens as
+atoms, as `zchem embed` writes them (`zchem embed FILE.smi | zchem jazzy`).
+On the same coordinates the numbers are those of the Jazzy package; see
+[Differences from other reference tools](../other-tools-differences.md).
+
+```console
+$ zchem jazzy threed_conformers.sdf | head -2
+sdc	sdx	sa	dga	dgp	dgi	dgtot	name
+4.6979	0	1.6251	7.3492	-35.975	10.4585	-18.1674	ethyl_butanoate
+$ zchem jazzy --atoms threed_conformers.sdf | awk -F'\t' 'NR == 1 || $11 > 0' | head -3
+name	atom	element	charge	eeq	alp	hyb	num_lp	sdc	sdx	sa
+ethyl_butanoate	4	O	0	-0.4318	6.3298	sp2	2	0	0	0.8986
+ethyl_butanoate	5	O	0	-0.3496	6.0086	sp2	2	0	0	0.7265
+```
+
 <!-- zig: examples/zig/descriptors_3d_more.zig#vectors -->
 ```zig
 const v = zchem.descriptors3d_vectors;

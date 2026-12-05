@@ -1,4 +1,4 @@
-//! exp, log, log2, log10, sin, cos and pow with the same bits on every
+//! exp, log, log2, log10, sin, cos, pow and erf with the same bits on every
 //! platform.
 //!
 //! `@exp`, `@log`, `@sin` and friends (and `std.math.pow`, `log2` and
@@ -1582,6 +1582,121 @@ fn isOddInteger(x: f64) bool {
     return r.fpart == 0.0 and @as(i64, @intFromFloat(r.ipart)) & 1 == 1;
 }
 
+/// The error function: musl's `erf` (FreeBSD's `s_erf.c`), rational
+/// approximations on [0, 0.84375], [0.84375, 1.25], [1.25, 1/0.35] and
+/// [1/0.35, 6], accurate to within an ulp.
+pub fn erf(x: f64) f64 {
+    const c = erf_coefficients;
+    const hx: u32 = @intCast(@as(u64, @bitCast(x)) >> 32);
+    const negative = hx >> 31 != 0;
+    const ix = hx & 0x7FFFFFFF;
+    if (ix >= 0x7FF00000) {
+        // erf(nan) = nan, erf(+-inf) = +-1
+        if (math.isNan(x)) return x;
+        return if (negative) -1 else 1;
+    }
+    if (ix < 0x3FEB0000) { // |x| < 0.84375
+        if (ix < 0x3E300000) { // |x| < 2**-28
+            return 0.125 * (8 * x + c.efx8 * x);
+        }
+        const z = x * x;
+        const r = c.pp0 + z * (c.pp1 + z * (c.pp2 + z * (c.pp3 + z * c.pp4)));
+        const s = 1.0 + z * (c.qq1 + z * (c.qq2 + z * (c.qq3 + z * (c.qq4 + z * c.qq5))));
+        const y = r / s;
+        return x + x * y;
+    }
+    const y = if (ix < 0x40180000) // 0.84375 <= |x| < 6
+        1 - erfc2(ix, x)
+    else
+        1 - 0x1p-1022;
+    return if (negative) -y else y;
+}
+
+fn erfc1(x: f64) f64 {
+    const c = erf_coefficients;
+    const s = @abs(x) - 1;
+    const p = c.pa0 + s * (c.pa1 + s * (c.pa2 + s * (c.pa3 + s * (c.pa4 + s * (c.pa5 + s * c.pa6)))));
+    const q = 1 + s * (c.qa1 + s * (c.qa2 + s * (c.qa3 + s * (c.qa4 + s * (c.qa5 + s * c.qa6)))));
+    return 1 - c.erx - p / q;
+}
+
+fn erfc2(ix: u32, x_: f64) f64 {
+    const c = erf_coefficients;
+    if (ix < 0x3FF40000) return erfc1(x_); // |x| < 1.25
+    const x = @abs(x_);
+    const s = 1 / (x * x);
+    var r: f64 = undefined;
+    var big_s: f64 = undefined;
+    if (ix < 0x4006DB6D) { // |x| < 1/.35 ~ 2.85714
+        r = c.ra0 + s * (c.ra1 + s * (c.ra2 + s * (c.ra3 + s * (c.ra4 + s * (c.ra5 + s * (c.ra6 + s * c.ra7))))));
+        big_s = 1.0 + s * (c.sa1 + s * (c.sa2 + s * (c.sa3 + s * (c.sa4 + s * (c.sa5 + s * (c.sa6 + s * (c.sa7 + s * c.sa8)))))));
+    } else { // |x| > 1/.35
+        r = c.rb0 + s * (c.rb1 + s * (c.rb2 + s * (c.rb3 + s * (c.rb4 + s * (c.rb5 + s * c.rb6)))));
+        big_s = 1.0 + s * (c.sb1 + s * (c.sb2 + s * (c.sb3 + s * (c.sb4 + s * (c.sb5 + s * (c.sb6 + s * c.sb7))))));
+    }
+    // x with its low word cleared
+    const z: f64 = @bitCast(@as(u64, @bitCast(x)) & 0xFFFFFFFF00000000);
+    return exp(-z * z - 0.5625) * exp((z - x) * (z + x) + r / big_s) / x;
+}
+
+const erf_coefficients = struct {
+    const erx: f64 = 8.45062911510467529297e-01;
+    const efx8: f64 = 1.02703333676410069053e+00;
+    const pp0: f64 = 1.28379167095512558561e-01;
+    const pp1: f64 = -3.25042107247001499370e-01;
+    const pp2: f64 = -2.84817495755985104766e-02;
+    const pp3: f64 = -5.77027029648944159157e-03;
+    const pp4: f64 = -2.37630166566501626084e-05;
+    const qq1: f64 = 3.97917223959155352819e-01;
+    const qq2: f64 = 6.50222499887672944485e-02;
+    const qq3: f64 = 5.08130628187576562776e-03;
+    const qq4: f64 = 1.32494738004321644526e-04;
+    const qq5: f64 = -3.96022827877536812320e-06;
+    const pa0: f64 = -2.36211856075265944077e-03;
+    const pa1: f64 = 4.14856118683748331666e-01;
+    const pa2: f64 = -3.72207876035701323847e-01;
+    const pa3: f64 = 3.18346619901161753674e-01;
+    const pa4: f64 = -1.10894694282396677476e-01;
+    const pa5: f64 = 3.54783043256182359371e-02;
+    const pa6: f64 = -2.16637559486879084300e-03;
+    const qa1: f64 = 1.06420880400844228286e-01;
+    const qa2: f64 = 5.40397917702171048937e-01;
+    const qa3: f64 = 7.18286544141962662868e-02;
+    const qa4: f64 = 1.26171219808761642112e-01;
+    const qa5: f64 = 1.36370839120290507362e-02;
+    const qa6: f64 = 1.19844998467991074170e-02;
+    const ra0: f64 = -9.86494403484714822705e-03;
+    const ra1: f64 = -6.93858572707181764372e-01;
+    const ra2: f64 = -1.05586262253232909814e+01;
+    const ra3: f64 = -6.23753324503260060396e+01;
+    const ra4: f64 = -1.62396669462573470355e+02;
+    const ra5: f64 = -1.84605092906711035994e+02;
+    const ra6: f64 = -8.12874355063065934246e+01;
+    const ra7: f64 = -9.81432934416914548592e+00;
+    const sa1: f64 = 1.96512716674392571292e+01;
+    const sa2: f64 = 1.37657754143519042600e+02;
+    const sa3: f64 = 4.34565877475229228821e+02;
+    const sa4: f64 = 6.45387271733267880336e+02;
+    const sa5: f64 = 4.29008140027567833386e+02;
+    const sa6: f64 = 1.08635005541779435134e+02;
+    const sa7: f64 = 6.57024977031928170135e+00;
+    const sa8: f64 = -6.04244152148580987438e-02;
+    const rb0: f64 = -9.86494292470009928597e-03;
+    const rb1: f64 = -7.99283237680523006574e-01;
+    const rb2: f64 = -1.77579549177547519889e+01;
+    const rb3: f64 = -1.60636384855821916062e+02;
+    const rb4: f64 = -6.37566443368389627722e+02;
+    const rb5: f64 = -1.02509513161107724954e+03;
+    const rb6: f64 = -4.83519191608651397019e+02;
+    const sb1: f64 = 3.03380607434824582924e+01;
+    const sb2: f64 = 3.25792512996573918826e+02;
+    const sb3: f64 = 1.53672958608443695994e+03;
+    const sb4: f64 = 3.19985821950859553908e+03;
+    const sb5: f64 = 2.55305040643316442583e+03;
+    const sb6: f64 = 4.74528541206955367215e+02;
+    const sb7: f64 = -2.24409524465858183362e+01;
+};
+
 /// Arguments for the tests: small and large, both signs, near the reduction
 /// boundaries of each function.
 fn testArguments(buffer: []f64) []f64 {
@@ -1637,4 +1752,29 @@ test "special values" {
     try testing.expectEqual(@as(f64, 0.0), exp(-1000.0));
     // Large arguments go through the multi-word reduction.
     try testing.expectApproxEqAbs(@as(f64, -0.8522008497671888), sin(1e22), 1e-15);
+}
+
+// `scipy.special.erf`.
+test "erf" {
+    const cases = [_][2]f64{
+        .{ 1e-10, 1.1283791670955126e-10 },
+        .{ 0.1, 0.1124629160182849 },
+        .{ 0.5, 0.5204998778130465 },
+        .{ 0.84375, 0.7672256612323416 },
+        .{ 1.0, 0.8427007929497148 },
+        .{ 1.25, 0.9229001282564583 },
+        .{ 2.0, 0.9953222650189527 },
+        .{ 2.857142857142857, 0.9999466876886117 },
+        .{ 3.5, 0.9999992569016276 },
+        .{ 5.9, 0.9999999999999999 },
+        .{ 7.0, 1.0 },
+    };
+    for (cases) |c| {
+        try testing.expectApproxEqRel(c[1], erf(c[0]), 4e-16);
+        try testing.expectApproxEqRel(-c[1], erf(-c[0]), 4e-16);
+    }
+    try testing.expectEqual(@as(f64, 0), erf(0));
+    try testing.expectEqual(@as(f64, 1), erf(math.inf(f64)));
+    try testing.expectEqual(@as(f64, -1), erf(-math.inf(f64)));
+    try testing.expect(math.isNan(erf(math.nan(f64))));
 }
