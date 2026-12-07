@@ -108,6 +108,13 @@ SELECT 'mismatch' AS check,
        (SELECT count(*) FROM ((TABLE nearest_seq EXCEPT ALL TABLE nearest_tfp) UNION ALL
                               (TABLE nearest_tfp EXCEPT ALL TABLE nearest_seq)) d) AS typed_nearest,
        (SELECT count(*) FROM mols JOIN tfps USING (id) WHERE morgan_tfp(m) <> fp) AS typed_bits;
+-- An index of one page keeps to its kind as a large one does.
+CREATE TABLE tfew (fp tfp);
+CREATE INDEX tfew_fp ON tfew USING gist (fp);
+\set ON_ERROR_STOP off
+INSERT INTO tfew VALUES (pattern_tfp('CCO'::mol));
+\set ON_ERROR_STOP on
+SELECT 'mismatch' AS check, count(*) AS typed_other_kind FROM tfew;
 \echo -- descriptors over the table
 SELECT round(avg(mol_amw(m))::numeric, 2) AS amw, round(avg(mol_logp(m))::numeric, 3) AS logp,
        round(avg(mol_tpsa(m))::numeric, 2) AS tpsa, sum(mol_numrings(m)) AS rings FROM mols;

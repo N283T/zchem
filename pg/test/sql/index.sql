@@ -114,3 +114,56 @@ INSERT INTO tfps VALUES ('radius', morgan_tfp('CCO'::mol, 3));
 INSERT INTO tfps VALUES ('small', morgan_tfp('CCO'::mol, 2, 64));
 SELECT count(*) FROM tfps WHERE fp % pattern_tfp('CCO'::mol);
 SELECT id FROM tfps ORDER BY fp <%> morgan_tfp('CCO'::mol, 3) LIMIT 1;
+
+-- A tfp index holds the fingerprints its `fingerprint` option names, and an
+-- index of one page refuses others as a large one does. (GiST calls none of
+-- the tree functions while the root is the only page: checks there let a
+-- small index take any fingerprint, and the first page split failed on
+-- some later row, also after the odd row was deleted.)
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+CREATE TABLE few (id integer, fp tfp);
+CREATE INDEX few_fp ON few USING gist (fp);
+INSERT INTO few VALUES (1, morgan_tfp('CCO'::mol));
+INSERT INTO few VALUES (2, featmorgan_tfp('CCO'::mol));
+INSERT INTO few VALUES (3, morgan_tfp('CCO'::mol, 3));
+INSERT INTO few VALUES (4, morgan_tfp('CCO'::mol, 2, 64));
+INSERT INTO few VALUES (5, maccs_tfp('CCO'::mol));
+INSERT INTO few VALUES (6, NULL), (7, morgan_tfp('CCN'::mol));
+SELECT id, tfp_kind(fp) FROM few ORDER BY id;
+-- Enough rows for several pages, none refused.
+INSERT INTO few SELECT 100 + n, morgan_tfp(('C' || repeat('C', n % 40) || 'O')::mol) FROM generate_series(1, 400) n;
+SELECT count(*) AS rows, pg_relation_size('few_fp') > 8192 * 2 AS several_pages FROM few;
+
+-- Building an index on rows of two kinds fails too.
+CREATE TABLE two_kinds (id integer, fp tfp);
+INSERT INTO two_kinds VALUES (1, morgan_tfp('CCO'::mol)), (2, maccs_tfp('CCO'::mol)), (3, maccs_tfp('CCN'::mol));
+CREATE INDEX ON two_kinds USING gist (fp);
+CREATE INDEX ON two_kinds USING gist (fp gist_tfp_ops (fingerprint = 'maccs(167)'));
+-- One partial index per kind serves such a column.
+CREATE INDEX two_kinds_morgan ON two_kinds USING gist (fp) WHERE tfp_kind(fp) = 'morgan';
+CREATE INDEX two_kinds_maccs ON two_kinds USING gist (fp gist_tfp_ops (fingerprint = 'maccs(167)'))
+    WHERE tfp_kind(fp) = 'maccs';
+INSERT INTO two_kinds VALUES (4, morgan_tfp('CCN'::mol)), (5, maccs_tfp('CCC'::mol));
+INSERT INTO two_kinds VALUES (6, pattern_tfp('CCO'::mol));
+SELECT indexdef FROM pg_indexes WHERE indexname = 'two_kinds_maccs';
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF)
+SELECT id FROM two_kinds WHERE tfp_kind(fp) = 'maccs' AND fp % maccs_tfp('CCO'::mol);
+SELECT id FROM two_kinds WHERE tfp_kind(fp) = 'maccs' AND fp % maccs_tfp('CCO'::mol) ORDER BY id;
+SELECT id FROM two_kinds WHERE tfp_kind(fp) = 'morgan' ORDER BY fp <%> morgan_tfp('CCN'::mol) LIMIT 1;
+-- The key is the fingerprint: the index alone answers.
+EXPLAIN (COSTS OFF) SELECT fp FROM few WHERE fp % (SELECT morgan_tfp('CCO'::mol));
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+
+-- The option is the text form of a tfp without its bits.
+CREATE INDEX ON two_kinds USING gist (fp gist_tfp_ops (fingerprint = 'maccs(168)'));
+CREATE INDEX ON two_kinds USING gist (fp gist_tfp_ops (fingerprint = 'morgan(2048)'));
+CREATE INDEX ON two_kinds USING gist (fp gist_tfp_ops (fingerprint = 'pattern(2,2048)'));
+CREATE INDEX ON two_kinds USING gist (fp gist_tfp_ops (fingerprint = 'ecfp(2,2048)'));
+CREATE INDEX ON two_kinds USING gist (fp gist_tfp_ops (fingerprint = 'morgan(2,2048):00'));
+CREATE INDEX ON two_kinds USING gist (fp gist_tfp_ops (fingerprint = 'morgan(2,2047)'));
+CREATE INDEX ON two_kinds USING gist (fp gist_tfp_ops (fingerprint = ''));
+CREATE INDEX ON two_kinds USING gist (fp gist_tfp_ops (bits = 2048));

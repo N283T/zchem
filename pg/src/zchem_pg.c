@@ -12,6 +12,7 @@
 #include <math.h>
 
 #include "access/gist.h"
+#include "access/reloptions.h"
 #include "access/stratnum.h"
 #include "fmgr.h"
 #include "funcapi.h"
@@ -2340,9 +2341,10 @@ tfp_dice_sml_op(PG_FUNCTION_ARGS)
  * signature, for bfp the fingerprint itself. The key of an inner entry is
  * the union (bitwise or) of everything below it, so the tree functions are
  * shared; only `consistent` differs. A tfp is the key as it is, header
- * included: the keys of one tree must have one header (`header` below is
- * its length, 0 for the other classes), and then the union keeps it and no
- * count of bits sees it.
+ * included: the keys of one tree have one header (`header` below is its
+ * length, 0 for the other classes), and then the union keeps it and no
+ * count of bits sees it. `gtfp_compress` is what keeps other headers out:
+ * the checks here only run once a tree has more than one page.
  */
 
 static void
@@ -2763,6 +2765,130 @@ Datum
 gtfp_consistent(PG_FUNCTION_ARGS)
 {
 	return bits_consistent(fcinfo, TFP_HEADER);
+}
+
+/*
+ * What a tfp index holds: the operator class option `fingerprint`, written
+ * as the text form of a tfp without its bits (`morgan(2,2048)`).
+ *
+ * The tree functions cannot be what refuses another kind of fingerprint:
+ * GiST calls none of them while the root is the only page, so a small index
+ * would take anything, and the first page split, on some later row, would
+ * be what fails. Every key passes `compress`, whatever the size of the tree.
+ */
+typedef struct TfpGistOptions
+{
+	int32		vl_len_;		/* varlena header (do not touch directly!) */
+	int			fingerprint;	/* offset of the string */
+} TfpGistOptions;
+
+#define TFP_GIST_DEFAULT "morgan(2,2048)"
+
+/* The header `text` describes, or what is wrong with the text. */
+static const char *
+tfp_header_described(const char *text, uint8 *header)
+{
+	const char *open = strchr(text, '(');
+	const char *p;
+	int			kind = open == NULL ? -1 : tfp_kind_named(text, (size_t) (open - text));
+	uint32		param = 0;
+	uint32		bits = 0;
+	struct varlena *value;
+	const char *fault;
+
+	if (kind < 0)
+		return "expected KIND(...) with a known kind";
+	p = open + 1;
+	if ((tfp_kinds[kind].param != NULL && !tfp_number(&p, ',', 0xffff, &param)) ||
+		!tfp_number(&p, ')', TFP_MAX_BITS, &bits) || *p != '\0')
+		return tfp_kinds[kind].param != NULL ? "expected KIND(PARAMETER,BITS)" : "expected KIND(BITS)";
+	/* A fingerprint with no bit set has every fault the header can have. */
+	value = tfp_alloc(kind, param, bits, (bits + 7) / 8);
+	fault = tfp_fault((const uint8 *) VARDATA(value), TFP_HEADER + (bits + 7) / 8);
+	memcpy(header, VARDATA(value), TFP_HEADER);
+	pfree(value);
+	return fault;
+}
+
+static void
+tfp_gist_validate(const char *value)
+{
+	uint8		header[TFP_HEADER];
+	const char *fault = tfp_header_described(value, header);
+
+	if (fault != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("invalid value for \"fingerprint\": %s", fault),
+				 errhint("Write the kind, its parameter and the number of bits as tfp does, for example morgan(2,2048) or maccs(167).")));
+}
+
+PG_FUNCTION_INFO_V1(gtfp_options);
+Datum
+gtfp_options(PG_FUNCTION_ARGS)
+{
+	local_relopts *relopts = (local_relopts *) PG_GETARG_POINTER(0);
+
+	init_local_reloptions(relopts, sizeof(TfpGistOptions));
+	add_local_string_reloption(relopts, "fingerprint",
+							   "kind, parameter and number of bits of the fingerprints in the index",
+							   TFP_GIST_DEFAULT, tfp_gist_validate, NULL,
+							   offsetof(TfpGistOptions, fingerprint));
+	PG_RETURN_VOID();
+}
+
+/* Stores a fingerprint as it is, if it is what the index holds. */
+PG_FUNCTION_INFO_V1(gtfp_compress);
+Datum
+gtfp_compress(PG_FUNCTION_ARGS)
+{
+	GISTENTRY  *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
+	uint8	   *wanted = (uint8 *) fcinfo->flinfo->fn_extra;
+	struct varlena *key;
+
+	if (!entry->leafkey)
+		PG_RETURN_POINTER(entry);
+
+	if (wanted == NULL)
+	{
+		const char *text = TFP_GIST_DEFAULT;
+		const char *fault;
+
+		if (PG_HAS_OPCLASS_OPTIONS())
+		{
+			TfpGistOptions *options = (TfpGistOptions *) PG_GET_OPCLASS_OPTIONS();
+
+			text = GET_STRING_RELOPTION(options, fingerprint);
+		}
+		wanted = (uint8 *) MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, TFP_HEADER);
+		fault = tfp_header_described(text, wanted);
+		if (fault != NULL)
+			elog(ERROR, "operator class option \"fingerprint\" is \"%s\": %s", text, fault);
+		fcinfo->flinfo->fn_extra = wanted;
+	}
+
+	key = (struct varlena *) PG_DETOAST_DATUM_PACKED(entry->key);
+	if (V_LEN(key) < TFP_HEADER || memcmp(V_DATA(key), wanted, TFP_HEADER) != 0)
+	{
+		char		found[TFP_DESCRIPTION];
+		char		held[TFP_DESCRIPTION];
+
+		tfp_describe(V_DATA(key), V_LEN(key), found);
+		tfp_describe(wanted, TFP_HEADER, held);
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 errmsg("fingerprint is %s, the index holds %s", found, held),
+				 errhint("An index holds one kind of fingerprint, which the operator class option says: USING gist (column gist_tfp_ops (fingerprint = '%s')). For several kinds in one column, give each a partial index.", found)));
+	}
+	PG_RETURN_POINTER(entry);
+}
+
+/* The key is the fingerprint, so an index-only scan can return it. */
+PG_FUNCTION_INFO_V1(gtfp_fetch);
+Datum
+gtfp_fetch(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_POINTER(PG_GETARG_POINTER(0));
 }
 
 static Datum

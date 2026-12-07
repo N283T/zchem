@@ -285,9 +285,24 @@ bits, in 8 bytes before the bits.
   checked against every row.
 - `USING gist (bfp_column)` serves `%`, `#` and nearest-neighbour ordering
   by `<%>` and `<#>`. All fingerprints in one index must have the same size.
-- `USING gist (tfp_column)` serves the same for typed fingerprints. All
-  fingerprints in one index must have the same kind, parameter and size,
-  and so must what it is searched for.
+  The index only notices another size once it has more than one page, at a
+  page split or a search; a `CHECK (bfp_size(fp) = 2048)` on the column
+  refuses it at once.
+- `USING gist (tfp_column)` serves the same for typed fingerprints. An
+  index holds one kind, parameter and size, the one its operator class
+  option `fingerprint` names in the text form of a `tfp` without the bits,
+  and refuses every other fingerprint, whatever its own size; what it is
+  searched for must be the same. Without the option that is
+  `morgan(2,2048)`, what `morgan_tfp(mol)` makes:
+
+  ```sql
+  CREATE INDEX ON fps USING gist (fp);                                            -- morgan(2,2048)
+  CREATE INDEX ON keys USING gist (fp gist_tfp_ops (fingerprint = 'maccs(167)'));
+  ```
+
+  A column with several kinds takes one partial index per kind
+  (`... WHERE tfp_kind(fp) = 'maccs'`, and the same condition in the
+  search).
 - `mol` also has btree and hash operator classes (primary keys, unique
   indexes, `DISTINCT`, hash joins).
 
