@@ -124,6 +124,7 @@ fn dispatch(init: std.process.Init, stdout: *Io.Writer, stderr: *Io.Writer) !u8 
     if (std.mem.eql(u8, name, "desc3d-vec")) return @import("cli_desc3d_more.zig").vec(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "sasa")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, false);
     if (std.mem.eql(u8, name, "dclv")) return @import("cli_desc3d_more.zig").area(init, args[2..], stdout, stderr, true);
+    if (std.mem.eql(u8, name, "jazzy")) return @import("cli_jazzy.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "scaffold-tree") or std.mem.eql(u8, name, "rings") or std.mem.eql(u8, name, "ifg"))
         return @import("cli_scaffold_tree.zig").run(init, name, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "conformers")) return @import("cli_conformers.zig").run(init, args[2..], stdout, stderr);
@@ -5897,6 +5898,7 @@ test {
     _ = @import("cli_graph.zig");
     _ = @import("cli_help.zig");
     _ = @import("cli_index.zig");
+    _ = @import("cli_jazzy.zig");
     _ = @import("cli_lines.zig");
     _ = @import("cli_models.zig");
     _ = @import("cli_ms.zig");

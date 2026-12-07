@@ -668,6 +668,41 @@ port of the `cleanUp` functions of RDKit's `External/INCHI-API/inchi.cpp`
   Delaney, J. Chem. Inf. Comput. Sci. 44:1000 (2004).
 - The NP-likeness model data is described under RDKit above.
 
+## Jazzy and kallisto
+
+`src/jazzy.zig` is a port of [Jazzy](https://github.com/AstraZeneca/jazzy)
+0.1.3 (G. M. Ghiandoni and E. Caldeweyher, Sci. Rep. 2023, 13, 4143):
+`jazzy/core.py` and the routes of `jazzy/api.py`, with the parameters of
+`jazzy/config.py`. `src/kallisto.zig` is a port of the functions of
+[kallisto](https://github.com/AstraZeneca/kallisto) 1.0.10 (E. Caldeweyher,
+J. Open Source Softw. 2021, 6, 3050) that Jazzy calls
+(`getCoordinationNumbers`, `getAtomicPartialCharges`, `getPolarizabilities`,
+`getVanDerWaalsRadii` of `kallisto/methods.py`), and `src/kallisto_data.zig`
+is generated from kallisto's tables (`kallisto/data`) by
+`scripts/gen_kallisto_data.py`, the reference polarizabilities reduced to
+what the static polarizability needs. Both are translations into Zig with
+the changes listed in `docs/other-tools-differences.md`.
+`src/testdata/jazzy_reference.sdf` holds conformers made by RDKit with the
+values Jazzy computes on them. Both packages are distributed under the
+Apache License, Version 2.0:
+
+```
+Copyright 2021 Eike Caldeweyher and Gian Marco Ghiandoni (Jazzy)
+Copyright 2021 Eike Caldeweyher (kallisto)
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
 ## Kind and Fiehn
 
 The element ratio limits and multiple element count restrictions of
@@ -893,7 +928,9 @@ algorithms of FreeBSD's msun (Copyright (C) 1993 by Sun Microsystems, Inc.
 copy, modify, and distribute this software is freely granted, provided that
 this notice is preserved.") and of Arm's optimized-routines (`log`; MIT
 License, Copyright (c) 2018, Arm Limited). `std.math.pow` is a port of Go's
-`math.Pow` (BSD 3-Clause License, Copyright (c) 2009 The Go Authors).
+`math.Pow` (BSD 3-Clause License, Copyright (c) 2009 The Go Authors). `erf`
+is a port of musl's `src/math/erf.c` (FreeBSD's `s_erf.c`, under the same
+Sun Microsystems notice).
 
 ```
 The MIT License (Expat)

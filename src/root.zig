@@ -131,6 +131,10 @@ pub const descriptors3d_vectors = @import("descriptors3d_vectors.zig");
 pub const autocorr2d = @import("autocorr2d.zig");
 pub const sasa = @import("sasa.zig");
 pub const dclv = @import("dclv.zig");
+/// Coordination numbers, EEQ charges and polarizabilities after kallisto.
+pub const kallisto = @import("kallisto.zig");
+/// Hydrogen-bond strengths and hydration free energy after Jazzy.
+pub const jazzy = @import("jazzy.zig");
 pub const determine_bonds = @import("determine_bonds.zig");
 pub const xyz = @import("xyz.zig");
 pub const mol2 = @import("mol2.zig");

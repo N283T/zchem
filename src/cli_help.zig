@@ -1371,6 +1371,7 @@ pub const commands = [_]Entry{
     .{ .name = "desc3d-vec", .group = .three_d, .synopsis = "zchem desc3d-vec --type T [options] [FILE]", .summary = "RDKit's 3D descriptor vectors (WHIM, RDF, MoRSE, GETAWAY, ...)" },
     .{ .name = "sasa", .group = .three_d, .synopsis = "zchem sasa [--probe R] [--per-atom] [FILE.sdf]", .summary = "Solvent accessible surface area (see zchem desc3d-vec --help)" },
     .{ .name = "dclv", .group = .three_d, .synopsis = "zchem dclv [--probe R] [FILE.sdf]", .summary = "Double cubic lattice volume (see zchem desc3d-vec --help)" },
+    .{ .name = "jazzy", .group = .three_d, .synopsis = "zchem jazzy [--atoms] [--strengths] [FILE.sdf]", .summary = "Hydrogen-bond strengths and hydration free energy (Jazzy)" },
     .{ .name = "pharm3d", .group = .three_d, .synopsis = "zchem pharm3d match|embed --features LIST [options] FILE", .summary = "3D pharmacophore search in conformers, embedding onto one" },
     .{ .name = "featmap", .group = .three_d, .synopsis = "zchem featmap score|write --ref REF.sdf [options] [FILE.sdf]", .summary = "Feature map scores (see zchem pharm3d --help)" },
     // Drawing

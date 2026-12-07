@@ -431,6 +431,16 @@ def checks(zchem: Path) -> None:
         check(f"rxn {sub} --help", result.returncode == 0 and "Usage" in result.stdout, result.stderr)
     check("fp --help lists --shingles", "--shingles" in run(zchem, ["fp", "--help"]).stdout)
     check("usr --help lists --classes", "--classes" in run(zchem, ["usr", "--help"]).stdout)
+    # jazzy: three records in, three lines out; a record without hydrogen
+    # atoms is reported and written empty.
+    result = run(zchem, ["jazzy", "in.sdf"])
+    expect("jazzy on an embedded file", result, 0)
+    check("jazzy writes a line per record", len(result.stdout.splitlines()) == 4, result.stdout[:300])
+    flat = run(zchem, ["convert", "--out", "sdf", "in.smi"])
+    result = run(zchem, ["jazzy"], stdin=flat.stdout)
+    expect("jazzy without hydrogen atoms", result, 2, "hydrogens are not atoms")
+    check("jazzy keeps the failed record's line", result.stdout.count("\n") == 4, result.stdout[:300])
+    expect("jazzy with an unknown option", run(zchem, ["jazzy", "--smiles"]), 1, "unknown option")
     for command in ("usr", "rms", "orient", "addhs"):
         result = run(zchem, [command, "--help"])
         check(f"{command} --help has no --smiles-dialect", "--smiles-dialect" not in result.stdout)
