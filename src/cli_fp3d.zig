@@ -185,6 +185,8 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
             } else if (!std.mem.eql(u8, text, "each")) return a.fail("unknown --conformers '{s}' (each or union)", .{text});
         } else if (std.mem.eql(u8, arg, "--size")) {
             s.e3fp.bits = try a.int(u64, arg);
+            const bits = s.e3fp.bits;
+            if (bits == 0 or bits > (1 << 32) or !std.math.isPowerOfTwo(bits)) return a.fail("--size must be a power of two up to 2^32", .{});
         } else if (std.mem.eql(u8, arg, "--level")) {
             s.e3fp.level = try a.int(i32, arg);
         } else if (std.mem.eql(u8, arg, "--radius-multiplier")) {

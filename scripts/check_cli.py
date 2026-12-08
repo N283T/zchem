@@ -623,6 +623,11 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command) + " with a quadruple bond", result, 2, "line 1: bond order")
         check(" ".join(command) + " writes the other", result.stdout.count("$$$$") == 1, result.stdout)
 
+    # fp --type e3fp --size: a power of two up to 2^32.
+    for size in ("0", "3", str(2**33)):
+        command = ["fp", "--type", "e3fp", "--size", size, "in.sdf"]
+        expect(" ".join(command), run(zchem, command), 1, "power of two")
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],
