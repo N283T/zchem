@@ -651,6 +651,10 @@ fn sublibBuild(init: std.process.Init, a: *Args, stderr: *Io.Writer) !u8 {
     const out_path = output orelse return a.fail("missing -o LIB", .{});
     const gpa = init.gpa;
     const io = init.io;
+    if (input) |p| if (@import("cli_common.zig").sameFile(io, p, out_path)) {
+        try @import("cli_common.zig").reportSameFile(stderr, "sublib", out_path);
+        return error.Usage;
+    };
     const text = try readInput(io, gpa, input, a);
     defer gpa.free(text);
 

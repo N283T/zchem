@@ -92,6 +92,14 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command), result, 1, "is an input file")
         check(" ".join(command) + " keeps the input", Path("in.sdf").read_bytes() == sdf.encode())
         Path("in.sdf").write_text(sdf)
+    for command in (
+        ["sublib", "build", "in.smi", "-o", "in.smi"],
+        ["sublib", "build", "link.smi", "-o", "in.smi"],
+    ):
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "is an input file")
+        check(" ".join(command) + " keeps the input", Path("in.smi").read_bytes() == smiles.encode())
+        Path("in.smi").write_text(smiles)
     # featurize: the sidecars it names itself and --names are outputs too.
     spec = ["featurize", "--spec", "morgan:size=16"]
     os.mkdir("feat")
