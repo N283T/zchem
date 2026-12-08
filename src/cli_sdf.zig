@@ -348,6 +348,7 @@ fn fromTable(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         }
         const name: []const u8 = if (name_at) |k| (if (k < cells.items.len) cells.items[k] else "") else "";
         writer.write(&m, name, data.items) catch |err| {
+            if (err == error.WriteFailed) return err;
             failures += 1;
             try a.stderr.print("zchem sdf: row {d}: cannot write the record: {t}\n", .{ row_number, err });
         };

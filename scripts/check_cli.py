@@ -359,9 +359,15 @@ def checks(zchem: Path) -> None:
     expect("canon with standard output closed", result, 1, "cannot write standard output")
     # A pipe whose reader has gone: quiet, status 141.
     Path("big.smi").write_text("CCO x\n" * 200_000)
-    for command in (["canon"], ["graph", "distances"], ["aromaticity", "--model", "mdl"]):
+    Path("big.tsv").write_text("smiles\tname\n" + "c1ccccc1O\tm\n" * 5_000)
+    for command in (
+        ["canon", "big.smi"],
+        ["graph", "distances", "big.smi"],
+        ["aromaticity", "--model", "mdl", "big.smi"],
+        ["sdf", "from-table", "--smiles-column", "smiles", "big.tsv"],
+    ):
         proc = subprocess.Popen(
-            [str(zchem), *command, "big.smi"],
+            [str(zchem), *command],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
