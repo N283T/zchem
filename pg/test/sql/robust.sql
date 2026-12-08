@@ -84,5 +84,14 @@ SELECT count(*) FROM mol_scaffold_tree(repeat('C1CC1C2CC2', 300)::mol);
 RESET statement_timeout;
 SELECT pg_cancel_backend(pg_backend_pid()) AS asked, mol_amw(m) FROM one;
 SELECT pg_cancel_backend(pg_backend_pid()) AS asked, mol_canonical_tautomer(m) FROM one;
+-- The Morgan fingerprints take their memory from elsewhere (under a cap of
+-- their own) and went on to the end: seconds and a gigabyte later, this
+-- one said that it needs more than the cap.
+CREATE TABLE chain AS SELECT repeat('C', 1000000)::mol AS m;
+SET statement_timeout = '200ms';
+SELECT bfp_popcount(morganbv_fp(m, 32, 2048)) FROM chain;
+SELECT tfp_popcount(featmorgan_tfp(m, 32, 2048)) FROM chain;
+RESET statement_timeout;
+DROP TABLE chain;
 SELECT pg_log_backend_memory_contexts(pg_backend_pid()) AS asked, mol_amw(m), mol_to_smiles(m),
        mol_mordred(m, 'nAtom'), mol_canonical_tautomer(m) FROM one;

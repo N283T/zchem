@@ -122,6 +122,9 @@ const CappedAllocator = struct {
     }
 
     fn admit(self: *CappedAllocator, old: usize, new: usize) bool {
+        // An interrupt ends the work as it does for the scratch memory; that
+        // is not the cap (`hit`).
+        if (new > old and giveUp()) return false;
         if (new > old and new - old > self.limit - @min(self.used, self.limit)) {
             self.hit = true;
             return false;
