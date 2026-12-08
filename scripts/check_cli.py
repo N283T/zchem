@@ -554,6 +554,13 @@ def checks(zchem: Path) -> None:
     expect("index search --queries missing.smi", result, 1, "missing")
     check("index search --queries missing.smi writes no header", result.stdout == "", result.stdout)
 
+    # featmap: a reference record left out is a failure too.
+    for command in (
+        ["featmap", "write", "--ref", "tail_bad.sdf"],
+        ["featmap", "score", "--ref", "tail_bad.sdf", "in.sdf"],
+    ):
+        expect(" ".join(command), run(zchem, command), 2, "reference records skipped")
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],

@@ -657,7 +657,8 @@ fn parseMapSettings(a: *Args, arena: Allocator, input: *?[]const u8) !MapSetting
 
 /// The map of the settings: from the text file, or from the reference
 /// molecules with the same parameters for every family of the factory.
-fn buildMap(init: std.process.Init, a: *Args, s: *const MapSettings, factory: *const zchem.features.Factory) !featmap.FeatMap {
+/// `skipped` counts the reference records left out.
+fn buildMap(init: std.process.Init, a: *Args, s: *const MapSettings, factory: *const zchem.features.Factory, skipped: *usize) !featmap.FeatMap {
     const gpa = init.gpa;
     var fm = featmap.FeatMap.init(gpa);
     errdefer fm.deinit();
@@ -680,6 +681,7 @@ fn buildMap(init: std.process.Init, a: *Args, s: *const MapSettings, factory: *c
     var ctx: BuildContext = .{ .gpa = gpa, .factory = factory, .settings = s, .map = &fm };
     try forEachRecord(init, a, ref, &ctx, addRecordToMap);
     if (ctx.bad > 0) try a.stderr.print("zchem {s}: {d} reference records skipped\n", .{ a.name, ctx.bad });
+    skipped.* = ctx.bad;
     return fm;
 }
 
@@ -720,7 +722,8 @@ fn score(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const path = input orelse return a.fail("missing input file", .{});
     var factory = try loadFactory(init, a, settings.fdef);
     defer factory.deinit();
-    var fm = try buildMap(init, a, &settings, &factory);
+    var ref_skipped: usize = 0;
+    var fm = try buildMap(init, a, &settings, &factory, &ref_skipped);
     defer fm.deinit();
     if (settings.map_file != null) {
         // A map from a file keeps its own modes.
@@ -731,7 +734,7 @@ fn score(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         error.UnknownFamily => return a.fail("a feature family has no parameters in the map", .{}),
         else => return err,
     };
-    return if (ctx.bad > 0) 2 else 0;
+    return if (ctx.bad + ref_skipped > 0) 2 else 0;
 }
 
 fn writeMap(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
@@ -742,10 +745,11 @@ fn writeMap(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     if (input != null) return a.fail("unexpected argument '{s}'", .{input.?});
     var factory = try loadFactory(init, a, settings.fdef);
     defer factory.deinit();
-    var fm = try buildMap(init, a, &settings, &factory);
+    var ref_skipped: usize = 0;
+    var fm = try buildMap(init, a, &settings, &factory, &ref_skipped);
     defer fm.deinit();
     try featmap.write(&fm, stdout);
-    return 0;
+    return if (ref_skipped > 0) 2 else 0;
 }
 
 fn readMapFile(init: std.process.Init, a: *Args, path: []const u8) !featmap.FeatMap {
