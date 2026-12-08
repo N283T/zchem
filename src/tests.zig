@@ -682,6 +682,12 @@ test "lenient output reads back as itself" {
     const inputs = [_][]const u8{
         "c1c*c[CH]c1",
         "Cc1c[*]c[C@@H]c1",
+        // A hydrogen the valence model would not supply stays written:
+        // read back as `c`, the atom took a double bond in its place.
+        "C[cH]1nC(=O)nc1C",
+        "OC(=O)[cH]1CCCs1B",
+        // The same atoms whether the hydrogen was written or implied.
+        "[cH]1cccc1",
     };
     for (inputs) |smi| {
         errdefer std.debug.print("input: {s}\n", .{smi});
@@ -694,6 +700,16 @@ test "lenient output reads back as itself" {
         const second = try zchem.writeSmiles(testing.allocator, &again, .{ .cx = true });
         defer testing.allocator.free(second);
         try testing.expectEqualStrings(first, second);
+    }
+    const same = [_][2][]const u8{
+        .{ "[cH]1cccc1", "c1cccc1" },
+    };
+    for (same) |pair| {
+        const a = try lenientCanon(pair[0], null);
+        defer testing.allocator.free(a);
+        const b = try lenientCanon(pair[1], null);
+        defer testing.allocator.free(b);
+        try testing.expectEqualStrings(b, a);
     }
 }
 

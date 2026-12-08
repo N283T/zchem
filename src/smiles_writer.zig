@@ -730,6 +730,13 @@ const Writer = struct {
         const implicit: i32 = if (a.implicit_hs > 0) a.implicit_hs else 0;
         const total_valence = @as(i32, a.explicit_valence) + implicit;
         if (total_valence != element.defaultValence(a.atomic_num) and a.totalHs() != 0) return true;
+        // An aromatic system without a Kekule structure (kept by a lenient
+        // reader) is written as it is, and its atoms have the hydrogens the
+        // input gave them, which need not be the ones the valence model
+        // supplies: the `[cH]` of `C[cH]1nC(=O)nc1C` read back as `c` would
+        // take a double bond in place of its hydrogen.
+        if (a.warnings.not_kekulized and a.is_aromatic and
+            a.totalHs() != valence.hydrogensWithoutBrackets(self.mol, idx)) return true;
         for (self.mol.bondsOf(idx)) |bi| {
             if (element.isMetal(self.mol.atoms.items[self.mol.neighbor(idx, bi)].atomic_num)) return true;
         }
