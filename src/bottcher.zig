@@ -112,6 +112,13 @@ pub fn complexity(allocator: Allocator, mol: *Mol) Allocator.Error!?f64 {
         };
     }
 
+    // Distinct classes and element-and-isotope keys of an atom's heavy
+    // neighbours, as many as there are.
+    var neighbour_classes: std.ArrayList(u32) = .empty;
+    defer neighbour_classes.deinit(allocator);
+    var keys: std.ArrayList(u32) = .empty;
+    defer keys.deinit(allocator);
+
     var total: f64 = 0;
     var any = false;
     for (mol.atoms.items, 0..) |a, i| {
@@ -119,13 +126,9 @@ pub fn complexity(allocator: Allocator, mol: *Mol) Allocator.Error!?f64 {
         const atom: mol_mod.AtomIdx = @intCast(i);
 
         var bond_index: u32 = 0;
-        var neighbour_classes: [16]u32 = undefined;
-        var n_classes: usize = 0;
         var n_heavy: usize = 0;
-        // Element-and-isotope keys of the neighbours.
-        var keys: [16]u32 = undefined;
-        var n_keys: usize = 0;
-        var overflow = false;
+        neighbour_classes.clearRetainingCapacity();
+        keys.clearRetainingCapacity();
         for (kek.bondsOf(atom)) |bi| {
             const b = kek.bonds.items[bi];
             const o = b.other(atom);
@@ -139,31 +142,22 @@ pub fn complexity(allocator: Allocator, mol: *Mol) Allocator.Error!?f64 {
                 .quadruple => 4,
                 .zero, .dative => 0,
             };
-            if (n_classes == neighbour_classes.len) {
-                overflow = true;
-                continue;
-            }
             const c = class[o];
-            if (std.mem.indexOfScalar(u32, neighbour_classes[0..n_classes], c) == null) {
-                neighbour_classes[n_classes] = c;
-                n_classes += 1;
+            if (std.mem.indexOfScalar(u32, neighbour_classes.items, c) == null) {
+                try neighbour_classes.append(allocator, c);
             }
             const key = @as(u32, other.atomic_num) << 16 | other.isotope;
-            if (std.mem.indexOfScalar(u32, keys[0..n_keys], key) == null) {
-                keys[n_keys] = key;
-                n_keys += 1;
+            if (std.mem.indexOfScalar(u32, keys.items, key) == null) {
+                try keys.append(allocator, key);
             }
         }
-        if (overflow) {
-            // More than 16 distinct heavy neighbours does not occur in
-            // molecules this score is meant for; count them exactly anyway.
-            return null;
-        }
+        const n_classes = neighbour_classes.items.len;
+        const n_keys = keys.items.len;
         const v = valenceElectrons(a.atomic_num);
         if (n_heavy == 0 or v == 0 or bond_index == 0) return null;
 
         const own_key = @as(u32, a.atomic_num) << 16 | a.isotope;
-        const e: u32 = @intCast(n_keys + @intFromBool(std.mem.indexOfScalar(u32, keys[0..n_keys], own_key) == null));
+        const e: u32 = @intCast(n_keys + @intFromBool(std.mem.indexOfScalar(u32, keys.items, own_key) == null));
         const s: u32 = if (centers[i]) 2 else 1;
         const term = @as(f64, @floatFromInt(n_classes * e * s)) *
             libm.log2(@as(f64, @floatFromInt(@as(u32, v) * bond_index)));
@@ -225,6 +219,22 @@ test "undefined cases" {
         var m = try parseSmiles(testing.allocator, smi, .{});
         defer m.deinit();
         try testing.expectEqual(@as(?f64, null), try complexity(testing.allocator, &m));
+    }
+}
+
+test "more than sixteen heavy neighbours are counted" {
+    // A carbon read leniently with 16 kinds of neighbour, the first one
+    // twice, and with 17 kinds: each atom's distinct neighbours are counted
+    // however many there are.
+    const smis = [_][]const u8{
+        "C(F)(F)(Cl)(Br)(I)(O)(N)(S)(P)(B)([Si])([Se])(OC)(NC)(CC)(SC)(PC)",
+        "C(F)(Cl)(Br)(I)(O)(N)(S)(P)(B)([Si])([Se])(OC)(NC)(CC)(SC)(PC)(BC)",
+    };
+    for (smis) |smi| {
+        var m = try parseSmiles(testing.allocator, smi, .{ .lenient = true });
+        defer m.deinit();
+        const c = (try complexity(testing.allocator, &m)).?;
+        try testing.expect(std.math.isFinite(c) and c > 0);
     }
 }
 
