@@ -781,7 +781,10 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
         try raw_bonds.append(arena, b);
         const begin = map[b.begin];
         const end = map[b.end];
-        if (begin == end or m.bondBetween(begin, end) != null) return null;
+        if (begin == end or m.bondBetween(begin, end) != null) {
+            m.deinit();
+            return null;
+        }
         // A molecule keeps a query bond as the zero-order bond that SMILES
         // writes `~` (RDKit's bond of unspecified type); a template keeps
         // the order RDKit gives it and the query in its bond info.
@@ -1306,6 +1309,24 @@ test "errors" {
     var doc = try parse(testing.allocator, "<other/>", .{});
     defer doc.deinit();
     try testing.expectEqual(@as(usize, 0), doc.entries.len);
+}
+
+test "a fragment with two bonds between the same atoms is left out, and freed" {
+    const text =
+        \\<CDXML BondLength="14.4"><page>
+        \\<fragment id="1"><n id="2" p="0 0"/><n id="3" p="14 0"/><n id="4" p="28 0"/>
+        \\<b id="5" B="2" E="3"/><b id="6" B="3" E="4"/><b id="7" B="3" E="2"/></fragment>
+        \\<fragment id="8"><n id="9" p="0 20"/><n id="10" p="14 20" Element="8"/><b id="11" B="9" E="10"/></fragment>
+        \\</page></CDXML>
+    ;
+    try expectMolecules(text, &.{"CO"});
+    const queries = try parseQueries(testing.allocator, text, .{});
+    defer testing.allocator.free(queries);
+    defer for (queries) |*q| q.deinit();
+    try testing.expectEqual(@as(usize, 1), queries.len);
+    const reactions = try parseReactions(testing.allocator, text, .{});
+    defer testing.allocator.free(reactions);
+    try testing.expectEqual(@as(usize, 0), reactions.len);
 }
 
 const query_cdxml =
