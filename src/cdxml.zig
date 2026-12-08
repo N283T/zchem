@@ -781,7 +781,10 @@ fn buildMolecule(allocator: Allocator, ctx: *Context, frag: *Fragment, bond_leng
         try raw_bonds.append(arena, b);
         const begin = map[b.begin];
         const end = map[b.end];
-        if (begin == end or m.bondBetween(begin, end) != null) return null;
+        if (begin == end or m.bondBetween(begin, end) != null) {
+            m.deinit();
+            return null;
+        }
         // A molecule keeps a query bond as the zero-order bond that SMILES
         // writes `~` (RDKit's bond of unspecified type); a template keeps
         // the order RDKit gives it and the query in its bond info.
@@ -986,7 +989,11 @@ fn visit(allocator: Allocator, ctx: *Context, node: *const Node, bond_length: f6
                 if (ctx.last_failure) |f| try ctx.failed.append(ctx.arena, .{ .at = mols.items.len, .failure = f });
             }
             if (built) |m| {
-                try mols.append(allocator, m);
+                mols.append(allocator, m) catch |err| {
+                    var unlisted = m;
+                    unlisted.deinit();
+                    return err;
+                };
                 if (ctx.meta) |meta| {
                     for (ctx.groups.items) |g| {
                         const entry = try meta.groups.getOrPut(ctx.arena, g);
@@ -1120,11 +1127,14 @@ pub fn parseQueries(allocator: Allocator, text: []const u8, options: ReadOptions
             .has_coords = m.coords != null,
         };
         var diag: molfile_query.Diagnostic = .{};
-        const q = molfile_query.fromTemplate(allocator, &tmpl, .{ .sanitize = options.sanitize, .diagnostic = &diag }) catch |err| {
+        var q = molfile_query.fromTemplate(allocator, &tmpl, .{ .sanitize = options.sanitize, .diagnostic = &diag }) catch |err| {
             if (err == error.InvalidMolfile) return fail(options, if (diag.message.len > 0) diag.message else "query that cannot be read");
             return err;
         };
-        try out.append(allocator, q);
+        out.append(allocator, q) catch |err| {
+            q.deinit();
+            return err;
+        };
     }
     return out.toOwnedSlice(allocator);
 }
@@ -1306,6 +1316,45 @@ test "errors" {
     var doc = try parse(testing.allocator, "<other/>", .{});
     defer doc.deinit();
     try testing.expectEqual(@as(usize, 0), doc.entries.len);
+}
+
+test "a fragment with two bonds between the same atoms is left out, and freed" {
+    const text =
+        \\<CDXML BondLength="14.4"><page>
+        \\<fragment id="1"><n id="2" p="0 0"/><n id="3" p="14 0"/><n id="4" p="28 0"/>
+        \\<b id="5" B="2" E="3"/><b id="6" B="3" E="4"/><b id="7" B="3" E="2"/></fragment>
+        \\<fragment id="8"><n id="9" p="0 20"/><n id="10" p="14 20" Element="8"/><b id="11" B="9" E="10"/></fragment>
+        \\</page></CDXML>
+    ;
+    try expectMolecules(text, &.{"CO"});
+    const queries = try parseQueries(testing.allocator, text, .{});
+    defer testing.allocator.free(queries);
+    defer for (queries) |*q| q.deinit();
+    try testing.expectEqual(@as(usize, 1), queries.len);
+    const reactions = try parseReactions(testing.allocator, text, .{});
+    defer testing.allocator.free(reactions);
+    try testing.expectEqual(@as(usize, 0), reactions.len);
+}
+
+fn parseOrOutOfMemory(allocator: Allocator, text: []const u8) !void {
+    var doc = try parse(allocator, text, .{});
+    doc.deinit();
+    const queries = try parseQueries(allocator, text, .{});
+    for (queries) |*q| q.deinit();
+    allocator.free(queries);
+    const reactions = try parseReactions(allocator, text, .{});
+    for (reactions) |*r| r.deinit();
+    allocator.free(reactions);
+}
+
+test "running out of memory leaves nothing behind" {
+    try testing.checkAllAllocationFailures(testing.allocator, parseOrOutOfMemory, .{
+        \\<CDXML BondLength="14.4"><page>
+        \\<fragment id="1"><n id="2" p="0 0"/><n id="3" p="14 0" Element="8"/><b id="4" B="2" E="3"/></fragment>
+        \\<fragment id="5"><n id="6" p="40 0"/><n id="7" p="54 0" Element="7"/><b id="8" B="6" E="7"/></fragment>
+        \\<scheme id="9"><step id="10" ReactionStepReactants="1" ReactionStepProducts="5"/></scheme>
+        \\</page></CDXML>
+    });
 }
 
 const query_cdxml =

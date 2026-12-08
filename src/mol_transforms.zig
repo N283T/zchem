@@ -250,9 +250,21 @@ fn skip(mol: *const Mol, i: usize, ignore_hs: bool) bool {
     return ignore_hs and mol.atoms.items[i].atomic_num == 1;
 }
 
+/// `ignore_hs`, unless every atom is a hydrogen: then nothing would be left
+/// and the centroid would be 0 / 0 (RDKit's NaN). Such a molecule uses all
+/// its atoms.
+fn ignoreHs(mol: *const Mol, ignore_hs: bool) bool {
+    if (!ignore_hs) return false;
+    for (mol.atoms.items) |a| {
+        if (a.atomic_num != 1) return true;
+    }
+    return false;
+}
+
 /// `computeCentroid`: the weighted mean position; hydrogens are left out
 /// when `ignore_hs`.
-pub fn centroid(mol: *const Mol, coords: []const Coord, ignore_hs: bool, weights: ?[]const f64) Coord {
+pub fn centroid(mol: *const Mol, coords: []const Coord, ignore_hs_in: bool, weights: ?[]const f64) Coord {
+    const ignore_hs = ignoreHs(mol, ignore_hs_in);
     var res: Coord = .{ 0, 0, 0 };
     var w_sum: f64 = 0;
     for (coords, 0..) |p, i| {
@@ -322,7 +334,8 @@ pub const Principal = struct {
 
 /// `computePrincipalAxesAndMoments`: eigen decomposition of the inertia
 /// tensor about the (weighted) centroid; the eigenvalues ascend.
-pub fn principalAxesAndMoments(mol: *const Mol, ignore_hs: bool, weights: ?[]const f64) Error!Principal {
+pub fn principalAxesAndMoments(mol: *const Mol, ignore_hs_in: bool, weights: ?[]const f64) Error!Principal {
+    const ignore_hs = ignoreHs(mol, ignore_hs_in);
     const coords = try coordsOf(mol);
     const origin = centroid(mol, coords, ignore_hs, weights);
     const e = eigenSelfAdjoint3(inertia(mol, coords, origin, ignore_hs, weights)) orelse return error.NoConvergence;
@@ -331,7 +344,8 @@ pub fn principalAxesAndMoments(mol: *const Mol, ignore_hs: bool, weights: ?[]con
 
 /// `computePrincipalAxesAndMomentsFromGyrationMatrix`: the same from the
 /// normalized covariance matrix. The axes are not guaranteed right-handed.
-pub fn principalAxesFromGyration(mol: *const Mol, ignore_hs: bool, weights: ?[]const f64) Error!Principal {
+pub fn principalAxesFromGyration(mol: *const Mol, ignore_hs_in: bool, weights: ?[]const f64) Error!Principal {
+    const ignore_hs = ignoreHs(mol, ignore_hs_in);
     const coords = try coordsOf(mol);
     const origin = centroid(mol, coords, ignore_hs, weights);
     const e = eigenSelfAdjoint3(covariance(mol, coords, origin, true, ignore_hs, weights)) orelse return error.NoConvergence;
@@ -352,10 +366,11 @@ pub const CanonicalOptions = struct {
 /// to `p` gives `rotation * (p - center)`.
 pub fn computeCanonicalTransform(mol: *const Mol, options: CanonicalOptions) Error!Transform {
     const coords = try coordsOf(mol);
-    const origin = options.center orelse centroid(mol, coords, options.ignore_hs, null);
+    const ignore_hs = ignoreHs(mol, options.ignore_hs);
+    const origin = options.center orelse centroid(mol, coords, ignore_hs, null);
     var rot: [3][3]f64 = .{ .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } };
     if (coords.len > 1) {
-        const cov = covariance(mol, coords, origin, options.normalize_covar, options.ignore_hs, null);
+        const cov = covariance(mol, coords, origin, options.normalize_covar, ignore_hs, null);
         if (eigenSelfAdjoint3(cov)) |e| {
             // Rows of the rotation are the eigenvectors, largest first. The
             // stable sort keeps Eigen's order among equal values, which
@@ -627,6 +642,21 @@ test "canonical transform puts the long axis on x" {
     // Almost all of the spread is along x now.
     try testing.expect(@abs(p[3][0] - p[0][0]) > 4.4);
     try testing.expect(@abs(p[3][1] - p[0][1]) < 0.2);
+}
+
+test "a molecule of hydrogens only is oriented on all its atoms" {
+    const h: mol_mod.Atom = .{ .atomic_num = 1 };
+    var m = try threeD(testing.allocator, &.{ h, h }, &.{.{ 0, 1 }}, &.{ .{ 1, 2, 3 }, .{ 1.3, 2.4, 3.5 } });
+    defer m.deinit();
+    try canonicalizeConformer(&m, .{});
+    for (m.coords.?) |p| for (p) |x| try testing.expect(std.math.isFinite(x));
+    try testing.expectApproxEqAbs(@as(f64, 0), m.coords.?[0][0] + m.coords.?[1][0], 1e-12);
+    const pa = try principalAxesAndMoments(&m, true, null);
+    for (pa.moments) |x| try testing.expect(std.math.isFinite(x));
+    var one = try threeD(testing.allocator, &.{h}, &.{}, &.{.{ 1, 2, 3 }});
+    defer one.deinit();
+    try canonicalizeConformer(&one, .{});
+    try testing.expectEqual(Coord{ 0, 0, 0 }, one.coords.?[0]);
 }
 
 test "dihedral setter reaches the requested angle and keeps lengths" {

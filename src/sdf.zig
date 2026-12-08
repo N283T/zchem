@@ -280,7 +280,10 @@ pub const Writer = struct {
         defer self.allocator.free(text);
         try self.output.writeAll(text);
         for (fields) |f| {
-            try self.output.print(">  <{s}>\n", .{f.name});
+            // A name is one line, as the title of the Molfile is.
+            try self.output.writeAll(">  <");
+            for (f.name) |c| try self.output.writeByte(if (c == '\n' or c == '\r') ' ' else c);
+            try self.output.writeAll(">\n");
             var lines = std.mem.splitScalar(u8, f.value, '\n');
             while (lines.next()) |raw| {
                 const line = std.mem.trimEnd(u8, raw, "\r");
@@ -565,4 +568,27 @@ test "values the format cannot hold keep the record whole" {
         defer again.deinit();
         try testing.expectEqualStrings(case[1], again.get("NOTE").?);
     }
+}
+
+test "a field name with a line break is written on one line" {
+    var first: std.Io.Reader = .fixed(sample);
+    var reader = Reader.init(testing.allocator, &first, .{});
+    defer reader.deinit();
+    var rec = (try reader.next()).?;
+    defer rec.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var writer = Writer.init(testing.allocator, &out.writer);
+    try writer.write(&rec.mol, "ethanol", &.{.{ .name = "A>\n$$$$\r\nB", .value = "v" }});
+
+    var input: std.Io.Reader = .fixed(out.written());
+    var reader2 = Reader.init(testing.allocator, &input, .{});
+    defer reader2.deinit();
+    var back = (try reader2.next()).?;
+    defer back.deinit();
+    try testing.expectEqual(@as(usize, 1), back.fields.len);
+    try testing.expectEqualStrings("A> $$$$  B", back.fields[0].name);
+    try testing.expectEqualStrings("v", back.fields[0].value);
+    try testing.expectEqual(@as(?Record, null), try reader2.next());
 }

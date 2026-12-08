@@ -556,8 +556,13 @@ fn buildMoleculeAnd(allocator: Allocator, options: ReadOptions, molecule: *const
     @memset(query_bond, 0);
     var wedged = false;
     for (bonds.items, 0..) |b, i| {
-        const begin: AtomIdx = @intCast(indexOfId(atoms.items, b.begin).?);
-        const end: AtomIdx = @intCast(indexOfId(atoms.items, b.end).?);
+        // Expanding the S-groups can leave a bond to an atom that went (a
+        // bond from a contracted superatom's atom to itself) or was never
+        // made (the copies of a multiple group whose atom a superatom
+        // replaced).
+        const dangling = "bond to an atom that is not in the molecule after the S-groups are expanded";
+        const begin: AtomIdx = @intCast(indexOfId(atoms.items, b.begin) orelse return fail(options, dangling));
+        const end: AtomIdx = @intCast(indexOfId(atoms.items, b.end) orelse return fail(options, dangling));
         var kind = b.kind;
         var wedge = b.wedge;
         // A wedge means a single bond (a query bond keeps its query); the
@@ -1702,6 +1707,37 @@ test "values out of range are errors, a bad molecule can be skipped" {
     ;
     try testing.expectError(error.BadFormat, parse(testing.allocator, multiple ++ "</cml>", .{ .diagnostic = &diag }));
     try testing.expectEqualStrings("MultipleSgroup expands the molecule to more than 10000 atoms", diag.message);
+    // Audit: an index past the end. The superatom without atoms takes the
+    // only atom of the molecule, which the multiple group then looks for.
+    try testing.expectError(error.BadFormat, parse(testing.allocator,
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="R" sgroupRef="sg1" x2="0" y2="0"/></atomArray><bondArray/>
+        \\<molecule molID="m2" id="sg1" role="SuperatomSgroup" title="X"><atomArray/><bondArray/></molecule>
+        \\<molecule molID="m3" id="sg2" role="MultipleSgroup" title="2" atomRefs="a1"/></molecule></MChemicalStruct></MDocument></cml>
+    , .{ .diagnostic = &diag }));
+    try testing.expectEqualStrings("MultipleSgroup in a molecule without atoms", diag.message);
+    // Audit: null unwrapped. Bonds whose atoms are gone once the S-groups
+    // are expanded: the copy of a bond inside a superatom that took the
+    // place of a multiple group's atom, and a bond from a superatom's atom
+    // to itself.
+    const dangling = [_][]const u8{
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="C" sgroupRef="sg1" x2="0" y2="0"/></atomArray><bondArray/>
+        \\<molecule molID="m2" id="sg1" role="SuperatomSgroup" title="X"><atomArray><atom id="x1" elementType="C" x2="0" y2="0"/><atom id="x2" elementType="O" x2="1" y2="0"/></atomArray>
+        \\<bondArray><bond id="b1" atomRefs2="x1 x2" order="1"/></bondArray></molecule>
+        \\<molecule molID="m3" id="sg2" role="MultipleSgroup" title="2" atomRefs="a1"/></molecule></MChemicalStruct></MDocument></cml>
+        ,
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="R" sgroupRef="sg1" x2="0" y2="0"/><atom id="a2" elementType="C" x2="1" y2="0"/></atomArray>
+        \\<bondArray><bond id="b9" atomRefs2="a1 a1" order="1"/></bondArray>
+        \\<molecule molID="m2" id="sg1" role="SuperatomSgroup" title="X"><atomArray><atom id="x1" elementType="C" x2="0" y2="0"/></atomArray><bondArray/>
+        \\<AttachmentPointArray><attachmentPoint atom="x1" order="1" bond="b9"/></AttachmentPointArray></molecule></molecule></MChemicalStruct></MDocument></cml>
+        ,
+    };
+    for (dangling) |text| {
+        try testing.expectError(error.BadFormat, parse(testing.allocator, text, .{ .diagnostic = &diag }));
+        try testing.expectEqualStrings("bond to an atom that is not in the molecule after the S-groups are expanded", diag.message);
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        try testing.expectError(error.BadFormat, parseWithSgroups(arena.allocator(), text, .{}));
+    }
     // With `keep_failures` the next document is read.
     var doc = try parse(testing.allocator, multiple ++
         \\<MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="N"/></atomArray></molecule></MChemicalStruct></MDocument></cml>

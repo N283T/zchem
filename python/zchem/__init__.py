@@ -133,7 +133,7 @@ def find_mcs(
         len(kept),
         flags,
         threshold,
-        max_steps or 0,
+        _unsigned(max_steps or 0, "max_steps", 64),
         ctypes.byref(atoms),
         ctypes.byref(bonds),
         ctypes.byref(canceled),
@@ -537,6 +537,14 @@ def _unsigned(value: int, name: str, bits: int = 32) -> int:
     return value
 
 
+def _c_text(text: str, name: str) -> bytes:
+    """`text` for a C string parameter that has no length: the C side would
+    read it up to a NUL and drop the rest silently."""
+    if "\x00" in text:
+        raise ValueError(f"{name} cannot contain a NUL")
+    return text.encode()
+
+
 def _check(status: int) -> None:
     if status < 0:
         raise ZchemError(last_error())
@@ -795,11 +803,11 @@ class Mol:
         """The InChI. `options` are the library's, separated by blanks
         (`"-FixedH -RecMet"`); none gives the standard InChI. Raises `ZchemError`
         without InChI (see `inchi_available`)."""
-        return take_string(lib.zchem_mol_to_inchi(self._handle, options.encode() if options else None))
+        return take_string(lib.zchem_mol_to_inchi(self._handle, _c_text(options, "options") if options else None))
 
     def to_inchikey(self, options: str = "") -> str:
         """The InChIKey (27 characters); see `to_inchi`."""
-        return take_string(lib.zchem_mol_to_inchikey(self._handle, options.encode() if options else None))
+        return take_string(lib.zchem_mol_to_inchikey(self._handle, _c_text(options, "options") if options else None))
 
     def to_selfies(self) -> str:
         """SELFIES (selfies 2.2.0) of the canonical Kekule SMILES."""
@@ -826,14 +834,14 @@ class Mol:
         """RDKit's registration hash: 40 hexadecimal digits of the SHA1 of the layers
         of `scheme`. `escape` is free text for the escape layer (no line breaks);
         `tautomer_v2` uses the second version of the tautomer hash."""
-        data = escape.encode() if escape else None
+        data = _c_text(escape, "escape") if escape else None
         return take_string(lib.zchem_mol_reghash(self._handle, int(scheme), 1 if tautomer_v2 else 0, data))
 
     def registration_layers(self, *, escape: str = "", tautomer_v2: bool = False) -> dict[str, str]:
         """The layers the registration hash is made of: `canonical_smiles`, `escape`,
         `formula`, `no_stereo_smiles`, `no_stereo_tautomer_hash`, `sgroup_data`
         and `tautomer_hash`."""
-        data = escape.encode() if escape else None
+        data = _c_text(escape, "escape") if escape else None
         text = take_string(lib.zchem_mol_reghash_layers(self._handle, 1 if tautomer_v2 else 0, data))
         return {name: value for name, value in (line.split("\t", 1) for line in _lines(text))}
 
@@ -922,8 +930,16 @@ class Mol:
         (core, side chains) SMILES with attachment points `[*:n]`; the core is None
         for a single cut. `pattern` is a SMARTS of two atoms and the bond between
         them, to cut instead of RDKit's."""
-        data = pattern.encode() if pattern is not None else None
-        text = take_string(lib.zchem_mol_mmpa(self._handle, min_cuts, max_cuts, max_cut_bonds, data))
+        data = _c_text(pattern, "pattern") if pattern is not None else None
+        text = take_string(
+            lib.zchem_mol_mmpa(
+                self._handle,
+                _unsigned(min_cuts, "min_cuts"),
+                _unsigned(max_cuts, "max_cuts"),
+                _unsigned(max_cut_bonds, "max_cut_bonds"),
+                data,
+            )
+        )
         pairs = (line.split("\t", 1) for line in _lines(text))
         return [(core or None, chains) for core, chains in pairs]
 
@@ -1073,7 +1089,9 @@ class Mol:
         the minimization fails (no descent direction, as with atoms piled on
         one point, or a NaN energy), where more steps would not help."""
         out = ctypes.c_double()
-        status = lib.zchem_mol_uff_optimize(self._handle, max_iterations, ctypes.byref(out))
+        status = lib.zchem_mol_uff_optimize(
+            self._handle, _unsigned(max_iterations, "max_iterations"), ctypes.byref(out)
+        )
         _check(status)
         return status == 0, out.value
 
@@ -1107,7 +1125,7 @@ class Mol:
         """The chemical features by RDKit's `BaseFeatures.fdef`
         (`GetFeaturesForMol`): donors, acceptors, aromatic rings,
         hydrophobes, ionizable groups. `family` keeps one family."""
-        text = take_string(lib.zchem_mol_features(self._handle, None if family is None else family.encode()))
+        text = take_string(lib.zchem_mol_features(self._handle, None if family is None else _c_text(family, "family")))
         found = []
         for line in _lines(text):
             name, kind, atoms, x, y, z = line.split("\t")
@@ -1136,7 +1154,7 @@ class Mol:
         text = take_string(
             lib.zchem_mol_pharmacophore_matches(
                 self._handle,
-                ",".join(families).encode(),
+                _c_text(",".join(families), "families"),
                 array,
                 len(flat) // 4,
                 0 if check_3d else 1,
@@ -1174,7 +1192,9 @@ class Mol:
         the minimization fails (no descent direction, as with atoms piled on
         one point, or a NaN energy), where more steps would not help."""
         out = ctypes.c_double()
-        status = lib.zchem_mol_mmff_optimize(self._handle, _mmff_variant(variant), max_iterations, ctypes.byref(out))
+        status = lib.zchem_mol_mmff_optimize(
+            self._handle, _mmff_variant(variant), _unsigned(max_iterations, "max_iterations"), ctypes.byref(out)
+        )
         _check(status)
         return status == 0, out.value
 
@@ -1511,7 +1531,9 @@ class Mol:
         compiled = query if isinstance(query, Query) else Query.from_mol(query)
         flags = (1 if use_chirality else 0) | (0 if uniquify else 2)
         rows = ctypes.POINTER(ctypes.c_uint32)()
-        count = lib.zchem_substruct_matches(self._handle, compiled._handle, flags, max_matches, ctypes.byref(rows))
+        count = lib.zchem_substruct_matches(
+            self._handle, compiled._handle, flags, _unsigned(max_matches, "max_matches", 64), ctypes.byref(rows)
+        )
         _check(count)
         if count == 0:
             return []
@@ -1624,7 +1646,7 @@ class Reaction:
             raise ValueError(f"the reaction takes {self.num_reactants} reactants, got {len(reactants)}")
         array = (ctypes.c_void_p * len(reactants))(*(m._handle for m in reactants))
         products = ctypes.POINTER(ctypes.c_void_p)()
-        count = lib.zchem_reaction_run(self._handle, array, max_sets, ctypes.byref(products))
+        count = lib.zchem_reaction_run(self._handle, array, _unsigned(max_sets, "max_sets", 64), ctypes.byref(products))
         _check(count)
         if count == 0:
             return []
@@ -1835,7 +1857,7 @@ class SubstructLibrary:
 
     def add(self, mol: Mol, label: str = "") -> int:
         """Adds a molecule; returns its index."""
-        index = lib.zchem_sublib_add(self._handle, mol._handle, label.encode())
+        index = lib.zchem_sublib_add(self._handle, mol._handle, _c_text(label, "label"))
         _check(index)
         return index
 

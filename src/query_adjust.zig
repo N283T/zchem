@@ -389,6 +389,8 @@ pub fn adjustQueryKeeping(allocator: Allocator, q: *const Query, params: Paramet
         copy.expr = expr;
         map[i] = try g.addAtom(&b, copy);
     }
+    const bond_map = try scratch.alloc(BondIdx, p.bonds.len);
+    @memset(bond_map, std.math.maxInt(BondIdx));
     for (p.bonds, 0..) |bond, bi| {
         const begin = map[bond.begin];
         const end = map[bond.end];
@@ -407,7 +409,17 @@ pub fn adjustQueryKeeping(allocator: Allocator, q: *const Query, params: Paramet
             const r1 = map[bond.stereo_atoms[1]];
             if (r0 == mol_mod.removed_atom or r1 == mol_mod.removed_atom) copy.stereo = .none else copy.stereo_atoms = .{ r0, r1 };
         }
-        _ = try g.addBond(&b, copy);
+        bond_map[bi] = try g.addBond(&b, copy);
+    }
+    // Chirality tags refer to the pattern's own bond lists, which need not
+    // be in bond index order (`query.fromMol`).
+    for (0..n) |i| {
+        if (map[i] == mol_mod.removed_atom) continue;
+        const list = &g.adjacency.items[map[i]];
+        list.clearRetainingCapacity();
+        for (p.bondsOf(@intCast(i))) |bi| {
+            if (bond_map[bi] != std.math.maxInt(BondIdx)) try list.append(scratch, bond_map[bi]);
+        }
     }
     const pattern = try g.finish(&b, false);
     var out = b.finish(pattern);
@@ -477,6 +489,30 @@ fn countWith(target: []const u8, pattern: []const u8, params: Parameters) !usize
     var q = try adjust(testing.allocator, &p, params);
     defer q.deinit();
     return @import("substructure.zig").countMatches(testing.allocator, &t, &q, .{});
+}
+
+test "an adjusted query keeps the chirality of a pattern made from a molecule" {
+    const root = @import("root.zig");
+    const substructure = @import("substructure.zig");
+    const a = testing.allocator;
+    var same = try root.parseSmiles(a, "F[C@](Cl)(Br)I", .{});
+    defer same.deinit();
+    var mirror = try root.parseSmiles(a, "F[C@@](Cl)(Br)I", .{});
+    defer mirror.deinit();
+    // A bond list that is not in bond index order (as code that renumbers
+    // bonds can leave it), with the tag adjusted to say the same.
+    var m = try same.clone(a);
+    defer m.deinit();
+    std.mem.swap(BondIdx, &m.adjacency.items[1].items[0], &m.adjacency.items[1].items[1]);
+    m.atoms.items[1].chiral_tag = m.atoms.items[1].chiral_tag.flipped();
+    var q = try query.fromMol(a, &m);
+    defer q.deinit();
+    try testing.expectEqual(@as(usize, 1), try substructure.countMatches(a, &same, &q, .{ .use_chirality = true }));
+    try testing.expectEqual(@as(usize, 0), try substructure.countMatches(a, &mirror, &q, .{ .use_chirality = true }));
+    var adjusted = try adjustQuery(a, &q, .noAdjustments());
+    defer adjusted.deinit();
+    try testing.expectEqual(@as(usize, 1), try substructure.countMatches(a, &same, &adjusted, .{ .use_chirality = true }));
+    try testing.expectEqual(@as(usize, 0), try substructure.countMatches(a, &mirror, &adjusted, .{ .use_chirality = true }));
 }
 
 test "parameters by RDKit's names" {

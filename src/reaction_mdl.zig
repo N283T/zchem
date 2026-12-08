@@ -333,8 +333,8 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
         if (!bondFromType(&info, bond, t)) return lines.fail("unknown bond type");
         try setTopology(a, &info, bond, topo);
         info.rxn_center = @intCast(@max(-128, @min(127, center)));
-        try draft.bonds.append(a, info);
         if (st == 3 and bond.order == .double) info.crossed = true;
+        try draft.bonds.append(a, info);
         try draft.wedges.append(a, switch (st) {
             1 => .up,
             6 => .down,
@@ -351,8 +351,10 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
         if (std.mem.startsWith(u8, line, "M  CHG") or std.mem.startsWith(u8, line, "M  ISO") or std.mem.startsWith(u8, line, "M  RAD") or std.mem.startsWith(u8, line, "M  RGP")) {
             const count: usize = @intCast(@max(0, try intField(lines, line, 6, 3)));
             for (0..count) |k| {
-                const idx = try intField(lines, line, 10 + 8 * k, 3);
-                const val = try intField(lines, line, 14 + 8 * k, 3);
+                // Four columns each, as in `molfile.zig`: a value of four
+                // characters fills the blank before it.
+                const idx = try intField(lines, line, 9 + 8 * k, 4);
+                const val = try intField(lines, line, 13 + 8 * k, 4);
                 if (idx < 1 or idx > n_atoms) return lines.fail("bad atom index");
                 const atom = &draft.mol.atoms.items[@intCast(idx - 1)];
                 if (std.mem.startsWith(u8, line, "M  CHG")) {
@@ -910,9 +912,14 @@ pub fn writeRxnBlock(gpa: Allocator, rxn: *const ChemicalReaction, options: Writ
 }
 
 /// Templates RDKit writes as V3000 even in a V2000 file: dative bonds,
-/// more than 999 atoms or bonds.
+/// more than 999 atoms or bonds. Also, unlike RDKit, a template with an
+/// atom-map number, mass number or R-group number of more than three
+/// digits, which the columns of a V2000 block cannot hold.
 fn needsV3000(t: *const Template) bool {
     if (t.mol.numAtoms() > 999 or t.mol.numBonds() > 999) return true;
+    for (t.mol.atoms.items, t.atoms) |atom, info| {
+        if (atom.atom_map > 999 or atom.isotope > 999 or info.rlabel > 999) return true;
+    }
     for (t.mol.bonds.items) |b| {
         if (b.order == .dative) return true;
     }
@@ -1509,6 +1516,35 @@ test "RXN V2000 round trip" {
     const s3 = try rio.writeSmarts(testing.allocator, &again3, .{});
     defer testing.allocator.free(s3);
     try testing.expectEqualStrings(s1, s3);
+}
+
+test "numbers wider than the V2000 columns" {
+    // An atom-map number of four digits: the template is written as V3000.
+    var rxn = try rio.parseSmarts(testing.allocator, "[C:1000][O:2]>>[C:1000]=[O:2]", null);
+    defer rxn.deinit();
+    const block = try writeRxnBlock(testing.allocator, &rxn, .{});
+    defer testing.allocator.free(block);
+    var again = try parseRxnBlock(testing.allocator, block, null);
+    defer again.deinit();
+    try testing.expectEqual(@as(u32, 1000), again.reactants.items[0].mol.atoms.items[0].atom_map);
+    try testing.expectEqual(@as(u32, 1000), again.products.items[0].mol.atoms.items[0].atom_map);
+
+    // A mass number of four digits fills the blank before its field, as
+    // `molfile.write` writes it.
+    const mol =
+        \\
+        \\  test
+        \\
+        \\  1  0  0  0  0  0  0  0  0  0999 V2000
+        \\    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\M  ISO  1   11234
+        \\M  END
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const t = try parseQueryMolBlock(arena.allocator(), mol, null);
+    try testing.expectEqual(@as(u16, 1234), t.mol.atoms.items[0].isotope);
 }
 
 test "RXN from SMARTS keeps queries in V3000" {

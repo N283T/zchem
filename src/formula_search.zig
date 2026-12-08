@@ -259,14 +259,16 @@ const Search = struct {
     fn passes(self: *const Search) bool {
         const rules = self.rules;
         const needs_valence = rules.lewis or rules.senior;
-        if (needs_valence) {
+        // An element without a plain valence passes the Lewis and Senior
+        // rules, not the other filters.
+        if (needs_valence) valence: {
             var sum: u64 = 0;
             var atoms: u64 = 0;
             var max_v: u64 = 0;
             for (self.ranges, 0..) |r, i| {
                 const n = self.counts[i];
                 if (n == 0) continue;
-                const v: u64 = valence(r.atomic_num) orelse return true;
+                const v: u64 = valence(r.atomic_num) orelse break :valence;
                 sum += v * n;
                 atoms += n;
                 max_v = @max(max_v, v);
@@ -579,6 +581,23 @@ test "isotope pattern score" {
     var other = try Formula.parse(testing.allocator, "C6H12Cl2");
     defer other.deinit();
     try testing.expect(try score(testing.allocator, &other, good.peaks, null, 0.01) < 0.5);
+}
+
+test "an element without a Lewis valence does not skip the other rules" {
+    // Mg has no valence for the Lewis rule but one for the RDBE: the RDBE
+    // limit must still apply (the valence check used to accept the formula
+    // outright).
+    const ranges = [_]ElementRange{
+        .{ .atomic_num = 6, .min = 10, .max = 10 },
+        .{ .atomic_num = 12, .min = 1, .max = 1 },
+    };
+    const mass = 10 * 12.0 + element.commonIsotopeMass(12);
+    var r = try search(testing.allocator, mass, 1, .{
+        .elements = &ranges,
+        .rules = .{ .lewis = true, .rdbe_max = 2 },
+    });
+    defer r.deinit();
+    try testing.expectEqual(@as(usize, 0), r.total);
 }
 
 test "brute force agrees" {

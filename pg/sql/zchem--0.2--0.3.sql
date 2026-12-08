@@ -180,3 +180,11 @@ CREATE OPERATOR CLASS gist_tfp_ops DEFAULT FOR TYPE tfp USING gist AS
     FUNCTION 8 gtfp_distance(internal, tfp, smallint, oid, internal),
     FUNCTION 9 gtfp_fetch(internal),
     FUNCTION 10 gtfp_options(internal);
+
+-- mol_mordred(mol, name) was an SQL function over mol_mordred(mol) and
+-- mordred_names(), which it looked up on the search path of whoever ran it:
+-- it failed in an expression index and a materialized view (built with a
+-- restricted path since PostgreSQL 17) and whenever the extension's schema
+-- was not on the path. Same arguments, same answers, now in C.
+CREATE OR REPLACE FUNCTION mol_mordred(m mol, name text) RETURNS double precision
+    AS 'MODULE_PATHNAME', 'mol_mordred_named' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE COST 100000;

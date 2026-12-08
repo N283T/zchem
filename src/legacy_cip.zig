@@ -312,7 +312,7 @@ const Ranker = struct {
     allocator: Allocator,
     mol: *const Mol,
     /// The sequence each atom is sorted by.
-    entries: []std.ArrayList(i32),
+    entries: []std.ArrayList(i64),
     /// Atoms in sorted order, and the rank of each position.
     order: []AtomIdx,
     position_rank: []u32,
@@ -321,13 +321,13 @@ const Ranker = struct {
     /// Neighbours of each atom with the number of times their rank is
     /// written: twice the bond order (`computeBondFeatures`).
     neighbors: []std.ArrayList(Neighbor),
-    invariants: []i32,
+    invariants: []i64,
 
     const Neighbor = struct { count: u8, atom: AtomIdx };
 
     fn init(allocator: Allocator, mol: *const Mol) Allocator.Error!Ranker {
         const n = mol.numAtoms();
-        const entries = try allocator.alloc(std.ArrayList(i32), n);
+        const entries = try allocator.alloc(std.ArrayList(i64), n);
         @memset(entries, .empty);
         // Not an `errdefer`: `self.deinit` below takes over `entries`.
         const neighbors = allocator.alloc(std.ArrayList(Neighbor), n) catch |err| {
@@ -347,7 +347,7 @@ const Ranker = struct {
         errdefer self.deinit();
         self.order = try allocator.alloc(AtomIdx, n);
         self.position_rank = try allocator.alloc(u32, n);
-        self.invariants = try allocator.alloc(i32, n);
+        self.invariants = try allocator.alloc(i64, n);
 
         for (0..n) |i| {
             const atom: AtomIdx = @intCast(i);
@@ -409,7 +409,9 @@ const Ranker = struct {
         try self.iterate(ranks, false);
     }
 
-    /// `rerankAtoms`: the ranks so far, refined by the labels.
+    /// `rerankAtoms`: the ranks so far, refined by the labels. The values
+    /// are 64-bit: rank times `factor` passes 2^31 from about 21,500 atoms
+    /// on (RDKit's `unsigned int` wraps from about 43,000).
     fn rerank(self: *Ranker, ranks: []u32, labels: Labels) Allocator.Error!void {
         const mol = self.mol;
         var factor: u32 = 100;
@@ -435,11 +437,11 @@ const Ranker = struct {
     }
 
     fn lessThan(self: *const Ranker, a: AtomIdx, b: AtomIdx) bool {
-        return std.mem.order(i32, self.entries[a].items, self.entries[b].items) == .lt;
+        return std.mem.order(i64, self.entries[a].items, self.entries[b].items) == .lt;
     }
 
     fn equal(self: *const Ranker, a: AtomIdx, b: AtomIdx) bool {
-        return std.mem.eql(i32, self.entries[a].items, self.entries[b].items);
+        return std.mem.eql(i64, self.entries[a].items, self.entries[b].items);
     }
 
     /// `findSegmentsToResort` and `recomputeRanks`: ranks by position, the
@@ -674,4 +676,19 @@ test "labels free their memory when an allocation fails" {
         }
     };
     try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{&m});
+}
+
+test "labels of a molecule with more than 21,500 atoms" {
+    // Every chain atom differs (isotope, map number), so ranks go up to the
+    // number of atoms and rank times the rerank factor passes 2^31.
+    const a = testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(a);
+    try text.appendSlice(a, "F[C@H](Cl)");
+    for (0..22_000) |i| try text.print(a, "[{d}CH2:{d}]", .{ i / 1000 + 1, i % 1000 + 1 });
+    var m = try parseSmiles(a, text.items, .{});
+    defer m.deinit();
+    var labels = try assign(a, &m);
+    defer labels.deinit();
+    try testing.expect(labels.atoms[1] != .none);
 }
