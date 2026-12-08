@@ -1453,6 +1453,45 @@ mol_mordred(PG_FUNCTION_ARGS)
 											 sizeof(float8), FLOAT8PASSBYVAL, TYPALIGN_DOUBLE));
 }
 
+/*
+ * mol_mordred(mol, name): one descriptor by name; NULL for a name mordred
+ * does not have and where it has no value. In C, not SQL over the two
+ * functions above: an SQL body finds them by name on the search path of
+ * whoever runs it, which is not the caller's when an index, a materialized
+ * view or a restore evaluates the call, nor when the extension's schema is
+ * not on the path.
+ */
+PG_FUNCTION_INFO_V1(mol_mordred_named);
+Datum
+mol_mordred_named(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	text	   *wanted = PG_GETARG_TEXT_PP(1);
+	size_t		wanted_len = VARSIZE_ANY_EXHDR(wanted);
+	size_t		n = zpg_mordred_count();
+	size_t		at;
+	ZBytes		out;
+	double		x;
+
+	for (at = 0; at < n; at++)
+	{
+		ZBytes		name;
+
+		zpg_mordred_name(at, &name);
+		if (name.len == wanted_len && memcmp(name.ptr, VARDATA_ANY(wanted), wanted_len) == 0)
+			break;
+	}
+	if (at == n)
+		PG_RETURN_NULL();
+	ZPG_CHECK(zpg_mol_mordred(V_DATA(mol), V_LEN(mol), &out));
+	if ((at + 1) * sizeof(double) > out.len)
+		PG_RETURN_NULL();
+	memcpy(&x, out.ptr + at * sizeof(double), sizeof(double));
+	if (isnan(x))
+		PG_RETURN_NULL();
+	PG_RETURN_FLOAT8(x);
+}
+
 /* --- descriptors -------------------------------------------------------- */
 
 static double

@@ -90,3 +90,52 @@ SELECT n FROM sizes WHERE m <@ 'CCCO'::mol ORDER BY n;
 (2 rows)
 
 RESET enable_seqscan;
+-- mol_mordred(mol, name) was an SQL function that looked up
+-- mol_mordred(mol) and mordred_names() on the search path of whoever ran
+-- it: not the caller's when an index or a materialized view is built
+-- (PostgreSQL 17 and later restrict the path there), nor with the
+-- extension's schema off the path.
+CREATE TABLE named AS SELECT s::mol AS m FROM (VALUES ('CCO'), ('c1ccccc1'), ('[Na+]')) v(s);
+CREATE INDEX named_atoms ON named ((mol_mordred(m, 'nAtom')));
+CREATE MATERIALIZED VIEW named_values AS
+    SELECT m, mol_mordred(m, 'nAtom') AS atoms, mol_mordred(m, 'no such') AS unknown,
+           mol_mordred(m, 'nAtom') = (mol_mordred(m))[array_position(mordred_names(), 'nAtom')] AS same,
+           count(v) AS present
+    FROM named, unnest(mol_mordred(m)) v GROUP BY m;
+REFRESH MATERIALIZED VIEW named_values;
+SELECT * FROM named_values ORDER BY atoms;
+    m     | atoms | unknown | same | present 
+----------+-------+---------+------+---------
+ [Na+]    |     1 |         | t    |     983
+ CCO      |     9 |         | t    |    1244
+ c1ccccc1 |    12 |         | t    |    1294
+(3 rows)
+
+-- Every descriptor by name is the entry of the array, missing ones included.
+SELECT count(*) AS names, count(*) FILTER (WHERE mol_mordred(m, name) IS DISTINCT FROM (mol_mordred(m))[i]) AS differ
+FROM named, unnest(mordred_names()) WITH ORDINALITY n(name, i);
+ names | differ 
+-------+--------
+  4839 |      0
+(1 row)
+
+SELECT mol_mordred(NULL::mol, 'nAtom') IS NULL AS no_molecule, mol_mordred('CCO'::mol, NULL) IS NULL AS no_name;
+ no_molecule | no_name 
+-------------+---------
+ t           | t
+(1 row)
+
+SET search_path = public;
+SELECT chem.mol_mordred(chem.mol_from_smiles('CCO'), 'nAtom');
+ mol_mordred 
+-------------
+           9
+(1 row)
+
+SELECT lanname FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+WHERE p.oid = 'chem.mol_mordred(chem.mol, text)'::regprocedure;
+ lanname 
+---------
+ c
+(1 row)
+
