@@ -548,6 +548,12 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command), result, 1, "missing")
         check(" ".join(command) + " writes no header", result.stdout == "", result.stdout)
 
+    # index search: a missing queries file, no header either.
+    expect("index build for search", run(zchem, ["index", "build", "-o", "search.zfp", "in.smi"]), 0)
+    result = run(zchem, ["index", "search", "search.zfp", "--queries", "missing.smi"])
+    expect("index search --queries missing.smi", result, 1, "missing")
+    check("index search --queries missing.smi writes no header", result.stdout == "", result.stdout)
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],
