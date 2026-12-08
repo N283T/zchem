@@ -129,7 +129,8 @@ pub fn parseDistance(text: []const u8) ?embed.DistanceConstraint {
     const j = std.fmt.parseInt(AtomIdx, std.mem.trim(u8, it.next() orelse return null, " "), 10) catch return null;
     const lo = std.fmt.parseFloat(f64, std.mem.trim(u8, it.next() orelse return null, " ")) catch return null;
     const hi = std.fmt.parseFloat(f64, std.mem.trim(u8, it.next() orelse return null, " ")) catch return null;
-    if (it.next() != null or i == j or !(lo <= hi) or lo < 0) return null;
+    // An open upper bound (inf) is allowed, a lower one is not.
+    if (it.next() != null or i == j or !(lo <= hi) or lo < 0 or !std.math.isFinite(lo)) return null;
     return .{ .i = i, .j = j, .min = lo, .max = hi };
 }
 

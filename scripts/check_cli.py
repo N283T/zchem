@@ -637,6 +637,11 @@ def checks(zchem: Path) -> None:
         expected = run(zchem, ["canon", "--smiles-dialect", dialect], stdin="C[S@+]1CCCC1C\n").stdout
         check(f"deepsmiles --decode --smiles-dialect {dialect}", decoded == expected, decoded + expected)
 
+    expect(
+        "embed --distance 0,1,inf,inf", run(zchem, ["embed", "--distance", "0,1,inf,inf"], stdin="CCO\n"), 1, "distance"
+    )
+    expect("embed --distance 0,1,1,inf", run(zchem, ["embed", "--distance", "0,1,1,inf"], stdin="CCO\n"), 0)
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],
