@@ -1812,6 +1812,16 @@ const Fp = struct {
         if (self.ext.active() and !chiral_kind and self.kind != .rdkit) {
             return cli.fail("the generator options do not apply to {s} fingerprints", .{kind_name});
         }
+        // The atom-pair and torsion generators read the atom fields and the
+        // additional output only; Morgan has no --ignore-atoms-field.
+        if ((self.kind == .atompair or self.kind == .torsion) and
+            (self.ext.no_bond_types or self.ext.no_ring_membership or self.ext.only_nonzero or self.ext.redundant or self.ext.count_simulation))
+        {
+            return cli.fail("the generator options of {s} fingerprints are --from-atoms-field, --ignore-atoms-field and --additional", .{kind_name});
+        }
+        if (self.kind == .morgan and self.ext.ignore_atoms_field) {
+            return cli.fail("--ignore-atoms-field does not apply to morgan fingerprints", .{});
+        }
         if (self.kind == .rdkit and (self.ext.no_ring_membership or self.ext.only_nonzero or self.ext.redundant)) {
             return cli.fail("rdkit fingerprints take --min-path, --max-path, --bits-per-feature, --no-hs, --no-bond-types, --from-atoms-field, --ignore-atoms-field, --count-simulation and --additional only", .{});
         }

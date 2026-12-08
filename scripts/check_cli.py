@@ -472,6 +472,15 @@ def checks(zchem: Path) -> None:
     result = run(zchem, ["dataset", "dedupe", "in.smi"])
     expect("dataset dedupe summary", result, 0, "zchem dataset dedupe:")
 
+    # fp: a generator option the fingerprint type does not read is refused.
+    for options, message in (
+        (["--type", "atompair", "--no-ring-membership"], "generator options of atompair"),
+        (["--type", "torsion", "--no-bond-types"], "generator options of torsion"),
+        (["--type", "atompair", "--redundant"], "generator options of atompair"),
+        (["--ignore-atoms-field"], "--ignore-atoms-field does not apply to morgan"),
+    ):
+        expect(" ".join(["fp", *options]), run(zchem, ["fp", *options], stdin="CCO 0\n"), 1, message)
+
     # conformers cluster: -o and --matrix may not be one file.
     for matrix in ("same.out", "./same.out"):
         command = ["conformers", "cluster", "in.sdf", "-o", "same.out", "--matrix", matrix]
