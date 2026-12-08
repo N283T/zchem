@@ -854,6 +854,24 @@ static void test_3d(void) {
     /* Oxygen is atom 0: 0.5 * 8^2.4. */
     CHECK(fabs(coulomb[0] - 0.5 * pow(8, 2.4)) < 1e-9 && fabs(coulomb[1] - coulomb[n]) < 1e-12);
     zchem_free(coulomb);
+    /* No atoms: nothing to free. */
+    static const char no_atoms[] = "\n  zchem\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n";
+    zchem_mol *nothing = zchem_mol_from_molblock(no_atoms, strlen(no_atoms));
+    coulomb = (double *)&failures;
+    CHECK(nothing && zchem_mol_coulomb_matrix(nothing, &coulomb) == 0 && coulomb == NULL);
+    /* Nor is there anything the vectors could stumble over. */
+    for (int kind = 0; kind < 6; kind++) CHECK(zchem_mol_descriptor_vector(nothing, kind, vec) == 0);
+    zchem_mol_free(nothing);
+    /* Atoms on one point: GETAWAY's R matrix has no eigenvalues, which is
+     * not a lack of memory. */
+    static const char piled[] =
+        "\n  zchem\n\n  2  0  0  0  0  0  0  0  0  0999 V2000\n"
+        "    0.0000    0.0000    1.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "    0.0000    0.0000    1.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "M  END\n";
+    zchem_mol *pile = zchem_mol_from_molblock(piled, strlen(piled));
+    CHECK(pile && zchem_mol_descriptor_vector(pile, ZCHEM_VECTOR_GETAWAY, vec) == 0 && vec[146] != vec[146]);
+    zchem_mol_free(pile);
 
     double area[3], per_atom[64], sum = 0, lattice[7];
     CHECK(n <= 64 && zchem_mol_sasa(a, -1, 0, area, per_atom) == 0);
