@@ -1412,8 +1412,17 @@ fn catalogSelects(name: []const u8, id: zchem.filter_catalog.Id) bool {
 
 /// The entries of RDKit's filter catalogs that match, as "SET: entry".
 /// `name` is a set (PAINS_A, BRENK, ChEMBL23_Glaxo, ...), PAINS, CHEMBL or
-/// ALL.
-export fn zpg_mol_filter_matches(ptr: [*]const u8, len: usize, name: [*]const u8, name_len: usize, count: *u32, out: *Bytes) c_int {
+/// ALL. With `interruptible`, gives up between two sets with
+/// `Status.interrupted` when the server has an interrupt pending.
+export fn zpg_mol_filter_matches(
+    ptr: [*]const u8,
+    len: usize,
+    name: [*]const u8,
+    name_len: usize,
+    interruptible: c_int,
+    count: *u32,
+    out: *Bytes,
+) c_int {
     const a = scratch();
     var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
     const wanted = name[0..name_len];
@@ -1423,7 +1432,7 @@ export fn zpg_mol_filter_matches(ptr: [*]const u8, len: usize, name: [*]const u8
     for (filter_ids, 0..) |id, k| {
         if (!catalogSelects(wanted, id)) continue;
         any = true;
-        if (interruptPending()) return status(.interrupted);
+        if (interruptible != 0 and interruptPending()) return status(.interrupted);
         if (filter_catalogs[k] == null) {
             filter_catalogs[k] = zchem.filter_catalog.Catalog.init(gpa, &.{id}) catch |err| switch (err) {
                 error.OutOfMemory => return oom(),

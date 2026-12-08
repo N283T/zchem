@@ -72,7 +72,8 @@ extern int	zpg_mol_fragments(const uint8 *mol, size_t len, uint32 *count, ZBytes
 extern int	zpg_mol_tautomers(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_cip(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_mol_brics(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
-extern int	zpg_mol_filter_matches(const uint8 *mol, size_t len, const char *name, size_t name_len, uint32 *count, ZBytes *out);
+extern int	zpg_mol_filter_matches(const uint8 *mol, size_t len, const char *name, size_t name_len,
+								   int interruptible, uint32 *count, ZBytes *out);
 extern int	zpg_mol_molhash(const uint8 *mol, size_t len, const char *name, size_t name_len, ZBytes *out);
 extern int	zpg_mol_stereoisomers(const uint8 *mol, size_t len, int max, uint32 *count, ZBytes *out);
 extern int	zpg_mol_scaffold_tree(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
@@ -1332,7 +1333,9 @@ mol_filter_matches(PG_FUNCTION_ARGS)
 	uint32		count;
 	ZBytes		packed;
 
-	ZPG_CHECK(zpg_mol_filter_matches(V_DATA(mol), V_LEN(mol), VARDATA_ANY(name), VARSIZE_ANY_EXHDR(name), &count, &packed));
+	/* The glue gives up between two sets when an interrupt is pending. */
+	ZPG_CHECK_INTERRUPTIBLE(zpg_mol_filter_matches(V_DATA(mol), V_LEN(mol), VARDATA_ANY(name), VARSIZE_ANY_EXHDR(name),
+												   interruptible, &count, &packed));
 	PG_RETURN_ARRAYTYPE_P(packed_text_array(count, packed));
 }
 
