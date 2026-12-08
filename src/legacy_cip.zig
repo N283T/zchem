@@ -329,7 +329,11 @@ const Ranker = struct {
         const n = mol.numAtoms();
         const entries = try allocator.alloc(std.ArrayList(i32), n);
         @memset(entries, .empty);
-        const neighbors = try allocator.alloc(std.ArrayList(Neighbor), n);
+        // Not an `errdefer`: `self.deinit` below takes over `entries`.
+        const neighbors = allocator.alloc(std.ArrayList(Neighbor), n) catch |err| {
+            allocator.free(entries);
+            return err;
+        };
         @memset(neighbors, .empty);
         var self: Ranker = .{
             .allocator = allocator,
@@ -657,4 +661,17 @@ test "legacy labels agree with RDKit" {
     // Ring stereo keeps its marks but gets no labels.
     try expectLabels("O[C@H]1CC[C@@H](O)CC1", &@as([8]AtomLabel, @splat(n)), &@as([8]BondLabel, @splat(b)));
     try expectLabels("CCO", &.{ n, n, n }, &.{ b, b });
+}
+
+test "labels free their memory when an allocation fails" {
+    var m = try parseSmiles(testing.allocator, "C[C@H](O)C/C=C/[C@@H](F)Cl", .{});
+    defer m.deinit();
+    _ = try m.ringInfo();
+    const Run = struct {
+        fn run(allocator: Allocator, mol: *Mol) !void {
+            var labels = try assign(allocator, mol);
+            labels.deinit();
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{&m});
 }
