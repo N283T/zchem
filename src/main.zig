@@ -4420,28 +4420,31 @@ fn alignCommand(cli: *Cli) !u8 {
     while (true) {
         _ = arena_state.reset(.retain_capacity);
         const allocator = arena_state.allocator();
+        // A record that cannot be read (reported) is a failure even when it
+        // is the last of its file.
+        var bad = false;
         var ref = ref_input.next(cli) catch |err| switch (err) {
-            error.BadRecord => null,
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
             else => return err,
         };
         defer if (ref) |*r| r.deinit();
         var probe = probe_input.next(cli) catch |err| switch (err) {
-            error.BadRecord => null,
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
             else => return err,
         };
         defer if (probe) |*p| p.deinit();
-        if (ref == null and probe == null) {
-            if (ref_input.reader.at_end and probe_input.reader.at_end) break;
-            failures += 1;
-            continue;
-        }
+        if (ref == null and probe == null and !bad) break;
         if (ref == null or probe == null) {
             failures += 1;
-            if (ref_input.reader.at_end != probe_input.reader.at_end) {
-                try cli.stderr.print("record {d}: the files have different numbers of records\n", .{ref_input.number});
-                break;
-            }
-            continue;
+            if (bad) continue;
+            try cli.stderr.print("record {d}: the files have different numbers of records\n", .{ref_input.number});
+            break;
         }
         const p = &probe.?.mol;
         const r = &ref.?.mol;

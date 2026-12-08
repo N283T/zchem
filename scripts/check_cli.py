@@ -481,6 +481,15 @@ def checks(zchem: Path) -> None:
     ):
         expect(" ".join(["fp", *options]), run(zchem, ["fp", *options], stdin="CCO 0\n"), 1, message)
 
+    # A last record that cannot be read (no $$$$ after it) is a failure of
+    # the commands that pair the records of two files.
+    Path("tail_bad.sdf").write_text(sdf + "bad\n")
+    for command in (
+        ["align", "--o3a", "--table", "tail_bad.sdf", "tail_bad.sdf"],
+        ["rms", "tail_bad.sdf", "tail_bad.sdf"],
+    ):
+        expect(" ".join(command), run(zchem, command), 2, "record 4: InvalidMolfile")
+
     # conformers cluster: -o and --matrix may not be one file.
     for matrix in ("same.out", "./same.out"):
         command = ["conformers", "cluster", "in.sdf", "-o", "same.out", "--matrix", matrix]
