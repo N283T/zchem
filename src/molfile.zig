@@ -1355,7 +1355,8 @@ pub fn write(allocator: Allocator, given: *Mol, options: WriteOptions) WriteErro
         _ = try bondCode(b.order);
         v3000 = v3000 or b.order == .dative;
     }
-    for (mol.atoms.items) |a| v3000 = v3000 or a.atom_map > 999;
+    // An `M  ISO` entry has four columns for the mass number.
+    for (mol.atoms.items) |a| v3000 = v3000 or a.atom_map > 999 or a.isotope > 9999;
     if (mol.coords) |coords| {
         for (coords) |c| {
             for (c) |x| v3000 = v3000 or !fitsFixedCoord(x);
@@ -1983,6 +1984,26 @@ test "large molecules switch to V3000" {
     defer back.deinit();
     try testing.expectEqual(@as(u32, 1001), back.numAtoms());
     try testing.expectEqual(@as(u32, 1000), back.numBonds());
+}
+
+test "a mass number wider than the columns of M  ISO switches to V3000" {
+    var m = Mol.init(testing.allocator);
+    defer m.deinit();
+    _ = try m.addAtom(.{ .atomic_num = 6, .isotope = 12345, .no_implicit = true });
+    const text = try write(testing.allocator, &m, .{});
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "V3000") != null);
+    var back = try parse(testing.allocator, text, .{});
+    defer back.deinit();
+    try testing.expectEqual(@as(u16, 12345), back.atoms.items[0].isotope);
+
+    m.atoms.items[0].isotope = 9999;
+    const narrow = try write(testing.allocator, &m, .{});
+    defer testing.allocator.free(narrow);
+    try testing.expect(std.mem.indexOf(u8, narrow, "V2000") != null);
+    var back2 = try parse(testing.allocator, narrow, .{});
+    defer back2.deinit();
+    try testing.expectEqual(@as(u16, 9999), back2.atoms.items[0].isotope);
 }
 
 test "stereo of a molecule without coordinates is written through a generated drawing" {
