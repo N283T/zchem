@@ -616,6 +616,13 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command) + " with a bad line", result, 2, "line 1")
         check(" ".join(command) + " output", result.stdout == "CCO ok\n", result.stdout)
 
+    # depict --molfile: a molecule a Molfile cannot hold is a failed line.
+    for threads in ("1", "2"):
+        command = ["depict", "--molfile", "--threads", threads]
+        result = run(zchem, command, stdin="C$C x\nCC y\n")
+        expect(" ".join(command) + " with a quadruple bond", result, 2, "line 1: bond order")
+        check(" ".join(command) + " writes the other", result.stdout.count("$$$$") == 1, result.stdout)
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],

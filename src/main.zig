@@ -760,7 +760,13 @@ const Depict = struct {
     cmd: depict_cli.Command,
 
     fn molecule(self: *Depict, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
-        try self.cmd.molecule(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log);
+        self.cmd.molecule(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log) catch |err| switch (err) {
+            error.UnsupportedBondOrder => {
+                line.failures.* += 1;
+                try line.log.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
+            },
+            else => return err,
+        };
     }
 
     fn failed(_: *Depict, _: Line, _: *Io.Writer) !void {}
@@ -774,7 +780,13 @@ const DepictShared = struct {
     cmd: *const depict_cli.Command,
 
     fn molecule(self: *const DepictShared, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
-        try self.cmd.moleculeShared(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log);
+        self.cmd.moleculeShared(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log) catch |err| switch (err) {
+            error.UnsupportedBondOrder => {
+                line.failures.* += 1;
+                try line.log.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
+            },
+            else => return err,
+        };
     }
 
     fn failed(_: *const DepictShared, _: Line, _: *Io.Writer) !void {}

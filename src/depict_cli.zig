@@ -233,13 +233,13 @@ pub const Command = struct {
         try out.writeAll(try zchem.svg.write(allocator, m, try self.drawOptions(allocator, m, name)));
     }
 
+    /// error.UnsupportedBondOrder for a molecule a Molfile cannot hold
+    /// (the caller reports it as a failed line).
     fn writeMolfile(allocator: Allocator, m: *Mol, name: []const u8, out: *Io.Writer, log: *Io.Writer) !void {
+        _ = log;
         var writer = zchem.SdfWriter.init(allocator, out);
         writer.generate_coords = false;
-        writer.write(m, name, &.{}) catch |err| switch (err) {
-            error.UnsupportedBondOrder => try log.print("{s}: bond order has no Molfile equivalent\n", .{name}),
-            else => return err,
-        };
+        try writer.write(m, name, &.{});
     }
 
     /// The drawing options of one molecule: legend, highlights, weights.
