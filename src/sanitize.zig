@@ -52,7 +52,8 @@ fn cleanUpNitrogens(mol: *Mol) void {
 }
 
 /// `C=P(=O)X` type phosphorus (five-valent, three neighbours, one double bond
-/// to oxygen and one to carbon or nitrogen) becomes `C=[P+]([O-])X`.
+/// to oxygen and one to carbon or nitrogen) becomes `C=[P+]([O-])X`. The
+/// bond to carbon or nitrogen may still be an aromatic one.
 fn cleanUpPhosphorus(mol: *Mol, idx: AtomIdx) void {
     const atom = &mol.atoms.items[idx];
     if (atom.formal_charge != 0) return;
@@ -61,12 +62,18 @@ fn cleanUpPhosphorus(mol: *Mol, idx: AtomIdx) void {
     var has_double_to_c_or_n = false;
     for (mol.bondsOf(idx)) |bi| {
         const b = mol.bonds.items[bi];
-        if (b.order != .double) continue;
         const nbr_idx = b.other(idx);
         const nbr = mol.atoms.items[nbr_idx];
+        const c_or_n = (nbr.atomic_num == 6 or nbr.atomic_num == 7) and mol.degree(nbr_idx) >= 2;
+        // Deliberately not RDKit: an aromatic bond counts. With a valence
+        // of five and three neighbours the two aromatic bonds of `O=p1ccccc1`
+        // can only become one double and one single bond, so this is the
+        // same phosphorus as in `O=P1=CC=CC=C1` and must come out the same.
+        if (b.order == .aromatic and c_or_n) has_double_to_c_or_n = true;
+        if (b.order != .double) continue;
         if (nbr.atomic_num == 8 and nbr.formal_charge == 0) {
             to_oxygen = bi;
-        } else if ((nbr.atomic_num == 6 or nbr.atomic_num == 7) and mol.degree(nbr_idx) >= 2) {
+        } else if (c_or_n) {
             has_double_to_c_or_n = true;
         }
     }
@@ -859,5 +866,29 @@ test "an aromatic form that could not be read back is not perceived" {
         const out = try root.writeSmiles(testing.allocator, &m, .{});
         defer testing.allocator.free(out);
         try testing.expectEqualStrings(case[1], out);
+    }
+}
+
+test "phosphorus oxide with aromatic ring bonds is cleaned up like its Kekule form" {
+    const root = @import("root.zig");
+    const cases = [_][2][]const u8{
+        .{ "O=p1ccccc1", "[O-][p+]1ccccc1" },
+        .{ "O=P1=CC=CC=C1", "[O-][p+]1ccccc1" },
+        .{ "c1cc2c(c(=C)c1)p(=O)C=CO2", "C=c1cccc2OC=C[P+]([O-])=c12" },
+        // Four neighbours: no double bond in the ring, nothing to rewrite.
+        .{ "Cp1(=O)cccc1", "CP1(=O)C=CC=C1" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("input: {s}\n", .{case[0]});
+        var m = try root.parseSmiles(testing.allocator, case[0], .{});
+        defer m.deinit();
+        const first = try root.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(first);
+        try testing.expectEqualStrings(case[1], first);
+        var again = try root.parseSmiles(testing.allocator, first, .{});
+        defer again.deinit();
+        const second = try root.writeSmiles(testing.allocator, &again, .{});
+        defer testing.allocator.free(second);
+        try testing.expectEqualStrings(first, second);
     }
 }

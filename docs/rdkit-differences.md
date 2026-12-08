@@ -1184,6 +1184,16 @@ atoms of the systems that fail are not aromatic and perception runs again
 written in (`C=1C=[CH][Al]=[CH]C1`, `C=1C=C[N+2]=CC1`) while a benzene ring
 fused to them is aromatic as usual. No molecule of the CCD is affected.
 
+### Phosphorus oxides written with aromatic ring bonds
+
+RDKit's clean-up turns `C=P(=O)X` into `C=[P+]([O-])X`, and looks for the
+double bond to carbon or nitrogen before it kekulizes. A phosphorus written
+aromatic has none yet, so RDKit reads `O=p1ccccc1` as `O=P1=CC=CC=C1` and
+that, its own output, as `[O-][p+]1ccccc1`. zchem counts an aromatic bond to
+carbon or nitrogen as the double bond it has to become (five valences on
+three neighbours leave no other Kekule structure) and gives
+`[O-][p+]1ccccc1` for both. No molecule of the CCD is affected.
+
 ### CXSMILES and enhanced stereo
 
 `src/cxsmiles.zig` lists what is read, skipped and refused. Where the
