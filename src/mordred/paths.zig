@@ -85,6 +85,18 @@ const Enumerator = struct {
     rest: []std.ArrayList(u32),
     next: []std.ArrayList(u32),
     nbrs: std.ArrayList(u32) = .empty,
+    /// Subgraphs classified since memory was last asked for. The lists
+    /// above are reused, so a long enumeration would never ask: a caller
+    /// that stops work by refusing memory is asked now and then.
+    quiet: u32 = 0,
+    ctx: *const Context,
+
+    fn checkIn(self: *Enumerator) Error!void {
+        self.quiet += 1;
+        if (self.quiet < 1 << 16) return;
+        self.quiet = 0;
+        try self.ctx.checkIn();
+    }
 
     fn adjacentBonds(self: *Enumerator, b: u32, out: *std.ArrayList(u32), allocator: Allocator) Error!void {
         out.clearRetainingCapacity();
@@ -155,6 +167,7 @@ const Enumerator = struct {
     fn extend(self: *Enumerator, allocator: Allocator, k: usize, ext: []const u32, root: u32) Error!void {
         if (k == self.order) {
             self.classify(k);
+            try self.checkIn();
             return;
         }
         const rest = &self.rest[k];
@@ -191,6 +204,7 @@ pub fn chiSums(ctx: *Context, order: usize, props: [2][]const f64) Error!ChiSums
     for (g.bonds, usable) |b, *u| u.* = g.z[b.a] != 1 and g.z[b.b] != 1;
     var result: ChiSums = .{};
     var e: Enumerator = .{
+        .ctx = ctx,
         .g = g,
         .usable = usable,
         .props = props,
@@ -502,4 +516,21 @@ test "subgraph enumeration memory does not grow with the number of subgraphs" {
     // The lists of the enumeration are reused, not made per subgraph (that
     // took several megabytes here).
     try std.testing.expect(arena.queryCapacity() < 256 * 1024);
+}
+
+test "a long subgraph enumeration asks the caller for memory now and then" {
+    // The lists are reused and the context's allocator is an arena, so
+    // nothing else would reach a caller that stops work by refusing memory.
+    var ctx: Context = undefined;
+    ctx.allocator = std.testing.allocator;
+    ctx.backing = std.testing.failing_allocator;
+    var e: Enumerator = undefined;
+    e.ctx = &ctx;
+    e.quiet = 0;
+    for (0..(1 << 16) - 1) |_| try e.checkIn();
+    try std.testing.expectError(error.OutOfMemory, e.checkIn());
+    ctx.backing = null;
+    e.quiet = (1 << 16) - 1;
+    try e.checkIn();
+    try std.testing.expectEqual(@as(u32, 0), e.quiet);
 }
