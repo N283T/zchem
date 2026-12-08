@@ -151,10 +151,8 @@ pub fn extract(allocator: Allocator, mol: *const Mol, keep: []const bool, drop_b
         const list = &out.adjacency.items[map[i]];
         list.clearRetainingCapacity();
         for (mol.bondsOf(@intCast(i))) |bi| {
-            if (new_bond[bi]) |nb| {
-                list.appendAssumeCapacity(nb);
-                continue;
-            }
+            // A bond that stays can be cut as well (its dummy follows it).
+            if (new_bond[bi]) |nb| list.appendAssumeCapacity(nb);
             for (cuts, cut_bond) |c, cb| {
                 if (c.bond == bi and c.atom == i) list.appendAssumeCapacity(cb);
             }
@@ -1055,6 +1053,22 @@ test "atropisomer marks follow their ends' substituents" {
     var del = try deleteSubstructs(a, &s, &q, .{});
     defer del.deinit();
     try expectCx(&del, "CC(=O)[NH]c1c(C)cccc1Cl |wU:4.4|");
+}
+
+test "extract: a cut of a bond whose ends both stay" {
+    const a = testing.allocator;
+    var m = try root.parseSmiles(a, "CCO", .{});
+    defer m.deinit();
+    const keep = [_]bool{ true, true, true };
+    const cuts = [_]Cut{.{ .bond = 0, .atom = 0, .dummy = .{ .atomic_num = 0 } }};
+    var e = try extract(a, &m, &keep, null, &cuts);
+    defer e.deinit();
+    // Every bond is listed at both of its atoms.
+    for (e.mol.bonds.items, 0..) |b, bi| {
+        try testing.expect(std.mem.indexOfScalar(BondIdx, e.mol.bondsOf(b.begin), @intCast(bi)) != null);
+        try testing.expect(std.mem.indexOfScalar(BondIdx, e.mol.bondsOf(b.end), @intCast(bi)) != null);
+    }
+    try testing.expectEqual(@as(usize, 2), e.mol.degree(0));
 }
 
 test "extract keeps atom labels" {
