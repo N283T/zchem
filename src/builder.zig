@@ -427,7 +427,6 @@ test "rows of the atoms that remain" {
     try testing.expectEqualSlices(AtomIdx, &.{ 1, 3, 4 }, rows);
 }
 
-
 test "no stereo is read from positions that are placeholders" {
     // cis-platin, square planar, with one chlorine at a placeholder
     // position: no square planar mark.

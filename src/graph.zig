@@ -909,4 +909,3 @@ test "renumbering ignores the references of a bond without a mark" {
     defer r.deinit();
     try testing.expectEqual(@as(u8, 9), r.atoms.items[2].atomic_num);
 }
-
