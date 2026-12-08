@@ -155,6 +155,7 @@ pub const Calculator = struct {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         var ctx = try context.Context.init(arena.allocator(), &self.shared, mol);
+        ctx.backing = allocator;
         var k: usize = 0;
         inline for (families) |f| {
             try f.compute(&ctx, out[k..][0..f.names.len]);
@@ -194,6 +195,7 @@ pub const Calculator = struct {
         const heavy_coords: []const context.Coord = if (heavy.coords) |c| try a.dupe(context.Coord, c) else &.{};
         heavy.clearCoords();
         var ctx = try context.Context.init(a, &self.shared, heavy);
+        ctx.backing = allocator;
         if (mol.coords != null and mol.coords_3d) {
             const g = try a.create(context.Geometry);
             g.* = try context.Geometry.init(a, mol, heavy, heavy_coords);
