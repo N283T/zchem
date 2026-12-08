@@ -1086,7 +1086,11 @@ const Desc = struct {
 
     fn molecule(self: *const Desc, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
         const d = try zchem.descriptors.calcAll(allocator, m);
-        const crippen = try self.crippen.calc(allocator, m);
+        // The Crippen types serve logP and MR here, QED and the VSA columns
+        // below: assigned once.
+        const crippen_types = try allocator.alloc(?u8, m.numAtoms());
+        try self.crippen.assignTypes(allocator, m, crippen_types);
+        const crippen = zchem.crippen.Model.paramsOfTypes(m, crippen_types);
         try out.print("{s}\t{s}\t{d:.3}\t{d:.6}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d}\t{d}\t{d:.2}\t{d:.4}\t{d:.4}", .{
             line.smiles,                 d.formula,
             d.mol_weight,                d.exact_mass,
@@ -1121,10 +1125,14 @@ const Desc = struct {
             try topo.hallKierAlpha(allocator, m),
         });
         try out.print("\t{d:.4}\t{d:.4}", .{
-            try self.qed.calc(allocator, m, &self.crippen, zchem.qed.weights_mean),
+            zchem.qed.fromProperties(try self.qed.properties(allocator, m, crippen.logp), zchem.qed.weights_mean),
             try zchem.surface.labuteAsa(allocator, m),
         });
-        const vsa = try zchem.surface.vsa(allocator, m, &self.crippen);
+        const contribs = try allocator.alloc(f64, 2 * m.numAtoms());
+        const logp_contribs = contribs[0..m.numAtoms()];
+        const mr_contribs = contribs[m.numAtoms()..];
+        zchem.crippen.Model.contribsOfTypes(m, crippen_types, logp_contribs, mr_contribs);
+        const vsa = try zchem.surface.vsaOfContribs(allocator, m, logp_contribs, mr_contribs);
         for (vsa.peoe) |v| try out.print("\t{d:.4}", .{v});
         for (vsa.smr) |v| try out.print("\t{d:.4}", .{v});
         for (vsa.slogp) |v| try out.print("\t{d:.4}", .{v});

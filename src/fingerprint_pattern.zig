@@ -99,10 +99,10 @@ pub const Generator = struct {
                 .max_matches = std.math.maxInt(usize),
                 .interrupt = interrupt,
             });
+            defer matches.deinit();
             if (interrupt) |i| {
                 if (i.interrupted) return;
             }
-            defer matches.deinit();
 
             const pattern_id: u32 = @intCast(number);
             var count_id: u32 = pattern_id + q.numAtoms() + q.numBonds();
@@ -450,4 +450,24 @@ test "a query that fixes nothing screens nothing" {
     try QueryScreen.bits(&generator, a, &loose, default_size, &loose_bits.words, null);
     try QueryScreen.bits(&generator, a, &tight, default_size, &tight_bits.words, null);
     try testing.expect(fingerprint.popCount(&tight_bits.words) > fingerprint.popCount(&loose_bits.words));
+}
+
+test "an interrupted fingerprint frees its matches" {
+    const a = testing.allocator;
+    var generator = try Generator.init(a);
+    defer generator.deinit();
+    // A long chain: the first pattern has thousands of mappings, more than
+    // the matcher takes steps between two looks at the interrupt.
+    const chain: [3000]u8 = @splat('C');
+    var m = try parseSmiles(a, &chain, .{});
+    defer m.deinit();
+    const Always = struct {
+        fn requested() bool {
+            return true;
+        }
+    };
+    var interrupt: substructure.Interrupt = .{ .requested = Always.requested };
+    var words: [fingerprint.wordCount(default_size)]u64 = undefined;
+    try generator.bitsInterruptible(a, &m, default_size, &words, &interrupt);
+    try testing.expect(interrupt.interrupted);
 }

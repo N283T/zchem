@@ -125,7 +125,9 @@ pub const Result = struct {
     /// `smarts` parsed, null when there is no substructure.
     query: ?Query,
     /// The search was cut short by `max_steps` or `interrupt`: the
-    /// substructure is common but may not be the largest.
+    /// substructure is common but may not be the largest. Also set when
+    /// the search for a molecule's mapping was cut short, so a null in
+    /// `mappings` may then be a molecule that contains the substructure.
     canceled: bool,
     /// For each input molecule, in input order: the atom matching each atom
     /// of `query` (in SMARTS order), or null for a molecule that does not
@@ -602,9 +604,12 @@ const Search = struct {
         const stopped = self.stopped;
         const canceled = self.canceled;
         const limit = self.opts.max_steps;
+        // An embedding cut short leaves a molecule without a mapping that
+        // may contain the substructure: the result is then incomplete.
+        var cut = false;
         defer {
             self.stopped = stopped;
-            self.canceled = canceled;
+            self.canceled = canceled or cut;
             self.opts.max_steps = limit;
         }
         for (missing.items, 0..) |gi, k| {
@@ -614,7 +619,7 @@ const Search = struct {
             self.opts.max_steps = self.steps + map_rest_budget;
             if (try self.fullEmbed(@intCast(k))) {
                 self.best.maps[gi] = try self.arena.dupe(u32, self.emb[k][0..q.n_atoms]);
-            }
+            } else if (self.stopped) cut = true;
             if (self.opts.interrupt) |i| if (i.interrupted) break;
         }
         self.undoTo(0);
@@ -1469,7 +1474,8 @@ const SmartsWriter = struct {
     closes: []std.ArrayList(u32) = &.{},
     closure_seen: []bool = &.{},
     digit_of: []u32 = &.{},
-    digit_used: [100]bool = @splat(false),
+    /// Ring-closure digits in use; grows past 99 when that many are open.
+    digit_used: std.ArrayList(bool) = .empty,
 
     fn write(self: *SmartsWriter, allocator: Allocator) Allocator.Error![]u8 {
         const arena = self.search.arena;
@@ -1536,12 +1542,15 @@ const SmartsWriter = struct {
         }
         for (self.opens[a].items) |b| {
             var d: u32 = 1;
-            while (self.digit_used[d] or self.closingHere(a, d)) d += 1;
-            self.digit_used[d] = true;
+            while (true) : (d += 1) {
+                while (d >= self.digit_used.items.len) try self.digit_used.append(arena, false);
+                if (!self.digit_used.items[d] and !self.closingHere(a, d)) break;
+            }
+            self.digit_used.items[d] = true;
             self.digit_of[b] = d;
             try self.digit(d);
         }
-        for (self.closes[a].items) |b| self.digit_used[self.digit_of[b]] = false;
+        for (self.closes[a].items) |b| self.digit_used.items[self.digit_of[b]] = false;
         const kids = self.children[a].items;
         for (kids, 0..) |c, i| {
             const last = i + 1 == kids.len;
@@ -1563,8 +1572,10 @@ const SmartsWriter = struct {
         const arena = self.search.arena;
         if (d < 10) {
             try self.out.print(arena, "{d}", .{d});
-        } else {
+        } else if (d < 100) {
             try self.out.print(arena, "%{d}", .{d});
+        } else {
+            try self.out.print(arena, "%({d})", .{d});
         }
     }
 
@@ -1841,6 +1852,60 @@ test "the work limit cuts the search short" {
     var stopped = try mcsOf(&pair, .{ .interrupt = &interrupt });
     defer stopped.deinit();
     try testing.expect(stopped.canceled);
+}
+
+test "a mapping search cut short marks the result canceled" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const smiles = [_][]const u8{ "CCCO", "CCCN", "OCCC", "C" };
+    var mols: [smiles.len]Mol = undefined;
+    for (&mols, smiles) |*m, s| m.* = try root.parseSmiles(arena, s, .{});
+    const options: Options = .{ .threshold = 0.5 };
+    var labels: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    var graphs: [smiles.len]Graph = undefined;
+    for (&mols, &graphs, 0..) |*m, *g, i| g.* = try Graph.build(arena, m, i, options, &labels);
+    std.mem.sort(Graph, &graphs, {}, Graph.lessThan);
+    var search = try Search.init(arena, &graphs, options, 2, labels.count());
+    try search.run();
+    try testing.expect(!search.canceled);
+    // Forget a mapping, then look for it again with an interrupt pending:
+    // the molecule is left without one, and the result must say why.
+    var dropped = false;
+    for (search.best.maps, 0..) |m, i| {
+        if (m != null and i != search.best.q) {
+            search.best.maps[i] = null;
+            dropped = true;
+            break;
+        }
+    }
+    try testing.expect(dropped);
+    const Flag = struct {
+        fn always() bool {
+            return true;
+        }
+    };
+    var interrupt: Interrupt = .{ .requested = Flag.always, .interrupted = true };
+    search.opts.interrupt = &interrupt;
+    try search.mapRest();
+    try testing.expect(search.canceled);
+}
+
+test "SMARTS with more than 99 ring closures open at once" {
+    // A wheel: every spoke but one closes a ring at the hub.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    const n = 105;
+    try text.append(testing.allocator, '*');
+    for (1..n) |i| try text.print(testing.allocator, "%({d})", .{i});
+    try text.appendSlice(testing.allocator, "C%(500)");
+    for (1..n) |i| try text.print(testing.allocator, "C%({d})", .{i});
+    try text.appendSlice(testing.allocator, "%(500)");
+    var res = try mcsOf(&.{ text.items, text.items }, .{});
+    defer res.deinit();
+    try testing.expectEqual(@as(u32, n + 1), res.num_atoms);
+    try testing.expectEqual(@as(u32, 2 * n), res.num_bonds);
+    try testing.expect(std.mem.indexOf(u8, res.smarts, "%(100)") != null);
 }
 
 test "SMARTS spells out the alternatives" {

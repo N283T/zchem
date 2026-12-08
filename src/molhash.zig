@@ -721,7 +721,9 @@ fn murckoScaffoldHash(allocator: Allocator, mol: *Mol, options: Options, conj_in
             if (d == 1) {
                 const bi = current.bondsOf(@intCast(i))[0];
                 const nbr = &current.atoms.items[current.neighbor(@intCast(i), bi)];
-                nbr.explicit_hs += bondOrderForHs(current.bonds.items[bi].order);
+                // Saturating: an atom kept by lenient reading can have more
+                // terminal neighbours than a hydrogen count holds.
+                nbr.explicit_hs +|= bondOrderForHs(current.bonds.items[bi].order);
             }
         }
         if (!any) break;
@@ -862,8 +864,9 @@ fn regioisomerHash(allocator: Allocator, mol: *Mol, options: Options, conj_in: [
         if (!drop[i]) continue;
         clear_atom[b.begin] = true;
         clear_atom[b.end] = true;
-        if (star[i] & 1 == 0) mol.atoms.items[b.begin].explicit_hs += 1;
-        if (star[i] & 2 == 0) mol.atoms.items[b.end].explicit_hs += 1;
+        // Saturating, as in `murckoScaffoldHash`.
+        if (star[i] & 1 == 0) mol.atoms.items[b.begin].explicit_hs +|= 1;
+        if (star[i] & 2 == 0) mol.atoms.items[b.end].explicit_hs +|= 1;
     }
     for (mol.bonds.items) |*b| {
         if (clear_atom[b.begin] or clear_atom[b.end]) clearBondStereo(b);
@@ -1033,32 +1036,25 @@ fn tautomerHashV2(allocator: Allocator, mol: *Mol, proto: bool, options: Options
     const n_bonds = mol.numBonds();
     const info = try mol.ringInfo();
 
+    // The tables come from an arena, which also frees them when one of the
+    // allocations fails.
+    var tables = std.heap.ArenaAllocator.init(allocator);
+    defer tables.deinit();
+    const t = tables.allocator();
     var v: V2 = .{
         .mol = mol,
         .n_bonds = n_bonds,
-        .conj = try allocator.alloc(bool, n_bonds),
-        .sp3 = try allocator.alloc(bool, n_atoms),
-        .in_ring = try allocator.alloc(bool, n_atoms),
-        .hs = try allocator.alloc(u32, n_atoms),
-        .unsat = try allocator.alloc(bool, n_atoms),
-        .chiral = try allocator.alloc(bool, n_atoms),
-        .bond_stereo = try allocator.alloc(bool, n_bonds),
-        .bond_flags = try allocator.alloc(bool, n_bonds),
-        .start_bonds = try allocator.alloc(bool, n_bonds),
-        .num_conj_nbrs = try allocator.alloc(u32, n_atoms),
+        .conj = try t.alloc(bool, n_bonds),
+        .sp3 = try t.alloc(bool, n_atoms),
+        .in_ring = try t.alloc(bool, n_atoms),
+        .hs = try t.alloc(u32, n_atoms),
+        .unsat = try t.alloc(bool, n_atoms),
+        .chiral = try t.alloc(bool, n_atoms),
+        .bond_stereo = try t.alloc(bool, n_bonds),
+        .bond_flags = try t.alloc(bool, n_bonds),
+        .start_bonds = try t.alloc(bool, n_bonds),
+        .num_conj_nbrs = try t.alloc(u32, n_atoms),
     };
-    defer {
-        allocator.free(v.conj);
-        allocator.free(v.sp3);
-        allocator.free(v.in_ring);
-        allocator.free(v.hs);
-        allocator.free(v.unsat);
-        allocator.free(v.chiral);
-        allocator.free(v.bond_stereo);
-        allocator.free(v.bond_flags);
-        allocator.free(v.start_bonds);
-        allocator.free(v.num_conj_nbrs);
-    }
     stereo.findConjugatedBonds(mol, v.conj);
     for (mol.atoms.items, 0..) |a, i| {
         const idx: AtomIdx = @intCast(i);
@@ -1420,6 +1416,21 @@ test "the empty molecule and a single atom have hashes" {
     try testing.expectEqualStrings("B0R1", h);
 }
 
+test "scaffold and regioisomer hashes of an atom with 300 neighbours" {
+    // Read leniently (over valence); each removed or cut neighbour adds a
+    // hydrogen to the centre, more than its count can hold.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.append(testing.allocator, 'C');
+    for (0..300) |_| try text.appendSlice(testing.allocator, "(N)");
+    var m = try @import("root.zig").parseSmiles(testing.allocator, text.items, .{ .lenient = true });
+    defer m.deinit();
+    for ([_]Function{ .murcko_scaffold, .regioisomer }) |f| {
+        const h = try hash(testing.allocator, &m, f, .{});
+        testing.allocator.free(h);
+    }
+}
+
 test "atropisomer marks survive the edits of the hashes" {
     // Both atropisomers of a dipyridyl, hashed with CXSMILES: the scaffolds
     // (atoms removed, dummies in place of substituents) and the radical
@@ -1437,5 +1448,23 @@ test "atropisomer marks survive the edits of the hashes" {
         errdefer std.debug.print("{s}: {s} / {s}\n", .{ @tagName(func), texts[0], texts[1] });
         try testing.expect(std.mem.indexOf(u8, texts[0], "|w") != null);
         try testing.expect(!std.mem.eql(u8, texts[0], texts[1]));
+    }
+}
+
+test "every hash frees its memory when an allocation fails" {
+    var model = try Model.init(testing.allocator);
+    defer model.deinit();
+    var m = try @import("root.zig").parseSmiles(testing.allocator, "CC(=O)Oc1ccccc1C(=O)O", .{});
+    defer m.deinit();
+    _ = try m.ringInfo();
+    const Run = struct {
+        fn run(allocator: Allocator, model_: *const Model, mol: *const Mol, func: Function) !void {
+            const text = try model_.hash(allocator, mol, func, .{});
+            allocator.free(text);
+        }
+    };
+    for (std.enums.values(Function)) |func| {
+        errdefer std.debug.print("function: {s}\n", .{func.name()});
+        try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{ &model, &m, func });
     }
 }

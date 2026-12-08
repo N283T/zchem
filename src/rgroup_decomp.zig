@@ -710,9 +710,13 @@ fn expand(scratch: Allocator, core: *const Core, mol: *const Mol, base: []const 
             const nbr = mol.neighbor(t, bi);
             if (!mapped[nbr]) try heavy.append(scratch, nbr);
         }
-        try sites.append(scratch, .{
-            .points = try points.toOwnedSlice(scratch),
-            .heavy = try heavy.toOwnedSlice(scratch),
+        try sites.ensureUnusedCapacity(scratch, 1);
+        const point_slice = try points.toOwnedSlice(scratch);
+        errdefer scratch.free(point_slice);
+        const heavy_slice = try heavy.toOwnedSlice(scratch);
+        sites.appendAssumeCapacity(.{
+            .points = point_slice,
+            .heavy = heavy_slice,
             .hs = mol.atoms.items[t].totalHs(),
         });
     }
@@ -727,7 +731,8 @@ fn expand(scratch: Allocator, core: *const Core, mol: *const Mol, base: []const 
     const Rec = struct {
         fn site(s: []const Site, k: usize, a: []AtomIdx, u: []bool, mult: usize, alloc: Allocator, o: *std.ArrayList(Expansion)) Error!void {
             if (k == s.len) {
-                try o.append(alloc, .{ .assign = try alloc.dupe(AtomIdx, a), .multiplicity = mult });
+                try o.ensureUnusedCapacity(alloc, 1);
+                o.appendAssumeCapacity(.{ .assign = try alloc.dupe(AtomIdx, a), .multiplicity = mult });
                 return;
             }
             const st = s[k];
@@ -1721,4 +1726,23 @@ test "MatchSet keeps the sum of the sorted counts" {
         try testing.expectApproxEqRel(expected, set.exactSum(), 1e-14);
         try testing.expectApproxEqRel(expected, set.sum, 1e-12);
     }
+}
+
+fn decomposeOnce(a: Allocator, core_mol: *const Mol, mols: []const *Mol) !void {
+    var core = try Core.fromMol(a, core_mol);
+    defer core.deinit();
+    var res = try decompose(a, &core, mols, .{});
+    defer res.deinit();
+}
+
+test "decomposition frees everything when an allocation fails" {
+    const a = testing.allocator;
+    var cm = try root.parseSmiles(a, "c1ccc([*:1])cc1[*:2]", .{});
+    defer cm.deinit();
+    var m1 = try root.parseSmiles(a, "Cc1ccccc1N", .{});
+    defer m1.deinit();
+    var m2 = try root.parseSmiles(a, "Clc1ccc(F)cc1O", .{});
+    defer m2.deinit();
+    const mols = [_]*Mol{ &m1, &m2 };
+    try testing.checkAllAllocationFailures(a, decomposeOnce, .{ &cm, @as([]const *Mol, &mols) });
 }

@@ -86,9 +86,10 @@ const empty_tautomer_hash = "_0_0";
 /// `GetMolLayers`: the layers of a sanitized molecule. `model` holds the
 /// compiled patterns of the tautomer hash.
 pub fn getMolLayers(allocator: Allocator, model: *const molhash.Model, mol: *const Mol, options: Options) Error!Layers {
-    var out: Layers = .{ .allocator = allocator, .text = undefined };
-    var done: usize = 0;
-    errdefer for (out.text[0..done]) |t| allocator.free(t);
+    // The layers are filled in another order than their own: free whichever
+    // are set.
+    var out: Layers = .{ .allocator = allocator, .text = @splat(&.{}) };
+    errdefer for (out.text) |t| allocator.free(t);
 
     // Atom maps and coordinates play no part in the identity.
     var work = try mol.clone(allocator);
@@ -104,14 +105,10 @@ pub fn getMolLayers(allocator: Allocator, model: *const molhash.Model, mol: *con
         .cx_fields = .{ .coords = false, .stereo_groups = true, .radicals = false },
     });
     out.text[@backingInt(Layer.canonical_smiles)] = smiles;
-    done += 1;
     out.text[@backingInt(Layer.escape)] = try allocator.dupe(u8, options.escape orelse "");
-    done += 1;
     out.text[@backingInt(Layer.formula)] = try model.hash(allocator, &work, .mol_formula, .{});
-    done += 1;
 
     out.text[@backingInt(Layer.sgroup_data)] = try allocator.dupe(u8, "[]");
-    done += 1;
 
     // The hashes see the molecule without any hydrogen atoms, also those
     // that define the geometry of a double bond (which then has none).
@@ -120,14 +117,11 @@ pub fn getMolLayers(allocator: Allocator, model: *const molhash.Model, mol: *con
         try allocator.dupe(u8, empty_tautomer_hash)
     else
         try model.hash(allocator, &work, tautomer_func, with_groups);
-    done += 1;
 
     // Without any stereo.
     removeStereochemistry(&work);
     out.text[@backingInt(Layer.no_stereo_smiles)] = try model.hash(allocator, &work, .canonical_smiles, .{});
-    done += 1;
     out.text[@backingInt(Layer.no_stereo_tautomer_hash)] = try model.hash(allocator, &work, tautomer_func, .{});
-    done += 1;
     return out;
 }
 
@@ -202,4 +196,18 @@ test "enhanced stereo groups are canonicalized" {
     // The order of the atoms does not matter.
     const d = try hashOf("CC[C@@H](O)C |&1:2|", .all_layers, false);
     try testing.expectEqualSlices(u8, &a, &d);
+}
+
+test "layers free what they hold when an allocation fails" {
+    var model = try molhash.Model.init(testing.allocator);
+    defer model.deinit();
+    var m = try @import("root.zig").parseSmiles(testing.allocator, "Oc1ccccn1", .{});
+    defer m.deinit();
+    const Run = struct {
+        fn run(allocator: Allocator, model_: *const molhash.Model, mol: *const Mol) !void {
+            var layers = try getMolLayers(allocator, model_, mol, .{});
+            layers.deinit();
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{ &model, &m });
 }

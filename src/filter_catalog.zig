@@ -243,7 +243,8 @@ pub const Catalog = struct {
             if (!try entryMatches(entry, &target)) continue;
             // One occurrence: the first; else all distinct ones.
             const limit: usize = if (entry.min_count == 1) 1 else max_matches;
-            const list = try target.allMatches(allocator, &entry.query, .{ .max_matches = limit, .uniquify = entry.min_count != 1 });
+            var list = try target.allMatches(allocator, &entry.query, .{ .max_matches = limit, .uniquify = entry.min_count != 1 });
+            errdefer list.deinit();
             try out.append(allocator, .{ .entry = entry, .mappings = list });
         }
         return .{ .allocator = allocator, .items = try out.toOwnedSlice(allocator) };
@@ -332,4 +333,19 @@ test "merged hydrogens test the neighbour's hydrogen count" {
     defer no.deinit();
     try testing.expect(try substructure.hasMatch(testing.allocator, &yes, &q, .{}));
     try testing.expect(!try substructure.hasMatch(testing.allocator, &no, &q, .{}));
+}
+
+test "matches free their mappings when an allocation fails" {
+    var catalog = try Catalog.init(testing.allocator, &.{.brenk});
+    defer catalog.deinit();
+    // Two BRENK entries match: a Michael acceptor and an aldehyde.
+    var mol = try root.parseSmiles(testing.allocator, "C=CC(=O)CC=O", .{});
+    defer mol.deinit();
+    const Run = struct {
+        fn run(allocator: Allocator, c: *const Catalog, m: *Mol) !void {
+            var found = try c.matches(allocator, m);
+            found.deinit();
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{ &catalog, &mol });
 }

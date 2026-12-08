@@ -558,18 +558,24 @@ pub const Network = struct {
         const idx = self.nodes.items.len;
         try self.nodes.append(self.allocator, owned);
         errdefer _ = self.nodes.pop();
+        // Nothing may fail once the index holds the node: an entry left
+        // behind would name freed text.
+        if (count) try self.counts.ensureUnusedCapacity(self.allocator, 1);
         try self.node_index.put(self.allocator, owned, idx);
         if (count) {
-            try self.counts.append(self.allocator, 0);
+            self.counts.appendAssumeCapacity(0);
             self.counts.items[idx] += 1;
         }
         return idx;
     }
 
     fn addEdge(self: *Network, e: Edge) Allocator.Error!void {
+        // Room for the edge first: a set entry without it would hide the
+        // edge from every later molecule.
+        try self.edges.ensureUnusedCapacity(self.allocator, 1);
         const gop = try self.edge_set.getOrPut(self.allocator, e);
         if (gop.found_existing) return;
-        try self.edges.append(self.allocator, e);
+        self.edges.appendAssumeCapacity(e);
     }
 
     /// Back to the state at `mark`: nodes, counts and edges added since go,
@@ -761,4 +767,26 @@ test "a molecule that fails leaves the network as it was" {
     try testing.expectEqualSlices(u32, want.counts.items, net.counts.items);
     try testing.expectEqualSlices(u32, want.mol_counts.items, net.mol_counts.items);
     try testing.expectEqualSlices(Edge, want.edges.items, net.edges.items);
+}
+
+test "a molecule that runs out of memory leaves the indices intact" {
+    var gen = try Generator.init(testing.allocator, .{});
+    defer gen.deinit();
+    var m = try parse("c1ccc(cc1)CCC1CCNCC1");
+    defer m.deinit();
+    _ = try m.ringInfo();
+    var fail_index: usize = 0;
+    while (fail_index < 400) : (fail_index += 1) {
+        var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fail_index });
+        var net = Network.init(failing.allocator());
+        defer net.deinit();
+        gen.update(&net, &.{.{ .mol = &m }}) catch {};
+        // Every key of the index is a node, and every node has its count.
+        try testing.expectEqual(net.nodes.items.len, net.node_index.count());
+        var it = net.node_index.iterator();
+        while (it.next()) |e| try testing.expectEqual(net.nodes.items[e.value_ptr.*].ptr, e.key_ptr.ptr);
+        try testing.expectEqual(net.nodes.items.len, net.counts.items.len);
+        // Every edge of the set is listed.
+        try testing.expectEqual(net.edges.items.len, net.edge_set.count());
+    }
 }

@@ -81,15 +81,25 @@ pub const BondOrder = enum(u4) {
     /// Contribution to the valence of an atom, in half-bond units, so that
     /// aromatic bonds (1.5) stay exact.
     pub fn valenceTwice(self: BondOrder) u8 {
-        return switch (self) {
-            .zero, .dative => 0,
-            .single => 2,
-            .double => 4,
-            .triple => 6,
-            .quadruple => 8,
-            .aromatic => 3,
-        };
+        return valence_twice[@backingInt(self)];
     }
+
+    /// A table, not a switch: valences are summed over bond lists of mixed
+    /// orders, where a branch per order is mispredicted again and again.
+    const valence_twice: [16]u8 = table: {
+        var table: [16]u8 = @splat(0);
+        for (std.enums.values(BondOrder)) |order| {
+            table[@backingInt(order)] = switch (order) {
+                .zero, .dative => 0,
+                .single => 2,
+                .double => 4,
+                .triple => 6,
+                .quadruple => 8,
+                .aromatic => 3,
+            };
+        }
+        break :table table;
+    };
 };
 
 /// Direction of a single bond next to a stereo double bond, read from

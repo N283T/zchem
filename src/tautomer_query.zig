@@ -86,7 +86,11 @@ pub const TautomerQuery = struct {
                 @memcpy(sorted, match);
                 std.mem.sort(AtomIdx, sorted, {}, std.sort.asc(AtomIdx));
                 if (seen.contains(std.mem.sliceAsBytes(sorted))) continue;
-                try seen.put(allocator, try allocator.dupe(u8, std.mem.sliceAsBytes(sorted)), {});
+                const key = try allocator.dupe(u8, std.mem.sliceAsBytes(sorted));
+                seen.put(allocator, key, {}) catch |err| {
+                    allocator.free(key);
+                    return err;
+                };
             }
             try out.appendSlice(allocator, match);
             count += 1;
@@ -196,4 +200,21 @@ test "tautomers of the pattern match" {
     try testing.expectEqual(@as(usize, 1), try countTautomerMatches("Oc1ccccn1", "O=c1cccc[nH]1"));
     // Not a tautomer: the double bond is too far away.
     try testing.expectEqual(@as(usize, 0), try countTautomerMatches("O=C1CCCCC1", "OC1CC=CCC1"));
+}
+
+fn matchOnce(allocator: Allocator, tq: *const TautomerQuery, target: *Mol) !void {
+    var list = try tq.matches(allocator, target, .{});
+    list.deinit();
+}
+
+test "matching frees everything when an allocation fails" {
+    const root = @import("root.zig");
+    var p = try root.parseSmiles(testing.allocator, "O=C1CCCCC1", .{});
+    defer p.deinit();
+    var t = try root.parseSmiles(testing.allocator, "OC1=CCCCC1", .{});
+    defer t.deinit();
+    var tq = try TautomerQuery.init(testing.allocator, &p);
+    defer tq.deinit();
+    _ = try t.ringInfo();
+    try testing.checkAllAllocationFailures(testing.allocator, matchOnce, .{ &tq, &t });
 }
