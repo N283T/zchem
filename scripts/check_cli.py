@@ -541,6 +541,13 @@ def checks(zchem: Path) -> None:
         command = ["formula-search", "--mass", "78.04695", "--pattern", pattern]
         expect(" ".join(command), run(zchem, command), 1, "invalid --pattern")
 
+    # A missing input: the message, and nothing on standard output (no
+    # header).
+    for command in (["rings", "missing.smi"], ["rings", "--pucker", "missing.sdf"]):
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "missing")
+        check(" ".join(command) + " writes no header", result.stdout == "", result.stdout)
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],
