@@ -490,6 +490,13 @@ def checks(zchem: Path) -> None:
     ):
         expect(" ".join(command), run(zchem, command), 2, "record 4: InvalidMolfile")
 
+    # inchi (a build with -Dinchi): a molecule the library refuses is a
+    # failed line.
+    if "without InChI" not in run(zchem, ["inchi"], stdin="C\n").stderr:
+        result = run(zchem, ["inchi", "--key"], stdin="CCO a\n\nC b\n")
+        expect("inchi with an empty molecule", result, 2, "line 2: EmptyMolecule")
+        check("inchi keeps a line for it", len(result.stdout.splitlines()) == 3, result.stdout)
+
     # conformers cluster: -o and --matrix may not be one file.
     for matrix in ("same.out", "./same.out"):
         command = ["conformers", "cluster", "in.sdf", "-o", "same.out", "--matrix", matrix]

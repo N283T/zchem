@@ -690,6 +690,7 @@ const Inchi = struct {
         const result = zchem.inchi.fromMol(allocator, m, options) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
+                line.failures.* += 1;
                 try line.log.print("line {d}: {s}", .{ line.number, @errorName(err) });
                 if (diag.len > 0) try line.log.print(": {s}", .{diag.message()});
                 try line.log.print(": {s}\n", .{line.smiles});
