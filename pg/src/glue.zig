@@ -122,6 +122,9 @@ const CappedAllocator = struct {
     }
 
     fn admit(self: *CappedAllocator, old: usize, new: usize) bool {
+        // An interrupt ends the work as it does for the scratch memory; that
+        // is not the cap (`hit`).
+        if (new > old and giveUp()) return false;
         if (new > old and new - old > self.limit - @min(self.used, self.limit)) {
             self.hit = true;
             return false;
@@ -175,9 +178,64 @@ const Bytes = extern struct {
 pub const signature_bits = 2048;
 const signature_words = signature_bits / 64;
 
+/// Most of zchem has no way to be told to stop, but nearly all of it asks
+/// for memory as it goes. While the C side watches a call (`zpg_watch`),
+/// the scratch memory refuses to give any once the server has an interrupt
+/// pending: the call unwinds as if memory had run out, and the C side,
+/// which asks `zpg_watch_end` whether that happened, serves the interrupt
+/// and calls again if it returns. A result made after a refusal is never
+/// used, so code that goes on without the memory it asked for does no harm.
+var watching: bool = false;
+var abandoned: bool = false;
+
+export fn zpg_watch(on: c_int) void {
+    watching = on != 0;
+    abandoned = false;
+}
+
+/// Ends the watch; whether the call was made to give up.
+export fn zpg_watch_end() c_int {
+    const gave_up = abandoned;
+    watching = false;
+    abandoned = false;
+    return @intFromBool(gave_up);
+}
+
+fn giveUp() bool {
+    if (!watching) return false;
+    if (!abandoned and zpg_interrupt_pending()) abandoned = true;
+    return abandoned;
+}
+
+const scratch_vtable: Allocator.VTable = .{
+    .alloc = scratchAlloc,
+    .resize = scratchResize,
+    .remap = scratchRemap,
+    .free = scratchFree,
+};
+
+fn scratchAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+    if (giveUp()) return null;
+    return arena_state.allocator().rawAlloc(len, alignment, ret_addr);
+}
+
+fn scratchResize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+    if (new_len > memory.len and giveUp()) return false;
+    return arena_state.allocator().rawResize(memory, alignment, new_len, ret_addr);
+}
+
+fn scratchRemap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+    if (new_len > memory.len and giveUp()) return null;
+    return arena_state.allocator().rawRemap(memory, alignment, new_len, ret_addr);
+}
+
+fn scratchFree(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+    arena_state.allocator().rawFree(memory, alignment, ret_addr);
+}
+
 fn scratch() Allocator {
     _ = arena_state.reset(.{ .retain_with_limit = 1 << 20 });
-    return arena_state.allocator();
+    return .{ .ptr = undefined, .vtable = &scratch_vtable };
 }
 
 fn setError(comptime fmt: []const u8, args: anytype) void {
@@ -667,14 +725,23 @@ export fn zpg_substruct(
         setError("unknown pattern kind", .{});
         return status(.corrupt);
     };
+    out.* = 0;
+    const bytes = mol_ptr[0..mol_len];
+    if (!zchem.serialize.isSerialized(bytes)) return loadFailure(error.Failed);
+    // A molecule with more atoms or bonds than the row cannot match it, and
+    // that is the answer whatever its size: `column <@ molecule` uses each
+    // row as the pattern, and a row too large to be one (which the index
+    // rules out by its signature) is not an error there.
+    if (query_kind == .mol) {
+        const pattern = query_ptr[0..query_len];
+        if (!zchem.serialize.isSerialized(pattern)) return loadFailure(error.Failed);
+        if (std.mem.readInt(u32, pattern[4..8], .little) > std.mem.readInt(u32, bytes[4..8], .little)) return status(.ok);
+        if (std.mem.readInt(u32, pattern[8..12], .little) > std.mem.readInt(u32, bytes[8..12], .little)) return status(.ok);
+    }
     const query = query_cache.get(query_kind, query_ptr[0..query_len]) catch |err| switch (err) {
         error.Unsupported => return status(.unsupported),
         error.Failed, error.OutOfMemory => |e| return loadFailure(e),
     };
-    out.* = 0;
-
-    const bytes = mol_ptr[0..mol_len];
-    if (!zchem.serialize.isSerialized(bytes)) return loadFailure(error.Failed);
     // A pattern with more atoms or bonds than the row cannot match.
     if (query.numAtoms() > std.mem.readInt(u32, bytes[4..8], .little)) return status(.ok);
     if (query.numBonds() > std.mem.readInt(u32, bytes[8..12], .little)) return status(.ok);
@@ -1412,8 +1479,17 @@ fn catalogSelects(name: []const u8, id: zchem.filter_catalog.Id) bool {
 
 /// The entries of RDKit's filter catalogs that match, as "SET: entry".
 /// `name` is a set (PAINS_A, BRENK, ChEMBL23_Glaxo, ...), PAINS, CHEMBL or
-/// ALL.
-export fn zpg_mol_filter_matches(ptr: [*]const u8, len: usize, name: [*]const u8, name_len: usize, count: *u32, out: *Bytes) c_int {
+/// ALL. With `interruptible`, gives up between two sets with
+/// `Status.interrupted` when the server has an interrupt pending.
+export fn zpg_mol_filter_matches(
+    ptr: [*]const u8,
+    len: usize,
+    name: [*]const u8,
+    name_len: usize,
+    interruptible: c_int,
+    count: *u32,
+    out: *Bytes,
+) c_int {
     const a = scratch();
     var mol = loadMol(a, ptr, len) catch |err| return loadFailure(err);
     const wanted = name[0..name_len];
@@ -1423,7 +1499,7 @@ export fn zpg_mol_filter_matches(ptr: [*]const u8, len: usize, name: [*]const u8
     for (filter_ids, 0..) |id, k| {
         if (!catalogSelects(wanted, id)) continue;
         any = true;
-        if (interruptPending()) return status(.interrupted);
+        if (interruptible != 0 and interruptPending()) return status(.interrupted);
         if (filter_catalogs[k] == null) {
             filter_catalogs[k] = zchem.filter_catalog.Catalog.init(gpa, &.{id}) catch |err| switch (err) {
                 error.OutOfMemory => return oom(),

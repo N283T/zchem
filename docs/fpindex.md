@@ -131,6 +131,38 @@ formula: the bound only decides what is read, never what is reported.
 
 Hits are ordered by score, best first, then by input line.
 
+## Early exit inside a bin
+
+Most targets of a bin that is read are still far from the threshold, and
+for fingerprints of 16, 32 or 64 words (1024, 2048, 4096 bits) the scan
+leaves them before reading all of their words. With P a set of bit
+positions, query and target share at most the bits they share inside P
+plus the bits either has outside P. For each bin the scan computes the
+least number of common bits that reaches the threshold (by bisection on the
+score, so that it agrees with the comparison a hit goes through); a target
+whose bound after reading P is below that number cannot be a hit. In a k
+search the level is the k-th score once there are k hits, and rises with
+it. The hits, their scores and their order are those of the scan that
+reads everything.
+
+- One query (`search`, `searchParallel`): P is the 4 words where the query
+  has most bits, then the 8, then the 16 (the query's bits outside them are
+  counted once per query), so the bound falls as fast as it can: at
+  threshold 0.7 nine targets in ten are left after 4 of 32 words. A stage
+  no target is likely to fail is skipped, and with a level too low for any
+  stage the whole fingerprint is read at once, as before.
+- A block of queries (`searchMany`): P is the first 8 words, the first 16,
+  ... in file order, so that one load of a group of words serves every
+  query of the block; a query leaves a target on its own bound, and the
+  groups no query needs are not read. Below the queries' popcounts the
+  target's own remaining bits (its popcount is that of the bin, less the
+  bits read) are the tighter bound, counted once per target for all
+  queries.
+
+`formal/` (Lean 4) has the proofs: the bounds, the soundness of skipping
+bins and of the early exit for threshold and k searches, and what rounding
+can do to them; see `formal/README.md`.
+
 ## k nearest neighbours
 
 The k best hits are kept in a binary heap with the worst at the top. Bins
@@ -198,7 +230,17 @@ For comparison, RDKit 2026.09.2 from Python: `BulkTanimotoSimilarity` over
 the same bit vectors in memory, 6.4 queries/s; `MolFromSmiles` and a Morgan
 fingerprint, 9,600 lines/s.
 
-What limits it:
+The table predates the early exit inside a bin. With it, on a busy machine
+and on every tenth line of that corpus (99,934 entries, 33 MiB, in cache;
+1,000 queries, best of 3): threshold 0.7 with `--queries` went from 2,950
+to 7,400 queries/s on 1 thread and from 16,600 to 43,500 on 12; k = 10 from
+1,490 to 2,040 and from 11,800 to 15,500. A single query through `search`
+(300 queries, in process) went from 0.31 to 0.16 ms at threshold 0.7, 0.10
+to 0.04 ms at 0.9, 0.50 to 0.37 ms at 0.5 and 0.60 to 0.49 ms for k = 10;
+at threshold 0.3 and for k = 100 the level is too low for an exit and the
+times are the same.
+
+What limits it (before the early exit):
 
 - A core scores a target in about 5.5 ns (2048 bits); at threshold 0.7 the
   popcount bounds leave about half of the entries to read (on the CCD the

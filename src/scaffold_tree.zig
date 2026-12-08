@@ -652,9 +652,12 @@ pub fn treeWith(allocator: Allocator, mol: *Mol, options: Options) Error![]Scaff
         chain.deinit(allocator);
     }
     var first = try scaffold.murckoScaffold(allocator, mol);
-    errdefer first.deinit();
+    // Until the chain owns it; a failure further down frees the chain.
+    var first_is_ours = true;
+    errdefer if (first_is_ours) first.deinit();
     if (first.numAtoms() == 0) {
         first.deinit();
+        first_is_ours = false;
         return chain.toOwnedSlice(allocator);
     }
     try standardize.removeStereo(&first);
@@ -663,6 +666,7 @@ pub fn treeWith(allocator: Allocator, mol: *Mol, options: Options) Error![]Scaff
         const text = try smiles_writer.write(allocator, &first, .{});
         errdefer allocator.free(text);
         try chain.append(allocator, .{ .mol = first, .smiles = text, .n_rings = first_rings, .rule = .none });
+        first_is_ours = false;
     }
 
     while (chain.items[chain.items.len - 1].n_rings > 1) {
@@ -832,6 +836,24 @@ test "the rule that chose each step is reported" {
     const bc = try tree(testing.allocator, &b);
     defer freeScaffolds(testing.allocator, bc);
     try testing.expectEqual(Rule.rule13, bc[1].rule);
+}
+
+fn treeOrOutOfMemory(allocator: Allocator, mol: *Mol) !void {
+    const chain = tree(allocator, mol) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => unreachable,
+    };
+    freeScaffolds(allocator, chain);
+}
+
+// The first scaffold used to be freed twice, by the chain and on its own,
+// when anything after it failed.
+test "running out of memory frees every scaffold once" {
+    var m = try root.parseSmiles(testing.allocator, "C1CC2OC2CC1c1ccccc1", .{});
+    defer m.deinit();
+    // Cached in the molecule, by its own allocator.
+    _ = try m.ringInfo();
+    try testing.checkAllAllocationFailures(testing.allocator, treeOrOutOfMemory, .{&m});
 }
 
 test "no ring, no tree" {

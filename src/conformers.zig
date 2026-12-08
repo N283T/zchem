@@ -462,6 +462,7 @@ pub const SetReader = struct {
         const name = try gpa.dupe(u8, first.name);
         errdefer gpa.free(name);
         var count: u32 = 1;
+        var three_d = first.mol.coords_3d;
         while (true) {
             var record = (self.reader.next() catch |err| switch (err) {
                 error.OutOfMemory, error.ReadFailed, error.StreamTooLong => return err,
@@ -475,11 +476,16 @@ pub const SetReader = struct {
                 break;
             }
             defer record.deinit();
+            three_d = three_d or record.mol.coords_3d;
             try list.ensureUnusedCapacity(gpa, 1);
             const copy = try gpa.dupe(Coord, record.mol.coords.?);
             list.appendAssumeCapacity(.{ .coords = copy, .energy = energyOf(&record), .converged = true, .round = count });
             count += 1;
         }
+        // Drawings are not conformers: a set read from 2D records would get
+        // force-field energies of flat molecules (`ConformerSet.select`
+        // marks every geometry 3D).
+        if (!three_d) return error.NoCoordinates;
         mol.coords_3d = true;
         return .{ .name = name, .set = .{ .allocator = gpa, .mol = mol, .conformers = try list.toOwnedSlice(gpa) } };
     }
@@ -781,7 +787,9 @@ pub fn rotorSearchFrom(allocator: Allocator, mol: *const Mol, options: RotorSear
     }
 
     var work = try mol.clone(allocator);
-    errdefer work.deinit();
+    // Until the set below takes it over.
+    var work_owned = true;
+    errdefer if (work_owned) work.deinit();
     const start = try allocator.dupe(Coord, work.coords orelse return error.NoCoordinates);
     defer allocator.free(start);
     var field = try Field.init(allocator, &work, options.force_field);
@@ -833,6 +841,7 @@ pub fn rotorSearchFrom(allocator: Allocator, mol: *const Mol, options: RotorSear
     }
 
     var set: ConformerSet = .{ .allocator = allocator, .mol = work, .conformers = try found.toOwnedSlice(allocator) };
+    work_owned = false;
     errdefer set.deinit();
     set.mol.clearCoords();
     sortByEnergy(&set);
@@ -1057,6 +1066,24 @@ test "a torsion scan reaches its angles and a rotor search finds minima" {
     try testing.expect(set.conformers[0].energy.? <= set.conformers[set.conformers.len - 1].energy.?);
 }
 
+test "a rotor search that runs out of memory frees everything once" {
+    const gpa = testing.allocator;
+    var m = try root.parseSmiles(gpa, "CCCC", .{});
+    defer m.deinit();
+    var conf = try embed.embed(gpa, &m, .{ .force_field = .mmff94 });
+    defer conf.deinit();
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(gpa, .{ .fail_index = fail_index });
+        var set = rotorSearchFrom(failing.allocator(), &conf, .{ .prune_rms = 0.2, .energy_window = 10.0 }) catch |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        set.deinit();
+        break;
+    }
+}
+
 test "L-BFGS and BFGS reach the same energy through a force field" {
     const gpa = testing.allocator;
     var m = try root.parseSmiles(gpa, "CC(C)Cc1ccc(cc1)C(C)C(=O)O", .{});
@@ -1095,6 +1122,29 @@ test "SD files round trip with energies" {
     for (set.conformers, named.set.conformers) |a, b| {
         try testing.expectApproxEqAbs(a.energy.?, b.energy.?, 1e-5);
     }
+    try testing.expect((try reader.next()) == null);
+}
+
+test "a set of drawings is not read as conformers" {
+    const gpa = testing.allocator;
+    const text =
+        \\ethanol
+        \\  zchem             2D
+        \\
+        \\  3  2  0  0  0  0  0  0  0  0999 V2000
+        \\    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    1.5000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    2.2500    1.2990    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  1  0
+        \\  2  3  1  0
+        \\M  END
+        \\$$$$
+        \\
+    ;
+    var input: Io.Reader = .fixed(text);
+    var reader = SetReader.init(gpa, &input);
+    defer reader.deinit();
+    try testing.expectError(error.NoCoordinates, reader.next());
     try testing.expect((try reader.next()) == null);
 }
 

@@ -68,12 +68,17 @@ pub const Library = struct {
         return self.picks.items[i * self.n_reactants ..][0..self.n_reactants];
     }
 
-    fn take(self: *Library, sets: *ProductSets, pick: []const u32) Allocator.Error!void {
-        try self.mols.ensureUnusedCapacity(self.allocator, sets.mols.len);
-        try self.picks.ensureUnusedCapacity(self.allocator, sets.len() * pick.len);
-        for (0..sets.len()) |_| self.picks.appendSliceAssumeCapacity(pick);
-        self.mols.appendSliceAssumeCapacity(sets.mols);
-        // The molecules now belong to the library.
+    /// Moves the first `n` product sets into the library and frees the
+    /// others.
+    fn take(self: *Library, sets: *ProductSets, pick: []const u32, n: usize) Allocator.Error!void {
+        const keep = n * sets.width;
+        try self.mols.ensureUnusedCapacity(self.allocator, keep);
+        try self.picks.ensureUnusedCapacity(self.allocator, n * pick.len);
+        for (0..n) |_| self.picks.appendSliceAssumeCapacity(pick);
+        self.mols.appendSliceAssumeCapacity(sets.mols[0..keep]);
+        for (sets.mols[keep..]) |*m| m.deinit();
+        // The molecules now belong to the library. The whole slice is
+        // freed: freeing a shortened one is invalid.
         sets.allocator.free(sets.mols);
         sets.mols = &.{};
     }
@@ -109,13 +114,11 @@ pub fn enumerateLibraryFromReaction(gpa: Allocator, rxn: *const Reaction, lists:
             const room = options.max_products - lib.len();
             if (sets.len() > room) {
                 // Keep the first `room` sets.
-                for (sets.mols[room * sets.width ..]) |*m| m.deinit();
-                sets.mols = sets.mols[0 .. room * sets.width];
-                try lib.take(&sets, pick);
+                try lib.take(&sets, pick, room);
                 break :outer;
             }
         }
-        try lib.take(&sets, pick);
+        try lib.take(&sets, pick, sets.len());
         if (options.max_products != 0 and lib.len() >= options.max_products) break;
         // The last list varies fastest.
         var level = lists.len;
@@ -385,6 +388,20 @@ test "library from reaction: every combination, first list slowest" {
     var limited = try enumerateLibraryFromReaction(testing.allocator, &rxn, &.{ &acid_ptrs, &amine_ptrs }, .{ .max_products = 3 });
     defer limited.deinit();
     try testing.expectEqual(@as(usize, 3), limited.len());
+}
+
+test "a library limit reached inside one run keeps the first sets" {
+    // Two product sets from one run, one kept: the shortened list used to
+    // be freed with the wrong length.
+    var rxn = try Reaction.parse(testing.allocator, "[C:1][O:2]>>[C:1].[O:2]", null);
+    defer rxn.deinit();
+    var ms: [1]Mol = undefined;
+    var ptrs: [1]*Mol = undefined;
+    try parseAll(&.{"OCCCO"}, &ms, &ptrs);
+    defer ms[0].deinit();
+    var lib = try enumerateLibraryFromReaction(testing.allocator, &rxn, &.{&ptrs}, .{ .max_products = 1 });
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 1), lib.len());
 }
 
 test "enumerator: building blocks filtered, cartesian first list fastest" {

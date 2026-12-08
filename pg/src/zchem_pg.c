@@ -72,7 +72,8 @@ extern int	zpg_mol_fragments(const uint8 *mol, size_t len, uint32 *count, ZBytes
 extern int	zpg_mol_tautomers(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
 extern int	zpg_mol_cip(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_mol_brics(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
-extern int	zpg_mol_filter_matches(const uint8 *mol, size_t len, const char *name, size_t name_len, uint32 *count, ZBytes *out);
+extern int	zpg_mol_filter_matches(const uint8 *mol, size_t len, const char *name, size_t name_len,
+								   int interruptible, uint32 *count, ZBytes *out);
 extern int	zpg_mol_molhash(const uint8 *mol, size_t len, const char *name, size_t name_len, ZBytes *out);
 extern int	zpg_mol_stereoisomers(const uint8 *mol, size_t len, int max, uint32 *count, ZBytes *out);
 extern int	zpg_mol_scaffold_tree(const uint8 *mol, size_t len, uint32 *count, ZBytes *out);
@@ -129,6 +130,10 @@ extern int	zpg_standardize(const uint8 *mol, size_t len, int which, int flags, Z
 extern int	zpg_mol_formula(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_fingerprint(const uint8 *mol, size_t len, int kind, int param, int n_bits,
 							int interruptible, ZBytes *out);
+
+/* Lets a call be abandoned when an interrupt is pending: see ZPG_CHECK. */
+extern void zpg_watch(int on);
+extern int	zpg_watch_end(void);
 
 /* Polled by long searches in the glue. */
 bool		zpg_interrupt_pending(void);
@@ -265,26 +270,27 @@ zpg_panic(const char *message, size_t len)
 	abort();
 }
 
-#define ZPG_CHECK(call) \
-	do { \
-		int zpg_status_ = (call); \
-		if (zpg_status_ != ZPG_OK) \
-			zpg_raise(zpg_status_); \
-	} while (0)
-
 /*
  * Runs a glue call that gives up when the server has an interrupt pending.
  * The interrupt is handled here, outside Zig: a cancel or a termination
  * does not return; anything else (a configuration reload, say) does, and
- * the call starts over. `call` uses the variable `interruptible`, which is
- * cleared when interrupts are held off, so that the call can finish.
+ * the call starts over. `call` may use the variable `interruptible`, which
+ * is cleared when interrupts are held off, so that the call can finish.
+ *
+ * A call gives up in one of two ways: a search that polls the flag returns
+ * ZPG_INTERRUPTED, and any other work is refused its scratch memory while
+ * the glue is watched (zpg_watch in glue.zig), whatever it then returns.
  */
 #define ZPG_CHECK_INTERRUPTIBLE(call) \
 	do { \
-		int interruptible = 1; \
+		int interruptible = INTERRUPTS_CAN_BE_PROCESSED() ? 1 : 0; \
 		for (;;) \
 		{ \
-			int zpg_status_ = (call); \
+			int zpg_status_; \
+			zpg_watch(interruptible); \
+			zpg_status_ = (call); \
+			if (zpg_watch_end()) \
+				zpg_status_ = ZPG_INTERRUPTED; \
 			if (zpg_status_ == ZPG_OK) \
 				break; \
 			if (zpg_status_ != ZPG_INTERRUPTED) \
@@ -294,6 +300,9 @@ zpg_panic(const char *message, size_t len)
 				interruptible = 0; \
 		} \
 	} while (0)
+
+/* Every glue call can be abandoned that way. */
+#define ZPG_CHECK(call) ZPG_CHECK_INTERRUPTIBLE(call)
 
 /* Copies a result of the glue into a varlena in the current context. */
 static struct varlena *
@@ -1024,6 +1033,12 @@ qmol_substruct_count(PG_FUNCTION_ARGS)
 
 /* --- comparison --------------------------------------------------------- */
 
+/*
+ * A sort and a btree call these in a memory context that lives as long as
+ * they do, so a copy made to read a compressed or out-of-line value is
+ * freed here: left behind, a copy per comparison is many times the size of
+ * the table.
+ */
 static int
 mol_compare(FunctionCallInfo fcinfo)
 {
@@ -1032,6 +1047,8 @@ mol_compare(FunctionCallInfo fcinfo)
 	int			out;
 
 	ZPG_CHECK(zpg_mol_cmp(V_DATA(a), V_LEN(a), V_DATA(b), V_LEN(b), &out));
+	PG_FREE_IF_COPY(a, 0);
+	PG_FREE_IF_COPY(b, 1);
 	return out;
 }
 
@@ -1065,6 +1082,7 @@ mol_hash(PG_FUNCTION_ARGS)
 	uint32		hash;
 
 	ZPG_CHECK(zpg_mol_hash(V_DATA(mol), V_LEN(mol), &hash));
+	PG_FREE_IF_COPY(mol, 0);
 	PG_RETURN_UINT32(hash);
 }
 
@@ -1332,7 +1350,9 @@ mol_filter_matches(PG_FUNCTION_ARGS)
 	uint32		count;
 	ZBytes		packed;
 
-	ZPG_CHECK(zpg_mol_filter_matches(V_DATA(mol), V_LEN(mol), VARDATA_ANY(name), VARSIZE_ANY_EXHDR(name), &count, &packed));
+	/* The glue gives up between two sets when an interrupt is pending. */
+	ZPG_CHECK_INTERRUPTIBLE(zpg_mol_filter_matches(V_DATA(mol), V_LEN(mol), VARDATA_ANY(name), VARSIZE_ANY_EXHDR(name),
+												   interruptible, &count, &packed));
 	PG_RETURN_ARRAYTYPE_P(packed_text_array(count, packed));
 }
 
@@ -1439,6 +1459,45 @@ mol_mordred(PG_FUNCTION_ARGS)
 	dims[0] = n;
 	PG_RETURN_ARRAYTYPE_P(construct_md_array(values, nulls, 1, dims, lbs, FLOAT8OID,
 											 sizeof(float8), FLOAT8PASSBYVAL, TYPALIGN_DOUBLE));
+}
+
+/*
+ * mol_mordred(mol, name): one descriptor by name; NULL for a name mordred
+ * does not have and where it has no value. In C, not SQL over the two
+ * functions above: an SQL body finds them by name on the search path of
+ * whoever runs it, which is not the caller's when an index, a materialized
+ * view or a restore evaluates the call, nor when the extension's schema is
+ * not on the path.
+ */
+PG_FUNCTION_INFO_V1(mol_mordred_named);
+Datum
+mol_mordred_named(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	text	   *wanted = PG_GETARG_TEXT_PP(1);
+	size_t		wanted_len = VARSIZE_ANY_EXHDR(wanted);
+	size_t		n = zpg_mordred_count();
+	size_t		at;
+	ZBytes		out;
+	double		x;
+
+	for (at = 0; at < n; at++)
+	{
+		ZBytes		name;
+
+		zpg_mordred_name(at, &name);
+		if (name.len == wanted_len && memcmp(name.ptr, VARDATA_ANY(wanted), wanted_len) == 0)
+			break;
+	}
+	if (at == n)
+		PG_RETURN_NULL();
+	ZPG_CHECK(zpg_mol_mordred(V_DATA(mol), V_LEN(mol), &out));
+	if ((at + 1) * sizeof(double) > out.len)
+		PG_RETURN_NULL();
+	memcpy(&x, out.ptr + at * sizeof(double), sizeof(double));
+	if (isnan(x))
+		PG_RETURN_NULL();
+	PG_RETURN_FLOAT8(x);
 }
 
 /* --- descriptors -------------------------------------------------------- */

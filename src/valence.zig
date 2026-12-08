@@ -71,7 +71,12 @@ fn bondOrderSum(mol: *const Mol, idx: AtomIdx) f64 {
 /// Returns `error.InvalidValence` in strict mode when it exceeds every
 /// allowed valence.
 pub fn calcExplicit(mol: *const Mol, idx: AtomIdx, strict: bool) ValenceError!i8 {
-    const atom = mol.atoms.items[idx];
+    return calcExplicitAs(mol, idx, mol.atoms.items[idx], strict);
+}
+
+/// `calcExplicit` for atom `idx` with the fields of `atom` in place of its
+/// own.
+fn calcExplicitAs(mol: *const Mol, idx: AtomIdx, atom: Atom, strict: bool) ValenceError!i8 {
     var accum = bondOrderSum(mol, idx) + @as(f64, @floatFromInt(atom.explicit_hs));
 
     const own_valences = element.valences(atom.atomic_num);
@@ -120,7 +125,10 @@ pub fn calcExplicit(mol: *const Mol, idx: AtomIdx, strict: bool) ValenceError!i8
 /// Number of implicit hydrogens, given `explicit_valence` (bond orders plus
 /// explicit hydrogens).
 pub fn calcImplicit(mol: *const Mol, idx: AtomIdx, explicit_valence: i8, strict: bool) ValenceError!i8 {
-    const atom = mol.atoms.items[idx];
+    return calcImplicitAs(mol, idx, mol.atoms.items[idx], explicit_valence, strict);
+}
+
+fn calcImplicitAs(mol: *const Mol, idx: AtomIdx, atom: Atom, explicit_valence: i8, strict: bool) ValenceError!i8 {
     if (atom.no_implicit) return 0;
     if (atom.atomic_num == 0) return 0;
     // RDKit gives an atom with a bond-order query bond no implicit
@@ -176,6 +184,17 @@ pub fn calcImplicit(mol: *const Mol, idx: AtomIdx, explicit_valence: i8, strict:
         return error.InvalidValence;
     }
     return 0;
+}
+
+/// The hydrogens atom `idx` has when it is read without brackets (no
+/// hydrogen count of its own), with its bonds as they are: what a SMILES
+/// writer may leave unsaid.
+pub fn hydrogensWithoutBrackets(mol: *const Mol, idx: AtomIdx) i8 {
+    var atom = mol.atoms.items[idx];
+    atom.explicit_hs = 0;
+    atom.no_implicit = false;
+    const ev = calcExplicitAs(mol, idx, atom, false) catch unreachable;
+    return calcImplicitAs(mol, idx, atom, ev, false) catch unreachable;
 }
 
 /// Recomputes `explicit_valence` and `implicit_hs` for one atom.

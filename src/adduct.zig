@@ -131,7 +131,7 @@ pub const Adduct = struct {
         try ion.mul(self.multimer);
         try ion.add(&self.added);
         try ion.sub(&self.removed);
-        ion.charge += self.charge;
+        ion.charge = std.math.add(i32, ion.charge, self.charge) catch return error.Overflow;
         return ion;
     }
 
@@ -233,6 +233,14 @@ test "inverse" {
         const observed = a.mz(&f) catch continue;
         try testing.expectApproxEqAbs(f.monoisotopicMass(), a.neutralMass(observed), 1e-9);
     }
+}
+
+test "an ion charge that does not fit fails" {
+    var a = try Adduct.parse(testing.allocator, "[M]2147483647+");
+    defer a.deinit();
+    var f = try Formula.parse(testing.allocator, "Na+");
+    defer f.deinit();
+    try testing.expectError(error.Overflow, a.ionFormula(&f));
 }
 
 test "ion formula" {

@@ -134,12 +134,16 @@ pub fn enumerate(allocator: Allocator, mol: *const Mol, options: Options) Error!
     }
 
     if (elements.len == 0) {
-        var copy = try mol.clone(allocator);
-        errdefer copy.deinit();
-        const text = try smiles_writer.write(allocator, &copy, .{});
-        errdefer allocator.free(text);
-        try mols.append(allocator, copy);
-        try names.append(allocator, text);
+        // Room first, so that nothing fails once the lists own the two.
+        try mols.ensureUnusedCapacity(allocator, 1);
+        try names.ensureUnusedCapacity(allocator, 1);
+        {
+            var copy = try mol.clone(allocator);
+            errdefer copy.deinit();
+            const text = try smiles_writer.write(allocator, &copy, .{});
+            mols.appendAssumeCapacity(copy);
+            names.appendAssumeCapacity(text);
+        }
         return finish(allocator, &mols, &names);
     }
     if (elements.len > 62 and options.max_isomers == 0) return error.TooManyStereoElements;
@@ -249,7 +253,11 @@ fn finish(allocator: Allocator, mols: *std.ArrayList(Mol), names: *std.ArrayList
         s.* = p.smiles;
     }
     const out_mols = try mols.toOwnedSlice(allocator);
-    errdefer allocator.free(out_mols);
+    // The caller's lists are empty from here on.
+    errdefer {
+        for (out_mols) |*m| m.deinit();
+        allocator.free(out_mols);
+    }
     const out_names = try names.toOwnedSlice(allocator);
     return .{ .allocator = allocator, .mols = out_mols, .smiles = out_names };
 }
@@ -731,4 +739,24 @@ test "stereoisomers: cage bridgeheads are set together" {
         "O[C@@H]1[C@H]2C[C@H]3C[C@@H]1C[C@](F)(C3)C2",
         "O[C@H]1[C@H]2C[C@H]3C[C@@H]1C[C@](F)(C3)C2",
     });
+}
+
+fn enumerateOrOutOfMemory(allocator: Allocator, mol: *const Mol) !void {
+    var r = enumerate(allocator, mol, .{ .max_isomers = 16 }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => unreachable,
+    };
+    r.deinit();
+}
+
+// A molecule without stereo elements used to be freed twice when the list
+// of names could not grow.
+test "stereoisomers: running out of memory frees every isomer once" {
+    for ([_][]const u8{ "C", "C[C@H](N)C(=O)O", "F/C=C/F" }) |smi| {
+        var m = try root.parseSmiles(std.testing.allocator, smi, .{});
+        defer m.deinit();
+        // Cached in the molecule, by its own allocator.
+        _ = try m.ringInfo();
+        try std.testing.checkAllAllocationFailures(std.testing.allocator, enumerateOrOutOfMemory, .{&m});
+    }
 }

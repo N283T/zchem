@@ -94,6 +94,12 @@ pub fn withoutAtoms(allocator: Allocator, mol: *const Mol, remove: []const bool)
         for (mol.stereo_groups.items) |g| try out.addStereoGroup(g.kind, g.id, g.atoms);
         try out.remapStereoGroups(map);
     }
+    // Atom labels stay on the atoms that are left, as RDKit's `removeAtom`
+    // leaves the other atoms' properties.
+    if (mol.atom_labels.items.len > 0) {
+        for (mol.atom_labels.items) |l| try out.setAtomLabel(l.atom, l.text);
+        out.remapAtomLabels(map);
+    }
     return out;
 }
 
@@ -250,6 +256,17 @@ pub fn genericScaffold(allocator: Allocator, mol: *const Mol) Error!Mol {
     try hydrogens.removeHs(&out);
     try valence.update(&out, true, null);
     return out;
+}
+
+test "scaffolds keep the atom labels of the atoms left" {
+    var m = try root.parseSmiles(testing.allocator, "*1ccccc1CCO |$R1_p;;;;;;;;$|", .{});
+    defer m.deinit();
+    var s = try murckoScaffold(testing.allocator, &m);
+    defer s.deinit();
+    const cx = try @import("smiles_writer.zig").write(testing.allocator, &s, .{ .cx = true });
+    defer testing.allocator.free(cx);
+    try testing.expect(std.mem.indexOf(u8, cx, "$R1_p") != null);
+    try testing.expectEqual(@as(usize, 1), s.atom_labels.items.len);
 }
 
 test "scaffolds keep the enhanced stereo groups of their centres" {
