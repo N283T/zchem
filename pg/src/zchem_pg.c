@@ -1025,6 +1025,12 @@ qmol_substruct_count(PG_FUNCTION_ARGS)
 
 /* --- comparison --------------------------------------------------------- */
 
+/*
+ * A sort and a btree call these in a memory context that lives as long as
+ * they do, so a copy made to read a compressed or out-of-line value is
+ * freed here: left behind, a copy per comparison is many times the size of
+ * the table.
+ */
 static int
 mol_compare(FunctionCallInfo fcinfo)
 {
@@ -1033,6 +1039,8 @@ mol_compare(FunctionCallInfo fcinfo)
 	int			out;
 
 	ZPG_CHECK(zpg_mol_cmp(V_DATA(a), V_LEN(a), V_DATA(b), V_LEN(b), &out));
+	PG_FREE_IF_COPY(a, 0);
+	PG_FREE_IF_COPY(b, 1);
 	return out;
 }
 
@@ -1066,6 +1074,7 @@ mol_hash(PG_FUNCTION_ARGS)
 	uint32		hash;
 
 	ZPG_CHECK(zpg_mol_hash(V_DATA(mol), V_LEN(mol), &hash));
+	PG_FREE_IF_COPY(mol, 0);
 	PG_RETURN_UINT32(hash);
 }
 
