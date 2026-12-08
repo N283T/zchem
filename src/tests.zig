@@ -688,6 +688,10 @@ test "lenient output reads back as itself" {
         "OC(=O)[cH]1CCCs1B",
         // The same atoms whether the hydrogen was written or implied.
         "[cH]1cccc1",
+        // Aromatic atoms outside a ring: their nitro and N-oxide groups
+        // are found once the atoms are read as aliphatic.
+        "c1ccccc1n(=O)=O",
+        "OC[nH](=O)c1ccccc1",
     };
     for (inputs) |smi| {
         errdefer std.debug.print("input: {s}\n", .{smi});
@@ -703,6 +707,7 @@ test "lenient output reads back as itself" {
     }
     const same = [_][2][]const u8{
         .{ "[cH]1cccc1", "c1cccc1" },
+        .{ "c1ccccc1n(=O)=O", "c1ccccc1[N+](=O)[O-]" },
     };
     for (same) |pair| {
         const a = try lenientCanon(pair[0], null);

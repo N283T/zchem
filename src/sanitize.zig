@@ -328,6 +328,7 @@ fn sanitizeLenient(allocator: Allocator, mol: *Mol, options: Options) Allocator.
     // An aromatic atom outside every ring, or one with neither an aromatic
     // nor a multiple bond (a `c` in a ring of aliphatic atoms), can be part
     // of no aromatic system: it is read as aliphatic.
+    var demoted = false;
     for (mol.atoms.items, 0..) |*a, i| {
         if (!a.is_aromatic) continue;
         const idx: AtomIdx = @intCast(i);
@@ -344,7 +345,12 @@ fn sanitizeLenient(allocator: Allocator, mol: *Mol, options: Options) Allocator.
         if (in_system) continue;
         a.is_aromatic = false;
         a.warnings.aromatic_outside_ring = true;
+        demoted = true;
     }
+    // The groups `cleanUp` rewrites are found by their valences, which an
+    // aromatic bond hides: `c1ccccc1n(=O)=O` has its nitro group only now.
+    // Without this the molecule written and read again would differ.
+    if (demoted and options.clean_up) cleanUp(mol);
     lenientValence(mol);
 
     const atoms = try allocator.dupe(mol_mod.Atom, mol.atoms.items);
