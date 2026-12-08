@@ -175,9 +175,64 @@ const Bytes = extern struct {
 pub const signature_bits = 2048;
 const signature_words = signature_bits / 64;
 
+/// Most of zchem has no way to be told to stop, but nearly all of it asks
+/// for memory as it goes. While the C side watches a call (`zpg_watch`),
+/// the scratch memory refuses to give any once the server has an interrupt
+/// pending: the call unwinds as if memory had run out, and the C side,
+/// which asks `zpg_watch_end` whether that happened, serves the interrupt
+/// and calls again if it returns. A result made after a refusal is never
+/// used, so code that goes on without the memory it asked for does no harm.
+var watching: bool = false;
+var abandoned: bool = false;
+
+export fn zpg_watch(on: c_int) void {
+    watching = on != 0;
+    abandoned = false;
+}
+
+/// Ends the watch; whether the call was made to give up.
+export fn zpg_watch_end() c_int {
+    const gave_up = abandoned;
+    watching = false;
+    abandoned = false;
+    return @intFromBool(gave_up);
+}
+
+fn giveUp() bool {
+    if (!watching) return false;
+    if (!abandoned and zpg_interrupt_pending()) abandoned = true;
+    return abandoned;
+}
+
+const scratch_vtable: Allocator.VTable = .{
+    .alloc = scratchAlloc,
+    .resize = scratchResize,
+    .remap = scratchRemap,
+    .free = scratchFree,
+};
+
+fn scratchAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+    if (giveUp()) return null;
+    return arena_state.allocator().rawAlloc(len, alignment, ret_addr);
+}
+
+fn scratchResize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+    if (new_len > memory.len and giveUp()) return false;
+    return arena_state.allocator().rawResize(memory, alignment, new_len, ret_addr);
+}
+
+fn scratchRemap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+    if (new_len > memory.len and giveUp()) return null;
+    return arena_state.allocator().rawRemap(memory, alignment, new_len, ret_addr);
+}
+
+fn scratchFree(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+    arena_state.allocator().rawFree(memory, alignment, ret_addr);
+}
+
 fn scratch() Allocator {
     _ = arena_state.reset(.{ .retain_with_limit = 1 << 20 });
-    return arena_state.allocator();
+    return .{ .ptr = undefined, .vtable = &scratch_vtable };
 }
 
 fn setError(comptime fmt: []const u8, args: anytype) void {

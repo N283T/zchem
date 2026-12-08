@@ -131,6 +131,10 @@ extern int	zpg_mol_formula(const uint8 *mol, size_t len, ZBytes *out);
 extern int	zpg_fingerprint(const uint8 *mol, size_t len, int kind, int param, int n_bits,
 							int interruptible, ZBytes *out);
 
+/* Lets a call be abandoned when an interrupt is pending: see ZPG_CHECK. */
+extern void zpg_watch(int on);
+extern int	zpg_watch_end(void);
+
 /* Polled by long searches in the glue. */
 bool		zpg_interrupt_pending(void);
 
@@ -266,26 +270,27 @@ zpg_panic(const char *message, size_t len)
 	abort();
 }
 
-#define ZPG_CHECK(call) \
-	do { \
-		int zpg_status_ = (call); \
-		if (zpg_status_ != ZPG_OK) \
-			zpg_raise(zpg_status_); \
-	} while (0)
-
 /*
  * Runs a glue call that gives up when the server has an interrupt pending.
  * The interrupt is handled here, outside Zig: a cancel or a termination
  * does not return; anything else (a configuration reload, say) does, and
- * the call starts over. `call` uses the variable `interruptible`, which is
- * cleared when interrupts are held off, so that the call can finish.
+ * the call starts over. `call` may use the variable `interruptible`, which
+ * is cleared when interrupts are held off, so that the call can finish.
+ *
+ * A call gives up in one of two ways: a search that polls the flag returns
+ * ZPG_INTERRUPTED, and any other work is refused its scratch memory while
+ * the glue is watched (zpg_watch in glue.zig), whatever it then returns.
  */
 #define ZPG_CHECK_INTERRUPTIBLE(call) \
 	do { \
-		int interruptible = 1; \
+		int interruptible = INTERRUPTS_CAN_BE_PROCESSED() ? 1 : 0; \
 		for (;;) \
 		{ \
-			int zpg_status_ = (call); \
+			int zpg_status_; \
+			zpg_watch(interruptible); \
+			zpg_status_ = (call); \
+			if (zpg_watch_end()) \
+				zpg_status_ = ZPG_INTERRUPTED; \
 			if (zpg_status_ == ZPG_OK) \
 				break; \
 			if (zpg_status_ != ZPG_INTERRUPTED) \
@@ -295,6 +300,9 @@ zpg_panic(const char *message, size_t len)
 				interruptible = 0; \
 		} \
 	} while (0)
+
+/* Every glue call can be abandoned that way. */
+#define ZPG_CHECK(call) ZPG_CHECK_INTERRUPTIBLE(call)
 
 /* Copies a result of the glue into a varlena in the current context. */
 static struct varlena *

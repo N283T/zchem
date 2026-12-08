@@ -65,3 +65,24 @@ SET search_path = public;
 SELECT chem.mol_mordred(chem.mol_from_smiles('CCO'), 'nAtom');
 SELECT lanname FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
 WHERE p.oid = 'chem.mol_mordred(chem.mol, text)'::regprocedure;
+
+-- Work that is not a search has no place where it looks for an interrupt,
+-- and some of it has no bound: the subgraphs mordred's Chi descriptors
+-- count on an atom with 126 neighbours (a SMILES of 380 characters) are
+-- more than a backend lives to see, and neither a cancel nor a termination
+-- reached it. Every call now ends at an interrupt; one that is neither is
+-- served and the call made again.
+SET search_path = chem, public;
+CREATE TABLE star AS SELECT ('C' || repeat('(C)', 126))::mol AS m;
+SET statement_timeout = '500ms';
+SELECT mol_mordred(m, 'Xc-5d') FROM star;
+SELECT array_length(mol_mordred(m), 1) FROM star;
+-- Giving up is the path a call takes when memory runs out, and on that
+-- path the scaffold tree freed its first scaffold twice: a crash of the
+-- server, not an error.
+SELECT count(*) FROM mol_scaffold_tree(repeat('C1CC1C2CC2', 300)::mol);
+RESET statement_timeout;
+SELECT pg_cancel_backend(pg_backend_pid()) AS asked, mol_amw(m) FROM one;
+SELECT pg_cancel_backend(pg_backend_pid()) AS asked, mol_canonical_tautomer(m) FROM one;
+SELECT pg_log_backend_memory_contexts(pg_backend_pid()) AS asked, mol_amw(m), mol_to_smiles(m),
+       mol_mordred(m, 'nAtom'), mol_canonical_tautomer(m) FROM one;
