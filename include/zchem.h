@@ -720,7 +720,8 @@ size_t zchem_descriptor_vector_size(int kind);
 /* out has room for zchem_descriptor_vector_size(kind) values. 0 on success. */
 int zchem_mol_descriptor_vector(const zchem_mol *mol, int kind, double *out);
 /* RDKit's Coulomb matrix (CalcCoulombMat): returns the number of atoms n and
- * puts n * n values, row by row, in *out (malloc'ed), or returns -1. */
+ * puts n * n values, row by row, in *out (malloc'ed; NULL for a molecule
+ * without atoms), or returns -1. */
 long zchem_mol_coulomb_matrix(const zchem_mol *mol, double **out);
 
 /* Shrake-Rupley solvent accessible surface area with RDKit's van der Waals

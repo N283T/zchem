@@ -530,6 +530,9 @@ def test_3d_descriptors_and_surfaces() -> None:
     matrix = conformer.coulomb_matrix()
     assert len(matrix) == conformer.num_atoms and all(len(row) == len(matrix) for row in matrix)
     assert matrix[0][0] == pytest.approx(0.5 * 8**2.4) and matrix[0][1] == matrix[1][0]
+    # A molecule without atoms has an empty matrix (this used to free a pointer that was never allocated).
+    nothing = zchem.Mol.from_molblock("\n  zchem\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n")
+    assert nothing.coulomb_matrix() == []
 
     area = conformer.sasa()
     assert area.total > 100 and sum(area.atoms) == pytest.approx(area.total)

@@ -2462,6 +2462,8 @@ export fn zchem_mol_coulomb_matrix(handle: *const MolHandle, out: *?[*]f64) c_lo
     clearError();
     out.* = null;
     const m = zchem.descriptors3d_vectors.coulombMatrix(gpa, &handle.mol) catch |err| return geometryError(err, "Coulomb matrix");
+    // An empty slice has no address `free` could take.
+    if (m.len == 0) return 0;
     out.* = m.ptr;
     return @intCast(handle.mol.numAtoms());
 }

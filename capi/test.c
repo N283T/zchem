@@ -854,6 +854,12 @@ static void test_3d(void) {
     /* Oxygen is atom 0: 0.5 * 8^2.4. */
     CHECK(fabs(coulomb[0] - 0.5 * pow(8, 2.4)) < 1e-9 && fabs(coulomb[1] - coulomb[n]) < 1e-12);
     zchem_free(coulomb);
+    /* No atoms: nothing to free. */
+    static const char no_atoms[] = "\n  zchem\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n";
+    zchem_mol *nothing = zchem_mol_from_molblock(no_atoms, strlen(no_atoms));
+    coulomb = (double *)&failures;
+    CHECK(nothing && zchem_mol_coulomb_matrix(nothing, &coulomb) == 0 && coulomb == NULL);
+    zchem_mol_free(nothing);
 
     double area[3], per_atom[64], sum = 0, lattice[7];
     CHECK(n <= 64 && zchem_mol_sasa(a, -1, 0, area, per_atom) == 0);
