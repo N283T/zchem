@@ -120,3 +120,106 @@ of seven vertices (2^21 graphs, every number of optional vertices) and of
 eight vertices (2^28 graphs without optional vertices, a fifth of them also
 with one to four). It took twelve minutes in a ReleaseFast build and is not
 part of `zig build test`.
+
+## Fingerprint index
+
+The fingerprint index (`src/fpindex.zig`, `docs/fpindex.md`), in exact
+arithmetic, under `ZchemFormal/Fpindex/`. `Axioms.lean` there runs
+`#print axioms` on every theorem during the build: each of the 70 lines
+reads `[propext, Classical.choice, Quot.sound]`.
+
+### The model
+
+A fingerprint is a `Finset ι`. With a query `A` and a target `B`,
+`a = |A|`, `b = |B|`, `c = |A ∩ B|`. Scores are rationals, written as
+`Metric.score` writes them, special cases included (`tanimoto`, `dice`,
+`tversky` in `Basic.lean`); `Metric.bound` is the score at `c = min a b`.
+Hits are elements of a linear order in which `x < y` reads "x is the better
+hit" (`better` in the Zig code: higher score, then earlier input line).
+
+Not modelled: the binary heap of `TopK` (the model replaces the heap by the
+set of the k best, `topK`), the popcount loops, threads, memory. The
+theorems say which targets may be left unread; that the code reads the
+others correctly is what the unit tests against `bruteForce` check.
+
+### Theorems and the code they are about
+
+Line numbers are those of `src/fpindex.zig` when this was written.
+
+#### `Basic.lean`: scores and popcount bounds (`Metric.score`, `Metric.bound`, lines 761 and 787)
+
+| theorem | statement |
+|---|---|
+| `card_inter_le_min` | `c ≤ min(a, b)` |
+| `le_tverskyDen`, `tverskyDen_pos` | for `α, β ≥ 0` and `c ≤ min(a, b)` the Tversky denominator is `α(a−c) + β(b−c) + c ≥ c` |
+| `tversky_mono` | "every measure here grows with c" (the comment on `bound`): for `α, β ≥ 0`, `c ≤ c' ≤ min(a, b)` gives `score(c) ≤ score(c')`, the case "denominator 0, score 1" included |
+| `tversky_le_bound`, `tversky_finset_le_bound` | no target with `b` bits scores above `bound(a, b)` |
+| `tversky_le_one`, `tversky_nonneg` | scores lie in `[0, 1]` |
+| `tanimoto_eq_tversky`, `dice_eq_tversky` | Tanimoto is Tversky(1, 1), Dice is Tversky(1/2, 1/2), special cases included |
+| `tanimotoBound_eq`, `tanimoto_le_bound`, `tanimoto_finset_le_bound` | `c/(a+b−c) ≤ min(a,b)/max(a,b)` |
+| `diceBound_eq`, `dice_le_bound`, `dice_finset_le_bound` | `2c/(a+b) ≤ 2·min(a,b)/(a+b)` |
+| `tverskyBound_of_le`, `tverskyBound_of_ge` | the Tversky bound is `b/(αa + (1−α)b)` for `b ≤ a` and `a/((1−β)a + βb)` for `b ≥ a` |
+
+#### `Bins.lean`: skipping bins (`candidateBins` 875, `Block.active` 1395, `Block.scan` 1414)
+
+| theorem | statement |
+|---|---|
+| `tversky_skip_sound`, `tanimoto_skip_sound`, `dice_skip_sound`, `skip_bin_sound` | threshold search: `bound(a, b) < T` implies no fingerprint of popcount `b` scores `≥ T` |
+| `tverskyBound_mono_below`, `tverskyBound_anti_above`, `tverskyBound_le_self` (and the Tanimoto and Dice forms) | the bound rises with `b` up to `b = a` and falls after it |
+| `stop_above`, `stop_below` | `Block.scan`, "beyond every member's popcount the bounds only fall": a bin beyond the popcount of a query that is below a level leaves every bin further out below it |
+| `tanimotoBound_ge_iff` | for `0 < T ≤ 1`, `a > 0`: `bound ≥ T` iff `⌈aT⌉ ≤ b ≤ ⌊a/T⌋` |
+| `diceBound_ge_iff` | iff `⌈aT/(2−T)⌉ ≤ b ≤ ⌊a(2−T)/T⌋` |
+| `tverskyBound_ge_iff` | iff `max(1, ⌈Tαa/(1−T+Tα)⌉) ≤ b` and (`β = 0` or `b ≤ ⌊a(1−T+Tβ)/(Tβ)⌋`) |
+
+The code does not use the closed forms: it evaluates the bound for every
+bin. The theorems say that what it keeps is an interval.
+
+#### `TopK.lean`: k-nearest searches (`TopK` 822, `Scanner.scan` 1077, `searchParallel` 1190, `Block.active`, `Block.scan`)
+
+| theorem | statement |
+|---|---|
+| `topK_eq_of_dominated` | leaving out candidates that `k` kept candidates beat does not change the k best |
+| `topK_dominates` | a candidate beaten by `k` candidates is beaten by `k` of the k best: the heap is all the test needs |
+| `topK_insert` | `TopK.offer`: the k best after a candidate depend only on the k best before it |
+| `topK_skip` | a candidate beaten by `k` heap members need not be offered, or read |
+| `skip_of_bound_lt_worst` | the rule of `Scanner.scan` and `Block.active`: heap full and `bound < worst score` (strictly: an equal score may win the tie on the line) means `k` hits beat every target of the bin |
+| `dominated_mono` | "the k-th scores only rise": what a heap rejects, every later heap rejects |
+| `scan_correct` | **the invariant**: a scan in any order, with any skip rule that only skips candidates beaten by `k` members of the current heap, ends with exactly the k best of all candidates |
+| `topK_union` | `searchParallel`: the k best of the union are the k best of the workers' k best |
+
+`Block.scan` stops on a side at the first bin with `active(b) = 0`. That
+is `stop_above`/`stop_below` (the bound stays below the level) with
+`dominated_mono` (the level stays above the bound), and `scan_correct`
+then covers the bins never visited.
+
+#### `Rounding.lean`: doubles (`bound_slack`, line 794)
+
+`fl` is any monotone rounding.
+
+| theorem | statement |
+|---|---|
+| `tanimotoFl_mono`, `tanimotoFl_le_bound`, `diceFl_mono`, `diceFl_le_bound` | the computed Tanimoto and Dice scores are monotone in `c`: the computed bound dominates every computed score of the bin exactly, whatever `n_bits`; the slack is not needed for them |
+| `tverskyDenFl_anti`, `tverskyFl_mono_of_nonpos` | Tversky with a computed `1 − α − β ≤ 0` and a positive computed denominator at `min(a, b)`: the same, exactly |
+
+The file's header has the proof on paper of the rest, for the weights the
+command line accepts (`0 ≤ α, β ≤ 1`) and `n_bits ≤ 65536`: the positive
+denominator, and for `1 − α − β > 0` a rounding error of at most
+`8.3 · 2⁻⁵³ < 1e-15` per score against a slack of `1e-9`. So no true hit is
+skipped. Outside that range `Metric.bound` is not a bound (negative
+weights; weights near 2⁵³): the test "Metric.bound needs Tversky weights
+between 0 and 1" in `src/fpindex.zig` has both counterexamples.
+
+#### `Pruning.lean`: early exits (`neededCommon` 929, `Sieve` 967, `Scanner.scanSieve` 1104, `Block.scanBinGroups` 1487)
+
+| theorem | statement |
+|---|---|
+| `card_inter_le_prefix` | with `P` the positions read: `c ≤ |A∩B∩P| + min(|A∖P|, |B∖P|)` |
+| `card_inter_le_prefix_query`, `card_inter_le_prefix_target` | the two sides alone; `scanSieve` uses the query's, `scanBinGroups` both |
+| `card_inter_le_union_prefix`, `abandon_union_sound` | with `U ⊇ A` (the union of a block's queries), `|U∩B∩P|` may replace `|A∩B∩P|`: a bound shared by a block. Proved, not used by the code |
+| `abandon_sound` | threshold search: if that bound is at most `m` and `score(a, b, m) < T`, the target is no hit |
+| `abandon_topK_sound` | k search: if `score(a, b, m)` is below the score of every hit of a full heap, `k` hits beat the target (then `scan_correct`) |
+| `tversky_ge_iff`, `tanimoto_ge_iff`, `dice_ge_iff` | the common bits a level needs, exactly: Tanimoto `c ≥ ⌈T(a+b)/(1+T)⌉`, Dice `c ≥ ⌈T(a+b)/2⌉`, Tversky `T(αa+βb) ≤ c(1 − T(1−α−β))` |
+
+`neededCommon` finds that count by bisection on the computed score rather
+than from the closed form, so that it agrees with the comparison a hit
+goes through; its comment says why the slack makes this safe for Tversky.
