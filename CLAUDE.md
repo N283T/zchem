@@ -383,11 +383,12 @@ and excerpts); read the diff afterwards.
   early when the bits read cannot reach the level (`neededCommon`, `Sieve`,
   `Scanner.scanSieve`, `Block.scanBinGroups`); results must stay those of
   `bruteForce` (the randomized test)
-- `formal/` — Lean 4 (Mathlib) proofs about `fpindex.zig`: popcount bounds,
-  bin skipping, the k-search invariant, rounding, the early exit
+- `formal/` — Lean 4 (Mathlib) proofs: about `fpindex.zig` (popcount bounds,
+  bin skipping, the k-search invariant, rounding, the early exit), about
+  `embed.triangleSmooth` and about the matching behind `kekulize.zig`
   (`formal/README.md` maps theorems to functions; `cd formal && lake exe
   cache get && lake build`, no `sorry`). A change to a bound or a skip rule
-  there needs its theorem
+  of the index needs its theorem; CI does not build `formal/`
 - `src/formula.zig` (+ `formula_parse.zig`), `src/isotope_pattern.zig`,
   `src/adduct.zig`, `src/formula_search.zig`, `src/cli_ms.zig`,
   `docs/mass-spec.md` — formulas, isotope patterns, adducts and formula
