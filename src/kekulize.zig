@@ -552,3 +552,258 @@ test "dummies do not block a required atom" {
 test "kekule input is left alone" {
     try testing.expectEqual(@as(u32, 3), try countDoubles("C1=CC=CC=C1"));
 }
+
+// The tests below check `Matcher` against a brute-force reference on small
+// graphs. What a search has to decide is stated without paths
+// (`augPath_iff_cover` and `release_iff_cover` in
+// `formal/ZchemFormal/Graph`): a search from a free root succeeds exactly
+// when some matching covers the root together with every vertex that is
+// covered now (with `release_optional`: every required vertex covered now).
+
+/// For every set of vertices of a graph with at most 16 vertices, whether
+/// the graph induced on the set has a perfect matching.
+const MatchingReference = struct {
+    n: usize,
+    nbr: [16]u16,
+    perfect: []bool,
+
+    fn init(allocator: Allocator, n: usize, nbr: [16]u16) !MatchingReference {
+        const perfect = try allocator.alloc(bool, @as(usize, 1) << @intCast(n));
+        perfect[0] = true;
+        for (1..perfect.len) |mask| {
+            const v: u4 = @intCast(@ctz(mask));
+            const rest: u16 = @intCast(mask & (mask - 1));
+            var candidates = nbr[v] & rest;
+            perfect[mask] = while (candidates != 0) : (candidates &= candidates - 1) {
+                if (perfect[rest & ~(@as(u16, 1) << @intCast(@ctz(candidates)))]) break true;
+            } else false;
+        }
+        return .{ .n = n, .nbr = nbr, .perfect = perfect };
+    }
+
+    /// Whether some matching among the vertices of `allowed` covers every
+    /// vertex of `must`.
+    fn coverable(self: *const MatchingReference, must: u16, allowed: u16) bool {
+        const extra = allowed & ~must;
+        var sub = extra;
+        while (true) {
+            if (self.perfect[must | sub]) return true;
+            if (sub == 0) return false;
+            sub = (sub - 1) & extra;
+        }
+    }
+
+    /// The size of a maximum matching among the vertices of `allowed`.
+    fn maximum(self: *const MatchingReference, allowed: u16) usize {
+        var best: usize = 0;
+        for (self.perfect, 0..) |p, mask| {
+            if (p and mask & ~@as(usize, allowed) == 0) best = @max(best, @popCount(mask) / 2);
+        }
+        return best;
+    }
+};
+
+/// The covered vertices of a `match` array, after checking that it is a
+/// matching of the graph.
+fn coveredSet(nbr: *const [16]u16, match: []const u32) !u16 {
+    var covered: u16 = 0;
+    for (match, 0..) |m, v| {
+        if (m == Matcher.none) continue;
+        try testing.expect(match[m] == v);
+        try testing.expect(nbr[v] >> @intCast(m) & 1 == 1);
+        covered |= @as(u16, 1) << @intCast(v);
+    }
+    return covered;
+}
+
+/// Runs the two loops of `kekulize` on a graph given as neighbour masks
+/// (vertices from `first_optional` on are optional) and compares every
+/// search with the reference. With `random`, the adjacency lists are
+/// shuffled; otherwise they are ascending.
+fn checkMatcher(n: usize, nbr: [16]u16, first_optional: usize, random: ?std.Random) !void {
+    var buffer: [1 << 17]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    const allocator = fixed.allocator();
+    const reference = try MatchingReference.init(allocator, n, nbr);
+
+    var adj_start: [17]u32 = undefined;
+    var adj: [16 * 15]u32 = undefined;
+    var n_adj: u32 = 0;
+    for (0..n) |v| {
+        adj_start[v] = n_adj;
+        for (0..n) |w| {
+            if (nbr[v] >> @intCast(w) & 1 == 0) continue;
+            try testing.expect(v != w and nbr[w] >> @intCast(v) & 1 == 1);
+            adj[n_adj] = @intCast(w);
+            n_adj += 1;
+        }
+        if (random) |r| r.shuffle(u32, adj[adj_start[v]..n_adj]);
+    }
+    adj_start[n] = n_adj;
+
+    const all: u16 = @intCast((@as(u32, 1) << @intCast(n)) - 1);
+    const required: u16 = @intCast((@as(u32, 1) << @intCast(first_optional)) - 1);
+    var matcher = try Matcher.init(allocator, n, adj_start[0 .. n + 1], adj[0..n_adj]);
+    matcher.first_optional = @intCast(first_optional);
+    var before: [16]u32 = undefined;
+
+    const Phase = enum { plain, required_only, release };
+    const phases: []const Phase = if (first_optional == n) &.{.plain} else &.{ .required_only, .release };
+    for (phases) |phase| {
+        matcher.required_only = phase == .required_only;
+        matcher.release_optional = phase == .release;
+        const roots = if (phase == .plain) n else first_optional;
+        for (0..roots) |root| {
+            @memcpy(before[0..n], matcher.match);
+            const covered = try coveredSet(&nbr, matcher.match);
+            const bit = @as(u16, 1) << @intCast(root);
+            const expected = switch (phase) {
+                .plain => reference.coverable(covered | bit, all),
+                .required_only => reference.coverable(covered | bit, required),
+                .release => reference.coverable(covered & required | bit, all),
+            };
+
+            // The same search by a matcher that has never searched before:
+            // what a search leaves behind must not matter to the next one.
+            const mark = fixed.end_index;
+            var fresh = try Matcher.init(allocator, n, adj_start[0 .. n + 1], adj[0..n_adj]);
+            fresh.first_optional = matcher.first_optional;
+            fresh.required_only = matcher.required_only;
+            fresh.release_optional = matcher.release_optional;
+            @memcpy(fresh.match, before[0..n]);
+            const fresh_found = fresh.augment(@intCast(root));
+
+            const found = matcher.augment(@intCast(root));
+            try testing.expectEqual(expected, found);
+            try testing.expectEqual(fresh_found, found);
+            try testing.expectEqualSlices(u32, fresh.match, matcher.match);
+            fixed.end_index = mark;
+
+            const after = try coveredSet(&nbr, matcher.match);
+            if (found) {
+                const kept = if (phase == .release) covered & required else covered;
+                try testing.expect(after & (kept | bit) == kept | bit);
+                if (phase == .required_only) try testing.expect(after & ~required == 0);
+            } else {
+                try testing.expectEqualSlices(u32, before[0..n], matcher.match);
+                // `kekulize` stops here: no matching covers every required
+                // vertex.
+                if (phase != .required_only) {
+                    try testing.expect(!reference.coverable(required, all));
+                    return;
+                }
+            }
+        }
+        const covered = try coveredSet(&nbr, matcher.match);
+        switch (phase) {
+            .plain => try testing.expectEqual(reference.maximum(all), @popCount(covered) / 2),
+            // "A maximum matching among the required atoms".
+            .required_only => try testing.expectEqual(reference.maximum(required), @popCount(covered) / 2),
+            .release => {
+                try testing.expect(covered & required == required);
+                try testing.expect(reference.coverable(required, all));
+            },
+        }
+    }
+}
+
+/// Every graph on `n` labelled vertices, with every number of optional
+/// vertices.
+fn checkAllGraphs(n: usize) !void {
+    const n_pairs = n * (n - 1) / 2;
+    for (0..@as(usize, 1) << @intCast(n_pairs)) |edges| {
+        var nbr: [16]u16 = @splat(0);
+        var pair: usize = 0;
+        for (0..n) |v| {
+            for (v + 1..n) |w| {
+                if (edges >> @intCast(pair) & 1 == 1) {
+                    nbr[v] |= @as(u16, 1) << @intCast(w);
+                    nbr[w] |= @as(u16, 1) << @intCast(v);
+                }
+                pair += 1;
+            }
+        }
+        for (0..n + 1) |n_optional| try checkMatcher(n, nbr, n - n_optional, null);
+    }
+}
+
+test "Matcher against brute force on every graph of up to six vertices" {
+    for (1..7) |n| try checkAllGraphs(n);
+}
+
+test "a banned vertex is as good as removed" {
+    // `forcedDummies` in `aromaticity.zig` searches with one optional
+    // vertex banned: the same searches on the graph without that vertex's
+    // edges must give the same pairs.
+    var prng = std.Random.DefaultPrng.init(7);
+    const random = prng.random();
+    var buffer: [1 << 16]u8 = undefined;
+    for (0..2000) |round| {
+        var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+        const allocator = fixed.allocator();
+        const n: usize = 4 + round % 9;
+        const first_optional = n - 1 - random.uintLessThan(usize, n / 2);
+        const banned: u32 = @intCast(first_optional + random.uintLessThan(usize, n - first_optional));
+        var starts: [2][14]u32 = undefined;
+        var lists: [2][13 * 13]u32 = undefined;
+        var lens: [2]u32 = .{ 0, 0 };
+        var nbr: [13]u16 = @splat(0);
+        for (0..n) |v| {
+            for (v + 1..n) |w| {
+                if (random.uintLessThan(u32, 100) >= 35) continue;
+                nbr[v] |= @as(u16, 1) << @intCast(w);
+                nbr[w] |= @as(u16, 1) << @intCast(v);
+            }
+        }
+        for (0..n) |v| {
+            for (&starts, &lens) |*s, len| s[v] = len;
+            for (0..n) |w| {
+                if (nbr[v] >> @intCast(w) & 1 == 0) continue;
+                lists[0][lens[0]] = @intCast(w);
+                lens[0] += 1;
+                if (v == banned or w == banned) continue;
+                lists[1][lens[1]] = @intCast(w);
+                lens[1] += 1;
+            }
+        }
+        for (&starts, &lens) |*s, len| s[n] = len;
+        var with_ban = try Matcher.init(allocator, n, starts[0][0 .. n + 1], lists[0][0..lens[0]]);
+        var removed = try Matcher.init(allocator, n, starts[1][0 .. n + 1], lists[1][0..lens[1]]);
+        with_ban.banned = banned;
+        for ([_]*Matcher{ &with_ban, &removed }) |m| {
+            m.first_optional = @intCast(first_optional);
+            m.release_optional = true;
+        }
+        for (0..first_optional) |root| {
+            try testing.expectEqual(removed.augment(@intCast(root)), with_ban.augment(@intCast(root)));
+            try testing.expectEqualSlices(u32, removed.match, with_ban.match);
+        }
+    }
+}
+
+test "Matcher against brute force on random graphs of up to fourteen vertices" {
+    var prng = std.Random.DefaultPrng.init(20261209);
+    const random = prng.random();
+    for (0..1500) |round| {
+        const n: usize = 7 + round % 8;
+        // Sparse graphs (ring systems have degree two or three) and denser
+        // ones, where blossoms nest.
+        const percent: u32 = switch (round % 5) {
+            0 => 12,
+            1 => 20,
+            2 => 30,
+            3 => 45,
+            else => 70,
+        };
+        var nbr: [16]u16 = @splat(0);
+        for (0..n) |v| {
+            for (v + 1..n) |w| {
+                if (random.uintLessThan(u32, 100) >= percent) continue;
+                nbr[v] |= @as(u16, 1) << @intCast(w);
+                nbr[w] |= @as(u16, 1) << @intCast(v);
+            }
+        }
+        const n_optional = if (round % 3 == 0) 0 else random.uintAtMost(usize, n / 2);
+        try checkMatcher(n, nbr, n - n_optional, random);
+    }
+}
