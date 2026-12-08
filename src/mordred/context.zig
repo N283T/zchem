@@ -310,6 +310,11 @@ pub fn distance(a: Coord, b: Coord) f64 {
 /// meant to be an arena released after the molecule.
 pub const Context = struct {
     allocator: Allocator,
+    /// The allocator under the arena, when the caller has one. A caller
+    /// can stop work by refusing memory (the PostgreSQL extension does, on
+    /// an interrupt); an arena hands out memory it already has, so long
+    /// loops that reuse their lists ask this one (`checkIn`).
+    backing: ?Allocator = null,
     shared: *const Shared,
     /// The sanitized molecule, hydrogens as counts (mordred's view without
     /// explicit hydrogens).
@@ -331,6 +336,13 @@ pub const Context = struct {
             .mol = mol,
             .n_frags = try countFragments(allocator, mol),
         };
+    }
+
+    /// Asks the caller's allocator for memory and gives it back: fails
+    /// when the caller refuses memory to stop the work.
+    pub fn checkIn(self: *const Context) Error!void {
+        const a = self.backing orelse self.allocator;
+        a.free(try a.alloc(u8, 1));
     }
 
     /// The molecule mordred uses for a descriptor with these
