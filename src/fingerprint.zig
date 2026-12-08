@@ -1053,7 +1053,7 @@ pub fn Counts(comptime Code: type) type {
 
         /// Counts the codes, which are sorted in place.
         pub fn fromCodes(allocator: Allocator, codes: []Code) Allocator.Error!Self {
-            std.mem.sort(Code, codes, {}, std.sort.asc(Code));
+            std.mem.sortUnstable(Code, codes, {}, std.sort.asc(Code));
             var items: std.ArrayList(Item) = .empty;
             errdefer items.deinit(allocator);
             for (codes) |code| {
@@ -1305,7 +1305,7 @@ pub fn foldCodes(codes: []u32, n_bits: usize, count_bounds: ?[]const u32, words:
     };
     const slots = n_bits / bounds.len;
     for (codes) |*code| code.* = @intCast(code.* % slots);
-    std.mem.sort(u32, codes, {}, std.sort.asc(u32));
+    std.mem.sortUnstable(u32, codes, {}, std.sort.asc(u32));
     var i: usize = 0;
     while (i < codes.len) {
         var j = i + 1;

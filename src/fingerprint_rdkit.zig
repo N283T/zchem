@@ -273,7 +273,7 @@ const Walker = struct {
             degree[key.end] = 0;
         }
         if (path.len == 1) return hashes[0];
-        std.mem.sort(u32, hashes[0..path.len], {}, std.sort.asc(u32));
+        sortHashes(&hashes, path.len);
         // The number of atoms tells a ring from a branched chain with the
         // same bonds.
         hashes[path.len] = n_atoms;
@@ -282,6 +282,43 @@ const Walker = struct {
         return seed;
     }
 };
+
+/// Sorts `hashes[0..len]` in increasing order; the entries after them are
+/// overwritten. This runs once per subgraph, on eight values at most with
+/// the default path lengths: those go through a sorting network without a
+/// data-dependent branch, padded with the largest value.
+fn sortHashes(hashes: *[max_path_limit + 1]u32, len: usize) void {
+    if (len > 8) return std.mem.sort(u32, hashes[0..len], {}, std.sort.asc(u32));
+    const v: *[8]u32 = hashes[0..8];
+    for (len..8) |i| v[i] = std.math.maxInt(u32);
+    const network = [_][2]u8{
+        .{ 0, 2 }, .{ 1, 3 }, .{ 4, 6 }, .{ 5, 7 }, .{ 0, 4 }, .{ 1, 5 }, .{ 2, 6 },
+        .{ 3, 7 }, .{ 0, 1 }, .{ 2, 3 }, .{ 4, 5 }, .{ 6, 7 }, .{ 2, 4 }, .{ 3, 5 },
+        .{ 1, 4 }, .{ 3, 6 }, .{ 1, 2 }, .{ 3, 4 }, .{ 5, 6 },
+    };
+    inline for (network) |pair| {
+        const lo = @min(v[pair[0]], v[pair[1]]);
+        const hi = @max(v[pair[0]], v[pair[1]]);
+        v[pair[0]] = lo;
+        v[pair[1]] = hi;
+    }
+}
+
+test "sortHashes" {
+    var prng = std.Random.DefaultPrng.init(1);
+    const random = prng.random();
+    for (0..2000) |round| {
+        const len = 1 + round % max_path_limit;
+        var hashes: [max_path_limit + 1]u32 = undefined;
+        var expected: [max_path_limit + 1]u32 = undefined;
+        // Few distinct values, so that ties and the padding value occur.
+        for (hashes[0..len]) |*h| h.* = if (round % 3 == 0) random.int(u32) else std.math.maxInt(u32) - random.uintLessThan(u32, 3);
+        @memcpy(expected[0..len], hashes[0..len]);
+        std.mem.sort(u32, expected[0..len], {}, std.sort.asc(u32));
+        sortHashes(&hashes, len);
+        try std.testing.expectEqualSlices(u32, expected[0..len], hashes[0..len]);
+    }
+}
 
 /// Calls `sink.subgraph(walker, bonds)` for every subgraph.
 fn enumerate(allocator: Allocator, mol: *const Mol, options: Options, sink: anytype) Allocator.Error!void {

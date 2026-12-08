@@ -73,6 +73,9 @@ pub const Options = struct {
     aromatic_charges: bool = false,
 };
 
+/// What the first partition is made of. Atoms are ordered by these fields
+/// in the order listed; `pack` puts them into four integers that compare
+/// the same way, which is what gets sorted.
 const Invariant = struct {
     degree: u8,
     atomic_num: u8,
@@ -93,6 +96,36 @@ const Invariant = struct {
     /// Stereo group description (see `groupKeys`), 0 outside any group.
     group: u64,
 
+    const Packed = struct {
+        /// degree, atomic_num, isotope, charge, system_charge, total_hs.
+        first: u64,
+        /// ring_bonds, min_ring, aromatic, radicals.
+        second: u64,
+        atom_map: u32,
+        group: u64,
+
+        fn order(a: Packed, b: Packed) std.math.Order {
+            if (a.first != b.first) return std.math.order(a.first, b.first);
+            if (a.second != b.second) return std.math.order(a.second, b.second);
+            if (a.atom_map != b.atom_map) return std.math.order(a.atom_map, b.atom_map);
+            return std.math.order(a.group, b.group);
+        }
+    };
+
+    fn pack(v: Invariant) Packed {
+        // A charge keeps its order as an unsigned number once its sign bit
+        // is flipped.
+        const charge: u8 = @as(u8, @bitCast(v.charge)) ^ 0x80;
+        return .{
+            .first = (@as(u64, v.degree) << 56) | (@as(u64, v.atomic_num) << 48) | (@as(u64, v.isotope) << 32) |
+                (@as(u64, charge) << 24) | (@as(u64, v.system_charge) << 8) | v.total_hs,
+            .second = (@as(u64, v.ring_bonds) << 32) | (@as(u64, v.min_ring) << 16) |
+                (@as(u64, @intFromBool(v.aromatic)) << 8) | v.radicals,
+            .atom_map = v.atom_map,
+            .group = v.group,
+        };
+    }
+
     fn order(a: Invariant, b: Invariant) std.math.Order {
         const info = @typeInfo(Invariant).@"struct";
         inline for (info.field_names, info.field_types) |name, T| {
@@ -107,6 +140,31 @@ const Invariant = struct {
         return .eq;
     }
 };
+
+test "packed invariants order as their fields" {
+    var prng = std.Random.DefaultPrng.init(7);
+    const random = prng.random();
+    var last: Invariant = undefined;
+    for (0..20000) |round| {
+        var v: Invariant = undefined;
+        const info = @typeInfo(Invariant).@"struct";
+        inline for (info.field_names, info.field_types) |name, T| {
+            // Mostly a few small values, so that later fields get to decide;
+            // now and then anything, extremes included.
+            @field(v, name) = if (T == bool)
+                random.boolean()
+            else switch (random.uintLessThan(u8, 16)) {
+                0 => random.int(T),
+                1 => std.math.maxInt(T),
+                2 => std.math.minInt(T),
+                else => @intCast(random.uintLessThan(u8, 2)),
+            };
+        }
+        if (round > 0) try std.testing.expectEqual(last.order(v), last.pack().order(v.pack()));
+        try std.testing.expectEqual(std.math.Order.eq, v.pack().order(v.pack()));
+        last = v;
+    }
+}
 
 /// Class used for an implicit hydrogen when comparing neighbours: lower than
 /// any real atom.
@@ -555,11 +613,11 @@ const Ranker = struct {
     }
 
     fn initialClasses(self: *Ranker, info: *const RingInfo, use_isotopes: bool) Allocator.Error!void {
-        const invs = try self.allocator.alloc(Invariant, self.n);
+        const invs = try self.allocator.alloc(Invariant.Packed, self.n);
         defer self.allocator.free(invs);
         for (self.atoms, 0..) |idx, i| {
             const a = self.mol.atoms.items[idx];
-            invs[i] = .{
+            invs[i] = Invariant.pack(.{
                 .degree = @intCast(@min(self.mol.degree(idx), 255)),
                 .atomic_num = a.atomic_num,
                 .isotope = if (use_isotopes) a.isotope else 0,
@@ -576,12 +634,12 @@ const Ranker = struct {
                 .radicals = a.radical_electrons,
                 .atom_map = a.atom_map,
                 .group = if (self.group_key) |k| k[idx] else 0,
-            };
+            });
         }
         const order = self.scratch;
         for (order, 0..) |*o, i| o.* = @intCast(i);
         std.mem.sortUnstable(u32, order, invs, struct {
-            fn f(v: []Invariant, a: u32, b: u32) bool {
+            fn f(v: []Invariant.Packed, a: u32, b: u32) bool {
                 return v[a].order(v[b]) == .lt;
             }
         }.f);
