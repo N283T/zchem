@@ -99,7 +99,8 @@ fn inOrganicSubset(atomic_num: u8) bool {
     };
 }
 
-fn writesLowercase(atomic_num: u8) bool {
+/// Whether the element has an aromatic (lowercase) symbol.
+pub fn writesLowercase(atomic_num: u8) bool {
     return switch (atomic_num) {
         5, 6, 7, 8, 14, 15, 16, 33, 34, 52 => true,
         else => false,
@@ -719,21 +720,7 @@ const Writer = struct {
     }
 
     fn needsBracket(self: *const Writer, idx: AtomIdx, chiral: bool) bool {
-        const a = self.mol.atoms.items[idx];
-        if (self.options.all_hs_explicit) return true;
-        if (!inOrganicSubset(a.atomic_num)) return true;
-        if (a.formal_charge != 0) return true;
-        if (self.options.isomeric and (a.isotope != 0 or chiral)) return true;
-        if (a.atom_map != 0) return true;
-        if (a.radical_electrons != 0) return true;
-        if ((a.atomic_num == 7 or a.atomic_num == 15) and a.is_aromatic and a.explicit_hs != 0) return true;
-        const implicit: i32 = if (a.implicit_hs > 0) a.implicit_hs else 0;
-        const total_valence = @as(i32, a.explicit_valence) + implicit;
-        if (total_valence != element.defaultValence(a.atomic_num) and a.totalHs() != 0) return true;
-        for (self.mol.bondsOf(idx)) |bi| {
-            if (element.isMetal(self.mol.atoms.items[self.mol.neighbor(idx, bi)].atomic_num)) return true;
-        }
-        return false;
+        return atomNeedsBracket(self.mol, idx, self.options, chiral);
     }
 
     /// Chirality mark for the neighbour order actually written, or `.none`.
@@ -950,6 +937,33 @@ const Writer = struct {
         }
     }
 };
+
+/// Whether atom `idx` is written in brackets; `chiral` says whether it gets
+/// a stereo mark.
+pub fn atomNeedsBracket(mol: *const Mol, idx: AtomIdx, options: Options, chiral: bool) bool {
+    const a = mol.atoms.items[idx];
+    if (options.all_hs_explicit) return true;
+    if (!inOrganicSubset(a.atomic_num)) return true;
+    if (a.formal_charge != 0) return true;
+    if (options.isomeric and (a.isotope != 0 or chiral)) return true;
+    if (a.atom_map != 0) return true;
+    if (a.radical_electrons != 0) return true;
+    if ((a.atomic_num == 7 or a.atomic_num == 15) and a.is_aromatic and a.explicit_hs != 0) return true;
+    const implicit: i32 = if (a.implicit_hs > 0) a.implicit_hs else 0;
+    const total_valence = @as(i32, a.explicit_valence) + implicit;
+    if (total_valence != element.defaultValence(a.atomic_num) and a.totalHs() != 0) return true;
+    // An aromatic system without a Kekule structure (kept by a lenient
+    // reader) is written as it is, and its atoms have the hydrogens the
+    // input gave them, which need not be the ones the valence model
+    // supplies: the `[cH]` of `C[cH]1nC(=O)nc1C` read back as `c` would
+    // take a double bond in place of its hydrogen.
+    if (a.warnings.not_kekulized and a.is_aromatic and
+        a.totalHs() != valence.hydrogensWithoutBrackets(mol, idx)) return true;
+    for (mol.bondsOf(idx)) |bi| {
+        if (element.isMetal(mol.atoms.items[mol.neighbor(idx, bi)].atomic_num)) return true;
+    }
+    return false;
+}
 
 /// Writes `mol` as SMILES. The caller owns the returned string.
 ///

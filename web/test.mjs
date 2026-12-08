@@ -827,6 +827,12 @@ await test("conformer sets, features, pharmacophores, feature maps", () => {
   assert.equal(clusterDistances(rmsd, n, 0).length, n);
   assert.deepEqual(conformerRmsdMatrix([]), []);
   assert.throws(() => clusterDistances(rmsd, n + 1, 1), /distances/);
+  // -1 items would need one distance by the same formula.
+  assert.throws(() => clusterDistances([0.1], -1, 1), /whole number/);
+  assert.throws(() => clusterDistances([0.1, 0.2, 0.3], -2, 1), /whole number/);
+  assert.throws(() => clusterDistances([], 0.5, 1), /whole number/);
+  assert.deepEqual(clusterDistances([], 0, 1), []);
+  assert.deepEqual(clusterDistances([], 1, 1), [[0]]);
   assert.throws(() => conformerRmsdMatrix([mols[0], flat]), /coordinates/);
 
   const features = mols[0].features();
