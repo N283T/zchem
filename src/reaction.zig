@@ -359,7 +359,9 @@ pub const Reaction = struct {
             for (out.items) |*m| m.deinit();
             out.deinit(allocator);
         }
-        try out.ensureTotalCapacityPrecise(allocator, total * self.products.len);
+        // Without a limit the number of sets can exceed what memory holds
+        // (the product of the match counts, saturated above).
+        try out.ensureTotalCapacityPrecise(allocator, std.math.mul(usize, total, self.products.len) catch return error.OutOfMemory);
 
         const pick = try scratch.alloc(usize, mols.len);
         @memset(pick, 0);
@@ -1884,6 +1886,20 @@ test "double bond stereo" {
     // A neighbour that becomes part of a cumulene is no reference, and the
     // hydrogen atom that was one is a count again.
     try expectProducts("[N:1]=[C:2][C:3]>>[N:1]=[C:2]=[C:3]", &.{"[H]/N=C/CC"}, &.{"CC=C=N"});
+}
+
+test "an unlimited run whose product sets do not fit fails" {
+    // 7,000^5 combinations of matches times two products used to overflow
+    // computing the capacity.
+    const a = testing.allocator;
+    const text = try a.alloc(u8, 7000);
+    defer a.free(text);
+    @memset(text, 'C');
+    var m = try zchem_root.parseSmiles(a, text, .{});
+    defer m.deinit();
+    var rxn = try Reaction.parse(a, "[*:1].[*:2].[*:3].[*:4].[*:5]>>[*:1][*:2].[*:3][*:4][*:5]", null);
+    defer rxn.deinit();
+    try testing.expectError(error.OutOfMemory, rxn.runReactants(a, &.{ &m, &m, &m, &m, &m }, .{ .max_products = 0 }));
 }
 
 fn runOrOutOfMemory(allocator: Allocator, rxn_text: []const u8, m: *Mol) !void {
