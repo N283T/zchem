@@ -667,8 +667,11 @@ pub fn enumerate(allocator: Allocator, raw: *const molfile.Raw, options: Options
     builder.perceive(allocator, &base, .{ .remove_hs = false, .wedges = raw.wedges }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
+            // The copy first: `base` must stay valid for its `defer` when
+            // the copy fails.
+            const fresh = try raw.mol.clone(allocator);
             base.deinit();
-            base = try raw.mol.clone(allocator);
+            base = fresh;
             base.clearCoords();
             for (base.atoms.items) |*at| {
                 at.chiral_tag = .none;
@@ -1848,4 +1851,29 @@ test "malformed link nodes and repeat units are errors" {
     const last = try root.writeSmiles(testing.allocator, &result.mols[2], .{});
     defer testing.allocator.free(last);
     try testing.expectEqualStrings("*CCCCCC*", last);
+}
+
+fn enumerateOrOutOfMemory(allocator: Allocator, raw: *const molfile.Raw) !void {
+    var result = try enumerate(allocator, raw, .{}, null);
+    result.deinit();
+}
+
+test "running out of memory with a parent that does not sanitize" {
+    // Aromatic bonds outside a ring: the parent is used as written. Its
+    // second copy failing used to free the first one twice.
+    var raw = try molfile.parseRaw(testing.allocator,
+        \\
+        \\  x
+        \\
+        \\  3  2  0  0  0  0  0  0  0  0999 V2000
+        \\    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    1.5000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    3.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  4  0
+        \\  2  3  4  0
+        \\M  END
+        \\
+    , null);
+    defer raw.deinit();
+    try testing.checkAllAllocationFailures(testing.allocator, enumerateOrOutOfMemory, .{&raw});
 }

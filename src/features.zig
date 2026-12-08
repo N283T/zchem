@@ -252,6 +252,10 @@ const Lines = struct {
 
 const ws = " \t\r\n";
 
+/// Longest pattern after `{AtomType}` expansion, in bytes (the longest of
+/// RDKit's BaseFeatures.fdef has a few thousand).
+const max_expanded = 1 << 16;
+
 const Tokens = struct {
     it: std.mem.TokenIterator(u8, .any),
 
@@ -297,20 +301,25 @@ const Parser = struct {
         }
     }
 
-    /// Replaces every `{Name}` by its definition.
-    fn expand(self: *Parser, text: []const u8) Allocator.Error![]u8 {
+    /// Replaces every `{Name}` by its definition. Atom types that use each
+    /// other can double in length with every line, so the result is limited
+    /// to `max_expanded` bytes; `line` is the line to report.
+    fn expand(self: *Parser, text: []const u8, line: []const u8) ParseError![]u8 {
+        const too_long = "pattern too long with its atom types expanded";
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         while (i < text.len) {
             if (text[i] == '{') {
                 if (std.mem.indexOfScalarPos(u8, text, i, '}')) |close| {
                     if (self.atom_types.get(text[i .. close + 1])) |def| {
+                        if (def.len > max_expanded - out.items.len) return self.fail(too_long, line);
                         try out.appendSlice(self.arena, def);
                         i = close + 1;
                         continue;
                     }
                 }
             }
+            if (out.items.len >= max_expanded) return self.fail(too_long, line);
             try out.append(self.arena, text[i]);
             i += 1;
         }
@@ -351,7 +360,7 @@ const Parser = struct {
                 sma = try std.fmt.allocPrint(self.arena, "{s},{s}]{s}", .{ base[0..at], wrapped, base[at + 1 ..] });
             }
         }
-        const bracketed = try self.expand(try std.fmt.allocPrint(self.arena, "[{s}]", .{sma}));
+        const bracketed = try self.expand(try std.fmt.allocPrint(self.arena, "[{s}]", .{sma}), line);
         if (!try self.validSmarts(bracketed)) return self.fail("invalid SMARTS in AtomType", line);
         try self.atom_types.put(self.gpa, key, bracketed[1 .. bracketed.len - 1]);
     }
@@ -361,7 +370,7 @@ const Parser = struct {
         _ = tokens.next();
         const name = tokens.next() orelse return self.fail("bad DefineFeature line, missing subtype", line);
         const raw_pattern = tokens.next() orelse return self.fail("bad DefineFeature line, missing pattern", line);
-        const pattern = try self.expand(raw_pattern);
+        const pattern = try self.expand(raw_pattern, line);
         var query = smarts.parse(self.gpa, pattern, null) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidSmarts => return self.fail("invalid SMARTS in DefineFeature", line),
@@ -574,4 +583,25 @@ test "bad definitions are reported" {
     try testing.expectEqualStrings("could not find EndFeature line for feature", diag.message);
     try testing.expectError(error.InvalidDefinition, Factory.init(testing.allocator, "DefineFeature X C\n Weights 1\nEndFeature\n", &diag));
     try testing.expectEqualStrings("did not find Family definition for feature", diag.message);
+}
+
+test "atom types that double with every line are refused" {
+    // 40 lines would expand to 2^40 copies of the first definition.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "AtomType t0 [C,N,O]\n");
+    for (0..40) |i| try text.print(testing.allocator, "AtomType t{d} [{{t{d}}},{{t{d}}}]\n", .{ i + 1, i, i });
+    try text.appendSlice(testing.allocator, "DefineFeature F [{t40}]\n Family X\nEndFeature\n");
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.InvalidDefinition, Factory.init(testing.allocator, text.items, &diag));
+    try testing.expectEqualStrings("pattern too long with its atom types expanded", diag.message);
+    try testing.expect(diag.line < 20);
+
+    // The same atom type extended again and again: quadratic text, refused
+    // once a definition passes the limit.
+    text.clearRetainingCapacity();
+    try text.appendSlice(testing.allocator, "AtomType a [C]\n");
+    for (0..30) |_| try text.appendSlice(testing.allocator, "AtomType a [{a},{a}]\n");
+    try testing.expectError(error.InvalidDefinition, Factory.init(testing.allocator, text.items, &diag));
+    try testing.expectEqualStrings("pattern too long with its atom types expanded", diag.message);
 }

@@ -371,6 +371,9 @@ pub fn find(allocator: Allocator, mol: *const Mol, info: *const RingInfo) Alloca
         allocator.free(r.bonds);
     };
     var complete = !info.truncated;
+    // Whether to enumerate at all; a system that gives up must not stop the
+    // others, or the result would depend on which system comes first.
+    const enumerate = !info.truncated;
 
     const system_of = try allocator.alloc(u32, n_atoms);
     defer allocator.free(system_of);
@@ -439,7 +442,7 @@ pub fn find(allocator: Allocator, mol: *const Mol, info: *const RingInfo) Alloca
         const cyclomatic = edges.items.len + 1 - members.items.len;
 
         var done = false;
-        if (cyclomatic > 1 and complete) {
+        if (cyclomatic > 1 and enumerate) {
             const adj = try allocator.alloc([]const [2]u32, members.items.len);
             defer allocator.free(adj);
             for (adj, adj_lists) |*d, l| d.* = l.items;
@@ -545,4 +548,41 @@ test "the set does not depend on the atom order" {
     const a = try countRings("C1CC2CCC1CCCCC1CCC(CC1)CCCC2");
     const b = try countRings("C1CC(CCCC2)CCC1CCCCC1CCC2CC1");
     try testing.expectEqual(a, b);
+}
+
+/// A macrocycle of `m` diamonds (two paths of two bonds side by side):
+/// `m` four-rings and 2^m equally long macrocycles, all relevant.
+fn diamonds(allocator: Allocator, m: usize) ![]u8 {
+    var s: std.ArrayList(u8) = .empty;
+    errdefer s.deinit(allocator);
+    try s.appendSlice(allocator, "C891");
+    var cur: u8 = '1';
+    var nxt: u8 = '2';
+    for (1..m - 1) |_| {
+        try s.print(allocator, "CC{c}(C{c})", .{ nxt, cur });
+        std.mem.swap(u8, &cur, &nxt);
+    }
+    try s.print(allocator, "CC(C{c})(C8)C9", .{cur});
+    return s.toOwnedSlice(allocator);
+}
+
+test "a ring system too large to enumerate leaves the others alone" {
+    const a = testing.allocator;
+    const small = try diamonds(a, 4);
+    defer a.free(small);
+    const large = try diamonds(a, 18);
+    defer a.free(large);
+    try testing.expectEqual(@as(usize, 20), try countRings(small));
+    var counts: [2]usize = undefined;
+    for ([_][2][]const u8{ .{ small, large }, .{ large, small } }, &counts) |pair, *count| {
+        const smiles = try std.mem.concat(a, u8, &.{ pair[0], ".", pair[1] });
+        defer a.free(smiles);
+        var mol = try parseSmiles(a, smiles, .{});
+        defer mol.deinit();
+        var set = try ofMol(a, &mol);
+        defer set.deinit();
+        try testing.expect(!set.complete);
+        count.* = set.numRings();
+    }
+    try testing.expectEqual(counts[0], counts[1]);
 }

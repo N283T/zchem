@@ -98,11 +98,12 @@ pub const Formula = struct {
         }
     }
 
-    /// Number of atoms of an element, all isotopes together.
+    /// Number of atoms of an element, all isotopes together (saturates at
+    /// the largest u32: several isotope entries can sum past it).
     pub fn elementCount(self: *const Formula, atomic_num: u8) u32 {
         var n: u32 = 0;
         for (self.entries.items) |e| {
-            if (e.atomic_num == atomic_num) n += e.count;
+            if (e.atomic_num == atomic_num) n +|= e.count;
         }
         return n;
     }
@@ -126,13 +127,15 @@ pub const Formula = struct {
 
     /// `self += other`, counts and charge.
     pub fn add(self: *Formula, other: *const Formula) Error!void {
+        const charge = std.math.add(i32, self.charge, other.charge) catch return error.Overflow;
         for (other.entries.items) |e| try self.addAtoms(e.atomic_num, e.isotope, e.count);
-        self.charge += other.charge;
+        self.charge = charge;
     }
 
     /// `self -= other`; `error.NegativeCount` if `other` has atoms `self`
     /// has not (then `self` is unchanged).
     pub fn sub(self: *Formula, other: *const Formula) Error!void {
+        const charge = std.math.sub(i32, self.charge, other.charge) catch return error.Overflow;
         for (other.entries.items) |e| {
             if (self.isotopeCount(e.atomic_num, e.isotope) < e.count) return error.NegativeCount;
         }
@@ -149,7 +152,7 @@ pub const Formula = struct {
             }
         }
         self.entries.shrinkRetainingCapacity(w);
-        self.charge -= other.charge;
+        self.charge = charge;
     }
 
     /// `self *= k`, counts and charge.
@@ -483,6 +486,23 @@ test "arithmetic" {
     defer big.deinit();
     try testing.expectError(error.NegativeCount, a.sub(&big));
     try testing.expect(a.eql(&twice));
+}
+
+test "charges and element counts that do not fit fail or saturate" {
+    // Both used to panic with an integer overflow.
+    try testing.expectError(error.Overflow, Formula.parse(testing.allocator, "C+2000000000.C+2000000000"));
+    var pos = try Formula.parse(testing.allocator, "C+2000000000");
+    defer pos.deinit();
+    var neg = try Formula.parse(testing.allocator, "C-2000000000");
+    defer neg.deinit();
+    try testing.expectError(error.Overflow, pos.sub(&neg));
+    try testing.expectEqual(@as(i32, 2000000000), pos.charge);
+    var f = try Formula.parse(testing.allocator, "C4000000000[13C]400000000");
+    defer f.deinit();
+    try testing.expectEqual(@as(u32, std.math.maxInt(u32)), f.elementCount(6));
+    const s = try f.toString(testing.allocator);
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("C4000000000[13C]400000000", s);
 }
 
 test "from molecule" {

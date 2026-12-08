@@ -642,13 +642,12 @@ const Escaped = struct {
     text: []const u8,
 
     pub fn format(self: Escaped, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        for (self.text) |c| switch (c) {
-            '&' => try w.writeAll("&amp;"),
-            '<' => try w.writeAll("&lt;"),
-            '>' => try w.writeAll("&gt;"),
-            '"' => try w.writeAll("&quot;"),
-            else => try w.writeByte(c),
-        };
+        var i: usize = 0;
+        while (i < self.text.len) {
+            const p = escapedPiece(self.text, i);
+            try w.writeAll(p.out);
+            i += p.len;
+        }
     }
 };
 
@@ -657,13 +656,50 @@ fn esc(text: []const u8) Escaped {
 }
 
 fn appendEscaped(arena: Allocator, out: *std.ArrayList(u8), text: []const u8) Allocator.Error!void {
-    for (text) |c| switch (c) {
-        '&' => try out.appendSlice(arena, "&amp;"),
-        '<' => try out.appendSlice(arena, "&lt;"),
-        '>' => try out.appendSlice(arena, "&gt;"),
-        '"' => try out.appendSlice(arena, "&quot;"),
-        else => try out.append(arena, c),
-    };
+    var i: usize = 0;
+    while (i < text.len) {
+        const p = escapedPiece(text, i);
+        try out.appendSlice(arena, p.out);
+        i += p.len;
+    }
+}
+
+/// What the text at `i` becomes in the drawing, and how many bytes of it
+/// that takes: the markup characters as entities, and a character XML does
+/// not allow (a control character other than tab, line feed and carriage
+/// return, U+FFFE, U+FFFF) or a byte that is not UTF-8 as U+FFFD, so that a
+/// name read from a file cannot make the drawing malformed.
+fn escapedPiece(text: []const u8, i: usize) struct { out: []const u8, len: usize } {
+    const replacement = "\u{FFFD}";
+    const c = text[i];
+    switch (c) {
+        '&' => return .{ .out = "&amp;", .len = 1 },
+        '<' => return .{ .out = "&lt;", .len = 1 },
+        '>' => return .{ .out = "&gt;", .len = 1 },
+        '"' => return .{ .out = "&quot;", .len = 1 },
+        '\t', '\n', '\r' => return .{ .out = text[i .. i + 1], .len = 1 },
+        else => {},
+    }
+    if (c < 0x20) return .{ .out = replacement, .len = 1 };
+    if (c < 0x80) return .{ .out = text[i .. i + 1], .len = 1 };
+    const n = std.unicode.utf8ByteSequenceLength(c) catch return .{ .out = replacement, .len = 1 };
+    if (i + n > text.len) return .{ .out = replacement, .len = 1 };
+    const cp = std.unicode.utf8Decode(text[i .. i + n]) catch return .{ .out = replacement, .len = 1 };
+    if (cp == 0xFFFE or cp == 0xFFFF) return .{ .out = replacement, .len = n };
+    return .{ .out = text[i .. i + n], .len = n };
+}
+
+test "text that XML does not allow is replaced" {
+    var buf: [128]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try w.print("{f}", .{esc("a\x01b\xffc<\u{e9}\t\u{FFFF}\xe2\x82")});
+    try std.testing.expectEqualStrings("a\u{FFFD}b\u{FFFD}c&lt;\u{e9}\t\u{FFFD}\u{FFFD}\u{FFFD}", w.buffered());
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    try appendEscaped(arena_state.allocator(), &out, "x\x00\"&y");
+    try std.testing.expectEqualStrings("x\u{FFFD}&quot;&amp;y", out.items);
 }
 
 /// Width of `text` at font size `size`, roughly.

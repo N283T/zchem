@@ -399,6 +399,11 @@ def checks(zchem: Path) -> None:
         check(f"pharm3d match --bounds2d {bound} names the option", "--bounds2d" in result.stderr, result.stderr)
     result = run(zchem, ["pharm3d", "match", "--features", "Donor,Acceptor", "--bounds", "0-1:0-inf", "in.sdf"])
     expect("pharm3d match --bounds 0-1:0-inf", result, 1, "--bounds bound '0-1:0-inf'")
+    # A feature map file that does not parse is a message, not a crash.
+    Path("bad.fm").write_text("ScoreMode=All\nBeginParams\n  family=Donor radius=x\n")
+    for arguments in (["score", "--map", "bad.fm", "in.sdf"], ["write", "--map", "bad.fm"]):
+        result = run(zchem, ["featmap", *arguments])
+        expect(f"featmap {arguments[0]} --map with a malformed file", result, 1, "bad.fm:3:")
 
     # Count simulation needs 5 bits, unfolded counts take any size.
     for kind in ("atompair", "torsion"):

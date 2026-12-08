@@ -637,6 +637,17 @@ fn describeAtom(a: Allocator, q: *const Query, e: ExprIdx, atom: *mol_mod.Atom, 
     // match any atom there).
     if (single != null and single.? == 0) ok = false;
     if (count == 0) ok = false;
+    // A value the atom cannot hold (`[#6+200]`, `[70000#6]`) goes into the
+    // SMARTSQ group.
+    if (charge) |v| if (std.math.cast(i8, v) == null) {
+        ok = false;
+    };
+    if (isotope) |v| if (std.math.cast(u16, v) == null) {
+        ok = false;
+    };
+    if (radicals) |v| if (std.math.cast(u8, v) == null) {
+        ok = false;
+    };
     if (ok) {
         info.* = mdl;
         if (single) |z| {
@@ -911,6 +922,37 @@ test "written query keeps the input coordinates, or gets a layout" {
     try testing.expect(std.mem.indexOf(u8, w3, "M  V30 1 C 1.500000 0.000000 0.000000") != null);
 }
 
+test "a crossed double bond of a V2000 block stays crossed, as one of a V3000 block" {
+    const v2000 =
+        \\
+        \\  test
+        \\
+        \\  4  3  0  0  0  0  0  0  0  0999 V2000
+        \\   -0.7500    1.2990    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    1.5000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    2.2500   -1.2990    0.0000 A   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  1  0
+        \\  2  3  2  3
+        \\  3  4  1  0
+        \\M  END
+        \\
+    ;
+    var qm = try parseQueryMol(testing.allocator, v2000, .{});
+    defer qm.deinit();
+    try testing.expectEqualSlices(bool, &.{ false, true, false }, qm.crossed.?);
+    const again = try write(testing.allocator, &qm.query, .{ .coords = qm.coords, .crossed = qm.crossed });
+    defer testing.allocator.free(again);
+    try testing.expect(std.mem.indexOf(u8, again, "\n  2  3  2  3\n") != null);
+
+    const v3000 = try write(testing.allocator, &qm.query, .{ .v3000 = true, .coords = qm.coords, .crossed = qm.crossed });
+    defer testing.allocator.free(v3000);
+    try testing.expect(std.mem.indexOf(u8, v3000, "M  V30 2 2 2 3 CFG=2\n") != null);
+    var back = try parseQueryMol(testing.allocator, v3000, .{});
+    defer back.deinit();
+    try testing.expectEqualSlices(bool, &.{ false, true, false }, back.crossed.?);
+}
+
 test "ring bond count, substitution and unsaturation" {
     const block =
         \\
@@ -1156,6 +1198,16 @@ test "aromatic bonds are written in a Kekule form" {
     const plain = try write(testing.allocator, &qm.query, .{ .coords = qm.coords });
     defer testing.allocator.free(plain);
     try testing.expect(std.mem.indexOf(u8, plain, "  2  3  4  0") != null);
+}
+
+test "a charge or isotope too large for an atom is written as SMARTSQ" {
+    for ([_][]const u8{ "[#6+200]", "[#6-200]", "[70000#6]" }) |pattern| {
+        var q = try smarts.parse(testing.allocator, pattern, null);
+        defer q.deinit();
+        const text = try write(testing.allocator, &q, .{});
+        defer testing.allocator.free(text);
+        try testing.expect(std.mem.indexOf(u8, text, "SMARTSQ") != null);
+    }
 }
 
 test "generic-group labels are written as atom symbols" {

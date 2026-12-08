@@ -201,15 +201,18 @@ pub const Grid = struct {
         const g_rad2 = g_radius * g_radius;
         const bg_rad2 = bg_rad * bg_rad;
 
-        const xmax: i64 = @intFromFloat(@floor(g[0] + g_radius));
-        const xmin: i64 = @intFromFloat(@ceil(g[0] - g_radius));
-        const ymax: i64 = @intFromFloat(@floor(g[1] + g_radius));
-        const ymin: i64 = @intFromFloat(@ceil(g[1] - g_radius));
-        const zmax: i64 = @intFromFloat(@floor(g[2] + g_radius));
-        const zmin: i64 = @intFromFloat(@ceil(g[2] - g_radius));
         const nx: i64 = self.num[0];
         const ny: i64 = self.num[1];
         const nz: i64 = self.num[2];
+        // Points outside the grid are skipped below; clamping the range to
+        // one past each end first keeps a huge radius (a large van der Waals
+        // scale or step) from overflowing the integers.
+        const xmax = clampIndex(@floor(g[0] + g_radius), nx);
+        const xmin = clampIndex(@ceil(g[0] - g_radius), nx);
+        const ymax = clampIndex(@floor(g[1] + g_radius), ny);
+        const ymin = clampIndex(@ceil(g[1] - g_radius), ny);
+        const zmax = clampIndex(@floor(g[2] + g_radius), nz);
+        const zmin = clampIndex(@ceil(g[2] - g_radius), nz);
 
         var k = zmin;
         while (k <= zmax) : (k += 1) {
@@ -248,6 +251,11 @@ pub const Grid = struct {
         }
     }
 };
+
+/// A grid index in floating point, clamped to -1 .. n (one past each end).
+fn clampIndex(x: f64, n: i64) i64 {
+    return @intFromFloat(std.math.clamp(x, -1.0, @as(f64, @floatFromInt(n))));
+}
 
 /// L1 distance of two compatible grids (`computeL1Norm`).
 pub fn l1Distance(a: *const Grid, b: *const Grid) Error!u64 {
@@ -487,6 +495,9 @@ test "grid size is bounded and bad options are refused" {
     try testing.expectError(error.BadOptions, tanimotoDist(testing.allocator, &a, &a, .{ .step_size = -1 }));
     try testing.expectError(error.BadOptions, tanimotoDist(testing.allocator, &a, &a, .{ .step_size = 0 }));
     try testing.expectError(error.BadOptions, tanimotoDist(testing.allocator, &a, &a, .{ .vdw_scale = std.math.nan(f64) }));
+    // Huge spheres cover the whole grid instead of overflowing its indices.
+    try testing.expectEqual(@as(f64, 0), try tanimotoDist(testing.allocator, &a, &a, .{ .vdw_scale = 1e300 }));
+    try testing.expectEqual(@as(f64, 0), try tanimotoDist(testing.allocator, &a, &a, .{ .step_size = 1e300 }));
 }
 
 fn diatomic(allocator: Allocator, shift: f64) !Mol {

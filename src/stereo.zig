@@ -237,27 +237,35 @@ fn isPotentialCenterOpt(mol: *const Mol, info: *const RingInfo, conjugated: []co
 }
 
 /// Makes the stereo of double bond `bi` refer to neighbours its ends are
-/// covalently bonded to. A neighbour held by a dative bond is no reference:
-/// SMILES cannot put a direction on that bond, so a mark that depends on it
-/// could not be written. With another substituent on that end the reference
-/// moves to it; otherwise there is nothing to refer to and the result is
-/// false.
+/// bonded to by a bond that can carry a direction (single or aromatic). A
+/// neighbour held by a dative bond is no reference: SMILES cannot put a
+/// direction on that bond, so a mark that depends on it could not be
+/// written. Neither is one held by a multiple bond: `C1CCCCCc/c=c/C1` is
+/// read with a mark on `c=c` that refers to the aromatic bond before it,
+/// which kekulization makes the other double bond of an allene. With
+/// another substituent on that end the reference moves to it; otherwise
+/// there is nothing to refer to and the result is false.
 fn referToCovalentNeighbors(mol: *Mol, bi: BondIdx) bool {
     const b = &mol.bonds.items[bi];
     const ends = [2]AtomIdx{ b.begin, b.end };
     for (ends, 0..) |end, k| {
         const ref = b.stereo_atoms[k];
         const ref_bond = mol.bondBetween(end, ref) orelse return false;
-        if (mol.bonds.items[ref_bond].order != .dative) continue;
+        if (carriesDirection(mol.bonds.items[ref_bond].order)) continue;
         var other: ?AtomIdx = null;
         for (mol.bondsOf(end)) |obi| {
             if (obi == bi or obi == ref_bond) continue;
-            if (mol.bonds.items[obi].order != .dative) other = mol.neighbor(end, obi);
+            if (carriesDirection(mol.bonds.items[obi].order)) other = mol.neighbor(end, obi);
         }
         b.stereo_atoms[k] = other orelse return false;
         b.stereo = if (b.stereo == .cis) .trans else .cis;
     }
     return true;
+}
+
+/// Whether a bond of this order can be written with `/` or `\`.
+fn carriesDirection(order: mol_mod.BondOrder) bool {
+    return order == .single or order == .aromatic;
 }
 
 /// Removes chirality marks from atoms that cannot be tetrahedral centres.
@@ -881,6 +889,21 @@ test "bond stereo from directions" {
         }
         try testing.expectEqual(c.stereo, found);
     }
+}
+
+test "no cis/trans mark that refers to a neighbour across a double bond" {
+    // The aromatic bond before the marked double bond becomes the other
+    // double bond of an allene: nothing is left for the mark to refer to.
+    // It used to stay, written as one `/` that the reader then dropped.
+    try expectCanonical("C1CCCCCc/c=c/C1", "C1CCCCCC=C=CC1");
+    const out = try canonicalFor("C1CCCCCc/c=c/C1");
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOfAny(u8, out, "/\\") == null);
+    // An end with another double bond and a single bond to refer to keeps it.
+    try expectCanonical("C/C=S(=O)/C", "C/C=[SH](/C)=O");
+    const kept = try canonicalFor("C/C=S(=O)/C");
+    defer testing.allocator.free(kept);
+    try testing.expect(std.mem.indexOfScalar(u8, kept, '/') != null);
 }
 
 test "ring closure directions" {

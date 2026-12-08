@@ -530,6 +530,9 @@ def test_3d_descriptors_and_surfaces() -> None:
     matrix = conformer.coulomb_matrix()
     assert len(matrix) == conformer.num_atoms and all(len(row) == len(matrix) for row in matrix)
     assert matrix[0][0] == pytest.approx(0.5 * 8**2.4) and matrix[0][1] == matrix[1][0]
+    # A molecule without atoms has an empty matrix (this used to free a pointer that was never allocated).
+    nothing = zchem.Mol.from_molblock("\n  zchem\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n")
+    assert nothing.coulomb_matrix() == []
 
     area = conformer.sasa()
     assert area.total > 100 and sum(area.atoms) == pytest.approx(area.total)
@@ -1111,3 +1114,35 @@ def test_audit_regressions() -> None:
         mol.fingerprint(radius=-1)
     with pytest.raises(ValueError):
         zchem.max_min_pick(fps, -1)
+    # The other counts: a negative one used to wrap to a huge number.
+    with pytest.raises(ValueError):
+        mol.substruct_matches(zchem.Query.from_smarts("C"), max_matches=-1)
+    with pytest.raises(ValueError):
+        mol.mmpa(max_cuts=-1)
+    with pytest.raises(ValueError):
+        mol.mmpa(min_cuts=-1)
+    with pytest.raises(ValueError):
+        mol.mmpa(max_cut_bonds=-1)
+    with pytest.raises(ValueError):
+        zchem.find_mcs([mol, mol], max_steps=-1)
+    with pytest.raises(ValueError):
+        zchem.Reaction("[C:1][O:2]>>[C:1].[O:2]").run(mol, max_sets=-1)
+    conformer = mol.embed()
+    with pytest.raises(ValueError):
+        conformer.uff_optimize(max_iterations=-1)
+    with pytest.raises(ValueError):
+        conformer.mmff_optimize(max_iterations=-1)
+    # A NUL in a text the C side reads as a C string used to cut it short:
+    # "CC\x00junk" was the pattern "CC".
+    with pytest.raises(ValueError, match="NUL"):
+        mol.mmpa(pattern="[#6]-[#7]\x00junk")
+    with pytest.raises(ValueError, match="NUL"):
+        mol.registration_hash(escape="a\x00b")
+    with pytest.raises(ValueError, match="NUL"):
+        mol.registration_layers(escape="a\x00b")
+    with pytest.raises(ValueError, match="NUL"):
+        conformer.features(family="Donor\x00x")
+    with pytest.raises(ValueError, match="NUL"):
+        conformer.pharmacophore_matches(["Donor\x00x"])
+    with pytest.raises(ValueError, match="NUL"):
+        zchem.SubstructLibrary().add(mol, "a\x00b")
