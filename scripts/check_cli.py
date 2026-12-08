@@ -359,17 +359,20 @@ def checks(zchem: Path) -> None:
     expect("canon with standard output closed", result, 1, "cannot write standard output")
     # A pipe whose reader has gone: quiet, status 141.
     Path("big.smi").write_text("CCO x\n" * 200_000)
-    proc = subprocess.Popen(
-        [str(zchem), "canon", "big.smi"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert proc.stdout is not None and proc.stderr is not None
-    proc.stdout.readline()
-    proc.stdout.close()
-    err = proc.stderr.read().decode()
-    code = proc.wait(timeout=300)
-    check("canon into a closed pipe", code == 141 and err == "", f"exit {code}, stderr {err!r}")
+    for command in (["canon"], ["graph", "distances"], ["aromaticity", "--model", "mdl"]):
+        proc = subprocess.Popen(
+            [str(zchem), *command, "big.smi"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+        proc.stdout.readline()
+        proc.stdout.close()
+        err = proc.stderr.read().decode()
+        code = proc.wait(timeout=300)
+        check(
+            f"{' '.join(command)} into a closed pipe", code == 141 and err == "", f"exit {code}, stderr {err[:200]!r}"
+        )
 
     # Option values that do not fit.
     pair = "c1ccccc1CC c1ccccc1CO\n"
