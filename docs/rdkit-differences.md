@@ -2226,6 +2226,11 @@ structure of 4 products of the kind described above.
 `reaction_fingerprint` and `reaction_enumerate`, checked by
 `scripts/compare_reaction_extras.py`.
 
+- **Numbers wider than the V2000 columns.** A template with an atom-map
+  number, mass number or R-group number above 999 is written as V3000
+  (a Mol block with a mass number above 9999 likewise): RDKit writes them
+  into V2000 columns they overflow, and the block reads back with other
+  numbers.
 - **Reaction SMARTS text.** `writeSmarts` keeps each atom's and bond's
   SMARTS as it was read (`[N;!H0:3]`, not RDKit's `[N&!H0:3]`) and walks
   each template depth-first from atom 0. The text differs from
@@ -4785,7 +4790,11 @@ from the same SMILES in the same atom order.
     nested in each other) give RDKit's molecule, 0 differences beyond the 4
     above. The 35 files RDKit cannot read (missing ids and titles, a bad
     role or `connect`, attachment points that do not fit, ...) are refused
-    by zchem as well (`files_z_accepts` 0). A hydrogen atom at a bond that
+    by zchem as well (`files_z_accepts` 0). Two malformed nestings are
+    errors in zchem where RDKit's code indexes past the end of its atoms or
+    keeps a bond to an atom that is gone: a `MultipleSgroup` in a molecule
+    a superatom without atoms has emptied, and a bond whose atom the
+    expansion removed or never made. A hydrogen atom at a bond that
     crosses the boundary of an S-group (the `H` of `H-[His]-...`, the end
     of a multiple group) stays an atom, as in RDKit, whose `removeHs` keeps
     the caps of a substance group; the molecule is the same either way.

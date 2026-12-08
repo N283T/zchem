@@ -657,21 +657,14 @@ fn parseMapSettings(a: *Args, arena: Allocator, input: *?[]const u8) !MapSetting
 /// molecules with the same parameters for every family of the factory.
 fn buildMap(init: std.process.Init, a: *Args, s: *const MapSettings, factory: *const zchem.features.Factory) !featmap.FeatMap {
     const gpa = init.gpa;
-    var fm = featmap.FeatMap.init(gpa);
-    errdefer fm.deinit();
     if (s.map_file) |path| {
         if (s.ref != null) return a.fail("--ref and --map are exclusive", .{});
-        const text = Io.Dir.cwd().readFileAlloc(init.io, path, gpa, .unlimited) catch |err|
-            return a.fail("cannot read '{s}': {t}", .{ path, err });
-        defer gpa.free(text);
-        fm.deinit();
-        var diag: featmap.ParseDiagnostic = .{};
-        fm = featmap.parse(gpa, text, &diag) catch |err| switch (err) {
-            error.InvalidFeatMap => return a.fail("{s}:{d}: {s}", .{ path, diag.line, diag.message }),
-            else => |e| return e,
-        };
-        return fm;
+        // No map exists until the file is read: nothing to free when
+        // that fails.
+        return readMapFile(init, a, path);
     }
+    var fm = featmap.FeatMap.init(gpa);
+    errdefer fm.deinit();
     const ref = s.ref orelse return a.fail("needs --ref or --map", .{});
     fm.score_mode = s.mode;
     for (factory.definitions) |d| try fm.setParams(d.family, s.params);

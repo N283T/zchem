@@ -338,6 +338,7 @@ pub const FeatMap = struct {
             for (chosen, 0..) |c, o_idx| if (c != none) try lists[o_idx].append(allocator, c);
         }
         const feat_to_map = try allocator.alloc([]usize, n_probe);
+        errdefer allocator.free(feat_to_map);
         var made: usize = 0;
         errdefer for (feat_to_map[0..made]) |l| allocator.free(l);
         for (lists, 0..) |*l, i| {
@@ -591,24 +592,22 @@ fn parsePointBlock(fm: *FeatMap, reader: *Reader, diag: ?*ParseDiagnostic) Error
 pub fn write(self: *const FeatMap, w: *std.Io.Writer) std.Io.Writer.Error!void {
     try w.print("ScoreMode={s}\nDirScoreMode={s}\n", .{ self.score_mode.name(), self.dir_score_mode.name() });
     if (self.params.count() > 0) {
-        // Sorted for a stable text.
-        var keys: [64][]const u8 = undefined;
-        var n: usize = 0;
-        var it = self.params.iterator();
-        while (it.next()) |e| {
-            if (n == keys.len) break;
-            keys[n] = e.key_ptr.*;
-            n += 1;
-        }
-        std.mem.sort([]const u8, keys[0..n], {}, struct {
-            fn lt(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.lessThan(u8, a, b);
-            }
-        }.lt);
+        // Sorted for a stable text: the smallest family after the one
+        // written last, however many there are, without memory of its own.
         try w.writeAll("BeginParams\n");
-        for (keys[0..n]) |k| {
+        var last: ?[]const u8 = null;
+        while (true) {
+            var next: ?[]const u8 = null;
+            var it = self.params.keyIterator();
+            while (it.next()) |key| {
+                const k = key.*;
+                if (last) |l| if (!std.mem.lessThan(u8, l, k)) continue;
+                if (next == null or std.mem.lessThan(u8, k, next.?)) next = k;
+            }
+            const k = next orelse break;
             const p = self.params.get(k).?;
             try w.print("  family={s} radius={d} width={d} profile={s}\n", .{ k, p.radius, p.width, p.profile.name() });
+            last = k;
         }
         try w.writeAll("EndParams\n");
     }
@@ -919,6 +918,42 @@ test "text format round trip" {
     defer buf2.deinit();
     try write(&fm2, &buf2.writer);
     try testing.expectEqualStrings(buf.written(), buf2.written());
+}
+
+test "a map with more than 64 families is written whole" {
+    var fm = FeatMap.init(testing.allocator);
+    defer fm.deinit();
+    var name: [8]u8 = undefined;
+    for (0..100) |i| {
+        const family = try std.fmt.bufPrint(&name, "F{d:0>3}", .{(i * 37) % 100});
+        try fm.setParams(family, .{ .radius = 2.0 });
+    }
+    for (0..100) |i| {
+        const family = try std.fmt.bufPrint(&name, "F{d:0>3}", .{i});
+        try fm.addPoint(.{ .family = family, .pos = .{ 0, 0, 0 } });
+    }
+    var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buf.deinit();
+    try write(&fm, &buf.writer);
+    try testing.expect(std.mem.indexOf(u8, buf.written(), "  family=F000 radius=2 width=1 profile=Gaussian\n  family=F001 ") != null);
+    var back = try parse(testing.allocator, buf.written(), null);
+    defer back.deinit();
+    try testing.expectEqual(@as(u32, 100), back.params.count());
+    try testing.expectEqual(@as(usize, 100), back.points.items.len);
+}
+
+fn scoreOrOutOfMemory(allocator: Allocator, fm: *const FeatMap, probe: []const Point) !void {
+    var r = try fm.scoreFeats(allocator, probe);
+    r.deinit();
+}
+
+test "scoring frees everything when memory runs out" {
+    var fm = FeatMap.init(testing.allocator);
+    defer fm.deinit();
+    try fm.setParams("A", .{});
+    try fm.addPoint(pt("A", 0, 0, 0, 1));
+    const probe = [_]Point{ pt("A", 0.1, 0, 0, 1), pt("A", 0.2, 0, 0, 1) };
+    try testing.checkAllAllocationFailures(testing.allocator, scoreOrOutOfMemory, .{ &fm, @as([]const Point, &probe) });
 }
 
 test "parse errors" {

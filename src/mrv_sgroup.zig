@@ -613,6 +613,10 @@ fn expandMultiple(p: *Prep, g: *Group) (ParseError || Allocator.Error)!void {
         return p.err("Error - there must be zero or two bonds from the group to atoms not in the group");
     }
 
+    // Not RDKit, which reads past the end of the atoms here: a contracted
+    // superatom without atoms, expanded before this group, can have taken
+    // the last atom of the molecule with it.
+    if (actual.atoms.items.len == 0) return p.err("MultipleSgroup in a molecule without atoms");
     var highest: usize = 0;
     for (g.atoms.items) |atom| {
         const index = actual.atomIndex(atom.id) orelse 0;
