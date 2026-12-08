@@ -202,8 +202,9 @@ pub const Template = struct {
         if (rxn.validation.errors != 0) return error.InvalidTemplate;
 
         const clean = try reaction.cleanText(arena, text);
-        const first = std.mem.indexOfScalar(u8, clean, '>') orelse return error.InvalidTemplate;
-        const second = std.mem.indexOfScalarPos(u8, clean, first + 1, '>') orelse return error.InvalidTemplate;
+        // The two reaction arrows; `->` is a dative bond.
+        const first = arrowFrom(clean, 0) orelse return error.InvalidTemplate;
+        const second = arrowFrom(clean, first + 1) orelse return error.InvalidTemplate;
         const r_parts = try reaction.splitComponents(arena, clean[0..first], 0);
         const p_parts = try reaction.splitComponents(arena, clean[second + 1 ..], 0);
         const r_texts = try arena.alloc([]const u8, r_parts.len);
@@ -322,6 +323,17 @@ pub const Template = struct {
         }
     }
 };
+
+/// The first `>` at or after `start` that is not the end of a dative bond
+/// (`->`), as `reaction.cleanText` tells them apart.
+fn arrowFrom(text: []const u8, start: usize) ?usize {
+    var i = start;
+    while (std.mem.indexOfScalarPos(u8, text, i, '>')) |k| {
+        if (k == 0 or text[k - 1] != '-') return k;
+        i = k + 1;
+    }
+    return null;
+}
 
 /// Map numbers of an atom's neighbours with the first `skip` removed.
 fn labelsWithout(arena: Allocator, side: *const Side, a: u32, skip: u32) Allocator.Error![]u32 {
@@ -1097,4 +1109,12 @@ test "rdchiral test cases" {
     try expectOutcomes("[C:1](=[O:3])[OH:2]>>[C:1](=[O:3])[O:2]CC", "OC(=O)CCCCCC", &.{"CCCCCCC(=O)OCC"});
     try expectOutcomes("[C:1](=[O:3])[OH:2]>>[C:1](=[O:3])[O:2]CC", "OC(=O)CC[C@H](F)Cl", &.{"CCOC(=O)CC[C@H](F)Cl"});
     try expectOutcomes("[C:1][C@:2]([F:3])([Cl:4])[O:5]>>[C:1][C@@:2]([F:3])([Cl:4])[O:5]", "CC[C@](F)(Cl)O", &.{"CC[C@@](O)(F)Cl"});
+}
+
+test "a dative bond in the template is not a reaction arrow" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const tmpl = try Template.init(arena_state.allocator(), "[N:1]->[Cu:2]>>[N:1].[Cu:2]");
+    try testing.expectEqual(@as(usize, 2), tmpl.rt.atoms.len);
+    try testing.expectEqual(@as(usize, 2), tmpl.pt.atoms.len);
 }

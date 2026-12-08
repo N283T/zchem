@@ -160,9 +160,20 @@ pub const Extractor = struct {
         const line = std.mem.trim(u8, text, " \t\r\n");
         const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
         const rxn = line[0..end];
-        const first = std.mem.indexOfScalar(u8, rxn, '>') orelse return error.NotAReaction;
-        const second = std.mem.indexOfScalarPos(u8, rxn, first + 1, '>') orelse return error.NotAReaction;
+        const first = arrowFrom(rxn, 0) orelse return error.NotAReaction;
+        const second = arrowFrom(rxn, first + 1) orelse return error.NotAReaction;
         return self.extract(arena, rxn[0..first], rxn[second + 1 ..]);
+    }
+
+    /// The first `>` at or after `start` that is not the end of a dative
+    /// bond (`->`).
+    fn arrowFrom(text: []const u8, start: usize) ?usize {
+        var i = start;
+        while (std.mem.indexOfScalarPos(u8, text, i, '>')) |k| {
+            if (k == 0 or text[k - 1] != '-') return k;
+            i = k + 1;
+        }
+        return null;
     }
 
     /// `extract_from_reaction` on the reactant and product SMILES.
@@ -1303,6 +1314,15 @@ test "rdchiral templates" {
         "[CH3:1][C:2](=[O:3])[OH:4].[NH2:5][CH3:6]>>[CH3:1][C:2](=[O:3])[NH:5][CH3:6]",
         "[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[NH;D2;+0:6]-[C;D1;H3:5]>>[C;D1;H3:1]-[C;H0;D3;+0:2](=[O;D1;H0:3])-[OH;D1;+0:4].[C;D1;H3:5]-[NH2;D1;+0:6]",
     );
+}
+
+test "a dative bond in the reaction SMILES is not an arrow" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var ex = try Extractor.init(testing.allocator);
+    defer ex.deinit();
+    const outcome = try ex.extractReactionSmiles(arena_state.allocator(), "[CH3:1][Cl:2].[NH3:3]->[Cu:4]>>[CH3:1][NH2:3]->[Cu:4]");
+    try testing.expect(outcome == .template);
 }
 
 test "chirality of an atom whose ring closures close out of number order" {
