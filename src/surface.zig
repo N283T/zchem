@@ -126,13 +126,19 @@ fn assign(res: []f64, bins: []const f64, contribs: []const f64, property: []cons
 /// `PEOE_VSA_`, `SMR_VSA_` and `SlogP_VSA_` with their default bins.
 pub fn vsa(allocator: Allocator, mol: *Mol, crippen_model: *const crippen.Model) Allocator.Error!Vsa {
     const n = mol.numAtoms();
-    var labute = try labuteContribs(allocator, mol);
-    defer labute.deinit(allocator);
     const props = try allocator.alloc(f64, 2 * n);
     defer allocator.free(props);
     const logp = props[0..n];
     const mr = props[n..];
     try crippen_model.atomContribs(allocator, mol, logp, mr);
+    return vsaOfContribs(allocator, mol, logp, mr);
+}
+
+/// `vsa` for Crippen contributions the caller already has
+/// (`crippen.Model.atomContribs` or `contribsOfTypes`).
+pub fn vsaOfContribs(allocator: Allocator, mol: *Mol, logp: []const f64, mr: []const f64) Allocator.Error!Vsa {
+    var labute = try labuteContribs(allocator, mol);
+    defer labute.deinit(allocator);
     const charges = try gasteiger.charges(allocator, mol);
     defer allocator.free(charges);
 

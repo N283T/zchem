@@ -398,6 +398,14 @@ pub const Model = struct {
         const types = try allocator.alloc(?u8, mol.numAtoms());
         defer allocator.free(types);
         try self.assignTypes(allocator, mol, types);
+        contribsOfTypes(mol, types, logp, mr);
+    }
+
+    /// `atomContribs` for types `assignTypes` gave: a caller that needs
+    /// both the contributions and the sums assigns the types once, which
+    /// is nearly all of the work.
+    pub fn contribsOfTypes(mol: *const Mol, types: []const ?u8, logp: []f64, mr: []f64) void {
+        std.debug.assert(types.len == mol.numAtoms() and logp.len == types.len and mr.len == types.len);
         for (mol.atoms.items, types, logp, mr, 0..) |a, t, *l, *m, i| {
             if (a.atomic_num == 1) {
                 const p = hydrogenAtomType(mol, @intCast(i)).params();
@@ -422,7 +430,12 @@ pub const Model = struct {
         const types = try allocator.alloc(?u8, mol.numAtoms());
         defer allocator.free(types);
         try self.assignTypes(allocator, mol, types);
+        return paramsOfTypes(mol, types);
+    }
 
+    /// `calc` for types `assignTypes` gave (see `contribsOfTypes`).
+    pub fn paramsOfTypes(mol: *const Mol, types: []const ?u8) Params {
+        std.debug.assert(types.len == mol.numAtoms());
         var sum: Params = .{ .logp = 0, .mr = 0 };
         for (mol.atoms.items, types, 0..) |a, t, i| {
             if (a.atomic_num == 1) {
