@@ -1762,7 +1762,13 @@ fn writeSmarts(arena: Allocator, cand: *const Candidate, s1: *Side, s2: *Side, o
         }
 
         fn closureText(self: *@This(), id: u32) Allocator.Error!void {
-            if (id < 10) try self.out.print(self.arena, "{d}", .{id}) else try self.out.print(self.arena, "%{d}", .{id});
+            if (id < 10) {
+                try self.out.print(self.arena, "{d}", .{id});
+            } else if (id < 100) {
+                try self.out.print(self.arena, "%{d}", .{id});
+            } else {
+                try self.out.print(self.arena, "%({d})", .{id});
+            }
         }
 
         /// First pass: depth-first tree, marking the bonds that close rings.
@@ -2356,6 +2362,26 @@ test "the molecule of an MCES" {
     const smi = try root.writeSmiles(testing.allocator, &m, .{});
     defer testing.allocator.free(smi);
     try testing.expectEqualStrings("c1cc2ccccc2[nH]1", smi);
+}
+
+test "SMARTS with more than 99 ring closures" {
+    // A ladder of 104 four-membered rings, the atoms of varied elements so
+    // that the modular product stays small.
+    const elements = [_][]const u8{ "B", "C", "N", "Si", "P", "Ge", "As", "Sn", "Sb", "Al", "Ga", "In", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Zr", "Nb", "Mo", "Ru", "Rh", "Pd", "Ag", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Sc", "Y", "La" };
+    const n = 105;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    for (0..n) |i| {
+        try text.print(testing.allocator, "[{s}]", .{elements[(i * 7) % elements.len]});
+        if (i + 1 < n) try text.print(testing.allocator, "%({d})", .{i + 1});
+    }
+    var i: usize = n;
+    while (i > 0) {
+        i -= 1;
+        try text.print(testing.allocator, "[{s}]", .{elements[(i * 11 + 3) % elements.len]});
+        if (i + 1 < n) try text.print(testing.allocator, "%({d})", .{i + 1});
+    }
+    try expectMces(text.items, text.items, .{ .max_bond_match_pairs = 100000 }, .{ .bonds = 3 * n - 2, .atoms = 2 * n });
 }
 
 test "a ring with and without a substituent reads the same" {
