@@ -327,14 +327,16 @@ pub const Model = struct {
         var prepared = (try self.prepare(scratch, mol)) orelse {
             // Dimorphite returns the input unchanged.
             var copy = try mol.clone(scratch);
-            try out.append(allocator, try smiles_writer.write(allocator, &copy, .{}));
+            try out.ensureUnusedCapacity(allocator, 1);
+            out.appendAssumeCapacity(try smiles_writer.write(allocator, &copy, .{}));
             result.smiles = try out.toOwnedSlice(allocator);
             result.fallback = true;
             return result;
         };
         const found = try self.detect(scratch, &prepared.mol);
         if (found.len == 0) {
-            try out.append(allocator, try allocator.dupe(u8, prepared.smiles));
+            try out.ensureUnusedCapacity(allocator, 1);
+            out.appendAssumeCapacity(try allocator.dupe(u8, prepared.smiles));
             result.smiles = try out.toOwnedSlice(allocator);
             return result;
         }
@@ -342,7 +344,9 @@ pub const Model = struct {
         var generations: [2]std.heap.ArenaAllocator = .{ .init(allocator), .init(allocator) };
         defer for (&generations) |*g| g.deinit();
         const variants = try generateVariants(scratch, &generations, self, &prepared, found, options, &result.truncated);
-        for (variants) |v| try out.append(allocator, try allocator.dupe(u8, v.smiles));
+        // Room first, so that a copy is never made without a place to go.
+        try out.ensureUnusedCapacity(allocator, variants.len);
+        for (variants) |v| out.appendAssumeCapacity(try allocator.dupe(u8, v.smiles));
         result.smiles = try out.toOwnedSlice(allocator);
         return result;
     }
@@ -958,6 +962,19 @@ fn expectVariants(model: *const Model, smiles: []const u8, options: Options, exp
         return err;
     };
     for (want, got) |w, g| try testing.expectEqualStrings(w, g);
+}
+
+fn enumerateOnce(allocator: Allocator, model: *const Model, mol: *const Mol) !void {
+    var v = try model.enumerate(allocator, mol, .{});
+    v.deinit();
+}
+
+test "enumeration frees everything when an allocation fails" {
+    var model = try Model.init(testing.allocator);
+    defer model.deinit();
+    var m = try zchem.parseSmiles(testing.allocator, "[NH3+]CC(=O)[O-]", .{});
+    defer m.deinit();
+    try testing.checkAllAllocationFailures(testing.allocator, enumerateOnce, .{ &model, &m });
 }
 
 test "the table compiles" {
