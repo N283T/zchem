@@ -36,8 +36,9 @@ pub const usage_text =
     \\            area and polar volume (N, O, S, P and their hydrogens),
     \\            and the name.
     \\
-    \\A record that cannot be read or computed is reported on standard error
-    \\and written with empty values; the exit status is then 2.
+    \\A record that cannot be computed is reported on standard error and
+    \\written with empty values (not at all with --per-atom), one that
+    \\cannot be read is reported and left out; the exit status is then 2.
     \\
 ;
 

@@ -40,7 +40,8 @@ pub const usage_text =
     \\           with --raw the decoded text.
     \\
     \\A line that cannot be converted is reported on standard error and
-    \\written with an empty first field; the exit status is then 2.
+    \\written with an empty first field (not at all with protonate --sites);
+    \\the exit status is then 2.
     \\
     \\Options for the three commands:
     \\  --smiles-dialect D  opensmiles (default) or rdkit
