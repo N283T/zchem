@@ -18,8 +18,9 @@
 //! Stereo is only compared with `Options.use_chirality`: tetrahedral
 //! centres with three or four query neighbours and cis/trans double bonds.
 //! A query atom carrying a mark then needs a marked target atom even when it
-//! has too few neighbours to define a parity. Enhanced stereo groups and
-//! non-tetrahedral centres do not exist in zchem.
+//! has too few neighbours to define a parity. Enhanced stereo groups,
+//! non-tetrahedral centres, allene axes and atropisomer marks are not
+//! compared.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
