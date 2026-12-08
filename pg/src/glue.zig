@@ -667,14 +667,23 @@ export fn zpg_substruct(
         setError("unknown pattern kind", .{});
         return status(.corrupt);
     };
+    out.* = 0;
+    const bytes = mol_ptr[0..mol_len];
+    if (!zchem.serialize.isSerialized(bytes)) return loadFailure(error.Failed);
+    // A molecule with more atoms or bonds than the row cannot match it, and
+    // that is the answer whatever its size: `column <@ molecule` uses each
+    // row as the pattern, and a row too large to be one (which the index
+    // rules out by its signature) is not an error there.
+    if (query_kind == .mol) {
+        const pattern = query_ptr[0..query_len];
+        if (!zchem.serialize.isSerialized(pattern)) return loadFailure(error.Failed);
+        if (std.mem.readInt(u32, pattern[4..8], .little) > std.mem.readInt(u32, bytes[4..8], .little)) return status(.ok);
+        if (std.mem.readInt(u32, pattern[8..12], .little) > std.mem.readInt(u32, bytes[8..12], .little)) return status(.ok);
+    }
     const query = query_cache.get(query_kind, query_ptr[0..query_len]) catch |err| switch (err) {
         error.Unsupported => return status(.unsupported),
         error.Failed, error.OutOfMemory => |e| return loadFailure(e),
     };
-    out.* = 0;
-
-    const bytes = mol_ptr[0..mol_len];
-    if (!zchem.serialize.isSerialized(bytes)) return loadFailure(error.Failed);
     // A pattern with more atoms or bonds than the row cannot match.
     if (query.numAtoms() > std.mem.readInt(u32, bytes[4..8], .little)) return status(.ok);
     if (query.numBonds() > std.mem.readInt(u32, bytes[8..12], .little)) return status(.ok);

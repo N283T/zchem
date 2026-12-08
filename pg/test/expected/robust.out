@@ -52,3 +52,41 @@ FROM hashed LIMIT 1;
 (1 row)
 
 RESET max_parallel_workers_per_gather;
+-- `column <@ molecule` uses each row as the pattern. A row too large to be
+-- one (more than 4096 atoms) cannot be part of a smaller molecule, which is
+-- an answer and not an error: one such row made every sequential scan
+-- fail, while the index, which rules it out by its signature, answered.
+CREATE TABLE sizes AS SELECT n, repeat('C', n)::mol AS m FROM (VALUES (2), (3), (5), (5000)) v(n);
+SELECT n FROM sizes WHERE m <@ 'CCCO'::mol ORDER BY n;
+ n 
+---
+ 2
+ 3
+(2 rows)
+
+SELECT n FROM sizes WHERE 'CCCO'::mol @> m ORDER BY n;
+ n 
+---
+ 2
+ 3
+(2 rows)
+
+SELECT substruct('CCO'::mol, repeat('C', 5000)::mol) AS found, substruct_count('CCO'::mol, repeat('C', 5000)::mol) AS count;
+ found | count 
+-------+-------
+ f     |     0
+(1 row)
+
+-- Where it could match, the limit still holds.
+SELECT substruct(repeat('C', 6000)::mol, repeat('C', 5000)::mol);
+ERROR:  a molecule of more than 4096 atoms cannot be used as a pattern
+CREATE INDEX sizes_m ON sizes USING gist (m);
+SET enable_seqscan = off;
+SELECT n FROM sizes WHERE m <@ 'CCCO'::mol ORDER BY n;
+ n 
+---
+ 2
+ 3
+(2 rows)
+
+RESET enable_seqscan;

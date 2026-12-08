@@ -28,3 +28,18 @@ SELECT (SELECT sum(total_bytes) FROM pg_backend_memory_contexts) < 100 * 1024 * 
 FROM hashed LIMIT 1;
 RESET max_parallel_workers_per_gather;
 
+-- `column <@ molecule` uses each row as the pattern. A row too large to be
+-- one (more than 4096 atoms) cannot be part of a smaller molecule, which is
+-- an answer and not an error: one such row made every sequential scan
+-- fail, while the index, which rules it out by its signature, answered.
+CREATE TABLE sizes AS SELECT n, repeat('C', n)::mol AS m FROM (VALUES (2), (3), (5), (5000)) v(n);
+SELECT n FROM sizes WHERE m <@ 'CCCO'::mol ORDER BY n;
+SELECT n FROM sizes WHERE 'CCCO'::mol @> m ORDER BY n;
+SELECT substruct('CCO'::mol, repeat('C', 5000)::mol) AS found, substruct_count('CCO'::mol, repeat('C', 5000)::mol) AS count;
+-- Where it could match, the limit still holds.
+SELECT substruct(repeat('C', 6000)::mol, repeat('C', 5000)::mol);
+CREATE INDEX sizes_m ON sizes USING gist (m);
+SET enable_seqscan = off;
+SELECT n FROM sizes WHERE m <@ 'CCCO'::mol ORDER BY n;
+RESET enable_seqscan;
+
