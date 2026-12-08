@@ -945,7 +945,7 @@ fn neededCommon(metric: Metric, a: u32, b: u32, level: f64) u32 {
 // `abandon_topK_sound`). The hits, their scores and their order are those
 // of the scan that reads everything.
 
-/// The early exit reads this many words of a target, then
+/// The early exit of one query reads this many words of a target, then
 /// this many, ... before the whole fingerprint.
 const stage_ends = [_]usize{ 4, 8, 16 };
 const max_stage_words = stage_ends[stage_ends.len - 1];
@@ -1024,6 +1024,29 @@ const Sieve = struct {
         return @intCast(@reduce(.Add, @as(@Vector(len, u64), @popCount(qv & tv))));
     }
 };
+
+/// Words per group of the early exit of `Block`: a cache line.
+const group_words = 8;
+/// It serves fingerprints of 16, 32 and 64 words.
+const max_groups = 8;
+
+/// Bits set in both groups.
+inline fn groupCommon(q: *const [group_words]u64, t: *const [group_words]u64) u32 {
+    const qv: @Vector(group_words, u64) = q.*;
+    const tv: @Vector(group_words, u64) = t.*;
+    return @intCast(@reduce(.Add, @as(@Vector(group_words, u64), @popCount(qv & tv))));
+}
+
+/// `rest[g]`: bits of `query` after its first `g + 1` groups of words.
+fn groupRests(comptime n: usize, query: *const [n]u64) [max_groups]u32 {
+    var rest: [max_groups]u32 = @splat(0);
+    var total: u32 = @intCast(fingerprint.popCount(query));
+    for (0..n / group_words) |g| {
+        total -= @intCast(fingerprint.popCount(query[g * group_words ..][0..group_words]));
+        rest[g] = total;
+    }
+    return rest;
+}
 
 /// Where a scan puts its hits.
 const Collector = union(enum) {
@@ -1340,7 +1363,11 @@ const BlockJob = struct {
             } else state.lists[j] = .empty;
         }
         switch (index.words) {
-            inline 1, 2, 3, 4, 8, 16, 32, 64 => |w| try state.scan(w, allocator),
+            inline 16, 32, 64 => |w| {
+                for (members, 0..) |q, j| state.rests[j] = groupRests(w, job.queries[q][0..w]);
+                try state.scan(w, allocator);
+            },
+            inline 1, 2, 3, 4, 8 => |w| try state.scan(w, allocator),
             else => try state.scan(null, allocator),
         }
         for (members, 0..) |q, j| {
@@ -1361,6 +1388,8 @@ const Block = struct {
     a: [max_block]u32 = undefined,
     lists: [max_block]std.ArrayList(Hit) = undefined,
     tops: [max_block]TopK = undefined,
+    /// For `scanBinGroups`: `groupRests` of each member.
+    rests: [max_block][max_groups]u32 = undefined,
 
     /// The members that may still gain a hit from a target with `b` bits.
     fn active(self: *const Block, b: u32) u32 {
@@ -1422,8 +1451,93 @@ const Block = struct {
         }
     }
 
+    /// The score a target must reach to be a hit of member `j`.
+    fn level(self: *const Block, j: usize) f64 {
+        const options = self.job.options;
+        if (options.k == null) return options.threshold;
+        const top = &self.tops[j];
+        return if (top.full()) @max(options.threshold, top.worst().score) else options.threshold;
+    }
+
     /// Scores the targets with `b` bits against the members in `mask`.
     fn scanBin(self: *Block, comptime w: ?usize, b: u32, mask: u32, allocator: Allocator) Allocator.Error!void {
+        if (w) |n| if (n >= 2 * group_words) {
+            // The target's remainder helps the members with more bits
+            // than the target; the members are in popcount order.
+            const last = 31 - @clz(mask);
+            if (b < self.a[last])
+                return self.scanBinGroups(n, true, b, mask, allocator)
+            else
+                return self.scanBinGroups(n, false, b, mask, allocator);
+        };
+        return self.scanBinWords(w, b, mask, allocator);
+    }
+
+    /// `scanBinWords` with an early exit. A target is read a group of
+    /// words at a time, in file order, each group against every member
+    /// still in play, and a member leaves when the bits it shares with the
+    /// target so far, plus the bits it (or, with `count_target`, the
+    /// target) has in the groups not yet read, are fewer than its level
+    /// needs. The target's bits are counted once for all members, and the
+    /// groups no member needs are not read.
+    ///
+    /// Groups in file order, not the densest words of each query as in
+    /// `Scanner.scanSieve`: one load of a group serves the 16 members,
+    /// which is worth more than the earlier exit (measured).
+    fn scanBinGroups(self: *Block, comptime n: usize, comptime count_target: bool, b: u32, mask: u32, allocator: Allocator) Allocator.Error!void {
+        const groups = n / group_words;
+        const job = self.job;
+        const index = job.index;
+        const r = index.bin(b);
+        if (r[0] == r[1]) return;
+        const fps = index.fingerprints;
+        const metric = job.options.metric;
+        const threshold = job.options.threshold;
+        const top_mode = job.options.k != null;
+        var need: [max_block]u32 = undefined;
+        var queries: [max_block]*const [n]u64 = undefined;
+        {
+            var m = mask;
+            while (m != 0) : (m &= m - 1) {
+                const j = @ctz(m);
+                need[j] = neededCommon(metric, self.a[j], b, self.level(j));
+                queries[j] = job.queries[self.members[j]][0..n];
+            }
+        }
+        targets: for (r[0]..r[1]) |i| {
+            const target = fps[i * n ..][0..n];
+            var alive = mask;
+            var c: [max_block]u32 = @splat(0);
+            var seen: u32 = 0;
+            inline for (0..groups) |g| {
+                const tg = target[g * group_words ..][0..group_words];
+                if (count_target and g + 1 < groups) seen += @intCast(fingerprint.popCount(tg));
+                var m = alive;
+                while (m != 0) : (m &= m - 1) {
+                    const j = @ctz(m);
+                    c[j] += groupCommon(queries[j][g * group_words ..][0..group_words], tg);
+                    if (g + 1 < groups) {
+                        var rest = self.rests[j][g];
+                        if (count_target) rest = @min(rest, b - seen);
+                        if (c[j] + rest < need[j]) alive &= ~(@as(u32, 1) << @intCast(j));
+                    }
+                }
+                if (g + 1 < groups and alive == 0) continue :targets;
+            }
+            var m = alive;
+            while (m != 0) : (m &= m - 1) {
+                const j = @ctz(m);
+                const s = metric.score(self.a[j], b, c[j]);
+                if (s < threshold) continue;
+                const hit: Hit = .{ .entry = @intCast(i), .score = s };
+                if (top_mode) {
+                    if (self.tops[j].offer(index, hit)) need[j] = neededCommon(metric, self.a[j], b, self.level(j));
+                } else try self.lists[j].append(allocator, hit);
+            }
+        }
+    }
+
+    fn scanBinWords(self: *Block, comptime w: ?usize, b: u32, mask: u32, allocator: Allocator) Allocator.Error!void {
         const job = self.job;
         const index = job.index;
         const r = index.bin(b);

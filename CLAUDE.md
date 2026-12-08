@@ -379,7 +379,15 @@ and excerpts); read the diff afterwards.
   memory-mapped (`Io.File.MemoryMap`), threshold and k-nearest Tanimoto,
   Dice and Tversky searches with popcount bounds (`searchMany` scores
   blocks of 16 queries per pass), substructure screening with pattern
-  fingerprints. A layout change needs a new `version`
+  fingerprints. A layout change needs a new `version`. Scans leave a target
+  early when the bits read cannot reach the level (`neededCommon`, `Sieve`,
+  `Scanner.scanSieve`, `Block.scanBinGroups`); results must stay those of
+  `bruteForce` (the randomized test)
+- `formal/` — Lean 4 (Mathlib) proofs about `fpindex.zig`: popcount bounds,
+  bin skipping, the k-search invariant, rounding, the early exit
+  (`formal/README.md` maps theorems to functions; `cd formal && lake exe
+  cache get && lake build`, no `sorry`). A change to a bound or a skip rule
+  there needs its theorem
 - `src/formula.zig` (+ `formula_parse.zig`), `src/isotope_pattern.zig`,
   `src/adduct.zig`, `src/formula_search.zig`, `src/cli_ms.zig`,
   `docs/mass-spec.md` — formulas, isotope patterns, adducts and formula
