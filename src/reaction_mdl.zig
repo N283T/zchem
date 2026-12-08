@@ -333,8 +333,8 @@ fn parseV2000Ctab(a: Allocator, lines: *Lines, draft: *Draft, counts: []const u8
         if (!bondFromType(&info, bond, t)) return lines.fail("unknown bond type");
         try setTopology(a, &info, bond, topo);
         info.rxn_center = @intCast(@max(-128, @min(127, center)));
-        try draft.bonds.append(a, info);
         if (st == 3 and bond.order == .double) info.crossed = true;
+        try draft.bonds.append(a, info);
         try draft.wedges.append(a, switch (st) {
             1 => .up,
             6 => .down,

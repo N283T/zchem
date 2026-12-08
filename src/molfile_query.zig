@@ -911,6 +911,37 @@ test "written query keeps the input coordinates, or gets a layout" {
     try testing.expect(std.mem.indexOf(u8, w3, "M  V30 1 C 1.500000 0.000000 0.000000") != null);
 }
 
+test "a crossed double bond of a V2000 block stays crossed, as one of a V3000 block" {
+    const v2000 =
+        \\
+        \\  test
+        \\
+        \\  4  3  0  0  0  0  0  0  0  0999 V2000
+        \\   -0.7500    1.2990    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    1.5000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+        \\    2.2500   -1.2990    0.0000 A   0  0  0  0  0  0  0  0  0  0  0  0
+        \\  1  2  1  0
+        \\  2  3  2  3
+        \\  3  4  1  0
+        \\M  END
+        \\
+    ;
+    var qm = try parseQueryMol(testing.allocator, v2000, .{});
+    defer qm.deinit();
+    try testing.expectEqualSlices(bool, &.{ false, true, false }, qm.crossed.?);
+    const again = try write(testing.allocator, &qm.query, .{ .coords = qm.coords, .crossed = qm.crossed });
+    defer testing.allocator.free(again);
+    try testing.expect(std.mem.indexOf(u8, again, "\n  2  3  2  3\n") != null);
+
+    const v3000 = try write(testing.allocator, &qm.query, .{ .v3000 = true, .coords = qm.coords, .crossed = qm.crossed });
+    defer testing.allocator.free(v3000);
+    try testing.expect(std.mem.indexOf(u8, v3000, "M  V30 2 2 2 3 CFG=2\n") != null);
+    var back = try parseQueryMol(testing.allocator, v3000, .{});
+    defer back.deinit();
+    try testing.expectEqualSlices(bool, &.{ false, true, false }, back.crossed.?);
+}
+
 test "ring bond count, substitution and unsaturation" {
     const block =
         \\
