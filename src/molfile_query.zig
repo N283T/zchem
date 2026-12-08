@@ -637,6 +637,17 @@ fn describeAtom(a: Allocator, q: *const Query, e: ExprIdx, atom: *mol_mod.Atom, 
     // match any atom there).
     if (single != null and single.? == 0) ok = false;
     if (count == 0) ok = false;
+    // A value the atom cannot hold (`[#6+200]`, `[70000#6]`) goes into the
+    // SMARTSQ group.
+    if (charge) |v| if (std.math.cast(i8, v) == null) {
+        ok = false;
+    };
+    if (isotope) |v| if (std.math.cast(u16, v) == null) {
+        ok = false;
+    };
+    if (radicals) |v| if (std.math.cast(u8, v) == null) {
+        ok = false;
+    };
     if (ok) {
         info.* = mdl;
         if (single) |z| {
@@ -1187,6 +1198,16 @@ test "aromatic bonds are written in a Kekule form" {
     const plain = try write(testing.allocator, &qm.query, .{ .coords = qm.coords });
     defer testing.allocator.free(plain);
     try testing.expect(std.mem.indexOf(u8, plain, "  2  3  4  0") != null);
+}
+
+test "a charge or isotope too large for an atom is written as SMARTSQ" {
+    for ([_][]const u8{ "[#6+200]", "[#6-200]", "[70000#6]" }) |pattern| {
+        var q = try smarts.parse(testing.allocator, pattern, null);
+        defer q.deinit();
+        const text = try write(testing.allocator, &q, .{});
+        defer testing.allocator.free(text);
+        try testing.expect(std.mem.indexOf(u8, text, "SMARTSQ") != null);
+    }
 }
 
 test "generic-group labels are written as atom symbols" {
