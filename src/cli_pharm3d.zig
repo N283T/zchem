@@ -125,7 +125,9 @@ const Args = struct {
 
     fn float(self: *Args, option: []const u8) Error!f64 {
         const text = try self.value(option);
-        return std.fmt.parseFloat(f64, text) catch self.fail("invalid value '{s}' for {s}", .{ text, option });
+        const v = std.fmt.parseFloat(f64, text) catch return self.fail("invalid value '{s}' for {s}", .{ text, option });
+        if (!std.math.isFinite(v)) return self.fail("invalid value '{s}' for {s}", .{ text, option });
+        return v;
     }
 };
 

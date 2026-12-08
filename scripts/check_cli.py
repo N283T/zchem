@@ -525,6 +525,15 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command), run(zchem, command), 1, "the same file")
         check(" ".join(command) + " writes nothing", not Path("same.out").exists())
 
+    # Float options refuse values that are not finite numbers.
+    for command in (
+        ["rascal-cluster", "--cutoff", "nan"],
+        ["rascal", "--threshold", "nan", "CCO"],
+        ["fraggle", "--tversky-threshold", "inf", "CCO"],
+        ["featmap", "merge", "--tol", "nan"],
+    ):
+        expect(" ".join(command), run(zchem, command, stdin="CCO\n"), 1, "invalid value")
+
 
 if __name__ == "__main__":
     sys.exit(main())
