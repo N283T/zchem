@@ -259,11 +259,29 @@ pub const Lines = struct {
 };
 
 /// Where the `n`-th (1-based) field of a line is, as `start` and `end`
-/// offsets; fields are separated by blanks, the first is the SMILES (with
-/// its CXSMILES block).
+/// offsets: the field `SmilesLine.field` reads. The first is the SMILES
+/// (with its CXSMILES block); on a line with a TAB fields are separated by
+/// TABs (an empty field counts, blanks around a value are not part of
+/// it), otherwise by runs of blanks.
 pub fn fieldSpan(text: []const u8, n: usize) ?struct { start: usize, end: usize } {
     var pos = moleculeEnd(text);
     if (n <= 1) return .{ .start = 0, .end = pos };
+    if (std.mem.indexOfScalar(u8, text, '\t') != null) {
+        var start: usize = 0;
+        var k: usize = 1;
+        while (true) : (k += 1) {
+            const end = std.mem.indexOfScalarPos(u8, text, start, '\t') orelse text.len;
+            if (k == n) {
+                var s = start;
+                var e = end;
+                while (s < e and text[s] == ' ') s += 1;
+                while (e > s and text[e - 1] == ' ') e -= 1;
+                return .{ .start = s, .end = e };
+            }
+            if (end == text.len) return null;
+            start = end + 1;
+        }
+    }
     var k: usize = 2;
     while (true) : (k += 1) {
         while (pos < text.len and (text[pos] == ' ' or text[pos] == '\t')) pos += 1;
@@ -306,6 +324,17 @@ test "fields of a line" {
     try testing.expectEqualStrings("name", b.field(2));
     try testing.expectEqualStrings("3", b.field(3));
     try testing.expectEqualStrings("name\t1.5", l.rest);
+    // `fieldSpan` finds the field `field` reads.
+    for ([_][]const u8{ "CCO\tethyl alcohol\t1.0", "CCC\t\t3", "CCC  name   3", "CCO\ta\t 2.5 \tz" }) |text| {
+        const line = SmilesLine.parse(text);
+        for (1..5) |n| {
+            const span = fieldSpan(text, n) orelse {
+                try testing.expectEqualStrings("", line.field(n));
+                continue;
+            };
+            try testing.expectEqualStrings(line.field(n), text[span.start..span.end]);
+        }
+    }
 }
 
 test "tsvField" {

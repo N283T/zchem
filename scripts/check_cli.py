@@ -508,6 +508,17 @@ def checks(zchem: Path) -> None:
     # pick: a molecule is not picked twice.
     expect("pick --first 1,1", run(zchem, ["pick", "--n", "2", "--first", "1,1", "in.smi"]), 1, "line 1 given twice")
 
+    # dataset dedupe --policy aggregate writes the mean into the column it
+    # read, also after a name with a blank or an empty field.
+    for text, row in (
+        ("CCO\tethyl alcohol\t1.0\nOCC\tethanol\t3.0\n", "CCO\tethyl alcohol\t2"),
+        ("CCO\t\t1.0\nOCC\tx\t3.0\n", "CCO\t\t2"),
+    ):
+        result = run(zchem, ["dataset", "dedupe", "--policy", "aggregate", "--column", "3"], stdin=text)
+        check(
+            f"dataset dedupe --policy aggregate on {text!r}", result.stdout == row + "\n", result.stdout + result.stderr
+        )
+
     # conformers cluster: -o and --matrix may not be one file.
     for matrix in ("same.out", "./same.out"):
         command = ["conformers", "cluster", "in.sdf", "-o", "same.out", "--matrix", matrix]
