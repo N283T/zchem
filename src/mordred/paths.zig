@@ -77,6 +77,14 @@ const Enumerator = struct {
     near: []u32,
     atom_count: []u32,
     scratch_atoms: []u32,
+    /// Per depth: the extension still to try and the one handed down, and
+    /// the line-graph neighbours of a bond. Reused, since the context's
+    /// allocator is an arena that frees nothing until the molecule is done
+    /// (lists made and freed per call grew without bound: hundreds of
+    /// megabytes for one atom with 24 neighbours).
+    rest: []std.ArrayList(u32),
+    next: []std.ArrayList(u32),
+    nbrs: std.ArrayList(u32) = .empty,
 
     fn adjacentBonds(self: *Enumerator, b: u32, out: *std.ArrayList(u32), allocator: Allocator) Error!void {
         out.clearRetainingCapacity();
@@ -149,19 +157,17 @@ const Enumerator = struct {
             self.classify(k);
             return;
         }
-        var nbrs: std.ArrayList(u32) = .empty;
-        defer nbrs.deinit(allocator);
-        var rest: std.ArrayList(u32) = .empty;
-        defer rest.deinit(allocator);
+        const rest = &self.rest[k];
+        const next = &self.next[k];
+        rest.clearRetainingCapacity();
         try rest.appendSlice(allocator, ext);
         while (rest.items.len > 0) {
             const w = rest.pop().?;
             // New extension: the rest plus the exclusive neighbours of w.
-            var next: std.ArrayList(u32) = .empty;
-            defer next.deinit(allocator);
+            next.clearRetainingCapacity();
             try next.appendSlice(allocator, rest.items);
-            try self.adjacentBonds(w, &nbrs, allocator);
-            for (nbrs.items) |u| {
+            try self.adjacentBonds(w, &self.nbrs, allocator);
+            for (self.nbrs.items) |u| {
                 if (u <= root or self.in_sub[u] or self.near[u] > 0) continue;
                 if (std.mem.indexOfScalar(u32, next.items, u) != null) continue;
                 try next.append(allocator, u);
@@ -195,7 +201,11 @@ pub fn chiSums(ctx: *Context, order: usize, props: [2][]const f64) Error!ChiSums
         .near = try allocator.alloc(u32, nb),
         .atom_count = try allocator.alloc(u32, g.n),
         .scratch_atoms = try allocator.alloc(u32, order + 2),
+        .rest = try allocator.alloc(std.ArrayList(u32), order),
+        .next = try allocator.alloc(std.ArrayList(u32), order),
     };
+    @memset(e.rest, .empty);
+    @memset(e.next, .empty);
     @memset(e.in_sub, false);
     @memset(e.near, 0);
     @memset(e.atom_count, 0);
@@ -474,4 +484,22 @@ fn molecularId(ctx: *Context, out: []Value) Error!void {
         out[2 * k] = Value.of(v);
         out[2 * k + 1] = Value.of(v / n);
     }
+}
+
+test "subgraph enumeration memory does not grow with the number of subgraphs" {
+    const gpa = std.testing.allocator;
+    var shared = try ctx_mod.Shared.init(gpa);
+    defer shared.deinit();
+    // An atom with 16 neighbours: C(16, 7) = 11,440 clusters of 7 bonds.
+    var mol = try @import("../root.zig").parseSmiles(gpa, "*(C)(C)(C)(C)(C)(C)(C)(C)(C)(C)(C)(C)(C)(C)(C)(C)", .{});
+    defer mol.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var ctx = try Context.init(arena.allocator(), &shared, &mol);
+    const c = try chiCache(&ctx);
+    const sums = try chiSums(&ctx, 7, c.props);
+    try std.testing.expectEqual(@as(u64, 11_440), sums.count[@backingInt(ChiType.cluster)]);
+    // The lists of the enumeration are reused, not made per subgraph (that
+    // took several megabytes here).
+    try std.testing.expect(arena.queryCapacity() < 256 * 1024);
 }

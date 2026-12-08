@@ -242,6 +242,7 @@ pub fn indexOf(name: []const u8) ?usize {
 test {
     _ = properties;
     _ = @import("mordred/eigen.zig");
+    _ = @import("mordred/paths.zig");
     _ = @import("mordred/surface_area.zig");
     _ = @import("mordred/tests.zig");
 }
