@@ -346,7 +346,7 @@ pub const Command = struct {
                     else => {},
                 };
                 if (!at_end and !(part[i] == '.' and level == 0)) continue;
-                const piece = std.mem.trim(u8, part[from..i], "()");
+                const piece = stripGrouping(part[from..i]);
                 from = i + 1;
                 if (piece.len == 0) continue;
                 const m = try arena.create(Mol);
@@ -370,3 +370,63 @@ pub const Command = struct {
         return 0;
     }
 };
+
+/// A reaction component without the parentheses of a component group
+/// (`(A.B)>>C`): a leading `(` or trailing `)` only while it is unbalanced,
+/// so that a branch at the end of a SMILES (`CC(C)`) stays.
+fn stripGrouping(text: []const u8) []const u8 {
+    var piece = std.mem.trim(u8, text, " ");
+    while (true) {
+        var open: usize = 0;
+        var close: usize = 0;
+        var level: usize = 0;
+        for (piece) |c| switch (c) {
+            '[' => level += 1,
+            ']' => level -|= 1,
+            '(' => if (level == 0) {
+                open += 1;
+            },
+            ')' => if (level == 0) {
+                close += 1;
+            },
+            else => {},
+        };
+        if (open > close and piece.len > 0 and piece[0] == '(') {
+            piece = piece[1..];
+        } else if (close > open and piece.len > 0 and piece[piece.len - 1] == ')') {
+            piece = piece[0 .. piece.len - 1];
+        } else if (open > 0 and open == close and piece[0] == '(' and closingOf(piece) == piece.len - 1) {
+            // `(A)`: the whole piece in one pair (no SMILES starts with a
+            // branch).
+            piece = piece[1 .. piece.len - 1];
+        } else return piece;
+    }
+}
+
+/// The index of the `)` that closes the `(` at `text[0]`.
+fn closingOf(text: []const u8) ?usize {
+    var depth: usize = 0;
+    var level: usize = 0;
+    for (text, 0..) |c, i| switch (c) {
+        '[' => level += 1,
+        ']' => level -|= 1,
+        '(' => if (level == 0) {
+            depth += 1;
+        },
+        ')' => if (level == 0) {
+            depth -|= 1;
+            if (depth == 0) return i;
+        },
+        else => {},
+    };
+    return null;
+}
+
+test "stripGrouping keeps a branch at the end" {
+    try std.testing.expectEqualStrings("CC(C)", stripGrouping("CC(C)"));
+    try std.testing.expectEqualStrings("CC(C)", stripGrouping("(CC(C)"));
+    try std.testing.expectEqualStrings("O", stripGrouping("O)"));
+    try std.testing.expectEqualStrings("CO", stripGrouping("(CO)"));
+    try std.testing.expectEqualStrings("[CH3+]", stripGrouping("([CH3+])"));
+    try std.testing.expectEqualStrings("C(C)C(C)", stripGrouping("C(C)C(C)"));
+}

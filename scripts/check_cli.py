@@ -587,6 +587,10 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command), run(zchem, command), 1, "is an input file")
         check(" ".join(command) + " keeps the reference", Path("in.sdf").read_bytes() == sdf.encode())
 
+    # depict --reaction: a branch at the end of a component is kept.
+    for reaction in ("CC(C)>>CC(C)O", "(CC(C).O)>>CC(C)O", "(CO)>>C=O"):
+        expect(f"depict --reaction {reaction}", run(zchem, ["depict", "--reaction", reaction]), 0)
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],
