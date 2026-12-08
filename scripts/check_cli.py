@@ -528,6 +528,13 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command), run(zchem, command), 1, "the same file")
         check(" ".join(command) + " writes nothing", not Path("same.out").exists())
 
+    # An adduct option that cannot be read is a usage error.
+    for command in (
+        ["isotopes", "--adduct", "[M+Q]+", "C6H6"],
+        ["formula-search", "--adduct", "bogus", "--mass", "78.04"],
+    ):
+        expect(" ".join(command), run(zchem, command), 1, "invalid adduct")
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],

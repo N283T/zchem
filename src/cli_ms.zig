@@ -371,7 +371,7 @@ fn isotopesCommand(ctx: *Ctx) !u8 {
     const a = arena_state.allocator();
     var f = (try resolve(ctx, ctx.stderr, a, text, mode)) orelse return 2;
     if (adduct_text) |at| {
-        var ad = (try parseAdduct(ctx, a, at)) orelse return 2;
+        var ad = (try parseAdduct(ctx, a, at)) orelse return 1;
         f = ad.ionFormula(&f) catch |err| {
             return ctx.fail("adduct {s} does not apply to {s} ({s})", .{ at, text, @errorName(err) });
         };
@@ -539,7 +539,7 @@ fn searchCommand(ctx: *Ctx) !u8 {
     var adduct: ?Adduct = null;
     var target = observed_mass;
     if (adduct_text) |at| {
-        adduct = (try parseAdduct(ctx, a, at)) orelse return 2;
+        adduct = (try parseAdduct(ctx, a, at)) orelse return 1;
         target = adduct.?.neutralMass(observed_mass);
     }
     const elements: []const search.ElementRange = if (elements_text) |t|
