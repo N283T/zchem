@@ -660,3 +660,24 @@ test "sanitize: hydrogens merged, R groups mapped" {
     try testing.expectEqual(@as(usize, 1), rxn.reactants.items[0].atoms.len);
     try testing.expectEqualStrings("C;!H0;!H1", rxn.reactants.items[0].atoms[0].query.?);
 }
+
+test "sanitize: a merged hydrogen that was a cis/trans reference" {
+    // The hydrogen is the reference atom of the double bond on C1: with no
+    // other neighbour the configuration goes, with one (Cl) that neighbour
+    // takes its place and the label inverts.
+    var rxn = try rio.parseSmarts(testing.allocator, "[H]/[C:1]=[C:2]/[F:3].[H]/[C:4]([Cl:5])=[C:6]/[F:7]>>[C:1][C:2][F:3].[C:4]([Cl:5])[C:6][F:7]", null);
+    defer rxn.deinit();
+    try sanitizeRxn(&rxn, .{});
+    for (rxn.reactants.items) |*t| {
+        for (t.mol.bonds.items) |b| {
+            if (b.stereo == .none) continue;
+            for (b.stereo_atoms) |s| try testing.expect(s < t.mol.numAtoms());
+        }
+    }
+    const t0 = &rxn.reactants.items[0];
+    try testing.expectEqual(mol_mod.BondStereo.none, t0.mol.bonds.items[t0.mol.bondBetween(0, 1).?].stereo);
+    const t1 = &rxn.reactants.items[1];
+    const db = t1.mol.bonds.items[t1.mol.bondBetween(0, 2).?];
+    try testing.expectEqual(mol_mod.BondStereo.cis, db.stereo);
+    try testing.expectEqual(@as(AtomIdx, 1), db.stereo_atoms[0]);
+}

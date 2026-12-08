@@ -483,7 +483,35 @@ pub fn subTemplate(a: Allocator, t: *const Template, keep: []const bool) Allocat
         var copy = b;
         copy.begin = new_index[b.begin];
         copy.end = new_index[b.end];
-        if (b.stereo != .none) copy.stereo_atoms = .{ new_index[b.stereo_atoms[0]], new_index[b.stereo_atoms[1]] };
+        if (b.stereo != .none) {
+            // A reference atom that is left out (a merged hydrogen) is
+            // replaced by another kept neighbour of its end, which inverts
+            // the label; with none left the configuration goes.
+            const ends = [2]AtomIdx{ b.begin, b.end };
+            for (0..2) |k| {
+                const s = b.stereo_atoms[k];
+                if (keep[s]) {
+                    copy.stereo_atoms[k] = new_index[s];
+                    continue;
+                }
+                var other: ?AtomIdx = null;
+                for (t.mol.bondsOf(ends[k])) |obi| {
+                    const o = t.mol.bonds.items[obi].other(ends[k]);
+                    if (o != ends[1 - k] and o != s and keep[o]) {
+                        other = o;
+                        break;
+                    }
+                }
+                if (other) |o| {
+                    copy.stereo_atoms[k] = new_index[o];
+                    copy.stereo = if (copy.stereo == .cis) .trans else if (copy.stereo == .trans) .cis else copy.stereo;
+                } else {
+                    copy.stereo = .none;
+                    copy.stereo_atoms = .{ 0, 0 };
+                    break;
+                }
+            }
+        }
         mol.bonds.items[nb] = copy;
         try bonds.append(a, t.bonds[bi]);
     }
