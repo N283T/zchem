@@ -357,8 +357,13 @@ fingerprint and Crippen tables.
   `pg_dump`; keep `mol_to_cxsmiles(m)` in a text column if they matter.
 - Long searches poll the server's interrupt flag, so `statement_timeout`
   and query cancel work inside a substructure match and a signature
-  computation. Other functions (the RDKit fingerprint, Crippen) only end
-  between rows. zchem's own limits on large input apply (see
+  computation. Every other function that works on a stored molecule ends
+  at an interrupt the next time it asks for working memory, which is often
+  enough in practice (the subgraph counts of `mol_mordred` on an atom with
+  a hundred neighbours would otherwise never end): the call is given up as
+  if memory had run out, the interrupt is served, and if that was not a
+  cancel the call is made again. The input functions are not covered.
+  zchem's own limits on large input apply (see
   `docs/rdkit-differences.md`).
 - Sizes are bounded so that recursion cannot exhaust the stack: a pattern
   has at most 4,096 atoms, a SMARTS 32,768 characters, 32 levels of `$(`
