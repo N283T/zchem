@@ -567,6 +567,20 @@ def checks(zchem: Path) -> None:
             command = ["rxn", "convert", option, value]
             expect(" ".join(command), run(zchem, command, stdin="CC>>CO\n"), 1, option + " needs a fraction")
 
+    # featurize --skip-header: rows count from the first line after the
+    # header (failures, rows file, validity mask).
+    Path("fh.smi").write_text("smiles name\nCCO a\nXX b\nCC c\n")
+    result = run(zchem, ["featurize", "--spec", "maccs", "--skip-header", "-o", "fh.npy", "fh.smi"])
+    expect("featurize --skip-header with a bad row", result, 2, "first: line 3")
+    rows = [line.split("\t")[:3] for line in Path("fh.rows.tsv").read_text().splitlines()[1:]]
+    check(
+        "featurize --skip-header rows",
+        rows == [["0", "a", "ok"], ["1", "b", "InvalidSmiles"], ["2", "c", "ok"]],
+        repr(rows),
+    )
+    check("featurize --skip-header failures", '"failures": [1]' in Path("fh.json").read_text())
+    check("featurize --skip-header mask", list(Path("fh.valid.npy").read_bytes()[-3:]) == [1, 0, 1])
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],
