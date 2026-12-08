@@ -161,14 +161,16 @@ pub const Target = struct {
                 .aliphatic_hetero_neighbors = 0,
                 .radical_electrons = a.radical_electrons,
             };
+            // Counts saturate, as `degree` does: lenient reading accepts
+            // atoms with any number of bonds.
             for (bonds) |bi| {
                 const nbr = mol.atoms.items[mol.neighbor(idx, bi)];
-                if (nbr.atomic_num == 1) p.total_h += 1;
+                if (nbr.atomic_num == 1) p.total_h +|= 1;
                 // Deuterium and tritium count as heavy neighbours.
-                if (nbr.atomic_num != 1 or nbr.isotope > 1) p.heavy_degree += 1;
+                if (nbr.atomic_num != 1 or nbr.isotope > 1) p.heavy_degree +|= 1;
                 if (nbr.atomic_num != 6 and nbr.atomic_num != 1) {
-                    p.hetero_neighbors += 1;
-                    if (!nbr.is_aromatic) p.aliphatic_hetero_neighbors += 1;
+                    p.hetero_neighbors +|= 1;
+                    if (!nbr.is_aromatic) p.aliphatic_hetero_neighbors +|= 1;
                 }
             }
         }
@@ -235,7 +237,7 @@ pub const Target = struct {
             p.ring_count = atom_ring_count[i];
             p.ring_bond_count = 0;
             for (mol.bondsOf(@intCast(i))) |bi| {
-                if (bond_in_ring[bi]) p.ring_bond_count += 1;
+                if (bond_in_ring[bi]) p.ring_bond_count +|= 1;
             }
         }
         for (atom_rings) |ring| {
@@ -1007,6 +1009,16 @@ test "a molecule as query compares element, charge and bond order only" {
         .{ "[O-]", 0 },  .{ "[13C]", 0 },
     });
     try expectCounts("*c1ccccc1.[2*]C", .smiles, .{}, &.{ .{ "*", 2 }, .{ "[2*]", 2 }, .{ "[3*]", 1 }, .{ "*C", 2 } });
+}
+
+test "an atom with more than 255 neighbours" {
+    // Lenient reading keeps the over-valent atom; its counts saturate.
+    const text = "[*]" ++ repeat("(C)", 300) ++ "C";
+    var mol = try root.parseSmiles(testing.allocator, text, .{ .lenient = true });
+    defer mol.deinit();
+    var q = try root.parseSmarts(testing.allocator, "[d{255-};x0;z0]", .{});
+    defer q.deinit();
+    try testing.expectEqual(@as(usize, 1), try countMatches(testing.allocator, &mol, &q, .{}));
 }
 
 test "AtomTest classifies atoms by recursive environments" {
