@@ -1033,32 +1033,25 @@ fn tautomerHashV2(allocator: Allocator, mol: *Mol, proto: bool, options: Options
     const n_bonds = mol.numBonds();
     const info = try mol.ringInfo();
 
+    // The tables come from an arena, which also frees them when one of the
+    // allocations fails.
+    var tables = std.heap.ArenaAllocator.init(allocator);
+    defer tables.deinit();
+    const t = tables.allocator();
     var v: V2 = .{
         .mol = mol,
         .n_bonds = n_bonds,
-        .conj = try allocator.alloc(bool, n_bonds),
-        .sp3 = try allocator.alloc(bool, n_atoms),
-        .in_ring = try allocator.alloc(bool, n_atoms),
-        .hs = try allocator.alloc(u32, n_atoms),
-        .unsat = try allocator.alloc(bool, n_atoms),
-        .chiral = try allocator.alloc(bool, n_atoms),
-        .bond_stereo = try allocator.alloc(bool, n_bonds),
-        .bond_flags = try allocator.alloc(bool, n_bonds),
-        .start_bonds = try allocator.alloc(bool, n_bonds),
-        .num_conj_nbrs = try allocator.alloc(u32, n_atoms),
+        .conj = try t.alloc(bool, n_bonds),
+        .sp3 = try t.alloc(bool, n_atoms),
+        .in_ring = try t.alloc(bool, n_atoms),
+        .hs = try t.alloc(u32, n_atoms),
+        .unsat = try t.alloc(bool, n_atoms),
+        .chiral = try t.alloc(bool, n_atoms),
+        .bond_stereo = try t.alloc(bool, n_bonds),
+        .bond_flags = try t.alloc(bool, n_bonds),
+        .start_bonds = try t.alloc(bool, n_bonds),
+        .num_conj_nbrs = try t.alloc(u32, n_atoms),
     };
-    defer {
-        allocator.free(v.conj);
-        allocator.free(v.sp3);
-        allocator.free(v.in_ring);
-        allocator.free(v.hs);
-        allocator.free(v.unsat);
-        allocator.free(v.chiral);
-        allocator.free(v.bond_stereo);
-        allocator.free(v.bond_flags);
-        allocator.free(v.start_bonds);
-        allocator.free(v.num_conj_nbrs);
-    }
     stereo.findConjugatedBonds(mol, v.conj);
     for (mol.atoms.items, 0..) |a, i| {
         const idx: AtomIdx = @intCast(i);
@@ -1437,5 +1430,23 @@ test "atropisomer marks survive the edits of the hashes" {
         errdefer std.debug.print("{s}: {s} / {s}\n", .{ @tagName(func), texts[0], texts[1] });
         try testing.expect(std.mem.indexOf(u8, texts[0], "|w") != null);
         try testing.expect(!std.mem.eql(u8, texts[0], texts[1]));
+    }
+}
+
+test "every hash frees its memory when an allocation fails" {
+    var model = try Model.init(testing.allocator);
+    defer model.deinit();
+    var m = try @import("root.zig").parseSmiles(testing.allocator, "CC(=O)Oc1ccccc1C(=O)O", .{});
+    defer m.deinit();
+    _ = try m.ringInfo();
+    const Run = struct {
+        fn run(allocator: Allocator, model_: *const Model, mol: *const Mol, func: Function) !void {
+            const text = try model_.hash(allocator, mol, func, .{});
+            allocator.free(text);
+        }
+    };
+    for (std.enums.values(Function)) |func| {
+        errdefer std.debug.print("function: {s}\n", .{func.name()});
+        try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{ &model, &m, func });
     }
 }
