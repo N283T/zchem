@@ -25,9 +25,10 @@ pub const usage_text =
     \\SMILES; on a line with a TAB, columns are separated by TABs (an empty
     \\field counts), otherwise by runs of blanks. Output goes to
     \\standard output, or to the file of -o. Lines that cannot be read are
-    \\reported on standard error and left out (exit status 2). Every command
-    \\also takes --threads N (0: one per CPU, the default), --smiles-dialect D
-    \\and -o FILE.
+    \\reported on standard error and left out (exit status 2); sort --column
+    \\and sample --method random do not read the molecules and keep every
+    \\line. Every command also takes --threads N (0: one per CPU, the
+    \\default), --smiles-dialect D and -o FILE.
     \\
     \\dedupe: molecules with the same key are duplicates.
     \\  --key K         smiles (canonical, with stereo; default), nostereo

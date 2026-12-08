@@ -225,7 +225,8 @@ zchem dataset stats FILE.smi
 All of them read the whole file, work on `--threads` threads (default: one
 per CPU), keep the text after the SMILES of each line, write to `-o FILE` or
 standard output, report lines that cannot be read on standard error and end
-with exit status 2 if there were any.
+with exit status 2 if there were any. `sort --column` and `sample --method
+random` do not read the molecules: they keep every line.
 
 **dedupe** keys (`--key`): `smiles` (canonical with stereo), `nostereo`
 (canonical without stereo and without isotopes, RDKit's
