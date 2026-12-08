@@ -472,6 +472,12 @@ def checks(zchem: Path) -> None:
     result = run(zchem, ["dataset", "dedupe", "in.smi"])
     expect("dataset dedupe summary", result, 0, "zchem dataset dedupe:")
 
+    # conformers cluster: -o and --matrix may not be one file.
+    for matrix in ("same.out", "./same.out"):
+        command = ["conformers", "cluster", "in.sdf", "-o", "same.out", "--matrix", matrix]
+        expect(" ".join(command), run(zchem, command), 1, "the same file")
+        check(" ".join(command) + " writes nothing", not Path("same.out").exists())
+
 
 if __name__ == "__main__":
     sys.exit(main())
