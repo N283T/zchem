@@ -550,7 +550,14 @@ def checks(zchem: Path) -> None:
 
     # A missing input: the message, and nothing on standard output (no
     # header).
-    for command in (["rings", "missing.smi"], ["rings", "--pucker", "missing.sdf"]):
+    for command in (
+        ["rings", "missing.smi"],
+        ["rings", "--pucker", "missing.sdf"],
+        ["npscore", "missing.smi"],
+        ["esol", "missing.smi"],
+        ["complexity", "missing.smi"],
+        ["rules", "--all", "missing.smi"],
+    ):
         result = run(zchem, command)
         expect(" ".join(command), result, 1, "missing")
         check(" ".join(command) + " writes no header", result.stdout == "", result.stdout)
