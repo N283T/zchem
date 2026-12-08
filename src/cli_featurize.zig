@@ -285,6 +285,8 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         .chunk = .{ .max_lines = @max(2048, 128 * pool.threadCount()) },
     }, &summary, &context, Context.row) catch |err| switch (err) {
         error.StreamTooLong => return a.fail("line {d} is too long", .{summary.lines + 1}),
+        // Standard output closed by its reader: quiet (status 141).
+        error.WriteFailed => if (to_stdout) return err else return a.fail("{t} after {d} lines", .{ err, summary.lines }),
         else => return a.fail("{t} after {d} lines", .{ err, summary.lines }),
     };
     const rows = summary.lines;

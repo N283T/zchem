@@ -365,6 +365,7 @@ def checks(zchem: Path) -> None:
         ["graph", "distances", "big.smi"],
         ["aromaticity", "--model", "mdl", "big.smi"],
         ["sdf", "from-table", "--smiles-column", "smiles", "big.tsv"],
+        ["featurize", "--spec", "maccs", "--format", "csv", "big.smi"],
     ):
         proc = subprocess.Popen(
             [str(zchem), *command],
