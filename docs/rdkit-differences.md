@@ -3721,6 +3721,12 @@ of the OpenEye CCD set with at most 40 heavy atoms, ETKDG geometries).
   the molecule cannot do (a ring torsion turned by 120 degrees, a
   bonded atom pair pulled 0.6 A) the two minimizers end in different
   states.
+- A torsion constraint over a straight angle (i-j-k or j-k-l collinear, or
+  j and k in one place) has no defined dihedral, and RDKit's gradient
+  (`TorsionConstraint.cpp`) divides 0 by 0 there: NaN, also when the
+  constraint is satisfied. zchem adds no gradient for a satisfied
+  constraint and none from a degenerate side, so the gradient stays
+  finite. For any other geometry the values are the same bits as before.
 - L-BFGS (`forcefield/lbfgs.zig`, `bfgs.Options.method = .lbfgs`) is not in
   RDKit. It is a two-loop recursion with a strong-Wolfe line search and
   reaches a minimum of the same field as the dense BFGS port, but
