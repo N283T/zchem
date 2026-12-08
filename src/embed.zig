@@ -4036,6 +4036,94 @@ test "triangle smoothing tightens and detects contradictions" {
     try testing.expect(!triangleSmooth(&bad, 0.0));
 }
 
+// `formal/ZchemFormal/Graph/TriangleTheorems.lean` proves that one pass over
+// non-negative consistent bounds is a fixpoint in exact arithmetic
+// (`smooth_idempotent`): the lower bounds need no second pass although they
+// are computed from upper bounds that later pivots still lower.
+test "a second smoothing pass changes nothing when the sums are exact" {
+    var prng = std.Random.DefaultPrng.init(20261209);
+    const random = prng.random();
+    var kind: [36]u8 = @splat(0);
+    var accepted: usize = 0;
+    for (0..4000) |round| {
+        const n: usize = 3 + round % 4;
+        var v: [36]f64 = @splat(0);
+        // Small integers: every sum and difference is exact in f64.
+        for (0..n) |i| {
+            for (i + 1..n) |j| {
+                const up = random.intRangeAtMost(u32, 1, 12);
+                v[i * n + j] = @floatFromInt(up);
+                v[j * n + i] = @floatFromInt(random.intRangeAtMost(u32, 0, up));
+            }
+        }
+        var bounds: Bounds = .{ .n = n, .v = v[0 .. n * n], .kind = kind[0 .. n * n] };
+        if (!triangleSmooth(&bounds, 0.0)) continue;
+        accepted += 1;
+        // Closed: triangle inequality above, its inverse below.
+        for (0..n) |i| {
+            for (0..n) |j| {
+                if (i == j) continue;
+                try testing.expect(bounds.lower(i, j).* <= bounds.upper(i, j).*);
+                for (0..n) |k| {
+                    if (k == i or k == j) continue;
+                    try testing.expect(bounds.upper(i, j).* <= bounds.upper(i, k).* + bounds.upper(k, j).*);
+                    try testing.expect(bounds.lower(i, j).* >= bounds.lower(i, k).* - bounds.upper(k, j).*);
+                }
+            }
+        }
+        const once = v;
+        try testing.expect(triangleSmooth(&bounds, 0.0));
+        try testing.expectEqualSlices(f64, once[0 .. n * n], v[0 .. n * n]);
+    }
+    try testing.expect(accepted > 1000);
+}
+
+test "in f64 a second smoothing pass can move a bound by one ulp" {
+    // A chain 0-1-2-3. The first pass reaches the pair (0, 3) through
+    // pivot 2 as (1.523 + 1.741) + 1.671; the second also sees
+    // 1.523 + (1.741 + 1.671) through pivot 1, which rounds one ulp lower.
+    // RDKit's `DoTriangleSmoothing` gives the same bits in both passes.
+    var v = [_]f64{
+        0,     1.523, 1000,  1000,
+        1.513, 0,     1.741, 1000,
+        0,     1.731, 0,     1.671,
+        0,     0,     1.661, 0,
+    };
+    var kind: [16]u8 = @splat(0);
+    var bounds: Bounds = .{ .n = 4, .v = &v, .kind = &kind };
+    try testing.expect(triangleSmooth(&bounds, 0.0));
+    const once = v;
+    try testing.expectEqual(@as(f64, 0x1.3bd70a3d70a3ep+2), bounds.upper(0, 3).*);
+    try testing.expectEqual(@as(f64, 0x1.a1cac083126eap+1), bounds.upper(0, 2).*);
+    try testing.expectEqual(@as(f64, 0x1.b4bc6a7ef9db2p+1), bounds.upper(1, 3).*);
+    try testing.expectEqual(@as(f64, 0x1.a9fbe76c8b440p-3), bounds.lower(0, 2).*);
+    try testing.expectEqual(@as(f64, 0x1.eb851eb851ec0p-5), bounds.lower(1, 3).*);
+    try testing.expect(triangleSmooth(&bounds, 0.0));
+    try testing.expectEqual(@as(f64, 0x1.3bd70a3d70a3dp+2), bounds.upper(0, 3).*);
+    for (once, v, 0..) |a, b, at| {
+        if (at != 3) try testing.expectEqual(a, b);
+    }
+}
+
+test "smoothing does not check a matrix of two points" {
+    // Every check of a pair happens at a pivot that is a third point
+    // (`consistent_of_smooth_some` and `smooth_two` in the Lean files), so
+    // with two points a lower bound above the upper bound goes unnoticed.
+    // RDKit's `DoTriangleSmoothing` returns true here as well.
+    var v = [_]f64{ 0, 1, 5, 0 };
+    var kind: [4]u8 = @splat(0);
+    var two: Bounds = .{ .n = 2, .v = &v, .kind = &kind };
+    try testing.expect(triangleSmooth(&two, 0.0));
+    var w = [_]f64{
+        0, 1, 9,
+        5, 0, 9,
+        0, 0, 0,
+    };
+    var kind3: [9]u8 = @splat(0);
+    var three: Bounds = .{ .n = 3, .v = &w, .kind = &kind3 };
+    try testing.expect(!triangleSmooth(&three, 0.0));
+}
+
 fn distanceOf(coords: []const Coord, i: u32, j: u32) f64 {
     const d = sub3(coords[i], coords[j]);
     return @sqrt(dot3(d, d));
