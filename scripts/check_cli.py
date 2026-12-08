@@ -535,6 +535,12 @@ def checks(zchem: Path) -> None:
     ):
         expect(" ".join(command), run(zchem, command), 1, "invalid adduct")
 
+    # formula-search --pattern: peaks with a positive finite m/z and a
+    # finite intensity that is not negative.
+    for pattern in ("nan:1", "78.05:inf", "78.05:100,79.05:-5", "-78:100"):
+        command = ["formula-search", "--mass", "78.04695", "--pattern", pattern]
+        expect(" ".join(command), run(zchem, command), 1, "invalid --pattern")
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],

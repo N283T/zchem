@@ -459,6 +459,7 @@ fn parsePattern(arena: Allocator, text: []const u8) ![]zchem.isotope_pattern.Pea
         const colon = std.mem.indexOfScalar(u8, tok, ':') orelse return error.InvalidPattern;
         const mz = std.fmt.parseFloat(f64, tok[0..colon]) catch return error.InvalidPattern;
         const intensity = std.fmt.parseFloat(f64, tok[colon + 1 ..]) catch return error.InvalidPattern;
+        if (!std.math.isFinite(mz) or !std.math.isFinite(intensity) or mz <= 0 or intensity < 0) return error.InvalidPattern;
         try out.append(arena, .{ .mz = mz, .intensity = intensity });
     }
     if (out.items.len == 0) return error.InvalidPattern;
