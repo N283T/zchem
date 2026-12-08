@@ -264,6 +264,9 @@ const Cli = struct {
     /// `-o FILE` (commands in `file_output_commands`): standard output is
     /// redirected to FILE once the options are read.
     output_path: ?[]const u8 = null,
+    /// A file an option names that is read after `-o` is created (`embed
+    /// --core`): checked against `output_path` like the positional inputs.
+    option_input: ?[]const u8 = null,
     output: ?struct { file: Io.File, writer: Io.File.Writer } = null,
 
     /// Commands that write records (SD files, SVG documents) and take
@@ -343,6 +346,10 @@ const Cli = struct {
                 return error.Usage;
             }
         }
+        if (self.option_input) |input| if (cli_common.sameFile(io, input, path)) {
+            try cli_common.reportSameFile(self.stderr, self.name, path);
+            return error.Usage;
+        };
         const file = Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             return self.fail("cannot create '{s}': {s}", .{ path, @errorName(err) });
         };
@@ -4074,6 +4081,7 @@ fn embedCommand(cli: *Cli) !u8 {
             handler.exp_torsions = true;
         } else if (std.mem.eql(u8, option, "--core")) {
             core_path = try cli.value("an SD file", option);
+            cli.option_input = core_path;
         } else if (std.mem.eql(u8, option, "--core-smarts")) {
             core_smarts = try cli.value("a SMARTS pattern", option);
         } else if (std.mem.eql(u8, option, "--distance")) {

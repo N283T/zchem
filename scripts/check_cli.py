@@ -581,6 +581,12 @@ def checks(zchem: Path) -> None:
     check("featurize --skip-header failures", '"failures": [1]' in Path("fh.json").read_text())
     check("featurize --skip-header mask", list(Path("fh.valid.npy").read_bytes()[-3:]) == [1, 0, 1])
 
+    # embed --core: the reference may not be the -o file.
+    for core in ("in.sdf", "./in.sdf"):
+        command = ["embed", "--core", core, "-o", "in.sdf", "in.smi"]
+        expect(" ".join(command), run(zchem, command), 1, "is an input file")
+        check(" ".join(command) + " keeps the reference", Path("in.sdf").read_bytes() == sdf.encode())
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],
