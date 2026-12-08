@@ -242,14 +242,14 @@ const Forest = struct {
 /// conjugation flags of the bonds (`stereo.findConjugatedBonds`).
 pub fn find(allocator: Allocator, mol: *const Mol, info: *const RingInfo, conjugated: []const bool) Allocator.Error!Locks {
     const n_atoms = mol.numAtoms();
-    var forest: Forest = .{
-        .parent = try allocator.alloc(AtomIdx, n_atoms),
-        .parity = try allocator.alloc(u1, n_atoms),
-        .bad = try allocator.alloc(bool, n_atoms),
-    };
-    defer allocator.free(forest.parent);
-    defer allocator.free(forest.parity);
-    defer allocator.free(forest.bad);
+    // One at a time: each is freed when a later one cannot be had.
+    const forest_parent = try allocator.alloc(AtomIdx, n_atoms);
+    defer allocator.free(forest_parent);
+    const forest_parity = try allocator.alloc(u1, n_atoms);
+    defer allocator.free(forest_parity);
+    const forest_bad = try allocator.alloc(bool, n_atoms);
+    defer allocator.free(forest_bad);
+    var forest: Forest = .{ .parent = forest_parent, .parity = forest_parity, .bad = forest_bad };
     for (forest.parent, 0..) |*p, i| p.* = @intCast(i);
     @memset(forest.parity, 0);
     @memset(forest.bad, false);
@@ -309,15 +309,17 @@ pub fn find(allocator: Allocator, mol: *const Mol, info: *const RingInfo, conjug
     try lockEars(allocator, mol, conjugated, info, usable, &forest, linked);
 
     // Components with two or more atoms, in atom order.
+    const component = try allocator.alloc(u32, n_atoms);
+    errdefer allocator.free(component);
+    const offset = try allocator.alloc(u1, n_atoms);
+    errdefer allocator.free(offset);
     var out: Locks = .{
         .allocator = allocator,
-        .component = try allocator.alloc(u32, n_atoms),
-        .offset = try allocator.alloc(u1, n_atoms),
+        .component = component,
+        .offset = offset,
         .members = &.{},
         .sound = &.{},
     };
-    errdefer allocator.free(out.component);
-    errdefer allocator.free(out.offset);
     @memset(out.component, none);
     @memset(out.offset, 0);
     const root_component = try allocator.alloc(u32, n_atoms);
@@ -573,4 +575,19 @@ test "bicycle sizes that lock" {
     try testing.expect(locks(.{ 1, 3, 3 })); // bicyclo[2.2.0]hexane
     try testing.expect(!locks(.{ 1, 3, 4 })); // bicyclo[3.2.0]heptane
     try testing.expect(!locks(.{ 1, 4, 4 })); // bicyclo[3.3.0]octane
+}
+
+fn findOrOutOfMemory(allocator: Allocator, mol: *const Mol, info: *const RingInfo, conjugated: []const bool) !void {
+    var found = try find(allocator, mol, info, conjugated);
+    found.deinit();
+}
+
+test "running out of memory leaves nothing behind" {
+    var mol = try @import("root.zig").parseSmiles(testing.allocator, "C[C@]12CC[C@](C)(CC1)C2", .{ .sanitize = false });
+    defer mol.deinit();
+    const info = try mol.ringInfo();
+    const conjugated = try testing.allocator.alloc(bool, mol.numBonds());
+    defer testing.allocator.free(conjugated);
+    @memset(conjugated, false);
+    try testing.checkAllAllocationFailures(testing.allocator, findOrOutOfMemory, .{ &mol, info, conjugated });
 }
