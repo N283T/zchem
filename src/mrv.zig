@@ -1702,6 +1702,14 @@ test "values out of range are errors, a bad molecule can be skipped" {
     ;
     try testing.expectError(error.BadFormat, parse(testing.allocator, multiple ++ "</cml>", .{ .diagnostic = &diag }));
     try testing.expectEqualStrings("MultipleSgroup expands the molecule to more than 10000 atoms", diag.message);
+    // Audit: an index past the end. The superatom without atoms takes the
+    // only atom of the molecule, which the multiple group then looks for.
+    try testing.expectError(error.BadFormat, parse(testing.allocator,
+        \\<cml><MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="R" sgroupRef="sg1" x2="0" y2="0"/></atomArray><bondArray/>
+        \\<molecule molID="m2" id="sg1" role="SuperatomSgroup" title="X"><atomArray/><bondArray/></molecule>
+        \\<molecule molID="m3" id="sg2" role="MultipleSgroup" title="2" atomRefs="a1"/></molecule></MChemicalStruct></MDocument></cml>
+    , .{ .diagnostic = &diag }));
+    try testing.expectEqualStrings("MultipleSgroup in a molecule without atoms", diag.message);
     // With `keep_failures` the next document is read.
     var doc = try parse(testing.allocator, multiple ++
         \\<MDocument><MChemicalStruct><molecule molID="m1"><atomArray><atom id="a1" elementType="N"/></atomArray></molecule></MChemicalStruct></MDocument></cml>
