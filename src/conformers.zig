@@ -787,7 +787,9 @@ pub fn rotorSearchFrom(allocator: Allocator, mol: *const Mol, options: RotorSear
     }
 
     var work = try mol.clone(allocator);
-    errdefer work.deinit();
+    // Until the set below takes it over.
+    var work_owned = true;
+    errdefer if (work_owned) work.deinit();
     const start = try allocator.dupe(Coord, work.coords orelse return error.NoCoordinates);
     defer allocator.free(start);
     var field = try Field.init(allocator, &work, options.force_field);
@@ -839,6 +841,7 @@ pub fn rotorSearchFrom(allocator: Allocator, mol: *const Mol, options: RotorSear
     }
 
     var set: ConformerSet = .{ .allocator = allocator, .mol = work, .conformers = try found.toOwnedSlice(allocator) };
+    work_owned = false;
     errdefer set.deinit();
     set.mol.clearCoords();
     sortByEnergy(&set);
@@ -1061,6 +1064,24 @@ test "a torsion scan reaches its angles and a rotor search finds minima" {
     // by RMSD only with symmetry that does not include reflection).
     try testing.expect(set.conformers.len >= 2);
     try testing.expect(set.conformers[0].energy.? <= set.conformers[set.conformers.len - 1].energy.?);
+}
+
+test "a rotor search that runs out of memory frees everything once" {
+    const gpa = testing.allocator;
+    var m = try root.parseSmiles(gpa, "CCCC", .{});
+    defer m.deinit();
+    var conf = try embed.embed(gpa, &m, .{ .force_field = .mmff94 });
+    defer conf.deinit();
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(gpa, .{ .fail_index = fail_index });
+        var set = rotorSearchFrom(failing.allocator(), &conf, .{ .prune_rms = 0.2, .energy_window = 10.0 }) catch |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        set.deinit();
+        break;
+    }
 }
 
 test "L-BFGS and BFGS reach the same energy through a force field" {
