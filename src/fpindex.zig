@@ -1672,6 +1672,222 @@ test "searchMany in blocks equals search" {
     }
 }
 
+/// An index over made-up fingerprints, without a file: the tables a
+/// search reads.
+const SyntheticIndex = struct {
+    bins: []u64,
+    fps: []u64,
+    lines: []u64,
+    index: Index,
+
+    const no_offsets = [_]u64{0};
+
+    /// `fps` holds `count * words` words in input order; sorted here by
+    /// popcount, stably.
+    fn init(gpa: Allocator, n_bits: u32, fps: []const u64) !SyntheticIndex {
+        const words = fingerprint.wordCount(n_bits);
+        const count = fps.len / words;
+        const bins = try gpa.alloc(u64, @as(usize, n_bits) + 2);
+        errdefer gpa.free(bins);
+        @memset(bins, 0);
+        for (0..count) |i| bins[fingerprint.popCount(fps[i * words ..][0..words]) + 1] += 1;
+        for (1..bins.len) |b| bins[b] += bins[b - 1];
+        const sorted = try gpa.alloc(u64, fps.len);
+        errdefer gpa.free(sorted);
+        const lines = try gpa.alloc(u64, count);
+        errdefer gpa.free(lines);
+        const next = try gpa.dupe(u64, bins[0 .. bins.len - 1]);
+        defer gpa.free(next);
+        for (0..count) |i| {
+            const fp = fps[i * words ..][0..words];
+            const at: usize = @intCast(next[fingerprint.popCount(fp)]);
+            next[fingerprint.popCount(fp)] += 1;
+            @memcpy(sorted[at * words ..][0..words], fp);
+            lines[at] = i + 1;
+        }
+        const spec: Spec = .{ .n_bits = n_bits };
+        return .{
+            .bins = bins,
+            .fps = sorted,
+            .lines = lines,
+            .index = .{
+                .header = .{
+                    .kind = @backingInt(spec.kind),
+                    .radius = spec.radius,
+                    .flags = 0,
+                    .n_bits = n_bits,
+                    .words = @intCast(words),
+                    .count = count,
+                    .file_size = 0,
+                    .bins_offset = 0,
+                    .fingerprints_offset = 0,
+                    .lines_offset = 0,
+                    .ids_offset = 0,
+                    .smiles_offset = 0,
+                },
+                .spec = spec,
+                .count = count,
+                .words = words,
+                .bins = bins,
+                .fingerprints = sorted,
+                .lines = lines,
+                .ids = .{ .offsets = &no_offsets, .blob = "" },
+                .smiles = null,
+                .smiles_dialect = .opensmiles,
+            },
+        };
+    }
+
+    fn deinit(self: *SyntheticIndex, gpa: Allocator) void {
+        gpa.free(self.bins);
+        gpa.free(self.fps);
+        gpa.free(self.lines);
+    }
+};
+
+/// Random fingerprints in families: a few sparse centres, and around each
+/// copies with some bits changed, bits dropped or bits added, exact copies
+/// among them, so that scores spread from 0 to 1 with ties, and popcounts
+/// on both sides of every query's.
+fn randomFingerprints(gpa: Allocator, random: std.Random, n_bits: u32, count: usize) ![]u64 {
+    const words = fingerprint.wordCount(n_bits);
+    const fps = try gpa.alloc(u64, count * words);
+    @memset(fps, 0);
+    const centres = 6;
+    for (0..count) |i| {
+        const fp = fps[i * words ..][0..words];
+        if (i < centres) {
+            // 1 to 8 per cent of the bits, the last centre empty.
+            const set = if (i == centres - 1) 0 else n_bits * (1 + random.uintLessThan(u32, 8)) / 100;
+            for (0..set) |_| setBit(fp, random.uintLessThan(u32, n_bits));
+            continue;
+        }
+        @memcpy(fp, fps[random.uintLessThan(usize, centres) * words ..][0..words]);
+        const changes = switch (random.uintLessThan(u32, 4)) {
+            0 => 0,
+            1 => random.uintLessThan(u32, 4),
+            2 => random.uintLessThan(u32, 40),
+            else => random.uintLessThan(u32, n_bits / 8),
+        };
+        const kind = random.uintLessThan(u32, 3);
+        for (0..changes) |_| {
+            const bit = random.uintLessThan(u32, n_bits);
+            switch (kind) {
+                0 => fp[bit / 64] ^= @as(u64, 1) << @intCast(bit % 64),
+                1 => fp[bit / 64] &= ~(@as(u64, 1) << @intCast(bit % 64)),
+                else => setBit(fp, bit),
+            }
+        }
+    }
+    return fps;
+}
+
+fn setBit(fp: []u64, bit: u32) void {
+    fp[bit / 64] |= @as(u64, 1) << @intCast(bit % 64);
+}
+
+test "random fingerprints: every search equals brute force" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(0x5eed);
+    const random = prng.random();
+    var pool = try parallel.Pool.init(gpa, testing.io, 3);
+    defer pool.deinit();
+    const metrics = [_]Metric{
+        .tanimoto,
+        .dice,
+        .{ .tversky = .{ .alpha = 0.9, .beta = 0.1 } },
+        .{ .tversky = .{ .alpha = 0.2, .beta = 1 } },
+        .{ .tversky = .{ .alpha = 0, .beta = 0 } },
+        .{ .tversky = .{ .alpha = 1, .beta = 0 } },
+    };
+    // 16, 32 and 64 words (the early exit), 8 and 6 words (without). The
+    // large one is cut into pieces by `searchParallel`.
+    const sizes = [_]struct { n_bits: u32, count: usize }{
+        .{ .n_bits = 1024, .count = 700 },
+        .{ .n_bits = 2048, .count = 5000 },
+        .{ .n_bits = 4096, .count = 500 },
+        .{ .n_bits = 512, .count = 400 },
+        .{ .n_bits = 333, .count = 400 },
+    };
+    for (sizes) |size| {
+        const fps = try randomFingerprints(gpa, random, size.n_bits, size.count);
+        defer gpa.free(fps);
+        var synthetic: SyntheticIndex = try .init(gpa, size.n_bits, fps);
+        defer synthetic.deinit(gpa);
+        const index = &synthetic.index;
+        try index.verify();
+        const words = index.words;
+
+        // Queries: entries, entries with a few bits changed, and others.
+        const n_queries = 20;
+        const query_words = try randomFingerprints(gpa, random, size.n_bits, n_queries);
+        defer gpa.free(query_words);
+        var queries: [n_queries][]const u64 = undefined;
+        for (&queries, 0..) |*q, i| {
+            const own = query_words[i * words ..][0..words];
+            if (i % 2 == 0) {
+                @memcpy(own, index.fingerprintAt(random.uintLessThan(usize, index.count)));
+                if (i % 4 == 0) for (0..3) |_| setBit(own, random.uintLessThan(u32, size.n_bits));
+            }
+            q.* = own;
+        }
+        var many: [n_queries]parallel.Result([]Hit) = undefined;
+        for (metrics) |metric| {
+            for ([_]f64{ 0, 0.25, 0.6, 0.9, 1 }) |threshold| {
+                for ([_]?usize{ null, 1, 7, 60 }) |k| {
+                    const options: SearchOptions = .{ .metric = metric, .threshold = threshold, .k = k };
+                    searchMany(index, &pool, &queries, options, &many);
+                    defer pool.reset();
+                    for (queries, many) |query, r| {
+                        const expected = try bruteForce(gpa, index, query, options);
+                        defer gpa.free(expected);
+                        const got = try search(index, gpa, query, options);
+                        defer gpa.free(got);
+                        try testing.expectEqualSlices(Hit, expected, got);
+                        try testing.expectEqualSlices(Hit, expected, r.ok);
+                        const parallel_got = try searchParallel(index, &pool, gpa, query, options);
+                        defer gpa.free(parallel_got);
+                        try testing.expectEqualSlices(Hit, expected, parallel_got);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "Metric.bound needs Tversky weights between 0 and 1" {
+    // Within the range the command line accepts, no score exceeds the
+    // bound of its bin by more than the slack (`formal/`: `tversky_le_bound`
+    // and the error analysis in `Rounding.lean`).
+    var prng: std.Random.DefaultPrng = .init(11);
+    const random = prng.random();
+    for (0..20000) |_| {
+        const edge = [_]f64{ 0, 1, 0.5, 1e-300, 1 - 1e-16 };
+        const alpha = if (random.boolean()) random.float(f64) else edge[random.uintLessThan(usize, edge.len)];
+        const beta = if (random.boolean()) random.float(f64) else edge[random.uintLessThan(usize, edge.len)];
+        const metric: Metric = .{ .tversky = .{ .alpha = alpha, .beta = beta } };
+        const a = 1 + random.uintLessThan(u32, Spec.max_bits);
+        const b = if (random.boolean()) a else 1 + random.uintLessThan(u32, Spec.max_bits);
+        const m = @min(a, b);
+        const bound = metric.bound(a, b);
+        for ([_]u32{ 0, 1, m / 2, m - 1, random.uintLessThan(u32, m + 1) }) |c| {
+            try testing.expect(metric.score(a, b, c) <= bound + 1e-14);
+        }
+    }
+    // Outside it the bound is none. A negative weight, in exact arithmetic:
+    // 3 common bits score 3/2, all 4 score 1.
+    const negative: Metric = .{ .tversky = .{ .alpha = -1, .beta = 0 } };
+    try testing.expectEqual(@as(f64, 1), negative.bound(4, 4));
+    try testing.expectEqual(@as(f64, 1.5), negative.score(4, 4, 3));
+    // Weights near 2^53, by rounding: the denominator of two identical
+    // fingerprints of 37 bits, which is 37, comes out negative, so the
+    // bound of the bin is below 0 and below the score of every other
+    // target in it.
+    const huge: Metric = .{ .tversky = .{ .alpha = 7841785394810251, .beta = 41052.53654717852 } };
+    try testing.expect(huge.bound(37, 37) < 0);
+    try testing.expect(huge.score(37, 37, 36) > 0);
+}
+
 test "scores are RDKit's formulas" {
     // Tanimoto of identical fingerprints is 1; of empty ones 0, as RDKit.
     try testing.expectEqual(@as(f64, 1), Metric.score(.tanimoto, 5, 5, 5));
