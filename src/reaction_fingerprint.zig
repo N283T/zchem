@@ -244,6 +244,7 @@ fn setBit(words: []u64, bit: usize) void {
 /// RDKit's `CreateDifferenceFingerprintForReaction`: the counts of the
 /// products minus those of the reactants (both times `non_agent_weight`),
 /// plus the agents' counts times `agent_weight` when `include_agents`.
+/// Values beyond the range of i64 saturate.
 pub fn differenceFingerprint(gpa: Allocator, rxn: *const ChemicalReaction, params: Params) Error!SparseVector {
     switch (params.fp_type) {
         .atom_pair, .topological_torsion, .morgan => {},
@@ -264,9 +265,11 @@ pub fn differenceFingerprint(gpa: Allocator, rxn: *const ChemicalReaction, param
     for (0..size) |i| {
         var v: i64 = undefined;
         if (params.include_agents) {
-            v = params.non_agent_weight * sums[1][i] - params.non_agent_weight * sums[0][i] + params.agent_weight * sums[2][i];
+            // Saturating: weights are the caller's numbers, and any i64
+            // must give a vector rather than an overflow.
+            v = (params.non_agent_weight *| sums[1][i]) -| (params.non_agent_weight *| sums[0][i]) +| (params.agent_weight *| sums[2][i]);
         } else {
-            v = sums[1][i] - sums[0][i];
+            v = sums[1][i] -| sums[0][i];
         }
         if (v != 0) try out.append(gpa, .{ .index = @intCast(i), .value = v });
     }
@@ -390,6 +393,18 @@ test "difference fingerprint: a reaction that changes nothing is empty" {
     var fp2 = try differenceFingerprint(testing.allocator, &rxn2, default_difference);
     defer fp2.deinit();
     try testing.expect(fp2.items.len > 0);
+}
+
+test "difference fingerprint: huge weights saturate" {
+    var rxn = try rio.parseSmiles(testing.allocator, "CCCC>>CCCCCCCCCC", null);
+    defer rxn.deinit();
+    var p = default_difference;
+    p.non_agent_weight = std.math.maxInt(i64) / 2;
+    var fp = try differenceFingerprint(testing.allocator, &rxn, p);
+    defer fp.deinit();
+    var saturated = false;
+    for (fp.items) |e| saturated = saturated or e.value == std.math.maxInt(i64);
+    try testing.expect(saturated);
 }
 
 test "structural fingerprint has bits in each part" {
