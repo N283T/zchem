@@ -605,6 +605,17 @@ def checks(zchem: Path) -> None:
     for reaction in ("CC(C)>>CC(C)O", "(CC(C).O)>>CC(C)O", "(CO)>>C=O"):
         expect(f"depict --reaction {reaction}", run(zchem, ["depict", "--reaction", reaction]), 0)
 
+    # match --query-mol: a line that cannot be read gives status 2, as
+    # plain match.
+    Path("q.mol").write_text(
+        "\n  zchem\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n"
+        "    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\nM  END\n"
+    )
+    for command in (["match", "--query-mol", "q.mol"], ["match", "[#8]"]):
+        result = run(zchem, command, stdin="C1CC bad\nCCO ok\n")
+        expect(" ".join(command) + " with a bad line", result, 2, "line 1")
+        check(" ".join(command) + " output", result.stdout == "CCO ok\n", result.stdout)
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],

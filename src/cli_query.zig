@@ -286,9 +286,8 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
     }
 
     const handler: QueryMatch = .{ .query = &qm.query, .options = options, .count = count, .show_matches = show_matches, .generic = generic, .groups = groups, .keep_hs = keep_hs };
-    const code = try @import("cli_lines.zig").forEachLine(init, stdout, stderr, .{ .name = "match", .path = input, .split = .blank, .threads = threads }, &handler);
-    // A line that cannot be read makes the exit status 1 here.
-    return if (code == 2) 1 else code;
+    // 2 when a line cannot be read, as plain `zchem match`.
+    return @import("cli_lines.zig").forEachLine(init, stdout, stderr, .{ .name = "match", .path = input, .split = .blank, .threads = threads }, &handler);
 }
 
 const QueryMatch = struct {
