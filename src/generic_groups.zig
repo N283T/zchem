@@ -196,6 +196,7 @@ pub fn prepareQuery(query: *Query, groups: []const ?Group) Allocator.Error!void 
     }
     query.atom_exprs = exprs;
     query.pattern.atoms = atoms;
+    query.refreshElementScreen();
 }
 
 fn isPlainDummy(expr: AtomExpr) bool {

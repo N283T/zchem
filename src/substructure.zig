@@ -111,6 +111,8 @@ pub const Target = struct {
     /// `ring_sizes[ring_offsets[i]..ring_offsets[i + 1]]`.
     ring_offsets: []u32,
     ring_sizes: []u32,
+    /// The atomic numbers that occur, for `Query.element_screen`.
+    elements: query_mod.ElementMask,
     /// RDKit's hybridization numbering shifted to SMARTS `^n` (-1 when
     /// unspecified); computed on first use.
     hybridization: ?[]i8 = null,
@@ -136,8 +138,10 @@ pub const Target = struct {
         const n = mol.numAtoms();
         const props = try allocator.alloc(AtomProps, n);
         errdefer allocator.free(props);
+        var elements: query_mod.ElementMask = @splat(0);
 
         for (mol.atoms.items, props, 0..) |a, *p, i| {
+            elements[a.atomic_num / 64] |= @as(u64, 1) << @intCast(a.atomic_num % 64);
             const idx: AtomIdx = @intCast(i);
             const bonds = mol.bondsOf(idx);
             const implicit_h = a.totalHs();
@@ -181,6 +185,7 @@ pub const Target = struct {
             .bond_ring_count = &.{},
             .ring_offsets = &.{},
             .ring_sizes = &.{},
+            .elements = elements,
         };
     }
 
@@ -362,6 +367,7 @@ pub const Target = struct {
     fn run(self: *Target, query: *const Query, options: Options, sink: *Sink) Allocator.Error!void {
         const n_query = query.numAtoms();
         if (n_query == 0 or n_query > self.mol.numAtoms() or options.max_matches == 0) return;
+        if (!query.element_screen.passes(self.elements)) return;
         if (query.uses_hybridization) try self.ensureHybridization();
         if (query.uses_rings) try self.ensureRings();
 
@@ -781,6 +787,27 @@ fn expectCounts(smiles: []const u8, kind: QueryKind, options: Options, cases: []
             return err;
         };
     }
+}
+
+test "element screen" {
+    const cases = [_]struct { []const u8, u8 }{
+        .{ "CS(=O)(=O)N", 4 },   .{ "*~*", 0 },             .{ "[C,N]O", 2 },
+        .{ "[!#6]C", 1 },        .{ "[$(S=O)]", 1 },        .{ "[#6;R]", 1 },
+        .{ "[$(S=O),$(P=O)]", 1 }, .{ "[C&!$(C=O)]Cl", 2 }, .{ "cccc", 1 },
+    };
+    for (cases) |case| {
+        var q = try root.parseSmarts(testing.allocator, case[0], .{});
+        defer q.deinit();
+        try testing.expectEqual(case[1], q.element_screen.len);
+    }
+    // A target without one of the elements is ruled out, others are searched.
+    try expectCounts("CC(=O)Nc1ccccc1", .smarts, .{}, &.{
+        .{ "CS(=O)(=O)N", 0 }, .{ "[$(S=O),$(P=O)]", 0 }, .{ "[C,S]=O", 1 },
+        .{ "[!#6]C", 2 },      .{ "[#1]", 0 },            .{ "[C&!$(C=O)]N", 0 },
+    });
+    try expectCounts("CS(=O)(=O)N", .smarts, .{}, &.{ .{ "CS(=O)(=O)N", 1 }, .{ "[$(S=O),$(P=O)]", 1 } });
+    // A molecule used as a pattern: its dummy atoms accept anything.
+    try expectCounts("CC(=O)Nc1ccccc1", .smiles, .{}, &.{ .{ "*C(=O)N", 1 }, .{ "CS", 0 } });
 }
 
 test "elements, aromaticity and bond orders" {

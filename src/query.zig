@@ -213,6 +213,15 @@ pub const Query = struct {
     /// (`R`, `r`, `x`, `k`, `@`). A query that does not can be matched
     /// without ring perception; see `substructure.Target.initWithoutRings`.
     uses_rings: bool = true,
+    /// Element sets a target must have an atom of to match at all; see
+    /// `ElementScreen`. Code that changes atom tests of a finished query
+    /// calls `refreshElementScreen`.
+    element_screen: ElementScreen = .{},
+
+    /// Recomputes `element_screen` after the atom tests changed.
+    pub fn refreshElementScreen(self: *Query) void {
+        self.element_screen = .of(self.pattern.atoms, self.recursive, self.atom_exprs);
+    }
 
     pub fn deinit(self: *Query) void {
         const child = self.arena.child_allocator;
@@ -283,9 +292,78 @@ pub const Builder = struct {
             .atom_exprs = self.atom_exprs.items,
             .bond_exprs = self.bond_exprs.items,
             .uses_rings = usesRings(self.atom_exprs.items, self.bond_exprs.items),
+            .element_screen = .of(pattern.atoms, self.recursive.items, self.atom_exprs.items),
         };
     }
 };
+
+/// One bit per atomic number.
+pub const ElementMask = [4]u64;
+
+const all_elements: ElementMask = @splat(std.math.maxInt(u64));
+
+/// A cheap test that rules a target out before any search: every atom of
+/// the top-level pattern has to be mapped to a target atom, so for each of
+/// them the target needs at least one atom of an element the atom's test
+/// can accept. A query for a sulfonamide is never searched for in a
+/// molecule without sulfur. Only the distinct sets that leave some element
+/// out are kept, and only the first few of them: the screen may let a
+/// target through that cannot match, never the other way round.
+pub const ElementScreen = struct {
+    masks: [max_masks]ElementMask = undefined,
+    len: u8 = 0,
+
+    const max_masks = 6;
+
+    pub fn of(atoms: []const QueryAtom, recursive: []const Pattern, atom_exprs: []const AtomExpr) ElementScreen {
+        var self: ElementScreen = .{};
+        next_atom: for (atoms) |qa| {
+            if (self.len == max_masks) break;
+            const mask = possibleElements(recursive, atom_exprs, qa.expr);
+            if (std.mem.eql(u64, &mask, &all_elements)) continue;
+            for (self.masks[0..self.len]) |seen| {
+                if (std.mem.eql(u64, &mask, &seen)) continue :next_atom;
+            }
+            self.masks[self.len] = mask;
+            self.len += 1;
+        }
+        return self;
+    }
+
+    /// False when no mapping onto a target with the elements `present`
+    /// can exist.
+    pub fn passes(self: *const ElementScreen, present: ElementMask) bool {
+        for (self.masks[0..self.len]) |m| {
+            if ((m[0] & present[0]) | (m[1] & present[1]) | (m[2] & present[2]) | (m[3] & present[3]) == 0) return false;
+        }
+        return true;
+    }
+};
+
+/// Atomic numbers the atom expression can accept, erring on the side of
+/// accepting.
+fn possibleElements(recursive: []const Pattern, atom_exprs: []const AtomExpr, expr: ExprIdx) ElementMask {
+    switch (atom_exprs[expr]) {
+        .element, .aliphatic_element, .aromatic_element => |z| {
+            var mask: ElementMask = @splat(0);
+            mask[z / 64] |= @as(u64, 1) << @intCast(z % 64);
+            return mask;
+        },
+        // An environment is anchored at its atom 0.
+        .recursive => |r| return possibleElements(recursive, atom_exprs, recursive[r].atoms[0].expr),
+        .both => |c| {
+            var mask = possibleElements(recursive, atom_exprs, c[0]);
+            for (&mask, possibleElements(recursive, atom_exprs, c[1])) |*m, o| m.* &= o;
+            return mask;
+        },
+        .either => |c| {
+            var mask = possibleElements(recursive, atom_exprs, c[0]);
+            for (&mask, possibleElements(recursive, atom_exprs, c[1])) |*m, o| m.* |= o;
+            return mask;
+        },
+        else => return all_elements,
+    }
+}
 
 fn usesRings(atom_exprs: []const AtomExpr, bond_exprs: []const BondExpr) bool {
     for (atom_exprs) |expr| {
