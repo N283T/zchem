@@ -791,8 +791,8 @@ fn expectCounts(smiles: []const u8, kind: QueryKind, options: Options, cases: []
 
 test "element screen" {
     const cases = [_]struct { []const u8, u8 }{
-        .{ "CS(=O)(=O)N", 4 },   .{ "*~*", 0 },             .{ "[C,N]O", 2 },
-        .{ "[!#6]C", 1 },        .{ "[$(S=O)]", 1 },        .{ "[#6;R]", 1 },
+        .{ "CS(=O)(=O)N", 4 },     .{ "*~*", 0 },           .{ "[C,N]O", 2 },
+        .{ "[!#6]C", 1 },          .{ "[$(S=O)]", 1 },      .{ "[#6;R]", 1 },
         .{ "[$(S=O),$(P=O)]", 1 }, .{ "[C&!$(C=O)]Cl", 2 }, .{ "cccc", 1 },
     };
     for (cases) |case| {
