@@ -630,6 +630,13 @@ def checks(zchem: Path) -> None:
 
     expect("sasa --points 0", run(zchem, ["sasa", "--points", "0", "in.sdf"]), 1, "--points")
 
+    # deepsmiles --decode reads the decoded SMILES in the dialect given.
+    raw = run(zchem, ["deepsmiles", "--raw"], stdin="C[S@+]1CCCC1C\n").stdout
+    for dialect in ("opensmiles", "rdkit"):
+        decoded = run(zchem, ["deepsmiles", "--decode", "--smiles-dialect", dialect], stdin=raw).stdout
+        expected = run(zchem, ["canon", "--smiles-dialect", dialect], stdin="C[S@+]1CCCC1C\n").stdout
+        check(f"deepsmiles --decode --smiles-dialect {dialect}", decoded == expected, decoded + expected)
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],

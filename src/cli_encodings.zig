@@ -293,7 +293,7 @@ const DeepSmiles = struct {
                 try out.print("{s}{s}\n", .{ smiles, rest });
                 return true;
             }
-            var m = (try parse(log, allocator, number, smiles, .opensmiles)) orelse {
+            var m = (try parse(log, allocator, number, smiles, self.dialect)) orelse {
                 try out.print("{s}\n", .{rest});
                 return false;
             };
