@@ -12,6 +12,7 @@ const Allocator = std.mem.Allocator;
 const mol_mod = @import("mol.zig");
 const valence = @import("valence.zig");
 const coord_stereo = @import("coord_stereo.zig");
+const allene = @import("allene.zig");
 const element = @import("element.zig");
 const hydrogens = @import("hydrogens.zig");
 const sanitize_mod = @import("sanitize.zig");
@@ -175,11 +176,24 @@ fn knowsNeighbors(m: *const Mol, known: []const bool, atom: AtomIdx) bool {
 /// and then the coordinates themselves.
 fn dropStereoAtUnknownPositions(m: *Mol, known: []const bool) void {
     for (m.atoms.items, 0..) |*a, i| {
-        if (a.chiral_tag != .none and !knowsNeighbors(m, known, @intCast(i))) a.chiral_tag = .none;
+        const atom: AtomIdx = @intCast(i);
+        if (!knowsNeighbors(m, known, atom)) {
+            a.chiral_tag = .none;
+            a.nontet = .none;
+        } else if (a.chiral_tag != .none) {
+            // The mark of an allene centre is read from the substituents
+            // of its terminals.
+            if (allene.find(m, atom)) |axis| {
+                if (!knowsNeighbors(m, known, axis.ends[0]) or !knowsNeighbors(m, known, axis.ends[1])) a.chiral_tag = .none;
+            }
+        }
     }
     for (m.bonds.items) |*b| {
-        if (b.stereo == .none) continue;
-        if (!knowsNeighbors(m, known, b.begin) or !knowsNeighbors(m, known, b.end)) b.stereo = .none;
+        if (b.stereo == .none and b.atrop == .none) continue;
+        if (!knowsNeighbors(m, known, b.begin) or !knowsNeighbors(m, known, b.end)) {
+            b.stereo = .none;
+            b.atrop = .none;
+        }
     }
     m.clearCoords();
 }
@@ -411,4 +425,30 @@ test "rows of the atoms that remain" {
     defer m.deinit();
     defer testing.allocator.free(rows);
     try testing.expectEqualSlices(AtomIdx, &.{ 1, 3, 4 }, rows);
+}
+
+
+test "no stereo is read from positions that are placeholders" {
+    // cis-platin, square planar, with one chlorine at a placeholder
+    // position: no square planar mark.
+    const atoms = [_]AtomSpec{ .{ .atomic_num = 78 }, .{ .atomic_num = 17 }, .{ .atomic_num = 17 }, .{ .atomic_num = 7, .hydrogens = 3 }, .{ .atomic_num = 7, .hydrogens = 3 } };
+    const bonds = [_]BondSpec{ .{ .begin = 0, .end = 1 }, .{ .begin = 0, .end = 2 }, .{ .begin = 0, .end = 3 }, .{ .begin = 0, .end = 4 } };
+    const coords = [_]Coord{ .{ 0, 0, 0 }, .{ 2.3, 0, 0 }, .{ 0, 2.3, 0 }, .{ -2, 0, 0 }, .{ 0, -2, 0 } };
+    var known: [5]bool = @splat(true);
+    var m = try build(testing.allocator, &atoms, &bonds, .{ .coords = &coords, .coords_known = &known });
+    defer m.deinit();
+    try testing.expect(m.atoms.items[0].nontet.isSet());
+    known[2] = false;
+    var m2 = try build(testing.allocator, &atoms, &bonds, .{ .coords = &coords, .coords_known = &known });
+    defer m2.deinit();
+    try testing.expect(!m2.atoms.items[0].nontet.isSet());
+
+    // An allene whose bromine has no real position.
+    const a2 = [_]AtomSpec{ .{ .atomic_num = 9 }, .{ .atomic_num = 6 }, .{ .atomic_num = 17 }, .{ .atomic_num = 6 }, .{ .atomic_num = 6 }, .{ .atomic_num = 35 }, .{ .atomic_num = 53 } };
+    const b2 = [_]BondSpec{ .{ .begin = 0, .end = 1 }, .{ .begin = 1, .end = 2 }, .{ .begin = 1, .end = 3, .order = .double }, .{ .begin = 3, .end = 4, .order = .double }, .{ .begin = 4, .end = 5 }, .{ .begin = 4, .end = 6 } };
+    const c2 = [_]Coord{ .{ 1, 0, -2 }, .{ 0, 0, -1.3 }, .{ -1, 0, -2 }, .{ 0, 0, 0 }, .{ 0, 0, 1.3 }, .{ 0, 1, 2 }, .{ 0, -1, 2 } };
+    try expectSmiles("FC(Cl)=[C@]=C(Br)I", &a2, &b2, .{ .coords = &c2 });
+    var k2: [7]bool = @splat(true);
+    k2[5] = false;
+    try expectSmiles("FC(Cl)=C=C(Br)I", &a2, &b2, .{ .coords = &c2, .coords_known = &k2 });
 }
