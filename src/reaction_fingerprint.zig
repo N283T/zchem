@@ -250,6 +250,7 @@ pub fn differenceFingerprint(gpa: Allocator, rxn: *const ChemicalReaction, param
         .atom_pair, .topological_torsion, .morgan => {},
         else => return error.UnsupportedFingerprintType,
     }
+    if (params.fp_size == 0) return error.InvalidFingerprintSize;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -405,6 +406,9 @@ test "difference fingerprint: huge weights saturate" {
     var saturated = false;
     for (fp.items) |e| saturated = saturated or e.value == std.math.maxInt(i64);
     try testing.expect(saturated);
+    p.fp_size = 0;
+    p.fp_type = .morgan;
+    try testing.expectError(error.InvalidFingerprintSize, differenceFingerprint(testing.allocator, &rxn, p));
 }
 
 test "structural fingerprint has bits in each part" {
