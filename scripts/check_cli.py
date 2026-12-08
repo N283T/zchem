@@ -92,6 +92,14 @@ def checks(zchem: Path) -> None:
         expect(" ".join(command), result, 1, "is an input file")
         check(" ".join(command) + " keeps the input", Path("in.sdf").read_bytes() == sdf.encode())
         Path("in.sdf").write_text(sdf)
+    for command in (
+        ["sublib", "build", "in.smi", "-o", "in.smi"],
+        ["sublib", "build", "link.smi", "-o", "in.smi"],
+    ):
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "is an input file")
+        check(" ".join(command) + " keeps the input", Path("in.smi").read_bytes() == smiles.encode())
+        Path("in.smi").write_text(smiles)
     # featurize: the sidecars it names itself and --names are outputs too.
     spec = ["featurize", "--spec", "morgan:size=16"]
     os.mkdir("feat")
@@ -351,17 +359,27 @@ def checks(zchem: Path) -> None:
     expect("canon with standard output closed", result, 1, "cannot write standard output")
     # A pipe whose reader has gone: quiet, status 141.
     Path("big.smi").write_text("CCO x\n" * 200_000)
-    proc = subprocess.Popen(
-        [str(zchem), "canon", "big.smi"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert proc.stdout is not None and proc.stderr is not None
-    proc.stdout.readline()
-    proc.stdout.close()
-    err = proc.stderr.read().decode()
-    code = proc.wait(timeout=300)
-    check("canon into a closed pipe", code == 141 and err == "", f"exit {code}, stderr {err!r}")
+    Path("big.tsv").write_text("smiles\tname\n" + "c1ccccc1O\tm\n" * 5_000)
+    for command in (
+        ["canon", "big.smi"],
+        ["graph", "distances", "big.smi"],
+        ["aromaticity", "--model", "mdl", "big.smi"],
+        ["sdf", "from-table", "--smiles-column", "smiles", "big.tsv"],
+        ["featurize", "--spec", "maccs", "--format", "csv", "big.smi"],
+    ):
+        proc = subprocess.Popen(
+            [str(zchem), *command],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+        proc.stdout.readline()
+        proc.stdout.close()
+        err = proc.stderr.read().decode()
+        code = proc.wait(timeout=300)
+        check(
+            f"{' '.join(command)} into a closed pipe", code == 141 and err == "", f"exit {code}, stderr {err[:200]!r}"
+        )
 
     # Option values that do not fit.
     pair = "c1ccccc1CC c1ccccc1CO\n"
@@ -476,6 +494,173 @@ def checks(zchem: Path) -> None:
     check("sdf fields counts two records", result.stdout == "ID\t1\nNOTE\t1\nrecords\t2\n", result.stdout)
     result = run(zchem, ["dataset", "dedupe", "in.smi"])
     expect("dataset dedupe summary", result, 0, "zchem dataset dedupe:")
+
+    # fp: a generator option the fingerprint type does not read is refused.
+    for options, message in (
+        (["--type", "atompair", "--no-ring-membership"], "generator options of atompair"),
+        (["--type", "torsion", "--no-bond-types"], "generator options of torsion"),
+        (["--type", "atompair", "--redundant"], "generator options of atompair"),
+        (["--ignore-atoms-field"], "--ignore-atoms-field does not apply to morgan"),
+    ):
+        expect(" ".join(["fp", *options]), run(zchem, ["fp", *options], stdin="CCO 0\n"), 1, message)
+
+    # A last record that cannot be read (no $$$$ after it) is a failure of
+    # the commands that pair the records of two files.
+    Path("tail_bad.sdf").write_text(sdf + "bad\n")
+    for command in (
+        ["align", "--o3a", "--table", "tail_bad.sdf", "tail_bad.sdf"],
+        ["rms", "tail_bad.sdf", "tail_bad.sdf"],
+    ):
+        expect(" ".join(command), run(zchem, command), 2, "record 4: InvalidMolfile")
+
+    # inchi (a build with -Dinchi): a molecule the library refuses is a
+    # failed line.
+    if "without InChI" not in run(zchem, ["inchi"], stdin="C\n").stderr:
+        result = run(zchem, ["inchi", "--key"], stdin="CCO a\n\nC b\n")
+        expect("inchi with an empty molecule", result, 2, "line 2: EmptyMolecule")
+        check("inchi keeps a line for it", len(result.stdout.splitlines()) == 3, result.stdout)
+
+    # pick: a molecule is not picked twice.
+    expect("pick --first 1,1", run(zchem, ["pick", "--n", "2", "--first", "1,1", "in.smi"]), 1, "line 1 given twice")
+
+    # dataset dedupe --policy aggregate writes the mean into the column it
+    # read, also after a name with a blank or an empty field.
+    for text, row in (
+        ("CCO\tethyl alcohol\t1.0\nOCC\tethanol\t3.0\n", "CCO\tethyl alcohol\t2"),
+        ("CCO\t\t1.0\nOCC\tx\t3.0\n", "CCO\t\t2"),
+    ):
+        result = run(zchem, ["dataset", "dedupe", "--policy", "aggregate", "--column", "3"], stdin=text)
+        check(
+            f"dataset dedupe --policy aggregate on {text!r}", result.stdout == row + "\n", result.stdout + result.stderr
+        )
+
+    # conformers cluster: -o and --matrix may not be one file.
+    for matrix in ("same.out", "./same.out"):
+        command = ["conformers", "cluster", "in.sdf", "-o", "same.out", "--matrix", matrix]
+        expect(" ".join(command), run(zchem, command), 1, "the same file")
+        check(" ".join(command) + " writes nothing", not Path("same.out").exists())
+
+    # An adduct option that cannot be read is a usage error.
+    for command in (
+        ["isotopes", "--adduct", "[M+Q]+", "C6H6"],
+        ["formula-search", "--adduct", "bogus", "--mass", "78.04"],
+    ):
+        expect(" ".join(command), run(zchem, command), 1, "invalid adduct")
+
+    # formula-search --pattern: peaks with a positive finite m/z and a
+    # finite intensity that is not negative.
+    for pattern in ("nan:1", "78.05:inf", "78.05:100,79.05:-5", "-78:100"):
+        command = ["formula-search", "--mass", "78.04695", "--pattern", pattern]
+        expect(" ".join(command), run(zchem, command), 1, "invalid --pattern")
+
+    # A missing input: the message, and nothing on standard output (no
+    # header).
+    for command in (
+        ["rings", "missing.smi"],
+        ["rings", "--pucker", "missing.sdf"],
+        ["npscore", "missing.smi"],
+        ["esol", "missing.smi"],
+        ["complexity", "missing.smi"],
+        ["rules", "--all", "missing.smi"],
+    ):
+        result = run(zchem, command)
+        expect(" ".join(command), result, 1, "missing")
+        check(" ".join(command) + " writes no header", result.stdout == "", result.stdout)
+
+    # index search: a missing queries file, no header either.
+    expect("index build for search", run(zchem, ["index", "build", "-o", "search.zfp", "in.smi"]), 0)
+    result = run(zchem, ["index", "search", "search.zfp", "--queries", "missing.smi"])
+    expect("index search --queries missing.smi", result, 1, "missing")
+    check("index search --queries missing.smi writes no header", result.stdout == "", result.stdout)
+
+    # featmap: a reference record left out is a failure too.
+    for command in (
+        ["featmap", "write", "--ref", "tail_bad.sdf"],
+        ["featmap", "score", "--ref", "tail_bad.sdf", "in.sdf"],
+    ):
+        expect(" ".join(command), run(zchem, command), 2, "reference records skipped")
+
+    # rxn convert: the fraction options name themselves and refuse NaN.
+    for option in ("--remove-unmapped", "--remove-unmapped-products"):
+        for value in ("x", "nan"):
+            command = ["rxn", "convert", option, value]
+            expect(" ".join(command), run(zchem, command, stdin="CC>>CO\n"), 1, option + " needs a fraction")
+
+    # featurize --skip-header: rows count from the first line after the
+    # header (failures, rows file, validity mask).
+    Path("fh.smi").write_text("smiles name\nCCO a\nXX b\nCC c\n")
+    result = run(zchem, ["featurize", "--spec", "maccs", "--skip-header", "-o", "fh.npy", "fh.smi"])
+    expect("featurize --skip-header with a bad row", result, 2, "first: line 3")
+    rows = [line.split("\t")[:3] for line in Path("fh.rows.tsv").read_text().splitlines()[1:]]
+    check(
+        "featurize --skip-header rows",
+        rows == [["0", "a", "ok"], ["1", "b", "InvalidSmiles"], ["2", "c", "ok"]],
+        repr(rows),
+    )
+    check("featurize --skip-header failures", '"failures": [1]' in Path("fh.json").read_text())
+    check("featurize --skip-header mask", list(Path("fh.valid.npy").read_bytes()[-3:]) == [1, 0, 1])
+
+    # embed --core: the reference may not be the -o file.
+    for core in ("in.sdf", "./in.sdf"):
+        command = ["embed", "--core", core, "-o", "in.sdf", "in.smi"]
+        expect(" ".join(command), run(zchem, command), 1, "is an input file")
+        check(" ".join(command) + " keeps the reference", Path("in.sdf").read_bytes() == sdf.encode())
+
+    # depict --reaction: a branch at the end of a component is kept.
+    for reaction in ("CC(C)>>CC(C)O", "(CC(C).O)>>CC(C)O", "(CO)>>C=O"):
+        expect(f"depict --reaction {reaction}", run(zchem, ["depict", "--reaction", reaction]), 0)
+
+    # match --query-mol: a line that cannot be read gives status 2, as
+    # plain match.
+    Path("q.mol").write_text(
+        "\n  zchem\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n"
+        "    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\nM  END\n"
+    )
+    for command in (["match", "--query-mol", "q.mol"], ["match", "[#8]"]):
+        result = run(zchem, command, stdin="C1CC bad\nCCO ok\n")
+        expect(" ".join(command) + " with a bad line", result, 2, "line 1")
+        check(" ".join(command) + " output", result.stdout == "CCO ok\n", result.stdout)
+
+    # depict --molfile: a molecule a Molfile cannot hold is a failed line.
+    for threads in ("1", "2"):
+        command = ["depict", "--molfile", "--threads", threads]
+        result = run(zchem, command, stdin="C$C x\nCC y\n")
+        expect(" ".join(command) + " with a quadruple bond", result, 2, "line 1: bond order")
+        check(" ".join(command) + " writes the other", result.stdout.count("$$$$") == 1, result.stdout)
+
+    # fp --type e3fp --size: a power of two up to 2^32.
+    for size in ("0", "3", str(2**33)):
+        command = ["fp", "--type", "e3fp", "--size", size, "in.sdf"]
+        expect(" ".join(command), run(zchem, command), 1, "power of two")
+
+    expect("sasa --points 0", run(zchem, ["sasa", "--points", "0", "in.sdf"]), 1, "--points")
+
+    # deepsmiles --decode reads the decoded SMILES in the dialect given.
+    raw = run(zchem, ["deepsmiles", "--raw"], stdin="C[S@+]1CCCC1C\n").stdout
+    for dialect in ("opensmiles", "rdkit"):
+        decoded = run(zchem, ["deepsmiles", "--decode", "--smiles-dialect", dialect], stdin=raw).stdout
+        expected = run(zchem, ["canon", "--smiles-dialect", dialect], stdin="C[S@+]1CCCC1C\n").stdout
+        check(f"deepsmiles --decode --smiles-dialect {dialect}", decoded == expected, decoded + expected)
+
+    expect(
+        "embed --distance 0,1,inf,inf", run(zchem, ["embed", "--distance", "0,1,inf,inf"], stdin="CCO\n"), 1, "distance"
+    )
+    expect("embed --distance 0,1,1,inf", run(zchem, ["embed", "--distance", "0,1,1,inf"], stdin="CCO\n"), 0)
+
+    for command in (
+        ["match", "in.smi", "in.smi", "--query-mol", "q.mol"],
+        ["match", "--query-mol", "q.mol", "in.smi", "in.smi"],
+    ):
+        expect(" ".join(command), run(zchem, command), 1, "too many arguments")
+
+    # Float options refuse values that are not finite numbers.
+    for command in (
+        ["rascal-cluster", "--cutoff", "nan"],
+        ["rascal", "--threshold", "nan", "CCO"],
+        ["fraggle", "--tversky-threshold", "inf", "CCO"],
+        ["featmap", "merge", "--tol", "nan"],
+    ):
+        expect(" ".join(command), run(zchem, command, stdin="CCO\n"), 1, "invalid value")
 
 
 if __name__ == "__main__":

@@ -311,6 +311,9 @@ fn clusterCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const path = input_path orelse return a.fail("missing input file", .{});
     const cutoff = tfd orelse rms;
     if (cutoff < 0) return a.fail("the cutoff must not be negative", .{});
+    if (output_path != null and matrix_path != null and try cli_common.sameOutput(init.gpa, init.io, output_path.?, matrix_path.?)) {
+        return a.fail("-o and --matrix name the same file '{s}'", .{matrix_path.?});
+    }
 
     const gpa = init.gpa;
     var input = try Input.open(init, a, path);

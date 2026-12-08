@@ -150,6 +150,7 @@ fn forEachMolecule(init: std.process.Init, a: *Args, path: ?[]const u8, sd: bool
             defer record.deinit();
             number += 1;
             handler.molecule(&record.mol, record.name, number) catch |err| {
+                if (err == error.WriteFailed) return err;
                 failures.* += 1;
                 try a.stderr.print("record {d}: {t}\n", .{ number, err });
             };
@@ -201,6 +202,7 @@ fn forEachMolecule(init: std.process.Init, a: *Args, path: ?[]const u8, sd: bool
             handler.rdkit_hybridizations = hybs.items;
         }
         handler.molecule(&mol, line.name, number) catch |err| {
+            if (err == error.WriteFailed) return err;
             failures.* += 1;
             try a.stderr.print("line {d}: {t}: {s}\n", .{ line_no, err, line.smiles });
         };

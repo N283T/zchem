@@ -25,6 +25,9 @@ pub const Options = struct {
     path: ?[]const u8,
     split: Split = .smiles,
     threads: usize = 1,
+    /// Written to `stdout` once the input is open (nothing is written when
+    /// it cannot be).
+    header: []const u8 = "",
 };
 
 /// Where the first field of `text` ends.
@@ -59,6 +62,7 @@ pub fn forEachLine(init: std.process.Init, stdout: *Io.Writer, stderr: *Io.Write
         }
     }
     defer if (close_file) file.close(io);
+    try stdout.writeAll(options.header);
     const gpa = init.gpa;
     const buffer = try gpa.alloc(u8, 4 * 1024 * 1024);
     defer gpa.free(buffer);

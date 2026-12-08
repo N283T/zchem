@@ -43,9 +43,10 @@ pub const usage_text =
     \\                molecules whose free energy is undefined still get
     \\                their strengths
     \\
-    \\Elements hydrogen to radon. A record that cannot be read or computed is
+    \\Elements hydrogen to radon. A record that cannot be computed is
     \\reported on standard error and written with empty values (not at all
-    \\with --atoms); the exit status is then 2.
+    \\with --atoms), one that cannot be read is reported and left out; the
+    \\exit status is then 2.
     \\
 ;
 

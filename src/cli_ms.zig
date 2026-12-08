@@ -371,7 +371,7 @@ fn isotopesCommand(ctx: *Ctx) !u8 {
     const a = arena_state.allocator();
     var f = (try resolve(ctx, ctx.stderr, a, text, mode)) orelse return 2;
     if (adduct_text) |at| {
-        var ad = (try parseAdduct(ctx, a, at)) orelse return 2;
+        var ad = (try parseAdduct(ctx, a, at)) orelse return 1;
         f = ad.ionFormula(&f) catch |err| {
             return ctx.fail("adduct {s} does not apply to {s} ({s})", .{ at, text, @errorName(err) });
         };
@@ -459,6 +459,7 @@ fn parsePattern(arena: Allocator, text: []const u8) ![]zchem.isotope_pattern.Pea
         const colon = std.mem.indexOfScalar(u8, tok, ':') orelse return error.InvalidPattern;
         const mz = std.fmt.parseFloat(f64, tok[0..colon]) catch return error.InvalidPattern;
         const intensity = std.fmt.parseFloat(f64, tok[colon + 1 ..]) catch return error.InvalidPattern;
+        if (!std.math.isFinite(mz) or !std.math.isFinite(intensity) or mz <= 0 or intensity < 0) return error.InvalidPattern;
         try out.append(arena, .{ .mz = mz, .intensity = intensity });
     }
     if (out.items.len == 0) return error.InvalidPattern;
@@ -539,7 +540,7 @@ fn searchCommand(ctx: *Ctx) !u8 {
     var adduct: ?Adduct = null;
     var target = observed_mass;
     if (adduct_text) |at| {
-        adduct = (try parseAdduct(ctx, a, at)) orelse return 2;
+        adduct = (try parseAdduct(ctx, a, at)) orelse return 1;
         target = adduct.?.neutralMass(observed_mass);
     }
     const elements: []const search.ElementRange = if (elements_text) |t|

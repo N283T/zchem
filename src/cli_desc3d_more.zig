@@ -36,8 +36,9 @@ pub const usage_text =
     \\            area and polar volume (N, O, S, P and their hydrogens),
     \\            and the name.
     \\
-    \\A record that cannot be read or computed is reported on standard error
-    \\and written with empty values; the exit status is then 2.
+    \\A record that cannot be computed is reported on standard error and
+    \\written with empty values (not at all with --per-atom), one that
+    \\cannot be read is reported and left out; the exit status is then 2.
     \\
 ;
 
@@ -77,6 +78,7 @@ const Args = struct {
                 self.precision = (try self.uint(arg)) orelse return 1;
             } else if (std.mem.eql(u8, arg, "--points")) {
                 self.points = (try self.uint(arg)) orelse return 1;
+                if (self.points == 0) return @as(?u8, try self.fail("--points needs at least 1", .{}));
             } else if (std.mem.eql(u8, arg, "--probe")) {
                 self.probe = (try self.float(arg)) orelse return 1;
                 if (!(self.probe >= 0 and std.math.isFinite(self.probe)))

@@ -14,7 +14,8 @@ and 2 the first field after it. When a line contains a TAB, its fields are
 separated by TABs and an empty field keeps its place (as `zchem esol` and
 `efficiency` read them); otherwise runs of blanks separate them. A line that
 cannot be read is reported on standard error and left out, and the exit
-status is 2.
+status is 2. `dataset sort --column` and `dataset sample --method random`
+do not read the molecules, so they keep every line.
 
 The example files here are a small messy set, `dataset_messy.smi` (a sodium
 salt, a stereoisomer pair, a duplicate, a line that is not SMILES, a mercury

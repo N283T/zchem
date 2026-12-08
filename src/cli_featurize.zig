@@ -62,6 +62,8 @@ const Context = struct {
 
     fn row(ctx: *const Context, worker: *parallel.Worker, item: parallel.Line, out: *Io.Writer, log: *Io.Writer) !void {
         const parsed = util.SmilesLine.parse(item.text);
+        // `index`: the zero-based row; `number`: the line of the file.
+        const index = item.number - 1;
         const number = item.number + ctx.skipped;
         const scratch = worker.scratch();
         const values = try scratch.alloc(f64, ctx.featurizer.n_columns);
@@ -78,14 +80,14 @@ const Context = struct {
         }
         const valid = std.mem.eql(u8, status, "ok");
         if (!valid) {
-            try ctx.failures[worker.id].append(worker.allocator(), number - 1);
+            try ctx.failures[worker.id].append(worker.allocator(), index);
             @memset(values, std.math.nan(f64));
         }
         const name = if (parsed.rest.len > 0) parsed.rest else "";
         switch (ctx.format) {
             .npy, .bin => {
                 try featurize.writeRow(out, ctx.dtype, values, valid);
-                try log.print("{d}\t", .{number - 1});
+                try log.print("{d}\t", .{index});
                 // One field each: a name can have tabs in it, and so can a
                 // CXSMILES block.
                 if (name.len > 0) try util.tsvField(log, name) else try log.print("{d}", .{number});
@@ -283,6 +285,8 @@ fn command(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
         .chunk = .{ .max_lines = @max(2048, 128 * pool.threadCount()) },
     }, &summary, &context, Context.row) catch |err| switch (err) {
         error.StreamTooLong => return a.fail("line {d} is too long", .{summary.lines + 1}),
+        // Standard output closed by its reader: quiet (status 141).
+        error.WriteFailed => if (to_stdout) return err else return a.fail("{t} after {d} lines", .{ err, summary.lines }),
         else => return a.fail("{t} after {d} lines", .{ err, summary.lines }),
     };
     const rows = summary.lines;

@@ -192,9 +192,8 @@ pub fn npscore(init: std.process.Init, args: []const []const u8, stdout: *Io.Wri
     }
     var model = try zchem.npscore.Model.init(init.gpa);
     defer model.deinit();
-    try stdout.writeAll("smiles\tnp_score\tnp_confidence\tname\n");
     var handler: NpScore = .{ .ctx = &ctx, .model = &model, .dialect = a.dialect };
-    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads }, &handler);
+    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads, .header = "smiles\tnp_score\tnp_confidence\tname\n" }, &handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -255,9 +254,9 @@ pub fn esol(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer
     }
     var model = try zchem.crippen.Model.init(init.gpa);
     defer model.deinit();
-    try stdout.writeAll(if (mp_column != null) "smiles\tesol_logs\tgse_logs\tname\n" else "smiles\tesol_logs\tname\n");
+    const header = if (mp_column != null) "smiles\tesol_logs\tgse_logs\tname\n" else "smiles\tesol_logs\tname\n";
     var handler: Esol = .{ .ctx = &ctx, .crippen = &model, .mp_column = mp_column, .dialect = a.dialect };
-    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads }, &handler);
+    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads, .header = header }, &handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -301,9 +300,8 @@ pub fn complexity(init: std.process.Init, args: []const []const u8, stdout: *Io.
             .option => |o| return ctx.usage("unknown option '{s}' (see zchem {s} --help)", .{ o, ctx.name }),
         }
     }
-    try stdout.writeAll("smiles\tbertz_ct\tbottcher\tsps\tfsp3\taromatic_rings\taromatic_proportion\tstereocenters\tname\n");
     var handler: Complexity = .{ .ctx = &ctx, .dialect = a.dialect };
-    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads }, &handler);
+    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads, .header = "smiles\tbertz_ct\tbottcher\tsps\tfsp3\taromatic_rings\taromatic_proportion\tstereocenters\tname\n" }, &handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -450,10 +448,12 @@ pub fn rulesAll(init: std.process.Init, args: []const []const u8, stdout: *Io.Wr
     }
     var model = try zchem.crippen.Model.init(init.gpa);
     defer model.deinit();
-    try stdout.writeAll("smiles");
-    for (RulesAll.rule_names) |r| try stdout.print("\t{s}", .{@tagName(r)});
-    for (RulesAll.extended_names) |r| try stdout.print("\t{s}", .{@tagName(r)});
-    try stdout.writeAll("\tname\n");
+    const header = comptime blk: {
+        var text: []const u8 = "smiles";
+        for (RulesAll.rule_names) |r| text = text ++ "\t" ++ @tagName(r);
+        for (RulesAll.extended_names) |r| text = text ++ "\t" ++ @tagName(r);
+        break :blk text ++ "\tname\n";
+    };
     var handler: RulesAll = .{ .ctx = &ctx, .crippen = &model, .dialect = a.dialect };
-    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads }, &handler);
+    return cli_lines.forEachLine(init, stdout, stderr, .{ .name = ctx.name, .path = a.path, .threads = a.threads, .header = header }, &handler);
 }

@@ -443,6 +443,18 @@ fn search(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writer)
     if (substructure and index.spec.kind != .pattern) return a.fail("--substructure needs an index of pattern fingerprints", .{});
     if (substructure and index.smiles == null) return a.fail("--substructure needs an index with the SMILES", .{});
 
+    // The queries file is opened before the header is written: nothing on
+    // standard output when it cannot be.
+    var file: Io.File = .stdin();
+    var close_file = false;
+    if (query_text == null) {
+        const p = queries_path.?;
+        if (!std.mem.eql(u8, p, "-")) {
+            file = @import("cli_common.zig").openInput(io, p) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
+            close_file = true;
+        }
+    }
+    defer if (close_file) file.close(io);
     try out.writeAll(if (substructure) "query\tquery_id\ttarget\ttarget_id" else "query\tquery_id\ttarget\ttarget_id\tscore");
     try out.writeAll(if (with_smiles) "\tsmiles\n" else "\n");
     const start = Io.Clock.Timestamp.now(io, .awake);
@@ -452,14 +464,6 @@ fn search(init: std.process.Init, a: *Args, out: *Io.Writer, stderr: *Io.Writer)
         const q: QueryLine = .split(1, text);
         if (substructure) try substructureQuery(&s, q) else try singleQuery(&s, q);
     } else {
-        var file: Io.File = .stdin();
-        var close_file = false;
-        const p = queries_path.?;
-        if (!std.mem.eql(u8, p, "-")) {
-            file = @import("cli_common.zig").openInput(io, p) catch |err| return a.fail("cannot open '{s}': {t}", .{ p, err });
-            close_file = true;
-        }
-        defer if (close_file) file.close(io);
         const read_buffer = try gpa.alloc(u8, 1024 * 1024);
         defer gpa.free(read_buffer);
         var reader = file.readerStreaming(io, read_buffer);

@@ -264,6 +264,9 @@ const Cli = struct {
     /// `-o FILE` (commands in `file_output_commands`): standard output is
     /// redirected to FILE once the options are read.
     output_path: ?[]const u8 = null,
+    /// A file an option names that is read after `-o` is created (`embed
+    /// --core`): checked against `output_path` like the positional inputs.
+    option_input: ?[]const u8 = null,
     output: ?struct { file: Io.File, writer: Io.File.Writer } = null,
 
     /// Commands that write records (SD files, SVG documents) and take
@@ -343,6 +346,10 @@ const Cli = struct {
                 return error.Usage;
             }
         }
+        if (self.option_input) |input| if (cli_common.sameFile(io, input, path)) {
+            try cli_common.reportSameFile(self.stderr, self.name, path);
+            return error.Usage;
+        };
         const file = Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             return self.fail("cannot create '{s}': {s}", .{ path, @errorName(err) });
         };
@@ -690,6 +697,7 @@ const Inchi = struct {
         const result = zchem.inchi.fromMol(allocator, m, options) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
+                line.failures.* += 1;
                 try line.log.print("line {d}: {s}", .{ line.number, @errorName(err) });
                 if (diag.len > 0) try line.log.print(": {s}", .{diag.message()});
                 try line.log.print(": {s}\n", .{line.smiles});
@@ -752,7 +760,13 @@ const Depict = struct {
     cmd: depict_cli.Command,
 
     fn molecule(self: *Depict, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
-        try self.cmd.molecule(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log);
+        self.cmd.molecule(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log) catch |err| switch (err) {
+            error.UnsupportedBondOrder => {
+                line.failures.* += 1;
+                try line.log.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
+            },
+            else => return err,
+        };
     }
 
     fn failed(_: *Depict, _: Line, _: *Io.Writer) !void {}
@@ -766,7 +780,13 @@ const DepictShared = struct {
     cmd: *const depict_cli.Command,
 
     fn molecule(self: *const DepictShared, allocator: std.mem.Allocator, m: *zchem.Mol, line: Line, out: *Io.Writer) !void {
-        try self.cmd.moleculeShared(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log);
+        self.cmd.moleculeShared(allocator, m, std.mem.trim(u8, line.rest, " \t"), out, line.log) catch |err| switch (err) {
+            error.UnsupportedBondOrder => {
+                line.failures.* += 1;
+                try line.log.print("line {d}: bond order has no Molfile equivalent: {s}\n", .{ line.number, line.smiles });
+            },
+            else => return err,
+        };
     }
 
     fn failed(_: *const DepictShared, _: Line, _: *Io.Writer) !void {}
@@ -1819,6 +1839,16 @@ const Fp = struct {
         }
         if (self.ext.active() and !chiral_kind and self.kind != .rdkit) {
             return cli.fail("the generator options do not apply to {s} fingerprints", .{kind_name});
+        }
+        // The atom-pair and torsion generators read the atom fields and the
+        // additional output only; Morgan has no --ignore-atoms-field.
+        if ((self.kind == .atompair or self.kind == .torsion) and
+            (self.ext.no_bond_types or self.ext.no_ring_membership or self.ext.only_nonzero or self.ext.redundant or self.ext.count_simulation))
+        {
+            return cli.fail("the generator options of {s} fingerprints are --from-atoms-field, --ignore-atoms-field and --additional", .{kind_name});
+        }
+        if (self.kind == .morgan and self.ext.ignore_atoms_field) {
+            return cli.fail("--ignore-atoms-field does not apply to morgan fingerprints", .{});
         }
         if (self.kind == .rdkit and (self.ext.no_ring_membership or self.ext.only_nonzero or self.ext.redundant)) {
             return cli.fail("rdkit fingerprints take --min-path, --max-path, --bits-per-feature, --no-hs, --no-bond-types, --from-atoms-field, --ignore-atoms-field, --count-simulation and --additional only", .{});
@@ -4071,6 +4101,7 @@ fn embedCommand(cli: *Cli) !u8 {
             handler.exp_torsions = true;
         } else if (std.mem.eql(u8, option, "--core")) {
             core_path = try cli.value("an SD file", option);
+            cli.option_input = core_path;
         } else if (std.mem.eql(u8, option, "--core-smarts")) {
             core_smarts = try cli.value("a SMARTS pattern", option);
         } else if (std.mem.eql(u8, option, "--distance")) {
@@ -4418,28 +4449,31 @@ fn alignCommand(cli: *Cli) !u8 {
     while (true) {
         _ = arena_state.reset(.retain_capacity);
         const allocator = arena_state.allocator();
+        // A record that cannot be read (reported) is a failure even when it
+        // is the last of its file.
+        var bad = false;
         var ref = ref_input.next(cli) catch |err| switch (err) {
-            error.BadRecord => null,
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
             else => return err,
         };
         defer if (ref) |*r| r.deinit();
         var probe = probe_input.next(cli) catch |err| switch (err) {
-            error.BadRecord => null,
+            error.BadRecord => blk: {
+                bad = true;
+                break :blk null;
+            },
             else => return err,
         };
         defer if (probe) |*p| p.deinit();
-        if (ref == null and probe == null) {
-            if (ref_input.reader.at_end and probe_input.reader.at_end) break;
-            failures += 1;
-            continue;
-        }
+        if (ref == null and probe == null and !bad) break;
         if (ref == null or probe == null) {
             failures += 1;
-            if (ref_input.reader.at_end != probe_input.reader.at_end) {
-                try cli.stderr.print("record {d}: the files have different numbers of records\n", .{ref_input.number});
-                break;
-            }
-            continue;
+            if (bad) continue;
+            try cli.stderr.print("record {d}: the files have different numbers of records\n", .{ref_input.number});
+            break;
         }
         const p = &probe.?.mol;
         const r = &ref.?.mol;
@@ -5379,6 +5413,8 @@ fn pickCommand(cli: *Cli) !u8 {
             var parts = std.mem.splitScalar(u8, text, ',');
             while (parts.next()) |part| {
                 const n = std.fmt.parseInt(usize, part, 10) catch return cli.fail("invalid line number '{s}'", .{part});
+                // A molecule is picked once.
+                if (std.mem.indexOfScalar(usize, first_lines.items, n) != null) return cli.fail("--first: line {d} given twice", .{n});
                 try first_lines.append(gpa, n);
             }
         } else return cli.unknownOption(option);

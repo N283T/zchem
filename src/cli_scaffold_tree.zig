@@ -313,11 +313,12 @@ fn ringsCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
             path = arg;
         }
     }
-    if (with_pucker) {
-        try out.writeAll("name\tring\tsize\tatoms\tQ\ttheta\tphi\tq2\tphi2\trms\tconformation\tnotation\n");
-    } else {
-        try out.writeAll("name\tsystem\trings\tkind\tatoms\tfusion_atoms\tfusion_bonds\tlargest_ring\taromatic\theteroaromatic\thetero_atoms\tsmiles\n");
-    }
+    // Written once the input is open: nothing on standard output when it
+    // cannot be.
+    const header = if (with_pucker)
+        "name\tring\tsize\tatoms\tQ\ttheta\tphi\tq2\tphi2\trms\tconformation\tnotation\n"
+    else
+        "name\tsystem\trings\tkind\tatoms\tfusion_atoms\tfusion_bonds\tlargest_ring\taromatic\theteroaromatic\thetero_atoms\tsmiles\n";
     var failures: usize = 0;
     var runner = try Runner.init(gpa, io, threads);
     defer runner.deinit();
@@ -330,6 +331,7 @@ fn ringsCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
             close_file = true;
         };
         defer if (close_file) file.close(io);
+        try out.writeAll(header);
         const buffer = try gpa.alloc(u8, 1024 * 1024);
         defer gpa.free(buffer);
         var reader = file.readerStreaming(io, buffer);
@@ -379,6 +381,7 @@ fn ringsCommand(init: std.process.Init, a: *Args, out: *Io.Writer) !u8 {
 
     const text = try readInput(init, path, a);
     defer gpa.free(text);
+    try out.writeAll(header);
     const lines = try collectLines(gpa, text);
     defer gpa.free(lines);
     const job: RingsJob = .{ .lines = lines, .with_pucker = false, .dialect = dialect };
