@@ -1474,7 +1474,8 @@ const SmartsWriter = struct {
     closes: []std.ArrayList(u32) = &.{},
     closure_seen: []bool = &.{},
     digit_of: []u32 = &.{},
-    digit_used: [100]bool = @splat(false),
+    /// Ring-closure digits in use; grows past 99 when that many are open.
+    digit_used: std.ArrayList(bool) = .empty,
 
     fn write(self: *SmartsWriter, allocator: Allocator) Allocator.Error![]u8 {
         const arena = self.search.arena;
@@ -1541,12 +1542,15 @@ const SmartsWriter = struct {
         }
         for (self.opens[a].items) |b| {
             var d: u32 = 1;
-            while (self.digit_used[d] or self.closingHere(a, d)) d += 1;
-            self.digit_used[d] = true;
+            while (true) : (d += 1) {
+                while (d >= self.digit_used.items.len) try self.digit_used.append(arena, false);
+                if (!self.digit_used.items[d] and !self.closingHere(a, d)) break;
+            }
+            self.digit_used.items[d] = true;
             self.digit_of[b] = d;
             try self.digit(d);
         }
-        for (self.closes[a].items) |b| self.digit_used[self.digit_of[b]] = false;
+        for (self.closes[a].items) |b| self.digit_used.items[self.digit_of[b]] = false;
         const kids = self.children[a].items;
         for (kids, 0..) |c, i| {
             const last = i + 1 == kids.len;
@@ -1568,8 +1572,10 @@ const SmartsWriter = struct {
         const arena = self.search.arena;
         if (d < 10) {
             try self.out.print(arena, "{d}", .{d});
-        } else {
+        } else if (d < 100) {
             try self.out.print(arena, "%{d}", .{d});
+        } else {
+            try self.out.print(arena, "%({d})", .{d});
         }
     }
 
@@ -1883,6 +1889,23 @@ test "a mapping search cut short marks the result canceled" {
     search.opts.interrupt = &interrupt;
     try search.mapRest();
     try testing.expect(search.canceled);
+}
+
+test "SMARTS with more than 99 ring closures open at once" {
+    // A wheel: every spoke but one closes a ring at the hub.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    const n = 105;
+    try text.append(testing.allocator, '*');
+    for (1..n) |i| try text.print(testing.allocator, "%({d})", .{i});
+    try text.appendSlice(testing.allocator, "C%(500)");
+    for (1..n) |i| try text.print(testing.allocator, "C%({d})", .{i});
+    try text.appendSlice(testing.allocator, "%(500)");
+    var res = try mcsOf(&.{ text.items, text.items }, .{});
+    defer res.deinit();
+    try testing.expectEqual(@as(u32, n + 1), res.num_atoms);
+    try testing.expectEqual(@as(u32, 2 * n), res.num_bonds);
+    try testing.expect(std.mem.indexOf(u8, res.smarts, "%(100)") != null);
 }
 
 test "SMARTS spells out the alternatives" {
