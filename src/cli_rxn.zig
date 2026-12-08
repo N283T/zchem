@@ -874,7 +874,11 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         } else if (std.mem.eql(u8, arg, "--no-canonical")) {
             convert.canonical = false;
         } else if (std.mem.eql(u8, arg, "--remove-unmapped") or std.mem.eql(u8, arg, "--remove-unmapped-products")) {
-            const t = std.fmt.parseFloat(f64, value orelse "") catch return usage(stderr, "--remove-unmapped needs a fraction");
+            const t = std.fmt.parseFloat(f64, value orelse "") catch std.math.nan(f64);
+            if (!std.math.isFinite(t)) {
+                try stderr.print("zchem rxn: {s} needs a fraction\n", .{arg});
+                return 1;
+            }
             if (std.mem.eql(u8, arg, "--remove-unmapped")) convert.transform.remove_unmapped = t else convert.transform.remove_unmapped_products = t;
             i += 1;
         } else if (std.mem.eql(u8, arg, "--drop-unmapped")) {

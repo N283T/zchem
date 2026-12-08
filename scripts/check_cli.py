@@ -561,6 +561,12 @@ def checks(zchem: Path) -> None:
     ):
         expect(" ".join(command), run(zchem, command), 2, "reference records skipped")
 
+    # rxn convert: the fraction options name themselves and refuse NaN.
+    for option in ("--remove-unmapped", "--remove-unmapped-products"):
+        for value in ("x", "nan"):
+            command = ["rxn", "convert", option, value]
+            expect(" ".join(command), run(zchem, command, stdin="CC>>CO\n"), 1, option + " needs a fraction")
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],
