@@ -1582,7 +1582,9 @@ const Writer = struct {
     /// Ring-closure bonds at each atom, in the order they are written.
     ring_bonds: []std.ArrayList(u32),
     digit_of: std.AutoHashMapUnmanaged(u32, u32) = .empty,
-    used_digits: [100]bool = @as([100]bool, @splat(false)),
+    /// Ring-closure numbers in use; index 0 is never used. Grows past 99
+    /// for atoms with that many open closures (written `%(n)`).
+    used_digits: std.ArrayList(bool) = .empty,
 
     const none: u32 = std.math.maxInt(u32);
 
@@ -1643,13 +1645,14 @@ const Writer = struct {
                 // Closing: the bond is written here, read from u.
                 try self.bondText(bi, u);
                 try writeDigit(self.a, self.out, d);
-                self.used_digits[d] = false;
+                self.used_digits.items[d] = false;
                 _ = self.digit_of.remove(bi);
             } else {
                 _ = v;
                 var d: u32 = 1;
-                while (d < 100 and self.used_digits[d]) d += 1;
-                self.used_digits[d] = true;
+                while (d < self.used_digits.items.len and self.used_digits.items[d]) d += 1;
+                while (self.used_digits.items.len <= d) try self.used_digits.append(self.a, false);
+                self.used_digits.items[d] = true;
                 try self.digit_of.put(self.a, bi, d);
                 try writeDigit(self.a, self.out, d);
             }
@@ -1793,8 +1796,10 @@ const Writer = struct {
 fn writeDigit(a: Allocator, out: *std.ArrayList(u8), d: u32) Allocator.Error!void {
     if (d < 10) {
         try out.print(a, "{d}", .{d});
-    } else {
+    } else if (d < 100) {
         try out.print(a, "%{d}", .{d});
+    } else {
+        try out.print(a, "%({d})", .{d});
     }
 }
 
@@ -2079,6 +2084,27 @@ test "written SMARTS reads back to the same reaction" {
         defer testing.allocator.free(text2);
         try testing.expectEqualStrings(text, text2);
     }
+}
+
+test "more than 99 ring closures open at once" {
+    // Atom 0 is bonded to every atom of a chain: the walk opens one
+    // closure per chain atom at atom 0.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "[C:1]");
+    for (2..106) |k| try text.print(testing.allocator, "%({d})", .{k});
+    try text.append(testing.allocator, 'C');
+    for (2..106) |k| try text.print(testing.allocator, "C%({d})", .{k});
+    try text.appendSlice(testing.allocator, ">>[C:1]");
+    var rxn = try parseSmarts(testing.allocator, text.items, null);
+    defer rxn.deinit();
+    const out = try writeSmarts(testing.allocator, &rxn, .{ .canonical = false });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "%(100)") != null);
+    var again = try parseSmarts(testing.allocator, out, null);
+    defer again.deinit();
+    try testing.expectEqual(rxn.reactants.items[0].mol.numBonds(), again.reactants.items[0].mol.numBonds());
+    try testing.expectEqual(@as(usize, 105), again.reactants.items[0].mol.degree(0));
 }
 
 test "chirality survives a change of the written atom order" {
