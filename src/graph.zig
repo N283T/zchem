@@ -736,7 +736,9 @@ pub fn renumberAtoms(allocator: Allocator, mol: *const Mol, new_order: []const A
     for (out.bonds.items) |*b| {
         b.begin = map[b.begin];
         b.end = map[b.end];
-        b.stereo_atoms = .{ map[b.stereo_atoms[0]], map[b.stereo_atoms[1]] };
+        // The references of a bond without a mark can be left over from
+        // atoms that are gone.
+        b.stereo_atoms = if (b.stereo == .none) .{ 0, 0 } else .{ map[b.stereo_atoms[0]], map[b.stereo_atoms[1]] };
     }
     if (mol.coords) |c| {
         for (new_order, 0..) |old, i| out.coords.?[i] = c[old];
@@ -896,3 +898,15 @@ test "renumbering keeps the molecule" {
     try testing.expectEqual(@as(u8, 8), r.atoms.items[0].atomic_num);
     try testing.expectError(error.NotAPermutation, renumberAtoms(testing.allocator, &m, &.{ 0, 0, 1, 2, 3, 4 }));
 }
+
+test "renumbering ignores the references of a bond without a mark" {
+    // Hydrogen removal clears the mark (two hydrogens on one end) and
+    // leaves the reference of the hydrogen that went, atom 3.
+    var m = try parse("F/C=C(/[H])[H]");
+    defer m.deinit();
+    try testing.expectEqual(@as(u32, 3), m.numAtoms());
+    var r = try renumberAtoms(testing.allocator, &m, &.{ 2, 1, 0 });
+    defer r.deinit();
+    try testing.expectEqual(@as(u8, 9), r.atoms.items[2].atomic_num);
+}
+
