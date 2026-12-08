@@ -434,9 +434,11 @@ pub fn butina(allocator: Allocator, n: usize, distance: Distance, cutoff: f64, o
         try offsets.append(allocator, @intCast(members.items.len));
     }
 
+    const member_slice = try members.toOwnedSlice(allocator);
+    errdefer allocator.free(member_slice);
     return .{
         .allocator = allocator,
-        .members = try members.toOwnedSlice(allocator),
+        .members = member_slice,
         .offsets = try offsets.toOwnedSlice(allocator),
     };
 }
@@ -556,4 +558,15 @@ test "condensed distances and bulk similarity" {
     diceBulk(set.get(1), set, &out);
     try testing.expectApproxEqAbs(@as(f64, 2.0 / 3.0), out[0], 1e-12);
     try testing.expectEqual(@as(f64, 0.0), out[2]);
+}
+
+test "butina frees everything when an allocation fails" {
+    const Run = struct {
+        fn run(allocator: Allocator) !void {
+            const line: Line = .{ .xs = &.{ 0.0, 0.1, 0.2, 5.0, 5.1, 9.0 } };
+            var clusters = try butina(allocator, 6, line.distance(), 0.25, .{ .reordering = true });
+            clusters.deinit();
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Run.run, .{});
 }
