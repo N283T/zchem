@@ -333,6 +333,9 @@ pub const Rules = struct {
     /// exocyclic multiple bonds, and a double bond to a more electronegative
     /// atom does not take the electron away.
     mdl: bool = false,
+    /// Atoms that must not become aromatic, whatever the rules say (one
+    /// entry per atom).
+    barred: ?[]const bool = null,
 
     /// `AROMATICITY_SIMPLE`: single five- and six-membered rings.
     pub const simple: Rules = .{ .min_ring_size = 5, .max_ring_size = 6, .fused = false };
@@ -588,6 +591,7 @@ pub fn perceiveWith(allocator: Allocator, mol: *Mol, info: *const RingInfo, rule
                     }
                 }
                 is_cand[a] = isCandidate(mol, info, a, donors[a], rules.mdl);
+                if (rules.barred) |barred| is_cand[a] = is_cand[a] and !barred[a];
             }
             if (!is_cand[a]) all_ok = false;
         }
