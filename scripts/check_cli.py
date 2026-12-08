@@ -628,6 +628,8 @@ def checks(zchem: Path) -> None:
         command = ["fp", "--type", "e3fp", "--size", size, "in.sdf"]
         expect(" ".join(command), run(zchem, command), 1, "power of two")
 
+    expect("sasa --points 0", run(zchem, ["sasa", "--points", "0", "in.sdf"]), 1, "--points")
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],

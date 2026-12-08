@@ -77,6 +77,7 @@ const Args = struct {
                 self.precision = (try self.uint(arg)) orelse return 1;
             } else if (std.mem.eql(u8, arg, "--points")) {
                 self.points = (try self.uint(arg)) orelse return 1;
+                if (self.points == 0) return @as(?u8, try self.fail("--points needs at least 1", .{}));
             } else if (std.mem.eql(u8, arg, "--probe")) {
                 self.probe = (try self.float(arg)) orelse return 1;
                 if (!(self.probe >= 0 and std.math.isFinite(self.probe)))
