@@ -831,8 +831,9 @@ const TopK = struct {
         return self.items[0];
     }
 
-    fn offer(self: *TopK, index: *const Index, hit: Hit) void {
-        if (self.items.len == 0) return;
+    /// Whether the hit entered the heap.
+    fn offer(self: *TopK, index: *const Index, hit: Hit) bool {
+        if (self.items.len == 0) return false;
         if (!self.full()) {
             var i = self.len;
             self.items[i] = hit;
@@ -843,9 +844,9 @@ const TopK = struct {
                 std.mem.swap(Hit, &self.items[parent], &self.items[i]);
                 i = parent;
             }
-            return;
+            return true;
         }
-        if (!better(index, hit, self.items[0])) return;
+        if (!better(index, hit, self.items[0])) return false;
         self.items[0] = hit;
         var i: usize = 0;
         while (true) {
@@ -857,6 +858,7 @@ const TopK = struct {
             std.mem.swap(Hit, &self.items[i], &self.items[c]);
             i = c;
         }
+        return true;
     }
 };
 
@@ -914,6 +916,115 @@ inline fn commonBits(comptime n: usize, q: *const [n]u64, t: *const [n]u64) u32 
     return @intCast(@reduce(.Add, sum));
 }
 
+/// The least number of common bits with which a target of `b` bits can
+/// score `level` against a query of `a` bits: every smaller count scores
+/// below `level` (the result is `min(a, b) + 1` when no count reaches it).
+///
+/// Found by bisection on the computed score, the one a hit is compared
+/// with. The score grows with `c`: exactly as computed for Tanimoto and
+/// Dice, and for Tversky up to a rounding error a million times below the
+/// slack (`formal/ZchemFormal/Fpindex/Rounding.lean`). So when the count
+/// just below the result fails the test with the slack, every count below
+/// it fails the test without it.
+fn neededCommon(metric: Metric, a: u32, b: u32, level: f64) u32 {
+    if (metric.score(a, b, 0) + bound_slack >= level) return 0;
+    var lo: u32 = 0;
+    var hi: u32 = @min(a, b) + 1;
+    while (hi - lo > 1) {
+        const mid = lo + (hi - lo) / 2;
+        if (metric.score(a, b, mid) + bound_slack >= level) hi = mid else lo = mid;
+    }
+    return hi;
+}
+
+// Early exits. With `P` a set of bit positions, a query and a target share
+// at most the bits they share inside `P` plus the bits either has outside
+// `P` (`formal/`: `card_inter_le_prefix`). A scan that has read the words
+// `P` of a target, and finds that bound below `neededCommon`, leaves the
+// target: it cannot reach the threshold, or the k-th score (`abandon_sound`,
+// `abandon_topK_sound`). The hits, their scores and their order are those
+// of the scan that reads everything.
+
+/// The early exit reads this many words of a target, then
+/// this many, ... before the whole fingerprint.
+const stage_ends = [_]usize{ 4, 8, 16 };
+const max_stage_words = stage_ends[stage_ends.len - 1];
+
+/// Stages a fingerprint of `n` words goes through: those that end before
+/// the fingerprint does.
+fn stageCount(comptime n: usize) usize {
+    comptime var count: usize = 0;
+    inline for (stage_ends) |end| {
+        if (end < n) count += 1;
+    }
+    return count;
+}
+
+/// What the early exit of `Scanner` needs of a query: its words with most
+/// bits, densest first, which make the query's bits outside the words read
+/// fall fastest, and how many of its bits lie outside the first 4, 8 and
+/// 16 of them.
+const Sieve = struct {
+    order: [max_stage_words]u8 = @splat(0),
+    words: [max_stage_words]u64 = @splat(0),
+    /// `rest[s]`: query bits outside the first `stage_ends[s]` words of `order`.
+    rest: [stage_ends.len]u32 = @splat(0),
+    /// Bits of the query.
+    a: u32 = 0,
+
+    fn init(query: []const u64) Sieve {
+        std.debug.assert(query.len <= 256 and query.len >= max_stage_words);
+        var sieve: Sieve = .{};
+        var taken: usize = 0;
+        // The densest words so far, in order; ties keep file order.
+        for (query, 0..) |word, w| {
+            const count: u32 = @popCount(word);
+            sieve.a += count;
+            var at = taken;
+            while (at > 0 and @popCount(sieve.words[at - 1]) < count) at -= 1;
+            if (at == max_stage_words) continue;
+            var k = @min(taken, max_stage_words - 1);
+            while (k > at) : (k -= 1) {
+                sieve.order[k] = sieve.order[k - 1];
+                sieve.words[k] = sieve.words[k - 1];
+            }
+            sieve.order[at] = @intCast(w);
+            sieve.words[at] = word;
+            if (taken < max_stage_words) taken += 1;
+        }
+        var total = sieve.a;
+        var k: usize = 0;
+        for (stage_ends, 0..) |end, stage| {
+            while (k < end) : (k += 1) total -= @popCount(sieve.words[k]);
+            sieve.rest[stage] = total;
+        }
+        return sieve;
+    }
+
+    /// The first stage worth a test when `need` common bits are needed:
+    /// one a target passes only by sharing more than a quarter of the
+    /// query's bits in the words read (unrelated molecules share less).
+    /// `stages` when there is none, and reading the whole fingerprint at
+    /// once is cheaper. Any choice gives the same hits.
+    fn firstStage(sieve: *const Sieve, comptime stages: usize, need: u32) usize {
+        inline for (0..stages) |stage| {
+            const rest = sieve.rest[stage];
+            if (rest + (sieve.a - rest) / 4 < need) return stage;
+        }
+        return stages;
+    }
+
+    /// Bits the query and `target` share in the first `len` words of
+    /// `order` after `start`.
+    inline fn common(sieve: *const Sieve, comptime start: usize, comptime len: usize, target: [*]const u64) u32 {
+        var gathered: [len]u64 = undefined;
+        inline for (0..len) |i| gathered[i] = target[sieve.order[start + i]];
+        const tv: @Vector(len, u64) = gathered;
+        const qv: @Vector(len, u64) = sieve.words[start..][0..len].*;
+        return @intCast(@reduce(.Add, @as(@Vector(len, u64), @popCount(qv & tv))));
+    }
+};
+
 /// Where a scan puts its hits.
 const Collector = union(enum) {
     all: *std.ArrayList(Hit),
@@ -927,6 +1038,17 @@ const Scanner = struct {
     options: SearchOptions,
     /// For `all`.
     allocator: Allocator,
+    /// For `scanSieve`.
+    sieve: Sieve = .{},
+
+    fn init(index: *const Index, query: []const u64, a: u32, options: SearchOptions, allocator: Allocator) Scanner {
+        var scanner: Scanner = .{ .index = index, .query = query, .a = a, .options = options, .allocator = allocator };
+        switch (index.words) {
+            16, 32, 64 => scanner.sieve = .init(query),
+            else => {},
+        }
+        return scanner;
+    }
 
     /// Scores `segment` (or the part of it a k search can still use).
     fn scan(self: *const Scanner, segment: Segment, collector: Collector) Allocator.Error!void {
@@ -936,8 +1058,59 @@ const Scanner = struct {
             if (top.full() and segment.bound + bound_slack < top.worst().score) return;
         }
         switch (self.index.words) {
-            inline 1, 2, 3, 4, 8, 16, 32, 64 => |w| try self.scanWords(w, segment, collector),
+            inline 1, 2, 3, 4, 8 => |w| try self.scanWords(w, segment, collector),
+            inline 16, 32, 64 => |w| try self.scanSieve(w, segment, collector),
             else => try self.scanWords(null, segment, collector),
+        }
+    }
+
+    /// The score a target must reach to be reported or to enter the heap.
+    fn level(self: *const Scanner, collector: Collector) f64 {
+        const threshold = self.options.threshold;
+        return switch (collector) {
+            .all => threshold,
+            .top => |top| if (top.full()) @max(threshold, top.worst().score) else threshold,
+        };
+    }
+
+    /// `scanWords` with an early exit: of each target the words where the
+    /// query has most bits are read first (4, then 4 more, then 8 more),
+    /// and the target is left as soon as the bits it shares with the query
+    /// in them, plus the bits the query has elsewhere, are fewer than the
+    /// level needs. In a k search the level rises with the k-th score.
+    fn scanSieve(self: *const Scanner, comptime n: usize, segment: Segment, collector: Collector) Allocator.Error!void {
+        const stages = comptime stageCount(n);
+        const fps = self.index.fingerprints;
+        const metric = self.options.metric;
+        const threshold = self.options.threshold;
+        const b = segment.popcount;
+        const query = self.query[0..n];
+        const sieve = &self.sieve;
+        var need = neededCommon(metric, self.a, b, self.level(collector));
+        var first = sieve.firstStage(stages, need);
+        targets: for (segment.start..segment.end) |i| {
+            const target = fps[i * n ..][0..n];
+            var shared: u32 = 0;
+            comptime var start: usize = 0;
+            inline for (0..stages) |stage| {
+                const end = stage_ends[stage];
+                if (stage >= first) {
+                    shared = if (stage == first) sieve.common(0, end, target) else shared + sieve.common(start, end - start, target);
+                    if (shared + sieve.rest[stage] < need) continue :targets;
+                }
+                start = end;
+            }
+            const c = commonBits(n, query, target);
+            const s = metric.score(self.a, b, c);
+            if (s < threshold) continue;
+            const hit: Hit = .{ .entry = @intCast(i), .score = s };
+            switch (collector) {
+                .all => |list| try list.append(self.allocator, hit),
+                .top => |top| if (top.offer(self.index, hit)) {
+                    need = neededCommon(metric, self.a, b, self.level(collector));
+                    first = sieve.firstStage(stages, need);
+                },
+            }
         }
     }
 
@@ -957,7 +1130,7 @@ const Scanner = struct {
             const hit: Hit = .{ .entry = @intCast(i), .score = s };
             switch (collector) {
                 .all => |list| try list.append(self.allocator, hit),
-                .top => |top| top.offer(self.index, hit),
+                .top => |top| _ = top.offer(self.index, hit),
             }
         }
     }
@@ -970,7 +1143,7 @@ pub fn search(index: *const Index, allocator: Allocator, query: []const u64, opt
     const a: u32 = @intCast(fingerprint.popCount(query));
     const segments = try candidateBins(index, allocator, a, options);
     defer allocator.free(segments);
-    const scanner: Scanner = .{ .index = index, .query = query, .a = a, .options = options, .allocator = allocator };
+    const scanner: Scanner = .init(index, query, a, options, allocator);
     if (options.k) |k| {
         const items = try allocator.alloc(Hit, @min(k, index.count));
         var top: TopK = .{ .items = items };
@@ -1028,7 +1201,7 @@ pub fn searchParallel(index: *const Index, pool: *parallel.Pool, allocator: Allo
         w.top = .{ .items = try gpa.alloc(Hit, n) };
     };
     const job: PieceJob = .{
-        .scanner = .{ .index = index, .query = query, .a = a, .options = options, .allocator = gpa },
+        .scanner = .init(index, query, a, options, gpa),
         .pieces = pieces.items,
         .per_worker = per_worker,
     };
@@ -1039,7 +1212,9 @@ pub fn searchParallel(index: *const Index, pool: *parallel.Pool, allocator: Allo
         const items = try allocator.alloc(Hit, n);
         errdefer allocator.free(items);
         var top: TopK = .{ .items = items };
-        for (per_worker) |w| for (w.top.items[0..w.top.len]) |hit| top.offer(index, hit);
+        for (per_worker) |w| for (w.top.items[0..w.top.len]) |hit| {
+            _ = top.offer(index, hit);
+        };
         const hits = try allocator.realloc(items, top.len);
         sortHits(index, hits);
         return hits;
@@ -1272,8 +1447,7 @@ const Block = struct {
                 if (s < threshold) continue;
                 const hit: Hit = .{ .entry = @intCast(i), .score = s };
                 if (top_mode) {
-                    const top = &self.tops[j];
-                    top.offer(index, hit);
+                    _ = self.tops[j].offer(index, hit);
                 } else try self.lists[j].append(allocator, hit);
             }
         }
@@ -1851,6 +2025,31 @@ test "random fingerprints: every search equals brute force" {
                     }
                 }
             }
+        }
+    }
+}
+
+test "neededCommon is the least count that reaches the level" {
+    var prng: std.Random.DefaultPrng = .init(7);
+    const random = prng.random();
+    for (0..2000) |_| {
+        const metric: Metric = switch (random.uintLessThan(u32, 3)) {
+            0 => .tanimoto,
+            1 => .dice,
+            else => .{ .tversky = .{ .alpha = random.float(f64), .beta = random.float(f64) } },
+        };
+        const a = random.uintLessThan(u32, 200);
+        const b = random.uintLessThan(u32, 200);
+        const m = @min(a, b);
+        // Levels that scores take, and levels between them.
+        const level = if (random.boolean()) random.float(f64) else metric.score(a, b, random.uintLessThan(u32, m + 1));
+        const need = neededCommon(metric, a, b, level);
+        try testing.expect(need <= m + 1);
+        for (0..m + 1) |c| {
+            const s = metric.score(a, b, @intCast(c));
+            if (c < need) try testing.expect(s < level);
+            // Above it everything passes, but for the slack.
+            if (c >= need) try testing.expect(s + 2 * bound_slack >= level);
         }
     }
 }
