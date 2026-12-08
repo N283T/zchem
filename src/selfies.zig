@@ -622,6 +622,8 @@ fn smilesToGraph(a: Allocator, smiles: []const u8, diag: ?*Diagnostic) Error!Gra
 
 /// `_make_ring_bonds`.
 fn makeRingBonds(g: *Graph, smiles: []const u8, ltok: SmilesToken, latom: u32, lpos: usize, rtok: SmilesToken, ratom: u32, diag: ?*Diagnostic) Error!void {
+    // `C11`: the encoder computes the ring length as `src - dst - 1`.
+    if (latom == ratom) return fail(diag, error.InvalidSmiles, ltok.start, "ring bond from an atom to itself");
     if (g.hasBond(latom, ratom)) return fail(diag, error.InvalidSmiles, ltok.start, "ring bond specified between already-bonded atoms");
     const lc: ?u8 = if (ltok.bond) |b| smiles[b] else null;
     const rc: ?u8 = if (rtok.bond) |b| smiles[b] else null;
@@ -1190,6 +1192,12 @@ test "encoding follows the package" {
     try expectEncode("F/C=C/F", "[F][/C][=C][/F]");
     try testing.expectError(error.NotKekulized, encodeSmiles(testing.allocator, "c1ccccc1", null));
     try testing.expectError(error.ViolatesConstraints, encodeSmiles(testing.allocator, "FCl(F)F", null));
+}
+
+test "a ring bond from an atom to itself is refused" {
+    // Used to panic with an integer overflow in the encoder.
+    try testing.expectError(error.InvalidSmiles, encodeSmiles(testing.allocator, "C11", null));
+    try testing.expectError(error.InvalidSmiles, encodeSmiles(testing.allocator, "CC(C)%10%10", null));
 }
 
 test "molecules survive a round trip" {

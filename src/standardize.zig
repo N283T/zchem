@@ -268,6 +268,7 @@ fn removeBonds(allocator: Allocator, mol: *Mol, remove: []const bool) Allocator.
     atrop.carryMarks(mol, &out, null, &.{});
     nontetrahedral.carryMarks(mol, &out, null, &.{});
     std.mem.swap(std.ArrayList(mol_mod.StereoGroup), &out.stereo_groups, &mol.stereo_groups);
+    std.mem.swap(std.ArrayList(Mol.AtomLabel), &out.atom_labels, &mol.atom_labels);
     mol.deinit();
     mol.* = out;
 }
@@ -2783,6 +2784,20 @@ test "stereo groups go with their atoms" {
     var normalized = try n.normalize(a, &sulfoxide);
     defer normalized.deinit();
     try testing.expectEqual(@as(usize, 1), normalized.stereo_groups.items.len);
+}
+
+test "metal disconnection keeps atom labels" {
+    // The labels used to be dropped with the bonds.
+    const a = testing.allocator;
+    var m = try root.parseSmiles(a, "[Na]OC(C)=O |$Na_p;;X_p;;$|", .{});
+    defer m.deinit();
+    var d = try MetalDisconnector.init(a, .{});
+    defer d.deinit();
+    var out = try d.disconnect(a, &m);
+    defer out.deinit();
+    try testing.expectEqual(@as(u32, 3), out.numBonds());
+    try testing.expectEqualStrings("Na_p", out.atomLabel(0).?);
+    try testing.expectEqualStrings("X_p", out.atomLabel(2).?);
 }
 
 fn expectSameCx(want: []const u8, got: *Mol) !void {

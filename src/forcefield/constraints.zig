@@ -360,15 +360,24 @@ pub const Set = struct {
                     const dh = dihedral(pos, x.i, x.j, x.k_atom, x.l);
                     const r = dh.r;
                     const t = torsionTerm(dh.phi * rad2deg, x.min_deg, x.max_deg);
+                    // Within the range the term adds nothing. Not RDKit,
+                    // whose 0 / 0 gives NaN for a straight angle i-j-k or
+                    // j-k-l; a straight angle outside the range gets no
+                    // gradient from its side either (the torsion is not
+                    // defined there), nor do j and k in one place.
+                    if (t == 0) continue;
                     const de_dphi = 2.0 * rad2deg * x.k * t;
                     const d23 = length(sub(at(pos, x.j), at(pos, x.k_atom)));
+                    if (d23 == 0) continue;
                     const r31 = sub(at(pos, x.k_atom), at(pos, x.i));
                     const r42 = sub(at(pos, x.l), at(pos, x.j));
                     const prefactor = de_dphi / d23;
                     const tt0 = cross(r[0], r[1]);
                     const tt1 = cross(r[2], r[3]);
-                    const dedt0 = scale(cross(tt0, r[2]), prefactor / dot(tt0, tt0));
-                    const dedt1 = scale(cross(tt1, r[1]), prefactor / dot(tt1, tt1));
+                    const l0 = dot(tt0, tt0);
+                    const l1 = dot(tt1, tt1);
+                    const dedt0: V3 = if (l0 == 0) @splat(0) else scale(cross(tt0, r[2]), prefactor / l0);
+                    const dedt1: V3 = if (l1 == 0) @splat(0) else scale(cross(tt1, r[1]), prefactor / l1);
                     const c3 = cross(r[3], dedt1);
                     const c42 = cross(r42, dedt1);
                     const g0 = cross(r[2], dedt0);
@@ -460,6 +469,25 @@ test "fixed atoms have no gradient and bad input is refused" {
     try testing.expectError(error.RepeatedAtoms, set.addTorsion(gpa, &pos, 2, 0, 1, 0, false, 0.0, 10.0, 1.0));
     try testing.expectError(error.BadValue, set.addPosition(gpa, &pos, 0, nan, 1.0));
     try testing.expectError(error.BadValue, set.addPosition(gpa, &pos, 0, -1.0, 1.0));
+}
+
+test "a torsion constraint over a straight angle has a finite gradient" {
+    const gpa = testing.allocator;
+    // Atoms 0, 1 and 2 on a line: the torsion 0-1-2-3 is undefined.
+    var pos = [_]f64{ 0, 0, 0, 1.5, 0, 0, 3.0, 0, 0, 3.5, 1.4, 0 };
+    var set: Set = .{};
+    defer set.deinit(gpa);
+    try set.addTorsion(gpa, &pos, 0, 1, 2, 3, false, -10.0, 10.0, 5.0);
+    try set.addTorsion(gpa, &pos, 0, 1, 2, 3, false, 40.0, 50.0, 5.0);
+    var grad: [12]f64 = @splat(0);
+    set.addGradient(&pos, &grad);
+    for (grad) |g| try testing.expect(std.math.isFinite(g));
+    try testing.expect(std.math.isFinite(set.energy(&pos)));
+    // The second and third atom in one place.
+    pos[3] = 3.0;
+    grad = @splat(0);
+    set.addGradient(&pos, &grad);
+    for (grad) |g| try testing.expect(std.math.isFinite(g));
 }
 
 test "a torsion range may wrap around 180 degrees" {

@@ -1202,6 +1202,78 @@ fn rankFragment(
     return leaves;
 }
 
+/// Ranks every fragment on its own (`rankFragment`) and puts their blocks of
+/// ranks in an order that does not depend on atom order: by the sorted
+/// classes of their atoms under `whole`, the refinement of the whole
+/// molecule, then by their certificates. Fragments equal in both are the
+/// same stereoisomer, and which of them comes first changes nothing.
+fn rankFragments(
+    allocator: Allocator,
+    mol: *const Mol,
+    info: *const RingInfo,
+    fragments: *const Fragments,
+    whole: *const Ranker,
+    use_isotopes: bool,
+    group_key: ?[]const u64,
+    charge_key: ?[]const u16,
+    out: []u32,
+) Allocator.Error!void {
+    const n_frags = fragments.count();
+    const n = mol.numAtoms();
+    // Per fragment: its certificate at `offsets[f] + f * cert_tail`, and
+    // the sorted classes of its atoms at `offsets[f]`.
+    const certs = try allocator.alloc(u8, n + cert_tail * n_frags);
+    defer allocator.free(certs);
+    const classes = try allocator.alloc(u32, n);
+    defer allocator.free(classes);
+    // `whole` may read its atom list from `out`: take its classes before
+    // any rank is written there.
+    for (0..n_frags) |f| {
+        const lo = fragments.offsets[f];
+        const hi = fragments.offsets[f + 1];
+        for (fragments.atoms[lo..hi], classes[lo..hi]) |a, *c| c.* = whole.of(a);
+        std.mem.sort(u32, classes[lo..hi], {}, std.sort.asc(u32));
+    }
+    for (0..n_frags) |f| {
+        const lo = fragments.offsets[f];
+        const hi = fragments.offsets[f + 1];
+        const cert = certs[lo + f * cert_tail ..][0 .. hi - lo + cert_tail];
+        _ = try rankFragment(allocator, mol, info, fragments, f, use_isotopes, group_key, charge_key, out, cert);
+    }
+    const order = try allocator.alloc(u32, n_frags);
+    defer allocator.free(order);
+    for (order, 0..) |*o, f| o.* = @intCast(f);
+    const Ctx = struct {
+        fragments: *const Fragments,
+        classes: []const u32,
+        certs: []const u8,
+        fn lessThan(c: @This(), x: u32, y: u32) bool {
+            const ox = c.fragments.offsets;
+            const cx = c.classes[ox[x]..ox[x + 1]];
+            const cy = c.classes[ox[y]..ox[y + 1]];
+            switch (std.mem.order(u32, cx, cy)) {
+                .lt => return true,
+                .gt => return false,
+                .eq => {},
+            }
+            const kx = c.certs[ox[x] + x * cert_tail ..][0 .. cx.len + cert_tail];
+            const ky = c.certs[ox[y] + y * cert_tail ..][0 .. cy.len + cert_tail];
+            return switch (std.mem.order(u8, kx, ky)) {
+                .lt => true,
+                .gt => false,
+                .eq => x < y,
+            };
+        }
+    };
+    std.mem.sort(u32, order, Ctx{ .fragments = fragments, .classes = classes, .certs = certs }, Ctx.lessThan);
+    var next: u32 = 0;
+    for (order) |f| {
+        const lo = fragments.offsets[f];
+        for (fragments.atoms[lo..fragments.offsets[f + 1]]) |a| out[a] = out[a] - lo + next;
+        next += fragments.offsets[f + 1] - lo;
+    }
+}
+
 /// Ranks the atoms of `mol`. Without tie breaking the result labels symmetry
 /// classes (equal value = indistinguishable); with tie breaking it is a
 /// permutation of 0..n-1. The caller owns the returned slice.
@@ -1287,12 +1359,7 @@ fn rankAtomsKeyed(allocator: Allocator, mol: *const Mol, info: *const RingInfo, 
             var fragments = try Fragments.find(allocator, mol);
             defer fragments.deinit(allocator);
             if (fragments.count() > 1) {
-                const cert = try allocator.alloc(u8, n + cert_tail);
-                defer allocator.free(cert);
-                for (0..fragments.count()) |f| {
-                    const size = fragments.offsets[f + 1] - fragments.offsets[f];
-                    _ = try rankFragment(allocator, mol, info, &fragments, f, options.isotopes, group_key, charge_key, out, cert[0 .. size + cert_tail]);
-                }
+                try rankFragments(allocator, mol, info, &fragments, &ranker, options.isotopes, group_key, charge_key, out);
                 return out;
             }
             _ = try ranker.breakTiesExhaustive(null);
@@ -1833,6 +1900,29 @@ test "ranking a long chain or many fragments is not quadratic" {
     }
 }
 
+test "fragments ranked one at a time take ranks that do not depend on their order" {
+    // The cyclohexane's marks are not determined by refinement, so each
+    // fragment is ranked on its own; the order of their blocks of ranks
+    // must not follow the order the fragments were written in.
+    const pairs = [_][2][]const u8{
+        .{ "C[C@H]1CC[C@H](C)CC1.OCC", "OCC.C[C@H]1CC[C@H](C)CC1" },
+        .{ "C[C@H]1CC[C@@H](C)CC1.C[C@H]1CC[C@H](C)CC1", "C[C@H]1CC[C@H](C)CC1.C[C@H]1CC[C@@H](C)CC1" },
+    };
+    for (pairs) |pair| {
+        const a = try classesOf(pair[0], .{});
+        defer testing.allocator.free(a);
+        const b = try classesOf(pair[1], .{});
+        defer testing.allocator.free(b);
+        // The second fragment of `a` is the first of `b`.
+        const split_a = std.mem.indexOfScalar(u8, pair[0], '.').?;
+        var first_len: usize = 0;
+        for (pair[0][0..split_a]) |c| first_len += @intFromBool(std.ascii.isAlphabetic(c) and c != 'H');
+        const second_len = a.len - first_len;
+        try testing.expectEqualSlices(u32, a[0..first_len], b[second_len..]);
+        try testing.expectEqualSlices(u32, a[first_len..], b[0..second_len]);
+    }
+}
+
 test "fragments with undetermined stereo are searched one at a time" {
     // 60 copies each of cis- and trans-1,4-dimethylcyclohexane: searched
     // together, the ways of breaking their ties would multiply.
@@ -1856,10 +1946,16 @@ test "fragments with undetermined stereo are searched one at a time" {
         try testing.expect(!seen[r]);
         seen[r] = true;
     }
-    // Every copy is ranked like the first one of its kind.
-    const per_unit = 16;
+    // Every copy is ranked like the first one of its kind, in a block of
+    // ranks of its own.
+    const per_frag = 8;
+    const per_unit = 2 * per_frag;
     for (ranks, 0..) |r, i| {
-        const base = i - i % per_unit;
-        try testing.expectEqual(ranks[i % per_unit] - ranks[0], r - ranks[base]);
+        const base = i - i % per_frag;
+        const first = i % per_unit - i % per_frag;
+        const low = std.mem.min(u32, ranks[base..][0..per_frag]);
+        const first_low = std.mem.min(u32, ranks[first..][0..per_frag]);
+        try testing.expectEqual(ranks[first + i % per_frag] - first_low, r - low);
+        try testing.expect(r - low < per_frag);
     }
 }

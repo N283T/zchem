@@ -1581,6 +1581,7 @@ export function conformerTfdMatrix(conformers, { maxDev = "equal", useWeights = 
 
 /** Butina clusters of `n` items from the lower triangle of their distances: arrays of indices, the centroid first. */
 export function clusterDistances(distances, n, cutoff, { reordering = false } = {}) {
+  if (!Number.isInteger(n) || n < 0) throw new ZchemError(`the number of items must be a whole number that is not negative, not ${n}`);
   if (distances.length !== (n * (n - 1)) / 2) throw new ZchemError(`${n} items need ${(n * (n - 1)) / 2} distances`);
   if (n === 0) return [];
   const bytes = new Uint8Array(Float64Array.from(distances.length ? distances : [0]).buffer);

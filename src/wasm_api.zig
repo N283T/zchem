@@ -3860,6 +3860,12 @@ export fn zchem_cluster_distances(distances: [*]align(1) const f64, n: usize, cu
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    // The triangle of 2^16 items or more has more entries than a wasm32
+    // address space has room for doubles.
+    if (n > std.math.maxInt(u16)) {
+        setError("too many items to cluster: {d}", .{n});
+        return -1;
+    }
     const values = arena.alloc(f64, n * (n -| 1) / 2) catch return failOom();
     for (values, 0..) |*v, i| v.* = distances[i];
     const condensed: zchem.diversity.Condensed = .{ .values = values };

@@ -697,6 +697,11 @@ fn clusterArray2(allocator: Allocator, values: []const f64, store: *std.ArrayLis
 pub fn getaway(allocator: Allocator, mol: *const Mol, precision: u32, out: *[getaway_len]f64) Error!void {
     const coords = mol.coords orelse return error.NoCoordinates;
     const n = coords.len;
+    // Nothing to describe, and no eigenvalue to take below.
+    if (n == 0) {
+        @memset(out, 0);
+        return;
+    }
     var weights = try Weights.init(allocator, mol);
     defer weights.deinit();
 
@@ -809,8 +814,14 @@ pub fn getaway(allocator: Allocator, mol: *const Mol, precision: u32, out: *[get
     defer allocator.free(rcopy);
     const ev = try allocator.alloc(f64, n);
     defer allocator.free(ev);
-    eigen.symmetric(allocator, rcopy, n, ev, false) catch return error.OutOfMemory;
-    const reig = @max(@abs(ev[0]), @abs(ev[n - 1]));
+    // Atoms on one point put infinities into R, which has no eigenvalues
+    // then: that is not a lack of memory.
+    const reig = if (eigen.symmetric(allocator, rcopy, n, ev, false)) |_|
+        @max(@abs(ev[0]), @abs(ev[n - 1]))
+    else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NoConvergence => std.math.nan(f64),
+    };
 
     const sets = [7][]const f64{ weights.u, weights.m, weights.v, weights.e, weights.p, weights.i, weights.s };
     var hats_k: [7][9]f64 = undefined;

@@ -1159,6 +1159,41 @@ several (`Cc1ccc*c*1`, a seven-membered ring); that is no different for a
 ring without dummies, such as a substituted pentalene. Once written by
 zchem the double bonds are explicit.
 
+### Aromatic rings that could not be read back
+
+RDKit's rules for which atoms are aromatic (`isAtomCandForArom`) and its
+rules for which aromatic atoms take a double bond (`markDbondCands`) disagree
+on a few atoms no ordinary molecule has, and zchem follows both. RDKit then
+writes SMILES it cannot read:
+
+- an element of the first three rows without an aromatic symbol: the
+  aluminium of `C1=CC=CC=[Al]1` is aromatic and is written
+  `c1c[cH][Al][cH]c1`, five aromatic carbons that cannot be kekulized (also
+  Be and Mg);
+- charges the kekulizer has another valence for: `C1=CC=CC=[N+2]1` gives
+  `c1cc[n+2]cc1`, `C1=CC=CC=[B-2]1` gives `[b-2]1ccccc1`,
+  `C1=CC=C[BH-2]1` gives `[bH-2]1cccc1` and `[SiH+]1C=CC=CC=C1` gives
+  `c1ccc[siH+]cc1`; RDKit reads none of them.
+
+zchem checks, for a molecule with a ring atom other than C, N, O and S or
+with a charge beyond one (`isUnusualAromatic` in `sanitize.zig`), that the
+aromatic form it perceived kekulizes again as a reader of its SMILES would
+have it and gives the same aromatic atoms and hydrogens. If not, the unusual
+atoms of the systems that fail are not aromatic and perception runs again
+(`keepReadable`), so the rings above stay in the Kekule form they were
+written in (`C=1C=[CH][Al]=[CH]C1`, `C=1C=C[N+2]=CC1`) while a benzene ring
+fused to them is aromatic as usual. No molecule of the CCD is affected.
+
+### Phosphorus oxides written with aromatic ring bonds
+
+RDKit's clean-up turns `C=P(=O)X` into `C=[P+]([O-])X`, and looks for the
+double bond to carbon or nitrogen before it kekulizes. A phosphorus written
+aromatic has none yet, so RDKit reads `O=p1ccccc1` as `O=P1=CC=CC=C1` and
+that, its own output, as `[O-][p+]1ccccc1`. zchem counts an aromatic bond to
+carbon or nitrogen as the double bond it has to become (five valences on
+three neighbours leave no other Kekule structure) and gives
+`[O-][p+]1ccccc1` for both. No molecule of the CCD is affected.
+
 ### CXSMILES and enhanced stereo
 
 `src/cxsmiles.zig` lists what is read, skipped and refused. Where the
@@ -2191,6 +2226,11 @@ structure of 4 products of the kind described above.
 `reaction_fingerprint` and `reaction_enumerate`, checked by
 `scripts/compare_reaction_extras.py`.
 
+- **Numbers wider than the V2000 columns.** A template with an atom-map
+  number, mass number or R-group number above 999 is written as V3000
+  (a Mol block with a mass number above 9999 likewise): RDKit writes them
+  into V2000 columns they overflow, and the block reads back with other
+  numbers.
 - **Reaction SMARTS text.** `writeSmarts` keeps each atom's and bond's
   SMARTS as it was read (`[N;!H0:3]`, not RDKit's `[N&!H0:3]`) and walks
   each template depth-first from atom 0. The text differs from
@@ -3721,6 +3761,12 @@ of the OpenEye CCD set with at most 40 heavy atoms, ETKDG geometries).
   the molecule cannot do (a ring torsion turned by 120 degrees, a
   bonded atom pair pulled 0.6 A) the two minimizers end in different
   states.
+- A torsion constraint over a straight angle (i-j-k or j-k-l collinear, or
+  j and k in one place) has no defined dihedral, and RDKit's gradient
+  (`TorsionConstraint.cpp`) divides 0 by 0 there: NaN, also when the
+  constraint is satisfied. zchem adds no gradient for a satisfied
+  constraint and none from a degenerate side, so the gradient stays
+  finite. For any other geometry the values are the same bits as before.
 - L-BFGS (`forcefield/lbfgs.zig`, `bfgs.Options.method = .lbfgs`) is not in
   RDKit. It is a two-loop recursion with a strong-Wolfe line search and
   reaches a minimum of the same field as the dense BFGS port, but
@@ -4744,7 +4790,11 @@ from the same SMILES in the same atom order.
     nested in each other) give RDKit's molecule, 0 differences beyond the 4
     above. The 35 files RDKit cannot read (missing ids and titles, a bad
     role or `connect`, attachment points that do not fit, ...) are refused
-    by zchem as well (`files_z_accepts` 0). A hydrogen atom at a bond that
+    by zchem as well (`files_z_accepts` 0). Two malformed nestings are
+    errors in zchem where RDKit's code indexes past the end of its atoms or
+    keeps a bond to an atom that is gone: a `MultipleSgroup` in a molecule
+    a superatom without atoms has emptied, and a bond whose atom the
+    expansion removed or never made. A hydrogen atom at a bond that
     crosses the boundary of an S-group (the `H` of `H-[His]-...`, the end
     of a multiple group) stays an atom, as in RDKit, whose `removeHs` keeps
     the caps of a substance group; the molecule is the same either way.

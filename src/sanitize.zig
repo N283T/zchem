@@ -52,7 +52,8 @@ fn cleanUpNitrogens(mol: *Mol) void {
 }
 
 /// `C=P(=O)X` type phosphorus (five-valent, three neighbours, one double bond
-/// to oxygen and one to carbon or nitrogen) becomes `C=[P+]([O-])X`.
+/// to oxygen and one to carbon or nitrogen) becomes `C=[P+]([O-])X`. The
+/// bond to carbon or nitrogen may still be an aromatic one.
 fn cleanUpPhosphorus(mol: *Mol, idx: AtomIdx) void {
     const atom = &mol.atoms.items[idx];
     if (atom.formal_charge != 0) return;
@@ -61,12 +62,18 @@ fn cleanUpPhosphorus(mol: *Mol, idx: AtomIdx) void {
     var has_double_to_c_or_n = false;
     for (mol.bondsOf(idx)) |bi| {
         const b = mol.bonds.items[bi];
-        if (b.order != .double) continue;
         const nbr_idx = b.other(idx);
         const nbr = mol.atoms.items[nbr_idx];
+        const c_or_n = (nbr.atomic_num == 6 or nbr.atomic_num == 7) and mol.degree(nbr_idx) >= 2;
+        // Deliberately not RDKit: an aromatic bond counts. With a valence
+        // of five and three neighbours the two aromatic bonds of `O=p1ccccc1`
+        // can only become one double and one single bond, so this is the
+        // same phosphorus as in `O=P1=CC=CC=C1` and must come out the same.
+        if (b.order == .aromatic and c_or_n) has_double_to_c_or_n = true;
+        if (b.order != .double) continue;
         if (nbr.atomic_num == 8 and nbr.formal_charge == 0) {
             to_oxygen = bi;
-        } else if ((nbr.atomic_num == 6 or nbr.atomic_num == 7) and mol.degree(nbr_idx) >= 2) {
+        } else if (c_or_n) {
             has_double_to_c_or_n = true;
         }
     }
@@ -328,6 +335,7 @@ fn sanitizeLenient(allocator: Allocator, mol: *Mol, options: Options) Allocator.
     // An aromatic atom outside every ring, or one with neither an aromatic
     // nor a multiple bond (a `c` in a ring of aliphatic atoms), can be part
     // of no aromatic system: it is read as aliphatic.
+    var demoted = false;
     for (mol.atoms.items, 0..) |*a, i| {
         if (!a.is_aromatic) continue;
         const idx: AtomIdx = @intCast(i);
@@ -344,7 +352,12 @@ fn sanitizeLenient(allocator: Allocator, mol: *Mol, options: Options) Allocator.
         if (in_system) continue;
         a.is_aromatic = false;
         a.warnings.aromatic_outside_ring = true;
+        demoted = true;
     }
+    // The groups `cleanUp` rewrites are found by their valences, which an
+    // aromatic bond hides: `c1ccccc1n(=O)=O` has its nitro group only now.
+    // Without this the molecule written and read again would differ.
+    if (demoted and options.clean_up) cleanUp(mol);
     lenientValence(mol);
 
     const atoms = try allocator.dupe(mol_mod.Atom, mol.atoms.items);
@@ -528,8 +541,165 @@ fn sanitizeSteps(allocator: Allocator, mol: *Mol, options: Options, diag: ?*Diag
         return err;
     };
     valence.assignRadicals(mol);
+
+    // Only a ring with an atom the aromatic model was not made for needs
+    // the check below; its Kekule form is kept for it.
+    var suspect = false;
+    for (mol.atoms.items, 0..) |a, i| {
+        if (isUnusualAromatic(a) and info.isAtomInRing(@intCast(i))) suspect = true;
+    }
+    if (!suspect) {
+        _ = try aromaticity.perceive(allocator, mol, info);
+        adjustHs(mol);
+        return;
+    }
+    const kekule_atoms = try allocator.dupe(mol_mod.Atom, mol.atoms.items);
+    defer allocator.free(kekule_atoms);
+    const kekule_bonds = try allocator.dupe(mol_mod.Bond, mol.bonds.items);
+    defer allocator.free(kekule_bonds);
     _ = try aromaticity.perceive(allocator, mol, info);
     adjustHs(mol);
+    try keepReadable(allocator, mol, info, kekule_atoms, kekule_bonds);
+}
+
+/// Atoms the aromaticity rules accept (RDKit's do too) although the
+/// aromatic form they give need not have a Kekule structure for a reader:
+/// elements other than C, N, O and S, and charges beyond one.
+fn isUnusualAromatic(a: mol_mod.Atom) bool {
+    return switch (a.atomic_num) {
+        0 => false,
+        6, 7, 8, 16 => a.formal_charge > 1 or a.formal_charge < -1,
+        else => true,
+    };
+}
+
+/// Makes sure the aromatic form just perceived reads back as itself.
+///
+/// The rules that say which atoms are aromatic and the rules that say which
+/// aromatic atoms take a double bond (`kekulize.zig`) were written
+/// separately, in RDKit and here, and disagree on some atoms no ordinary
+/// molecule has: `C1=CC=CC=[N+2]1` becomes `c1cc[n+2]cc1`, in which the
+/// reader finds no place for the third double bond, and the aluminium of
+/// `C1=CC=CC=[Al]1` is aromatic but has no aromatic symbol to be written
+/// with. RDKit writes such SMILES and cannot read them. Here the unusual
+/// atoms (`isUnusualAromatic`) of a system that does not come back are
+/// barred from being aromatic and perception runs again, from the Kekule
+/// form `kekule_atoms` and `kekule_bonds`, until what is left does.
+fn keepReadable(
+    allocator: Allocator,
+    mol: *Mol,
+    info: *const @import("rings.zig").RingInfo,
+    kekule_atoms: []const mol_mod.Atom,
+    kekule_bonds: []const mol_mod.Bond,
+) Allocator.Error!void {
+    const smiles_writer = @import("smiles_writer.zig");
+    const n = mol.numAtoms();
+    var barred: ?[]bool = null;
+    defer if (barred) |b| allocator.free(b);
+    const aromatic_atoms = try allocator.alloc(mol_mod.Atom, n);
+    defer allocator.free(aromatic_atoms);
+    const aromatic_bonds = try allocator.alloc(mol_mod.Bond, mol.numBonds());
+    defer allocator.free(aromatic_bonds);
+    const read_atoms = try allocator.alloc(mol_mod.Atom, n);
+    defer allocator.free(read_atoms);
+    const read_bonds = try allocator.alloc(mol_mod.Bond, mol.numBonds());
+    defer allocator.free(read_bonds);
+
+    while (true) {
+        var any = false;
+        for (mol.atoms.items) |a| any = any or (a.is_aromatic and isUnusualAromatic(a));
+        if (!any) return;
+        @memcpy(aromatic_atoms, mol.atoms.items);
+        @memcpy(aromatic_bonds, mol.bonds.items);
+
+        // The molecule as a reader of its SMILES has it before kekulizing:
+        // a hydrogen count on the atoms written in brackets, none on the
+        // others.
+        for (mol.atoms.items, 0..) |*a, i| {
+            if (!a.is_aromatic) continue;
+            const chiral = a.chiral_tag != .none or a.nontet.shape != .none;
+            if (smiles_writer.atomNeedsBracket(mol, @intCast(i), .{}, chiral)) {
+                a.explicit_hs = a.totalHs();
+                a.no_implicit = true;
+            } else {
+                a.explicit_hs = 0;
+                a.no_implicit = false;
+            }
+        }
+        // An element without an aromatic symbol is read as aliphatic, and
+        // its bonds, written without a symbol, as single bonds.
+        for (mol.atoms.items) |*a| {
+            if (a.is_aromatic and a.atomic_num != 0 and !smiles_writer.writesLowercase(a.atomic_num)) a.is_aromatic = false;
+        }
+        for (mol.bonds.items) |*b| {
+            if (b.order != .aromatic) continue;
+            for ([_]AtomIdx{ b.begin, b.end }) |e| {
+                if (aromatic_atoms[e].is_aromatic and !mol.atoms.items[e].is_aromatic) {
+                    b.order = .single;
+                    b.is_aromatic = false;
+                }
+            }
+        }
+        valence.update(mol, false, null) catch unreachable;
+        @memcpy(read_atoms, mol.atoms.items);
+        @memcpy(read_bonds, mol.bonds.items);
+
+        var bad: ?[]bool = null;
+        defer if (bad) |b| allocator.free(b);
+        if (kekulize.kekulize(allocator, mol, info)) |_| {
+            // Kekulized; the same atoms must be aromatic again, with the
+            // same hydrogens.
+            valence.update(mol, false, null) catch unreachable;
+            valence.assignRadicals(mol);
+            _ = try aromaticity.perceiveWith(allocator, mol, info, .{ .barred = barred });
+            adjustHs(mol);
+            var same = true;
+            for (mol.atoms.items, aromatic_atoms) |a, b| {
+                same = same and a.is_aromatic == b.is_aromatic and a.totalHs() == b.totalHs() and
+                    a.radical_electrons == b.radical_electrons;
+            }
+            if (same) {
+                @memcpy(mol.atoms.items, aromatic_atoms);
+                @memcpy(mol.bonds.items, aromatic_bonds);
+                return;
+            }
+        } else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.CannotKekulize, error.AromaticOutsideRing => {
+                bad = try kekulizeWhatCan(allocator, mol, info, read_atoms, read_bonds);
+                // An atom read as aliphatic belongs to the systems it was
+                // aromatic with.
+                for (aromatic_bonds) |b| {
+                    if (b.order != .aromatic) continue;
+                    if (bad.?[b.begin] and !read_atoms[b.end].is_aromatic) bad.?[b.end] = true;
+                    if (bad.?[b.end] and !read_atoms[b.begin].is_aromatic) bad.?[b.begin] = true;
+                }
+            },
+        }
+
+        if (barred == null) {
+            barred = try allocator.alloc(bool, n);
+            @memset(barred.?, false);
+        }
+        // The unusual atoms of the systems that failed, or every unusual
+        // aromatic atom when it cannot be said which system it was.
+        var newly: usize = 0;
+        for ([_]bool{ true, false }) |by_system| {
+            for (aromatic_atoms, 0..) |a, i| {
+                if (!a.is_aromatic or !isUnusualAromatic(a) or barred.?[i]) continue;
+                if (by_system and (bad == null or !bad.?[i])) continue;
+                barred.?[i] = true;
+                newly += 1;
+            }
+            if (newly != 0) break;
+        }
+        @memcpy(mol.atoms.items, kekule_atoms);
+        @memcpy(mol.bonds.items, kekule_bonds);
+        _ = try aromaticity.perceiveWith(allocator, mol, info, .{ .barred = barred });
+        adjustHs(mol);
+        // Nothing left to bar: the usual atoms decide, as they always did.
+        if (newly == 0) return;
+    }
 }
 
 const testing = std.testing;
@@ -643,4 +813,82 @@ test "sanitize reports the offending atom" {
     var diag: Diagnostic = .{};
     try testing.expectError(error.InvalidValence, sanitize(testing.allocator, &m, &diag));
     try testing.expectEqual(@as(?AtomIdx, 1), diag.atom);
+}
+
+test "an aromatic form that could not be read back is not perceived" {
+    const root = @import("root.zig");
+    const cases = [_][]const u8{
+        // No aromatic symbol for the element.
+        "C1=CC=CC=[Al]1",
+        "C1=C[Al]=CN1",
+        "C1=CC=CC=[Be-]1",
+        // The kekulizer gives the charged atom no double bond.
+        "C1=CC=CC=[N+2]1",
+        "C1=CC=CC=[P+2]1",
+        "C1=CC=CC=[B-2]1",
+        "C1=CC=C[BH-2]1",
+        "[SiH+]1C=CC=CC=C1",
+        // Fused to a ring that is aromatic all the same.
+        "C1=CC=C2C(=C1)C=C[Al]=C2",
+        "C1=CC=C2C(=C1)C=CC1=C2C=CC=[N+2]1",
+    };
+    for (cases) |smi| {
+        errdefer std.debug.print("input: {s}\n", .{smi});
+        var m = try root.parseSmiles(testing.allocator, smi, .{});
+        defer m.deinit();
+        const first = try root.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(first);
+        var again = try root.parseSmiles(testing.allocator, first, .{});
+        defer again.deinit();
+        const second = try root.writeSmiles(testing.allocator, &again, .{});
+        defer testing.allocator.free(second);
+        try testing.expectEqualStrings(first, second);
+    }
+    // The benzene ring next to the aluminium one keeps its six atoms.
+    var fused = try root.parseSmiles(testing.allocator, "C1=CC=C2C(=C1)C=C[Al]=C2", .{});
+    defer fused.deinit();
+    var n_aromatic: usize = 0;
+    for (fused.atoms.items) |a| n_aromatic += @intFromBool(a.is_aromatic);
+    try testing.expectEqual(@as(usize, 6), n_aromatic);
+
+    // Rings of the same elements that do read back stay aromatic.
+    const kept = [_][2][]const u8{
+        .{ "C1=CC=C[Se]1", "c1cc[se]c1" },
+        .{ "C1=CC=C[Te]1", "c1cc[te]c1" },
+        .{ "C1=CC=CC=P1", "c1ccpcc1" },
+        .{ "C1=CC=CC=B1", "b1ccccc1" },
+        .{ "C1=CC=CC=[SiH]1", "c1cc[siH]cc1" },
+        .{ "C1=CC=C[PH]1", "c1cc[pH]c1" },
+    };
+    for (kept) |case| {
+        var m = try root.parseSmiles(testing.allocator, case[0], .{});
+        defer m.deinit();
+        const out = try root.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(out);
+        try testing.expectEqualStrings(case[1], out);
+    }
+}
+
+test "phosphorus oxide with aromatic ring bonds is cleaned up like its Kekule form" {
+    const root = @import("root.zig");
+    const cases = [_][2][]const u8{
+        .{ "O=p1ccccc1", "[O-][p+]1ccccc1" },
+        .{ "O=P1=CC=CC=C1", "[O-][p+]1ccccc1" },
+        .{ "c1cc2c(c(=C)c1)p(=O)C=CO2", "C=c1cccc2OC=C[P+]([O-])=c12" },
+        // Four neighbours: no double bond in the ring, nothing to rewrite.
+        .{ "Cp1(=O)cccc1", "CP1(=O)C=CC=C1" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("input: {s}\n", .{case[0]});
+        var m = try root.parseSmiles(testing.allocator, case[0], .{});
+        defer m.deinit();
+        const first = try root.writeSmiles(testing.allocator, &m, .{});
+        defer testing.allocator.free(first);
+        try testing.expectEqualStrings(case[1], first);
+        var again = try root.parseSmiles(testing.allocator, first, .{});
+        defer again.deinit();
+        const second = try root.writeSmiles(testing.allocator, &again, .{});
+        defer testing.allocator.free(second);
+        try testing.expectEqualStrings(first, second);
+    }
 }
