@@ -803,11 +803,12 @@ test "element screen" {
     // A target without one of the elements is ruled out, others are searched.
     try expectCounts("CC(=O)Nc1ccccc1", .smarts, .{}, &.{
         .{ "CS(=O)(=O)N", 0 }, .{ "[$(S=O),$(P=O)]", 0 }, .{ "[C,S]=O", 1 },
-        .{ "[!#6]C", 2 },      .{ "[#1]", 0 },            .{ "[C&!$(C=O)]N", 0 },
+        .{ "[!#6]C", 1 },      .{ "[#1]", 0 },            .{ "[C&!$(C=O)]N", 0 },
     });
     try expectCounts("CS(=O)(=O)N", .smarts, .{}, &.{ .{ "CS(=O)(=O)N", 1 }, .{ "[$(S=O),$(P=O)]", 1 } });
-    // A molecule used as a pattern: its dummy atoms accept anything.
-    try expectCounts("CC(=O)Nc1ccccc1", .smiles, .{}, &.{ .{ "*C(=O)N", 1 }, .{ "CS", 0 } });
+    // A molecule used as a pattern: its dummy atoms match dummy atoms only.
+    try expectCounts("CC(=O)Nc1ccccc1", .smiles, .{}, &.{ .{ "CC(=O)N", 1 }, .{ "*C(=O)N", 0 }, .{ "CS", 0 } });
+    try expectCounts("*C(=O)Nc1ccccc1", .smiles, .{}, &.{.{ "*C(=O)N", 1 }});
 }
 
 test "elements, aromaticity and bond orders" {
