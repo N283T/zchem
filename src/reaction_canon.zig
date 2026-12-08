@@ -45,14 +45,25 @@ pub fn parse(arena: Allocator, text: []const u8, dialect: root.smiles_parser.Dia
     const line = std.mem.trim(u8, text, " \t\r\n");
     const end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
     const rxn = line[0..end];
-    const first = std.mem.indexOfScalar(u8, rxn, '>') orelse return error.NotAReaction;
-    const second = std.mem.indexOfScalarPos(u8, rxn, first + 1, '>') orelse return error.NotAReaction;
-    if (std.mem.indexOfScalarPos(u8, rxn, second + 1, '>') != null) return error.NotAReaction;
+    const first = arrowFrom(rxn, 0) orelse return error.NotAReaction;
+    const second = arrowFrom(rxn, first + 1) orelse return error.NotAReaction;
+    if (arrowFrom(rxn, second + 1) != null) return error.NotAReaction;
     return .{
         .reactants = try parseSide(arena, rxn[0..first], dialect),
         .agents = try parseSide(arena, rxn[first + 1 .. second], dialect),
         .products = try parseSide(arena, rxn[second + 1 ..], dialect),
     };
+}
+
+/// The first `>` at or after `start` that is not the end of a dative bond
+/// (`->`).
+fn arrowFrom(text: []const u8, start: usize) ?usize {
+    var i = start;
+    while (std.mem.indexOfScalarPos(u8, text, i, '>')) |k| {
+        if (k == 0 or text[k - 1] != '-') return k;
+        i = k + 1;
+    }
+    return null;
 }
 
 fn parseSide(arena: Allocator, text: []const u8, dialect: root.smiles_parser.Dialect) Error![]Mol {
@@ -318,4 +329,8 @@ test "reaction balance" {
     try testing.expect(b.balanced());
     b = balance(try parse(arena, "CC(=O)O.NC>>CNC(C)=O", .opensmiles));
     try testing.expectEqualStrings("H-2 O-1", try describe(arena, &b));
+    // `->` is a dative bond, not an arrow.
+    b = balance(try parse(arena, "N.[Cu+2]>>N->[Cu+2]", .opensmiles));
+    try testing.expect(b.balanced());
+    try testing.expectError(error.NotAReaction, parse(arena, "C>>C>C", .opensmiles));
 }
