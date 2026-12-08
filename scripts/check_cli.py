@@ -642,6 +642,12 @@ def checks(zchem: Path) -> None:
     )
     expect("embed --distance 0,1,1,inf", run(zchem, ["embed", "--distance", "0,1,1,inf"], stdin="CCO\n"), 0)
 
+    for command in (
+        ["match", "in.smi", "in.smi", "--query-mol", "q.mol"],
+        ["match", "--query-mol", "q.mol", "in.smi", "in.smi"],
+    ):
+        expect(" ".join(command), run(zchem, command), 1, "too many arguments")
+
     # Float options refuse values that are not finite numbers.
     for command in (
         ["rascal-cluster", "--cutoff", "nan"],

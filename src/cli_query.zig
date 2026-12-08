@@ -252,6 +252,10 @@ pub fn match(init: std.process.Init, args: []const []const u8, stdout: *Io.Write
     }
     // Without --query-mol the first argument is the pattern.
     if (query_path != null and pattern != null) {
+        if (input != null) {
+            try stderr.writeAll("zchem match: too many arguments\n");
+            return 1;
+        }
         input = pattern;
         pattern = null;
     }
