@@ -190,16 +190,18 @@ pub const Table = struct {
         self.n_molecules += 1;
         for (groups) |g| {
             self.n_groups += 1;
+            // Room for a new entry first: once the index holds the copied
+            // key, nothing may fail.
+            try self.entries.ensureUnusedCapacity(self.allocator, 1);
             const gop = try self.index.getOrPut(self.allocator, g.type);
             if (!gop.found_existing) {
                 errdefer _ = self.index.remove(g.type);
                 const t = try self.allocator.dupe(u8, g.type);
                 errdefer self.allocator.free(t);
                 const a = try self.allocator.dupe(u8, g.atoms_smiles);
-                errdefer self.allocator.free(a);
                 gop.key_ptr.* = t;
                 gop.value_ptr.* = @intCast(self.entries.items.len);
-                try self.entries.append(self.allocator, .{ .type = t, .atoms_smiles = a, .count = 0, .n_molecules = 0, .last_molecule = 0 });
+                self.entries.appendAssumeCapacity(.{ .type = t, .atoms_smiles = a, .count = 0, .n_molecules = 0, .last_molecule = 0 });
             }
             const e = &self.entries.items[gop.value_ptr.*];
             e.count += 1;
@@ -295,4 +297,24 @@ test "table counts types over molecules" {
     try testing.expectEqualStrings("COC(C)=O", rows[0].type);
     try testing.expectEqual(@as(u32, 3), rows[0].count);
     try testing.expectEqual(@as(u32, 2), rows[0].n_molecules);
+}
+
+test "table stays consistent when an allocation fails" {
+    var f = try Finder.init(testing.allocator);
+    defer f.deinit();
+    var m = try root.parseSmiles(testing.allocator, "CC(=O)OC.Nc1ccc(O)cc1.CC=CC", .{});
+    defer m.deinit();
+    const groups = try f.identify(testing.allocator, &m);
+    defer freeGroups(testing.allocator, groups);
+    var fail_index: usize = 0;
+    while (fail_index < 40) : (fail_index += 1) {
+        var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fail_index });
+        var table = Table.init(failing.allocator());
+        defer table.deinit();
+        table.add(groups) catch {};
+        // Every key of the index names an entry, which owns the key.
+        try testing.expectEqual(table.entries.items.len, table.index.count());
+        var it = table.index.iterator();
+        while (it.next()) |e| try testing.expectEqual(table.entries.items[e.value_ptr.*].type.ptr, e.key_ptr.ptr);
+    }
 }
