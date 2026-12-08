@@ -497,6 +497,9 @@ def checks(zchem: Path) -> None:
         expect("inchi with an empty molecule", result, 2, "line 2: EmptyMolecule")
         check("inchi keeps a line for it", len(result.stdout.splitlines()) == 3, result.stdout)
 
+    # pick: a molecule is not picked twice.
+    expect("pick --first 1,1", run(zchem, ["pick", "--n", "2", "--first", "1,1", "in.smi"]), 1, "line 1 given twice")
+
     # conformers cluster: -o and --matrix may not be one file.
     for matrix in ("same.out", "./same.out"):
         command = ["conformers", "cluster", "in.sdf", "-o", "same.out", "--matrix", matrix]

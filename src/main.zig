@@ -5385,6 +5385,8 @@ fn pickCommand(cli: *Cli) !u8 {
             var parts = std.mem.splitScalar(u8, text, ',');
             while (parts.next()) |part| {
                 const n = std.fmt.parseInt(usize, part, 10) catch return cli.fail("invalid line number '{s}'", .{part});
+                // A molecule is picked once.
+                if (std.mem.indexOfScalar(usize, first_lines.items, n) != null) return cli.fail("--first: line {d} given twice", .{n});
                 try first_lines.append(gpa, n);
             }
         } else return cli.unknownOption(option);
