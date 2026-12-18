@@ -24,8 +24,9 @@ mordredcommunity on the same 1,000 CCD molecules with RDKit 2024.09.6 and
 InformationContent for 68 (the Kekulé structure, below), `BertzCT` for 4 and
 `Lipinski` for 1. zchem follows 2026.09.2.
 
-`scripts/compare_mordred.py` is the differential test; see CLAUDE.md for how
-to run it and what to expect. Measured on the OpenEye SMILES of the CCD:
+`scripts/compare_mordred.py` is the differential test; see "Running the
+checks" in [validation.md](validation.md) for how to run it and what to
+expect. Measured on the OpenEye SMILES of the CCD:
 
 | run | molecules | descriptors | differing (molecule, descriptor) pairs |
 | --- | ---: | ---: | --- |
