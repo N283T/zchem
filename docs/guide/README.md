@@ -62,3 +62,4 @@ python3 scripts/check_guide.py --update docs/guide/PAGE.md   # fill in expected 
 Pass `-Dinchi=PATH` to `check-docs` to run the InChI blocks too. Changing a
 command's output means changing the page in the same commit, which is the
 point.
+
