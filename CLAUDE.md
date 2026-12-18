@@ -275,5 +275,5 @@ Run the script for the area you change:
   (`gen_jazzy_testdata.py`), `testdata/descriptor_list.tsv`
   (`compare_descriptor_list.py --write-reference`), the mordred references
   (`compare_mordred.py` / `compare_mordred_3d.py --write-reference`).
-- Port code from LGPL packages: `fingerprint_e3fp.zig` is an independent
-  implementation because e3fp is LGPL.
+- Port e3fp: it is LGPL, so `fingerprint_e3fp.zig` is an independent
+  implementation.
