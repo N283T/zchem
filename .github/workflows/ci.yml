@@ -18,34 +18,90 @@ env:
   ZIG_VERSION: 0.17.1
 
 jobs:
+  # Decides whether the change touches anything but documentation. A
+  # documentation-only change still runs every job, so the required checks
+  # report, but their steps are skipped (a matrix job skipped as a whole
+  # would report under an unexpanded name and leave its check pending).
+  # Manual runs and anything the file list cannot settle run everything.
+  changes:
+    name: Detect documentation-only changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          files=""
+          if [ "$EVENT" = pull_request ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+              --jq '.[] | .filename, (.previous_filename // empty)')
+          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            # The compare API lists at most 300 files: more counts as code.
+            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" \
+              --jq 'if (.files | length) >= 300 then "" else .files[] | .filename, (.previous_filename // empty) end')
+          fi
+          code=false
+          [ -n "$files" ] || code=true
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              *.md | docs/* | LICENSE) ;;
+              *) code=true ;;
+            esac
+          done <<< "$files"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Files other than documentation changed: $code"
+
   test:
+    needs: [changes]
     name: Tests on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # Documentation only: the steps are skipped, so any runner will do.
+    runs-on: ${{ needs.changes.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.code == 'true'
       - uses: mlugg/setup-zig@v2
+        if: needs.changes.outputs.code == 'true'
         with:
           version: ${{ env.ZIG_VERSION }}
       # scripts/check_cli.py (test-cli) needs python3 on PATH.
       - uses: actions/setup-python@v5
+        if: needs.changes.outputs.code == 'true'
         with:
           python-version: "3.12"
       - run: zig fmt --check src pg/src build.zig
+        if: needs.changes.outputs.code == 'true'
       # Unit tests of the library and of the command line tool's Zig code
       # (src/main.zig, src/cli_*.zig).
       - run: zig build test --summary all
+        if: needs.changes.outputs.code == 'true'
       # The debug binary run by scripts/check_cli.py: exit statuses, messages
       # and files (an output that is an input, closed standard output, broken
       # pipes, unreadable inputs). A separate step: `test` does not run it.
       - run: zig build test-cli
+        if: needs.changes.outputs.code == 'true'
       - run: zig build test-c
+        if: needs.changes.outputs.code == 'true'
       - run: zig build -Doptimize=ReleaseSafe
+        if: needs.changes.outputs.code == 'true'
 
   inchi:
+    if: needs.changes.outputs.code == 'true'
+    needs: [changes]
     name: Tests with InChI
     runs-on: ubuntu-latest
     steps:
@@ -84,6 +140,8 @@ jobs:
       - run: uv run --with ruff ruff check scripts && uv run --with ruff ruff format --check scripts
 
   python:
+    if: needs.changes.outputs.code == 'true'
+    needs: [changes]
     name: Python bindings
     runs-on: ubuntu-latest
     steps:
@@ -97,16 +155,22 @@ jobs:
         working-directory: python
 
   wheels:
+    needs: [changes]
     name: Build wheels
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.code == 'true'
       - uses: mlugg/setup-zig@v2
+        if: needs.changes.outputs.code == 'true'
         with:
           version: ${{ env.ZIG_VERSION }}
       - uses: astral-sh/setup-uv@v5
+        if: needs.changes.outputs.code == 'true'
       - run: uv run scripts/build_wheels.py
+        if: needs.changes.outputs.code == 'true'
       - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.code == 'true'
         with:
           name: wheels
           path: dist/*.whl
@@ -114,7 +178,7 @@ jobs:
 
   wheel-test:
     name: Wheel on ${{ matrix.os }}
-    needs: wheels
+    needs: [changes, wheels]
     strategy:
       fail-fast: false
       matrix:
@@ -133,24 +197,31 @@ jobs:
             wheel: macosx_11_0_x86_64
           - os: windows-latest
             wheel: win_amd64
-    runs-on: ${{ matrix.os }}
+    # Documentation only: the steps are skipped, so any runner will do.
+    runs-on: ${{ needs.changes.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.code == 'true'
         with:
           sparse-checkout: python/tests
       - uses: actions/download-artifact@v4
+        if: needs.changes.outputs.code == 'true'
         with:
           name: wheels
           path: dist
       - uses: astral-sh/setup-uv@v5
+        if: needs.changes.outputs.code == 'true'
       # Outside the source tree, so that the installed package is what is tested.
       - shell: bash
+        if: needs.changes.outputs.code == 'true'
         run: |
           mkdir run && cp python/tests/test_zchem.py run/
           cd run
           uv run --isolated --no-project --with "$(ls ../dist/*${{ matrix.wheel }}*.whl)" --with pytest pytest -q .
 
   pg:
+    if: needs.changes.outputs.code == 'true'
+    needs: [changes]
     name: PostgreSQL extension
     runs-on: ubuntu-latest
     steps:
