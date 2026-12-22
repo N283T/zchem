@@ -1872,7 +1872,7 @@ fn etkMinimize(arena: Allocator, bounds: *const Bounds, etk: *const Etk, out: []
         _ = try bfgs.minimize(arena, &field, out, .{ .max_iterations = 300, .gradient_tolerance = 1e-3 });
     }
     const check = try EtkField.init(arena, bounds, etk, out, true);
-    return check.energy(out) <= @as(f64, @floatFromInt(etk.impropers.len)) * etk_planarity_tolerance;
+    return check.energy(out) <= @as(f64, @floatFromInt(etk.impropers.len + check.linear.len)) * etk_planarity_tolerance;
 }
 
 fn cross3(a: [3]f64, b: [3]f64) [3]f64 {
@@ -4313,4 +4313,15 @@ test "extra points of a bounds matrix" {
     const d = sub3(centre, conf.coords.?[9]);
     const dist = @sqrt(dot3(d, d));
     try testing.expect(dist > 2.9 and dist < 3.5);
+}
+
+test "ETKDGv3 embeds aliphatic nitrile and alkyne without zero planarity budget" {
+    const allocator = testing.allocator;
+    inline for (.{ "CC#N", "C#CCN" }) |smi| {
+        var m = try root.parseSmiles(allocator, smi, .{});
+        defer m.deinit();
+        var conf = try embed(allocator, &m, .{ .torsions = .etkdg_v3, .seed = 42, .max_attempts = 20 });
+        defer conf.deinit();
+        try testing.expect(conf.coords != null);
+    }
 }

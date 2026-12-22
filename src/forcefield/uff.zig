@@ -650,13 +650,14 @@ pub const ForceField = struct {
                 addTo(grad, v.j, .{ -100.0, -100.0, -100.0 });
                 continue;
             }
-            const r = v.x / d;
+            const d_safe = @max(d, 1e-4);
+            const r = v.x / d_safe;
             const r2 = r * r;
             const r6 = r2 * r2 * r2;
             const r7 = r6 * r;
             const r13 = r6 * r7;
             const pre = 12.0 * v.depth / v.x * (r7 - r13);
-            const g = scale(sub(p1, p2), pre / d);
+            const g = scale(sub(p1, p2), pre / d_safe);
             addTo(grad, v.i, g);
             addTo(grad, v.j, scale(g, -1.0));
         }
@@ -676,10 +677,10 @@ pub const ForceField = struct {
             }
         };
         var result = try bfgs.minimize(allocator, Context{ .field = self }, pos, options);
-        // Stopped at the start on a zero gradient with two bonded atoms at
+        // Stopped on a zero/tiny-step gradient with two bonded atoms at
         // one point: not a minimum, the guarded gradient of a degenerate
         // geometry.
-        if (result.iterations == 0 and result.status == .converged and bfgs.bondCollapsed(self.bonds, pos))
+        if (result.status == .converged and bfgs.bondCollapsed(self.bonds, pos))
             result.status = .bad_direction;
         return result;
     }
@@ -905,7 +906,10 @@ fn angleEnergy(a: AngleTerm, pos: []const f64) f64 {
     const p3 = at(pos, a.k);
     const p12 = sub(p1, p2);
     const p32 = sub(p3, p2);
-    var cos_t = dot(p12, p32) / (norm(p12) * norm(p32));
+    const d1 = norm(p12);
+    const d2 = norm(p32);
+    if (d1 < 1e-10 or d2 < 1e-10) return 0.0;
+    var cos_t = dot(p12, p32) / (d1 * d2);
     cos_t = std.math.clamp(cos_t, -1.0, 1.0);
     const sin_sq = 1.0 - cos_t * cos_t;
     var res = a.force * angleEnergyTerm(a, cos_t, sin_sq);
@@ -923,6 +927,7 @@ fn angleGradient(a: AngleTerm, pos: []const f64, grad: []f64) void {
     const p3 = at(pos, a.k);
     const d1 = norm(sub(p1, p2));
     const d2 = norm(sub(p3, p2));
+    if (d1 < 1e-10 or d2 < 1e-10) return;
     const r1 = scale(sub(p1, p2), 1.0 / d1);
     const r2 = scale(sub(p3, p2), 1.0 / d2);
     const cos_t = std.math.clamp(dot(r1, r2), -1.0, 1.0);
@@ -1282,4 +1287,23 @@ test "a molecule without 3D coordinates is refused" {
     var m = try root.parseSmiles(testing.allocator, "CCO", .{});
     defer m.deinit();
     try testing.expectError(error.NoCoordinates, energy(testing.allocator, &m, .{}));
+}
+
+test "UFF angle energy and gradient stay finite on coincident atoms" {
+    const a: AngleTerm = .{
+        .i = 0,
+        .j = 1,
+        .k = 2,
+        .order = 0,
+        .force = 100.0,
+        .c0 = 1.0,
+        .c1 = 0.0,
+        .c2 = 0.0,
+        .theta0 = 2.0,
+    };
+    const pos = [_]f64{ 0, 0, 0, 0, 0, 0, 1, 0, 0 };
+    var grad = [_]f64{ 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    try testing.expectEqual(@as(f64, 0.0), angleEnergy(a, &pos));
+    angleGradient(a, &pos, &grad);
+    for (grad) |g| try testing.expect(std.math.isFinite(g));
 }

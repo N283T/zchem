@@ -104,8 +104,14 @@ pub fn scaleGradient(grad: []f64) f64 {
         g.* *= scale;
         max_grad = @max(max_grad, @abs(g.*));
     }
+    if (!std.math.isFinite(max_grad)) {
+        for (grad) |*g| {
+            if (!std.math.isFinite(g.*)) g.* = 0.0;
+        }
+        return scale;
+    }
     if (max_grad > 10.0) {
-        while (max_grad * scale > 10.0) scale *= 0.5;
+        while (max_grad * scale > 10.0 and scale > 0.0) scale *= 0.5;
         for (grad) |*g| g.* *= scale;
     }
     return scale;
@@ -383,4 +389,11 @@ test "a NaN energy is not reported as converged" {
     var y = [_]f64{ -1.2, 1.0 };
     const ok = try minimize(testing.allocator, Rosenbrock{}, &y, .{ .max_iterations = 500, .gradient_tolerance = 1e-8 });
     try testing.expect(ok.converged());
+}
+
+test "scaleGradient handles +inf without turning finite entries into NaN" {
+    var g = [_]f64{ std.math.inf(f64), 3.0, -5.0 };
+    _ = scaleGradient(&g);
+    try testing.expectEqual(@as(f64, 0.0), g[0]);
+    try testing.expect(std.math.isFinite(g[1]) and std.math.isFinite(g[2]));
 }
