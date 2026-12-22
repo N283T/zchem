@@ -676,6 +676,9 @@ pub const ForceField = struct {
                 return bfgs.scaleGradient(g);
             }
         };
+        if (bfgs.bondCollapsed(self.bonds, pos)) {
+            return .{ .status = .bad_direction, .iterations = 0, .value = self.energy(pos) };
+        }
         var result = try bfgs.minimize(allocator, Context{ .field = self }, pos, options);
         // Stopped on a zero/tiny-step gradient with two bonded atoms at
         // one point: not a minimum, the guarded gradient of a degenerate
@@ -1306,4 +1309,19 @@ test "UFF angle energy and gradient stay finite on coincident atoms" {
     try testing.expectEqual(@as(f64, 0.0), angleEnergy(a, &pos));
     angleGradient(a, &pos, &grad);
     for (grad) |g| try testing.expect(std.math.isFinite(g));
+}
+
+test "heavy-atom-only CCO piled on one point fails without mutating coords" {
+    const root = @import("../root.zig");
+    var m = try root.parseSmiles(testing.allocator, "CCO", .{});
+    defer m.deinit();
+    const zeros = [_]Coord{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } };
+    try m.setCoords(&zeros, true);
+    const u = try optimize(testing.allocator, &m, .{});
+    try testing.expect(!u.converged);
+    try testing.expectEqual(@as(?bfgs.Failure, .bad_direction), u.failure);
+    try testing.expectEqual(@as(u32, 0), u.iterations);
+    for (m.coords.?) |c| {
+        try testing.expectEqual(Coord{ 0, 0, 0 }, c);
+    }
 }
