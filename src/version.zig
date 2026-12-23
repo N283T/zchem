@@ -5,4 +5,4 @@
 //! changed, `default_version` in `pg/zchem.control` with an upgrade script
 //! `pg/sql/zchem--OLD--NEW.sql` that `build.zig` installs.
 
-pub const string = "0.2.0";
+pub const string = "0.3.0";

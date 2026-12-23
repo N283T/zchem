@@ -56,10 +56,23 @@ def metadata(project: dict) -> str:
         # PEP 639: every file under .dist-info/licenses/ is named here.
         "License-File: LICENSE",
         "License-File: THIRD_PARTY_NOTICES.md",
-        "Description-Content-Type: text/markdown",
-        "",
-        (ROOT / "python" / "README.md").read_text(),
     ]
+    for author in project.get("authors", ()):
+        if name := author.get("name"):
+            lines.append(f"Author: {name}")
+    if keywords := project.get("keywords"):
+        lines.append(f"Keywords: {','.join(keywords)}")
+    for classifier in project.get("classifiers", ()):
+        lines.append(f"Classifier: {classifier}")
+    for label, url in project.get("urls", {}).items():
+        lines.append(f"Project-URL: {label}, {url}")
+    lines.extend(
+        [
+            "Description-Content-Type: text/markdown",
+            "",
+            (ROOT / "python" / "README.md").read_text(),
+        ]
+    )
     return "\n".join(lines)
 
 
