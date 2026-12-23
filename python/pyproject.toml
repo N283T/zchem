@@ -1,11 +1,25 @@
 [project]
 name = "zchem"
-version = "0.2.0"
+version = "0.3.0"
 description = "Cheminformatics toolkit in Zig: Python bindings over the C interface"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
+authors = [{ name = "Tsubasa Nagae" }]
+keywords = ["cheminformatics", "smiles", "smarts", "rdkit", "fingerprints", "molecules", "zig"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/N283T/zchem"
+Repository = "https://github.com/N283T/zchem"
+Issues = "https://github.com/N283T/zchem/issues"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8", "ty"]

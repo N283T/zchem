@@ -1,8 +1,12 @@
 # zchem for Python
 
-Python bindings for [zchem](../README.md), a cheminformatics toolkit written
-in Zig. They load `libzchem` through `ctypes`; there is no compiled Python
-extension and no dependency.
+Python bindings for [zchem](https://github.com/N283T/zchem), a cheminformatics
+toolkit written in Zig. They load `libzchem` through `ctypes`; there is no
+compiled Python extension and no dependency.
+
+```bash
+pip install zchem
+```
 
 ```python
 import zchem
