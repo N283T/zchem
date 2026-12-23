@@ -718,7 +718,7 @@ pub const commands = [_]Entry{
         \\  --n N           Number of molecules to pick
         \\  --seed S        Seed of the random first pick (default 0)
         \\  --first L1,L2   The first picks, as line numbers
-        \\  --radius, --size  As for fp
+        \\  --radius, --size, --features, --chirality  As for fp
         \\
         ,
     },
@@ -735,6 +735,11 @@ pub const commands = [_]Entry{
         \\Options:
         \\  --cutoff X      The largest distance of neighbours
         \\  --reordering    Update neighbour counts after each cluster
+        \\  --radius N      Radius of the Morgan atom environments (default 2)
+        \\  --size N        Number of bits (default 2048)
+        \\  --features      Feature Morgan (FCFP): start from donor, acceptor,
+        \\                  aromatic, halogen, basic and acidic atom features
+        \\  --chirality     Include R/S and E/Z (RDKit's includeChirality)
         \\
         ,
     },

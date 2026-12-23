@@ -361,13 +361,16 @@ const FilterWork = struct {
 
 fn addCatalogSets(sets: *std.ArrayList(zchem.filter_catalog.Id), gpa: Allocator, name: []const u8) !bool {
     const fc = zchem.filter_catalog;
-    if (std.mem.eql(u8, name, "all")) {
+    var buf: [64]u8 = undefined;
+    if (name.len > buf.len) return false;
+    const lower = std.ascii.lowerString(&buf, name);
+    if (std.mem.eql(u8, lower, "all")) {
         try sets.appendSlice(gpa, &fc.all);
-    } else if (std.mem.eql(u8, name, "pains")) {
+    } else if (std.mem.eql(u8, lower, "pains")) {
         try sets.appendSlice(gpa, &fc.pains);
-    } else if (std.mem.eql(u8, name, "chembl")) {
+    } else if (std.mem.eql(u8, lower, "chembl")) {
         try sets.appendSlice(gpa, &fc.chembl);
-    } else if (std.meta.stringToEnum(fc.Id, name)) |id| {
+    } else if (std.meta.stringToEnum(fc.Id, lower)) |id| {
         try sets.append(gpa, id);
     } else return false;
     return true;
@@ -892,4 +895,27 @@ fn stats(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     try out.print("scaffold\tlargest\t{d}\t{s}\n", .{ largest, largest_key });
     try output.close();
     return if (failures > 0) 2 else 0;
+}
+
+test "dataset filter --catalog is case-insensitive" {
+    const gpa = std.testing.allocator;
+    var upper: std.ArrayList(zchem.filter_catalog.Id) = .empty;
+    defer upper.deinit(gpa);
+    var lower: std.ArrayList(zchem.filter_catalog.Id) = .empty;
+    defer lower.deinit(gpa);
+    try std.testing.expect(try addCatalogSets(&upper, gpa, "PAINS"));
+    try std.testing.expect(try addCatalogSets(&upper, gpa, "BRENK"));
+    try std.testing.expect(try addCatalogSets(&lower, gpa, "pains"));
+    try std.testing.expect(try addCatalogSets(&lower, gpa, "brenk"));
+    try std.testing.expectEqualSlices(zchem.filter_catalog.Id, lower.items, upper.items);
+
+    var mixed: std.ArrayList(zchem.filter_catalog.Id) = .empty;
+    defer mixed.deinit(gpa);
+    try std.testing.expect(try addCatalogSets(&mixed, gpa, "ChEMBL"));
+    try std.testing.expect(try addCatalogSets(&mixed, gpa, "All"));
+    try std.testing.expect(try addCatalogSets(&mixed, gpa, "Pains_A"));
+    const long_name = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    try std.testing.expectEqual(@as(usize, 65), long_name.len);
+    try std.testing.expect(!(try addCatalogSets(&mixed, gpa, long_name)));
+    try std.testing.expect(!(try addCatalogSets(&mixed, gpa, "NO_SUCH_CATALOG")));
 }
