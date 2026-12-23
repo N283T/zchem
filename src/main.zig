@@ -115,7 +115,6 @@ fn dispatch(init: std.process.Init, stdout: *Io.Writer, stderr: *Io.Writer) !u8 
     if (std.mem.eql(u8, name, "efficiency")) return @import("cli_models.zig").efficiency(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rules") and hasArgument(args[2..], "--all")) return @import("cli_models.zig").rulesAll(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
-    if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "fp") and @import("cli_fp3d.zig").selects(args[2..])) return @import("cli_fp3d.zig").run(init, args[2..], stdout, stderr);
     for ([_][]const u8{ "formula", "isotopes", "adducts", "formula-search" }) |ms| {
@@ -5201,13 +5200,16 @@ const Filter = struct {
 /// Adds the sets named by one `--catalog` item; false if it names none.
 fn addCatalogSets(sets: *std.ArrayList(zchem.filter_catalog.Id), gpa: std.mem.Allocator, name: []const u8) !bool {
     const fc = zchem.filter_catalog;
-    if (std.mem.eql(u8, name, "all")) {
+    var buf: [64]u8 = undefined;
+    if (name.len > buf.len) return false;
+    const lower = std.ascii.lowerString(&buf, name);
+    if (std.mem.eql(u8, lower, "all")) {
         try sets.appendSlice(gpa, &fc.all);
-    } else if (std.mem.eql(u8, name, "pains")) {
+    } else if (std.mem.eql(u8, lower, "pains")) {
         try sets.appendSlice(gpa, &fc.pains);
-    } else if (std.mem.eql(u8, name, "chembl")) {
+    } else if (std.mem.eql(u8, lower, "chembl")) {
         try sets.appendSlice(gpa, &fc.chembl);
-    } else if (std.meta.stringToEnum(fc.Id, name)) |id| {
+    } else if (std.meta.stringToEnum(fc.Id, lower)) |id| {
         try sets.append(gpa, id);
     } else return false;
     return true;
@@ -5924,6 +5926,75 @@ fn resonanceCommand(cli: *Cli) !u8 {
     }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     return cli.forEachLine(path, .{}, &handler);
+}
+
+test "filter --catalog is case-insensitive" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    // Unit check of addCatalogSets for uppercase, mixed case, and oversized names.
+    var upper: std.ArrayList(zchem.filter_catalog.Id) = .empty;
+    defer upper.deinit(gpa);
+    var lower: std.ArrayList(zchem.filter_catalog.Id) = .empty;
+    defer lower.deinit(gpa);
+    try std.testing.expect(try addCatalogSets(&upper, gpa, "PAINS"));
+    try std.testing.expect(try addCatalogSets(&upper, gpa, "BRENK"));
+    try std.testing.expect(try addCatalogSets(&lower, gpa, "pains"));
+    try std.testing.expect(try addCatalogSets(&lower, gpa, "brenk"));
+    try std.testing.expectEqualSlices(zchem.filter_catalog.Id, lower.items, upper.items);
+
+    var mixed: std.ArrayList(zchem.filter_catalog.Id) = .empty;
+    defer mixed.deinit(gpa);
+    try std.testing.expect(try addCatalogSets(&mixed, gpa, "ChEMBL"));
+    try std.testing.expect(try addCatalogSets(&mixed, gpa, "All"));
+    try std.testing.expect(try addCatalogSets(&mixed, gpa, "Pains_A"));
+    const long_name = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    try std.testing.expectEqual(@as(usize, 65), long_name.len);
+    try std.testing.expect(!(try addCatalogSets(&mixed, gpa, long_name)));
+    try std.testing.expect(!(try addCatalogSets(&mixed, gpa, "NO_SUCH_CATALOG")));
+
+    // End-to-end CLI check: `--catalog PAINS,BRENK` matches `--catalog pains,brenk`.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "in.smi",
+        .data = "S=C1SC(=Cc2ccccc2)C(=O)N1c1ccccc1\trhodanine\nCC=O\tacetaldehyde\nCCO\tethanol\n",
+    });
+    var path_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(io, &path_buf);
+    var full_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const smi_path = try std.fmt.bufPrint(&full_buf, "{s}/in.smi", .{path_buf[0..dir_len]});
+
+    const run_filter = struct {
+        fn call(catalog_arg: []const u8, input_path: []const u8) ![]u8 {
+            var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+            defer arena.deinit();
+            var out: Io.Writer.Allocating = .init(std.testing.allocator);
+            errdefer out.deinit();
+            var err_buf: [256]u8 = undefined;
+            var stderr: Io.Writer = .fixed(&err_buf);
+            const args = [_][]const u8{ "--catalog", catalog_arg, input_path };
+            var cli: Cli = .{
+                .init = cli_common.testInit(&arena),
+                .name = "filter",
+                .args = &args,
+                .stdout = &out.writer,
+                .stderr = &stderr,
+            };
+            const rc = try filterCommand(&cli);
+            try std.testing.expectEqual(@as(u8, 0), rc);
+            try std.testing.expectEqual(@as(usize, 0), stderr.buffered().len);
+            return try out.toOwnedSlice();
+        }
+    }.call;
+
+    const out_upper = try run_filter("PAINS,BRENK", smi_path);
+    defer gpa.free(out_upper);
+    const out_lower = try run_filter("pains,brenk", smi_path);
+    defer gpa.free(out_lower);
+    try std.testing.expectEqualStrings(out_lower, out_upper);
+    try std.testing.expect(std.mem.indexOf(u8, out_upper, "ene_rhod_A(235)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_upper, "aldehyde") != null);
 }
 
 test {
