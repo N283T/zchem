@@ -1,13 +1,34 @@
 name: Build & Publish
 
+# Job graph. A tag push runs everything; workflow_dispatch runs the jobs chosen
+# with `jobs` and publishes according to `target` (see the plan step in `prepare`).
+#
+#   prepare               resolve the tag, check it against the sources and main,
+#     |                   decide which jobs run and which commit they build
+#     +- build_wheels     \
+#     |    +- test_wheels  |
+#     |    +- check_dists  |  build and check; nothing is published here
+#     +- build_cli         |
+#          +- release_assets
+#     |
+#   gate                  fails unless every selected job above succeeded
+#     +- publish          PyPI / TestPyPI
+#     +- github_release   GitHub Release
+#
+# Nothing irreversible runs before `gate` has succeeded.
+
 on:
   push:
     tags:
-      - "v[0-9]*.[0-9]*.[0-9]*"
+      - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: "Release tag to build/publish (must match vX.Y.Z)"
+        required: true
+        type: string
       target:
-        description: "PyPI publish target"
+        description: "Publish target: pypi = production release; testpypi = upload to TestPyPI only; none = rehearsal on this branch (tag need not exist)"
         required: true
         default: "testpypi"
         type: choice
@@ -15,9 +36,24 @@ on:
           - testpypi
           - pypi
           - none
+      jobs:
+        description: "Jobs to run (tag push always runs all; use pypi or github-release for isolated recovery)"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - pypi
+          - github-release
 
 permissions:
   contents: read
+
+# One publish run per release tag at a time; never cancel an in-progress publish
+# so a concurrent trigger cannot leave a half-published release.
+concurrency:
+  group: publish-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -25,40 +61,163 @@ env:
 
 jobs:
   prepare:
-    name: Validate version
+    name: Resolve release tag
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
-      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      ref: ${{ steps.plan.outputs.ref }}
+      python: ${{ steps.plan.outputs.python }}
+      cli: ${{ steps.plan.outputs.cli }}
+      publish_pypi: ${{ steps.plan.outputs.publish_pypi }}
+      publish_release: ${{ steps.plan.outputs.publish_release }}
+      pypi_env: ${{ steps.plan.outputs.pypi_env }}
+
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - id: ver
+      - name: Resolve and validate release tag
+        id: version
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
         run: |
-          set -euo pipefail
-          ZON_VER="$(sed -n 's/^ *\.version = "\([^"]*\)",$/\1/p' build.zig.zon)"
-          PY_VER="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' python/pyproject.toml | head -n 1)"
-          if [ "$ZON_VER" != "$PY_VER" ]; then
-            echo "Version mismatch: build.zig.zon=$ZON_VER vs python/pyproject.toml=$PY_VER" >&2
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! printf '%s' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "release_tag must be exactly vX.Y.Z, got '${TAG}'" >&2
             exit 1
           fi
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            TAG_VER="${GITHUB_REF_NAME#v}"
-            if [ "$TAG_VER" != "$ZON_VER" ]; then
-              echo "Tag v$TAG_VER does not match build.zig.zon ($ZON_VER)" >&2
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Using release tag ${TAG} (version ${VERSION})"
+
+      - name: Decide what to build and publish
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_JOBS: ${{ inputs.jobs }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if [ "${EVENT_NAME}" = "push" ]; then
+            JOBS=all
+            TARGET=pypi
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            JOBS="${INPUT_JOBS}"
+            TARGET="${INPUT_TARGET}"
+          else
+            echo "unexpected event '${EVENT_NAME}'" >&2
+            exit 1
+          fi
+
+          case "${JOBS}" in
+            all | pypi | github-release) ;;
+            *) echo "unknown jobs '${JOBS}'" >&2; exit 1 ;;
+          esac
+          case "${TARGET}" in
+            pypi | testpypi | none) ;;
+            *) echo "unknown target '${TARGET}'" >&2; exit 1 ;;
+          esac
+
+          selected() { [ "${JOBS}" = all ] || [ "${JOBS}" = "$1" ]; }
+
+          PYTHON=false
+          CLI=false
+          PUBLISH_PYPI=false
+          PUBLISH_RELEASE=false
+
+          if selected pypi; then
+            PYTHON=true
+            if [ "${TARGET}" != none ]; then PUBLISH_PYPI=true; fi
+          fi
+          if selected github-release; then
+            CLI=true
+            if [ "${TARGET}" = pypi ]; then PUBLISH_RELEASE=true; fi
+          fi
+
+          REHEARSAL=false
+          REF="refs/tags/${TAG}"
+          if [ "${TARGET}" = none ]; then
+            REHEARSAL=true
+            REF="${GITHUB_SHA}"
+          fi
+
+          PYPI_ENV="pypi"
+          if [ "${TARGET}" = testpypi ]; then
+            PYPI_ENV="testpypi"
+          fi
+
+          {
+            echo "rehearsal=${REHEARSAL}"
+            echo "ref=${REF}"
+            echo "python=${PYTHON}"
+            echo "cli=${CLI}"
+            echo "publish_pypi=${PUBLISH_PYPI}"
+            echo "publish_release=${PUBLISH_RELEASE}"
+            echo "pypi_env=${PYPI_ENV}"
+          } | tee -a "$GITHUB_OUTPUT"
+          echo "event=${EVENT_NAME} jobs=${JOBS} target=${TARGET}"
+
+      - name: Checkout the commit to build
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ steps.plan.outputs.ref }}
+          fetch-depth: 0
+
+      - name: Check the tag matches the versions in the sources
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          check() {
+            local file="$1" got="$2"
+            if [ "${got}" != "${VERSION}" ]; then
+              echo "::error::${file} says '${got}', expected '${VERSION}'"
               exit 1
             fi
+            echo "ok: ${file} == ${VERSION}"
+          }
+          check "build.zig.zon" "$(sed -n 's/^ *\.version = "\([^"]*\)",$/\1/p' build.zig.zon)"
+          check "src/version.zig" "$(sed -n 's/^pub const string = "\([^"]*\)";$/\1/p' src/version.zig)"
+          check "python/pyproject.toml" "$(sed -n 's/^version = "\([^"]*\)"$/\1/p' python/pyproject.toml | head -n 1)"
+          check "pg/src/zchem_pg.c" "$(sed -n 's/^PG_MODULE_MAGIC_EXT(.name = "zchem", .version = "\([^"]*\)");$/\1/p' pg/src/zchem_pg.c)"
+
+      - name: Check the tagged commit is on main
+        if: steps.plan.outputs.rehearsal != 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          SHA=$(git rev-parse HEAD)
+          if ! git merge-base --is-ancestor "${SHA}" origin/main; then
+            echo "::error::${TAG} (${SHA}) is not on main; refusing to publish an unmerged commit"
+            exit 1
           fi
-          echo "version=$ZON_VER" >> "$GITHUB_OUTPUT"
-          echo "Validated version $ZON_VER"
+          echo "ok: ${TAG} (${SHA}) is on main"
+
+  # ---------- Phase 1: Build and check everything (no publishing) ----------
 
   build_wheels:
     name: Build wheels
     needs: [prepare]
+    if: needs.prepare.outputs.python == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
@@ -73,7 +232,8 @@ jobs:
 
   test_wheels:
     name: Test wheel (${{ matrix.os }})
-    needs: [build_wheels]
+    needs: [prepare, build_wheels]
+    if: needs.prepare.outputs.python == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -93,6 +253,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
+          ref: ${{ needs.prepare.outputs.ref }}
           sparse-checkout: python/tests
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
@@ -105,9 +266,46 @@ jobs:
           cd run
           uv run --isolated --no-project --with "$(ls ../dist/*${{ matrix.wheel }}*.whl)" --with pytest pytest -q .
 
+  check_dists:
+    name: Check distribution metadata
+    needs: [prepare, build_wheels]
+    if: needs.prepare.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: wheels
+          path: dist
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: "3.12"
+      - name: Verify expected 5 wheels and run twine check
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m pip install "twine>=6.1"
+          ls -la dist/
+          EXPECTED=(
+            "dist/zchem-${VERSION}-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+            "dist/zchem-${VERSION}-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
+            "dist/zchem-${VERSION}-py3-none-macosx_11_0_x86_64.whl"
+            "dist/zchem-${VERSION}-py3-none-macosx_11_0_arm64.whl"
+            "dist/zchem-${VERSION}-py3-none-win_amd64.whl"
+          )
+          for whl in "${EXPECTED[@]}"; do
+            if [ ! -s "${whl}" ]; then
+              echo "::error::missing or empty wheel: ${whl}"
+              exit 1
+            fi
+          done
+          twine check dist/*.whl
+
   build_cli:
     name: CLI (${{ matrix.target }})
     needs: [prepare]
+    if: needs.prepare.outputs.cli == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -136,6 +334,8 @@ jobs:
             zig_args: "-Dcpu=x86_64_v3"
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
@@ -144,7 +344,16 @@ jobs:
         run: zig build -Doptimize=ReleaseFast ${{ matrix.zig_args }}
       - name: Smoke test
         shell: bash
-        run: ./zig-out/bin/${{ matrix.binary }} --version
+        env:
+          BINARY: ${{ matrix.binary }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          got="$("./zig-out/bin/${BINARY}" --version 2>&1 | tr -d '\r')"
+          if ! printf '%s' "${got}" | grep -Fq "${VERSION}"; then
+            echo "binary reports '${got}', expected version '${VERSION}'" >&2
+            exit 1
+          fi
       - name: Package binary
         shell: bash
         env:
@@ -166,31 +375,129 @@ jobs:
           path: dist/zchem-*
           if-no-files-found: error
 
+  release_assets:
+    name: Check CLI assets and checksums
+    needs: [prepare, build_cli]
+    if: needs.prepare.outputs.cli == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: cli-*
+          path: dist
+          merge-multiple: true
+      - name: Verify exact CLI assets and generate checksums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -la
+          ASSETS=(
+            "zchem-${VERSION}-linux-aarch64"
+            "zchem-${VERSION}-linux-x86_64"
+            "zchem-${VERSION}-macos-aarch64"
+            "zchem-${VERSION}-macos-x86_64"
+            "zchem-${VERSION}-windows-x86_64.exe"
+          )
+          for asset in "${ASSETS[@]}"; do
+            if [ ! -s "${asset}" ]; then
+              echo "::error::missing or empty release asset: ${asset}"
+              exit 1
+            fi
+          done
+          FILES=(*)
+          if [ "${#FILES[@]}" -ne "${#ASSETS[@]}" ]; then
+            echo "::error::unexpected files next to the release assets:"
+            printf '%s\n' "${FILES[@]}" >&2
+            exit 1
+          fi
+          sha256sum "${ASSETS[@]}" > SHA256SUMS
+          if [ "$(wc -l < SHA256SUMS)" -ne "${#ASSETS[@]}" ]; then
+            echo "::error::SHA256SUMS does not have one line per asset"
+            exit 1
+          fi
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: release-checksums
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+
+  # ---------- Gate: nothing irreversible runs unless everything above succeeded ----------
+
+  gate:
+    name: Release gate
+    needs: [prepare, build_wheels, test_wheels, check_dists, build_cli, release_assets]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected build and check to have succeeded
+        shell: bash
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+          PYTHON: ${{ needs.prepare.outputs.python }}
+          CLI: ${{ needs.prepare.outputs.cli }}
+          WHEELS_RESULT: ${{ needs.build_wheels.result }}
+          WHEEL_TESTS_RESULT: ${{ needs.test_wheels.result }}
+          DISTS_RESULT: ${{ needs.check_dists.result }}
+          CLI_RESULT: ${{ needs.build_cli.result }}
+          ASSETS_RESULT: ${{ needs.release_assets.result }}
+        run: |
+          if [ "${PREPARE}" != success ]; then
+            echo "::error::prepare is '${PREPARE}', expected 'success'"
+            exit 1
+          fi
+
+          status=0
+          expect() {
+            local want=skipped
+            if [ "$3" = true ]; then want=success; fi
+            if [ "$2" = "${want}" ]; then
+              echo "ok: $1 is ${want}"
+            else
+              echo "::error::$1 is '$2', expected '${want}'"
+              status=1
+            fi
+          }
+
+          expect "wheels" "${WHEELS_RESULT}" "${PYTHON}"
+          expect "wheel tests" "${WHEEL_TESTS_RESULT}" "${PYTHON}"
+          expect "distribution metadata" "${DISTS_RESULT}" "${PYTHON}"
+          expect "CLI builds" "${CLI_RESULT}" "${CLI}"
+          expect "CLI assets and checksums" "${ASSETS_RESULT}" "${CLI}"
+          exit "${status}"
+
+  # ---------- Phase 2: Publish (only after the gate) ----------
+
   publish:
     name: Publish to PyPI
-    needs: [prepare, build_wheels, test_wheels]
+    needs: [prepare, gate]
     runs-on: ubuntu-latest
-    if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
-      || (github.event_name == 'workflow_dispatch' && inputs.target != 'none')
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.prepare.outputs.publish_pypi == 'true' }}
     permissions:
       id-token: write
     environment:
-      name: ${{ github.event_name == 'push' && 'pypi' || inputs.target }}
-      url: ${{ (github.event_name == 'push' || inputs.target == 'pypi') && 'https://pypi.org/p/zchem' || 'https://test.pypi.org/p/zchem' }}
+      name: ${{ needs.prepare.outputs.pypi_env }}
+      url: ${{ needs.prepare.outputs.pypi_env == 'pypi' && 'https://pypi.org/p/zchem' || 'https://test.pypi.org/p/zchem' }}
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: wheels
           path: dist
-      - run: ls -la dist/
+      - run: |
+          set -euo pipefail
+          ls -la dist/
+          ls dist/*.whl > /dev/null
       - name: Publish to PyPI
-        if: github.event_name == 'push' || inputs.target == 'pypi'
+        if: needs.prepare.outputs.pypi_env == 'pypi'
         uses: pypa/gh-action-pypi-publish@v1.14.3
         with:
           packages-dir: dist/
       - name: Publish to TestPyPI
-        if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+        if: needs.prepare.outputs.pypi_env == 'testpypi'
         uses: pypa/gh-action-pypi-publish@v1.14.3
         with:
           packages-dir: dist/
@@ -198,9 +505,9 @@ jobs:
 
   github_release:
     name: GitHub Release
-    needs: [prepare, publish, build_cli]
+    needs: [prepare, gate]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.prepare.outputs.publish_release == 'true' }}
     permissions:
       contents: write
     steps:
@@ -209,16 +516,17 @@ jobs:
           pattern: cli-*
           path: dist
           merge-multiple: true
-      - name: Generate checksums
-        run: |
-          cd dist
-          sha256sum zchem-* > SHA256SUMS
-          cat SHA256SUMS
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: release-checksums
+          path: dist
+      - name: Verify checksums
+        run: cd dist && sha256sum -c SHA256SUMS
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           gh release create "${TAG}" dist/* \
