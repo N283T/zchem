@@ -257,6 +257,20 @@ function check(status) {
   return status;
 }
 
+function checkUint(name, value) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+    throw new ZchemError(`invalid value for option ${name}: ${value}`);
+  }
+  return value;
+}
+
+function checkFinite(name, value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new ZchemError(`invalid value for option ${name}: ${value}`);
+  }
+  return value;
+}
+
 /** Runs `fn(ptr, len)` on UTF-8 or raw bytes copied into wasm memory. */
 function withBytes(data, fn) {
   const w = api();
@@ -476,6 +490,7 @@ export class Query {
 
   /** Bits a molecule must have to match (pattern fingerprint), full build only. */
   screen(nBits = 2048) {
+    checkUint("nBits", nBits);
     return new Fingerprint(resultBytes(api().zchem_query_screen(this._h(), nBits)), nBits);
   }
 
@@ -890,6 +905,7 @@ export class Mol {
    * throws when the minimization fails (no descent direction, a NaN energy).
    */
   uffOptimize({ maxIterations = 200 } = {}) {
+    checkUint("maxIterations", maxIterations);
     const status = check(api().zchem_mol_uff_optimize(this._h(), maxIterations));
     return { converged: status === 0, energy: api().zchem_last_energy() };
   }
@@ -902,6 +918,7 @@ export class Mol {
 
   /** As `uffOptimize` with MMFF. */
   mmffOptimize({ variant = "mmff94", maxIterations = 200 } = {}) {
+    checkUint("maxIterations", maxIterations);
     const status = check(api().zchem_mol_mmff_optimize(this._h(), mmffVariant(variant), maxIterations));
     return { converged: status === 0, energy: api().zchem_last_energy() };
   }
@@ -937,6 +954,7 @@ export class Mol {
 
   /** The ways a pharmacophore fits this molecule's features: per match, `[family, atoms]` for each pharmacophore feature. */
   pharmacophoreMatches(families, bounds = [], { check3d = true, limit = 0 } = {}) {
+    checkUint("limit", limit);
     const flat = new Uint8Array(Float64Array.from(bounds.flatMap(([i, j, low, high]) => [i, j, low, high])).buffer);
     const run = (bp) =>
       withBytes(Array.from(families).join(","), (fp, fn) =>
@@ -972,6 +990,7 @@ export class Mol {
 
   /** Fraggle similarity of this molecule to `query` and the part of the query that gave it (or null). */
   fraggleSimilarity(query, { tverskyThreshold = 0.8 } = {}) {
+    checkFinite("tverskyThreshold", tverskyThreshold);
     return resultJson(api().zchem_fraggle_similarity(query._h(), this._h(), tverskyThreshold));
   }
 
@@ -982,6 +1001,7 @@ export class Mol {
 
   /** A copy with groups replaced by labelled dummy atoms (RDKit's CondenseMolAbbreviations). */
   abbreviate({ linkers = false, maxCoverage = 0.4 } = {}) {
+    checkFinite("maxCoverage", maxCoverage);
     const copy = this.copy();
     try {
       check(api().zchem_mol_abbreviate(copy._h(), linkers ? 1 : 0, maxCoverage));
@@ -1009,11 +1029,14 @@ export class Mol {
 
   /** Shrake-Rupley accessible surface area: `{ total, polar, apolar, atoms }`. */
   sasa({ probeRadius = 1.4, points = 100 } = {}) {
+    checkFinite("probeRadius", probeRadius);
+    checkUint("points", points);
     return resultJson(api().zchem_mol_sasa(this._h(), probeRadius, points));
   }
 
   /** RDKit's DoubleCubicLatticeVolume: surface area, volumes, compactness, packing density. */
   dclv({ probeRadius = 1.4 } = {}) {
+    checkFinite("probeRadius", probeRadius);
     return resultJson(api().zchem_mol_dclv(this._h(), probeRadius));
   }
 
@@ -1035,6 +1058,8 @@ export class Mol {
 
   /** Shape Tversky index: `alpha` weighs this molecule's part outside `other`, `beta` the reverse. */
   shapeTverskyIndex(other, alpha, beta, { ignoreHs = true } = {}) {
+    checkFinite("alpha", alpha);
+    checkFinite("beta", beta);
     return rmsOrThrow(api().zchem_shape_distance(this._h(), other._h(), 1, ignoreHs ? 0 : 1, alpha, beta));
   }
 
@@ -1247,6 +1272,7 @@ export class Mol {
 
   /** Matches as arrays of atom indices of this molecule, one entry per pattern atom. */
   substructMatches(query, { useChirality = false, uniquify = true, maxMatches = 1000 } = {}) {
+    checkUint("maxMatches", maxMatches);
     const flags = (useChirality ? 1 : 0) | (uniquify ? 0 : 2);
     return withQuery(query, (q) => resultJson(api().zchem_substruct_matches(this._h(), q._h(), flags, maxMatches)));
   }
@@ -1259,6 +1285,9 @@ export class Mol {
    * RDKit's includeChirality does.
    */
   fingerprint(kind = FingerprintType.MORGAN, { radius = 2, maxPath = 7, nBits = 2048, chirality = false } = {}) {
+    checkUint("radius", radius);
+    checkUint("maxPath", maxPath);
+    checkUint("nBits", nBits);
     const param =
       kind === FingerprintType.MORGAN || kind === FingerprintType.FEATURE_MORGAN ? radius : kind === FingerprintType.RDKIT ? maxPath : 0;
     const bytes = resultBytes(api().zchem_mol_fingerprint(this._h(), kind | (chirality ? 0x100 : 0), param, nBits));
@@ -1320,6 +1349,7 @@ export class Reaction {
    * caller frees the molecules.
    */
   run(reactants, { maxSets = 1000 } = {}) {
+    checkUint("maxSets", maxSets);
     const list = Array.from(reactants);
     if (list.length !== this.numReactants) {
       throw new ZchemError(`the reaction takes ${this.numReactants} reactants, got ${list.length}`);
@@ -1561,6 +1591,7 @@ export function scaffoldNetwork(mols, options = {}) {
 
 /** Clusters molecules by the similarity of their RASCAL MCES (RDKit's RascalCluster, or with `butina` RascalButinaCluster). */
 export function rascalCluster(mols, { similarityCutoff = 0.7, butina = false } = {}) {
+  checkFinite("similarityCutoff", similarityCutoff);
   const list = Array.from(mols);
   if (list.length === 0) return [];
   return withHandles(list, (ptr, n) => resultJson(api().zchem_rascal_cluster(ptr, n, butina ? 1 : 0, similarityCutoff)));
@@ -1581,6 +1612,7 @@ export function conformerTfdMatrix(conformers, { maxDev = "equal", useWeights = 
 
 /** Butina clusters of `n` items from the lower triangle of their distances: arrays of indices, the centroid first. */
 export function clusterDistances(distances, n, cutoff, { reordering = false } = {}) {
+  checkFinite("cutoff", cutoff);
   if (!Number.isInteger(n) || n < 0) throw new ZchemError(`the number of items must be a whole number that is not negative, not ${n}`);
   if (distances.length !== (n * (n - 1)) / 2) throw new ZchemError(`${n} items need ${(n * (n - 1)) / 2} distances`);
   if (n === 0) return [];
@@ -1598,6 +1630,7 @@ export function molzip(mols, { label = "atomMap" } = {}) {
 
 /** The molecules a CXSMILES (or with `molblock` a Molfile) with position variation, link nodes or repeat units stands for. */
 export function enumerateMolecules(text, { molblock = false, maxPerOperation = 1000 } = {}) {
+  checkUint("maxPerOperation", maxPerOperation);
   return withBytes(text, (p, n) => molsFromResult(api().zchem_enumerate(p, n, molblock ? 0 : 1, maxPerOperation)));
 }
 
@@ -1621,6 +1654,8 @@ export function usrScore(a, b, { weights } = {}) {
 }
 
 export function maxMinPick(fingerprints, count, { seed = 0 } = {}) {
+  checkUint("count", count);
+  checkUint("seed", seed);
   const { packed, size, count: n } = packFingerprints(fingerprints);
   return withBytes(packed, (p) => resultJson(api().zchem_max_min_pick(p, n, size, count, seed)));
 }
@@ -1631,6 +1666,7 @@ export function maxMinPick(fingerprints, count, { seed = 0 } = {}) {
  * each the centroid followed by its other members (full build).
  */
 export function butinaCluster(fingerprints, cutoff, { reordering = false } = {}) {
+  checkFinite("cutoff", cutoff);
   const { packed, size, count: n } = packFingerprints(fingerprints);
   return withBytes(packed, (p) => resultJson(api().zchem_butina_cluster(p, n, size, cutoff, reordering ? 1 : 0)));
 }

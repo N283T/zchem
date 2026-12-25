@@ -927,6 +927,105 @@ await test("names and data fields, documents", () => {
   const marvin = readMrv(own(Mol.fromSmiles("CCN")).toMrv());
   marvin.forEach(own);
   assert.deepEqual(marvin.map((m) => m.toSmiles()), ["CCN"]);
+
+  // Derived molecules keep the source molecule's name and data fields.
+  const tagged = (smiles) => {
+    const m = own(Mol.fromSmiles(smiles));
+    m.name = "lead-7";
+    m.props = { BATCH: "B42", SERIES: "A" };
+    return m;
+  };
+  const expectMeta = (m, label) => {
+    assert.equal(m.name, "lead-7", `${label} name`);
+    assert.deepEqual(m.props, { BATCH: "B42", SERIES: "A" }, `${label} props`);
+  };
+  const salt = tagged("CC(=O)[O-].[Na+]");
+  expectMeta(own(salt.cleanup()), "cleanup");
+  expectMeta(own(salt.disconnectMetals()), "disconnectMetals");
+  expectMeta(own(salt.reionize()), "reionize");
+  expectMeta(own(salt.removeFragments()), "removeFragments");
+  expectMeta(own(salt.largestFragment()), "largestFragment");
+  expectMeta(own(salt.chargeParent()), "chargeParent");
+  expectMeta(own(salt.uncharge()), "uncharge");
+  expectMeta(own(salt.normalize()), "normalize");
+  for (const f of salt.fragments().map(own)) expectMeta(f, "fragments");
+  const dione = tagged("CC(=O)CC(C)=O");
+  expectMeta(own(dione.canonicalTautomer()), "canonicalTautomer");
+  for (const t of dione.tautomers().map(own)) expectMeta(t, "tautomers");
+  const scaffoldSrc = tagged("Cc1ccc(cc1)C(=O)NCc1ccccc1");
+  expectMeta(own(scaffoldSrc.murckoScaffold()), "murckoScaffold");
+  expectMeta(own(scaffoldSrc.murckoScaffold({ generic: true })), "genericScaffold");
+  const stereos = tagged("CC(O)C(N)C");
+  for (const s of stereos.stereoisomers().map(own)) expectMeta(s, "stereoisomers");
+  const phen = tagged("[O-]c1ccccc1");
+  for (const r of phen.resonanceStructures().map(own)) expectMeta(r, "resonanceStructures");
+  const flat3d = tagged("CCO");
+  expectMeta(own(flat3d.embed({ seed: 7 })), "embed");
+  for (const c of flat3d.embedMultiple(2, { seed: 7 }).map(own)) expectMeta(c, "embedMultiple");
+  expectMeta(own(tagged("OC1CCC(CC1)C(F)(F)F").abbreviate()), "abbreviate");
+  // Changing the source afterwards does not mutate a derived molecule's metadata.
+  const child = own(flat3d.cleanup());
+  flat3d.name = "changed";
+  flat3d.setProp("BATCH", "B99");
+  expectMeta(child, "independent copy");
+});
+
+await test("numeric options reject NaN and non-finite values", () => {
+  const mol = own(Mol.fromSmiles(ASPIRIN));
+  // Core options.
+  assert.throws(() => mol.toSvg({ width: NaN }), /invalid value for option width/);
+  assert.throws(() => mol.toSvg({ bondLength: NaN }), /invalid value for option bond_length/);
+  assert.throws(() => mol.substructMatches("[#6]", { maxMatches: NaN }), /invalid value for option maxMatches/);
+  assert.throws(() => mol.substructMatches("[#6]", { maxMatches: -1 }), /invalid value for option maxMatches/);
+  if (!full) return;
+  const conf = own(own(Mol.fromSmiles("CCO")).embed({ seed: 1 }));
+  const conf2 = own(own(Mol.fromSmiles("CCO")).embed({ seed: 2 }));
+  const fp1 = mol.fingerprint();
+  const fp2 = conf.fingerprint();
+  const q = own(Query.fromSmarts("c1ccccc1"));
+  const rxn = own(new Reaction("[C:1]>>[C:1]"));
+  const badNumbers = [NaN, Infinity, -Infinity];
+  for (const bad of badNumbers) {
+    assert.throws(() => findMcs([mol, conf], { threshold: bad }), /invalid value for option threshold/);
+    assert.throws(() => mol.protonationStates(bad, 8.4), /invalid value for option min_ph/);
+    assert.throws(() => mol.protonationStates(6.4, bad), /invalid value for option max_ph/);
+    assert.throws(() => mol.protonationStates(6.4, 8.4, { precision: bad }), /invalid value for option precision/);
+    assert.throws(() => mol.rascalMces(conf, { similarityThreshold: bad }), /invalid value for option similarity_threshold/);
+    assert.throws(() => mol.embedMultiple(2, { pruneRms: bad }), /invalid value for option prune_rms/);
+    assert.throws(() => split([mol, conf], { fractions: [bad, 0.5] }), /invalid value for option fractions/);
+    assert.throws(() => split([mol, conf], { method: "time", fractions: [0.5, 0.5], values: [1, bad] }), /invalid value for option values/);
+    assert.throws(() => conf.sasa({ probeRadius: bad }), /invalid value for option probeRadius/);
+    assert.throws(() => conf.dclv({ probeRadius: bad }), /invalid value for option probeRadius/);
+    assert.throws(() => conf.shapeTverskyIndex(conf2, bad, 1), /invalid value for option alpha/);
+    assert.throws(() => conf.shapeTverskyIndex(conf2, 1, bad), /invalid value for option beta/);
+    assert.throws(() => mol.fraggleSimilarity(conf, { tverskyThreshold: bad }), /invalid value for option tverskyThreshold/);
+    assert.throws(() => mol.abbreviate({ maxCoverage: bad }), /invalid value for option maxCoverage/);
+    assert.throws(() => rascalCluster([mol, conf], { similarityCutoff: bad }), /invalid value for option similarityCutoff/);
+    assert.throws(() => rascalCluster([], { similarityCutoff: bad }), /invalid value for option similarityCutoff/);
+    assert.throws(() => butinaCluster([fp1, fp2], bad), /invalid value for option cutoff/);
+    assert.throws(() => butinaCluster([], bad), /invalid value for option cutoff/);
+    assert.throws(() => clusterDistances([0.2], 2, bad), /invalid value for option cutoff/);
+    assert.throws(() => clusterDistances([], 0, bad), /invalid value for option cutoff/);
+    assert.throws(() => mol.fingerprint(FingerprintType.MORGAN, { radius: bad }), /invalid value for option radius/);
+    assert.throws(() => mol.fingerprint(FingerprintType.RDKIT, { maxPath: bad }), /invalid value for option maxPath/);
+    assert.throws(() => mol.fingerprint(FingerprintType.MORGAN, { nBits: bad }), /invalid value for option nBits/);
+    assert.throws(() => q.screen(bad), /invalid value for option nBits/);
+    assert.throws(() => conf.uffOptimize({ maxIterations: bad }), /invalid value for option maxIterations/);
+    assert.throws(() => conf.mmffOptimize({ maxIterations: bad }), /invalid value for option maxIterations/);
+    assert.throws(() => conf.sasa({ points: bad }), /invalid value for option points/);
+    assert.throws(() => conf.pharmacophoreMatches(["Donor"], [], { limit: bad }), /invalid value for option limit/);
+    assert.throws(() => rxn.run([mol], { maxSets: bad }), /invalid value for option maxSets/);
+    assert.throws(() => maxMinPick([fp1, fp2], bad), /invalid value for option count/);
+    assert.throws(() => maxMinPick([fp1, fp2], 1, { seed: bad }), /invalid value for option seed/);
+    assert.throws(() => enumerateMolecules("CCO", { maxPerOperation: bad }), /invalid value for option maxPerOperation/);
+    assert.throws(() => mol.embed({ seed: bad }), /invalid value for option seed/);
+    assert.throws(() => mol.embed({ conformers: bad }), /invalid value for option conformers/);
+    assert.throws(() => mol.brics({ minFragmentSize: bad }), /invalid value for option min_fragment_size/);
+    assert.throws(() => mol.recap({ minFragmentSize: bad }), /invalid value for option min_fragment_size/);
+    assert.throws(() => mol.stereoisomers({ maxIsomers: bad }), /invalid value for option max_isomers/);
+    assert.throws(() => mol.resonanceStructures({ maxStructs: bad }), /invalid value for option max_structs/);
+    assert.throws(() => mol.mmpa({ minCuts: bad }), /invalid value for option min_cuts/);
+  }
 });
 
 await test("hashes, enumerations, encodings, R groups, MMPA, picking", () => {
