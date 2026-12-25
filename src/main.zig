@@ -1073,6 +1073,21 @@ const desc_header = "smiles\tformula\tmol_weight\texact_mass\tformal_charge\thea
 /// Columns between the SMILES and the name.
 const desc_columns = std.mem.count(u8, desc_header, "\t") - 1;
 
+/// Writes `\t` followed by `x` formatted identically to `{d:.4}`, taking a
+/// fast path for zero and exact integers.
+fn writeTabFixed4(out: *Io.Writer, x: f64) !void {
+    const bits: u64 = @bitCast(x);
+    if (bits == 0) return out.writeAll("\t0.0000");
+    if (bits == 0x8000_0000_0000_0000) return out.writeAll("\t-0.0000");
+    if (std.math.isFinite(x) and @trunc(x) == x and @abs(x) <= 9_007_199_254_740_992.0) {
+        const iv: i64 = @intFromFloat(x);
+        var buf: [32]u8 = undefined;
+        const s = std.fmt.bufPrint(&buf, "\t{d}.0000", .{iv}) catch unreachable;
+        return out.writeAll(s);
+    }
+    try out.print("\t{d:.4}", .{x});
+}
+
 const Desc = struct {
     pub const thread_safe = true;
 
@@ -1090,18 +1105,19 @@ const Desc = struct {
         const crippen_types = try allocator.alloc(?u8, m.numAtoms());
         try self.crippen.assignTypes(allocator, m, crippen_types);
         const crippen = zchem.crippen.Model.paramsOfTypes(m, crippen_types);
-        try out.print("{s}\t{s}\t{d:.3}\t{d:.6}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d}\t{d}\t{d:.2}\t{d:.4}\t{d:.4}", .{
-            line.smiles,                 d.formula,
-            d.mol_weight,                d.exact_mass,
-            d.formal_charge,             d.heavy_atoms,
-            d.heteroatoms,               d.rings,
-            d.aromatic_rings,            d.rotatable_bonds,
-            d.h_bond_donors,             d.h_bond_acceptors,
-            d.lipinski_donors,           d.lipinski_acceptors,
-            d.fraction_csp3,             d.stereocenters,
-            d.unspecified_stereocenters, d.tpsa,
-            crippen.logp,                crippen.mr,
+        try out.print("{s}\t{s}\t{d:.3}\t{d:.6}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}", .{
+            line.smiles,       d.formula,
+            d.mol_weight,      d.exact_mass,
+            d.formal_charge,   d.heavy_atoms,
+            d.heteroatoms,     d.rings,
+            d.aromatic_rings,  d.rotatable_bonds,
+            d.h_bond_donors,   d.h_bond_acceptors,
+            d.lipinski_donors, d.lipinski_acceptors,
         });
+        try writeTabFixed4(out, d.fraction_csp3);
+        try out.print("\t{d}\t{d}\t{d:.2}", .{ d.stereocenters, d.unspecified_stereocenters, d.tpsa });
+        try writeTabFixed4(out, crippen.logp);
+        try writeTabFixed4(out, crippen.mr);
         const k = d.ring_kinds;
         try out.print("\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.3}", .{
             d.amide_bonds,            d.spiro_atoms,            d.bridgehead_atoms,
@@ -1112,29 +1128,28 @@ const Desc = struct {
         });
 
         const topo = zchem.topological;
-        try out.print("\t{d:.4}\t{d:.4}\t{d:.4}\t{d:.4}", .{
-            try topo.balabanJ(allocator, m), try topo.bertzCT(allocator, m), topo.chi0(m), topo.chi1(m),
-        });
-        for (0..5) |order| try out.print("\t{d:.4}", .{try topo.chiV(allocator, m, order)});
-        for (0..5) |order| try out.print("\t{d:.4}", .{try topo.chiN_(allocator, m, order)});
-        try out.print("\t{d:.4}\t{d:.4}\t{d:.4}\t{d:.4}", .{
-            try topo.kappa1(allocator, m),
-            try topo.kappa2(allocator, m),
-            try topo.kappa3(allocator, m),
-            try topo.hallKierAlpha(allocator, m),
-        });
-        try out.print("\t{d:.4}\t{d:.4}", .{
-            zchem.qed.fromProperties(try self.qed.properties(allocator, m, crippen.logp), zchem.qed.weights_mean),
-            try zchem.surface.labuteAsa(allocator, m),
-        });
+        const jb = try topo.balabanJAndBertzCT(allocator, m);
+        try writeTabFixed4(out, jb.balaban_j);
+        try writeTabFixed4(out, jb.bertz_ct);
+        try writeTabFixed4(out, topo.chi0(m));
+        try writeTabFixed4(out, topo.chi1(m));
+        for (0..5) |order| try writeTabFixed4(out, try topo.chiV(allocator, m, order));
+        for (0..5) |order| try writeTabFixed4(out, try topo.chiN_(allocator, m, order));
+        const alpha = try topo.hallKierAlpha(allocator, m);
+        try writeTabFixed4(out, topo.kappa1WithAlpha(m, alpha));
+        try writeTabFixed4(out, try topo.kappa2WithAlpha(allocator, m, alpha));
+        try writeTabFixed4(out, try topo.kappa3WithAlpha(allocator, m, alpha));
+        try writeTabFixed4(out, alpha);
+        try writeTabFixed4(out, zchem.qed.fromProperties(try self.qed.properties(allocator, m, crippen.logp), zchem.qed.weights_mean));
+        try writeTabFixed4(out, try zchem.surface.labuteAsa(allocator, m));
         const contribs = try allocator.alloc(f64, 2 * m.numAtoms());
         const logp_contribs = contribs[0..m.numAtoms()];
         const mr_contribs = contribs[m.numAtoms()..];
         zchem.crippen.Model.contribsOfTypes(m, crippen_types, logp_contribs, mr_contribs);
         const vsa = try zchem.surface.vsaOfContribs(allocator, m, logp_contribs, mr_contribs);
-        for (vsa.peoe) |v| try out.print("\t{d:.4}", .{v});
-        for (vsa.smr) |v| try out.print("\t{d:.4}", .{v});
-        for (vsa.slogp) |v| try out.print("\t{d:.4}", .{v});
+        for (vsa.peoe) |v| try writeTabFixed4(out, v);
+        for (vsa.smr) |v| try writeTabFixed4(out, v);
+        for (vsa.slogp) |v| try writeTabFixed4(out, v);
         try line.endRow(out);
     }
 

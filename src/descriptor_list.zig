@@ -154,8 +154,9 @@ pub const Calculator = struct {
     }
 
     fn topology(self: *const Calculator, a: Allocator, mol: *Mol, out: []f64) Allocator.Error!void {
-        put(out, "BalabanJ", try topological.balabanJ(a, mol));
-        put(out, "BertzCT", try topological.bertzCT(a, mol));
+        const jb = try topological.balabanJAndBertzCT(a, mol);
+        put(out, "BalabanJ", jb.balaban_j);
+        put(out, "BertzCT", jb.bertz_ct);
         put(out, "Chi0", topological.chi0(mol));
         put(out, "Chi0n", try topological.chiN_(a, mol, 0));
         put(out, "Chi0v", try topological.chiV(a, mol, 0));
@@ -168,10 +169,13 @@ pub const Calculator = struct {
         put(out, "Chi3v", try topological.chiV(a, mol, 3));
         put(out, "Chi4n", try topological.chiN_(a, mol, 4));
         put(out, "Chi4v", try topological.chiV(a, mol, 4));
-        put(out, "HallKierAlpha", try topological.hallKierAlpha(a, mol));
-        put(out, "Kappa1", try topological.kappa1(a, mol));
-        put(out, "Kappa2", try topological.kappa2(a, mol));
-        put(out, "Kappa3", try topological.kappa3(a, mol));
+        const alpha = try topological.hallKierAlpha(a, mol);
+        put(out, "HallKierAlpha", alpha);
+        const k1 = topological.kappa1WithAlpha(mol, alpha);
+        const k2 = try topological.kappa2WithAlpha(a, mol, alpha);
+        put(out, "Kappa1", k1);
+        put(out, "Kappa2", k2);
+        put(out, "Kappa3", try topological.kappa3WithAlpha(a, mol, alpha));
         put(out, "Phi", try topological.phi(a, mol));
         if (topological.ipc(a, mol, false)) |v| put(out, "Ipc", v) else |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
