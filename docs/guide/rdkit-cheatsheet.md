@@ -30,7 +30,7 @@ make once with `init` and pass to each call.
 | `MolFromMol2Block`, `MolFromPDBBlock` | `mol2.parse`, `pdb.parse` | `convert` | [reading](reading-and-writing.md#xyz-mol2-and-pdb) |
 | `rdMolInterchange.MolsToJSON` | `json.Writer`, `json.parse` | `convert --out json` | [reading](reading-and-writing.md#json) |
 | `MolToInchi`, `MolToInchiKey`, `MolFromInchi` | `inchi.fromMol`, `inchi.keyFromMol`, `inchi.toMol` (needs `-Dinchi`) | `inchi [--key]` | [reading](reading-and-writing.md#inchi) |
-| `Chem.SanitizeMol` | `sanitize_mod.sanitize` (done by the readers) | `canon --no-sanitize` skips it | |
+| `Chem.SanitizeMol` | `sanitize.sanitize` (done by the readers) | `canon --no-sanitize` skips it | |
 | `Chem.AddHs`, `RemoveHs` | `hydrogens.addHs`, `hydrogens.removeHs` | `addhs` (on coordinates) | [3D](three-d.md) |
 | selfies, deepsmiles packages | `selfies.*`, `deepsmiles.*` | `selfies`, `deepsmiles` | [reading](reading-and-writing.md#selfies-and-deepsmiles) |
 | `MolFromMrvBlock`, `MolToMrvBlock` | `mrv.parse`, `mrv.write` | `convert --in mrv`, `--out mrv` | [reading](reading-and-writing.md#chemdraw-marvin-and-sequences) |

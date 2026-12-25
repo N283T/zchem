@@ -84,39 +84,20 @@ pub fn loadCore(gpa: Allocator, io: Io, path: []const u8, smarts: ?[]const u8, s
 /// (`AllChem.ConstrainedEmbed`), else their maximum common substructure
 /// (complete rings only). Null when nothing corresponds.
 pub fn coordMap(shared: *const Core, allocator: Allocator, mol: *Mol) Allocator.Error!?[]embed.CoordConstraint {
-    // The core is shared by the `--threads` workers, and matching fills a
-    // molecule's ring cache: work on a copy of its molecule.
-    var core: Core = .{ .mol = try shared.mol.clone(allocator), .query = shared.query, .ref_match = shared.ref_match };
-    defer core.mol.deinit();
-    var pairs: std.ArrayList(embed.CorePair) = .empty;
-    defer pairs.deinit(allocator);
-    if (core.query) |*q| {
+    if (shared.query) |*q| {
         const m = (try zchem.getSubstructMatch(allocator, mol, q, .{})) orelse return null;
         defer allocator.free(m);
-        for (core.ref_match, m) |c, a| try pairs.append(allocator, .{ .core = c, .mol = a });
-    } else {
-        if (embed.coordMapFromCore(allocator, mol, &core.mol, .substructure)) |map| {
-            return map;
-        } else |err| switch (err) {
+        // Three points fix a superposition; fewer leave it open.
+        if (shared.ref_match.len < 3 or shared.ref_match.len != m.len) return null;
+        const pairs = try allocator.alloc(embed.CorePair, shared.ref_match.len);
+        defer allocator.free(pairs);
+        for (shared.ref_match, m, pairs) |c, a, *p| p.* = .{ .core = c, .mol = a };
+        return embed.coordMapFromCore(allocator, mol, &shared.mol, .{ .pairs = pairs }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => {},
-        }
-        var result = zchem.mcs.findMcs(allocator, &.{ &core.mol, mol }, .{
-            .ring_matches_ring_only = true,
-            .complete_rings_only = true,
-            .max_steps = 1_000_000,
-        }) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return null,
+            else => null,
         };
-        defer result.deinit();
-        const a = result.mappings[0] orelse return null;
-        const b = result.mappings[1] orelse return null;
-        for (a, b) |c, x| try pairs.append(allocator, .{ .core = c, .mol = x });
     }
-    // Three points fix a superposition; fewer leave it open.
-    if (pairs.items.len < 3) return null;
-    return embed.coordMapFromCore(allocator, mol, &core.mol, .{ .pairs = pairs.items }) catch |err| switch (err) {
+    return embed.coordMapFromCoreOrMcs(allocator, mol, &shared.mol) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
     };
