@@ -1000,6 +1000,8 @@ pub const commands = [_]Entry{
         \\
         ,
     },
+    .{ .name = "mmp-index", .group = .fragmentation, .synopsis = "zchem mmp-index rules|pairs [options] [FILE]", .summary = "Matched molecular pair indexing and property delta statistics (mmpdb)" },
+    .{ .name = "frag-replace", .group = .fragmentation, .synopsis = "zchem frag-replace build|mutate|grow|link [options] ...", .summary = "Context-keyed fragment replacement (CReM manner)" },
     .{
         .name = "replace",
         .group = .fragmentation,
@@ -1329,6 +1331,7 @@ pub const commands = [_]Entry{
         \\
         ,
     },
+    .{ .name = "shape-align", .group = .three_d, .synopsis = "zchem shape-align [options] REF.sdf PROBE.sdf", .summary = "Gaussian shape overlay and scoring (RDKit's rdShapeAlign)" },
     .{
         .name = "usr",
         .group = .three_d,

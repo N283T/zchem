@@ -116,6 +116,7 @@ fn dispatch(init: std.process.Init, stdout: *Io.Writer, stderr: *Io.Writer) !u8 
     if (std.mem.eql(u8, name, "rules") and hasArgument(args[2..], "--all")) return @import("cli_models.zig").rulesAll(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "pharm3d")) return @import("cli_pharm3d.zig").runPharm3d(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "featmap")) return @import("cli_pharm3d.zig").runFeatmap(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "shape-align")) return @import("cli_gaussian_shape.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "fp") and @import("cli_fp3d.zig").selects(args[2..])) return @import("cli_fp3d.zig").run(init, args[2..], stdout, stderr);
     for ([_][]const u8{ "formula", "isotopes", "adducts", "formula-search" }) |ms| {
         if (std.mem.eql(u8, name, ms)) return @import("cli_ms.zig").run(init, name, args[2..], stdout, stderr);
@@ -132,6 +133,8 @@ fn dispatch(init: std.process.Init, stdout: *Io.Writer, stderr: *Io.Writer) !u8 
     if (std.mem.eql(u8, name, "brics-build")) return @import("cli_build.zig").bricsBuild(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "molzip")) return @import("cli_build.zig").molzip(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "enumerate")) return @import("cli_build.zig").enumerate(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "mmp-index")) return @import("cli_mmp_index.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "frag-replace")) return @import("cli_frag_replace.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rascal")) return @import("cli_rascal.zig").rascalCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rascal-cluster")) return @import("cli_rascal.zig").rascalClusterCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "fraggle")) return @import("cli_rascal.zig").fraggleCommand(init, args[2..], stdout, stderr);
@@ -6047,11 +6050,14 @@ test {
     _ = @import("cli_encodings.zig");
     _ = @import("cli_featurize.zig");
     _ = @import("cli_fp3d.zig");
+    _ = @import("cli_frag_replace.zig");
+    _ = @import("cli_gaussian_shape.zig");
     _ = @import("cli_graph.zig");
     _ = @import("cli_help.zig");
     _ = @import("cli_index.zig");
     _ = @import("cli_jazzy.zig");
     _ = @import("cli_lines.zig");
+    _ = @import("cli_mmp_index.zig");
     _ = @import("cli_models.zig");
     _ = @import("cli_ms.zig");
     _ = @import("cli_pharm3d.zig");
