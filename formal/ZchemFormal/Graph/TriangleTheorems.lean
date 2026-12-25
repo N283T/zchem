@@ -503,4 +503,153 @@ the matrix alone, also when the lower bound is above the upper bound. -/
 theorem smooth_two (tol : α) (v : Mat 2 α) : smooth tol v = some v := by
   rfl
 
+/-! ## Non-associative (floating-point) addition and a second pass
+
+In exact arithmetic (`smooth_idempotent`), one pass is a fixpoint. With a
+rounded addition `add` (such as IEEE 754 `f64`), `(a + b) + c` and
+`a + (b + c)` can round differently. On a 4-point chain `0 - 1 - 2 - 3`,
+pivot 1 runs before `(1, 3)` has been tightened, so pass 1 computes
+`upper(0, 3)` via pivot 2 as `add (add a b) c`; pass 2 then also sees
+`add a (add b c)` via pivot 1, lowering `upper(0, 3)` whenever
+`add a (add b c) < add (add a b) c` (as in `src/embed.zig`'s test
+`"in f64 a second smoothing pass can move a bound by one ulp"`). -/
+
+/-- Upper-bound-only triangle update for one pair under arbitrary addition
+`add` (matching `smooth 0` when all lower bounds stay `0`). -/
+def upperPairStep (add : α → α → α) (k i j : Fin n) (uik : α) (v : Mat n α) : Mat n α :=
+  write v i j (upUpd (v i j) (add uik (upper v j k))) (v j i)
+
+/-- One pivot of `smooth 0` on a zero-lower-bound matrix under arbitrary
+addition `add`. -/
+def upperPivotStep (add : α → α → α) (k : Fin n) (v : Mat n α) : Mat n α :=
+  ((List.finRange n).filter fun i => i ≠ k).foldl
+    (fun w i =>
+      ((List.finRange n).filter fun j => i < j ∧ j ≠ k).foldl
+        (fun w' j => upperPairStep add k i j (upper w i k) w') w) v
+
+/-- One full pass of `smooth 0` on a zero-lower-bound matrix under
+arbitrary addition `add`. -/
+def upperSmooth (add : α → α → α) (v : Mat n α) : Mat n α :=
+  (List.finRange n).foldl (fun w k => upperPivotStep add k w) v
+
+/-- A 4-point matrix with zero diagonal and zero lower bounds, specified
+by its six upper bounds `u01, u02, u03, u12, u13, u23`. -/
+def mat4 (u01 u02 u03 u12 u13 u23 : α) : Mat 4 α := fun i j =>
+  match i.1, j.1 with
+  | 0, 1 => u01
+  | 0, 2 => u02
+  | 0, 3 => u03
+  | 1, 2 => u12
+  | 1, 3 => u13
+  | 2, 3 => u23
+  | _, _ => 0
+
+/-- The 4-point chain `0 - 1 - 2 - 3` with edge upper bounds `a, b, c`,
+large upper bound `M` on non-edges, and zero lower bounds. -/
+def chain4 (a b c M : α) : Mat 4 α := mat4 a M M b M c
+
+private theorem upperPivotStep_mat4_0 (add : α → α → α) (u01 u02 u03 u12 u13 u23 : α) :
+    upperPivotStep add 0 (mat4 u01 u02 u03 u12 u13 u23) =
+      mat4 u01 u02 u03 (upUpd u12 (add u01 u02)) (upUpd u13 (add u01 u03))
+        (upUpd u23 (add u02 u03)) := by
+  funext i j
+  fin_cases i <;> fin_cases j <;> rfl
+
+private theorem upperPivotStep_mat4_1 (add : α → α → α) (u01 u02 u03 u12 u13 u23 : α) :
+    upperPivotStep add 1 (mat4 u01 u02 u03 u12 u13 u23) =
+      mat4 u01 (upUpd u02 (add u01 u12)) (upUpd u03 (add u01 u13)) u12 u13
+        (upUpd u23 (add u12 u13)) := by
+  funext i j
+  fin_cases i <;> fin_cases j <;> rfl
+
+private theorem upperPivotStep_mat4_2 (add : α → α → α) (u01 u02 u03 u12 u13 u23 : α) :
+    upperPivotStep add 2 (mat4 u01 u02 u03 u12 u13 u23) =
+      mat4 (upUpd u01 (add u02 u12)) u02 (upUpd u03 (add u02 u23)) u12
+        (upUpd u13 (add u12 u23)) u23 := by
+  funext i j
+  fin_cases i <;> fin_cases j <;> rfl
+
+private theorem upperPivotStep_mat4_3 (add : α → α → α) (u01 u02 u03 u12 u13 u23 : α) :
+    upperPivotStep add 3 (mat4 u01 u02 u03 u12 u13 u23) =
+      mat4 (upUpd u01 (add u03 u13)) (upUpd u02 (add u03 u23)) u03
+        (upUpd u12 (add u13 u23)) u13 u23 := by
+  funext i j
+  fin_cases i <;> fin_cases j <;> rfl
+
+/-- **Why a second pass can lower an upper bound in `f64`.** On the 4-point
+chain `0 - 1 - 2 - 3`, if rounded addition is monotone and strictly
+non-associative (`add a (add b c) < add (add a b) c`), then one pass of
+`upperSmooth` leaves `upper(0, 3) = add (add a b) c`, while a second pass
+strictly lowers it to `add a (add b c)`. -/
+theorem upperSmooth_chain4_not_idempotent (add : α → α → α) {a b c M : α}
+    (ha : 0 ≤ a) (hb : 0 ≤ b) (hc : 0 ≤ c)
+    (hadd_mono : ∀ x₁ x₂ y₁ y₂, x₁ ≤ x₂ → y₁ ≤ y₂ → add x₁ y₁ ≤ add x₂ y₂)
+    (hadd_ge_l : ∀ x y, 0 ≤ y → x ≤ add x y)
+    (hadd_ge_r : ∀ x y, 0 ≤ x → y ≤ add x y)
+    (hab : add a b < M) (hbc : add b c < M)
+    (habc : add (add a b) c < M) (hassoc : add a (add b c) < add (add a b) c) :
+    let w1 := upperSmooth add (chain4 a b c M)
+    let w2 := upperSmooth add w1
+    w1 0 3 = add (add a b) c ∧ w2 0 3 = add a (add b c) ∧ w2 0 3 < w1 0 3 := by
+  have hM0 : 0 ≤ M := le_trans (le_trans ha (hadd_ge_l a b hb)) hab.le
+  have hab0 : 0 ≤ add a b := le_trans ha (hadd_ge_l a b hb)
+  have hbc0 : 0 ≤ add b c := le_trans hb (hadd_ge_l b c hc)
+  have habc0 : 0 ≤ add (add a b) c := le_trans hab0 (hadd_ge_l _ c hc)
+  have habc'0 : 0 ≤ add a (add b c) := le_trans ha (hadd_ge_l a _ hbc0)
+  have hup_ge : ∀ x y : α, x ≤ y → upUpd x y = x := fun x y h => by
+    simp [upUpd, not_lt.mpr h]
+  have hup_lt : ∀ x y : α, y < x → upUpd x y = y := fun x y h => by
+    simp [upUpd, h]
+  have habc_ab : add a b ≤ add (add a b) c := hadd_ge_l (add a b) c hc
+  have habc_bc : add b c ≤ add a (add b c) := hadd_ge_r a (add b c) ha
+  have h_ab_le_abc' : add a b ≤ add a (add b c) :=
+    hadd_mono a a b (add b c) le_rfl (hadd_ge_l b c hc)
+  have hw1 : upperSmooth add (chain4 a b c M) = mat4 a (add a b) (add (add a b) c) b (add b c) c := by
+    change upperPivotStep add 3 (upperPivotStep add 2 (upperPivotStep add 1
+      (upperPivotStep add 0 (mat4 a M M b M c)))) = _
+    rw [upperPivotStep_mat4_0,
+      hup_ge b (add a M) (le_trans (le_trans (hadd_ge_r a b ha) hab.le) (hadd_ge_r a M ha)),
+      hup_ge M (add a M) (hadd_ge_r a M ha),
+      hup_ge c (add M M) (le_trans (le_trans (hadd_ge_r b c hb) hbc.le) (hadd_ge_l M M hM0))]
+    rw [upperPivotStep_mat4_1,
+      hup_lt M (add a b) hab,
+      hup_ge M (add a M) (hadd_ge_r a M ha),
+      hup_ge c (add b M) (le_trans (le_trans (hadd_ge_r b c hb) hbc.le) (hadd_ge_r b M hb))]
+    rw [upperPivotStep_mat4_2,
+      hup_ge a (add (add a b) b) (le_trans (hadd_ge_l a b hb) (hadd_ge_l _ b hb)),
+      hup_lt M (add (add a b) c) habc,
+      hup_lt M (add b c) hbc]
+    rw [upperPivotStep_mat4_3,
+      hup_ge a (add (add (add a b) c) (add b c))
+        (le_trans (hadd_ge_l a b hb) (le_trans habc_ab (hadd_ge_l _ _ hbc0))),
+      hup_ge (add a b) (add (add (add a b) c) c) (le_trans habc_ab (hadd_ge_l _ c hc)),
+      hup_ge b (add (add b c) c) (le_trans (hadd_ge_l b c hc) (hadd_ge_l _ c hc))]
+  have hw2 : upperSmooth add (mat4 a (add a b) (add (add a b) c) b (add b c) c) =
+      mat4 a (add a b) (add a (add b c)) b (add b c) c := by
+    change upperPivotStep add 3 (upperPivotStep add 2 (upperPivotStep add 1
+      (upperPivotStep add 0 (mat4 a (add a b) (add (add a b) c) b (add b c) c)))) = _
+    rw [upperPivotStep_mat4_0,
+      hup_ge b (add a (add a b)) (le_trans (hadd_ge_r a b ha) (hadd_ge_r a _ ha)),
+      hup_ge (add b c) (add a (add (add a b) c))
+        (le_trans (le_trans habc_bc hassoc.le) (hadd_ge_r a _ ha)),
+      hup_ge c (add (add a b) (add (add a b) c))
+        (le_trans (hadd_ge_r (add a b) c hab0) (hadd_ge_r _ _ hab0))]
+    rw [upperPivotStep_mat4_1,
+      hup_ge (add a b) (add a b) le_rfl,
+      hup_lt (add (add a b) c) (add a (add b c)) hassoc,
+      hup_ge c (add b (add b c)) (le_trans (hadd_ge_r b c hb) (hadd_ge_r b _ hb))]
+    rw [upperPivotStep_mat4_2,
+      hup_ge a (add (add a b) b) (le_trans (hadd_ge_l a b hb) (hadd_ge_l _ b hb)),
+      hup_ge (add a (add b c)) (add (add a b) c) hassoc.le,
+      hup_ge (add b c) (add b c) le_rfl]
+    rw [upperPivotStep_mat4_3,
+      hup_ge a (add (add a (add b c)) (add b c))
+        (le_trans (hadd_ge_l a _ hbc0) (hadd_ge_l _ _ hbc0)),
+      hup_ge (add a b) (add (add a (add b c)) c) (le_trans h_ab_le_abc' (hadd_ge_l _ c hc)),
+      hup_ge b (add (add b c) c) (le_trans (hadd_ge_l b c hc) (hadd_ge_l _ c hc))]
+  change (upperSmooth add (chain4 a b c M)) 0 3 = _ ∧
+    (upperSmooth add (upperSmooth add (chain4 a b c M))) 0 3 = _ ∧ _
+  rw [hw1, hw2]
+  exact ⟨rfl, rfl, hassoc⟩
+
 end ZchemFormal.Graph.Triangle

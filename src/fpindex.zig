@@ -754,7 +754,33 @@ pub const Metric = union(enum) {
     dice,
     /// alpha weighs the bits only the query has, beta those only the
     /// target has (`TverskySimilarity(query, target, alpha, beta)`).
+    /// Both weights must lie in `[0, 1]`; `bound`, `search`,
+    /// `searchParallel` and `searchMany` return `error.InvalidMetric`
+    /// otherwise.
     tversky: struct { alpha: f64, beta: f64 },
+
+    pub const Error = error{InvalidMetric};
+
+    /// Constructs a Tversky metric after checking that both weights lie
+    /// in `[0, 1]`.
+    pub fn initTversky(alpha: f64, beta: f64) Error!Metric {
+        const metric: Metric = .{ .tversky = .{ .alpha = alpha, .beta = beta } };
+        try metric.validate();
+        return metric;
+    }
+
+    /// Checks that the metric's parameters are in the domain where `bound`
+    /// and the rounding slack hold: Tversky weights in `[0, 1]`.
+    pub fn validate(metric: Metric) Error!void {
+        switch (metric) {
+            .tanimoto, .dice => {},
+            .tversky => |t| {
+                if (!(t.alpha >= 0 and t.alpha <= 1 and t.beta >= 0 and t.beta <= 1)) {
+                    return error.InvalidMetric;
+                }
+            },
+        }
+    }
 
     /// The similarity of a query with `a` bits set and a target with `b`,
     /// `c` of them in common.
@@ -783,11 +809,20 @@ pub const Metric = union(enum) {
     }
 
     /// The best score a target with `b` bits can reach: the score with all
-    /// of the smaller set in common (every measure here grows with `c`).
-    pub fn bound(metric: Metric, a: u32, b: u32) f64 {
+    /// of the smaller set in common (every measure here grows with `c`
+    /// over valid weights). Returns `error.InvalidMetric` for Tversky
+    /// weights outside `[0, 1]`.
+    pub fn bound(metric: Metric, a: u32, b: u32) Error!f64 {
+        try metric.validate();
+        return metric.boundUnchecked(a, b);
+    }
+
+    fn boundUnchecked(metric: Metric, a: u32, b: u32) f64 {
         return metric.score(a, b, @min(a, b));
     }
 };
+
+pub const SearchError = Metric.Error || Allocator.Error;
 
 /// Tolerance on the bounds, for rounding in the Tversky formula; a bound
 /// only decides what is read, never what is reported.
@@ -879,7 +914,7 @@ fn candidateBins(index: *const Index, allocator: Allocator, a: u32, options: Sea
         const r = index.bin(p);
         if (r[0] == r[1]) continue;
         const b: u32 = @intCast(p);
-        const ub = options.metric.bound(a, b);
+        const ub = options.metric.boundUnchecked(a, b);
         if (ub + bound_slack < options.threshold) continue;
         try list.append(allocator, .{ .popcount = b, .start = r[0], .end = r[1], .bound = ub });
     }
@@ -1161,7 +1196,8 @@ const Scanner = struct {
 
 /// Hits of `query` (a fingerprint of the index's `spec`), best first (ties
 /// in input order), on the calling thread. Owned by `allocator`.
-pub fn search(index: *const Index, allocator: Allocator, query: []const u64, options: SearchOptions) Allocator.Error![]Hit {
+pub fn search(index: *const Index, allocator: Allocator, query: []const u64, options: SearchOptions) SearchError![]Hit {
+    try options.metric.validate();
     std.debug.assert(query.len == index.words);
     const a: u32 = @intCast(fingerprint.popCount(query));
     const segments = try candidateBins(index, allocator, a, options);
@@ -1187,7 +1223,8 @@ pub fn search(index: *const Index, allocator: Allocator, query: []const u64, opt
 /// are cut into pieces that workers take in turn, each worker keeping its
 /// own hits (or its own k best), merged at the end. The result is the same
 /// as `search`'s. Owned by `allocator`.
-pub fn searchParallel(index: *const Index, pool: *parallel.Pool, allocator: Allocator, query: []const u64, options: SearchOptions) !([]Hit) {
+pub fn searchParallel(index: *const Index, pool: *parallel.Pool, allocator: Allocator, query: []const u64, options: SearchOptions) SearchError![]Hit {
+    try options.metric.validate();
     std.debug.assert(query.len == index.words);
     const a: u32 = @intCast(fingerprint.popCount(query));
     const segments = try candidateBins(index, allocator, a, options);
@@ -1290,6 +1327,10 @@ const max_block = 16;
 pub fn searchMany(index: *const Index, pool: *parallel.Pool, queries: []const []const u64, options: SearchOptions, out: []parallel.Result([]Hit)) void {
     std.debug.assert(out.len == queries.len);
     if (queries.len == 0) return;
+    options.metric.validate() catch |err| {
+        for (out) |*r| r.* = .{ .err = err };
+        return;
+    };
     const gpa = pool.gpa;
     // Queries in popcount order; on failure, one query at a time.
     const order = gpa.alloc(u32, queries.len) catch return searchEach(index, pool, queries, options, out);
@@ -1327,7 +1368,7 @@ fn searchEach(index: *const Index, pool: *parallel.Pool, queries: []const []cons
         queries: []const []const u64,
         options: SearchOptions,
 
-        fn one(job: *const @This(), worker: *parallel.Worker, i: usize) Allocator.Error![]Hit {
+        fn one(job: *const @This(), worker: *parallel.Worker, i: usize) SearchError![]Hit {
             return search(job.index, worker.allocator(), job.queries[i], job.options);
         }
     };
@@ -1396,7 +1437,7 @@ const Block = struct {
         const options = self.job.options;
         var mask: u32 = 0;
         for (0..self.members.len) |j| {
-            const bound = options.metric.bound(self.a[j], b) + bound_slack;
+            const bound = options.metric.boundUnchecked(self.a[j], b) + bound_slack;
             if (bound < options.threshold) continue;
             if (options.k != null) {
                 const top = &self.tops[j];
@@ -2084,6 +2125,7 @@ test "random fingerprints: every search equals brute force" {
         .tanimoto,
         .dice,
         .{ .tversky = .{ .alpha = 0.9, .beta = 0.1 } },
+        .{ .tversky = .{ .alpha = 0.2, .beta = 0.3 } },
         .{ .tversky = .{ .alpha = 0.2, .beta = 1 } },
         .{ .tversky = .{ .alpha = 0, .beta = 0 } },
         .{ .tversky = .{ .alpha = 1, .beta = 0 } },
@@ -2168,37 +2210,70 @@ test "neededCommon is the least count that reaches the level" {
     }
 }
 
-test "Metric.bound needs Tversky weights between 0 and 1" {
-    // Within the range the command line accepts, no score exceeds the
-    // bound of its bin by more than the slack (`formal/`: `tversky_le_bound`
-    // and the error analysis in `Rounding.lean`).
+test "Metric.bound and search reject Tversky weights outside [0, 1]" {
+    // Within [0, 1], no score exceeds the bound of its bin by more than the
+    // slack (`formal/`: `tversky_le_bound` and `Rounding.lean`).
     var prng: std.Random.DefaultPrng = .init(11);
     const random = prng.random();
     for (0..20000) |_| {
         const edge = [_]f64{ 0, 1, 0.5, 1e-300, 1 - 1e-16 };
         const alpha = if (random.boolean()) random.float(f64) else edge[random.uintLessThan(usize, edge.len)];
         const beta = if (random.boolean()) random.float(f64) else edge[random.uintLessThan(usize, edge.len)];
-        const metric: Metric = .{ .tversky = .{ .alpha = alpha, .beta = beta } };
+        const metric = try Metric.initTversky(alpha, beta);
         const a = 1 + random.uintLessThan(u32, Spec.max_bits);
         const b = if (random.boolean()) a else 1 + random.uintLessThan(u32, Spec.max_bits);
         const m = @min(a, b);
-        const bound = metric.bound(a, b);
+        const bound = try metric.bound(a, b);
         for ([_]u32{ 0, 1, m / 2, m - 1, random.uintLessThan(u32, m + 1) }) |c| {
             try testing.expect(metric.score(a, b, c) <= bound + 1e-14);
         }
     }
-    // Outside it the bound is none. A negative weight, in exact arithmetic:
-    // 3 common bits score 3/2, all 4 score 1.
+    // Outside [0, 1], the formula at c = min(a, b) is not an upper bound:
+    // - negative weight (exact): 3 common bits score 3/2, all 4 score 1;
+    // - huge weights (rounding): denominator at c = 37 cancels below 0.
     const negative: Metric = .{ .tversky = .{ .alpha = -1, .beta = 0 } };
-    try testing.expectEqual(@as(f64, 1), negative.bound(4, 4));
+    try testing.expectEqual(@as(f64, 1), negative.score(4, 4, 4));
     try testing.expectEqual(@as(f64, 1.5), negative.score(4, 4, 3));
-    // Weights near 2^53, by rounding: the denominator of two identical
-    // fingerprints of 37 bits, which is 37, comes out negative, so the
-    // bound of the bin is below 0 and below the score of every other
-    // target in it.
     const huge: Metric = .{ .tversky = .{ .alpha = 7841785394810251, .beta = 41052.53654717852 } };
-    try testing.expect(huge.bound(37, 37) < 0);
+    try testing.expect(huge.score(37, 37, 37) < 0);
     try testing.expect(huge.score(37, 37, 36) > 0);
+
+    // Every invalid weight is rejected by initTversky, validate, bound,
+    // search, searchParallel and searchMany.
+    const invalid = [_]Metric{
+        negative,
+        huge,
+        .{ .tversky = .{ .alpha = 0, .beta = -1e-12 } },
+        .{ .tversky = .{ .alpha = 1.0001, .beta = 0.5 } },
+        .{ .tversky = .{ .alpha = 0.5, .beta = 2 } },
+        .{ .tversky = .{ .alpha = std.math.nan(f64), .beta = 0.5 } },
+        .{ .tversky = .{ .alpha = 0.5, .beta = std.math.nan(f64) } },
+        .{ .tversky = .{ .alpha = std.math.inf(f64), .beta = 0 } },
+        .{ .tversky = .{ .alpha = -std.math.inf(f64), .beta = 0 } },
+    };
+    const gpa = testing.allocator;
+    const fps = [_]u64{ 0x0f, 0x07 };
+    var synthetic: SyntheticIndex = try .init(gpa, 64, &fps);
+    defer synthetic.deinit(gpa);
+    var pool = try parallel.Pool.init(gpa, testing.io, 2);
+    defer pool.deinit();
+    const query = synthetic.index.fingerprintAt(0);
+    const queries = [_][]const u64{ query, synthetic.index.fingerprintAt(1) };
+    var many: [queries.len]parallel.Result([]Hit) = undefined;
+    for (invalid) |m| {
+        const t = m.tversky;
+        try testing.expectError(error.InvalidMetric, Metric.initTversky(t.alpha, t.beta));
+        try testing.expectError(error.InvalidMetric, m.validate());
+        try testing.expectError(error.InvalidMetric, m.bound(4, 4));
+        const options: SearchOptions = .{ .metric = m, .threshold = 0.5 };
+        try testing.expectError(error.InvalidMetric, search(&synthetic.index, gpa, query, options));
+        try testing.expectError(error.InvalidMetric, searchParallel(&synthetic.index, &pool, gpa, query, options));
+        searchMany(&synthetic.index, &pool, &queries, options, &many);
+        for (many) |r| switch (r) {
+            .ok => return error.TestUnexpectedResult,
+            .err => |e| try testing.expectEqual(error.InvalidMetric, e),
+        };
+    }
 }
 
 test "scores are RDKit's formulas" {
