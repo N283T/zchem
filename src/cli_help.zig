@@ -1323,6 +1323,7 @@ pub const commands = [_]Entry{
         \\
         ,
     },
+    .{ .name = "shape-align", .group = .three_d, .synopsis = "zchem shape-align [options] REF.sdf PROBE.sdf", .summary = "Gaussian shape overlay and scoring (RDKit's rdShapeAlign)" },
     .{
         .name = "usr",
         .group = .three_d,
