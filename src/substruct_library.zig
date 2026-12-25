@@ -35,7 +35,47 @@ const Mol = mol_mod.Mol;
 const Query = query_mod.Query;
 
 pub const magic = "ZCHEMSUB".*;
-pub const version: u32 = 1;
+pub const version: u32 = 2;
+
+const flag_sanitize: u16 = 1 << 0;
+const flag_remove_hs: u16 = 1 << 1;
+const flag_cx_extensions: u16 = 1 << 2;
+const flag_strict_cx: u16 = 1 << 3;
+const flag_lenient: u16 = 1 << 4;
+const known_parse_flags: u16 = flag_sanitize | flag_remove_hs | flag_cx_extensions | flag_strict_cx | flag_lenient;
+
+fn readingOptions(p: root.ParseOptions) root.ParseOptions {
+    return .{
+        .sanitize = p.sanitize,
+        .remove_hs = p.remove_hs,
+        .smiles_dialect = p.smiles_dialect,
+        .cx_extensions = p.cx_extensions,
+        .strict_cx = p.strict_cx,
+        .lenient = p.lenient,
+    };
+}
+
+fn encodeParseFlags(p: root.ParseOptions) u16 {
+    var flags: u16 = 0;
+    if (p.sanitize) flags |= flag_sanitize;
+    if (p.remove_hs) flags |= flag_remove_hs;
+    if (p.cx_extensions) flags |= flag_cx_extensions;
+    if (p.strict_cx) flags |= flag_strict_cx;
+    if (p.lenient) flags |= flag_lenient;
+    return flags;
+}
+
+fn decodeParseFlags(dialect: smiles_parser.Dialect, flags: u16) Error!root.ParseOptions {
+    if ((flags & ~known_parse_flags) != 0) return error.InvalidLibrary;
+    return .{
+        .sanitize = (flags & flag_sanitize) != 0,
+        .remove_hs = (flags & flag_remove_hs) != 0,
+        .smiles_dialect = dialect,
+        .cx_extensions = (flags & flag_cx_extensions) != 0,
+        .strict_cx = (flags & flag_strict_cx) != 0,
+        .lenient = (flags & flag_lenient) != 0,
+    };
+}
 
 /// How the molecules are stored.
 pub const Holder = enum(u8) {
@@ -96,7 +136,7 @@ pub const Library = struct {
             .gpa = gpa,
             .holder = options.holder,
             .n_bits = options.n_bits,
-            .parse = options.parse,
+            .parse = readingOptions(options.parse),
             .generator = try .init(gpa),
         };
         errdefer lib.generator.deinit();
@@ -385,7 +425,7 @@ pub const Library = struct {
         putInt(&out, u32, version);
         putInt(&out, u8, @backingInt(self.holder));
         putInt(&out, u8, @backingInt(self.parse.smiles_dialect));
-        putInt(&out, u16, 0);
+        putInt(&out, u16, encodeParseFlags(self.parse));
         putInt(&out, u32, self.n_bits);
         putInt(&out, u32, 0);
         putInt(&out, u64, n);
@@ -410,9 +450,18 @@ pub const Library = struct {
                 return std.mem.readInt(T, b[at..][0..@sizeOf(T)], .little);
             }
         };
-        if (rd.int(bytes, 8, u32) != version) return error.InvalidLibrary;
+        const file_version = rd.int(bytes, 8, u32);
         const holder = std.enums.fromInt(Holder, rd.int(bytes, 12, u8)) orelse return error.InvalidLibrary;
         const dialect = std.enums.fromInt(smiles_parser.Dialect, rd.int(bytes, 13, u8)) orelse return error.InvalidLibrary;
+        const raw_flags = rd.int(bytes, 14, u16);
+        const parse: root.ParseOptions = switch (file_version) {
+            1 => blk: {
+                if (raw_flags != 0) return error.InvalidLibrary;
+                break :blk .{ .smiles_dialect = dialect };
+            },
+            version => try decodeParseFlags(dialect, raw_flags),
+            else => return error.InvalidLibrary,
+        };
         const n_bits = rd.int(bytes, 16, u32);
         const n = std.math.cast(usize, rd.int(bytes, 24, u64)) orelse return error.InvalidLibrary;
         const data_len = std.math.cast(usize, rd.int(bytes, 32, u64)) orelse return error.InvalidLibrary;
@@ -429,7 +478,7 @@ pub const Library = struct {
         }
         if (need != bytes.len) return error.InvalidLibrary;
 
-        var lib = try Library.init(gpa, .{ .holder = holder, .n_bits = n_bits, .parse = .{ .smiles_dialect = dialect } });
+        var lib = try Library.init(gpa, .{ .holder = holder, .n_bits = n_bits, .parse = parse });
         errdefer lib.deinit();
         var at: usize = header_size;
         const readU64s = struct {
@@ -615,4 +664,80 @@ test "save and load through a file" {
     const hits = try hitsFor(&back, &pool, "[OX2H]", std.math.maxInt(usize));
     defer testing.allocator.free(hits);
     try testing.expect(hits.len > 0);
+}
+
+test "parse options round-trip through save and load" {
+    var pool = try parallel.Pool.init(std.heap.smp_allocator, testing.io, 2);
+    defer pool.deinit();
+
+    // Lenient sanitization with the SMILES holder: a 5-valent neutral
+    // nitrogen fails strict sanitization and must still read back and match
+    // after reloading the library.
+    var lib = try Library.init(testing.allocator, .{
+        .holder = .smiles,
+        .parse = .{ .lenient = true },
+    });
+    defer lib.deinit();
+    try testing.expectEqual(@as(usize, 0), try lib.addSmiles("CN(C)(C)(C)C", "hypervalent"));
+    const bytes = try lib.toBytes(testing.allocator);
+    defer testing.allocator.free(bytes);
+
+    var back = try Library.fromBytes(testing.allocator, bytes);
+    defer back.deinit();
+    try testing.expect(back.parse.lenient);
+    var mol = try back.getMol(testing.allocator, 0);
+    defer mol.deinit();
+    try testing.expectEqual(@as(u32, 6), mol.numAtoms());
+    const hits = try hitsFor(&back, &pool, "[#7]", std.math.maxInt(usize));
+    defer testing.allocator.free(hits);
+    try testing.expectEqualSlices(u32, &.{0}, hits);
+
+    // Non-default combination of every persisted parse option.
+    const opts: root.ParseOptions = .{
+        .sanitize = false,
+        .remove_hs = false,
+        .smiles_dialect = .rdkit,
+        .cx_extensions = false,
+        .strict_cx = false,
+        .lenient = true,
+    };
+    var custom = try Library.init(testing.allocator, .{ .holder = .smiles, .parse = opts });
+    defer custom.deinit();
+    try testing.expectEqual(@as(usize, 0), try custom.addSmiles("[H]C", "explicit_h"));
+    const custom_bytes = try custom.toBytes(testing.allocator);
+    defer testing.allocator.free(custom_bytes);
+    var custom_back = try Library.fromBytes(testing.allocator, custom_bytes);
+    defer custom_back.deinit();
+    try testing.expectEqual(opts.sanitize, custom_back.parse.sanitize);
+    try testing.expectEqual(opts.remove_hs, custom_back.parse.remove_hs);
+    try testing.expectEqual(opts.smiles_dialect, custom_back.parse.smiles_dialect);
+    try testing.expectEqual(opts.cx_extensions, custom_back.parse.cx_extensions);
+    try testing.expectEqual(opts.strict_cx, custom_back.parse.strict_cx);
+    try testing.expectEqual(opts.lenient, custom_back.parse.lenient);
+    var hmol = try custom_back.getMol(testing.allocator, 0);
+    defer hmol.deinit();
+    try testing.expectEqual(@as(u32, 2), hmol.numAtoms());
+
+    // Unknown flag bits in version 2 are refused.
+    var bad_flags = try testing.allocator.dupe(u8, custom_bytes);
+    defer testing.allocator.free(bad_flags);
+    std.mem.writeInt(u16, bad_flags[14..16], 0x8000, .little);
+    try testing.expectError(error.InvalidLibrary, Library.fromBytes(testing.allocator, bad_flags));
+
+    // Version 1 files remain readable with default parse options.
+    var v1_lib = try Library.init(testing.allocator, .{ .holder = .smiles, .parse = .{ .smiles_dialect = .rdkit } });
+    defer v1_lib.deinit();
+    _ = try v1_lib.addSmiles("CCO", "eth");
+    const v1_bytes = try v1_lib.toBytes(testing.allocator);
+    defer testing.allocator.free(v1_bytes);
+    std.mem.writeInt(u32, v1_bytes[8..12], 1, .little);
+    std.mem.writeInt(u16, v1_bytes[14..16], 0, .little);
+    var v1_back = try Library.fromBytes(testing.allocator, v1_bytes);
+    defer v1_back.deinit();
+    try testing.expectEqual(smiles_parser.Dialect.rdkit, v1_back.parse.smiles_dialect);
+    try testing.expect(v1_back.parse.sanitize);
+    try testing.expect(v1_back.parse.remove_hs);
+    try testing.expect(v1_back.parse.cx_extensions);
+    try testing.expect(v1_back.parse.strict_cx);
+    try testing.expect(!v1_back.parse.lenient);
 }
