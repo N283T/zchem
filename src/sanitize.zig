@@ -374,7 +374,7 @@ fn sanitizeLenient(allocator: Allocator, mol: *Mol, options: Options) Allocator.
     };
     lenientValence(mol);
     valence.assignRadicals(mol);
-    _ = try aromaticity.perceive(allocator, mol, info);
+    _ = try aromaticity.perceiveWith(allocator, mol, info, .{ .barred = unkekulized });
     // Before the restoring below: it compares the hydrogens of the Kekule
     // form with those of the aromatic one.
     adjustHs(mol);
@@ -399,7 +399,7 @@ fn sanitizeLenient(allocator: Allocator, mol: *Mol, options: Options) Allocator.
             if (!u[ends[0]] and !u[ends[1]]) continue;
             // The other end must not be in a system that was kekulized.
             var restore = true;
-            for (ends) |e| restore = restore and (u[e] or !atoms[e].is_aromatic);
+            for (ends) |e| restore = restore and (u[e] or atoms[e].atomic_num == 0);
             if (!restore) continue;
             b.* = before;
             b.is_aromatic = true;
@@ -432,10 +432,17 @@ fn kekulizeWhatCan(
 ) Allocator.Error![]bool {
     const n = atoms.len;
     const none = std.math.maxInt(u32);
-    // Union-find over aromatic atoms.
+    // Union-find over aromatic atoms and non-dummy atoms on aromatic ring
+    // bonds (an explicit `:` between aliphatic atoms belongs to the same
+    // kekulization system).
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
     for (parent, 0..) |*p, i| p.* = if (atoms[i].is_aromatic) @intCast(i) else none;
+    for (bonds, 0..) |b, k| {
+        if (b.order != .aromatic or !info.isBondInRing(@intCast(k))) continue;
+        if (atoms[b.begin].atomic_num != 0 and parent[b.begin] == none) parent[b.begin] = b.begin;
+        if (atoms[b.end].atomic_num != 0 and parent[b.end] == none) parent[b.end] = b.end;
+    }
     const find = struct {
         fn f(p: []u32, x: u32) u32 {
             var r = x;

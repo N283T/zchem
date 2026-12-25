@@ -344,7 +344,7 @@ const Writer = struct {
 
     fn isDirectionCandidate(self: *const Writer, bi: BondIdx) bool {
         const o = self.mol.bonds.items[bi].order;
-        return o == .single or o == .aromatic;
+        return o == .single or (o == .aromatic and self.defaultIsAromatic(bi));
     }
 
     /// A double bond that could be cis or trans but carries no mark. Direction
@@ -684,22 +684,26 @@ const Writer = struct {
         return symbol.len != 0 and symbol[0] != '/' and symbol[0] != '\\';
     }
 
-    fn bondSymbol(self: *const Writer, bi: BondIdx) []const u8 {
+    /// Whether the reader takes bond `bi` for aromatic when it has no
+    /// symbol: between two atoms written lowercase, and between a lowercase
+    /// aromatic atom and a dummy. In the second case a bond outside any ring
+    /// needs no symbol to be read as single (`*c1ccccc1`).
+    fn defaultIsAromatic(self: *const Writer, bi: BondIdx) bool {
         const b = self.mol.bonds.items[bi];
         const atoms = self.mol.atoms.items;
-        // Whether the reader takes the bond for aromatic when it has no
-        // symbol: between two aromatic atoms, and between an aromatic atom
-        // and a dummy. In the second case a bond outside any ring needs no
-        // symbol to be read as single (`*c1ccccc1`).
         const dummy_a = atoms[b.begin].atomic_num == 0;
         const dummy_b = atoms[b.end].atomic_num == 0;
-        const both_aromatic = if (dummy_a and dummy_b)
-            false
-        else if (dummy_a or dummy_b)
-            self.writtenLowercase(if (dummy_a) b.end else b.begin) and
-                (b.order == .aromatic or self.info.?.isBondInRing(bi))
-        else
-            atoms[b.begin].is_aromatic and atoms[b.end].is_aromatic;
+        if (dummy_a and dummy_b) return false;
+        if (dummy_a or dummy_b) {
+            return self.writtenLowercase(if (dummy_a) b.end else b.begin) and
+                (b.order == .aromatic or self.info.?.isBondInRing(bi));
+        }
+        return self.writtenLowercase(b.begin) and self.writtenLowercase(b.end);
+    }
+
+    fn bondSymbol(self: *const Writer, bi: BondIdx) []const u8 {
+        const b = self.mol.bonds.items[bi];
+        const both_aromatic = self.defaultIsAromatic(bi);
         switch (self.dir[bi]) {
             .up => return "/",
             .down => return "\\",
@@ -953,11 +957,12 @@ pub fn atomNeedsBracket(mol: *const Mol, idx: AtomIdx, options: Options, chiral:
     const total_valence = @as(i32, a.explicit_valence) + implicit;
     if (total_valence != element.defaultValence(a.atomic_num) and a.totalHs() != 0) return true;
     // An aromatic system without a Kekule structure (kept by a lenient
-    // reader) is written as it is, and its atoms have the hydrogens the
-    // input gave them, which need not be the ones the valence model
-    // supplies: the `[cH]` of `C[cH]1nC(=O)nc1C` read back as `c` would
-    // take a double bond in place of its hydrogen.
-    if (a.warnings.not_kekulized and a.is_aromatic and
+    // reader) is written as it is, and its atoms (including aliphatic ones
+    // joined by an aromatic `:` bond) have the hydrogens the input gave
+    // them, which need not be the ones the valence model supplies: the
+    // `[cH]` of `C[cH]1nC(=O)nc1C` or `[CH2]` of `[CH2]1:CC1` read back
+    // without brackets would take a double bond in place of its hydrogen.
+    if (a.warnings.not_kekulized and mol.isAromaticAtom(idx) and
         a.totalHs() != valence.hydrogensWithoutBrackets(mol, idx)) return true;
     for (mol.bondsOf(idx)) |bi| {
         if (element.isMetal(mol.atoms.items[mol.neighbor(idx, bi)].atomic_num)) return true;
