@@ -1226,6 +1226,7 @@ fn writeOnce(allocator: Allocator, original: *Mol, options: Options) Allocator.E
         var fields = options.cx_fields;
         fields.stereo_groups = fields.stereo_groups and options.isomeric;
         fields.atropisomers = fields.atropisomers and options.isomeric;
+        fields.wavy_bonds = fields.wavy_bonds and options.isomeric;
         try cxsmiles.appendBlock(allocator, &out, mol, order.items, bond_order.items, fields);
     }
     var atom_order: std.ArrayList(AtomIdx) = .empty;

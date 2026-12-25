@@ -727,6 +727,7 @@ pub fn removeStereo(mol: *Mol) Allocator.Error!void {
         b.stereo_atoms = .{ 0, 0 };
         b.dir = .none;
         b.atrop = .none;
+        b.wavy = .{};
     }
     try hydrogens.removeHs(mol);
 }

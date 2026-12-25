@@ -231,6 +231,7 @@ fn cleanUpOrganometallics(allocator: Allocator, mol: *Mol) Allocator.Error!void 
 fn convert(mol: *Mol, idx: AtomIdx, bi: mol_mod.BondIdx) void {
     const b = &mol.bonds.items[bi];
     const metal = b.other(idx);
+    if (b.begin != idx) b.wavy = b.wavy.swapped();
     b.order = .dative;
     b.begin = idx;
     b.end = metal;

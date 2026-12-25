@@ -11,6 +11,7 @@ const element = @import("element.zig");
 const valence = @import("valence.zig");
 const stereo = @import("stereo.zig");
 const topological = @import("topological.zig");
+const canon = @import("canon.zig");
 
 const Mol = mol_mod.Mol;
 const Coord = mol_mod.Coord;
@@ -161,6 +162,12 @@ pub fn removeSelected(mol: *Mol, remove: []bool, origin: ?[]AtomIdx) Allocator.E
         }
     }
 
+    // Heavy atoms that lose a wavy C-H bond; marks are transferred after
+    // rebuilding `out` using canonical atom ranks so the chosen bond does not
+    // depend on input atom order.
+    var wavy_atoms: std.ArrayList(AtomIdx) = .empty;
+    defer wavy_atoms.deinit(allocator);
+
     // Fold each hydrogen into its neighbour.
     for (0..n) |i| {
         if (!remove[i]) continue;
@@ -170,6 +177,12 @@ pub fn removeSelected(mol: *Mol, remove: []bool, origin: ?[]AtomIdx) Allocator.E
         // A hydrogen on a zero-order (query) bond added nothing to the
         // valence and leaves no count behind.
         if (mol.bonds.items[bi].order == .single) heavy.explicit_hs +|= 1;
+        // Record heavy atoms losing a wavy C-H bond so the mark can be moved
+        // to a remaining single bond once the H-removed graph is built.
+        const hbond = mol.bonds.items[bi];
+        if (hbond.order == .single and hbond.wavy.at(hbond, heavy_idx)) {
+            try wavy_atoms.append(allocator, heavy_idx);
+        }
         if (heavy.chiral_tag != .none) {
             // The hydrogen moves from its place in the bond list to the
             // implicit position at the end.
@@ -218,6 +231,9 @@ pub fn removeSelected(mol: *Mol, remove: []bool, origin: ?[]AtomIdx) Allocator.E
     try out.remapStereoGroups(map);
     std.mem.swap(std.ArrayList(Mol.AtomLabel), &out.atom_labels, &mol.atom_labels);
     out.remapAtomLabels(map);
+    if (wavy_atoms.items.len != 0) {
+        try transferWavyMarks(allocator, &out, map, wavy_atoms.items);
+    }
     const removed = out.numAtoms() != n;
     if (origin) |o| {
         for (0..n) |i| {
@@ -227,6 +243,56 @@ pub fn removeSelected(mol: *Mol, remove: []bool, origin: ?[]AtomIdx) Allocator.E
     mol.deinit();
     mol.* = out;
     return removed;
+}
+
+/// Moves wavy marks lost with removed explicit C-H bonds onto a remaining
+/// single bond of each affected heavy atom, breaking ties with canonical atom
+/// ranks so the chosen bond does not depend on input atom order.
+fn transferWavyMarks(allocator: Allocator, mol: *Mol, map: []const AtomIdx, old_atoms: []const AtomIdx) Allocator.Error!void {
+    const info = try mol.ringInfo();
+    const ranks = try canon.rankAtoms(allocator, mol, info, .{});
+    defer allocator.free(ranks);
+    for (old_atoms) |old_idx| {
+        const heavy_idx = map[old_idx];
+        if (heavy_idx == mol_mod.removed_atom) continue;
+        var already = false;
+        var best: ?BondIdx = null;
+        var best_key: u64 = std.math.maxInt(u64);
+        for (mol.bondsOf(heavy_idx)) |obi| {
+            const ob = mol.bonds.items[obi];
+            if (ob.wavy.at(ob, heavy_idx)) {
+                already = true;
+                break;
+            }
+            if (ob.order != .single) continue;
+            const other = ob.other(heavy_idx);
+            var has_stereo_double = false;
+            var has_double = false;
+            for (mol.bondsOf(other)) |nbi| {
+                const nb = mol.bonds.items[nbi];
+                if (nb.order == .double) {
+                    has_double = true;
+                    if (nb.stereo != .none) has_stereo_double = true;
+                }
+            }
+            if (has_stereo_double) continue;
+            const key: u64 = (@as(u64, @intFromBool(has_double)) << 49) |
+                (@as(u64, @intFromBool(ob.atrop != .none)) << 48) |
+                (@as(u64, mol.atoms.items[other].atomic_num) << 40) |
+                (@as(u64, @min(mol.degree(other), 255)) << 32) |
+                ranks[other];
+            if (key < best_key) {
+                best_key = key;
+                best = obi;
+            }
+        }
+        if (!already) {
+            if (best) |obi| {
+                const ob = &mol.bonds.items[obi];
+                if (ob.begin == heavy_idx) ob.wavy.begin = true else ob.wavy.end = true;
+            }
+        }
+    }
 }
 
 /// Adds every counted hydrogen as an atom of its own (RDKit `AddHs`): the

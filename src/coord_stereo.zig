@@ -75,7 +75,7 @@ fn narrowEnd(mol: *const Mol, reversed: ?[]const bool, bond: BondIdx) AtomIdx {
 fn hasWavyBond(mol: *const Mol, wedges: []const Wedge, atom: AtomIdx) bool {
     for (mol.bondsOf(atom)) |bi| {
         const b = mol.bonds.items[bi];
-        if (wedges[bi] == .either and b.order == .single and b.begin == atom) return true;
+        if (b.order == .single and ((wedges[bi] == .either and b.begin == atom) or b.wavy.at(b, atom))) return true;
     }
     return false;
 }
@@ -300,6 +300,10 @@ pub fn assignChiralTagsFromWedges(allocator: Allocator, mol: *Mol, wedges: []con
             .either => if (b.order == .single) {
                 mol.atoms.items[b.begin].chiral_tag = .none;
                 settled[b.begin] = true;
+                if (b.wavy.end) {
+                    mol.atoms.items[b.end].chiral_tag = .none;
+                    settled[b.end] = true;
+                }
             },
             .up, .down => {
                 if (settled[b.begin]) continue;
