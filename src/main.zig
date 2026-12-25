@@ -254,9 +254,11 @@ const Cli = struct {
     n_positional: usize = 0,
     /// `--smiles-dialect`, which `nextOption` handles for every command.
     dialect: SmilesDialect = .opensmiles,
+    dialect_given: bool = false,
     /// `--threads` (0: one per CPU), which `nextOption` handles for the
     /// commands in `threaded_commands`.
     threads: usize = 1,
+    threads_given: bool = false,
     /// `--lenient` (`ParseOptions.lenient`), for `lenient_commands`.
     lenient: bool = false,
 
@@ -299,6 +301,7 @@ const Cli = struct {
                 if (isOneOf(self.name, &no_dialect_commands)) return self.unknownOption(arg);
                 const text = if (self.next_arg < self.args.len) self.args[self.next_arg] else null;
                 self.dialect = try dialectValue(self.stderr, self.name, text) orelse return error.Usage;
+                self.dialect_given = true;
                 self.next_arg += 1;
                 continue;
             }
@@ -312,6 +315,7 @@ const Cli = struct {
                     if (std.mem.eql(u8, self.name, c)) break;
                 } else return self.unknownOption(arg);
                 self.threads = try self.intValue(usize, "number of threads", arg);
+                self.threads_given = true;
                 continue;
             }
             if (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output")) {
@@ -934,11 +938,12 @@ const ToSmarts = struct {
 fn smartsCommand(cli: *Cli) !u8 {
     var handler: ToSmarts = .{};
     var from_smarts = false;
+    var from_mol: ?[]const u8 = null;
     while (try cli.nextOption(1)) |option| {
         if (std.mem.eql(u8, option, "--smarts")) {
             from_smarts = true;
         } else if (std.mem.eql(u8, option, "--from-mol")) {
-            return @import("cli_query.zig").smartsFromMol(cli.init, try cli.value("file", option), cli.stdout, cli.stderr);
+            from_mol = try cli.value("file", option);
         } else if (std.mem.eql(u8, option, "--adjust")) {
             const text = try cli.value("parameters", option);
             const spec = if (std.mem.eql(u8, text, "default")) "" else text;
@@ -946,9 +951,17 @@ fn smartsCommand(cli: *Cli) !u8 {
                 return cli.fail("invalid parameters '{s}'", .{text});
         } else return cli.unknownOption(option);
     }
+    if (from_mol) |mol_path| {
+        if (from_smarts) return cli.fail("--from-mol cannot be combined with --smarts", .{});
+        if (handler.adjust != null) return cli.fail("--from-mol cannot be combined with --adjust", .{});
+        if (cli.dialect_given) return cli.fail("--smiles-dialect does not apply to --from-mol", .{});
+        if (cli.n_positional > 0) return cli.fail("--from-mol takes no positional input file", .{});
+        return @import("cli_query.zig").smartsFromMol(cli.init, mol_path, cli.stdout, cli.stderr);
+    }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     if (!from_smarts) return cli.forEachLine(path, .{}, &handler);
     if (handler.adjust != null) return cli.fail("--adjust takes molecules, not --smarts", .{});
+    if (cli.dialect_given) return cli.fail("--smiles-dialect does not apply to --smarts", .{});
 
     const io = cli.init.io;
     var file: Io.File = .stdin();
@@ -1241,11 +1254,20 @@ fn mordred(cli: *Cli) !u8 {
         } else return cli.unknownOption(option);
     }
     if (list_names) {
+        if (cli.threads_given) return cli.fail("--threads does not apply to --names", .{});
+        if (cli.dialect_given) return cli.fail("--smiles-dialect does not apply to --names", .{});
+        if (cli.lenient) return cli.fail("--lenient does not apply to --names", .{});
+        if (cli.n_positional > 0) return cli.fail("--names takes no input file", .{});
         const list = if (with_3d) zchem.mordred.names_3d else zchem.mordred.names;
         for (list) |name| try cli.stdout.print("{s}\n", .{name});
         return 0;
     }
-    if (with_3d) return mordred3D(cli);
+    if (with_3d) {
+        if (cli.threads_given) return cli.fail("--threads does not apply to --3d", .{});
+        if (cli.dialect_given) return cli.fail("--smiles-dialect does not apply to --3d", .{});
+        if (cli.lenient) return cli.fail("--lenient does not apply to --3d", .{});
+        return mordred3D(cli);
+    }
     const path = if (cli.n_positional > 0) cli.positional[0] else null;
     const gpa = cli.init.gpa;
     var handler: Mordred = .{ .calculator = try .init(gpa) };

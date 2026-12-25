@@ -53,7 +53,9 @@ const Args = struct {
     path: ?[]const u8 = null,
     kind: ?Kind = null,
     threshold: f64 = zchem.descriptors3d_vectors.whim_default_threshold,
+    threshold_given: bool = false,
     precision: u32 = 2,
+    precision_given: bool = false,
     add_hs: bool = false,
     probe: f64 = 1.4,
     points: u32 = 100,
@@ -61,31 +63,36 @@ const Args = struct {
 
     /// 0 to continue, otherwise the exit status (plus one).
     fn parse(self: *Args) !?u8 {
+        const is_vec = std.mem.eql(u8, self.name, "desc3d-vec");
+        const is_sasa = std.mem.eql(u8, self.name, "sasa");
+        const is_dclv = std.mem.eql(u8, self.name, "dclv");
         while (self.i < self.args.len) {
             const arg = self.args[self.i];
             self.i += 1;
             if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
                 try self.stdout.writeAll(usage_text);
                 return 0;
-            } else if (std.mem.eql(u8, arg, "--type") and std.mem.eql(u8, self.name, "desc3d-vec")) {
+            } else if (is_vec and std.mem.eql(u8, arg, "--type")) {
                 const v = try self.value(arg) orelse return 1;
                 self.kind = std.meta.stringToEnum(Kind, v) orelse return @as(?u8, try self.fail("unknown type '{s}'", .{v}));
-            } else if (std.mem.eql(u8, arg, "--threshold")) {
+            } else if (is_vec and std.mem.eql(u8, arg, "--threshold")) {
                 self.threshold = (try self.float(arg)) orelse return 1;
+                self.threshold_given = true;
                 if (!(self.threshold >= 0 and std.math.isFinite(self.threshold)))
                     return @as(?u8, try self.fail("--threshold needs a number of 0 or more", .{}));
-            } else if (std.mem.eql(u8, arg, "--precision")) {
+            } else if (is_vec and std.mem.eql(u8, arg, "--precision")) {
                 self.precision = (try self.uint(arg)) orelse return 1;
-            } else if (std.mem.eql(u8, arg, "--points")) {
+                self.precision_given = true;
+            } else if (is_sasa and std.mem.eql(u8, arg, "--points")) {
                 self.points = (try self.uint(arg)) orelse return 1;
                 if (self.points == 0) return @as(?u8, try self.fail("--points needs at least 1", .{}));
-            } else if (std.mem.eql(u8, arg, "--probe")) {
+            } else if ((is_sasa or is_dclv) and std.mem.eql(u8, arg, "--probe")) {
                 self.probe = (try self.float(arg)) orelse return 1;
                 if (!(self.probe >= 0 and std.math.isFinite(self.probe)))
                     return @as(?u8, try self.fail("--probe needs a radius of 0 or more", .{}));
-            } else if (std.mem.eql(u8, arg, "--add-hs")) {
+            } else if (is_vec and std.mem.eql(u8, arg, "--add-hs")) {
                 self.add_hs = true;
-            } else if (std.mem.eql(u8, arg, "--per-atom")) {
+            } else if (is_sasa and std.mem.eql(u8, arg, "--per-atom")) {
                 self.per_atom = true;
             } else if (arg.len > 1 and arg[0] == '-') {
                 return @as(?u8, try self.fail("unknown option '{s}'", .{arg}));
@@ -162,6 +169,9 @@ pub fn vec(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     var a: Args = .{ .name = "desc3d-vec", .args = args, .stdout = stdout, .stderr = stderr };
     if (try a.parse()) |status| return status;
     const kind = a.kind orelse return a.fail("--type is required", .{});
+    if (a.threshold_given and kind != .whim) return a.fail("--threshold applies to --type whim only", .{});
+    if (a.precision_given and kind != .getaway) return a.fail("--precision applies to --type getaway only", .{});
+    if (a.add_hs and kind != .autocorr2d) return a.fail("--add-hs applies to --type autocorr2d only", .{});
     const gpa = init.gpa;
     var input: Input = undefined;
     if (!try input.open(gpa, init.io, a.path, stderr, a.name)) return 1;

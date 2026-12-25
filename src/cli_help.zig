@@ -293,10 +293,11 @@ pub const commands = [_]Entry{
         \\
         \\Options:
         \\  --in FORMAT     Input format: smi, sdf (a Mol file is a one-record SD
-        \\                  file), xyz, mol2 or pdb, or inchi (one InChI per line,
-        \\                  then a name; needs -Dinchi), cdxml or mrv (documents),
-        \\                  seq, fasta or helm (peptide and nucleic acid
-        \\                  sequences). Default: from the extension of FILE, else smi
+        \\                  file), xyz, mol2, pdb, json, selfies, inchi (one InChI
+        \\                  per line, then a name; needs -Dinchi), cdxml or mrv
+        \\                  (documents), seq, fasta or helm (peptide and nucleic
+        \\                  acid sequences). Default: from the extension of FILE,
+        \\                  else smi
         \\  --out FORMAT    Output format, as for --in (cdxml is read only; mrv
         \\                  writes one file with a document per molecule; seq, fasta and helm
         \\                  need molecules read from those). Default: from the
@@ -363,7 +364,7 @@ pub const commands = [_]Entry{
     .{
         .name = "smarts",
         .group = .io,
-        .synopsis = "zchem smarts [--smarts] [--adjust PARAMS] [FILE]",
+        .synopsis = "zchem smarts [--smarts] [--adjust PARAMS] [FILE]\nzchem smarts --from-mol FILE",
         .summary = "Write molecules as SMARTS, or adjusted queries",
         .text =
         \\Write each molecule as SMARTS (RDKit's MolToSmarts: element, charge,
@@ -482,6 +483,8 @@ pub const commands = [_]Entry{
         \\  --timing            Report the time spent matching on standard error
         \\  --query-mol FILE    The query is a Mol block with MDL query features
         \\                      (see zchem match --query-mol FILE --help)
+        \\  --generic           Match generic groups (ARY, ALK, CYC, ...; see
+        \\                      zchem match --query-mol FILE --help)
         \\  -h, --help          Show this help
         \\
         \\FILE defaults to standard input ("-"). match skips lines that fail to
@@ -561,7 +564,9 @@ pub const commands = [_]Entry{
         \\  --3d            Read an SD file with 3D coordinates and hydrogen
         \\                  atoms and add mordred's 213 3D descriptors
         \\                  (ignore_3D=False order), with the record name as
-        \\                  the last column
+        \\                  the last column (single-threaded; --threads,
+        \\                  --smiles-dialect and --lenient apply to 2D SMILES
+        \\                  only)
         \\
         ,
     },
@@ -697,7 +702,7 @@ pub const commands = [_]Entry{
             \\                  for the molecule
             \\  --metric NAME   tanimoto (default), dice, cosine, sokal, russel,
             \\                  kulczynski, mcconnaughey or braun-blanquet (RDKit's
-            \\                  DataStructs); counts: tanimoto and dice
+            \\                  DataStructs); counts: tanimoto, dice and --tversky
             \\  --digits N      Decimals written (default 4)
             \\  --counts        Compare unfolded count fingerprints instead of bits
             \\                  (morgan, rdkit, atompair, torsion)
@@ -951,6 +956,7 @@ pub const commands = [_]Entry{
         \\                  fragment
         \\  --single-pass   Only cut one bond at a time
         \\  --min-size N    Skip cuts that leave fragments of fewer than N atoms
+        \\                  (default 1)
         \\  --break         Instead write the molecule with every BRICS bond
         \\                  cut, as one SMILES
         \\
@@ -968,7 +974,7 @@ pub const commands = [_]Entry{
         \\
         \\Options:
         \\  --all           Every fragment, not only the leaves
-        \\  --min-size N    Smallest fragment size
+        \\  --min-size N    Smallest fragment size (default 0)
         \\
         ,
     },

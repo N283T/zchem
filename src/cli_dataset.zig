@@ -181,7 +181,9 @@ fn dedupe(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var kind: dataset.KeyKind = .smiles;
     var policy: Policy = .first;
     var column: usize = 0;
+    var column_given = false;
     var agg: dataset.Aggregate = .mean;
+    var agg_given = false;
     var tol: ?f64 = null;
     var relative = false;
     while (a.take()) |arg| {
@@ -194,16 +196,27 @@ fn dedupe(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             policy = std.meta.stringToEnum(Policy, t) orelse return a.fail("unknown policy '{s}' (first, flag or aggregate)", .{t});
         } else if (std.mem.eql(u8, arg, "--column")) {
             column = try a.int(usize, arg);
+            column_given = true;
         } else if (std.mem.eql(u8, arg, "--agg")) {
             const t = try a.value(arg);
             agg = std.meta.stringToEnum(dataset.Aggregate, t) orelse return a.fail("unknown aggregate '{s}'", .{t});
+            agg_given = true;
         } else if (std.mem.eql(u8, arg, "--tol")) {
             tol = try a.float(arg);
+            if (!(tol.? >= 0 and std.math.isFinite(tol.?))) return a.fail("--tol needs a finite number of 0 or more", .{});
         } else if (std.mem.eql(u8, arg, "--rel")) {
             relative = true;
         } else try common.positional(a, arg);
     }
-    if (policy == .aggregate and column < 2) return a.fail("--policy aggregate needs --column N (2 or more)", .{});
+    if (policy != .aggregate) {
+        if (column_given) return a.fail("--column applies to --policy aggregate only", .{});
+        if (agg_given) return a.fail("--agg applies to --policy aggregate only", .{});
+        if (tol != null) return a.fail("--tol applies to --policy aggregate only", .{});
+        if (relative) return a.fail("--rel applies to --policy aggregate only", .{});
+    } else {
+        if (column < 2) return a.fail("--policy aggregate needs --column N (2 or more)", .{});
+        if (relative and tol == null) return a.fail("--rel needs --tol", .{});
+    }
 
     var models = dataset.KeyModels.init(gpa, kind) catch |err| switch (err) {
         error.InchiNotAvailable => return a.fail("this build has no InChI library (zig build -Dinchi=PATH)", .{}),
@@ -423,6 +436,7 @@ fn filter(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             invert = true;
         } else try common.positional(a, arg);
     }
+    if (catalog_match and sets.items.len == 0) return a.fail("--catalog-match needs --catalog", .{});
     const compile = struct {
         fn all(a_: *Args, alloc: Allocator, texts: []const []const u8) ![]zchem.Query {
             const queries = try alloc.alloc(zchem.Query, texts.len);
@@ -525,7 +539,7 @@ fn sort(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     const gpa = init.gpa;
     var common: Common = .{};
     var by: ?[]const u8 = null;
-    var column: usize = 0;
+    var column: ?usize = null;
     var reverse = false;
     while (a.take()) |arg| {
         if (try common.take(a, arg)) continue;
@@ -533,11 +547,12 @@ fn sort(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             by = try a.value(arg);
         } else if (std.mem.eql(u8, arg, "--column")) {
             column = try a.int(usize, arg);
+            if (column.? == 0) return a.fail("--column must be at least 1", .{});
         } else if (std.mem.eql(u8, arg, "--reverse")) {
             reverse = true;
         } else try common.positional(a, arg);
     }
-    if ((by == null) == (column == 0)) return a.fail("give --by DESCRIPTOR or --column N", .{});
+    if ((by == null) == (column == null)) return a.fail("give --by DESCRIPTOR or --column N", .{});
     var index: ?usize = null;
     if (by) |name| {
         if (!std.mem.eql(u8, name, "heavy")) index = descriptor_list.indexOf(name) orelse return a.fail("unknown descriptor '{s}'", .{name});
@@ -572,7 +587,7 @@ fn sort(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     } else {
         for (file.lines.items, values, ok) |line, *v, *good| {
             good.* = true;
-            v.* = std.fmt.parseFloat(f64, util.SmilesLine.parse(line).field(column)) catch std.math.nan(f64);
+            v.* = std.fmt.parseFloat(f64, util.SmilesLine.parse(line).field(column.?)) catch std.math.nan(f64);
         }
     }
 
@@ -632,7 +647,9 @@ fn sample(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var diverse = false;
     var seed: u32 = 0;
     var radius: u8 = 2;
+    var radius_given = false;
     var size: usize = 2048;
+    var size_given = false;
     while (a.take()) |arg| {
         if (try common.take(a, arg)) continue;
         if (std.mem.eql(u8, arg, "--n")) {
@@ -649,12 +666,15 @@ fn sample(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
             seed = try a.int(u32, arg);
         } else if (std.mem.eql(u8, arg, "--radius")) {
             radius = try a.int(u8, arg);
+            radius_given = true;
         } else if (std.mem.eql(u8, arg, "--size")) {
             size = try a.int(usize, arg);
+            size_given = true;
             if (size == 0 or size > 1 << 20) return a.fail("--size must be between 1 and {d}", .{1 << 20});
         } else try common.positional(a, arg);
     }
     if ((count_wanted == null) == (frac == null)) return a.fail("give --n N or --frac F", .{});
+    if (!diverse and (radius_given or size_given)) return a.fail("--radius and --size apply to --method diverse only", .{});
 
     var file = try util.Lines.read(init, a, common.path);
     defer file.deinit();

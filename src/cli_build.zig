@@ -93,6 +93,9 @@ const Options = struct {
 const Parsed = union(enum) { ok: Options, exit: u8 };
 
 fn parseArgs(ctx: *const Context, args: []const []const u8) !Parsed {
+    const is_build = std.mem.eql(u8, ctx.name, "brics-build");
+    const is_zip = std.mem.eql(u8, ctx.name, "molzip");
+    const is_enum = std.mem.eql(u8, ctx.name, "enumerate");
     var o: Options = .{};
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -100,14 +103,16 @@ fn parseArgs(ctx: *const Context, args: []const []const u8) !Parsed {
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             try ctx.stdout.writeAll(usage_text);
             return .{ .exit = 0 };
-        } else if (std.mem.eql(u8, arg, "--partial")) {
+        } else if (is_build and std.mem.eql(u8, arg, "--partial")) {
             o.partial = true;
-        } else if (std.mem.eql(u8, arg, "--no-uniquify")) {
+        } else if (is_build and std.mem.eql(u8, arg, "--no-uniquify")) {
             o.uniquify = false;
-        } else if (std.mem.eql(u8, arg, "--smiles") and std.mem.eql(u8, ctx.name, "enumerate")) {
+        } else if (is_enum and std.mem.eql(u8, arg, "--smiles")) {
             o.smiles = true;
-        } else if (std.mem.eql(u8, arg, "--smiles-dialect") or std.mem.eql(u8, arg, "--label") or
-            std.mem.eql(u8, arg, "--max-depth") or std.mem.eql(u8, arg, "--limit") or std.mem.eql(u8, arg, "--max"))
+        } else if (std.mem.eql(u8, arg, "--smiles-dialect") or
+            (is_zip and std.mem.eql(u8, arg, "--label")) or
+            (is_build and (std.mem.eql(u8, arg, "--max-depth") or std.mem.eql(u8, arg, "--limit"))) or
+            (is_enum and std.mem.eql(u8, arg, "--max")))
         {
             i += 1;
             if (i >= args.len) return .{ .exit = try ctx.usage("{s} needs a value", .{arg}) };
