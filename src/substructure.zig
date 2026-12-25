@@ -492,6 +492,51 @@ const Matcher = struct {
     }
 
     fn atomMatches(self: *Matcher, expr: ExprIdx, atom: AtomIdx) Allocator.Error!bool {
+        const flat = self.query.flat_atom;
+        if (expr < flat.starts.len) {
+            const start = flat.starts[expr];
+            if (start == query_mod.FlatAtomExprs.const_true) return true;
+            if (start == query_mod.FlatAtomExprs.const_false) return false;
+            if (start != query_mod.FlatAtomExprs.none) return self.evalFlatAtom(start, atom);
+        }
+        return self.atomMatchesTree(expr, atom);
+    }
+
+    fn evalFlatAtom(self: *Matcher, start: u32, atom: AtomIdx) Allocator.Error!bool {
+        const ops = self.query.flat_atom.ops[start..];
+        const p = &self.target.props[atom];
+        var pc: u16 = 0;
+        while (true) {
+            const op = ops[pc];
+            const ok: bool = switch (op.kind) {
+                .element => p.atomic_num == op.param,
+                .aliphatic_element => p.atomic_num == op.param and !p.is_aromatic,
+                .aromatic_element => p.atomic_num == op.param and p.is_aromatic,
+                .aromatic => p.is_aromatic,
+                .aliphatic => !p.is_aromatic,
+                .range => blk: {
+                    const v = self.target.propValue(atom, @fromBackingInt(@intCast(op.param)));
+                    const min: i32 = @bitCast(op.a);
+                    const max: i32 = @bitCast(op.b);
+                    break :blk v >= min and v <= max;
+                },
+                .ring_size => blk: {
+                    const t = self.target;
+                    for (t.ring_sizes[t.ring_offsets[atom]..t.ring_offsets[atom + 1]]) |size| {
+                        if (size >= op.a and size <= op.b) break :blk true;
+                    }
+                    break :blk false;
+                },
+                .dummy_isotope => p.isotope == 0 or p.isotope == @as(u16, @intCast(op.a)),
+                .recursive => try self.recursiveMatches(op.a, atom),
+            };
+            const next = if (ok) op.on_true else op.on_false;
+            if (next >= query_mod.FlatAtomOp.ret_false) return next == query_mod.FlatAtomOp.ret_true;
+            pc = next;
+        }
+    }
+
+    fn atomMatchesTree(self: *Matcher, expr: ExprIdx, atom: AtomIdx) Allocator.Error!bool {
         const p = &self.target.props[atom];
         return switch (self.query.atom_exprs[expr]) {
             .any => true,
@@ -513,9 +558,9 @@ const Matcher = struct {
             },
             .dummy_isotope => |iso| p.isotope == 0 or p.isotope == iso,
             .recursive => |r| try self.recursiveMatches(r, atom),
-            .not => |e| !(try self.atomMatches(e, atom)),
-            .both => |c| (try self.atomMatches(c[0], atom)) and (try self.atomMatches(c[1], atom)),
-            .either => |c| (try self.atomMatches(c[0], atom)) or (try self.atomMatches(c[1], atom)),
+            .not => |e| !(try self.atomMatchesTree(e, atom)),
+            .both => |c| (try self.atomMatchesTree(c[0], atom)) and (try self.atomMatchesTree(c[1], atom)),
+            .either => |c| (try self.atomMatchesTree(c[0], atom)) or (try self.atomMatchesTree(c[1], atom)),
         };
     }
 
@@ -1077,6 +1122,40 @@ test "AtomTest classifies atoms by recursive environments" {
             if (try atom_test.matches(@intCast(i))) try found.append(testing.allocator, @intCast(i));
         }
         try testing.expectEqualSlices(AtomIdx, c.atoms, found.items);
+    }
+}
+
+test "flattened atom expressions match recursive evaluation" {
+    var mol = try root.parseSmiles(testing.allocator, "CC(=O)Oc1ccccc1C(=O)[O-].[13CH3]N(C)C", .{});
+    defer mol.deinit();
+    var target = try Target.init(testing.allocator, &mol);
+    defer target.deinit();
+
+    const patterns = [_][]const u8{
+        "[*]",
+        "[!*]",
+        "[!!*]",
+        "[!*;#6]",
+        "[#6;X4;H2,H3]",
+        "[#7,#8;!H0;R0]",
+        "[!#6;a,R]",
+        "[c,C;r6;H1]",
+        "[$(C=O);!$(C(=O)O)]",
+        "[$(C=O),#7;!+0,-1]",
+        "[#6&!R&!$(C=O);H3,H2]",
+    };
+    for (patterns) |pat| {
+        errdefer std.debug.print("pattern: {s}\n", .{pat});
+        var q = try root.parseSmarts(testing.allocator, pat, .{});
+        defer q.deinit();
+        try testing.expect(q.flat_atom.starts.len == q.atom_exprs.len);
+        const flat_count = try target.countMatches(&q, .{});
+        // Disable flat programs to force recursive tree evaluation and compare.
+        const saved = q.flat_atom;
+        q.flat_atom = .{};
+        defer q.flat_atom = saved;
+        const tree_count = try target.countMatches(&q, .{});
+        try testing.expectEqual(tree_count, flat_count);
     }
 }
 

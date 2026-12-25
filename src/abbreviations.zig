@@ -222,7 +222,7 @@ fn makeQuery(allocator: Allocator, pattern: []const u8, remove_extra_dummies: bo
     // Recursive environments point into `adjusted`, which goes away.
     for (adjusted.recursive) |r| _ = try b.addRecursive(try query_adjust.copyPattern(a, &r));
     const p = try g.finish(&b, false);
-    var out = b.finish(p);
+    var out = try b.finish(p);
     out.uses_hybridization = adjusted.uses_hybridization;
     return .{ .query = out, .num_dummies = num_dummies };
 }

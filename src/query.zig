@@ -217,10 +217,14 @@ pub const Query = struct {
     /// `ElementScreen`. Code that changes atom tests of a finished query
     /// calls `refreshElementScreen`.
     element_screen: ElementScreen = .{},
+    /// Flattened short-circuiting atom-expression programs for `Matcher`.
+    flat_atom: FlatAtomExprs = .{},
 
-    /// Recomputes `element_screen` after the atom tests changed.
-    pub fn refreshElementScreen(self: *Query) void {
+    /// Recomputes `element_screen` and `flat_atom` after the atom tests
+    /// changed.
+    pub fn refreshElementScreen(self: *Query) Allocator.Error!void {
         self.element_screen = .of(self.pattern.atoms, self.recursive, self.atom_exprs);
+        self.flat_atom = try .compile(self.arena.allocator(), self.pattern.atoms, self.recursive, self.atom_exprs);
     }
 
     pub fn deinit(self: *Query) void {
@@ -284,7 +288,7 @@ pub const Builder = struct {
         return @intCast(self.recursive.items.len - 1);
     }
 
-    pub fn finish(self: *Builder, pattern: Pattern) Query {
+    pub fn finish(self: *Builder, pattern: Pattern) Allocator.Error!Query {
         return .{
             .arena = self.arena,
             .pattern = pattern,
@@ -293,7 +297,181 @@ pub const Builder = struct {
             .bond_exprs = self.bond_exprs.items,
             .uses_rings = usesRings(self.atom_exprs.items, self.bond_exprs.items),
             .element_screen = .of(pattern.atoms, self.recursive.items, self.atom_exprs.items),
+            .flat_atom = try .compile(self.allocator, pattern.atoms, self.recursive.items, self.atom_exprs.items),
         };
+    }
+};
+
+/// One instruction of a flattened atom-expression program. Boolean
+/// combinators (`not`, `both`, `either`) are compiled into direct
+/// short-circuit jumps between leaf tests, avoiding recursive tree walks
+/// during matching.
+pub const FlatAtomOp = struct {
+    pub const ret_true: u16 = std.math.maxInt(u16);
+    pub const ret_false: u16 = std.math.maxInt(u16) - 1;
+
+    pub const Kind = enum(u8) {
+        element,
+        aliphatic_element,
+        aromatic_element,
+        aromatic,
+        aliphatic,
+        range,
+        ring_size,
+        dummy_isotope,
+        recursive,
+    };
+
+    kind: Kind,
+    /// Atomic number for element tests, `@intFromEnum(AtomProp)` for `.range`.
+    param: u8 = 0,
+    /// Relative PC within the expression's program, or `ret_true` / `ret_false`.
+    on_true: u16 = ret_true,
+    on_false: u16 = ret_false,
+    /// `min` (bitcast `i32` for `.range`), isotope, or recursive pattern index.
+    a: u32 = 0,
+    /// `max` (bitcast `i32` for `.range`).
+    b: u32 = 0,
+};
+
+pub const FlatAtomExprs = struct {
+    pub const none: u32 = std.math.maxInt(u32);
+    pub const const_true: u32 = std.math.maxInt(u32) - 1;
+    pub const const_false: u32 = std.math.maxInt(u32) - 2;
+
+    ops: []const FlatAtomOp = &.{},
+    /// Indexed by `ExprIdx`: starting offset in `ops`, or `const_true`,
+    /// `const_false`, or `none` (fall back to recursive evaluation).
+    starts: []const u32 = &.{},
+
+    pub fn compile(allocator: Allocator, atoms: []const QueryAtom, recursive: []const Pattern, exprs: []const AtomExpr) Allocator.Error!FlatAtomExprs {
+        if (exprs.len == 0) return .{};
+        const starts = try allocator.alloc(u32, exprs.len);
+        @memset(starts, none);
+        var all_ops: std.ArrayList(FlatAtomOp) = .empty;
+        var prog: std.ArrayList(FlatAtomOp) = .empty;
+        defer prog.deinit(allocator);
+
+        for (atoms) |qa| try compileRoot(allocator, exprs, qa.expr, starts, &all_ops, &prog);
+        for (recursive) |pat| {
+            for (pat.atoms) |qa| try compileRoot(allocator, exprs, qa.expr, starts, &all_ops, &prog);
+        }
+        return .{ .ops = all_ops.items, .starts = starts };
+    }
+
+    fn compileRoot(
+        allocator: Allocator,
+        exprs: []const AtomExpr,
+        root: ExprIdx,
+        starts: []u32,
+        all_ops: *std.ArrayList(FlatAtomOp),
+        prog: *std.ArrayList(FlatAtomOp),
+    ) Allocator.Error!void {
+        if (starts[root] != none) return;
+        prog.clearRetainingCapacity();
+        const entry = compileExpr(allocator, exprs, root, prog, FlatAtomOp.ret_true, FlatAtomOp.ret_false, 0) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.TooComplex => return,
+        };
+        if (entry == FlatAtomOp.ret_true) {
+            starts[root] = const_true;
+            return;
+        }
+        if (entry == FlatAtomOp.ret_false) {
+            starts[root] = const_false;
+            return;
+        }
+        const len: u16 = @intCast(prog.items.len);
+        // Reverse so execution proceeds forward from pc = 0.
+        std.mem.reverse(FlatAtomOp, prog.items);
+        for (prog.items) |*op| {
+            if (op.on_true < FlatAtomOp.ret_false) op.on_true = len - 1 - op.on_true;
+            if (op.on_false < FlatAtomOp.ret_false) op.on_false = len - 1 - op.on_false;
+        }
+        const new_entry = len - 1 - entry;
+        if (new_entry != 0) {
+            std.mem.swap(FlatAtomOp, &prog.items[0], &prog.items[new_entry]);
+            for (prog.items) |*op| {
+                if (op.on_true == 0) {
+                    op.on_true = new_entry;
+                } else if (op.on_true == new_entry) {
+                    op.on_true = 0;
+                }
+                if (op.on_false == 0) {
+                    op.on_false = new_entry;
+                } else if (op.on_false == new_entry) {
+                    op.on_false = 0;
+                }
+            }
+        }
+        if (all_ops.items.len >= const_false) return;
+        const base: u32 = @intCast(all_ops.items.len);
+        try all_ops.appendSlice(allocator, prog.items);
+        starts[root] = base;
+    }
+
+    fn compileExpr(
+        allocator: Allocator,
+        exprs: []const AtomExpr,
+        expr: ExprIdx,
+        prog: *std.ArrayList(FlatAtomOp),
+        on_true: u16,
+        on_false: u16,
+        depth: u32,
+    ) error{ OutOfMemory, TooComplex }!u16 {
+        if (on_true == on_false) return on_true;
+        if (depth > 128) return error.TooComplex;
+        switch (exprs[expr]) {
+            .any => return on_true,
+            .not => |inner| return compileExpr(allocator, exprs, inner, prog, on_false, on_true, depth + 1),
+            .both => |c| {
+                const right = try compileExpr(allocator, exprs, c[1], prog, on_true, on_false, depth + 1);
+                return compileExpr(allocator, exprs, c[0], prog, right, on_false, depth + 1);
+            },
+            .either => |c| {
+                const right = try compileExpr(allocator, exprs, c[1], prog, on_true, on_false, depth + 1);
+                return compileExpr(allocator, exprs, c[0], prog, on_true, right, depth + 1);
+            },
+            .element => |z| return emit(allocator, prog, .{ .kind = .element, .param = z, .on_true = on_true, .on_false = on_false }),
+            .aliphatic_element => |z| return emit(allocator, prog, .{ .kind = .aliphatic_element, .param = z, .on_true = on_true, .on_false = on_false }),
+            .aromatic_element => |z| return emit(allocator, prog, .{ .kind = .aromatic_element, .param = z, .on_true = on_true, .on_false = on_false }),
+            .aromatic => return emit(allocator, prog, .{ .kind = .aromatic, .on_true = on_true, .on_false = on_false }),
+            .aliphatic => return emit(allocator, prog, .{ .kind = .aliphatic, .on_true = on_true, .on_false = on_false }),
+            .range => |r| return emit(allocator, prog, .{
+                .kind = .range,
+                .param = @backingInt(r.prop),
+                .on_true = on_true,
+                .on_false = on_false,
+                .a = @bitCast(r.min),
+                .b = @bitCast(r.max),
+            }),
+            .ring_size => |r| return emit(allocator, prog, .{
+                .kind = .ring_size,
+                .on_true = on_true,
+                .on_false = on_false,
+                .a = r.min,
+                .b = r.max,
+            }),
+            .dummy_isotope => |iso| return emit(allocator, prog, .{
+                .kind = .dummy_isotope,
+                .on_true = on_true,
+                .on_false = on_false,
+                .a = iso,
+            }),
+            .recursive => |r| return emit(allocator, prog, .{
+                .kind = .recursive,
+                .on_true = on_true,
+                .on_false = on_false,
+                .a = r,
+            }),
+        }
+    }
+
+    fn emit(allocator: Allocator, prog: *std.ArrayList(FlatAtomOp), op: FlatAtomOp) error{ OutOfMemory, TooComplex }!u16 {
+        if (prog.items.len >= FlatAtomOp.ret_false) return error.TooComplex;
+        const idx: u16 = @intCast(prog.items.len);
+        try prog.append(allocator, op);
+        return idx;
     }
 };
 

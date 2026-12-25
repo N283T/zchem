@@ -961,7 +961,7 @@ test "expressions that need a recursive wrapper or a rewritten primitive" {
     _ = try g.addAtom(&b, .{ .expr = try b.atomExpr(.{ .both = .{ h2, charge } }) });
     _ = try g.addBond(&b, .{ .begin = 0, .end = 1, .expr = try b.bondExpr(.{ .not = try b.bondExpr(.single_or_aromatic) }) });
     const pattern = try g.finish(&b, false);
-    var q = b.finish(pattern);
+    var q = try b.finish(pattern);
     defer q.deinit();
 
     const written = try write(a, &q);

@@ -909,7 +909,7 @@ pub fn parseWith(allocator: Allocator, smarts: []const u8, diag: ?*Diagnostic, o
     var parser: Parser = .{ .b = &b, .input = smarts[0..end], .pos = begin, .diag = diag, .merge_hs = options.merge_hs };
     const top = try parser.pattern(false);
     if (parser.pos != end) return parser.fail(parser.pos, "unbalanced ')'");
-    var q = b.finish(top);
+    var q = try b.finish(top);
     q.uses_hybridization = parser.uses_hybridization;
     return q;
 }
