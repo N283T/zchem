@@ -12,6 +12,7 @@ section of the [README](../validation.md) and
 | Page | What you can do |
 |---|---|
 | [Getting started](getting-started.md) | build, first commands, use zchem as a Zig dependency |
+| [Using zchem as a Zig library](library.md) | `zig fetch` by tag, public vs internal modules, conventions, compatibility promise, WASM footprint |
 | [Reading and writing molecules](reading-and-writing.md) | SMILES, CXSMILES, Mol/SD, XYZ, Mol2, PDB, JSON, CDXML, Marvin, sequences, SELFIES, DeepSMILES, InChI, `convert` |
 | [Canonical SMILES and stereo](canonical-smiles-and-stereo.md) | canonical and random SMILES, CIP labels, enhanced stereo groups, allenes and atropisomers, square planar and octahedral centres, aromaticity models, SMILES dialects |
 | [Substructure search](substructure-search.md) | SMARTS, molecules and query Mol blocks as queries, query adjustment, tautomer queries, MCS and RASCAL, filter catalogs, features, substructure libraries, graph utilities |

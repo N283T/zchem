@@ -531,3 +531,112 @@ test "quantile bins and labels" {
     try testing.expectEqualSlices(u32, &.{ 1, 0, 1, 2 }, &lab);
     try testing.expectEqual(@as(usize, 3), names.len);
 }
+
+/// Parses a calendar date or timestamp into a monotone `f64` suitable for
+/// `Items.values` in a `.time` split: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`
+/// (four digits for the year, one or two for month/day; `-`, `/` or `.`
+/// repeated consistently), optionally followed (when a day is present) by
+/// `T` or a space and `hh:mm`, `hh:mm:ss` or `hh:mm:ss.fff` with an
+/// optional trailing `Z`. Returns null for anything else.
+pub fn parseDate(text: []const u8) ?f64 {
+    var pos: usize = 0;
+    const year = parseDigits(text, &pos, 4, 4) orelse return null;
+    var month: u32 = 0;
+    var day: u32 = 0;
+    var seconds: f64 = 0;
+    if (pos < text.len) {
+        const separator = text[pos];
+        if (separator != '-' and separator != '/' and separator != '.') return null;
+        pos += 1;
+        month = parseDigits(text, &pos, 1, 2) orelse return null;
+        if (month < 1 or month > 12) return null;
+        if (pos < text.len) {
+            if (text[pos] != separator) return null;
+            pos += 1;
+            day = parseDigits(text, &pos, 1, 2) orelse return null;
+            if (day < 1 or day > daysInMonth(year, month)) return null;
+            if (pos < text.len) {
+                if (text[pos] != 'T' and text[pos] != ' ') return null;
+                pos += 1;
+                seconds = parseTime(text[pos..]) orelse return null;
+            }
+        }
+    }
+    const date: f64 = @floatFromInt(year * 10000 + month * 100 + day);
+    return date + seconds / 86400.0;
+}
+
+/// Parses every string in `text` with `parseDate` into `out`; returns null
+/// when every entry is a valid date, or the index of the first entry that
+/// is not.
+pub fn parseDates(text: []const []const u8, out: []f64) ?usize {
+    for (text, out, 0..) |t, *o, i| o.* = parseDate(t) orelse return i;
+    return null;
+}
+
+fn parseTime(text_in: []const u8) ?f64 {
+    var text = text_in;
+    if (text.len > 0 and text[text.len - 1] == 'Z') text = text[0 .. text.len - 1];
+    var pos: usize = 0;
+    const hour = parseDigits(text, &pos, 2, 2) orelse return null;
+    if (pos >= text.len or text[pos] != ':') return null;
+    pos += 1;
+    const minute = parseDigits(text, &pos, 2, 2) orelse return null;
+    if (hour > 23 or minute > 59) return null;
+    var seconds: f64 = @floatFromInt(hour * 3600 + minute * 60);
+    if (pos == text.len) return seconds;
+    if (text[pos] != ':') return null;
+    pos += 1;
+    const second = parseDigits(text, &pos, 2, 2) orelse return null;
+    if (second > 59) return null;
+    seconds += @floatFromInt(second);
+    if (pos == text.len) return seconds;
+    if (text[pos] != '.') return null;
+    pos += 1;
+    const start = pos;
+    var scale: f64 = 1;
+    while (pos < text.len and std.ascii.isDigit(text[pos])) : (pos += 1) {
+        scale /= 10;
+        seconds += scale * @as(f64, @floatFromInt(text[pos] - '0'));
+    }
+    if (pos == start or pos != text.len) return null;
+    // The date is a number near 2e7, which leaves a third of a millisecond
+    // of a day: the last millisecond stays apart from the next day.
+    return @min(seconds, 86399.999);
+}
+
+fn parseDigits(text: []const u8, pos: *usize, min: usize, max: usize) ?u32 {
+    const start = pos.*;
+    var value: u32 = 0;
+    while (pos.* < text.len and std.ascii.isDigit(text[pos.*])) : (pos.* += 1) {
+        if (pos.* - start == max) return null;
+        value = value * 10 + (text[pos.*] - '0');
+    }
+    if (pos.* - start < min) return null;
+    return value;
+}
+
+fn daysInMonth(year: u32, month: u32) u32 {
+    return switch (month) {
+        4, 6, 9, 11 => 30,
+        2 => if (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)) 29 else 28,
+        else => 31,
+    };
+}
+
+test "parseDate orders dates and rejects invalid calendar inputs" {
+    try testing.expectEqual(@as(?f64, 20240000), parseDate("2024"));
+    try testing.expectEqual(@as(?f64, 20240500), parseDate("2024-05"));
+    try testing.expectEqual(@as(?f64, 20240517), parseDate("2024-05-17"));
+    try testing.expectEqual(@as(?f64, 20240517), parseDate("2024/05/17"));
+    try testing.expectEqual(@as(?f64, 20240517), parseDate("2024.05.17"));
+    try testing.expectEqual(@as(?f64, 20240229), parseDate("2024-02-29"));
+    try testing.expectEqual(@as(?f64, 20240517.5), parseDate("2024-05-17T12:00:00.000Z"));
+    try testing.expect(parseDate("2000-01-01T00:00:01").? < parseDate("2000-01-01 23:59:59.999999999").?);
+    try testing.expect(parseDate("2000-01-01 23:59:59.999999999").? < parseDate("2000-01-02").?);
+    try testing.expectEqual(@as(?f64, null), parseDate("2023-02-29"));
+    try testing.expectEqual(@as(?f64, null), parseDate("2024-13-01"));
+    var out: [3]f64 = undefined;
+    try testing.expectEqual(@as(?usize, null), parseDates(&.{ "2024", "2024-05", "2023-01-09" }, &out));
+    try testing.expectEqual(@as(?usize, 1), parseDates(&.{ "2025-01-01", "2024-99-01", "x" }, &out));
+}

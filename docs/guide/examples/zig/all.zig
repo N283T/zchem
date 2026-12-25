@@ -17,6 +17,7 @@ test {
     _ = @import("fragments_series.zig");
     _ = @import("io_formats.zig");
     _ = @import("io_more.zig");
+    _ = @import("library_api.zig");
     _ = @import("models_basic.zig");
     _ = @import("ms_formula.zig");
     _ = @import("parallel_pool.zig");

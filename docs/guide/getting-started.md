@@ -191,6 +191,7 @@ every molecule (`crippen.Model`, `qed.Model`, `fingerprint.maccs.Generator`).
 
 ## Where to go next
 
+- [Using zchem as a Zig library](library.md) for `zig fetch` by release tag, public modules, conventions and the compatibility promise
 - [Reading and writing molecules](reading-and-writing.md)
 - [RDKit to zchem](rdkit-cheatsheet.md) if you know RDKit's names
 - The [index](README.md) lists every page.

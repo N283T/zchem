@@ -3527,6 +3527,63 @@ pub fn coordMapFromCore(allocator: Allocator, mol: *const Mol, core: *const Mol,
     }
 }
 
+/// Maps coordinates from `core` onto `mol` through a shared SMARTS `query`
+/// (matched against both `core` and `mol`, requiring at least 3 matched
+/// atoms to fix a rigid superposition). Owned by the caller.
+pub fn coordMapFromSmarts(
+    allocator: Allocator,
+    mol: *Mol,
+    core: *const Mol,
+    query: *const @import("query.zig").Query,
+) CoreError![]CoordConstraint {
+    const substructure = @import("substructure.zig");
+    if (core.coords == null) return error.NoCoordinates;
+    var core_copy = try core.clone(allocator);
+    defer core_copy.deinit();
+    const ref_match = (try substructure.firstMatch(allocator, &core_copy, query, .{})) orelse return error.NoCoreMatch;
+    defer allocator.free(ref_match);
+    const mol_match = (try substructure.firstMatch(allocator, mol, query, .{})) orelse return error.NoCoreMatch;
+    defer allocator.free(mol_match);
+    if (ref_match.len < 3 or ref_match.len != mol_match.len) return error.NoCoreMatch;
+    const pairs = try allocator.alloc(CorePair, ref_match.len);
+    defer allocator.free(pairs);
+    for (ref_match, mol_match, pairs) |c, m, *p| p.* = .{ .core = c, .mol = m };
+    return coordMapFromCore(allocator, mol, core, .{ .pairs = pairs });
+}
+
+/// Maps coordinates from `core` onto `mol` by trying a direct substructure
+/// match first (`coordMapFromCore(..., .substructure)`), then falling back
+/// to their maximum common substructure (complete rings only, requiring at
+/// least 3 shared atoms). Owned by the caller.
+pub fn coordMapFromCoreOrMcs(allocator: Allocator, mol: *Mol, core: *const Mol) CoreError![]CoordConstraint {
+    const mcs_mod = @import("mcs.zig");
+    if (core.coords == null) return error.NoCoordinates;
+    if (coordMapFromCore(allocator, mol, core, .substructure)) |map| {
+        return map;
+    } else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {},
+    }
+    var core_copy = try core.clone(allocator);
+    defer core_copy.deinit();
+    var result = mcs_mod.findMcs(allocator, &.{ &core_copy, mol }, .{
+        .ring_matches_ring_only = true,
+        .complete_rings_only = true,
+        .max_steps = 1_000_000,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.NoCoreMatch,
+    };
+    defer result.deinit();
+    const a = result.mappings[0] orelse return error.NoCoreMatch;
+    const b = result.mappings[1] orelse return error.NoCoreMatch;
+    if (a.len < 3) return error.NoCoreMatch;
+    const pairs = try allocator.alloc(CorePair, a.len);
+    defer allocator.free(pairs);
+    for (a, b, pairs) |c, x, *p| p.* = .{ .core = c, .mol = x };
+    return coordMapFromCore(allocator, mol, core, .{ .pairs = pairs });
+}
+
 /// Matches of a core looked at for one that keeps the stereocentres.
 const max_core_matches = 256;
 
@@ -4328,4 +4385,26 @@ test "ETKDGv3 embeds aliphatic nitrile and alkyne without zero planarity budget"
         defer conf.deinit();
         try testing.expect(conf.coords != null);
     }
+}
+
+test "coordMapFromSmarts and coordMapFromCoreOrMcs" {
+    const allocator = testing.allocator;
+    var core_in = try root.parseSmiles(allocator, "c1ccccc1C", .{});
+    defer core_in.deinit();
+    var core = try embed(allocator, &core_in, .{ .seed = 7, .max_attempts = 20 });
+    defer core.deinit();
+
+    var mol = try root.parseSmiles(allocator, "c1ccccc1O", .{});
+    defer mol.deinit();
+
+    var q = try root.parseSmarts(allocator, "c1ccccc1", .{});
+    defer q.deinit();
+    const by_smarts = try coordMapFromSmarts(allocator, &mol, &core, &q);
+    defer allocator.free(by_smarts);
+    try testing.expectEqual(@as(usize, 6), by_smarts.len);
+
+    // Toluene is not a substructure of phenol, so MCS fallback finds the shared phenyl ring.
+    const by_mcs = try coordMapFromCoreOrMcs(allocator, &mol, &core);
+    defer allocator.free(by_mcs);
+    try testing.expectEqual(@as(usize, 6), by_mcs.len);
 }

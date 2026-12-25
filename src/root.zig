@@ -28,55 +28,67 @@ const std = @import("std");
 /// The version of zchem, e.g. "0.1.0".
 pub const version = @import("version.zig").string;
 
+// ---------------------------------------------------------------------------
+// Core types and chemical perception
+
 pub const element = @import("element.zig");
 pub const mol = @import("mol.zig");
-pub const smiles_parser = @import("smiles_parser.zig");
-pub const smiles_writer = @import("smiles_writer.zig");
-pub const valence = @import("valence.zig");
+pub const sanitize = @import("sanitize.zig");
 pub const rings = @import("rings.zig");
 pub const kekulize = @import("kekulize.zig");
-pub const aromaticity = @import("aromaticity.zig");
 pub const aromaticity_models = @import("aromaticity_models.zig");
 pub const graph = @import("graph.zig");
 pub const canon = @import("canon.zig");
 pub const stereo = @import("stereo.zig");
-pub const cage_locks = @import("cage_locks.zig");
-pub const hydrogens = @import("hydrogens.zig");
-pub const sanitize_mod = @import("sanitize.zig");
-pub const coord_stereo = @import("coord_stereo.zig");
 pub const atrop = @import("atrop.zig");
-/// Square planar, trigonal bipyramidal and octahedral stereo (`@SP`, `@TB`,
-/// `@OH`): permutation tables, reordering, 3D perception.
-pub const nontetrahedral = @import("nontetrahedral.zig");
-pub const depict = @import("depict.zig");
-/// Depictions that follow a reference, and straightening (`depict_align.zig`).
-pub const depict_align = @import("depict_align.zig");
+pub const hydrogens = @import("hydrogens.zig");
+pub const builder = @import("builder.zig");
+pub const serialize = @import("serialize.zig");
+/// Atom and bond values as RDKit's getters report them (hybridization,
+/// chirality tag in RDKit's bond order, bond type and legacy E/Z stereo,
+/// conjugation, mass), with RDKit's enum numbers.
+pub const rdkit_props = @import("rdkit_props.zig");
+
+// ---------------------------------------------------------------------------
+// File formats and line notations
+
+pub const smiles_parser = @import("smiles_parser.zig");
+pub const cxsmiles = @import("cxsmiles.zig");
 pub const molfile = @import("molfile.zig");
 pub const sdf = @import("sdf.zig");
 /// Query molecules from Mol blocks and back (`molfile_query.zig`).
 pub const molfile_query = @import("molfile_query.zig");
-pub const generic_groups = @import("generic_groups.zig");
+pub const ccd = @import("ccd.zig");
+pub const xyz = @import("xyz.zig");
+pub const mol2 = @import("mol2.zig");
+pub const pdb = @import("pdb.zig");
+pub const sequence = @import("sequence.zig");
+pub const cdxml = @import("cdxml.zig");
+pub const mrv = @import("mrv.zig");
+pub const mrv_reaction = @import("mrv_reaction.zig");
+pub const json = @import("json.zig");
+pub const selfies = @import("selfies.zig");
+pub const deepsmiles = @import("deepsmiles.zig");
+/// InChI and InChIKey through the IUPAC library (`zig build -Dinchi=PATH`;
+/// `inchi.available` is false without it).
+pub const inchi = @import("inchi.zig");
+
+// ---------------------------------------------------------------------------
+// Substructure, queries, matching and reactions
+
 pub const query = @import("query.zig");
 pub const smarts = @import("smarts.zig");
-pub const smarts_writer = @import("smarts_writer.zig");
+pub const generic_groups = @import("generic_groups.zig");
 pub const query_adjust = @import("query_adjust.zig");
 pub const abbreviations = @import("abbreviations.zig");
 pub const tautomer_query = @import("tautomer_query.zig");
 pub const substructure = @import("substructure.zig");
-pub const descriptors = @import("descriptors.zig");
-pub const crippen = @import("crippen.zig");
-pub const fingerprint = @import("fingerprint.zig");
-pub const cip = @import("cip.zig");
-pub const builder = @import("builder.zig");
-pub const ccd = @import("ccd.zig");
-pub const serialize = @import("serialize.zig");
-pub const svg = @import("svg.zig");
-pub const standardize = @import("standardize.zig");
-pub const protonation = @import("protonation.zig");
-pub const selfies = @import("selfies.zig");
-pub const deepsmiles = @import("deepsmiles.zig");
-pub const tautomer = @import("tautomer.zig");
-pub const cxsmiles = @import("cxsmiles.zig");
+pub const mcs = @import("mcs.zig");
+pub const rascal = @import("rascal.zig");
+pub const rascal_cluster = @import("rascal_cluster.zig");
+pub const fraggle = @import("fraggle.zig");
+pub const substruct_library = @import("substruct_library.zig");
+pub const filter_catalog = @import("filter_catalog.zig");
 pub const reaction = @import("reaction.zig");
 pub const reaction_io = @import("reaction_io.zig");
 pub const reaction_mdl = @import("reaction_mdl.zig");
@@ -86,6 +98,46 @@ pub const reaction_enumerate = @import("reaction_enumerate.zig");
 pub const reaction_template = @import("reaction_template.zig");
 pub const reaction_retro = @import("reaction_retro.zig");
 pub const reaction_canon = @import("reaction_canon.zig");
+
+// ---------------------------------------------------------------------------
+// Descriptors, fingerprints, pharmacophores and property models
+
+pub const descriptors = @import("descriptors.zig");
+/// All descriptors of RDKit's `Descriptors.CalcMolDescriptors`.
+pub const rdkit_descriptors = @import("descriptor_list.zig");
+pub const crippen = @import("crippen.zig");
+pub const cip = @import("cip.zig");
+pub const topological = @import("topological.zig");
+pub const qed = @import("qed.zig");
+pub const gasteiger = @import("gasteiger.zig");
+pub const surface = @import("surface.zig");
+pub const bcut = @import("bcut.zig");
+pub const spacial_score = @import("spacial_score.zig");
+pub const mordred = @import("mordred.zig");
+pub const fingerprint = @import("fingerprint.zig");
+pub const diversity = @import("diversity.zig");
+pub const sascore = @import("sascore.zig");
+pub const npscore = @import("npscore.zig");
+pub const property_models = @import("property_models.zig");
+pub const bottcher = @import("bottcher.zig");
+pub const rules = @import("rules.zig");
+pub const features = @import("features.zig");
+pub const featmap = @import("featmap.zig");
+pub const pharm3d = @import("pharm3d.zig");
+pub const autocorr2d = @import("autocorr2d.zig");
+pub const sasa = @import("sasa.zig");
+pub const dclv = @import("dclv.zig");
+/// Coordination numbers, EEQ charges and polarizabilities after kallisto.
+pub const kallisto = @import("kallisto.zig");
+/// Hydrogen-bond strengths and hydration free energy after Jazzy.
+pub const jazzy = @import("jazzy.zig");
+
+// ---------------------------------------------------------------------------
+// Standardization, scaffolds, fragmentation and hashes
+
+pub const standardize = @import("standardize.zig");
+pub const protonation = @import("protonation.zig");
+pub const tautomer = @import("tautomer.zig");
 pub const scaffold = @import("scaffold.zig");
 /// Scaffold networks (RDKit's `rdScaffoldNetwork`).
 pub const scaffold_network = @import("scaffold_network.zig");
@@ -95,62 +147,6 @@ pub const scaffold_tree = @import("scaffold_tree.zig");
 pub const ring_analysis = @import("ring_analysis.zig");
 /// Functional groups after Ertl (2017), RDKit's `Contrib/IFG`.
 pub const functional_groups = @import("functional_groups.zig");
-pub const topological = @import("topological.zig");
-pub const qed = @import("qed.zig");
-pub const gasteiger = @import("gasteiger.zig");
-pub const surface = @import("surface.zig");
-pub const forcefield = @import("forcefield.zig");
-pub const embed = @import("embed.zig");
-pub const mordred = @import("mordred.zig");
-pub const mcs = @import("mcs.zig");
-pub const rascal = @import("rascal.zig");
-pub const rascal_cluster = @import("rascal_cluster.zig");
-pub const fraggle = @import("fraggle.zig");
-pub const substruct_library = @import("substruct_library.zig");
-pub const diversity = @import("diversity.zig");
-/// Featurization of molecule files into dense matrices (spec strings, NumPy output).
-pub const featurize = @import("featurize.zig");
-/// Train/validation/test and k-fold splits of datasets.
-pub const dataset_split = @import("dataset_split.zig");
-/// Duplicates, filters and summaries of molecule datasets.
-pub const dataset = @import("dataset.zig");
-pub const filter_catalog = @import("filter_catalog.zig");
-pub const sascore = @import("sascore.zig");
-pub const npscore = @import("npscore.zig");
-pub const property_models = @import("property_models.zig");
-pub const bottcher = @import("bottcher.zig");
-pub const rules = @import("rules.zig");
-pub const features = @import("features.zig");
-pub const featmap = @import("featmap.zig");
-pub const pharm3d = @import("pharm3d.zig");
-/// Superposition and RMSD (`align.zig`; `align` is a keyword).
-pub const alignment = @import("align.zig");
-pub const small_eigen = @import("small_eigen.zig");
-pub const descriptors3d = @import("descriptors3d.zig");
-pub const descriptors3d_vectors = @import("descriptors3d_vectors.zig");
-pub const autocorr2d = @import("autocorr2d.zig");
-pub const sasa = @import("sasa.zig");
-pub const dclv = @import("dclv.zig");
-/// Coordination numbers, EEQ charges and polarizabilities after kallisto.
-pub const kallisto = @import("kallisto.zig");
-/// Hydrogen-bond strengths and hydration free energy after Jazzy.
-pub const jazzy = @import("jazzy.zig");
-pub const determine_bonds = @import("determine_bonds.zig");
-pub const xyz = @import("xyz.zig");
-pub const mol2 = @import("mol2.zig");
-pub const pdb = @import("pdb.zig");
-pub const sequence = @import("sequence.zig");
-pub const xml = @import("xml.zig");
-pub const cdxml = @import("cdxml.zig");
-pub const mrv = @import("mrv.zig");
-pub const mrv_reaction = @import("mrv_reaction.zig");
-/// Torsion fingerprints and TFD (`TorsionFingerprints.py`).
-pub const tfd = @import("tfd.zig");
-/// Conformer ensembles: RMSD and TFD matrices, clustering, Boltzmann
-/// weights, torsion scans, rotor search (`conformers.zig`).
-pub const conformers = @import("conformers.zig");
-/// Open3DAlign (`O3AAlignMolecules.cpp`).
-pub const o3a = @import("o3a.zig");
 pub const fragment = @import("fragment.zig");
 pub const brics = @import("brics.zig");
 /// `BRICSBuild`: molecules built from BRICS fragments.
@@ -162,15 +158,38 @@ pub const molzip = @import("molzip.zig");
 pub const mol_enumerator = @import("mol_enumerator.zig");
 pub const recap = @import("recap.zig");
 pub const stereoisomers = @import("stereoisomers.zig");
-pub const estate = @import("estate.zig");
-pub const bcut = @import("bcut.zig");
-pub const fragments = @import("fragments.zig");
-pub const spacial_score = @import("spacial_score.zig");
-/// Every relevant cycle (RDKit's default ring set, for ring counts).
-pub const relevant_cycles = @import("relevant_cycles.zig");
-/// Potential stereo atoms of RDKit's new stereo perception
-/// (`FindPotentialStereo`), for `SPS` and stereocentre counts.
-pub const potential_stereo = @import("potential_stereo.zig");
+pub const rgroup = @import("rgroup.zig");
+pub const rgroup_decomp = @import("rgroup_decomp.zig");
+pub const mmpa = @import("mmpa.zig");
+/// Matched molecular pair indexing and property delta statistics (mmpdb manner).
+pub const mmp_index = @import("mmp_index.zig");
+/// Context-keyed fragment replacement (CReM manner: build, mutate, grow, link).
+pub const frag_replace = @import("frag_replace.zig");
+pub const resonance = @import("resonance.zig");
+pub const molhash = @import("molhash.zig");
+pub const reghash = @import("reghash.zig");
+
+// ---------------------------------------------------------------------------
+// 2D depiction, 3D coordinates, conformers and shape
+
+pub const depict = @import("depict.zig");
+/// Depictions that follow a reference, and straightening (`depict_align.zig`).
+pub const depict_align = @import("depict_align.zig");
+pub const svg = @import("svg.zig");
+pub const forcefield = @import("forcefield.zig");
+pub const embed = @import("embed.zig");
+/// Superposition and RMSD (`align.zig`; `align` is a keyword).
+pub const alignment = @import("align.zig");
+pub const descriptors3d = @import("descriptors3d.zig");
+pub const descriptors3d_vectors = @import("descriptors3d_vectors.zig");
+pub const determine_bonds = @import("determine_bonds.zig");
+/// Torsion fingerprints and TFD (`TorsionFingerprints.py`).
+pub const tfd = @import("tfd.zig");
+/// Conformer ensembles: RMSD and TFD matrices, clustering, Boltzmann
+/// weights, torsion scans, rotor search (`conformers.zig`).
+pub const conformers = @import("conformers.zig");
+/// Open3DAlign (`O3AAlignMolecules.cpp`).
+pub const o3a = @import("o3a.zig");
 /// Centroid, canonical orientation, bond length, angle and dihedral setters
 /// (RDKit's `MolTransforms`).
 pub const mol_transforms = @import("mol_transforms.zig");
@@ -182,28 +201,26 @@ pub const shape = @import("shape.zig");
 /// Gaussian molecular shape overlay and scoring (RDKit's `rdShapeAlign` /
 /// PubChem3D).
 pub const gaussian_shape = @import("gaussian_shape.zig");
-/// All descriptors of RDKit's `Descriptors.CalcMolDescriptors`.
-pub const rdkit_descriptors = @import("descriptor_list.zig");
-pub const rgroup = @import("rgroup.zig");
-pub const rgroup_decomp = @import("rgroup_decomp.zig");
-pub const mmpa = @import("mmpa.zig");
-/// Matched molecular pair indexing and property delta statistics (mmpdb manner).
-pub const mmp_index = @import("mmp_index.zig");
-/// Context-keyed fragment replacement (CReM manner: build, mutate, grow, link).
-pub const frag_replace = @import("frag_replace.zig");
-pub const resonance = @import("resonance.zig");
-pub const molhash = @import("molhash.zig");
-pub const reghash = @import("reghash.zig");
-pub const json = @import("json.zig");
-/// InChI and InChIKey through the IUPAC library (`zig build -Dinchi=PATH`;
-/// `inchi.available` is false without it).
-pub const inchi = @import("inchi.zig");
+
+// ---------------------------------------------------------------------------
+// Datasets, indexing and parallelism
+
+/// Featurization of molecule files into dense matrices (spec strings, NumPy output).
+pub const featurize = @import("featurize.zig");
+/// Train/validation/test and k-fold splits of datasets.
+pub const dataset_split = @import("dataset_split.zig");
+/// Duplicates, filters and summaries of molecule datasets.
+pub const dataset = @import("dataset.zig");
 /// Parallel batch processing with results in input order: a worker pool on
 /// `std.Io`, per-worker arenas and a chunked line-streaming driver.
 pub const parallel = @import("parallel.zig");
 /// On-disk fingerprint index for Tanimoto, Dice and Tversky searches
 /// (threshold and k-nearest) and substructure screening.
 pub const fpindex = @import("fpindex.zig");
+
+// ---------------------------------------------------------------------------
+// Mass spectrometry
+
 /// Molecular formulas with masses, RDBE and composition.
 pub const formula = @import("formula.zig");
 /// Isotope patterns of formulas (fine structure and centroided).
@@ -212,12 +229,36 @@ pub const isotope_pattern = @import("isotope_pattern.zig");
 pub const adduct = @import("adduct.zig");
 /// Candidate formulas for an accurate mass, with the Seven Golden Rules.
 pub const formula_search = @import("formula_search.zig");
-/// Atom and bond values as RDKit's getters report them (hybridization,
-/// chirality tag in RDKit's bond order, bond type and legacy E/Z stereo,
-/// conjugation, mass), with RDKit's enum numbers.
-pub const rdkit_props = @import("rdkit_props.zig");
-/// RDKit's legacy CIP ranks and R/S, E/Z labels (`_CIPCode`).
-pub const legacy_cip = @import("legacy_cip.zig");
+
+// ---------------------------------------------------------------------------
+// Internal modules (not covered by the library compatibility promise)
+
+/// Implementation modules shared across zchem's internals and tests.
+/// Anything under `internal` may change or move without deprecation.
+pub const internal = struct {
+    pub const valence = @import("valence.zig");
+    pub const aromaticity = @import("aromaticity.zig");
+    pub const cage_locks = @import("cage_locks.zig");
+    pub const coord_stereo = @import("coord_stereo.zig");
+    /// Square planar, trigonal bipyramidal and octahedral stereo (`@SP`,
+    /// `@TB`, `@OH`): permutation tables, reordering, 3D perception.
+    pub const nontetrahedral = @import("nontetrahedral.zig");
+    pub const smiles_writer = @import("smiles_writer.zig");
+    pub const smarts_writer = @import("smarts_writer.zig");
+    pub const small_eigen = @import("small_eigen.zig");
+    pub const xml = @import("xml.zig");
+    pub const estate = @import("estate.zig");
+    pub const fragments = @import("fragments.zig");
+    /// Every relevant cycle (RDKit's default ring set, for ring counts).
+    pub const relevant_cycles = @import("relevant_cycles.zig");
+    /// Potential stereo atoms of RDKit's new stereo perception
+    /// (`FindPotentialStereo`), for `SPS` and stereocentre counts.
+    pub const potential_stereo = @import("potential_stereo.zig");
+    /// RDKit's legacy CIP ranks and R/S, E/Z labels (`_CIPCode`).
+    pub const legacy_cip = @import("legacy_cip.zig");
+};
+
+pub const SmilesDialect = smiles_parser.Dialect;
 
 pub const Mol = mol.Mol;
 pub const Atom = mol.Atom;
@@ -230,7 +271,7 @@ pub const Query = query.Query;
 pub const MatchOptions = substructure.Options;
 pub const MatchList = substructure.MatchList;
 
-pub const ParseError = smiles_parser.ParseError || sanitize_mod.SanitizeError;
+pub const ParseError = smiles_parser.ParseError || sanitize.SanitizeError;
 
 /// Why parsing failed, when it did.
 pub const Diagnostic = struct {
@@ -364,24 +405,24 @@ pub fn parseSmiles(allocator: std.mem.Allocator, smiles: []const u8, options: Pa
     if (applied.coords) {
         // As RDKit does: a 3D geometry decides the chirality of every atom,
         // and in a 2D drawing a wedge decides that of its atom.
-        var vdiag: valence.Diagnostic = .{};
-        valence.update(&m, false, &vdiag) catch |err| {
+        var vdiag: internal.valence.Diagnostic = .{};
+        internal.valence.update(&m, false, &vdiag) catch |err| {
             if (options.diagnostic) |d| d.* = .{ .atom = vdiag.atom, .message = builder.sanitizeMessage(err) };
             return err;
         };
         if (m.coords_3d) {
-            coord_stereo.assignChiralTagsFrom3D(&m, applied.wedges);
+            internal.coord_stereo.assignChiralTagsFrom3D(&m, applied.wedges);
         } else if (applied.wedges) |w| {
-            try coord_stereo.assignChiralTagsFromWedges(allocator, &m, w);
+            try internal.coord_stereo.assignChiralTagsFromWedges(allocator, &m, w);
         }
-        if (applied.wedges) |w| coord_stereo.assignAtropisomers(&m, w);
+        if (applied.wedges) |w| internal.coord_stereo.assignAtropisomers(&m, w);
     } else if (applied.plain_wedges) |w| {
         cxsmiles.applyAtropWedgesNoCoords(&m, w, closing_begins.items);
     }
     if (applied.wedges) |w| cxsmiles.applyWavyBonds(&m, w);
     if (options.remove_hs) _ = try hydrogens.removeHsTracked(&m, origin);
-    var sdiag: sanitize_mod.Diagnostic = .{};
-    sanitize_mod.sanitizeWith(allocator, &m, .{ .lenient = options.lenient }, &sdiag) catch |err| {
+    var sdiag: sanitize.Diagnostic = .{};
+    sanitize.sanitizeWith(allocator, &m, .{ .lenient = options.lenient }, &sdiag) catch |err| {
         if (options.diagnostic) |d| d.* = .{
             .atom = sdiag.atom,
             .message = switch (err) {
@@ -437,7 +478,7 @@ const RdkitTags = struct {
             defer allocator.free(hyb);
             for (hyb, 0..) |h, i| try hyb_by_raw.put(allocator, tracker.origin[i], h);
         }
-        if (clean) try legacy_cip.cleanupLikeRdkit(allocator, &copy);
+        if (clean) try internal.legacy_cip.cleanupLikeRdkit(allocator, &copy);
         var order: std.ArrayList(u32) = .empty;
         defer order.deinit(allocator);
         try tracker.finish(allocator, &copy, &order);
@@ -517,32 +558,32 @@ const RdkitBondTracker = struct {
     }
 };
 
-pub const WriteOptions = smiles_writer.Options;
+pub const WriteOptions = internal.smiles_writer.Options;
 
 /// Writes a molecule as SMILES, canonical by default. The caller owns the
 /// returned string.
 pub fn writeSmiles(allocator: std.mem.Allocator, m: *Mol, options: WriteOptions) std.mem.Allocator.Error![]u8 {
-    return smiles_writer.write(allocator, m, options);
+    return internal.smiles_writer.write(allocator, m, options);
 }
 
-pub const SmilesOutput = smiles_writer.Output;
+pub const SmilesOutput = internal.smiles_writer.Output;
 
 /// `writeSmiles`, also returning the order in which the atoms were written
 /// (RDKit's `_smilesAtomOutputOrder`). The caller owns the result.
 pub fn writeSmilesWithOrder(allocator: std.mem.Allocator, m: *Mol, options: WriteOptions) std.mem.Allocator.Error!SmilesOutput {
-    return smiles_writer.writeWithOrder(allocator, m, options);
+    return internal.smiles_writer.writeWithOrder(allocator, m, options);
 }
 
 /// Writes a query as SMARTS that reads back as a query matching the same
 /// atoms (RDKit's `MolToSmarts` on a query). The caller owns the string.
 pub fn writeSmarts(allocator: std.mem.Allocator, q: *const Query) std.mem.Allocator.Error![]u8 {
-    return smarts_writer.write(allocator, q);
+    return internal.smarts_writer.write(allocator, q);
 }
 
 /// Writes a molecule as SMARTS (RDKit's `MolToSmarts`): the query the
 /// molecule makes as a pattern, see `queryFromMol`.
 pub fn molToSmarts(allocator: std.mem.Allocator, m: *const Mol) std.mem.Allocator.Error![]u8 {
-    return smarts_writer.writeMol(allocator, m);
+    return internal.smarts_writer.writeMol(allocator, m);
 }
 
 pub const SmartsOptions = struct {
@@ -643,5 +684,6 @@ pub const SdfField = sdf.Field;
 
 test {
     std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(internal);
     _ = @import("tests.zig");
 }

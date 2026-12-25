@@ -137,6 +137,7 @@ jobs:
       - run: zig build test-guide
       - run: zig build check-docs
       - run: zig build test-wasm
+      - run: python3 scripts/check_wasm_dep.py
       - run: uv run --with ruff ruff check scripts && uv run --with ruff ruff format --check scripts
 
   python:
