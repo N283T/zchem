@@ -149,6 +149,11 @@ pub fn perceive(allocator: Allocator, m: *Mol, options: PerceiveOptions) sanitiz
         }
         if (options.wedges) |w| coord_stereo.assignAtropisomers(m, w);
         coord_stereo.assignBondStereoFromCoords(m, options.wedges);
+        if (options.wedges) |w| {
+            for (m.bonds.items, w) |*b, wedge| {
+                if (wedge == .either and b.order == .single) b.wavy.begin = true;
+            }
+        }
         if (options.coords_known) |known| dropStereoAtUnknownPositions(m, known);
     }
 

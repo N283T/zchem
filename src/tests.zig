@@ -692,6 +692,19 @@ test "lenient output reads back as itself" {
         // are found once the atoms are read as aliphatic.
         "c1ccccc1n(=O)=O",
         "OC[nH](=O)c1ccccc1",
+        // An aromatic `:` bond left between aliphatic atoms: its direction
+        // mark does not overwrite `:`, bracket hydrogens that differ from
+        // bare reading stay written, and an unkekulized `:` system is not
+        // partially perceived as aromatic.
+        "F/C=C1/C(Cl):O:1",
+        "[H]/C1=C(/F)CCCCC:O:1",
+        "F/C=C1/C-C(Cl)=C(Cl)-[CH]:1",
+        "F/C=C1/O:C:C:C:1",
+        "[CH2]1:CC1",
+        "C(C)-1:[CH2]c1",
+        "c1:C:C1",
+        "C1:C:C1.c1ccccc1",
+        "C:1=C(Cl)C=CC(C)=C(C)1",
     };
     for (inputs) |smi| {
         errdefer std.debug.print("input: {s}\n", .{smi});
@@ -704,6 +717,21 @@ test "lenient output reads back as itself" {
         const second = try zchem.writeSmiles(testing.allocator, &again, .{ .cx = true });
         defer testing.allocator.free(second);
         try testing.expectEqualStrings(first, second);
+        // The non-isomeric graph (including any `:` bonds) is unchanged too.
+        const noiso1 = try zchem.writeSmiles(testing.allocator, &m, .{ .isomeric = false });
+        defer testing.allocator.free(noiso1);
+        const noiso2 = try zchem.writeSmiles(testing.allocator, &again, .{ .isomeric = false });
+        defer testing.allocator.free(noiso2);
+        try testing.expectEqualStrings(noiso1, noiso2);
+    }
+    // An unkekulizable aliphatic `:` ring does not keep a benzene ring
+    // beside it from being perceived as aromatic.
+    {
+        var m = try zchem.parseSmiles(testing.allocator, "C1:C:C1.c1ccccc1", .{ .lenient = true });
+        defer m.deinit();
+        var n_not_kek: usize = 0;
+        for (m.atoms.items) |a| n_not_kek += @intFromBool(a.warnings.not_kekulized);
+        try testing.expectEqual(@as(usize, 3), n_not_kek);
     }
     const same = [_][2][]const u8{
         .{ "[cH]1cccc1", "c1cccc1" },

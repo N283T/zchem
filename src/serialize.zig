@@ -28,11 +28,13 @@
 //! atoms, 9 bytes each:
 //!   u8 atomic number, i8 formal charge, u16 isotope, u8 explicit hydrogens,
 //!   u8 bits (1 no implicit, 2 aromatic, 4|8 chiral tag, 16|32|64
-//!   warnings: over valence, not kekulized, aromatic outside a ring), u8
-//!   radical electrons, i8 explicit valence, i8 implicit hydrogens
+//!   warnings: over valence, not kekulized, aromatic outside a ring,
+//!   128 has atom label), u8 radical electrons, i8 explicit valence,
+//!   i8 implicit hydrogens
 //! bonds:
 //!   idx begin, idx end,
-//!   u16 bits (0-3 order, 4 aromatic, 5-6 direction, 7-8 stereo),
+//!   u16 bits (0-3 order, 4 aromatic, 5-6 direction, 7-8 stereo,
+//!   9-10 query bond kind, 11-12 wavy bond marks),
 //!   idx idx stereo reference atoms, only when stereo is set
 //! u32 per atom: atom map numbers, when flagged
 //! per atom: idx degree, idx per bond, when flagged; otherwise each atom's
@@ -48,6 +50,8 @@
 //!   idx number of marked atoms, then per atom: idx atom, u8 shape (1
 //!   square planar, 2 trigonal bipyramidal, 3 octahedral), u8 permutation
 //!   number (`Atom.nontet`)
+//! atom labels, one per atom with bit 128 set, in atom index order:
+//!   u32 byte length (non-zero), then that many UTF-8/raw bytes
 //! ```
 //!
 //! Flag 32 was added after the first release of version 1. A molecule
@@ -56,8 +60,11 @@
 //! misread. Flag 64 (atropisomers) was added the same way: molecules
 //! without atropisomer marks serialize to the same bytes as before, and so
 //! was flag 128 (non-tetrahedral stereo). The warning bits of an atom
-//! (`mol.AtomWarnings`, from lenient sanitization) came later still: they
-//! are 0 for a molecule a strict sanitization accepts.
+//! (`mol.AtomWarnings`, from lenient sanitization), the atom-label bit
+//! (`Mol.atom_labels`), and the bond query and wavy bits (`Bond.query`,
+//! `Bond.wavy`) came later in the previously reserved atom/bond bitfields:
+//! all are 0 for molecules without them, so existing bytes do not change and
+//! older readers reject bytes that use them.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -91,7 +98,7 @@ const AtomBits = packed struct(u8) {
     over_valence: bool = false,
     not_kekulized: bool = false,
     aromatic_outside_ring: bool = false,
-    _reserved: u1 = 0,
+    has_label: bool = false,
 };
 
 const BondBits = packed struct(u16) {
@@ -99,7 +106,9 @@ const BondBits = packed struct(u16) {
     is_aromatic: bool,
     dir: u2,
     stereo: u2,
-    _reserved: u7 = 0,
+    query: u2 = 0,
+    wavy: u2 = 0,
+    _reserved: u3 = 0,
 };
 
 const header_len = 12;
@@ -151,6 +160,29 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
         if (!std.sort.isSorted(BondIdx, list.items, {}, std.sort.asc(BondIdx))) flags.adjacency = true;
     }
 
+    var sorted_labels: []Mol.AtomLabel = &.{};
+    defer if (sorted_labels.len != 0) allocator.free(sorted_labels);
+    if (mol.atom_labels.items.len != 0) {
+        var n_labels: usize = 0;
+        for (mol.atom_labels.items) |l| {
+            if (l.text.len != 0 and l.atom < atoms.len) n_labels += 1;
+        }
+        if (n_labels != 0) {
+            sorted_labels = try allocator.alloc(Mol.AtomLabel, n_labels);
+            var k: usize = 0;
+            for (mol.atom_labels.items) |l| {
+                if (l.text.len == 0 or l.atom >= atoms.len) continue;
+                sorted_labels[k] = l;
+                k += 1;
+            }
+            std.mem.sort(Mol.AtomLabel, sorted_labels, {}, struct {
+                fn lessThan(_: void, x: Mol.AtomLabel, y: Mol.AtomLabel) bool {
+                    return x.atom < y.atom;
+                }
+            }.lessThan);
+        }
+    }
+
     const idx_len: usize = if (flags.wide) 4 else 2;
     var size: usize = header_len + atoms.len * atom_len + bonds.len * (2 * idx_len + 2);
     for (bonds) |b| {
@@ -165,6 +197,7 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
     }
     if (flags.atropisomers) size += idx_len + n_atrop * (idx_len + 1);
     if (flags.nontetrahedral) size += idx_len + n_nontet * (idx_len + 2);
+    for (sorted_labels) |l| size += 4 + l.text.len;
     try out.ensureUnusedCapacity(allocator, size);
 
     var w: Writer = .{ .out = out, .wide = flags.wide };
@@ -174,7 +207,13 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
     w.int(u32, @intCast(atoms.len));
     w.int(u32, @intCast(bonds.len));
 
-    for (atoms) |a| {
+    var label_cursor: usize = 0;
+    for (atoms, 0..) |a, i| {
+        var has_label = false;
+        if (label_cursor < sorted_labels.len and sorted_labels[label_cursor].atom == i) {
+            has_label = true;
+            label_cursor += 1;
+        }
         w.byte(a.atomic_num);
         w.byte(@bitCast(a.formal_charge));
         w.int(u16, a.isotope);
@@ -186,6 +225,7 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
             .over_valence = a.warnings.over_valence,
             .not_kekulized = a.warnings.not_kekulized,
             .aromatic_outside_ring = a.warnings.aromatic_outside_ring,
+            .has_label = has_label,
         }));
         w.byte(a.radical_electrons);
         w.byte(@bitCast(a.explicit_valence));
@@ -199,6 +239,8 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
             .is_aromatic = b.is_aromatic,
             .dir = @backingInt(b.dir),
             .stereo = @backingInt(b.stereo),
+            .query = @backingInt(b.query),
+            .wavy = @bitCast(b.wavy),
         }));
         if (b.stereo != .none) {
             w.idx(b.stereo_atoms[0]);
@@ -244,6 +286,10 @@ pub fn writeTo(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mol) A
             w.byte(@backingInt(a.nontet.shape));
             w.byte(a.nontet.perm);
         }
+    }
+    for (sorted_labels) |l| {
+        w.int(u32, @intCast(l.text.len));
+        out.appendSliceAssumeCapacity(l.text);
     }
 }
 
@@ -314,16 +360,18 @@ pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
     try mol.bonds.ensureTotalCapacity(allocator, n_bonds);
     try mol.adjacency.ensureTotalCapacity(allocator, n_atoms);
 
-    for (0..n_atoms) |_| {
+    var labeled_atoms: std.ArrayList(AtomIdx) = .empty;
+    defer labeled_atoms.deinit(allocator);
+    for (0..n_atoms) |i| {
         const raw = try r.take(atom_len);
         const bits: AtomBits = @bitCast(raw[5]);
-        if (bits._reserved != 0) return error.Corrupt;
         // Values no molecule has, and that code indexing tables by element
         // or adding up hydrogens does not expect.
         const explicit_valence: i8 = @bitCast(raw[7]);
         const implicit_hs: i8 = @bitCast(raw[8]);
         if (raw[0] > element.max_atomic_num or raw[4] > max_hydrogens or raw[6] > max_hydrogens) return error.Corrupt;
         if (explicit_valence < -1 or implicit_hs < -1 or implicit_hs > max_hydrogens) return error.Corrupt;
+        if (bits.has_label) try labeled_atoms.append(allocator, @intCast(i));
         mol.atoms.appendAssumeCapacity(.{
             .atomic_num = raw[0],
             .formal_charge = @bitCast(raw[1]),
@@ -360,6 +408,8 @@ pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
             .is_aromatic = bits.is_aromatic,
             .dir = try enumFromInt(mol_mod.BondDir, bits.dir),
             .stereo = try enumFromInt(mol_mod.BondStereo, bits.stereo),
+            .query = try enumFromInt(mol_mod.QueryBondKind, bits.query),
+            .wavy = @bitCast(bits.wavy),
         };
         if (bond.stereo != .none) {
             bond.stereo_atoms = .{ try r.idx(), try r.idx() };
@@ -481,6 +531,13 @@ pub fn read(allocator: Allocator, bytes: []const u8) ReadError!Mol {
             if (mol.degree(ai) > nontetrahedral.maxNeighbors(shape)) return error.Corrupt;
             a.nontet = .{ .shape = shape, .perm = @intCast(perm) };
         }
+    }
+
+    for (labeled_atoms.items) |ai| {
+        const len = try r.int(u32);
+        if (len == 0) return error.Corrupt;
+        const text = try r.take(len);
+        try mol.setAtomLabel(ai, text);
     }
 
     if (r.pos != bytes.len) return error.Corrupt;
@@ -626,6 +683,95 @@ test "neighbour order that is not the bond order survives" {
     var back = try read(testing.allocator, bytes);
     defer back.deinit();
     try testing.expectEqualSlices(BondIdx, &.{ 2, 1, 0 }, back.bondsOf(0));
+}
+
+test "atom labels, query bonds and wavy bonds round trip" {
+    // CXSMILES atom labels (stored in any order on Mol).
+    var labelled = try root.parseSmiles(testing.allocator, "*C(=O)* |$_R1;;;_R2$|", .{});
+    defer labelled.deinit();
+    // Reverse label storage order to ensure writer sorts by atom index.
+    std.mem.reverse(Mol.AtomLabel, labelled.atom_labels.items);
+    const lbytes = try write(testing.allocator, &labelled);
+    defer testing.allocator.free(lbytes);
+    var lback = try read(testing.allocator, lbytes);
+    defer lback.deinit();
+    try testing.expectEqual(@as(usize, 2), lback.atom_labels.items.len);
+    try testing.expectEqualStrings("_R1", lback.atomLabel(0).?);
+    try testing.expectEqualStrings("_R2", lback.atomLabel(3).?);
+    try testing.expectEqual(@as(?[]const u8, null), lback.atomLabel(1));
+    const lexp = try root.writeSmiles(testing.allocator, &labelled, .{ .cx = true });
+    defer testing.allocator.free(lexp);
+    const lgot = try root.writeSmiles(testing.allocator, &lback, .{ .cx = true });
+    defer testing.allocator.free(lgot);
+    try testing.expectEqualStrings(lexp, lgot);
+    // Truncated label section and zero-length labels are rejected.
+    for (header_len..lbytes.len) |n| try testing.expectError(error.Corrupt, read(testing.allocator, lbytes[0..n]));
+    {
+        var single = try root.parseSmiles(testing.allocator, "CC |$A;$|", .{});
+        defer single.deinit();
+        const sbytes = try write(testing.allocator, &single);
+        defer testing.allocator.free(sbytes);
+        // Replace the label length (1) + byte ('A') with length 0.
+        const zero_len = try testing.allocator.dupe(u8, sbytes[0 .. sbytes.len - 1]);
+        defer testing.allocator.free(zero_len);
+        std.mem.writeInt(u32, zero_len[zero_len.len - 4 ..][0..4], 0, .little);
+        try testing.expectError(error.Corrupt, read(testing.allocator, zero_len));
+    }
+
+    // Condensed abbreviation labels also survive serialization.
+    var defs = try root.abbreviations.defaultAbbreviations(testing.allocator);
+    defer defs.deinit();
+    var abbr = try root.parseSmiles(testing.allocator, "c1ccccc1C(=O)O", .{});
+    defer abbr.deinit();
+    try root.abbreviations.condense(testing.allocator, &abbr, defs.items, 0.4);
+    try testing.expect(abbr.atom_labels.items.len != 0);
+    const abytes = try write(testing.allocator, &abbr);
+    defer testing.allocator.free(abytes);
+    var aback = try read(testing.allocator, abytes);
+    defer aback.deinit();
+    try testing.expectEqual(abbr.atom_labels.items.len, aback.atom_labels.items.len);
+    for (abbr.atom_labels.items) |l| try testing.expectEqualStrings(l.text, aback.atomLabel(l.atom).?);
+
+    // Query bonds (`Bond.query`: `.order` and `.other`) round trip, and an
+    // invalid 2-bit query code (3) is rejected as corrupt.
+    var qmol = Mol.init(testing.allocator);
+    defer qmol.deinit();
+    _ = try qmol.addAtom(.{ .atomic_num = 6 });
+    _ = try qmol.addAtom(.{ .atomic_num = 6 });
+    _ = try qmol.addAtom(.{ .atomic_num = 6 });
+    const b0 = try qmol.addBond(0, 1, .zero);
+    const b1 = try qmol.addBond(1, 2, .zero);
+    qmol.bonds.items[b0].query = .order;
+    qmol.bonds.items[b1].query = .other;
+    const qbytes = try write(testing.allocator, &qmol);
+    defer testing.allocator.free(qbytes);
+    var qback = try read(testing.allocator, qbytes);
+    defer qback.deinit();
+    try testing.expectEqual(mol_mod.QueryBondKind.order, qback.bonds.items[0].query);
+    try testing.expectEqual(mol_mod.QueryBondKind.other, qback.bonds.items[1].query);
+    try testing.expectEqualSlices(Bond, qmol.bonds.items, qback.bonds.items);
+    // Corrupt the first bond's 2-bit query field to invalid value 3.
+    const qbad = try testing.allocator.dupe(u8, qbytes);
+    defer testing.allocator.free(qbad);
+    const bond0_bits_pos = header_len + 3 * atom_len + 4;
+    var bad_bits: BondBits = @bitCast(std.mem.readInt(u16, qbad[bond0_bits_pos..][0..2], .little));
+    bad_bits.query = 3;
+    std.mem.writeInt(u16, qbad[bond0_bits_pos..][0..2], @bitCast(bad_bits), .little);
+    try testing.expectError(error.Corrupt, read(testing.allocator, qbad));
+
+    // Wavy bonds (`Bond.wavy`) round trip, preserving unknown centres in 3D.
+    var wavy = try root.parseSmiles(testing.allocator, "C[C@H](O)F |(1.5,0,0;0,0,0;-0.5,1.4,0;-0.5,-0.7,1.2),w:1.0|", .{});
+    defer wavy.deinit();
+    const wbytes = try write(testing.allocator, &wavy);
+    defer testing.allocator.free(wbytes);
+    var wback = try read(testing.allocator, wbytes);
+    defer wback.deinit();
+    try testing.expectEqualSlices(Bond, wavy.bonds.items, wback.bonds.items);
+    const wexp = try root.writeSmiles(testing.allocator, &wavy, .{ .cx = true });
+    defer testing.allocator.free(wexp);
+    const wgot = try root.writeSmiles(testing.allocator, &wback, .{ .cx = true });
+    defer testing.allocator.free(wgot);
+    try testing.expectEqualStrings(wexp, wgot);
 }
 
 test "damaged input is rejected, not trusted" {

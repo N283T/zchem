@@ -43,7 +43,8 @@
 //! as a whole and a number out of range is skipped, as RDKit's non-strict
 //! reader does.
 //!
-//! Writing (`appendBlock`) produces coordinates, radicals, stereo groups
+//! Writing (`appendBlock`) produces coordinates, atom labels, radicals,
+//! wavy bonds (`w:`), atropisomer wedges (`wD:`, `wU:`), stereo groups
 //! and, given `WriteFields.features`, link nodes (`LN:`), position
 //! variation (`m:`) and repeat units (`Sg:n`), for atoms numbered in
 //! output order. Group numbers are assigned afresh, per kind in the order
@@ -583,6 +584,9 @@ fn commit(mol: *Mol, fields: *Fields) Allocator.Error!Applied {
                 reverse(b);
             }
             wedges[w.bond] = w.wedge;
+            if (w.wedge == .either and b.order != .double and b.order != .triple and b.order != .quadruple) {
+                b.wavy.begin = true;
+            }
         }
     }
     return out;
@@ -595,7 +599,8 @@ fn hasWavy(fields: *const Fields) bool {
     return false;
 }
 
-/// Swaps the ends of a bond, keeping the meaning of its direction mark.
+/// Swaps the ends of a bond, keeping the meaning of its direction and wavy
+/// marks.
 fn reverse(b: *mol_mod.Bond) void {
     std.mem.swap(AtomIdx, &b.begin, &b.end);
     b.dir = switch (b.dir) {
@@ -603,6 +608,7 @@ fn reverse(b: *mol_mod.Bond) void {
         .up => .down,
         .down => .up,
     };
+    b.wavy = b.wavy.swapped();
 }
 
 /// Applies wavy bonds after stereo perception from the drawing: the atom a
@@ -610,8 +616,11 @@ fn reverse(b: *mol_mod.Bond) void {
 /// its atoms have no geometry.
 pub fn applyWavyBonds(mol: *Mol, wedges: []const Wedge) void {
     for (mol.bonds.items, wedges) |b, w| {
-        if (w != .either) continue;
-        if (b.order == .single) mol.atoms.items[b.begin].chiral_tag = .none;
+        if (w != .either and !b.wavy.any()) continue;
+        if (b.order == .single) {
+            if (w == .either or b.wavy.begin) mol.atoms.items[b.begin].chiral_tag = .none;
+            if (b.wavy.end) mol.atoms.items[b.end].chiral_tag = .none;
+        }
         for ([_]AtomIdx{ b.begin, b.end }) |end| {
             for (mol.bondsOf(end)) |obi| {
                 const ob = &mol.bonds.items[obi];
@@ -707,6 +716,8 @@ pub const WriteFields = struct {
     /// coordinates when there are any, else by RDKit's convention for a
     /// molecule without them.
     atropisomers: bool = true,
+    /// Wavy bonds (`w:`) kept from the input (`Bond.wavy`).
+    wavy_bonds: bool = true,
     /// Link nodes (`LN:`), position variation (`m:`) and repeat units
     /// (`Sg:n`) to write, for the atoms and bonds of the molecule written.
     features: ?*const molfile.Features = null,
@@ -899,6 +910,10 @@ pub fn appendBlock(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mo
         }
     }
 
+    if (fields.wavy_bonds and hasWavyMarks(mol)) {
+        try appendWavyBonds(allocator, &block, mol, order, bond_order);
+    }
+
     if (fields.atropisomers and atrop.hasAny(mol)) {
         try appendAtropWedges(allocator, &block, mol, order, bond_order, fields.coords and mol.coords != null);
     }
@@ -917,6 +932,49 @@ pub fn appendBlock(allocator: Allocator, out: *std.ArrayList(u8), mol: *const Mo
     try out.append(allocator, '|');
 }
 
+fn hasWavyMarks(mol: *const Mol) bool {
+    for (mol.bonds.items) |b| {
+        if (b.wavy.any()) return true;
+    }
+    return false;
+}
+
+/// `w:` entries for bonds marked wavy (`Bond.wavy`), numbered in written
+/// atom and bond order (`atom.bond`).
+fn appendWavyBonds(allocator: Allocator, block: *std.ArrayList(u8), mol: *const Mol, order: []const OutAtom, bond_order: []const OutBond) Allocator.Error!void {
+    const pos = try allocator.alloc(u32, mol.numAtoms());
+    defer allocator.free(pos);
+    @memset(pos, std.math.maxInt(u32));
+    for (order, 0..) |oa, i| {
+        if (!oa.hydrogen) pos[oa.atom] = @intCast(i);
+    }
+    var first = true;
+    for (bond_order, 0..) |ob, i| {
+        if (ob.hydrogen) continue;
+        const b = mol.bonds.items[ob.bond];
+        if (!b.wavy.any()) continue;
+        var ends: [2]u32 = undefined;
+        var n_ends: usize = 0;
+        if (b.wavy.begin and pos[b.begin] != std.math.maxInt(u32)) {
+            ends[n_ends] = pos[b.begin];
+            n_ends += 1;
+        }
+        if (b.wavy.end and pos[b.end] != std.math.maxInt(u32)) {
+            ends[n_ends] = pos[b.end];
+            n_ends += 1;
+        }
+        if (n_ends == 2 and ends[0] > ends[1]) std.mem.swap(u32, &ends[0], &ends[1]);
+        for (ends[0..n_ends]) |atom_pos| {
+            if (first) {
+                if (block.items.len != 0) try block.append(allocator, ',');
+                try block.appendSlice(allocator, "w:");
+                first = false;
+            } else try block.append(allocator, ',');
+            try block.print(allocator, "{d}.{d}", .{ atom_pos, i });
+        }
+    }
+}
+
 /// `wD:` and `wU:` fields for the atropisomer marks, as RDKit writes them
 /// (`atom.bond`, hashes first). With coordinates the wedges are chosen for
 /// the drawing or geometry written (`coord_stereo.wedgesFromAtropisomers`);
@@ -932,7 +990,7 @@ fn appendAtropWedges(allocator: Allocator, block: *std.ArrayList(u8), mol: *cons
     }
     const wedges = try allocator.alloc(Wedge, mol.numBonds());
     defer allocator.free(wedges);
-    @memset(wedges, .none);
+    for (mol.bonds.items, wedges) |b, *w| w.* = if (b.wavy.any()) .either else .none;
     const reversed = try allocator.alloc(bool, mol.numBonds());
     defer allocator.free(reversed);
     @memset(reversed, false);
@@ -1275,15 +1333,158 @@ test "radicals, coordinate and zero-order bonds" {
     try testing.expectEqual(mol_mod.BondOrder.zero, z.bonds.items[0].order);
 }
 
-test "wedges set chirality in a drawing; wavy bonds clear it" {
+test "wedges set chirality in a drawing; wavy bonds clear it and round trip" {
     // RDKit reads both of these as C[C@@H](O)F, the wedge overriding the
     // mark in the SMILES.
     try expectCx("C[C@@H](O)F |(0,0,;1,0,;2,1,;1,-1,)|", "C[C@H](O)F |(0,0,;1,0,;2,1,;1,-1,),wU:1.0|");
     try expectCx("C[C@H](O)F |(0,0,;1,0,;2,1,;1,-1,)|", "C[C@H](O)F |(0,0,;1,0,;2,1,;1,-1,),wD:1.0|");
-    try expectCx("CC(O)F", "C[C@H](O)F |w:1.0|");
-    try expectCx("CC=CC", "C/C=C/C |w:0.0|");
+    try expectCx("CC(O)F |w:1.0|", "C[C@H](O)F |w:1.0|");
+    try expectCx("CC=CC |w:0.0|", "C/C=C/C |w:0.0|");
     // Without coordinates a wedge says nothing.
     try expectCx("C[C@H](O)F", "C[C@H](O)F |wD:1.0|");
+    // Non-isomeric CXSMILES omits wavy bonds.
+    {
+        var m = try parseCx("C[C@H](O)F |w:1.0|");
+        defer m.deinit();
+        const plain = try root.writeSmiles(testing.allocator, &m, .{ .cx = true, .isomeric = false });
+        defer testing.allocator.free(plain);
+        try testing.expectEqualStrings("CC(O)F", plain);
+    }
+}
+
+test "wavy bonds keep unknown centres unspecified on round trip with 2D and 3D coordinates" {
+    // 3D tetrahedron around atom 1: without w:, the geometry decides a
+    // definite configuration; with w:, reading the written CXSMILES back
+    // keeps atom 1 unspecified regardless of input atom order.
+    const coords3d = "(1.5,0,0;0,0,0;-0.5,1.4,0;-0.5,-0.7,1.2)";
+    var definite = try parseCx("CC(O)F |" ++ coords3d ++ "|");
+    defer definite.deinit();
+    try testing.expect(definite.atoms.items[1].chiral_tag != .none);
+
+    var wavy3d = try parseCx("C[C@H](O)F |" ++ coords3d ++ ",w:1.0|");
+    defer wavy3d.deinit();
+    try testing.expectEqual(mol_mod.ChiralTag.none, wavy3d.atoms.items[1].chiral_tag);
+    const out3d = try root.writeSmiles(testing.allocator, &wavy3d, .{ .cx = true });
+    defer testing.allocator.free(out3d);
+    try testing.expectEqualStrings("CC(O)F |(1.5,0,;0,0,;-0.5,1.4,;-0.5,-0.7,1.2),w:1.0|", out3d);
+
+    var back3d = try parseCx(out3d);
+    defer back3d.deinit();
+    try testing.expectEqual(mol_mod.ChiralTag.none, back3d.atoms.items[1].chiral_tag);
+    const out3d_again = try root.writeSmiles(testing.allocator, &back3d, .{ .cx = true });
+    defer testing.allocator.free(out3d_again);
+    try testing.expectEqualStrings(out3d, out3d_again);
+
+    // 2D drawing with both a wedge and a wavy bond at the centre.
+    var wavy2d = try parseCx("C[C@H](O)F |(0,0,;1,0,;2,1,;1,-1,),wU:1.1,w:1.0|");
+    defer wavy2d.deinit();
+    try testing.expectEqual(mol_mod.ChiralTag.none, wavy2d.atoms.items[1].chiral_tag);
+    const out2d = try root.writeSmiles(testing.allocator, &wavy2d, .{ .cx = true });
+    defer testing.allocator.free(out2d);
+    try testing.expectEqualStrings("CC(O)F |(0,0,;1,0,;2,1,;1,-1,),w:1.0|", out2d);
+    var back2d = try parseCx(out2d);
+    defer back2d.deinit();
+    try testing.expectEqual(mol_mod.ChiralTag.none, back2d.atoms.items[1].chiral_tag);
+
+    // Wavy bond on a removed explicit hydrogen in 3D transfers to another
+    // single bond at the centre so it stays unspecified on read-back.
+    var wavy_h = try parseCx("[H]C(C)(O)F |(0,0,1.2;0,0,0;1.5,0,0;-0.5,1.4,0;-0.5,-0.7,0),w:1.0|");
+    defer wavy_h.deinit();
+    try testing.expectEqual(@as(u32, 4), wavy_h.numAtoms());
+    try testing.expectEqual(mol_mod.ChiralTag.none, wavy_h.atoms.items[0].chiral_tag);
+    const out_h = try root.writeSmiles(testing.allocator, &wavy_h, .{ .cx = true });
+    defer testing.allocator.free(out_h);
+    var back_h = try parseCx(out_h);
+    defer back_h.deinit();
+    for (back_h.atoms.items) |a| try testing.expectEqual(mol_mod.ChiralTag.none, a.chiral_tag);
+
+    // Shuffled atom order, ring-closure wavy bond, both ends wavy, and
+    // wavy alongside an atropisomer wedge all round trip cleanly.
+    const inputs = [_][]const u8{
+        "CC(O)F |(1.5,0,0;0,0,0;-0.5,1.4,0;-0.5,-0.7,1.2),w:1.0|",
+        "CC1CCC1CC |w:1.4|",
+        "C[C@H](O)[C@H](F)Cl |w:1.0,&1:3|",
+        "C[C@H](O)[C@H](F)Cl |w:1.2,3.2|",
+        "Cc1cccc(F)c1-c1c(Cl)cccc1O |wU:7.6,w:0.0|",
+    };
+    for (inputs) |input| {
+        var m = try parseCx(input);
+        defer m.deinit();
+        const ref = try root.writeSmiles(testing.allocator, &m, .{ .cx = true });
+        defer testing.allocator.free(ref);
+        for (0..8) |seed| {
+            const shuf = try root.writeSmiles(testing.allocator, &m, .{ .cx = true, .shuffle_seed = seed });
+            defer testing.allocator.free(shuf);
+            var again = try parseCx(shuf);
+            defer again.deinit();
+            const got = try root.writeSmiles(testing.allocator, &again, .{ .cx = true });
+            defer testing.allocator.free(got);
+            testing.expectEqualStrings(ref, got) catch |err| {
+                std.debug.print("input: {s}\nshuf:  {s}\n", .{ input, shuf });
+                return err;
+            };
+        }
+    }
+}
+
+test "wavy mark transferred from a removed hydrogen is independent of atom order" {
+    // All heavy neighbours are degree-2 aliphatic carbons (ethyl, propyl,
+    // butyl), tying on atomic number and degree; every branch ordering must
+    // transfer the wavy mark to the same canonical bond.
+    const h = "0,0,1.2";
+    const c = "0,0,0";
+    const et = "1.5,0,0;3.0,0,0";
+    const pr = "-0.5,1.4,0;-0.5,2.8,0;-0.5,4.2,0";
+    const bu = "-0.5,-0.7,0;-0.5,-2.1,0;-0.5,-3.5,0;-0.5,-4.9,0";
+    const perms_3d = [_][]const u8{
+        "[H]C(CC)(CCC)(CCCC) |(" ++ h ++ ";" ++ c ++ ";" ++ et ++ ";" ++ pr ++ ";" ++ bu ++ "),w:1.0|",
+        "[H]C(CC)(CCCC)(CCC) |(" ++ h ++ ";" ++ c ++ ";" ++ et ++ ";" ++ bu ++ ";" ++ pr ++ "),w:1.0|",
+        "[H]C(CCC)(CC)(CCCC) |(" ++ h ++ ";" ++ c ++ ";" ++ pr ++ ";" ++ et ++ ";" ++ bu ++ "),w:1.0|",
+        "[H]C(CCC)(CCCC)(CC) |(" ++ h ++ ";" ++ c ++ ";" ++ pr ++ ";" ++ bu ++ ";" ++ et ++ "),w:1.0|",
+        "[H]C(CCCC)(CC)(CCC) |(" ++ h ++ ";" ++ c ++ ";" ++ bu ++ ";" ++ et ++ ";" ++ pr ++ "),w:1.0|",
+        "[H]C(CCCC)(CCC)(CC) |(" ++ h ++ ";" ++ c ++ ";" ++ bu ++ ";" ++ pr ++ ";" ++ et ++ "),w:1.0|",
+    };
+    var ref_mol = try parseCx(perms_3d[0]);
+    defer ref_mol.deinit();
+    const ref_3d = try root.writeSmiles(testing.allocator, &ref_mol, .{ .cx = true });
+    defer testing.allocator.free(ref_3d);
+    for (perms_3d[1..]) |input| {
+        var m = try parseCx(input);
+        defer m.deinit();
+        const got = try root.writeSmiles(testing.allocator, &m, .{ .cx = true });
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(ref_3d, got);
+        var back = try parseCx(got);
+        defer back.deinit();
+        for (back.atoms.items) |a| try testing.expectEqual(mol_mod.ChiralTag.none, a.chiral_tag);
+    }
+
+    // Without coordinates too, and with automorphic neighbours.
+    const no_coord_groups = [_][3][]const u8{
+        .{
+            "[H]C(CC)(CCC)(CCCC) |w:1.0|",
+            "[H]C(CCCC)(CC)(CCC) |w:1.0|",
+            "[H]C(CCC)(CCCC)(CC) |w:1.0|",
+        },
+        .{
+            "[H]C(CC)(CC)(CCC) |w:1.0|",
+            "[H]C(CC)(CCC)(CC) |w:1.0|",
+            "[H]C(CCC)(CC)(CC) |w:1.0|",
+        },
+    };
+    for (no_coord_groups) |group| {
+        var m0 = try parseCx(group[0]);
+        defer m0.deinit();
+        const want = try root.writeSmiles(testing.allocator, &m0, .{ .cx = true });
+        defer testing.allocator.free(want);
+        for (group[1..]) |input| {
+            var m = try parseCx(input);
+            defer m.deinit();
+            const got = try root.writeSmiles(testing.allocator, &m, .{ .cx = true });
+            defer testing.allocator.free(got);
+            try testing.expectEqualStrings(want, got);
+        }
+    }
 }
 
 test "3D coordinates decide chirality" {

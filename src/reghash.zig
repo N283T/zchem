@@ -146,6 +146,7 @@ fn removeStereochemistry(mol: *Mol) void {
         b.stereo = .none;
         b.dir = .none;
         b.atrop = .none;
+        b.wavy = .{};
     }
     mol.clearStereoGroups();
 }

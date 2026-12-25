@@ -207,6 +207,29 @@ pub const QueryBondKind = enum(u2) {
     other,
 };
 
+/// Wavy ("either") bond mark, naming which end(s) of the bond it starts at
+/// (CXSMILES `w:a.b`, Molfile CFG=2 / bond stereo 4 on a single bond). Kept
+/// on the bond so CXSMILES can write `w:` back and keep a centre unspecified
+/// even when 2D or 3D coordinates are written alongside it.
+pub const BondWavy = packed struct(u2) {
+    begin: bool = false,
+    end: bool = false,
+
+    pub const none: BondWavy = .{};
+
+    pub fn any(self: BondWavy) bool {
+        return self.begin or self.end;
+    }
+
+    pub fn at(self: BondWavy, bond: Bond, atom: AtomIdx) bool {
+        return (self.begin and bond.begin == atom) or (self.end and bond.end == atom);
+    }
+
+    pub fn swapped(self: BondWavy) BondWavy {
+        return .{ .begin = self.end, .end = self.begin };
+    }
+};
+
 pub const Bond = struct {
     begin: AtomIdx,
     end: AtomIdx,
@@ -222,6 +245,8 @@ pub const Bond = struct {
     /// Set on a zero-order bond of a query molecule that stands for a
     /// Molfile query bond (`molfile_query`); none everywhere else.
     query: QueryBondKind = .none,
+    /// Wavy ("either") bond mark kept from input (CXSMILES `w:` / Molfile).
+    wavy: BondWavy = .{},
 
     pub fn other(self: Bond, atom: AtomIdx) AtomIdx {
         std.debug.assert(atom == self.begin or atom == self.end);
