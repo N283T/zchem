@@ -994,6 +994,7 @@ pub const commands = [_]Entry{
         \\
         ,
     },
+    .{ .name = "mmp-index", .group = .fragmentation, .synopsis = "zchem mmp-index rules|pairs [options] [FILE]", .summary = "Matched molecular pair indexing and property delta statistics (mmpdb)" },
     .{
         .name = "replace",
         .group = .fragmentation,

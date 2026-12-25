@@ -187,6 +187,8 @@ pub const rdkit_descriptors = @import("descriptor_list.zig");
 pub const rgroup = @import("rgroup.zig");
 pub const rgroup_decomp = @import("rgroup_decomp.zig");
 pub const mmpa = @import("mmpa.zig");
+/// Matched molecular pair indexing and property delta statistics (mmpdb manner).
+pub const mmp_index = @import("mmp_index.zig");
 pub const resonance = @import("resonance.zig");
 pub const molhash = @import("molhash.zig");
 pub const reghash = @import("reghash.zig");
