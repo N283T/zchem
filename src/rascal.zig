@@ -1180,7 +1180,7 @@ const Search = struct {
                         var next = try self.cloneSet(part);
                         errdefer next.deinit(self.gpa);
                         try clique.append(self.gpa, next.popLastVertex());
-                        if (clique.items.len == 1 and st.can_do_equivs and
+                        if (clique.items.len == 1 and st.can_do_equivs and !self.all_best and
                             try equivalentRootAlreadyDone(self.gpa, st, clique.items[0], &root_classes))
                         {
                             _ = clique.pop();
@@ -1331,6 +1331,7 @@ fn findEquivalentBonds(arena: Allocator, mol: *Mol) Allocator.Error![]i32 {
     var next_class: i32 = 0;
     for (mol.bonds.items, 0..) |b1, i| for (mol.bonds.items, 0..) |b2, j| {
         if (i == j) continue;
+        if (b1.order != b2.order or b1.is_aromatic != b2.is_aromatic) continue;
         const same = (ranks[b1.begin] == ranks[b2.begin] and ranks[b1.end] == ranks[b2.end]) or
             (ranks[b1.begin] == ranks[b2.end] and ranks[b1.end] == ranks[b2.begin]);
         if (!same) continue;
@@ -1365,7 +1366,7 @@ fn checkEquivalentsAllowed(gpa: Allocator, mol: *Mol) Allocator.Error!bool {
 fn equivalentRootAlreadyDone(gpa: Allocator, st: *const Starter, root_vtx: u32, seen: *std.AutoHashMapUnmanaged([2]i32, void)) Allocator.Error!bool {
     const p = st.product.?.pairs[root_vtx];
     const classes: [2]i32 = .{ st.equiv1[p[0]], st.equiv2[p[1]] };
-    if (classes[0] == -1) return false;
+    if (classes[0] == -1 or classes[1] == -1) return false;
     const gop = try seen.getOrPut(gpa, classes);
     return gop.found_existing;
 }
@@ -2340,11 +2341,31 @@ test "equivalent bond pruning finds MCESs of the same size" {
         .{ "c1ccccc1c1ccccc1", "c1ccccc1c1ccccc1C" },
         .{ "c1ccccc1CCCCc1ccncc1", "c1ccccc1COCc1ccncc1" },
         .{ "CC", "CCC" },
+        // Symmetric smaller molecule (28 equiv bonds) vs asymmetric larger
+        // molecule (45 unique bonds): unique bonds in s2 must not collide on -1.
+        .{
+            "CC(=CCCC(=CCC/C(=C/CC/C(=C/CCC(=CCC/C(=C/CCC(=CCCC(=CCc1ccccc1O)C)C)/C)C)/C)/C)C)C",
+            "CC(=CCC/C(=C/CC/C(=C/CC/C=C(/CC/C=C(/CCC=C(C)C)\\C)\\C)/C)/C)C",
+        },
+        // Alternating single/double bonds on identical atom ranks (cyclobutadiene).
+        .{ "C1=CC=C1", "C1=CC=C1C" },
     };
     for (pairs) |p| {
         const plain = try mcesCount(p[0], p[1], .{ .similarity_threshold = 0.3 });
         const pruned = try mcesCount(p[0], p[1], .{ .similarity_threshold = 0.3, .do_equiv_bond_pruning = true });
         try testing.expectEqual(plain.bonds, pruned.bonds);
+        const pruned_canon = try mcesCount(p[0], p[1], .{
+            .similarity_threshold = 0.3,
+            .do_equiv_bond_pruning = true,
+            .canonical_order = true,
+        });
+        const pruned_canon_swapped = try mcesCount(p[1], p[0], .{
+            .similarity_threshold = 0.3,
+            .do_equiv_bond_pruning = true,
+            .canonical_order = true,
+        });
+        try testing.expectEqual(plain.bonds, pruned_canon.bonds);
+        try testing.expectEqual(pruned_canon.bonds, pruned_canon_swapped.bonds);
     }
 }
 
