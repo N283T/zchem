@@ -683,5 +683,39 @@ test "topological indices agree with RDKit" {
         try testing.expectApproxEqAbs(ref.kappa2, try kappa2(a, &m), 1e-9);
         try testing.expectApproxEqAbs(ref.kappa3, try kappa3(a, &m), 1e-9);
         try testing.expectApproxEqAbs(ref.alpha, try hallKierAlpha(a, &m), 1e-9);
+        const jb = try balabanJAndBertzCT(a, &m);
+        try testing.expectEqual(try balabanJ(a, &m), jb.balaban_j);
+        try testing.expectEqual(try bertzCT(a, &m), jb.bertz_ct);
+    }
+}
+
+test "appendFixed4Comma matches std.fmt byte for byte" {
+    const cases = [_]f64{
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        42.0,
+        -999999.0,
+        1e8,
+        -1e8,
+        9_007_199_254_740_992.0,
+        1e20,
+        0.6666666666666666,
+        -12.34567,
+        std.math.nan(f64),
+        std.math.inf(f64),
+        -std.math.inf(f64),
+    };
+    var fast: std.ArrayList(u8) = .empty;
+    defer fast.deinit(testing.allocator);
+    var ref: std.ArrayList(u8) = .empty;
+    defer ref.deinit(testing.allocator);
+    for (cases) |x| {
+        fast.clearRetainingCapacity();
+        ref.clearRetainingCapacity();
+        try appendFixed4Comma(testing.allocator, &fast, x);
+        try ref.print(testing.allocator, "{d:.4},", .{x});
+        try testing.expectEqualStrings(ref.items, fast.items);
     }
 }

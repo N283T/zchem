@@ -119,6 +119,9 @@ pub const Target = struct {
     hybridization: ?[]i8 = null,
     /// The ring fields above and the ring entries of `props` are filled in.
     rings_ready: bool = false,
+    /// Reusable scratch arena for `run` so repeated queries against one
+    /// target do not allocate and free an arena per pattern.
+    scratch: std.heap.ArenaAllocator,
 
     /// Ring counts (`R<n>`, `@{n}`) and ring sizes (`r<n>`, `k<n>`) refer to
     /// zchem's relevant cycles. That is the set RDKit's symmetrized SSSR
@@ -189,6 +192,7 @@ pub const Target = struct {
             .ring_offsets = &.{},
             .ring_sizes = &.{},
             .elements = elements,
+            .scratch = std.heap.ArenaAllocator.init(allocator),
         };
     }
 
@@ -264,6 +268,7 @@ pub const Target = struct {
     }
 
     pub fn deinit(self: *Target) void {
+        self.scratch.deinit();
         self.allocator.free(self.props);
         self.allocator.free(self.ring_offsets);
         self.allocator.free(self.ring_sizes);
@@ -369,28 +374,46 @@ pub const Target = struct {
 
     fn run(self: *Target, query: *const Query, options: Options, sink: *Sink) Allocator.Error!void {
         const n_query = query.numAtoms();
-        if (n_query == 0 or n_query > self.mol.numAtoms() or options.max_matches == 0) return;
+        const n_target = self.mol.numAtoms();
+        if (n_query == 0 or n_query > n_target or options.max_matches == 0) return;
         if (!query.element_screen.passes(self.elements)) return;
         if (query.uses_hybridization) try self.ensureHybridization();
         if (query.uses_rings) try self.ensureRings();
 
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        const scratch = arena.allocator();
+        if (n_target <= 256 and n_query <= 64 and query.recursive.len == 0 and !options.uniquify) {
+            var map_buf: [64]AtomIdx = undefined;
+            var used_buf: [256]bool = undefined;
+            @memset(used_buf[0..n_target], false);
+            var matcher: Matcher = .{
+                .scratch = self.allocator,
+                .target = self,
+                .query = query,
+                .use_chirality = options.use_chirality,
+                .recursive_results = &.{},
+                .recursive_state = &.{},
+                .interrupt = options.interrupt,
+            };
+            var state: SearchState = .{ .map = map_buf[0..n_query], .used = used_buf[0..n_target] };
+            _ = try matcher.search(&query.pattern, &state, null, sink);
+            return;
+        }
+
+        _ = self.scratch.reset(.{ .retain_with_limit = 1 << 16 });
+        const scratch = self.scratch.allocator();
         sink.scratch = scratch;
-        sink.sorted = try scratch.alloc(AtomIdx, n_query);
+        if (options.uniquify) sink.sorted = try scratch.alloc(AtomIdx, n_query);
         var matcher: Matcher = .{
             .scratch = scratch,
             .target = self,
             .query = query,
             .use_chirality = options.use_chirality,
-            .recursive_results = try scratch.alloc(?[]Tristate, query.recursive.len),
-            .recursive_state = try scratch.alloc(?SearchState, query.recursive.len),
+            .recursive_results = if (query.recursive.len > 0) try scratch.alloc(?[]Tristate, query.recursive.len) else &.{},
+            .recursive_state = if (query.recursive.len > 0) try scratch.alloc(?SearchState, query.recursive.len) else &.{},
             .interrupt = options.interrupt,
         };
         @memset(matcher.recursive_results, null);
         @memset(matcher.recursive_state, null);
-        var state = try SearchState.init(scratch, &query.pattern, self.mol.numAtoms());
+        var state = try SearchState.init(scratch, &query.pattern, n_target);
         _ = try matcher.search(&query.pattern, &state, null, sink);
     }
 };
