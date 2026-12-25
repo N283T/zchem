@@ -134,6 +134,7 @@ fn dispatch(init: std.process.Init, stdout: *Io.Writer, stderr: *Io.Writer) !u8 
     if (std.mem.eql(u8, name, "molzip")) return @import("cli_build.zig").molzip(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "enumerate")) return @import("cli_build.zig").enumerate(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "mmp-index")) return @import("cli_mmp_index.zig").run(init, args[2..], stdout, stderr);
+    if (std.mem.eql(u8, name, "frag-replace")) return @import("cli_frag_replace.zig").run(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rascal")) return @import("cli_rascal.zig").rascalCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "rascal-cluster")) return @import("cli_rascal.zig").rascalClusterCommand(init, args[2..], stdout, stderr);
     if (std.mem.eql(u8, name, "fraggle")) return @import("cli_rascal.zig").fraggleCommand(init, args[2..], stdout, stderr);
@@ -6012,6 +6013,7 @@ test {
     _ = @import("cli_encodings.zig");
     _ = @import("cli_featurize.zig");
     _ = @import("cli_fp3d.zig");
+    _ = @import("cli_frag_replace.zig");
     _ = @import("cli_gaussian_shape.zig");
     _ = @import("cli_graph.zig");
     _ = @import("cli_help.zig");

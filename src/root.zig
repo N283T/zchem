@@ -189,6 +189,8 @@ pub const rgroup_decomp = @import("rgroup_decomp.zig");
 pub const mmpa = @import("mmpa.zig");
 /// Matched molecular pair indexing and property delta statistics (mmpdb manner).
 pub const mmp_index = @import("mmp_index.zig");
+/// Context-keyed fragment replacement (CReM manner: build, mutate, grow, link).
+pub const frag_replace = @import("frag_replace.zig");
 pub const resonance = @import("resonance.zig");
 pub const molhash = @import("molhash.zig");
 pub const reghash = @import("reghash.zig");
