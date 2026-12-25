@@ -91,24 +91,26 @@ pub const CanonicalOptions = struct {
 /// New map numbers for the atoms of both sides: 1, 2, ... for the mapped
 /// reactant atoms whose number a product atom has too, in the order of a
 /// canonical ranking of the whole reaction (all molecules in one graph, a
-/// product atom joined to its reactant atom by an extra bond, the side
-/// told apart by an isotope offset). The ranking does not depend on how the
-/// input orders or numbers anything, and where the reaction is symmetric
-/// any choice gives the same text. 0 for atoms that lose their number.
+/// product atom linked to its reactant atom via `canon.Options.links` so
+/// degrees, rings and stereocentres stay intact, and the two sides told
+/// apart by `atom_map` rather than an isotope shift). The ranking does not
+/// depend on how the input orders or numbers anything, and where the
+/// reaction is symmetric any choice gives the same text. 0 for atoms that
+/// lose their number.
 fn canonicalMaps(arena: Allocator, parsed: Parsed) Allocator.Error![2][][]u32 {
     var combined = Mol.init(arena);
     const sides = [_][]Mol{ parsed.reactants, parsed.products };
     var offsets: [2][]AtomIdx = undefined;
-    // Isotopes are shifted so that the two sides never share a class.
-    const side_shift = [_]u16{ 0, 8192 };
-    for (sides, &offsets, side_shift) |side, *offs, shift| {
+    // `atom_map` (1 for reactants, 2 for products) separates the two sides
+    // cleanly in `canon`'s initial invariants without touching real isotopes.
+    const side_tag = [_]u32{ 1, 2 };
+    for (sides, &offsets, side_tag) |side, *offs, tag| {
         offs.* = try arena.alloc(AtomIdx, side.len);
         for (side, offs.*) |m, *off| {
             off.* = combined.numAtoms();
             for (m.atoms.items) |a| {
                 var copy = a;
-                copy.atom_map = 0;
-                copy.isotope = a.isotope +| shift;
+                copy.atom_map = tag;
                 _ = try combined.addAtom(copy);
             }
             for (m.bonds.items) |bond| {
@@ -129,29 +131,29 @@ fn canonicalMaps(arena: Allocator, parsed: Parsed) Allocator.Error![2][][]u32 {
             if (!gop.found_existing) gop.value_ptr.* = off + @as(AtomIdx, @intCast(i));
         };
     }
-    var linked: std.ArrayList(AtomIdx) = .empty;
+    const links = try arena.alloc(AtomIdx, combined.numAtoms());
+    @memset(links, std.math.maxInt(AtomIdx));
+    const LinkedPair = struct { atom: AtomIdx, map: u32 };
+    var linked: std.ArrayList(LinkedPair) = .empty;
     var it = first[0].iterator();
     while (it.next()) |e| {
         const p = first[1].get(e.key_ptr.*) orelse continue;
-        _ = try combined.addBond(e.value_ptr.*, p, .zero);
-        try linked.append(arena, e.value_ptr.*);
+        const r = e.value_ptr.*;
+        links[r] = p;
+        links[p] = r;
+        try linked.append(arena, .{ .atom = r, .map = e.key_ptr.* });
     }
     const info = try combined.ringInfo();
-    const rank = try canon.rankAtoms(arena, &combined, info, .{});
+    const rank = try canon.rankAtoms(arena, &combined, info, .{ .links = links });
     const by_rank = struct {
-        fn lt(r: []const u32, x: AtomIdx, y: AtomIdx) bool {
-            return r[x] < r[y];
+        fn lt(r: []const u32, x: LinkedPair, y: LinkedPair) bool {
+            return r[x.atom] < r[y.atom];
         }
     }.lt;
-    std.mem.sort(AtomIdx, linked.items, rank, by_rank);
+    std.mem.sort(LinkedPair, linked.items, rank, by_rank);
     var renumber: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-    for (linked.items, 1..) |atom, k| {
-        var found: ?u32 = null;
-        var f = first[0].iterator();
-        while (f.next()) |e| {
-            if (e.value_ptr.* == atom) found = e.key_ptr.*;
-        }
-        try renumber.put(arena, found.?, @intCast(k));
+    for (linked.items, 1..) |pair, k| {
+        try renumber.put(arena, pair.map, @intCast(k));
     }
     var out: [2][][]u32 = undefined;
     for (sides, &out) |side, *o| {
@@ -333,4 +335,36 @@ test "reaction balance" {
     b = balance(try parse(arena, "N.[Cu+2]>>N->[Cu+2]", .opensmiles));
     try testing.expect(b.balanced());
     try testing.expectError(error.NotAReaction, parse(arena, "C>>C>C", .opensmiles));
+}
+
+test "canonical reaction SMILES preserves mapped chiral centres and high isotopes" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // 4-coordinate chiral centres mapped directly: enantiomers must stay
+    // distinguishable regardless of input molecule order or map numbers.
+    const e1 = try canonText(arena, "[C@:1](C)(F)(Cl)Br.[C@@:2](C)(F)(Cl)Br>>[C@:1](C)(F)(Cl)O.[C@@:2](C)(F)(Cl)O", .{});
+    const e2 = try canonText(arena, "[C@@:9](C)(F)(Cl)Br.[C@:4](C)(F)(Cl)Br>>[C@@:9](C)(F)(Cl)O.[C@:4](C)(F)(Cl)O", .{});
+    try testing.expectEqualStrings(e1, e2);
+
+    // 3-coordinate chiral centres with an implicit hydrogen too.
+    const h1 = try canonText(arena, "[C@H:1](F)(Cl)Br.[C@@H:2](F)(Cl)Br>>[C@H:1](F)(Cl)O.[C@@H:2](F)(Cl)O", .{});
+    const h2 = try canonText(arena, "[C@@H:7](F)(Cl)Br.[C@H:3](F)(Cl)Br>>[C@@H:7](F)(Cl)O.[C@H:3](F)(Cl)O", .{});
+    try testing.expectEqualStrings(h1, h2);
+
+    // Dependent stereocentres in a symmetric ring (exhaustive stereo tie-breaking).
+    const r1 = try canonText(arena, "Cl[C@H:1]1[C@H:2](Cl)[C@@H:3](Cl)[C@@H:4]1Cl>>Cl[C@H:1]1[C@H:2](Cl)[C@@H:3](Cl)[C@@H:4]1Cl", .{});
+    const r2 = try canonText(arena, "Cl[C@@H:8]1[C@@H:7](Cl)[C@H:6](Cl)[C@H:5]1Cl>>Cl[C@@H:8]1[C@@H:7](Cl)[C@H:6](Cl)[C@H:5]1Cl", .{});
+    try testing.expectEqualStrings(r1, r2);
+
+    // Real isotope labels at 8192 and near u16 max must not collide across
+    // sides or saturate against each other.
+    const iso1 = try canonText(arena, "[8192CH3:1]O.[CH3:2]O>>[8192CH3:1]F.[CH3:2]F", .{});
+    const iso2 = try canonText(arena, "[CH3:5]O.[8192CH3:9]O>>[CH3:5]F.[8192CH3:9]F", .{});
+    try testing.expectEqualStrings(iso1, iso2);
+
+    const hi1 = try canonText(arena, "[60000CH3:1]O.[61000CH3:2]O>>[60000CH3:1]F.[61000CH3:2]F", .{});
+    const hi2 = try canonText(arena, "[61000CH3:8]O.[60000CH3:3]O>>[61000CH3:8]F.[60000CH3:3]F", .{});
+    try testing.expectEqualStrings(hi1, hi2);
 }

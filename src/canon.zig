@@ -71,6 +71,12 @@ pub const Options = struct {
     /// where it was written are equivalent. Used to decide which stereo
     /// marks are real; canonical output keeps the charges where they are.
     aromatic_charges: bool = false,
+    /// Optional symmetric 1-to-1 cross-links between atoms (`links[a]` is
+    /// the partner of `a`, or `std.math.maxInt(AtomIdx)` when unlinked).
+    /// Used by `reaction_canon` to couple mapped reactant and product atoms
+    /// during refinement and component grouping without adding real bonds
+    /// that would disturb degrees, rings or stereochemistry.
+    links: ?[]const AtomIdx = null,
 };
 
 /// What the first partition is made of. Atoms are ordered by these fields
@@ -245,6 +251,8 @@ const Ranker = struct {
     /// Per molecule atom: aromatic system charge key (`aromaticChargeKeys`),
     /// or null to use the atoms' own charges.
     charge_key: ?[]const u16 = null,
+    /// Optional symmetric 1-to-1 cross-links (`Options.links`).
+    links: ?[]const AtomIdx = null,
 
     /// Marked centres (positions in `atoms`) and marked double bonds.
     stereo_atoms: []u32 = &.{},
@@ -254,7 +262,7 @@ const Ranker = struct {
 
     u32_buf: []u32,
 
-    fn init(allocator: Allocator, mol: *const Mol, atoms: []const AtomIdx, local_of: []const u32, use_stereo: bool) Allocator.Error!Ranker {
+    fn init(allocator: Allocator, mol: *const Mol, atoms: []const AtomIdx, local_of: []const u32, use_stereo: bool, links: ?[]const AtomIdx) Allocator.Error!Ranker {
         const n = atoms.len;
         const u32_buf = try allocator.alloc(u32, n * 13 + 1);
         errdefer allocator.free(u32_buf);
@@ -283,11 +291,15 @@ const Ranker = struct {
             .key_start = u32_buf[12 * n ..],
             .keys = &.{},
             .flag = flag,
+            .links = links,
             .u32_buf = u32_buf,
         };
         @memset(self.label, 0);
         self.key_start[0] = 0;
-        for (atoms, 0..) |a, i| self.key_start[i + 1] = self.key_start[i] + mol.degree(a);
+        for (atoms, 0..) |a, i| {
+            const extra: u32 = if (links) |ls| @intFromBool(ls[a] != none) else 0;
+            self.key_start[i + 1] = self.key_start[i] + mol.degree(a) + extra;
+        }
         self.keys = try allocator.alloc(u64, self.key_start[n]);
         errdefer allocator.free(self.keys);
         if (use_stereo) try self.collectMarks();
@@ -406,8 +418,12 @@ const Ranker = struct {
         const a = self.atoms[atom];
         const bonds = self.mol.bonds.items;
         const ks = self.keysOf(atom);
-        for (self.mol.bondsOf(a), 0..) |bi, k| {
+        const bl = self.mol.bondsOf(a);
+        for (bl, 0..) |bi, k| {
             ks[k] = (@as(u64, self.of(bonds[bi].other(a))) << 8) | @backingInt(bonds[bi].order);
+        }
+        if (self.links) |ls| {
+            if (ls[a] != none) ks[bl.len] = (@as(u64, self.of(ls[a])) << 8) | 0xff;
         }
         if (ks.len <= 8) {
             std.sort.insertion(u64, ks, {}, std.sort.asc(u64));
@@ -604,6 +620,9 @@ const Ranker = struct {
                 for (self.pending.items) |p| {
                     const a = self.atoms[p];
                     for (self.mol.bondsOf(a)) |bi| self.touch(self.local_of[self.mol.neighbor(a, bi)]);
+                    if (self.links) |ls| {
+                        if (ls[a] != none) self.touch(self.local_of[ls[a]]);
+                    }
                 }
             }
             self.pending.clearRetainingCapacity();
@@ -738,6 +757,10 @@ const Ranker = struct {
                 const nbr = self.mol.neighbor(a, bi);
                 if (nbr < a) continue;
                 bonded +%= rankPairHash(self.of(a), self.of(nbr));
+            }
+            if (self.links) |ls| {
+                const p = ls[a];
+                if (p != none and p > a) bonded +%= rankPairHash(self.of(a), self.of(p)) ^ 0x517CC1B727220A95;
             }
         }
         std.mem.writeInt(u64, out[self.n..][0..cert_tail], bonded, .big);
@@ -1092,7 +1115,7 @@ const Fragments = struct {
     /// Fragment -> offset of its group in `atoms`, with a final sentinel.
     offsets: []u32,
 
-    fn find(allocator: Allocator, mol: *const Mol) Allocator.Error!Fragments {
+    fn find(allocator: Allocator, mol: *const Mol, links: ?[]const AtomIdx) Allocator.Error!Fragments {
         const n = mol.numAtoms();
         const atoms = try allocator.alloc(AtomIdx, n);
         errdefer allocator.free(atoms);
@@ -1120,6 +1143,14 @@ const Fragments = struct {
                     frag[nbr] = f;
                     atoms[tail] = nbr;
                     tail += 1;
+                }
+                if (links) |ls| {
+                    const p = ls[a];
+                    if (p != none and frag[p] == none) {
+                        frag[p] = f;
+                        atoms[tail] = p;
+                        tail += 1;
+                    }
                 }
             }
             try counts.append(allocator, @intCast(tail));
@@ -1177,12 +1208,13 @@ fn rankFragment(
     use_isotopes: bool,
     group_key: ?[]const u64,
     charge_key: ?[]const u16,
+    links: ?[]const AtomIdx,
     ranks_out: ?[]u32,
     cert: []u8,
 ) Allocator.Error!usize {
     const lo = fragments.offsets[f];
     const atoms = fragments.atoms[lo..fragments.offsets[f + 1]];
-    var ranker = try Ranker.init(allocator, mol, atoms, fragments.local_of, true);
+    var ranker = try Ranker.init(allocator, mol, atoms, fragments.local_of, true, links);
     defer ranker.deinit();
     ranker.group_key = group_key;
     ranker.charge_key = charge_key;
@@ -1216,6 +1248,7 @@ fn rankFragments(
     use_isotopes: bool,
     group_key: ?[]const u64,
     charge_key: ?[]const u16,
+    links: ?[]const AtomIdx,
     out: []u32,
 ) Allocator.Error!void {
     const n_frags = fragments.count();
@@ -1238,7 +1271,7 @@ fn rankFragments(
         const lo = fragments.offsets[f];
         const hi = fragments.offsets[f + 1];
         const cert = certs[lo + f * cert_tail ..][0 .. hi - lo + cert_tail];
-        _ = try rankFragment(allocator, mol, info, fragments, f, use_isotopes, group_key, charge_key, out, cert);
+        _ = try rankFragment(allocator, mol, info, fragments, f, use_isotopes, group_key, charge_key, links, out, cert);
     }
     const order = try allocator.alloc(u32, n_frags);
     defer allocator.free(order);
@@ -1347,7 +1380,7 @@ fn rankAtomsKeyed(allocator: Allocator, mol: *const Mol, info: *const RingInfo, 
     const charge_key = if (options.aromatic_charges) try aromaticChargeKeys(allocator, mol) else null;
     defer if (charge_key) |k| allocator.free(k);
 
-    var ranker = try Ranker.init(allocator, mol, out, out, options.stereo);
+    var ranker = try Ranker.init(allocator, mol, out, out, options.stereo, options.links);
     defer ranker.deinit();
     ranker.group_key = group_key;
     ranker.charge_key = charge_key;
@@ -1356,10 +1389,10 @@ fn rankAtomsKeyed(allocator: Allocator, mol: *const Mol, info: *const RingInfo, 
     if (options.stereo) ranker.refineStereo();
     if (options.break_ties) {
         if (options.stereo and ranker.hasUnresolvedStereo()) {
-            var fragments = try Fragments.find(allocator, mol);
+            var fragments = try Fragments.find(allocator, mol, options.links);
             defer fragments.deinit(allocator);
             if (fragments.count() > 1) {
-                try rankFragments(allocator, mol, info, &fragments, &ranker, options.isotopes, group_key, charge_key, out);
+                try rankFragments(allocator, mol, info, &fragments, &ranker, options.isotopes, group_key, charge_key, options.links, out);
                 return out;
             }
             _ = try ranker.breakTiesExhaustive(null);
@@ -1458,7 +1491,7 @@ pub const Certifier = struct {
         return .{
             .mol = mol,
             .info = info,
-            .fragments = try Fragments.find(allocator, mol),
+            .fragments = try Fragments.find(allocator, mol, null),
             .charge_key = charge_key,
             .scratch = .init(allocator),
         };
@@ -1494,7 +1527,7 @@ pub const Certifier = struct {
     /// examined, a measure of the cost that does not depend on atom order.
     pub fn certificate(self: *Certifier, f: usize, out: []u8) Allocator.Error!usize {
         defer _ = self.scratch.reset(.retain_capacity);
-        return rankFragment(self.scratch.allocator(), self.mol, self.info, &self.fragments, f, true, null, self.charge_key, null, out);
+        return rankFragment(self.scratch.allocator(), self.mol, self.info, &self.fragments, f, true, null, self.charge_key, null, null, out);
     }
 };
 
@@ -1820,7 +1853,7 @@ fn expectMatchesReference(smiles: []const u8) !void {
         .{ .stereo = false, .isotopes = false },
         .{ .stereo = false, .break_ties = false },
     }) |options| {
-        var ranker = try Ranker.init(arena, &m, identity, identity, options.stereo);
+        var ranker = try Ranker.init(arena, &m, identity, identity, options.stereo, null);
         try ranker.initialClasses(info, options.isotopes);
         const expected = try Reference.rank(arena, &m, &ranker, options);
         const got = try rankAtoms(arena, &m, info, options);

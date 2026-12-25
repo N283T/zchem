@@ -31,6 +31,14 @@ pub const Shape = mol_mod.NonTetShape;
 pub const Stereo = mol_mod.NonTetStereo;
 const Replacement = @import("allene.zig").Replacement;
 
+/// Whether any atom of `mol` carries a non-tetrahedral stereo mark.
+pub fn hasAny(mol: *const Mol) bool {
+    for (mol.atoms.items) |a| {
+        if (a.nontet.shape != .none) return true;
+    }
+    return false;
+}
+
 /// Key of an empty place (an implicit hydrogen, a vacancy) in a sequence.
 pub const empty: i64 = -1;
 
