@@ -112,11 +112,13 @@ def run(cmd: list[str], stdin: str) -> subprocess.CompletedProcess[str]:
     return proc
 
 
-def zchem_canon(zchem: str, lines: list[str], extra: list[str]) -> tuple[list[str | None], dict[int, str]]:
+def zchem_canon(
+    zchem: str, lines: list[str], extra: list[str], dialect: str = "rdkit"
+) -> tuple[list[str | None], dict[int, str]]:
     """Runs `zchem canon --cx` over CXSMILES lines; returns the output per
     line (None when it failed) and the error message per failed line."""
     text = "".join(f"{s}\t{i}\n" for i, s in enumerate(lines))
-    proc = run([zchem, "canon", "--cx", "--smiles-dialect", "rdkit", *extra], text)
+    proc = run([zchem, "canon", "--cx", "--smiles-dialect", dialect, *extra], text)
     out: list[str | None] = [None] * len(lines)
     for line in proc.stdout.splitlines():
         smi, _, name = line.rpartition("\t")
@@ -288,11 +290,12 @@ def compare_kind(
         failures.setdefault(f"{kind}.{check}", []).append(row)
 
     lines = [cx for _, _, cx, _ in items]
-    z_out, z_err = zchem_canon(args.zchem, lines, [])
-    # Order independence: zchem's own output in a shuffled atom order.
+    z_out, z_err = zchem_canon(args.zchem, lines, [], dialect="rdkit")
+    # Order independence: zchem's own output (written in OpenSMILES dialect)
+    # in a shuffled atom order.
     shuffled_in = [z if z is not None else "C" for z in z_out]
-    z_shuf, _ = zchem_canon(args.zchem, shuffled_in, ["--shuffle", str(args.seed)])
-    z_back, _ = zchem_canon(args.zchem, [z if z is not None else "C" for z in z_shuf], [])
+    z_shuf, _ = zchem_canon(args.zchem, shuffled_in, ["--shuffle", str(args.seed)], dialect="opensmiles")
+    z_back, _ = zchem_canon(args.zchem, [z if z is not None else "C" for z in z_shuf], [], dialect="opensmiles")
 
     for k, (i, read, cx, src) in enumerate(items):
         stats[f"{kind}_total"] += 1

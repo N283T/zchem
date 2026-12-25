@@ -95,8 +95,9 @@ Run the script for the area you change:
 - `compare_embed.py`, `compare_constrained_embed.py`, `compare_mmff.py`,
   `compare_conformers.py`, `compare_torsions.py` — embedding, UFF, MMFF,
   constraints, conformer tools, TFD/ETKDG/O3A
-- `compare_3d.py`, `compare_shape.py`, `compare_desc3d_vectors.py`,
-  `compare_pharm3d.py`, `compare_jazzy.py` — 3D descriptors, RMSD, shape,
+- `compare_3d.py`, `compare_shape.py`, `compare_gaussian_shape.py`,
+  `compare_desc3d_vectors.py`, `compare_pharm3d.py`, `compare_jazzy.py` —
+  3D descriptors, RMSD, shape, Gaussian shape overlay (`rdShapeAlign`),
   USR, networks, 3D vectors, SASA, pharmacophores, Jazzy
 - `compare_mordred.py`, `compare_mordred_3d.py` — mordred 2D and 3D
 - `compare_inchi.py`, `compare_ccd_inchi.py` — InChI (build with `-Dinchi`)
@@ -105,8 +106,10 @@ Run the script for the area you change:
 - `compare_reactions.py`, `compare_reaction_extras.py`, `compare_rdchiral.py`
   — reactions, RXN/MRV files, utilities, enumeration, rdchiral
 - `compare_rgroups.py`, `compare_fragmentation.py`, `compare_build.py`,
-  `compare_mcs.py`, `compare_rascal.py` — R groups, MMPA, resonance, BRICS,
-  RECAP, stereoisomers, BRICSBuild/molzip/enumerator, MCS, RASCAL, Fraggle
+  `compare_mcs.py`, `compare_rascal.py`, `compare_mmp_index.py`,
+  `compare_frag_replace.py` — R groups, MMPA, MMP indexing (`mmpdb`),
+  CReM fragment replacement, resonance, BRICS, RECAP, stereoisomers,
+  BRICSBuild/molzip/enumerator, MCS, RASCAL, Fraggle
 - `compare_writers.py` — SMILES variants, SMARTS writer, query adjustment,
   abbreviations, tautomer queries
 - `compare_aromaticity_graph.py` — aromaticity models, graph utilities
@@ -175,7 +178,7 @@ Run the script for the area you change:
 - Chirality tags are relative to the atom's bond list, followed by an
   implicit hydrogen, then a lone pair (`mol.ChiralTag`).
 - Every reader ends in the same pipeline: stereo marks from the input, then
-  `hydrogens.removeHs`, `sanitize_mod.sanitize`, `stereo.cleanup`
+  `hydrogens.removeHs`, `sanitize.sanitize`, `stereo.cleanup`
   (`builder.perceive` for readers with coordinates). Readers only translate
   what the format says; which marks are real is decided in `stereo.cleanup`.
 - Cage bridgeheads: `stereo.cleanup` drops marks on the bridgeheads of

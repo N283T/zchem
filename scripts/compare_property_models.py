@@ -100,7 +100,7 @@ def load(path: Path, limit: int, seed: int, max_heavy: int, single: bool = False
     out = []
     for smi in mols:
         m = Chem.MolFromSmiles(smi)
-        if m is None or m.GetNumAtoms() > max_heavy or m.GetNumAtoms() == 0:
+        if m is None or m.GetNumAtoms() > max_heavy or m.GetNumHeavyAtoms() == 0:
             continue
         if any(a.GetAtomicNum() not in ORGANIC for a in m.GetAtoms()):
             continue
