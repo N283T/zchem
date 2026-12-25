@@ -221,24 +221,18 @@ pub fn fragmentation(gpa: Allocator, mol: *Mol) Allocator.Error![][]u8 {
     const info = try mol.ringInfo();
     const hac = mol.numAtoms();
 
-    // Acyclic: `*!@!=!#*`; cyclic: `[R1,R2]@[r;!R1]`.
+    // Acyclic: `*!@!=!#*`; cyclic: `[R1,R2]@[r;!R1]` (RDKit's SymmSSSR ring
+    // counts, matching `substructure.Target.ensureRings`).
     var acyclic: std.ArrayList(BondIdx) = .empty;
     defer acyclic.deinit(gpa);
     var cyclic: std.ArrayList(BondIdx) = .empty;
     defer cyclic.deinit(gpa);
-    const sssr_count = try gpa.alloc(u16, mol.numAtoms());
-    defer gpa.free(sssr_count);
-    @memset(sssr_count, 0);
-    for (info.atom_rings, 0..) |ring, r| {
-        if (!info.in_sssr[r]) continue;
-        for (ring) |a| sssr_count[a] += 1;
-    }
     for (mol.bonds.items, 0..) |b, i| {
         const in_ring = info.bond_in_ring[i];
         if (!in_ring and b.order != .double and b.order != .triple) try acyclic.append(gpa, @intCast(i));
         if (in_ring) {
-            const x = sssr_count[b.begin];
-            const y = sssr_count[b.end];
+            const x = info.atom_ring_count[b.begin];
+            const y = info.atom_ring_count[b.end];
             const ok = ((x == 1 or x == 2) and y >= 2) or ((y == 1 or y == 2) and x >= 2);
             if (ok) try cyclic.append(gpa, @intCast(i));
         }
@@ -475,4 +469,23 @@ test "fragmentation of the doctest molecule" {
     defer freeFragmentation(testing.allocator, frags);
     try testing.expectEqual(@as(usize, 16), frags.len);
     try testing.expectEqualStrings("*C(=O)NC1CCN(Cc2cc(OC)c3ccccc3c2OC)CC1", frags[0]);
+}
+
+test "cyclophane macrocycle uses SymmSSSR ring counts for cyclic cuts" {
+    // Macrocycle with four symmetric 22-membered rings (atom ring counts >= 3):
+    // RDKit's CYC_SMARTS (`[R1,R2]@[R&!R1]`) does not cut the macrocycle,
+    // yielding 11 fragments and similarity 0.356846 against the reference.
+    const q_smi = "c1cc2ccc1CSCCC(=O)N[C@@H](C(=O)N3CCC[C@@H](C3)C(=O)N4CC(C4)CSC2)CNC(=O)c5ccc(s5)Cl";
+    const ref_smi = "c1c[nH]c2c1c(ncn2)N3CCC[C@H](C3)CCC(=O)O";
+    var q = try root.parseSmiles(testing.allocator, q_smi, .{});
+    defer q.deinit();
+    const frags = try fragmentation(testing.allocator, &q);
+    defer freeFragmentation(testing.allocator, frags);
+    try testing.expectEqual(@as(usize, 11), frags.len);
+
+    var ref = try root.parseSmiles(testing.allocator, ref_smi, .{});
+    defer ref.deinit();
+    var r = try similarity(testing.allocator, &q, &ref, .{});
+    defer r.deinit(testing.allocator);
+    try testing.expectApproxEqAbs(@as(f64, 0.356846), r.similarity, 1e-5);
 }
