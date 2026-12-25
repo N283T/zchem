@@ -42,6 +42,9 @@ const BondOrder = mol_mod.BondOrder;
 pub const Error = error{
     /// A bond index occurs twice, or is out of range.
     InvalidBond,
+    /// A default dummy label (the index of a cut atom) exceeds `u16`; pass
+    /// `dummy_labels` or set `add_dummies = false`.
+    LabelOverflow,
 } || Allocator.Error;
 
 pub const Options = struct {
@@ -66,6 +69,10 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
     for (bonds, 0..) |bi, i| {
         if (bi >= mol.numBonds()) return error.InvalidBond;
         if (std.mem.indexOfScalar(BondIdx, bonds[0..i], bi) != null) return error.InvalidBond;
+        if (options.add_dummies and options.dummy_labels == null) {
+            const cut = mol.bonds.items[bi];
+            if (cut.begin > std.math.maxInt(u16) or cut.end > std.math.maxInt(u16)) return error.LabelOverflow;
+        }
     }
 
     var out = try mol.clone(allocator);
@@ -97,7 +104,10 @@ pub fn fragmentOnBonds(allocator: Allocator, mol: *const Mol, bonds: []const Bon
         const begin = cut.begin;
         const end = cut.end;
         const order = if (options.bond_orders) |o| o[i] else cut.order;
-        const labels: [2]u16 = if (options.dummy_labels) |l| l[i] else .{ @intCast(begin), @intCast(end) };
+        const labels: [2]u16 = if (options.dummy_labels) |l| l[i] else .{
+            std.math.cast(u16, begin) orelse return error.LabelOverflow,
+            std.math.cast(u16, end) orelse return error.LabelOverflow,
+        };
 
         // `for_begin` replaces `begin` and is bonded to `end`; `for_end`
         // the other way round.
@@ -418,4 +428,26 @@ test "fragment on bonds keeps atropisomer configurations" {
         defer out.deinit();
         try testing.expectEqual(@as(usize, 0), try atrop.expectMarksFromCoords(&out));
     }
+}
+
+test "fragment on bonds rejects default dummy label overflow above u16" {
+    const a = testing.allocator;
+    var m = Mol.init(a);
+    defer m.deinit();
+    // 65,537 atoms: bond 0 joins atoms 0-1 (fits in u16), bond 1 joins
+    // atoms 65,535-65,536 (end exceeds u16).
+    for (0..65537) |_| _ = try m.addAtom(.{ .atomic_num = 6 });
+    const b_lo = try m.addBond(0, 1, .single);
+    const b_hi = try m.addBond(65535, 65536, .single);
+    try testing.expectError(error.LabelOverflow, fragmentOnBonds(a, &m, &.{b_hi}, .{}));
+    // Explicit labels, no dummies, and bonds whose atoms fit in u16 all work.
+    var with_labels = try fragmentOnBonds(a, &m, &.{b_hi}, .{ .dummy_labels = &.{.{ 1, 2 }} });
+    defer with_labels.deinit();
+    try testing.expectEqual(@as(u32, 65539), with_labels.numAtoms());
+    var no_dummies = try fragmentOnBonds(a, &m, &.{b_hi}, .{ .add_dummies = false });
+    defer no_dummies.deinit();
+    try testing.expectEqual(@as(u32, 1), no_dummies.numBonds());
+    var low_cut = try fragmentOnBonds(a, &m, &.{b_lo}, .{});
+    defer low_cut.deinit();
+    try testing.expectEqual(@as(u32, 65539), low_cut.numAtoms());
 }

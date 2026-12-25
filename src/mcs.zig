@@ -195,6 +195,8 @@ const Graph = struct {
     bond_in_ring: []bool,
     /// For a bond in exactly one ring: that ring. `none` otherwise.
     group: []u32,
+    /// Indices of bonds with `group[b] != none`.
+    grouped_bonds: []u32,
     n_groups: u32,
     /// RDKit's seed weight: ring bond plus ring atoms at its ends.
     weight: []u8,
@@ -230,6 +232,7 @@ const Graph = struct {
             .directed = try arena.alloc(bool, nb),
             .bond_in_ring = try arena.alloc(bool, nb),
             .group = try arena.alloc(u32, nb),
+            .grouped_bonds = &.{},
             .n_groups = @intCast(info.atom_rings.len),
             .weight = try arena.alloc(u8, nb),
             .adj_start = try arena.alloc(u32, n + 1),
@@ -304,11 +307,17 @@ const Graph = struct {
         // every other bond of that ring that is in no further ring. With a
         // truncated ring set the counts are not complete, so no groups.
         if (!info.truncated) {
+            var gb: std.ArrayList(u32) = .empty;
             for (info.bond_rings, 0..) |ring, r| {
                 for (ring) |old| {
-                    if (info.bond_ring_count[old] == 1) g.group[new_index[old]] = @intCast(r);
+                    if (info.bond_ring_count[old] == 1) {
+                        const ni = new_index[old];
+                        g.group[ni] = @intCast(r);
+                        try gb.append(arena, ni);
+                    }
                 }
             }
+            g.grouped_bonds = gb.items;
         }
 
         // Adjacency, neighbours in increasing order.
@@ -390,19 +399,52 @@ fn bondsCompatible(g: *const Graph, x: u32, xa: u32, t: *const Graph, y: u32, ya
 const Score = struct { bonds: u32, atoms: u32 };
 
 /// Unmatched bonds of the first two molecules that are interchangeable
-/// given the mapping so far, as ranges of `Search.pool`.
+/// given the mapping so far, as contiguous slices of `Search.g_bonds` and
+/// `Search.h_bonds` refined in place.
 const Domain = struct {
-    g: u32,
+    g_start: u32,
     g_len: u32,
-    h: u32,
+    h_start: u32,
     h_len: u32,
     /// The bonds touch a mapped atom.
     adjacent: bool,
     /// The bonds join two mapped atoms: one bond on each side.
     closure: bool,
+    /// Position in `Search.active_doms`, or `none` when inactive.
+    active_pos: u32,
+    /// Position in `Search.adj_doms`, or `none` when not active and adjacent.
+    adj_pos: u32,
 };
 
-const Range = struct { start: u32, len: u32 };
+const DomUndo = union(enum) {
+    swap_g: struct { p1: u32, p2: u32 },
+    swap_h: struct { p1: u32, p2: u32 },
+    set_g_dom: struct { bond: u32, old_dom: u32 },
+    set_h_dom: struct { bond: u32, old_dom: u32 },
+    dom_state: struct { di: u32, g_len: u32, h_len: u32, was_active: bool },
+};
+
+const FramePhase = enum(u8) { enter, next_match, after_match, after_exclude };
+
+const Frame = struct {
+    phase: FramePhase = .enter,
+    closure: bool = false,
+    has_z: bool = false,
+    limit: Score = .{ .bonds = 0, .atoms = 0 },
+    di: u32 = none,
+    e: u32 = none,
+    h_start: u32 = 0,
+    h_len: u32 = 0,
+    k: u32 = 0,
+    hb: u32 = none,
+    z: u32 = none,
+    t: u32 = none,
+    dom_mark: u32 = 0,
+    dom_undo_mark: u32 = 0,
+    undo_mark: u32 = 0,
+};
+
+const TouchedBond = struct { dom: u32, bond: u32, key: u8 };
 
 const Undo = union(enum) {
     extend: struct { t: u32, z: u32, w: u32 },
@@ -414,14 +456,31 @@ const Best = struct {
     score: Score = .{ .bonds = 0, .atoms = 0 },
     /// Graph holding the substructure, and its bonds and atoms there.
     q: usize = 0,
-    bonds: []u32 = &.{},
-    atoms: []u32 = &.{},
-    /// Per graph (in search order): atom matching each atom of graph `q`,
-    /// or null for a graph without the substructure.
-    maps: []?[]u32 = &.{},
+    bonds_buf: []u32 = &.{},
+    atoms_buf: []u32 = &.{},
+    n_bonds: usize = 0,
+    n_atoms: usize = 0,
+    /// Pre-allocated per-graph mapping storage; `has_map[i]` says whether
+    /// graph `i` currently holds a mapping for the best substructure.
+    maps_buf: [][]u32 = &.{},
+    has_map: []bool = &.{},
+
+    fn bonds(self: *const Best) []const u32 {
+        return self.bonds_buf[0..self.n_bonds];
+    }
+
+    fn atoms(self: *const Best) []const u32 {
+        return self.atoms_buf[0..self.n_atoms];
+    }
 };
 
 const Search = struct {
+    /// Below this size `bound` runs the exact reachability BFS on every
+    /// search node (preserving ordinary molecule behavior); above it, `bound`
+    /// uses the O(1) domain sum and runs reachability amortized once per
+    /// `g.n_bonds` steps.
+    const exact_reach_limit: u32 = 512;
+
     arena: Allocator,
     opts: Options,
     graphs: []Graph,
@@ -441,7 +500,9 @@ const Search = struct {
     in_s: []bool,
     in_s_h: []bool,
     mapped: std.ArrayList(u32) = .empty,
+    matched_bonds: std.ArrayList(u32) = .empty,
     n_matched: u32 = 0,
+    n_matched_ring_bonds: u32 = 0,
 
     emb: [][]u32,
     inv: [][]u32,
@@ -450,8 +511,24 @@ const Search = struct {
     undo: std.ArrayList(Undo) = .empty,
     saved: std.ArrayList(u32) = .empty,
 
-    pool: std.ArrayList(u32) = .empty,
+    // In-place domain partition and its undo trail.
+    g_bonds: []u32,
+    g_pos: []u32,
+    g_dom: []u32,
+    h_bonds: []u32,
+    h_pos: []u32,
+    h_dom: []u32,
     doms: std.ArrayList(Domain) = .empty,
+    active_doms: std.ArrayList(u32) = .empty,
+    adj_doms: std.ArrayList(u32) = .empty,
+    dom_undo: std.ArrayList(DomUndo) = .empty,
+    sum_min_bonds: u32 = 0,
+
+    // Iterative search stack and scratch for in-place refinement.
+    frames: std.ArrayList(Frame) = .empty,
+    touched_g: std.ArrayList(TouchedBond) = .empty,
+    touched_h: std.ArrayList(TouchedBond) = .empty,
+    cro_drop: std.ArrayList(u32) = .empty,
 
     epoch: u32 = 0,
     g_bond_mark: []u32,
@@ -462,18 +539,24 @@ const Search = struct {
     queue_h: []u32,
     count_g: []u32,
     count_h: []u32,
-    touched: std.ArrayList(u32) = .empty,
     dead_g: []u32,
     dead_h: []u32,
-    excluded: []bool,
+    steps_since_reach: u64 = 0,
 
-    // Embedding search.
+    // Reusable buffers for iterative bridge detection (`ringsClosed`).
+    bridge_flags: []bool,
+    bridge_disc: []u32,
+    bridge_low: []u32,
+    bridge_stack: std.ArrayList(BridgeFrame) = .empty,
+
+    // Embedding search (iterative).
     ord: []u32,
     pos: []u32,
     par_atom: []u32,
     par_bond: []u32,
     clo_start: []u32,
     clo: std.ArrayList([2]u32) = .empty,
+    embed_idx: []u32,
 
     steps: u64 = 0,
     stopped: bool = false,
@@ -503,6 +586,12 @@ const Search = struct {
             .emb = try arena.alloc([]u32, n),
             .inv = try arena.alloc([]u32, n),
             .alive = try arena.alloc(bool, n),
+            .g_bonds = try arena.alloc(u32, max_bonds),
+            .g_pos = try arena.alloc(u32, max_bonds),
+            .g_dom = try arena.alloc(u32, max_bonds),
+            .h_bonds = try arena.alloc(u32, max_bonds),
+            .h_pos = try arena.alloc(u32, max_bonds),
+            .h_dom = try arena.alloc(u32, max_bonds),
             .g_bond_mark = try arena.alloc(u32, max_bonds),
             .g_atom_mark = try arena.alloc(u32, max_atoms),
             .h_bond_mark = try arena.alloc(u32, max_bonds),
@@ -513,12 +602,15 @@ const Search = struct {
             .count_h = try arena.alloc(u32, @max(n_labels, 1)),
             .dead_g = try arena.alloc(u32, max_groups),
             .dead_h = try arena.alloc(u32, max_groups),
-            .excluded = try arena.alloc(bool, max_bonds),
+            .bridge_flags = try arena.alloc(bool, max_bonds),
+            .bridge_disc = try arena.alloc(u32, max_atoms),
+            .bridge_low = try arena.alloc(u32, max_atoms),
             .ord = try arena.alloc(u32, max_atoms),
             .pos = try arena.alloc(u32, max_atoms),
             .par_atom = try arena.alloc(u32, max_atoms),
             .par_bond = try arena.alloc(u32, max_atoms),
             .clo_start = try arena.alloc(u32, max_atoms + 1),
+            .embed_idx = try arena.alloc(u32, max_atoms),
         };
         for (s.emb, s.inv) |*e, *v| {
             e.* = try arena.alloc(u32, max_atoms);
@@ -527,8 +619,12 @@ const Search = struct {
         for ([_][]u32{ s.g_bond_mark, s.g_atom_mark, s.h_bond_mark, s.h_atom_mark, s.dead_g, s.dead_h }) |m| @memset(m, 0);
         @memset(s.count_g, 0);
         @memset(s.count_h, 0);
-        s.best.maps = try arena.alloc(?[]u32, n);
-        @memset(s.best.maps, null);
+        s.best.bonds_buf = try arena.alloc(u32, max_bonds);
+        s.best.atoms_buf = try arena.alloc(u32, max_atoms);
+        s.best.maps_buf = try arena.alloc([]u32, n);
+        s.best.has_map = try arena.alloc(bool, n);
+        @memset(s.best.has_map, false);
+        for (s.best.maps_buf) |*m| m.* = try arena.alloc(u32, max_atoms);
         return s;
     }
 
@@ -587,17 +683,17 @@ const Search = struct {
     /// molecules the winning search did not check; finds it there.
     fn mapRest(self: *Search) Allocator.Error!void {
         var missing: std.ArrayList(u32) = .empty;
-        for (self.best.maps, 0..) |m, i| {
-            if (m == null) try missing.append(self.arena, @intCast(i));
+        for (self.best.has_map, 0..) |has, i| {
+            if (!has) try missing.append(self.arena, @intCast(i));
         }
         if (missing.items.len == 0) return;
         const q = &self.graphs[self.best.q];
         self.qi = self.best.q;
         self.g = q;
         @memset(self.in_s[0..q.n_bonds], false);
-        for (self.best.bonds) |b| self.in_s[b] = true;
+        for (self.best.bonds()) |b| self.in_s[b] = true;
         self.mapped.clearRetainingCapacity();
-        try self.mapped.appendSlice(self.arena, self.best.atoms);
+        try self.mapped.appendSlice(self.arena, self.best.atoms());
         self.others = missing.items;
         self.undo.clearRetainingCapacity();
         self.saved.clearRetainingCapacity();
@@ -618,7 +714,8 @@ const Search = struct {
             self.stopped = false;
             self.opts.max_steps = self.steps + map_rest_budget;
             if (try self.fullEmbed(@intCast(k))) {
-                self.best.maps[gi] = try self.arena.dupe(u32, self.emb[k][0..q.n_atoms]);
+                @memcpy(self.best.maps_buf[gi][0..q.n_atoms], self.emb[k][0..q.n_atoms]);
+                self.best.has_map[gi] = true;
             } else if (self.stopped) cut = true;
             if (self.opts.interrupt) |i| if (i.interrupted) break;
         }
@@ -655,6 +752,186 @@ const Search = struct {
         return .{ .bonds = bonds, .atoms = @min(atoms, bonds + 1) };
     }
 
+    // ------------------------------------------------------------------
+    // In-place domain partition helpers
+
+    fn activateDom(self: *Search, di: u32) Allocator.Error!void {
+        const d = &self.doms.items[di];
+        std.debug.assert(d.active_pos == none);
+        d.active_pos = @intCast(self.active_doms.items.len);
+        try self.active_doms.append(self.arena, di);
+        if (d.adjacent) {
+            d.adj_pos = @intCast(self.adj_doms.items.len);
+            try self.adj_doms.append(self.arena, di);
+        }
+        self.sum_min_bonds += @min(d.g_len, d.h_len);
+    }
+
+    fn deactivateDom(self: *Search, di: u32) void {
+        const d = &self.doms.items[di];
+        std.debug.assert(d.active_pos != none);
+        self.sum_min_bonds -= @min(d.g_len, d.h_len);
+        const ap = d.active_pos;
+        const last = self.active_doms.pop().?;
+        if (ap < self.active_doms.items.len) {
+            self.active_doms.items[ap] = last;
+            self.doms.items[last].active_pos = ap;
+        }
+        d.active_pos = none;
+        if (d.adj_pos != none) {
+            const jp = d.adj_pos;
+            const jlast = self.adj_doms.pop().?;
+            if (jp < self.adj_doms.items.len) {
+                self.adj_doms.items[jp] = jlast;
+                self.doms.items[jlast].adj_pos = jp;
+            }
+            d.adj_pos = none;
+        }
+    }
+
+    fn updateDomLen(self: *Search, di: u32, new_g: u32, new_h: u32) void {
+        const d = &self.doms.items[di];
+        if (d.active_pos != none) {
+            if (new_g == 0 or new_h == 0) {
+                self.deactivateDom(di);
+                d.g_len = new_g;
+                d.h_len = new_h;
+                return;
+            }
+            const old_min = @min(d.g_len, d.h_len);
+            const new_min = @min(new_g, new_h);
+            self.sum_min_bonds = self.sum_min_bonds - old_min + new_min;
+        }
+        d.g_len = new_g;
+        d.h_len = new_h;
+    }
+
+    fn saveDomState(self: *Search, di: u32) Allocator.Error!void {
+        const d = self.doms.items[di];
+        try self.dom_undo.append(self.arena, .{ .dom_state = .{
+            .di = di,
+            .g_len = d.g_len,
+            .h_len = d.h_len,
+            .was_active = d.active_pos != none,
+        } });
+    }
+
+    fn swapG(self: *Search, p1: u32, p2: u32) Allocator.Error!void {
+        if (p1 == p2) return;
+        const b1 = self.g_bonds[p1];
+        const b2 = self.g_bonds[p2];
+        self.g_bonds[p1] = b2;
+        self.g_bonds[p2] = b1;
+        self.g_pos[b1] = p2;
+        self.g_pos[b2] = p1;
+        try self.dom_undo.append(self.arena, .{ .swap_g = .{ .p1 = p1, .p2 = p2 } });
+    }
+
+    fn swapH(self: *Search, p1: u32, p2: u32) Allocator.Error!void {
+        if (p1 == p2) return;
+        const b1 = self.h_bonds[p1];
+        const b2 = self.h_bonds[p2];
+        self.h_bonds[p1] = b2;
+        self.h_bonds[p2] = b1;
+        self.h_pos[b1] = p2;
+        self.h_pos[b2] = p1;
+        try self.dom_undo.append(self.arena, .{ .swap_h = .{ .p1 = p1, .p2 = p2 } });
+    }
+
+    fn setGDom(self: *Search, bond: u32, new_dom: u32) Allocator.Error!void {
+        const old = self.g_dom[bond];
+        if (old == new_dom) return;
+        self.g_dom[bond] = new_dom;
+        try self.dom_undo.append(self.arena, .{ .set_g_dom = .{ .bond = bond, .old_dom = old } });
+    }
+
+    fn setHDom(self: *Search, bond: u32, new_dom: u32) Allocator.Error!void {
+        const old = self.h_dom[bond];
+        if (old == new_dom) return;
+        self.h_dom[bond] = new_dom;
+        try self.dom_undo.append(self.arena, .{ .set_h_dom = .{ .bond = bond, .old_dom = old } });
+    }
+
+    fn removeBondG(self: *Search, b: u32) Allocator.Error!void {
+        const di = self.g_dom[b];
+        if (di == none) return;
+        const d = &self.doms.items[di];
+        if (d.active_pos == none) return;
+        try self.saveDomState(di);
+        const last_pos = d.g_start + d.g_len - 1;
+        try self.swapG(self.g_pos[b], last_pos);
+        try self.setGDom(b, none);
+        self.updateDomLen(di, d.g_len - 1, d.h_len);
+    }
+
+    fn removeBondH(self: *Search, b: u32) Allocator.Error!void {
+        const di = self.h_dom[b];
+        if (di == none) return;
+        const d = &self.doms.items[di];
+        if (d.active_pos == none) return;
+        try self.saveDomState(di);
+        const last_pos = d.h_start + d.h_len - 1;
+        try self.swapH(self.h_pos[b], last_pos);
+        try self.setHDom(b, none);
+        self.updateDomLen(di, d.g_len, d.h_len - 1);
+    }
+
+    fn undoDom(self: *Search, dom_mark: usize, undo_mark: usize) void {
+        // Deactivate and discard domains created since `dom_mark`.
+        var di = self.doms.items.len;
+        while (di > dom_mark) {
+            di -= 1;
+            if (self.doms.items[di].active_pos != none) self.deactivateDom(@intCast(di));
+        }
+        self.doms.shrinkRetainingCapacity(dom_mark);
+        while (self.dom_undo.items.len > undo_mark) {
+            switch (self.dom_undo.pop().?) {
+                .swap_g => |x| {
+                    const b1 = self.g_bonds[x.p1];
+                    const b2 = self.g_bonds[x.p2];
+                    self.g_bonds[x.p1] = b2;
+                    self.g_bonds[x.p2] = b1;
+                    self.g_pos[b1] = x.p2;
+                    self.g_pos[b2] = x.p1;
+                },
+                .swap_h => |x| {
+                    const b1 = self.h_bonds[x.p1];
+                    const b2 = self.h_bonds[x.p2];
+                    self.h_bonds[x.p1] = b2;
+                    self.h_bonds[x.p2] = b1;
+                    self.h_pos[b1] = x.p2;
+                    self.h_pos[b2] = x.p1;
+                },
+                .set_g_dom => |x| self.g_dom[x.bond] = x.old_dom,
+                .set_h_dom => |x| self.h_dom[x.bond] = x.old_dom,
+                .dom_state => |x| {
+                    if (x.di >= dom_mark) continue;
+                    const d = &self.doms.items[x.di];
+                    if (x.was_active) {
+                        if (d.active_pos == none) {
+                            d.g_len = x.g_len;
+                            d.h_len = x.h_len;
+                            // Active and adjacent lists already have capacity.
+                            d.active_pos = @intCast(self.active_doms.items.len);
+                            self.active_doms.appendAssumeCapacity(x.di);
+                            if (d.adjacent) {
+                                d.adj_pos = @intCast(self.adj_doms.items.len);
+                                self.adj_doms.appendAssumeCapacity(x.di);
+                            }
+                            self.sum_min_bonds += @min(x.g_len, x.h_len);
+                        } else {
+                            self.updateDomLen(x.di, x.g_len, x.h_len);
+                        }
+                    } else {
+                        if (d.active_pos != none) self.deactivateDom(x.di);
+                        d.g_len = x.g_len;
+                        d.h_len = x.h_len;
+                    }
+                },
+            }
+        }
+    }
+
     fn runPair(self: *Search, qi: usize, pi: usize) Error!void {
         const g = &self.graphs[qi];
         const h = &self.graphs[pi];
@@ -676,11 +953,17 @@ const Search = struct {
         @memset(self.map_h[0..h.n_atoms], none);
         @memset(self.in_s[0..g.n_bonds], false);
         @memset(self.in_s_h[0..h.n_bonds], false);
-        @memset(self.excluded[0..g.n_bonds], false);
+        @memset(self.g_dom[0..g.n_bonds], none);
+        @memset(self.h_dom[0..h.n_bonds], none);
         self.mapped.clearRetainingCapacity();
+        self.matched_bonds.clearRetainingCapacity();
         self.n_matched = 0;
-        self.pool.clearRetainingCapacity();
+        self.n_matched_ring_bonds = 0;
         self.doms.clearRetainingCapacity();
+        self.active_doms.clearRetainingCapacity();
+        self.adj_doms.clearRetainingCapacity();
+        self.dom_undo.clearRetainingCapacity();
+        self.sum_min_bonds = 0;
         self.undo.clearRetainingCapacity();
         self.saved.clearRetainingCapacity();
 
@@ -707,87 +990,103 @@ const Search = struct {
         for (0..h.n_bonds) |b| {
             if (groups.getPtr(rootKey(h, @intCast(b)))) |grp| try grp.h.append(self.arena, @intCast(b));
         }
-        const dom_of = try self.arena.alloc(u32, g.n_bonds);
-        @memset(dom_of, none);
-        var root_doms: std.ArrayList(Domain) = .empty;
-        var root_pool: std.ArrayList(u32) = .empty;
+
+        // Lay out root domains contiguously in `g_bonds` and `h_bonds`.
+        var g_fill: u32 = 0;
+        var h_fill: u32 = 0;
         for (groups.values()) |grp| {
             if (grp.h.items.len == 0) continue;
-            const d: Domain = .{
-                .g = @intCast(root_pool.items.len),
+            const di: u32 = @intCast(self.doms.items.len);
+            const g_start = g_fill;
+            for (grp.g.items) |b| {
+                self.g_bonds[g_fill] = b;
+                self.g_pos[b] = g_fill;
+                self.g_dom[b] = di;
+                g_fill += 1;
+            }
+            const h_start = h_fill;
+            for (grp.h.items) |b| {
+                self.h_bonds[h_fill] = b;
+                self.h_pos[b] = h_fill;
+                self.h_dom[b] = di;
+                h_fill += 1;
+            }
+            try self.doms.append(self.arena, .{
+                .g_start = g_start,
                 .g_len = @intCast(grp.g.items.len),
-                .h = @intCast(root_pool.items.len + grp.g.items.len),
+                .h_start = h_start,
                 .h_len = @intCast(grp.h.items.len),
                 .adjacent = false,
                 .closure = false,
-            };
-            for (grp.g.items) |b| dom_of[b] = @intCast(root_doms.items.len);
-            try root_pool.appendSlice(self.arena, grp.g.items);
-            try root_pool.appendSlice(self.arena, grp.h.items);
-            try root_doms.append(self.arena, d);
+                .active_pos = none,
+                .adj_pos = none,
+            });
+            try self.activateDom(di);
         }
 
         // Starting bonds: ring bonds first (as RDKit orders its seeds),
         // then the rarer kinds.
         var roots: std.ArrayList(u32) = .empty;
         for (0..g.n_bonds) |b| {
-            if (dom_of[b] != none) try roots.append(self.arena, @intCast(b));
+            if (self.g_dom[b] != none) try roots.append(self.arena, @intCast(b));
         }
         const RootCtx = struct {
             g: *const Graph,
-            dom_of: []const u32,
+            g_dom: []const u32,
             doms: []const Domain,
             fn lessThan(c: @This(), a: u32, b: u32) bool {
                 if (c.g.weight[a] != c.g.weight[b]) return c.g.weight[a] > c.g.weight[b];
-                const ha = c.doms[c.dom_of[a]].h_len;
-                const hb = c.doms[c.dom_of[b]].h_len;
+                const ha = c.doms[c.g_dom[a]].h_len;
+                const hb = c.doms[c.g_dom[b]].h_len;
                 if (ha != hb) return ha < hb;
                 return a < b;
             }
         };
-        std.mem.sort(u32, roots.items, RootCtx{ .g = g, .dom_of = dom_of, .doms = root_doms.items }, RootCtx.lessThan);
+        std.mem.sort(u32, roots.items, RootCtx{ .g = g, .g_dom = self.g_dom, .doms = self.doms.items }, RootCtx.lessThan);
 
         for (roots.items) |e| {
             if (self.stopped) return;
-            // What is left without the bonds already tried as a start.
-            var left: u32 = 0;
-            for (root_doms.items) |d| {
-                var count: u32 = 0;
-                for (root_pool.items[d.g..][0..d.g_len]) |b| count += @intFromBool(!self.excluded[b]);
-                left += @min(count, d.h_len);
-            }
+            const left = self.sum_min_bonds;
             if (!self.canImprove(.{ .bonds = left, .atoms = left + 1 })) break;
 
-            const d = root_doms.items[dom_of[e]];
-            for (root_pool.items[d.h..][0..d.h_len]) |hb| {
-                const u = g.begin[e];
-                const v = g.end[e];
+            const di = self.g_dom[e];
+            if (di == none or self.doms.items[di].active_pos == none) continue;
+            const d = self.doms.items[di];
+            const h_start = d.h_start;
+            const h_len = d.h_len;
+            const u = g.begin[e];
+            const v = g.end[e];
+            var hk: u32 = 0;
+            while (hk < h_len) : (hk += 1) {
+                const hb = self.h_bonds[h_start + hk];
                 const x = h.begin[hb];
                 const y = h.end[hb];
                 if (g.atom_label[u] == h.atom_label[x] and g.atom_label[v] == h.atom_label[y] and
                     bondsCompatible(g, e, u, h, hb, x))
                 {
-                    try self.rootBranch(root_doms.items, root_pool.items, e, hb, u, v, x, y);
+                    try self.rootBranch(e, hb, u, v, x, y);
                 }
-                if (self.stopped) return;
+                if (self.stopped or !self.canImprove(.{ .bonds = left, .atoms = left + 1 })) return;
                 if (g.atom_label[u] == h.atom_label[y] and g.atom_label[v] == h.atom_label[x] and
                     bondsCompatible(g, e, u, h, hb, y))
                 {
-                    try self.rootBranch(root_doms.items, root_pool.items, e, hb, u, v, y, x);
+                    try self.rootBranch(e, hb, u, v, y, x);
                 }
-                if (self.stopped) return;
+                if (self.stopped or !self.canImprove(.{ .bonds = left, .atoms = left + 1 })) return;
             }
-            self.excluded[e] = true;
+            // Permanently exclude `e` from subsequent root trials; undo trail
+            // stays bounded by clearing once the permanent edit is done.
+            try self.removeBondG(e);
+            self.dom_undo.clearRetainingCapacity();
         }
     }
 
-    fn rootBranch(self: *Search, root_doms: []const Domain, root_pool: []const u32, e: u32, hb: u32, u: u32, v: u32, x: u32, y: u32) Error!void {
-        const pool_mark = self.pool.items.len;
+    fn rootBranch(self: *Search, e: u32, hb: u32, u: u32, v: u32, x: u32, y: u32) Error!void {
         const dom_mark = self.doms.items.len;
+        const dom_undo_mark = self.dom_undo.items.len;
         const undo_mark = self.undo.items.len;
         defer {
-            self.pool.shrinkRetainingCapacity(pool_mark);
-            self.doms.shrinkRetainingCapacity(dom_mark);
+            self.undoDom(dom_mark, dom_undo_mark);
             self.undoTo(undo_mark);
         }
         self.map_g[u] = x;
@@ -797,8 +1096,10 @@ const Search = struct {
         self.in_s[e] = true;
         self.in_s_h[hb] = true;
         self.n_matched = 1;
+        self.n_matched_ring_bonds = @intFromBool(self.g.bond_in_ring[e]);
         try self.mapped.append(self.arena, u);
         try self.mapped.append(self.arena, v);
+        try self.matched_bonds.append(self.arena, e);
         defer {
             self.map_g[u] = none;
             self.map_g[v] = none;
@@ -807,181 +1108,254 @@ const Search = struct {
             self.in_s[e] = false;
             self.in_s_h[hb] = false;
             self.n_matched = 0;
+            self.n_matched_ring_bonds = 0;
             self.mapped.clearRetainingCapacity();
+            self.matched_bonds.clearRetainingCapacity();
         }
         if (self.others.len > 0 and !try self.verify(e, null)) return;
-
-        // The root domains without the bonds excluded as starts.
-        const start: u32 = @intCast(self.doms.items.len);
-        for (root_doms) |d| {
-            const gs: u32 = @intCast(self.pool.items.len);
-            for (root_pool[d.g..][0..d.g_len]) |b| {
-                if (!self.excluded[b]) try self.pool.append(self.arena, b);
-            }
-            const g_len: u32 = @intCast(self.pool.items.len - gs);
-            if (g_len == 0) {
-                self.pool.shrinkRetainingCapacity(gs);
-                continue;
-            }
-            const hs: u32 = @intCast(self.pool.items.len);
-            try self.pool.appendSlice(self.arena, root_pool[d.h..][0..d.h_len]);
-            try self.doms.append(self.arena, .{ .g = gs, .g_len = g_len, .h = hs, .h_len = d.h_len, .adjacent = false, .closure = false });
-        }
-        const base: Range = .{ .start = start, .len = @intCast(self.doms.items.len - start) };
-        var child = try self.refine(base, e, hb, &.{ u, v }, &.{ x, y });
-        if (self.cro and !self.applyCro(&child)) return;
-        try self.explore(child);
+        try self.refine(e, hb, &.{ u, v }, &.{ x, y });
+        if (self.cro and !try self.applyCro()) return;
+        // Force a fresh reachability bound at the root of each seed.
+        self.steps_since_reach = self.g.n_bonds;
+        try self.exploreIterative();
     }
 
-    fn explore(self: *Search, r: Range) Error!void {
-        if (self.tick()) return;
-        const limit = self.bound(r);
-        if (!self.canImprove(limit)) return;
-        try self.maybeRecord();
-        const di = self.choose(r) orelse return;
-        const d = self.doms.items[di];
-        const e = self.pool.items[d.g];
-        var k: u32 = 0;
-        while (k < d.h_len) : (k += 1) {
-            const hb = self.pool.items[d.h + k];
-            try self.matchBranch(r, e, hb, d.closure);
-            if (self.stopped or !self.canImprove(limit)) return;
-        }
-        // Between two molecules a closure is always worth taking; checked
-        // against more, leaving it out may be what lets the rest fit.
-        if (d.closure and self.others.len == 0) return;
-        try self.excludeBranch(r, di, e);
-    }
-
-    fn matchBranch(self: *Search, r: Range, e: u32, hb: u32, closure: bool) Error!void {
+    /// Iterative branch-and-bound search (no call-stack recursion).
+    fn exploreIterative(self: *Search) Error!void {
         const g = self.g;
         const h = self.h;
-        const pool_mark = self.pool.items.len;
-        const dom_mark = self.doms.items.len;
-        const undo_mark = self.undo.items.len;
-        defer {
-            self.pool.shrinkRetainingCapacity(pool_mark);
-            self.doms.shrinkRetainingCapacity(dom_mark);
-            self.undoTo(undo_mark);
-        }
-        var z: ?u32 = null;
-        var t: u32 = none;
-        if (!closure) {
-            const u = if (self.map_g[g.begin[e]] != none) g.begin[e] else g.end[e];
-            z = g.other(e, u);
-            t = h.other(hb, self.map_g[u]);
-            self.map_g[z.?] = t;
-            self.map_h[t] = z.?;
-            try self.mapped.append(self.arena, z.?);
-        }
-        self.in_s[e] = true;
-        self.in_s_h[hb] = true;
-        self.n_matched += 1;
-        defer {
-            self.in_s[e] = false;
-            self.in_s_h[hb] = false;
-            self.n_matched -= 1;
-            if (z) |a| {
-                self.map_g[a] = none;
-                self.map_h[t] = none;
-                _ = self.mapped.pop();
+        self.frames.clearRetainingCapacity();
+        try self.frames.append(self.arena, .{});
+
+        while (self.frames.items.len > 0) {
+            const f = &self.frames.items[self.frames.items.len - 1];
+            switch (f.phase) {
+                .enter => {
+                    if (self.tick()) {
+                        try self.maybeRecord();
+                        _ = self.frames.pop();
+                        continue;
+                    }
+                    const limit = self.bound();
+                    if (!self.canImprove(limit)) {
+                        _ = self.frames.pop();
+                        continue;
+                    }
+                    const need_eager_record = self.cro and self.n_matched_ring_bonds > 0;
+                    if (need_eager_record) try self.maybeRecord();
+                    const di = self.choose() orelse {
+                        if (!need_eager_record) try self.maybeRecord();
+                        _ = self.frames.pop();
+                        continue;
+                    };
+                    const d = self.doms.items[di];
+                    f.limit = limit;
+                    f.di = di;
+                    f.e = self.g_bonds[d.g_start];
+                    f.h_start = d.h_start;
+                    f.h_len = d.h_len;
+                    f.closure = d.closure;
+                    f.k = 0;
+                    f.phase = .next_match;
+                },
+                .next_match => {
+                    if (self.stopped) {
+                        try self.maybeRecord();
+                        _ = self.frames.pop();
+                        continue;
+                    }
+                    if (!self.canImprove(f.limit)) {
+                        _ = self.frames.pop();
+                        continue;
+                    }
+                    if (f.k < f.h_len) {
+                        const e = f.e;
+                        const hb = self.h_bonds[f.h_start + f.k];
+                        f.k += 1;
+                        f.hb = hb;
+                        f.dom_mark = @intCast(self.doms.items.len);
+                        f.dom_undo_mark = @intCast(self.dom_undo.items.len);
+                        f.undo_mark = @intCast(self.undo.items.len);
+                        var z: ?u32 = null;
+                        var t: u32 = none;
+                        if (!f.closure) {
+                            const u = if (self.map_g[g.begin[e]] != none) g.begin[e] else g.end[e];
+                            z = g.other(e, u);
+                            t = h.other(hb, self.map_g[u]);
+                            self.map_g[z.?] = t;
+                            self.map_h[t] = z.?;
+                            try self.mapped.append(self.arena, z.?);
+                        }
+                        f.has_z = z != null;
+                        f.z = z orelse none;
+                        f.t = t;
+                        self.in_s[e] = true;
+                        self.in_s_h[hb] = true;
+                        self.n_matched += 1;
+                        self.n_matched_ring_bonds += @intFromBool(g.bond_in_ring[e]);
+                        try self.matched_bonds.append(self.arena, e);
+                        f.phase = .after_match;
+
+                        if (self.others.len > 0 and !try self.verify(e, z)) continue;
+                        if (z) |a| try self.refine(e, hb, &.{a}, &.{t}) else try self.refine(e, hb, &.{}, &.{});
+                        if (self.cro and !try self.applyCro()) continue;
+                        try self.frames.append(self.arena, .{});
+                        continue;
+                    }
+                    // Between two molecules a closure is always worth taking;
+                    // checked against more, leaving it out may let the rest fit.
+                    if (f.closure and self.others.len == 0) {
+                        _ = self.frames.pop();
+                        continue;
+                    }
+                    f.dom_mark = @intCast(self.doms.items.len);
+                    f.dom_undo_mark = @intCast(self.dom_undo.items.len);
+                    f.phase = .after_exclude;
+                    try self.removeBondG(f.e);
+                    if (self.cro and !try self.applyCro()) continue;
+                    try self.frames.append(self.arena, .{});
+                },
+                .after_match => {
+                    const e = f.e;
+                    const hb = f.hb;
+                    self.in_s[e] = false;
+                    self.in_s_h[hb] = false;
+                    self.n_matched -= 1;
+                    self.n_matched_ring_bonds -= @intFromBool(g.bond_in_ring[e]);
+                    _ = self.matched_bonds.pop();
+                    if (f.has_z) {
+                        self.map_g[f.z] = none;
+                        self.map_h[f.t] = none;
+                        _ = self.mapped.pop();
+                    }
+                    self.undoDom(f.dom_mark, f.dom_undo_mark);
+                    self.undoTo(f.undo_mark);
+                    f.phase = .next_match;
+                },
+                .after_exclude => {
+                    self.undoDom(f.dom_mark, f.dom_undo_mark);
+                    _ = self.frames.pop();
+                },
             }
         }
-        if (self.others.len > 0 and !try self.verify(e, z)) return;
-        var child = if (z) |a| try self.refine(r, e, hb, &.{a}, &.{t}) else try self.refine(r, e, hb, &.{}, &.{});
-        if (self.cro and !self.applyCro(&child)) return;
-        try self.explore(child);
     }
 
-    fn excludeBranch(self: *Search, r: Range, di: u32, e: u32) Error!void {
-        const pool_mark = self.pool.items.len;
-        const dom_mark = self.doms.items.len;
-        defer {
-            self.pool.shrinkRetainingCapacity(pool_mark);
-            self.doms.shrinkRetainingCapacity(dom_mark);
-        }
-        var total: usize = 0;
-        for (self.doms.items[r.start..][0..r.len]) |d| total += d.g_len + d.h_len;
-        try self.pool.ensureUnusedCapacity(self.arena, total);
-        const start: u32 = @intCast(self.doms.items.len);
-        for (r.start..r.start + r.len) |i| {
-            const d = self.doms.items[i];
-            var nd = d;
-            nd.g = @intCast(self.pool.items.len);
-            for (self.pool.items[d.g..][0..d.g_len]) |b| {
-                if (i == di and b == e) continue;
-                self.pool.appendAssumeCapacity(b);
-            }
-            nd.g_len = @intCast(self.pool.items.len - nd.g);
-            if (nd.g_len == 0) {
-                self.pool.shrinkRetainingCapacity(nd.g);
-                continue;
-            }
-            // A copy of the other side too: clean-up for complete rings
-            // edits the lists in place.
-            nd.h = @intCast(self.pool.items.len);
-            self.pool.appendSliceAssumeCapacity(self.pool.items[d.h..][0..d.h_len]);
-            try self.doms.append(self.arena, nd);
-        }
-        var child: Range = .{ .start = start, .len = @intCast(self.doms.items.len - start) };
-        if (self.cro and !self.applyCro(&child)) return;
-        try self.explore(child);
-    }
+    /// Splits only the domains that contain bonds touching the newly mapped
+    /// atoms (`zs` in the first molecule, `ts` in the second), in place,
+    /// leaving untouched bonds where they are.
+    fn refine(self: *Search, skip_g: u32, skip_h: u32, zs: []const u32, ts: []const u32) Allocator.Error!void {
+        try self.removeBondG(skip_g);
+        try self.removeBondH(skip_h);
+        if (zs.len == 0) return;
 
-    /// Splits the domains of `r` by their relation to newly mapped atoms
-    /// (`zs` in the first molecule, `ts` in the second), leaving out the
-    /// bonds just matched.
-    fn refine(self: *Search, r: Range, skip_g: u32, skip_h: u32, zs: []const u32, ts: []const u32) Allocator.Error!Range {
-        var total: usize = 0;
-        for (self.doms.items[r.start..][0..r.len]) |d| total += d.g_len + d.h_len;
-        try self.pool.ensureUnusedCapacity(self.arena, total);
-        try self.doms.ensureUnusedCapacity(self.arena, r.len * 9);
-        const start: u32 = @intCast(self.doms.items.len);
         const g = self.g;
         const h = self.h;
-        for (r.start..r.start + r.len) |i| {
-            const d = self.doms.items[i];
-            var g_count: [9]u32 = @splat(0);
-            var h_count: [9]u32 = @splat(0);
-            for (self.pool.items[d.g..][0..d.g_len]) |b| {
-                if (b != skip_g) g_count[keyOf(g, b, zs)] += 1;
+        self.epoch += 1;
+        const ep = self.epoch;
+        self.touched_g.clearRetainingCapacity();
+        self.touched_h.clearRetainingCapacity();
+
+        for (zs) |z| {
+            for (g.nbrBonds(z)) |b| {
+                if (self.g_bond_mark[b] == ep) continue;
+                self.g_bond_mark[b] = ep;
+                const di = self.g_dom[b];
+                if (di == none or self.doms.items[di].active_pos == none) continue;
+                try self.touched_g.append(self.arena, .{ .dom = di, .bond = b, .key = @intCast(keyOf(g, b, zs)) });
             }
-            for (self.pool.items[d.h..][0..d.h_len]) |b| {
-                if (b != skip_h) h_count[keyOf(h, b, ts)] += 1;
+        }
+        for (ts) |t| {
+            for (h.nbrBonds(t)) |b| {
+                if (self.h_bond_mark[b] == ep) continue;
+                self.h_bond_mark[b] = ep;
+                const di = self.h_dom[b];
+                if (di == none or self.doms.items[di].active_pos == none) continue;
+                try self.touched_h.append(self.arena, .{ .dom = di, .bond = b, .key = @intCast(keyOf(h, b, ts)) });
             }
-            var g_off: [9]u32 = undefined;
-            var h_off: [9]u32 = undefined;
-            for (0..9) |k| {
-                if (g_count[k] == 0 or h_count[k] == 0) continue;
-                g_off[k] = @intCast(self.pool.items.len);
-                self.pool.items.len += g_count[k];
-                h_off[k] = @intCast(self.pool.items.len);
-                self.pool.items.len += h_count[k];
-                self.doms.appendAssumeCapacity(.{
-                    .g = g_off[k],
-                    .g_len = g_count[k],
-                    .h = h_off[k],
-                    .h_len = h_count[k],
-                    .adjacent = d.adjacent or k != 0,
-                    .closure = d.closure or (d.adjacent and k != 0),
+        }
+        if (self.touched_g.items.len == 0 and self.touched_h.items.len == 0) return;
+
+        const cmp = struct {
+            fn lt(_: void, a: TouchedBond, b: TouchedBond) bool {
+                if (a.dom != b.dom) return a.dom < b.dom;
+                if (a.key != b.key) return a.key < b.key;
+                return a.bond < b.bond;
+            }
+        }.lt;
+        std.sort.insertion(TouchedBond, self.touched_g.items, {}, cmp);
+        std.sort.insertion(TouchedBond, self.touched_h.items, {}, cmp);
+
+        // Two-pointer merge over touched domains (in ascending domain index).
+        var gi: usize = 0;
+        var hi: usize = 0;
+        const tg = self.touched_g.items;
+        const th = self.touched_h.items;
+        while (gi < tg.len or hi < th.len) {
+            const di = if (gi < tg.len and hi < th.len)
+                @min(tg[gi].dom, th[hi].dom)
+            else if (gi < tg.len)
+                tg[gi].dom
+            else
+                th[hi].dom;
+            const gs_lo = gi;
+            while (gi < tg.len and tg[gi].dom == di) gi += 1;
+            const hs_lo = hi;
+            while (hi < th.len and th[hi].dom == di) hi += 1;
+            try self.splitDomain(di, tg[gs_lo..gi], th[hs_lo..hi]);
+        }
+    }
+
+    fn splitDomain(self: *Search, di: u32, g_items: []const TouchedBond, h_items: []const TouchedBond) Allocator.Error!void {
+        try self.saveDomState(di);
+        const orig = self.doms.items[di];
+        var cur_g = orig.g_len;
+        var cur_h = orig.h_len;
+        var gi: usize = 0;
+        var hi: usize = 0;
+        while (gi < g_items.len or hi < h_items.len) {
+            const k = if (gi < g_items.len and hi < h_items.len)
+                @min(g_items[gi].key, h_items[hi].key)
+            else if (gi < g_items.len)
+                g_items[gi].key
+            else
+                h_items[hi].key;
+            const g_lo = gi;
+            while (gi < g_items.len and g_items[gi].key == k) gi += 1;
+            const h_lo = hi;
+            while (hi < h_items.len and h_items[hi].key == k) hi += 1;
+
+            const cg: u32 = @intCast(gi - g_lo);
+            const ch: u32 = @intCast(hi - h_lo);
+            for (g_items[g_lo..gi]) |item| {
+                cur_g -= 1;
+                try self.swapG(self.g_pos[item.bond], orig.g_start + cur_g);
+            }
+            for (h_items[h_lo..hi]) |item| {
+                cur_h -= 1;
+                try self.swapH(self.h_pos[item.bond], orig.h_start + cur_h);
+            }
+            if (cg > 0 and ch > 0) {
+                const nd_idx: u32 = @intCast(self.doms.items.len);
+                for (g_items[g_lo..gi]) |item| try self.setGDom(item.bond, nd_idx);
+                for (h_items[h_lo..hi]) |item| try self.setHDom(item.bond, nd_idx);
+                try self.doms.append(self.arena, .{
+                    .g_start = orig.g_start + cur_g,
+                    .g_len = cg,
+                    .h_start = orig.h_start + cur_h,
+                    .h_len = ch,
+                    .adjacent = true,
+                    .closure = orig.closure or orig.adjacent,
+                    .active_pos = none,
+                    .adj_pos = none,
                 });
-            }
-            for (self.pool.items[d.g..][0..d.g_len]) |b| {
-                if (b == skip_g) continue;
-                const k = keyOf(g, b, zs);
-                if (h_count[k] == 0) continue;
-                self.pool.items[g_off[k]] = b;
-                g_off[k] += 1;
-            }
-            for (self.pool.items[d.h..][0..d.h_len]) |b| {
-                if (b == skip_h) continue;
-                const k = keyOf(h, b, ts);
-                if (g_count[k] == 0) continue;
-                self.pool.items[h_off[k]] = b;
-                h_off[k] += 1;
+                try self.activateDom(nd_idx);
+            } else if (cg > 0) {
+                for (g_items[g_lo..gi]) |item| try self.setGDom(item.bond, none);
+            } else if (ch > 0) {
+                for (h_items[h_lo..hi]) |item| try self.setHDom(item.bond, none);
             }
         }
-        return .{ .start = start, .len = @intCast(self.doms.items.len - start) };
+        self.updateDomLen(di, cur_g, cur_h);
     }
 
     fn keyOf(gr: *const Graph, b: u32, zs: []const u32) u32 {
@@ -998,73 +1372,79 @@ const Search = struct {
     /// ring of the substructure together with the other bonds of that ring
     /// that are in no further ring. Once one of them is lost the rest are
     /// dropped, and a branch that already holds one of them ends.
-    fn applyCro(self: *Search, r: *Range) bool {
-        if (!self.croSide(r.*, self.g, self.in_s, self.g_bond_mark, self.dead_g, true)) return false;
-        if (!self.croSide(r.*, self.h, self.in_s_h, self.h_bond_mark, self.dead_h, false)) return false;
-        // Drop the bonds of dead groups.
-        var out: u32 = r.start;
+    fn applyCro(self: *Search) Allocator.Error!bool {
+        if (self.g.grouped_bonds.len == 0 and self.h.grouped_bonds.len == 0) return true;
+        if (!self.croSide(self.g, self.in_s, self.g_bond_mark, self.dead_g, true)) return false;
+        if (!self.croSide(self.h, self.in_s_h, self.h_bond_mark, self.dead_h, false)) return false;
         const ep = self.epoch;
-        for (r.start..r.start + r.len) |i| {
-            var d = self.doms.items[i];
-            var n: u32 = 0;
-            for (0..d.g_len) |k| {
-                const b = self.pool.items[d.g + k];
-                const grp = self.g.group[b];
-                if (grp != none and self.dead_g[grp] == ep) continue;
-                self.pool.items[d.g + n] = b;
-                n += 1;
-            }
-            d.g_len = n;
-            n = 0;
-            for (0..d.h_len) |k| {
-                const b = self.pool.items[d.h + k];
-                const grp = self.h.group[b];
-                if (grp != none and self.dead_h[grp] == ep) continue;
-                self.pool.items[d.h + n] = b;
-                n += 1;
-            }
-            d.h_len = n;
-            if (d.g_len == 0 or d.h_len == 0) continue;
-            self.doms.items[out] = d;
-            out += 1;
+        // Drop active bonds belonging to dead ring groups.
+        self.cro_drop.clearRetainingCapacity();
+        for (self.g.grouped_bonds) |b| {
+            if (self.dead_g[self.g.group[b]] != ep) continue;
+            const di = self.g_dom[b];
+            if (di != none and self.doms.items[di].active_pos != none) try self.cro_drop.append(self.arena, b);
         }
-        r.len = out - r.start;
-        self.doms.shrinkRetainingCapacity(out);
+        for (self.cro_drop.items) |b| try self.removeBondG(b);
+
+        self.cro_drop.clearRetainingCapacity();
+        for (self.h.grouped_bonds) |b| {
+            if (self.dead_h[self.h.group[b]] != ep) continue;
+            const di = self.h_dom[b];
+            if (di != none and self.doms.items[di].active_pos != none) try self.cro_drop.append(self.arena, b);
+        }
+        for (self.cro_drop.items) |b| try self.removeBondH(b);
         return true;
     }
 
     /// Marks the dead ring groups of one side with the current epoch;
     /// false when a matched bond belongs to one. The first side starts a
     /// new epoch.
-    fn croSide(self: *Search, r: Range, gr: *const Graph, in_s: []const bool, bond_mark: []u32, dead: []u32, first: bool) bool {
+    fn croSide(self: *Search, gr: *const Graph, in_s: []const bool, bond_mark: []u32, dead: []u32, first: bool) bool {
         if (first) self.epoch += 1;
+        if (gr.grouped_bonds.len == 0) return true;
         const ep = self.epoch;
-        for (self.doms.items[r.start..][0..r.len]) |d| {
-            const lo = if (first) d.g else d.h;
+        const bonds = if (first) self.g_bonds else self.h_bonds;
+        for (self.active_doms.items) |di| {
+            const d = self.doms.items[di];
+            const lo = if (first) d.g_start else d.h_start;
             const len = if (first) d.g_len else d.h_len;
-            for (self.pool.items[lo..][0..len]) |b| bond_mark[b] = ep;
+            for (bonds[lo..][0..len]) |b| bond_mark[b] = ep;
         }
-        for (0..gr.n_bonds) |b| {
-            const grp = gr.group[b];
-            if (grp == none) continue;
-            if (bond_mark[b] != ep and !in_s[b]) dead[grp] = ep;
+        for (gr.grouped_bonds) |b| {
+            if (bond_mark[b] != ep and !in_s[b]) dead[gr.group[b]] = ep;
         }
-        for (0..gr.n_bonds) |b| {
-            const grp = gr.group[b];
-            if (grp != none and in_s[b] and dead[grp] == ep) return false;
+        for (gr.grouped_bonds) |b| {
+            if (in_s[b] and dead[gr.group[b]] == ep) return false;
         }
         return true;
     }
 
     /// Upper bound on what any extension of the current mapping can reach.
-    fn bound(self: *Search, r: Range) Score {
-        self.epoch += 1;
-        const ep = self.epoch;
+    fn bound(self: *Search) Score {
         const g = self.g;
         const h = self.h;
-        for (self.doms.items[r.start..][0..r.len]) |d| {
-            for (self.pool.items[d.g..][0..d.g_len]) |b| self.g_bond_mark[b] = ep;
-            for (self.pool.items[d.h..][0..d.h_len]) |b| self.h_bond_mark[b] = ep;
+        const n_mapped: u32 = @intCast(self.mapped.items.len);
+        const quick_bonds = self.n_matched + self.sum_min_bonds;
+        const quick: Score = .{
+            .bonds = quick_bonds,
+            .atoms = @min(n_mapped + self.sum_min_bonds, @min(g.n_atoms, h.n_atoms)),
+        };
+        if (!self.canImprove(quick)) return quick;
+
+        // On huge molecules, amortize the O(N) reachability BFS so descending
+        // a long chain stays O(1) amortized per step.
+        if (g.n_bonds > exact_reach_limit) {
+            self.steps_since_reach += 1;
+            if (self.steps_since_reach < g.n_bonds) return quick;
+            self.steps_since_reach = 0;
+        }
+
+        self.epoch += 1;
+        const ep = self.epoch;
+        for (self.active_doms.items) |di| {
+            const d = self.doms.items[di];
+            for (self.g_bonds[d.g_start..][0..d.g_len]) |b| self.g_bond_mark[b] = ep;
+            for (self.h_bonds[d.h_start..][0..d.h_len]) |b| self.h_bond_mark[b] = ep;
         }
         // Only bonds connected to the mapped atoms through undecided bonds
         // can still join.
@@ -1085,15 +1465,15 @@ const Search = struct {
         n_h = reach(h, self.h_bond_mark, self.h_atom_mark, self.queue_h, n_h, ep);
 
         var bonds = self.n_matched;
-        for (self.doms.items[r.start..][0..r.len]) |d| {
+        for (self.active_doms.items) |di| {
+            const d = self.doms.items[di];
             var cg: u32 = 0;
-            for (self.pool.items[d.g..][0..d.g_len]) |b| cg += @intFromBool(self.g_atom_mark[g.begin[b]] == ep);
+            for (self.g_bonds[d.g_start..][0..d.g_len]) |b| cg += @intFromBool(self.g_atom_mark[g.begin[b]] == ep);
             var ch: u32 = 0;
-            for (self.pool.items[d.h..][0..d.h_len]) |b| ch += @intFromBool(self.h_atom_mark[h.begin[b]] == ep);
+            for (self.h_bonds[d.h_start..][0..d.h_len]) |b| ch += @intFromBool(self.h_atom_mark[h.begin[b]] == ep);
             bonds += @min(cg, ch);
         }
 
-        const n_mapped: u32 = @intCast(self.mapped.items.len);
         var extra: u32 = 0;
         for (self.queue_g[n_mapped..n_g]) |a| self.count_g[g.atom_label[a]] += 1;
         for (self.queue_h[n_mapped..n_h]) |a| {
@@ -1122,22 +1502,26 @@ const Search = struct {
         return tail;
     }
 
-    /// The domain to branch on: a closure if there is one, else the
-    /// smallest domain touching the mapped atoms.
-    fn choose(self: *const Search, r: Range) ?u32 {
+    /// The domain to branch on: a closure if there is one (lowest index for
+    /// determinism), else the smallest domain touching the mapped atoms.
+    fn choose(self: *const Search) ?u32 {
+        var best_closure: ?u32 = null;
         var best: ?u32 = null;
         var best_size: u32 = std.math.maxInt(u32);
-        for (r.start..r.start + r.len) |i| {
-            const d = self.doms.items[i];
-            if (!d.adjacent) continue;
-            if (d.closure) return @intCast(i);
+        for (self.adj_doms.items) |di| {
+            const d = self.doms.items[di];
+            if (d.closure) {
+                if (best_closure == null or di < best_closure.?) best_closure = di;
+                continue;
+            }
+            if (best_closure != null) continue;
             const size = @max(d.g_len, d.h_len);
-            if (size < best_size) {
-                best = @intCast(i);
+            if (size < best_size or (size == best_size and (best == null or di < best.?))) {
+                best = di;
                 best_size = size;
             }
         }
-        return best;
+        return best_closure orelse best;
     }
 
     // ------------------------------------------------------------------
@@ -1187,7 +1571,8 @@ const Search = struct {
         return false;
     }
 
-    /// Searches an embedding of the whole substructure from scratch.
+    /// Searches an embedding of the whole substructure from scratch
+    /// (iterative backtracking, no call-stack recursion).
     fn fullEmbed(self: *Search, k: u32) Allocator.Error!bool {
         const g = self.g;
         const t = &self.graphs[self.others[k]];
@@ -1224,35 +1609,62 @@ const Search = struct {
             }
         }
         self.clo_start[n] = @intCast(self.clo.items.len);
-        return self.embedStep(k, t, 0, n);
-    }
 
-    fn embedStep(self: *Search, k: u32, t: *const Graph, i: usize, n: usize) bool {
-        if (i == n) return true;
-        if (self.tick()) return false;
-        const g = self.g;
-        const z = self.ord[i];
         const emb = self.emb[k];
         const inv = self.inv[k];
-        if (self.par_atom[i] == none) {
-            for (0..t.n_atoms) |w| {
-                if (self.tryEmbed(k, t, i, n, z, @intCast(w))) return true;
-                if (self.stopped) return false;
+        var i: usize = 0;
+        self.embed_idx[0] = 0;
+        while (true) {
+            if (i == n) return true;
+            if (self.embed_idx[i] == 0 and self.tick()) return false;
+            const z = self.ord[i];
+            var advanced = false;
+            if (self.par_atom[i] == none) {
+                while (self.embed_idx[i] < t.n_atoms) {
+                    const w = self.embed_idx[i];
+                    self.embed_idx[i] += 1;
+                    if (self.canPlaceEmbed(k, t, i, z, w)) {
+                        emb[z] = w;
+                        inv[w] = z;
+                        i += 1;
+                        if (i < n) self.embed_idx[i] = 0;
+                        advanced = true;
+                        break;
+                    }
+                }
+            } else {
+                const u = self.par_atom[i];
+                const tu = emb[u];
+                const nbrs = t.nbrAtoms(tu);
+                const nbonds = t.nbrBonds(tu);
+                while (self.embed_idx[i] < nbrs.len) {
+                    const idx = self.embed_idx[i];
+                    self.embed_idx[i] += 1;
+                    const w = nbrs[idx];
+                    if (inv[w] != none) continue;
+                    if (!bondsCompatible(g, self.par_bond[i], u, t, nbonds[idx], tu)) continue;
+                    if (self.canPlaceEmbed(k, t, i, z, w)) {
+                        emb[z] = w;
+                        inv[w] = z;
+                        i += 1;
+                        if (i < n) self.embed_idx[i] = 0;
+                        advanced = true;
+                        break;
+                    }
+                }
             }
-            return false;
+            if (!advanced) {
+                if (i == 0) return false;
+                i -= 1;
+                const prev_z = self.ord[i];
+                const prev_w = emb[prev_z];
+                emb[prev_z] = none;
+                inv[prev_w] = none;
+            }
         }
-        const u = self.par_atom[i];
-        const tu = emb[u];
-        for (t.nbrAtoms(tu), t.nbrBonds(tu)) |w, tb| {
-            if (inv[w] != none) continue;
-            if (!bondsCompatible(g, self.par_bond[i], u, t, tb, tu)) continue;
-            if (self.tryEmbed(k, t, i, n, z, w)) return true;
-            if (self.stopped) return false;
-        }
-        return false;
     }
 
-    fn tryEmbed(self: *Search, k: u32, t: *const Graph, i: usize, n: usize, z: u32, w: u32) bool {
+    fn canPlaceEmbed(self: *const Search, k: u32, t: *const Graph, i: usize, z: u32, w: u32) bool {
         const g = self.g;
         const emb = self.emb[k];
         const inv = self.inv[k];
@@ -1262,12 +1674,7 @@ const Search = struct {
             const tb = t.bondBetween(w, ty) orelse return false;
             if (!bondsCompatible(g, c[1], z, t, tb, w)) return false;
         }
-        emb[z] = w;
-        inv[w] = z;
-        if (self.embedStep(k, t, i + 1, n)) return true;
-        emb[z] = none;
-        inv[w] = none;
-        return false;
+        return true;
     }
 
     fn undoTo(self: *Search, mark: usize) void {
@@ -1298,23 +1705,25 @@ const Search = struct {
     fn maybeRecord(self: *Search) Allocator.Error!void {
         const score: Score = .{ .bonds = self.n_matched, .atoms = @intCast(self.mapped.items.len) };
         if (!self.better(score, self.best.score)) return;
-        if (self.cro and !try self.ringsClosed()) return;
+        if (self.cro and self.n_matched_ring_bonds > 0 and !try self.ringsClosed()) return;
         const g = self.g;
-        var bonds: std.ArrayList(u32) = .empty;
-        for (0..g.n_bonds) |b| {
-            if (self.in_s[b]) try bonds.append(self.arena, @intCast(b));
-        }
         self.best.score = score;
         self.best.q = self.qi;
-        self.best.bonds = bonds.items;
-        self.best.atoms = try self.arena.dupe(u32, self.mapped.items);
-        @memset(self.best.maps, null);
-        const own = try self.arena.alloc(u32, g.n_atoms);
+        self.best.n_bonds = self.matched_bonds.items.len;
+        @memcpy(self.best.bonds_buf[0..self.best.n_bonds], self.matched_bonds.items);
+        self.best.n_atoms = self.mapped.items.len;
+        @memcpy(self.best.atoms_buf[0..self.best.n_atoms], self.mapped.items);
+        @memset(self.best.has_map, false);
+        const own = self.best.maps_buf[self.qi][0..g.n_atoms];
         for (own, 0..) |*o, i| o.* = @intCast(i);
-        self.best.maps[self.qi] = own;
-        self.best.maps[self.pi] = try self.arena.dupe(u32, self.map_g[0..g.n_atoms]);
+        self.best.has_map[self.qi] = true;
+        @memcpy(self.best.maps_buf[self.pi][0..g.n_atoms], self.map_g[0..g.n_atoms]);
+        self.best.has_map[self.pi] = true;
         for (self.others, 0..) |o, k| {
-            if (self.alive[k]) self.best.maps[o] = try self.arena.dupe(u32, self.emb[k][0..g.n_atoms]);
+            if (self.alive[k]) {
+                @memcpy(self.best.maps_buf[o][0..g.n_atoms], self.emb[k][0..g.n_atoms]);
+                self.best.has_map[o] = true;
+            }
         }
     }
 
@@ -1322,9 +1731,18 @@ const Search = struct {
     /// cycle of the substructure.
     fn ringsClosed(self: *Search) Allocator.Error!bool {
         const g = self.g;
-        const bridges = try findBridges(self.arena, g, self.in_s[0..g.n_bonds], self.mapped.items);
-        for (0..g.n_bonds) |b| {
-            if (self.in_s[b] and g.bond_in_ring[b] and bridges[b]) return false;
+        try findBridgesInto(
+            self.arena,
+            g,
+            self.in_s[0..g.n_bonds],
+            self.mapped.items,
+            self.bridge_flags[0..g.n_bonds],
+            self.bridge_disc[0..g.n_atoms],
+            self.bridge_low[0..g.n_atoms],
+            &self.bridge_stack,
+        );
+        for (self.matched_bonds.items) |b| {
+            if (g.bond_in_ring[b] and self.bridge_flags[b]) return false;
         }
         return true;
     }
@@ -1353,14 +1771,16 @@ const Search = struct {
             const a = chosen orelse continue;
             self.best.score = .{ .bonds = 0, .atoms = 1 };
             self.best.q = qi;
-            self.best.bonds = &.{};
-            self.best.atoms = try self.arena.dupe(u32, &.{a});
+            self.best.n_bonds = 0;
+            self.best.n_atoms = 1;
+            self.best.atoms_buf[0] = a;
+            @memset(self.best.has_map, false);
             for (self.graphs, 0..) |*t, ti| {
                 const m = self.firstAtomLike(g, a, t) orelse continue;
-                const map = try self.arena.alloc(u32, g.n_atoms);
+                const map = self.best.maps_buf[ti][0..g.n_atoms];
                 @memset(map, none);
                 map[a] = m;
-                self.best.maps[ti] = map;
+                self.best.has_map[ti] = true;
             }
             return;
         }
@@ -1396,8 +1816,9 @@ const Search = struct {
         var writer: SmartsWriter = .{ .search = self, .q = &self.graphs[self.best.q] };
         const smarts = try writer.write(allocator);
         errdefer allocator.free(smarts);
-        for (self.graphs, self.best.maps) |*t, map| {
-            const m = map orelse continue;
+        for (self.graphs, 0..) |*t, ti| {
+            if (!self.best.has_map[ti]) continue;
+            const m = self.best.maps_buf[ti];
             const out = try allocator.alloc(AtomIdx, writer.order.items.len);
             for (writer.order.items, out) |a, *o| o.* = t.orig_atom[m[a]];
             mappings[t.input] = out;
@@ -1419,47 +1840,73 @@ const Search = struct {
     }
 };
 
+const BridgeFrame = struct { a: u32, parent_bond: u32, idx: usize };
+
+/// Iterative Tarjan bridge finder into caller-provided buffers: flags bonds
+/// of `in_sub` (over `atoms`) that lie on no cycle of the subgraph.
+fn findBridgesInto(
+    arena: Allocator,
+    g: *const Graph,
+    in_sub: []const bool,
+    atoms: []const u32,
+    bridges: []bool,
+    disc: []u32,
+    low: []u32,
+    stack: *std.ArrayList(BridgeFrame),
+) Allocator.Error!void {
+    @memset(bridges, false);
+    for (atoms) |a| disc[a] = none;
+    var time: u32 = 0;
+    stack.clearRetainingCapacity();
+    for (atoms) |seed| {
+        if (disc[seed] != none) continue;
+        disc[seed] = time;
+        low[seed] = time;
+        time += 1;
+        try stack.append(arena, .{ .a = seed, .parent_bond = none, .idx = 0 });
+        while (stack.items.len > 0) {
+            const top = &stack.items[stack.items.len - 1];
+            const a = top.a;
+            const nbrs = g.nbrAtoms(a);
+            const nbonds = g.nbrBonds(a);
+            if (top.idx < nbrs.len) {
+                const x = nbrs[top.idx];
+                const b = nbonds[top.idx];
+                top.idx += 1;
+                if (!in_sub[b] or b == top.parent_bond) continue;
+                if (disc[x] == none) {
+                    disc[x] = time;
+                    low[x] = time;
+                    time += 1;
+                    try stack.append(arena, .{ .a = x, .parent_bond = b, .idx = 0 });
+                } else {
+                    low[a] = @min(low[a], disc[x]);
+                }
+            } else {
+                const done = stack.pop().?;
+                if (stack.items.len > 0) {
+                    const parent = stack.items[stack.items.len - 1].a;
+                    low[parent] = @min(low[parent], low[done.a]);
+                    if (low[done.a] > disc[parent]) bridges[done.parent_bond] = true;
+                }
+            }
+        }
+    }
+}
+
 /// Bridges of the subgraph made of the bonds flagged in `in_sub` (over the
 /// atoms `atoms`): bonds on no cycle of the subgraph.
 fn findBridges(arena: Allocator, g: *const Graph, in_sub: []const bool, atoms: []const u32) Allocator.Error![]bool {
     const bridges = try arena.alloc(bool, g.n_bonds);
-    @memset(bridges, false);
     const disc = try arena.alloc(u32, g.n_atoms);
     const low = try arena.alloc(u32, g.n_atoms);
-    @memset(disc, none);
-    var time: u32 = 0;
-    const Dfs = struct {
-        g: *const Graph,
-        in_sub: []const bool,
-        disc: []u32,
-        low: []u32,
-        bridges: []bool,
-        time: *u32,
-        fn visit(self: @This(), a: u32, parent_bond: u32) void {
-            self.disc[a] = self.time.*;
-            self.low[a] = self.time.*;
-            self.time.* += 1;
-            for (self.g.nbrAtoms(a), self.g.nbrBonds(a)) |x, b| {
-                if (!self.in_sub[b] or b == parent_bond) continue;
-                if (self.disc[x] == none) {
-                    self.visit(x, b);
-                    self.low[a] = @min(self.low[a], self.low[x]);
-                    if (self.low[x] > self.disc[a]) self.bridges[b] = true;
-                } else {
-                    self.low[a] = @min(self.low[a], self.disc[x]);
-                }
-            }
-        }
-    };
-    const dfs: Dfs = .{ .g = g, .in_sub = in_sub, .disc = disc, .low = low, .bridges = bridges, .time = &time };
-    for (atoms) |a| {
-        if (disc[a] == none) dfs.visit(a, none);
-    }
+    var stack: std.ArrayList(BridgeFrame) = .empty;
+    try findBridgesInto(arena, g, in_sub, atoms, bridges, disc, low, &stack);
     return bridges;
 }
 
 /// Writes the best substructure as SMARTS, depth first from its lowest
-/// numbered atom, neighbours in increasing order.
+/// numbered atom, neighbours in increasing order (iterative DFS).
 const SmartsWriter = struct {
     search: *Search,
     q: *const Graph,
@@ -1481,9 +1928,11 @@ const SmartsWriter = struct {
         const arena = self.search.arena;
         const q = self.q;
         const best = &self.search.best;
+        const best_bonds = best.bonds();
+        const best_atoms = best.atoms();
         self.in_sub = try arena.alloc(bool, q.n_bonds);
         @memset(self.in_sub, false);
-        for (best.bonds) |b| self.in_sub[b] = true;
+        for (best_bonds) |b| self.in_sub[b] = true;
         self.visited = try arena.alloc(bool, q.n_atoms);
         @memset(self.visited, false);
         self.closure_seen = try arena.alloc(bool, q.n_bonds);
@@ -1497,29 +1946,43 @@ const SmartsWriter = struct {
             o.* = .empty;
             x.* = .empty;
         }
-        const bridges = try findBridges(arena, q, self.in_sub, best.atoms);
+        const bridges = try findBridges(arena, q, self.in_sub, best_atoms);
         self.on_cycle = try arena.alloc(bool, q.n_atoms);
         @memset(self.on_cycle, false);
-        for (best.bonds) |b| {
+        for (best_bonds) |b| {
             if (bridges[b]) continue;
             self.on_cycle[q.begin[b]] = true;
             self.on_cycle[q.end[b]] = true;
         }
 
-        var start = best.atoms[0];
-        for (best.atoms) |a| start = @min(start, a);
-        try self.plan(start, none);
+        var start = best_atoms[0];
+        for (best_atoms) |a| start = @min(start, a);
+        try self.plan(start);
         try self.emit(start);
         return allocator.dupe(u8, self.out.items);
     }
 
-    fn plan(self: *SmartsWriter, a: u32, parent_bond: u32) Allocator.Error!void {
+    fn plan(self: *SmartsWriter, start: u32) Allocator.Error!void {
         const arena = self.search.arena;
         const q = self.q;
-        self.visited[a] = true;
-        try self.order.append(arena, a);
-        for (q.nbrAtoms(a), q.nbrBonds(a)) |x, b| {
-            if (!self.in_sub[b] or b == parent_bond) continue;
+        const PlanFrame = struct { a: u32, parent_bond: u32, idx: usize };
+        var stack: std.ArrayList(PlanFrame) = .empty;
+        self.visited[start] = true;
+        try self.order.append(arena, start);
+        try stack.append(arena, .{ .a = start, .parent_bond = none, .idx = 0 });
+        while (stack.items.len > 0) {
+            const top = &stack.items[stack.items.len - 1];
+            const a = top.a;
+            const nbrs = q.nbrAtoms(a);
+            const nbonds = q.nbrBonds(a);
+            if (top.idx >= nbrs.len) {
+                _ = stack.pop();
+                continue;
+            }
+            const x = nbrs[top.idx];
+            const b = nbonds[top.idx];
+            top.idx += 1;
+            if (!self.in_sub[b] or b == top.parent_bond) continue;
             if (self.visited[x]) {
                 if (self.closure_seen[b]) continue;
                 self.closure_seen[b] = true;
@@ -1528,12 +1991,14 @@ const SmartsWriter = struct {
             } else if (!self.closure_seen[b]) {
                 try self.children[a].append(arena, .{ x, b });
                 self.closure_seen[b] = true;
-                try self.plan(x, b);
+                self.visited[x] = true;
+                try self.order.append(arena, x);
+                try stack.append(arena, .{ .a = x, .parent_bond = b, .idx = 0 });
             }
         }
     }
 
-    fn emit(self: *SmartsWriter, a: u32) Allocator.Error!void {
+    fn emitAtomHeader(self: *SmartsWriter, a: u32) Allocator.Error!void {
         const arena = self.search.arena;
         try self.atomExpr(a);
         for (self.closes[a].items) |b| {
@@ -1551,13 +2016,29 @@ const SmartsWriter = struct {
             try self.digit(d);
         }
         for (self.closes[a].items) |b| self.digit_used.items[self.digit_of[b]] = false;
-        const kids = self.children[a].items;
-        for (kids, 0..) |c, i| {
-            const last = i + 1 == kids.len;
-            if (!last) try self.out.append(arena, '(');
-            try self.bondExpr(c[1], a, false);
-            try self.emit(c[0]);
-            if (!last) try self.out.append(arena, ')');
+    }
+
+    fn emit(self: *SmartsWriter, start: u32) Allocator.Error!void {
+        const arena = self.search.arena;
+        const EmitFrame = struct { a: u32, idx: usize, close_paren: bool };
+        var stack: std.ArrayList(EmitFrame) = .empty;
+        try self.emitAtomHeader(start);
+        try stack.append(arena, .{ .a = start, .idx = 0, .close_paren = false });
+        while (stack.items.len > 0) {
+            const top = &stack.items[stack.items.len - 1];
+            const kids = self.children[top.a].items;
+            if (top.idx < kids.len) {
+                const c = kids[top.idx];
+                const last = top.idx + 1 == kids.len;
+                top.idx += 1;
+                if (!last) try self.out.append(arena, '(');
+                try self.bondExpr(c[1], top.a, false);
+                try self.emitAtomHeader(c[0]);
+                try stack.append(arena, .{ .a = c[0], .idx = 0, .close_paren = !last });
+            } else {
+                const done = stack.pop().?;
+                if (done.close_paren) try self.out.append(arena, ')');
+            }
         }
     }
 
@@ -1591,8 +2072,9 @@ const SmartsWriter = struct {
                 try prims.print(arena, "#{d}", .{q.atomic_num[a]});
                 var seen: [256]bool = @splat(false);
                 seen[q.atomic_num[a]] = true;
-                for (s.graphs, s.best.maps) |*t, map| {
-                    const m = map orelse continue;
+                for (s.graphs, 0..) |*t, ti| {
+                    if (!s.best.has_map[ti]) continue;
+                    const m = s.best.maps_buf[ti];
                     seen[t.atomic_num[m[a]]] = true;
                 }
                 for (seen, 0..) |on, z| {
@@ -1622,8 +2104,9 @@ const SmartsWriter = struct {
         var direction_kept = true;
         const q_forward = q.donor[b] == from;
         seen[@backingInt(q.order[b])] = true;
-        for (s.graphs, s.best.maps) |*t, map| {
-            const m = map orelse continue;
+        for (s.graphs, 0..) |*t, ti| {
+            if (!s.best.has_map[ti]) continue;
+            const m = s.best.maps_buf[ti];
             const tb = t.bondBetween(m[from], m[to]).?;
             seen[@backingInt(t.order[tb])] = true;
             if (t.order[tb] == .dative and (t.donor[tb] == m[from]) != q_forward) direction_kept = false;
@@ -1872,9 +2355,9 @@ test "a mapping search cut short marks the result canceled" {
     // Forget a mapping, then look for it again with an interrupt pending:
     // the molecule is left without one, and the result must say why.
     var dropped = false;
-    for (search.best.maps, 0..) |m, i| {
-        if (m != null and i != search.best.q) {
-            search.best.maps[i] = null;
+    for (search.best.has_map, 0..) |has, i| {
+        if (has and i != search.best.q) {
+            search.best.has_map[i] = false;
             dropped = true;
             break;
         }
@@ -1922,4 +2405,45 @@ test "SMARTS spells out the alternatives" {
     var iso = try mcsOf(&.{ "[13CH3]CO", "CCO" }, .{ .atom_compare = .isotopes });
     defer iso.deinit();
     try testing.expectEqualStrings("[0*]-[0*]", iso.smarts);
+}
+
+test "very large chains stay iterative and bounded in memory" {
+    const a = testing.allocator;
+    // 40,000-atom chains (previously overflowed the stack and blew up memory).
+    const n: usize = 40_000;
+    const smi = try a.alloc(u8, n);
+    defer a.free(smi);
+    @memset(smi, 'C');
+    var m1 = try root.parseSmiles(a, smi, .{});
+    defer m1.deinit();
+    var m2 = try root.parseSmiles(a, smi, .{});
+    defer m2.deinit();
+
+    var res = try findMcs(a, &.{ &m1, &m2 }, .{});
+    defer res.deinit();
+    try testing.expect(!res.canceled);
+    try testing.expectEqual(@as(u32, n), res.num_atoms);
+    try testing.expectEqual(@as(u32, n - 1), res.num_bonds);
+    try testing.expectEqual(n, res.mappings[0].?.len);
+    try testing.expectEqual(n, res.mappings[1].?.len);
+
+    // Work limit cancels cleanly on a 40,000-atom chain.
+    var cut = try findMcs(a, &.{ &m1, &m2 }, .{ .max_steps = 200 });
+    defer cut.deinit();
+    try testing.expect(cut.canceled);
+    try testing.expect(cut.num_bonds > 0 and cut.num_bonds < n - 1);
+
+    // Three 5,000-atom chains exercise iterative `fullEmbed` too.
+    const n3: usize = 5_000;
+    var a1 = try root.parseSmiles(a, smi[0..n3], .{});
+    defer a1.deinit();
+    var a2 = try root.parseSmiles(a, smi[0..n3], .{});
+    defer a2.deinit();
+    var a3 = try root.parseSmiles(a, smi[0..n3], .{});
+    defer a3.deinit();
+    var res3 = try findMcs(a, &.{ &a1, &a2, &a3 }, .{});
+    defer res3.deinit();
+    try testing.expect(!res3.canceled);
+    try testing.expectEqual(@as(u32, n3), res3.num_atoms);
+    try testing.expectEqual(@as(u32, n3 - 1), res3.num_bonds);
 }

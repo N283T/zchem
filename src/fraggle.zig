@@ -128,8 +128,8 @@ const Parts = struct {
 fn deleteBonds(gpa: Allocator, mol: *const Mol, bonds: []const BondIdx, ftype: FragType, hac: usize) Allocator.Error!?[]u8 {
     var labels_buf: [3][2]u16 = .{ .{ 0, 0 }, .{ 0, 0 }, .{ 0, 0 } };
     var cut = fragment.fragmentOnBonds(gpa, mol, bonds, .{ .dummy_labels = labels_buf[0..bonds.len] }) catch |err| switch (err) {
-        error.InvalidBond => return null,
-        else => |e| return e,
+        error.InvalidBond, error.LabelOverflow => return null,
+        error.OutOfMemory => return error.OutOfMemory,
     };
     defer cut.deinit();
     const frags = try standardize.fragments(gpa, &cut);

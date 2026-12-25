@@ -915,15 +915,23 @@ fn mergeDuplicates(scratch: Allocator, variants: []const Variant) Allocator.Erro
 fn keepMostProbable(scratch: Allocator, variants: []const Variant, max: usize) Allocator.Error!std.ArrayList(Variant) {
     const order = try scratch.alloc(usize, variants.len);
     for (order, 0..) |*o, i| o.* = i;
-    std.sort.insertion(usize, order, variants, struct {
+    std.mem.sort(usize, order, variants, struct {
         fn lessThan(vs: []const Variant, a: usize, b: usize) bool {
-            return vs[a].score > vs[b].score;
+            const sa = vs[a].score;
+            const sb = vs[b].score;
+            if (sa != sb) {
+                if (std.math.isNan(sa)) return false;
+                if (std.math.isNan(sb)) return true;
+                return sa > sb;
+            }
+            return a < b;
         }
     }.lessThan);
     const keep = order[0..max];
     std.mem.sort(usize, keep, {}, std.sort.asc(usize));
     var out: std.ArrayList(Variant) = .empty;
-    for (keep) |i| try out.append(scratch, variants[i]);
+    try out.ensureTotalCapacity(scratch, keep.len);
+    for (keep) |i| out.appendAssumeCapacity(variants[i]);
     return out;
 }
 
@@ -1082,4 +1090,35 @@ test "options are checked" {
     defer m.deinit();
     try testing.expectError(error.InvalidOptions, model.enumerate(testing.allocator, &m, .{ .min_ph = 9, .max_ph = 8 }));
     try testing.expectError(error.InvalidOptions, model.enumerate(testing.allocator, &m, .{ .max_variants = 0 }));
+}
+
+test "keepMostProbable breaks ties by original index and scales past thousands of variants" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const scores = [_]f64{ -2.0, -1.0, -2.0, -0.5, -2.0, -1.0 };
+    const names = [_][]const u8{ "v0", "v1", "v2", "v3", "v4", "v5" };
+    var small: [scores.len]Variant = undefined;
+    for (&small, scores, names) |*v, sc, nm| v.* = .{ .mol = Mol.init(scratch), .smiles = nm, .score = sc };
+    // Best 4 are v3 (-0.5), v1 (-1.0), v5 (-1.0), and tie-winner v0 (-2.0),
+    // returned in their original order: v0, v1, v3, v5.
+    const kept = try keepMostProbable(scratch, &small, 4);
+    try testing.expectEqual(@as(usize, 4), kept.items.len);
+    try testing.expectEqualStrings("v0", kept.items[0].smiles);
+    try testing.expectEqualStrings("v1", kept.items[1].smiles);
+    try testing.expectEqualStrings("v3", kept.items[2].smiles);
+    try testing.expectEqualStrings("v5", kept.items[3].smiles);
+
+    // 20,000 variants in reverse score order (worst case for insertion sort).
+    const n = 20_000;
+    const many = try scratch.alloc(Variant, n);
+    for (many, 0..) |*v, i| v.* = .{
+        .mol = Mol.init(scratch),
+        .smiles = "",
+        .score = @as(f64, @floatFromInt(i)) - @as(f64, @floatFromInt(n)),
+    };
+    const top = try keepMostProbable(scratch, many, 100);
+    try testing.expectEqual(@as(usize, 100), top.items.len);
+    try testing.expectEqual(many[n - 100].score, top.items[0].score);
+    try testing.expectEqual(many[n - 1].score, top.items[99].score);
 }

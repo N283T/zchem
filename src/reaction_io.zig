@@ -517,24 +517,46 @@ pub fn subTemplate(a: Allocator, t: *const Template, keep: []const bool) Allocat
     }
     atrop.carryMarks(&t.mol, &mol, new_index, &.{});
     nontetrahedral.carryMarks(&t.mol, &mol, new_index, &.{});
-    // Chirality tags refer to the order of an atom's bonds; keep it when
-    // every bond survives, drop the mark otherwise.
+    // Chirality tags refer to the order of an atom's bonds, followed by an
+    // implicit hydrogen. Keep the tag when every bond survives, or when a
+    // single explicit hydrogen neighbour is dropped (merged into the atom,
+    // taking the implicit-hydrogen slot at the end of the bond list); drop
+    // the mark otherwise.
+    const h_marker: u32 = std.math.maxInt(u32) - 1;
     for (0..n) |i| {
         if (!keep[i]) continue;
         const ni = new_index[i];
         const atom = &mol.atoms.items[ni];
         if (atom.chiral_tag == .none) continue;
-        if (mol.degree(ni) != t.mol.degree(@intCast(i))) {
+        const old_deg = t.mol.degree(@intCast(i));
+        const new_deg = mol.degree(ni);
+        const merged_one_h = old_deg == new_deg + 1 and atom.explicit_hs == 0 and blk: {
+            var dropped_h = false;
+            for (t.mol.bondsOf(@intCast(i))) |bi| {
+                const o = t.mol.bonds.items[bi].other(@intCast(i));
+                if (!keep[o]) {
+                    if (t.mol.atoms.items[o].atomic_num != 1) break :blk false;
+                    dropped_h = true;
+                }
+            }
+            break :blk dropped_h;
+        };
+        if (new_deg != old_deg and !merged_one_h) {
             atom.chiral_tag = .none;
             continue;
         }
         // Bonds are added in index order on both sides, so the relative
         // order of an atom's bonds is unchanged when bondsOf is ordered by
-        // bond index; otherwise recompute the parity.
+        // bond index; otherwise (or when a merged hydrogen moves to the end)
+        // recompute the parity.
         var old_order: std.ArrayList(u32) = .empty;
-        for (t.mol.bondsOf(@intCast(i))) |bi| try old_order.append(a, new_index[t.mol.bonds.items[bi].other(@intCast(i))]);
+        for (t.mol.bondsOf(@intCast(i))) |bi| {
+            const o = t.mol.bonds.items[bi].other(@intCast(i));
+            try old_order.append(a, if (keep[o]) new_index[o] else h_marker);
+        }
         var new_order: std.ArrayList(u32) = .empty;
         for (mol.bondsOf(ni)) |bi| try new_order.append(a, mol.bonds.items[bi].other(ni));
+        if (merged_one_h) try new_order.append(a, h_marker);
         if (permutationOdd(old_order.items, new_order.items)) atom.chiral_tag = atom.chiral_tag.flipped();
     }
     if (t.mol.coords != null) try mol.setCoords(coords.items, t.mol.coords_3d);
@@ -909,6 +931,9 @@ const PropParser = struct {
             p.isotope = 0;
             p.charge = 0;
             p.hs = 0;
+            p.no_implicit = false;
+            p.h_flag = false;
+            p.charge_flag = false;
             return p;
         }
         if (c == '$') {
@@ -1842,22 +1867,12 @@ fn isBareSymbol(text: []const u8) bool {
     return false;
 }
 
-/// Whether an atom's SMARTS writes a hydrogen count at the top level (the
-/// `H` of `[C@H]`).
+/// Whether an atom's SMARTS writes a single unnegated hydrogen count at
+/// the top level (the `H` of `[C@H]`, not `;!H0` or `H2`), matching what
+/// `smarts.zig` places in the chiral neighbour slot after the predecessor.
 fn queryWritesH(text: []const u8) bool {
-    var depth: usize = 0;
-    for (text, 0..) |c, i| {
-        switch (c) {
-            '(' => depth += 1,
-            ')' => depth -|= 1,
-            'H' => if (depth == 0) {
-                const next: u8 = if (i + 1 < text.len) text[i + 1] else 0;
-                if (!std.ascii.isLower(next)) return true;
-            },
-            else => {},
-        }
-    }
-    return false;
+    const p = evalAtomText(text);
+    return p.h_flag and p.hs == 1;
 }
 
 /// The atom's SMARTS with its `@` or `@@` replaced by the mark for `tag`.
@@ -1923,22 +1938,31 @@ pub fn writeTemplateSmarts(a: Allocator, out: *std.ArrayList(u8), t: *const Temp
     }
 }
 
-fn numFragments(t: *const Template) usize {
+fn numFragments(a: Allocator, t: *const Template) Allocator.Error!usize {
     const n = t.atoms.len;
-    var parent: [512]u32 = undefined;
-    if (n > parent.len) return 1;
+    if (n == 0) return 0;
+    var stack_buf: [512]u32 = undefined;
+    const heap_buf: ?[]u32 = if (n > stack_buf.len) try a.alloc(u32, n) else null;
+    defer if (heap_buf) |b| a.free(b);
+    const parent: []u32 = if (heap_buf) |b| b else stack_buf[0..n];
     for (0..n) |i| parent[i] = @intCast(i);
     const find = struct {
         fn f(p: []u32, x: u32) u32 {
-            var y = x;
-            while (p[y] != y) y = p[y];
-            return y;
+            var r = x;
+            while (p[r] != r) r = p[r];
+            var c = x;
+            while (p[c] != r) {
+                const next = p[c];
+                p[c] = r;
+                c = next;
+            }
+            return r;
         }
     }.f;
     var count = n;
     for (t.mol.bonds.items) |b| {
-        const ra = find(parent[0..n], b.begin);
-        const rb = find(parent[0..n], b.end);
+        const ra = find(parent, b.begin);
+        const rb = find(parent, b.end);
         if (ra != rb) {
             parent[ra] = rb;
             count -= 1;
@@ -1950,7 +1974,7 @@ fn numFragments(t: *const Template) usize {
 fn appendTemplate(gpa: Allocator, out: *std.ArrayList(u8), t: *const Template, mode: WriteMode, origin: Origin, role: Role) Allocator.Error!void {
     if (mode == .engine and origin == .smarts) {
         if (t.source) |src| {
-            const grouped = numFragments(t) > 1;
+            const grouped = (try numFragments(gpa, t)) > 1;
             if (grouped) try out.append(gpa, '(');
             try out.appendSlice(gpa, src);
             if (grouped) try out.append(gpa, ')');
@@ -1961,7 +1985,7 @@ fn appendTemplate(gpa: Allocator, out: *std.ArrayList(u8), t: *const Template, m
     defer arena.deinit();
     var text: std.ArrayList(u8) = .empty;
     try writeTemplateSmarts(arena.allocator(), &text, t, mode, origin, role);
-    const grouped = numFragments(t) > 1;
+    const grouped = (try numFragments(arena.allocator(), t)) > 1;
     if (grouped) try out.append(gpa, '(');
     try out.appendSlice(gpa, text.items);
     if (grouped) try out.append(gpa, ')');
@@ -2006,7 +2030,7 @@ fn writeText(gpa: Allocator, rxn: *const ChemicalReaction, options: TextOptions,
             // RDKit reads the agents as one molecule split into fragments:
             // no parentheses there (RDKit writes them, and cannot read
             // them back).
-            if (role != .agent and numFragments(t) > 1) {
+            if (role != .agent and (try numFragments(a, t)) > 1) {
                 var wrapped: std.ArrayList(u8) = .empty;
                 try wrapped.append(a, '(');
                 try wrapped.appendSlice(a, text.items);
@@ -2131,4 +2155,26 @@ test "reaction SMILES" {
     var compiled = try rxn.compile(testing.allocator, null);
     defer compiled.deinit();
     try testing.expectEqual(@as(u32, 0), compiled.validation.errors);
+}
+
+test "numFragments counts disconnected components past 512 atoms" {
+    // A single reactant template with 520 atoms split across two components
+    // (a 519-carbon chain plus one detached oxygen) must be parenthesized
+    // when written back as reaction SMARTS.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.append(testing.allocator, '(');
+    for (0..519) |_| try text.append(testing.allocator, 'C');
+    try text.appendSlice(testing.allocator, ".O)>>C");
+    var rxn = try parseSmarts(testing.allocator, text.items, null);
+    defer rxn.deinit();
+    try testing.expectEqual(@as(usize, 1), rxn.reactants.items.len);
+    try testing.expectEqual(@as(usize, 520), rxn.reactants.items[0].numAtoms());
+    try testing.expectEqual(@as(usize, 2), try numFragments(testing.allocator, &rxn.reactants.items[0]));
+    const out = try writeSmarts(testing.allocator, &rxn, .{ .canonical = false });
+    defer testing.allocator.free(out);
+    try testing.expect(out[0] == '(');
+    var again = try parseSmarts(testing.allocator, out, null);
+    defer again.deinit();
+    try testing.expectEqual(@as(usize, 1), again.reactants.items.len);
 }

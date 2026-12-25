@@ -350,7 +350,7 @@ pub const Brics = struct {
             lab.* = if (begin == b.atoms[0]) .{ b.labels[1], b.labels[0] } else b.labels;
         }
         var out = fragment.fragmentOnBonds(allocator, mol, indices, .{ .dummy_labels = labels }) catch |err| switch (err) {
-            error.InvalidBond => return error.InvalidReaction,
+            error.InvalidBond, error.LabelOverflow => return error.InvalidReaction,
             error.OutOfMemory => return error.OutOfMemory,
         };
         errdefer out.deinit();

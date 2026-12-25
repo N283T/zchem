@@ -323,8 +323,9 @@ pub fn reduceProductToSideChains(gpa: Allocator, product: *const Mol, template: 
         for (nb, 0..) |bi, k| new_order[k] = out.bonds.items[bi].other(ni);
         if (rio.permutationOdd(old_order[0..ob.len], new_order[0..nb.len])) atom.chiral_tag = atom.chiral_tag.flipped();
     }
-    // Atropisomer marks likewise, a dummy in its template atom's place.
-    if (atrop.hasAny(product)) {
+    // Atropisomer and non-tetrahedral marks likewise, a dummy in its template
+    // atom's place.
+    if (atrop.hasAny(product) or nontetrahedral.hasAny(product)) {
         const image = try gpa.alloc(AtomIdx, n);
         defer gpa.free(image);
         for (image, 0..) |*m, i| m.* = if (i < n_template) dummy_of[i] else new_index[i];
@@ -576,7 +577,22 @@ fn mergeQueryHs(a: Allocator, t: *Template) Allocator.Error!void {
         if (t.atoms[i].query) |q| {
             try text.appendSlice(a, q);
         } else {
+            if (atom.isotope != 0) try text.print(a, "{d}", .{atom.isotope});
             try text.print(a, "#{d}", .{atom.atomic_num});
+            switch (atom.chiral_tag) {
+                .none => {},
+                .ccw => try text.append(a, '@'),
+                .cw => try text.appendSlice(a, "@@"),
+            }
+            if (atom.formal_charge == 1) {
+                try text.append(a, '+');
+            } else if (atom.formal_charge == -1) {
+                try text.append(a, '-');
+            } else if (atom.formal_charge > 0) {
+                try text.print(a, "+{d}", .{atom.formal_charge});
+            } else if (atom.formal_charge < 0) {
+                try text.print(a, "{d}", .{atom.formal_charge});
+            }
             t.atoms[i].kind = .atomic_num;
         }
         for (0..count) |k| try text.print(a, ";!H{d}", .{k});
@@ -680,4 +696,84 @@ test "sanitize: a merged hydrogen that was a cis/trans reference" {
     const db = t1.mol.bonds.items[t1.mol.bondBetween(0, 2).?];
     try testing.expectEqual(mol_mod.BondStereo.cis, db.stereo);
     try testing.expectEqual(@as(AtomIdx, 1), db.stereo_atoms[0]);
+}
+
+test "sanitize: mergeQueryHs preserves tetrahedral chirality and parity" {
+    // Each input writes the same stereoisomer F[C@H](Cl)Br (or its mirror
+    // image F[C@@H](Cl)Br) with the hydrogen as an explicit atom in every
+    // position around the chiral centre. After merging the H into `;!H0`,
+    // the query must keep its chirality and match only the matching enantiomer.
+    const root = @import("root.zig");
+    var m_ccw = try root.parseSmiles(testing.allocator, "F[C@H](Cl)Br", .{});
+    defer m_ccw.deinit();
+    var m_cw = try root.parseSmiles(testing.allocator, "F[C@@H](Cl)Br", .{});
+    defer m_cw.deinit();
+
+    const Case = struct { smarts: []const u8, matches_ccw: bool };
+    const cases = [_]Case{
+        .{ .smarts = "[C@:1]([H])([F:2])([Cl:3])[Br:4]>>[C@:1]([F:2])([Cl:3])[Br:4]", .matches_ccw = false },
+        .{ .smarts = "[H][C@:1]([F:2])([Cl:3])[Br:4]>>[C@:1]([F:2])([Cl:3])[Br:4]", .matches_ccw = false },
+        .{ .smarts = "[C@:1]([F:2])([H])([Cl:3])[Br:4]>>[C@:1]([F:2])([Cl:3])[Br:4]", .matches_ccw = true },
+        .{ .smarts = "[C@:1]([F:2])([Cl:3])([H])[Br:4]>>[C@:1]([F:2])([Cl:3])[Br:4]", .matches_ccw = false },
+        .{ .smarts = "[C@:1]([F:2])([Cl:3])([Br:4])[H]>>[C@:1]([F:2])([Cl:3])[Br:4]", .matches_ccw = true },
+    };
+    for (cases) |c| {
+        var rxn = try rio.parseSmarts(testing.allocator, c.smarts, null);
+        defer rxn.deinit();
+        try sanitizeRxn(&rxn, .{});
+        const t = &rxn.reactants.items[0];
+        try testing.expect(t.mol.atoms.items[0].chiral_tag != .none);
+        const written = try rio.writeSmarts(testing.allocator, &rxn, .{ .canonical = false });
+        defer testing.allocator.free(written);
+        const arrow = std.mem.indexOf(u8, written, ">>").?;
+        var q = try smarts.parse(testing.allocator, written[0..arrow], null);
+        defer q.deinit();
+        try testing.expectEqual(c.matches_ccw, try substructure.hasMatch(testing.allocator, &m_ccw, &q, .{ .use_chirality = true }));
+        try testing.expectEqual(!c.matches_ccw, try substructure.hasMatch(testing.allocator, &m_cw, &q, .{ .use_chirality = true }));
+    }
+
+    // Plain SMILES template with an explicit H on a chiral centre too.
+    var smi_rxn = try rio.parseSmiles(testing.allocator, "[C@:1]([F:2])([H])([Cl:3])[Br:4]>>[C@:1]([F:2])([Cl:3])[Br:4]", null);
+    defer smi_rxn.deinit();
+    try sanitizeRxn(&smi_rxn, .{});
+    const st = &smi_rxn.reactants.items[0];
+    try testing.expect(st.mol.atoms.items[0].chiral_tag != .none);
+    const swritten = try rio.writeSmarts(testing.allocator, &smi_rxn, .{ .canonical = false });
+    defer testing.allocator.free(swritten);
+    const sarrow = std.mem.indexOf(u8, swritten, ">>").?;
+    var sq = try smarts.parse(testing.allocator, swritten[0..sarrow], null);
+    defer sq.deinit();
+    try testing.expect(try substructure.hasMatch(testing.allocator, &m_ccw, &sq, .{ .use_chirality = true }));
+    try testing.expect(!try substructure.hasMatch(testing.allocator, &m_cw, &sq, .{ .use_chirality = true }));
+}
+
+test "reduceProductToSideChains carries non-tetrahedral marks without atropisomers" {
+    // Template atom 0 (`Cl` with map 1) is bonded to a side-chain square-planar
+    // platinum centre; removing the template replaces `Cl` with `[*:1]` at the
+    // end of Pt's bond list, so the `@SP` mark must be re-expressed even though
+    // there are no atropisomers in the product.
+    const root = @import("root.zig");
+    var prod = try root.parseSmiles(testing.allocator, "Cl[Pt@SP1](F)(Br)I", .{});
+    defer prod.deinit();
+    try testing.expect(!atrop.hasAny(&prod));
+    try testing.expect(nontetrahedral.hasAny(&prod));
+    const orig_nontet = prod.atoms.items[1].nontet;
+    try testing.expectEqual(mol_mod.NonTetShape.square_planar, orig_nontet.shape);
+
+    var rxn = try reaction.Reaction.parse(testing.allocator, "[Cl:1]>>[Cl:1]", null);
+    defer rxn.deinit();
+    var side = try reduceProductToSideChains(testing.allocator, &prod, &rxn.products[0], true);
+    defer side.deinit();
+    // In `prod`, Pt's neighbours are [Cl, F, Br, I] (SP1: Cl trans to Br,
+    // F trans to I). In `side`, the dummy `[*:1]` is added after F, Br, I,
+    // so Pt's neighbours are [F, Br, I, *:1] — a cyclic shift of 4 elements,
+    // which keeps the same trans pairs (F trans I, Br trans *:1 -> SP1).
+    // Check directly against a molecule with the dummy in Cl's place!
+    var want = try root.parseSmiles(testing.allocator, "[*:1][Pt@SP1](F)(Br)I", .{});
+    defer want.deinit();
+    const got_smi = try root.writeSmiles(testing.allocator, &side, .{});
+    defer testing.allocator.free(got_smi);
+    const want_smi = try root.writeSmiles(testing.allocator, &want, .{});
+    defer testing.allocator.free(want_smi);
+    try testing.expectEqualStrings(want_smi, got_smi);
 }
