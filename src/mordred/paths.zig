@@ -390,13 +390,23 @@ pub const path_count: Family = .{
 };
 
 const PathWalker = struct {
+    ctx: *const Context,
     g: *const Graph,
     on_path: []bool,
     start: u32,
     count: *[11]f64,
     pi: *[11]f64,
+    quiet: u32 = 0,
 
-    fn walk(self: *PathWalker, u: u32, len: usize, w: f64) void {
+    fn checkIn(self: *PathWalker) Error!void {
+        self.quiet += 1;
+        if (self.quiet < 1 << 16) return;
+        self.quiet = 0;
+        try self.ctx.checkIn();
+    }
+
+    fn walk(self: *PathWalker, u: u32, len: usize, w: f64) Error!void {
+        try self.checkIn();
         if (len > 0 and u > self.start) {
             self.count[len] += 1;
             self.pi[len] += w;
@@ -407,7 +417,7 @@ const PathWalker = struct {
         for (nbrs, bonds) |v, b| {
             if (self.on_path[v] or self.g.z[v] == 1) continue;
             self.on_path[v] = true;
-            self.walk(v, len + 1, w * self.g.bonds[b].asDouble());
+            try self.walk(v, len + 1, w * self.g.bonds[b].asDouble());
             self.on_path[v] = false;
         }
     }
@@ -419,12 +429,12 @@ fn pathCount(ctx: *Context, out: []Value) Error!void {
     var pi: [11]f64 = @splat(0);
     const on_path = try ctx.allocator.alloc(bool, g.n);
     @memset(on_path, false);
-    var walker: PathWalker = .{ .g = g, .on_path = on_path, .start = 0, .count = &count, .pi = &pi };
+    var walker: PathWalker = .{ .ctx = ctx, .g = g, .on_path = on_path, .start = 0, .count = &count, .pi = &pi };
     for (0..g.n) |s| {
         if (g.z[s] == 1) continue;
         walker.start = @intCast(s);
         on_path[s] = true;
-        walker.walk(@intCast(s), 0, 1);
+        try walker.walk(@intCast(s), 0, 1);
         on_path[s] = false;
     }
     const n = fl(g.n);
@@ -452,18 +462,28 @@ pub const molecular_id: Family = .{
 const id_limit: u128 = 100_000_000_000_000_000_000; // int(1 / 1e-10 ** 2)
 
 const IdSearch = struct {
+    ctx: *const Context,
     g: *const Graph,
     visited: []bool,
     id: f64 = 0,
+    quiet: u32 = 0,
 
-    fn search(self: *IdSearch, u: u32, weight: u128) void {
+    fn checkIn(self: *IdSearch) Error!void {
+        self.quiet += 1;
+        if (self.quiet < 1 << 16) return;
+        self.quiet = 0;
+        try self.ctx.checkIn();
+    }
+
+    fn search(self: *IdSearch, u: u32, weight: u128) Error!void {
+        try self.checkIn();
         self.visited[u] = true;
         for (self.g.neighbors(u)) |v| {
             if (self.visited[v]) continue;
             self.visited[v] = true;
             const w = @as(u128, self.g.degree(u)) * self.g.degree(v) * weight;
             self.id += 1.0 / @sqrt(@as(f64, @floatFromInt(w)));
-            if (w < id_limit) self.search(v, w);
+            if (w < id_limit) try self.search(v, w);
             self.visited[v] = false;
         }
     }
@@ -479,8 +499,8 @@ fn molecularId(ctx: *Context, out: []Value) Error!void {
     var sums: [6]f64 = @splat(0);
     for (0..g.n) |i| {
         @memset(visited, false);
-        var s: IdSearch = .{ .g = g, .visited = visited };
-        s.search(@intCast(i), 1);
+        var s: IdSearch = .{ .ctx = ctx, .g = g, .visited = visited };
+        try s.search(@intCast(i), 1);
         const aid = 1 + s.id / 2.0;
         const z = g.z[i];
         sums[0] += aid;
@@ -533,4 +553,15 @@ test "a long subgraph enumeration asks the caller for memory now and then" {
     e.quiet = (1 << 16) - 1;
     try e.checkIn();
     try std.testing.expectEqual(@as(u32, 0), e.quiet);
+
+    ctx.backing = std.testing.failing_allocator;
+    var pw: PathWalker = undefined;
+    pw.ctx = &ctx;
+    pw.quiet = (1 << 16) - 1;
+    try std.testing.expectError(error.OutOfMemory, pw.checkIn());
+
+    var ids: IdSearch = undefined;
+    ids.ctx = &ctx;
+    ids.quiet = (1 << 16) - 1;
+    try std.testing.expectError(error.OutOfMemory, ids.checkIn());
 }

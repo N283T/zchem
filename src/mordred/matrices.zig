@@ -40,7 +40,7 @@ fn attributes(ctx: *Context, g: *const Graph, m: []f64, n: usize, with_sm1: bool
     var trace: f64 = 0;
     for (0..n) |i| trace += m[i * n + i];
     const w = try ctx.allocator.alloc(f64, n);
-    eigen.symmetric(ctx.allocator, m, n, w, true) catch |err| switch (err) {
+    eigen.symmetricChecked(ctx.allocator, ctx.backing orelse ctx.allocator, m, n, w, true) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoConvergence => {
             for (out) |*o| o.* = .{ .missing = .not_a_number };
@@ -141,6 +141,7 @@ pub const detour_matrix: Family = .{
 const detour_step_limit: u64 = 200_000_000;
 
 const LongestPaths = struct {
+    ctx: *const Context,
     g: *const Graph,
     /// Block id of every bond.
     bond_block: []const u32,
@@ -148,16 +149,25 @@ const LongestPaths = struct {
     visited: []bool,
     best: []f64,
     steps: u64 = 0,
+    quiet: u32 = 0,
 
-    fn search(self: *LongestPaths, u: u32, dist: f64) bool {
+    fn checkIn(self: *LongestPaths) Error!void {
+        self.quiet += 1;
+        if (self.quiet < 1 << 16) return;
+        self.quiet = 0;
+        try self.ctx.checkIn();
+    }
+
+    fn search(self: *LongestPaths, u: u32, dist: f64) Error!bool {
         self.visited[u] = true;
         for (self.g.neighbors(u), self.g.neighborBonds(u)) |v, b| {
             if (self.bond_block[b] != self.block or self.visited[v]) continue;
             self.steps += 1;
             if (self.steps > detour_step_limit) return false;
+            try self.checkIn();
             const d = dist + 1;
             if (d > self.best[v]) self.best[v] = d;
-            if (!self.search(v, d)) return false;
+            if (!try self.search(v, d)) return false;
         }
         self.visited[u] = false;
         return true;
@@ -250,12 +260,12 @@ fn detour(ctx: *Context, out: []Value) Error!void {
     const visited = try allocator.alloc(bool, n);
     @memset(visited, false);
     const best = try allocator.alloc(f64, n);
-    var lp: LongestPaths = .{ .g = g, .bond_block = bond_block, .block = 0, .visited = visited, .best = best };
+    var lp: LongestPaths = .{ .ctx = ctx, .g = g, .bond_block = bond_block, .block = 0, .visited = visited, .best = best };
     for (0..n_blocks) |k| {
         lp.block = @intCast(k);
         for (block_atoms[k].items) |s| {
             for (block_atoms[k].items) |x| best[x] = 0;
-            if (!lp.search(s, 0)) {
+            if (!try lp.search(s, 0)) {
                 for (out) |*o| o.* = .{ .missing = .undefined };
                 return;
             }
@@ -268,6 +278,7 @@ fn detour(ctx: *Context, out: []Value) Error!void {
     const block_seen = try allocator.alloc(bool, n_blocks);
     var stack: std.ArrayList(struct { u32, f64 }) = .empty;
     for (0..n) |i| {
+        if (i & 63 == 63) try ctx.checkIn();
         @memset(block_seen, false);
         stack.clearRetainingCapacity();
         try stack.append(allocator, .{ @intCast(i), 0 });
@@ -343,6 +354,7 @@ fn barysz(ctx: *Context, out: []Value) Error!void {
         }
         // Floyd-Warshall.
         for (0..n) |k| {
+            if (n >= 64) try ctx.checkIn();
             for (0..n) |i| {
                 const ik = m[i * n + k];
                 if (ik == std.math.inf(f64)) continue;
@@ -409,7 +421,7 @@ fn bcutCompute(ctx: *Context, out: []Value) Error!void {
         };
         @memcpy(m, burden);
         for (0..n) |i| m[i * n + i] = pv[i];
-        eigen.symmetric(allocator, m, n, w, false) catch |err| switch (err) {
+        eigen.symmetricChecked(allocator, ctx.backing orelse allocator, m, n, w, false) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.NoConvergence => {
                 out[2 * pi] = .{ .missing = .not_a_number };

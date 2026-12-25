@@ -63,7 +63,7 @@ pub const usage_text =
     \\                         (default: Gobbi's 2-3, 3-4, ..., 8-100 and
     \\                         0-2, 2-5, 5-8)
     \\  --fdef FILE            Feature definitions (with --bins)
-    \\  --no-triangle-prune    Number the bins that cannot form a triangle
+    \\  --no-triangle-prune    Number the bins that cannot form a triangle (gobbi3d)
     \\  --min-points N, --max-points N   Features per pharmacophore (2 and 3)
     \\
     \\Options for electroshape:
@@ -160,6 +160,12 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
 fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Writer) !u8 {
     var s: Settings = .{};
     var input: ?[]const u8 = null;
+    var format_given = false;
+    var conformers_given = false;
+    var e3fp_opt: ?[]const u8 = null;
+    var pharm_opt: ?[]const u8 = null;
+    var no_triangle_prune = false;
+    var electro_opt: ?[]const u8 = null;
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
@@ -167,6 +173,7 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
             const text = try a.value(arg);
             s.kind = std.meta.stringToEnum(Kind, text) orelse return a.fail("unknown fingerprint type '{s}'", .{text});
         } else if (std.mem.eql(u8, arg, "--format")) {
+            format_given = true;
             const text = try a.value(arg);
             if (std.mem.eql(u8, text, "counts")) {
                 s.counts = true;
@@ -179,44 +186,60 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
             s.first = try a.int(usize, arg);
             if (s.first == 0) return a.fail("--first needs at least 1", .{});
         } else if (std.mem.eql(u8, arg, "--conformers")) {
+            conformers_given = true;
             const text = try a.value(arg);
             if (std.mem.eql(u8, text, "union")) {
                 s.union_conformers = true;
             } else if (!std.mem.eql(u8, text, "each")) return a.fail("unknown --conformers '{s}' (each or union)", .{text});
         } else if (std.mem.eql(u8, arg, "--size")) {
+            if (e3fp_opt == null) e3fp_opt = arg;
             s.e3fp.bits = try a.int(u64, arg);
             const bits = s.e3fp.bits;
             if (bits == 0 or bits > (1 << 32) or !std.math.isPowerOfTwo(bits)) return a.fail("--size must be a power of two up to 2^32", .{});
         } else if (std.mem.eql(u8, arg, "--level")) {
+            if (e3fp_opt == null) e3fp_opt = arg;
             s.e3fp.level = try a.int(i32, arg);
         } else if (std.mem.eql(u8, arg, "--radius-multiplier")) {
+            if (e3fp_opt == null) e3fp_opt = arg;
             s.e3fp.radius_multiplier = try a.float(arg);
             if (!(s.e3fp.radius_multiplier > 0 and std.math.isFinite(s.e3fp.radius_multiplier)))
                 return a.fail("--radius-multiplier needs a number above 0", .{});
         } else if (std.mem.eql(u8, arg, "--no-stereo")) {
+            if (e3fp_opt == null) e3fp_opt = arg;
             s.e3fp.stereo = false;
         } else if (std.mem.eql(u8, arg, "--no-disconnected")) {
+            if (e3fp_opt == null) e3fp_opt = arg;
             s.e3fp.include_disconnected = false;
         } else if (std.mem.eql(u8, arg, "--keep-floating")) {
+            if (e3fp_opt == null) e3fp_opt = arg;
             s.e3fp.exclude_floating = false;
         } else if (std.mem.eql(u8, arg, "--rdkit-invariants")) {
+            if (e3fp_opt == null) e3fp_opt = arg;
             s.e3fp.rdkit_invariants = true;
         } else if (std.mem.eql(u8, arg, "--bins")) {
+            if (pharm_opt == null) pharm_opt = arg;
             s.bins = try parseBins(a, arena, try a.value(arg));
         } else if (std.mem.eql(u8, arg, "--fdef")) {
+            if (pharm_opt == null) pharm_opt = arg;
             s.fdef = try a.value(arg);
         } else if (std.mem.eql(u8, arg, "--no-triangle-prune")) {
+            if (pharm_opt == null) pharm_opt = arg;
+            no_triangle_prune = true;
             s.triangle_prune = false;
         } else if (std.mem.eql(u8, arg, "--min-points")) {
+            if (pharm_opt == null) pharm_opt = arg;
             s.min_points = try a.int(u32, arg);
         } else if (std.mem.eql(u8, arg, "--max-points")) {
+            if (pharm_opt == null) pharm_opt = arg;
             s.max_points = try a.int(u32, arg);
         } else if (std.mem.eql(u8, arg, "--charges")) {
+            if (electro_opt == null) electro_opt = arg;
             const text = try a.value(arg);
             if (std.mem.eql(u8, text, "mmff94")) {
                 s.mmff = true;
             } else if (!std.mem.eql(u8, text, "gasteiger")) return a.fail("unknown charge model '{s}'", .{text});
         } else if (std.mem.eql(u8, arg, "--hydrogen-charges")) {
+            if (electro_opt == null) electro_opt = arg;
             s.hydrogen_charges = true;
         } else if (arg.len > 1 and arg[0] == '-') {
             return a.fail("unknown option '{s}'", .{arg});
@@ -225,8 +248,13 @@ fn runChecked(init: std.process.Init, a: *Args, arena: Allocator, stdout: *Io.Wr
             input = arg;
         }
     }
+    if (e3fp_opt) |opt| if (s.kind != .e3fp) return a.fail("{s} applies to e3fp fingerprints only", .{opt});
+    if (pharm_opt) |opt| if (s.kind != .gobbi3d and s.kind != .pharm3d) return a.fail("{s} applies to gobbi3d and pharm3d fingerprints only", .{opt});
+    if (no_triangle_prune and s.kind == .pharm3d) return a.fail("--no-triangle-prune applies to gobbi3d fingerprints only", .{});
+    if (electro_opt) |opt| if (s.kind != .electroshape) return a.fail("{s} applies to electroshape fingerprints only", .{opt});
+    if (format_given and s.kind == .electroshape) return a.fail("--format does not apply to electroshape fingerprints", .{});
+    if (conformers_given and s.kind == .electroshape) return a.fail("--conformers does not apply to electroshape fingerprints", .{});
     if (s.min_points < 2 or s.max_points > 3 or s.min_points > s.max_points) return a.fail("--min-points and --max-points must be within 2 and 3", .{});
-    if (s.union_conformers and s.kind == .electroshape) return a.fail("--conformers union does not apply to electroshape fingerprints", .{});
     const gpa = init.gpa;
 
     var sig: ?fingerprint.pharm2d.SigFactory = null;

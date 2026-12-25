@@ -844,7 +844,16 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
         return 0;
     };
     var ctx: Context = .{ .init = init, .gpa = init.gpa, .stdout = stdout, .stderr = stderr };
-    const command = args[0];
+    const Sub = enum { convert, @"reacting-atoms", roles, @"has-match", fp, enumerate, @"side-chains", extract, retro, canon, balance };
+    const sub = std.meta.stringToEnum(Sub, args[0]) orelse {
+        try stderr.print("zchem rxn: unknown command '{s}'\n", .{args[0]});
+        return 1;
+    };
+    const is_convert = sub == .convert;
+    const is_fp = sub == .fp;
+    const is_enum = sub == .enumerate;
+    const takes_from = sub == .convert or sub == .@"reacting-atoms" or sub == .fp;
+    const takes_dialect = sub == .roles or sub == .@"side-chains" or sub == .enumerate or sub == .canon or sub == .balance;
     var input: Input = .{};
     var positional: std.ArrayList([]const u8) = .empty;
     defer positional.deinit(init.gpa);
@@ -863,17 +872,17 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
     while (i < args.len) : (i += 1) {
         const arg = args[i];
         const value: ?[]const u8 = if (i + 1 < args.len) args[i + 1] else null;
-        if (std.mem.eql(u8, arg, "--from")) {
+        if (takes_from and std.mem.eql(u8, arg, "--from")) {
             input.from = parseFormat(value orelse "") orelse return usage(stderr, "--from needs smarts, smiles, rxn, rdf, mrv or cdxml");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--to")) {
+        } else if (is_convert and std.mem.eql(u8, arg, "--to")) {
             convert.to = std.meta.stringToEnum(OutFormat, value orelse "") orelse return usage(stderr, "unknown --to format");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--separate-agents")) {
+        } else if (is_convert and std.mem.eql(u8, arg, "--separate-agents")) {
             convert.separate_agents = true;
-        } else if (std.mem.eql(u8, arg, "--no-canonical")) {
+        } else if (is_convert and std.mem.eql(u8, arg, "--no-canonical")) {
             convert.canonical = false;
-        } else if (std.mem.eql(u8, arg, "--remove-unmapped") or std.mem.eql(u8, arg, "--remove-unmapped-products")) {
+        } else if (is_convert and (std.mem.eql(u8, arg, "--remove-unmapped") or std.mem.eql(u8, arg, "--remove-unmapped-products"))) {
             const t = std.fmt.parseFloat(f64, value orelse "") catch std.math.nan(f64);
             if (!std.math.isFinite(t)) {
                 try stderr.print("zchem rxn: {s} needs a fraction\n", .{arg});
@@ -881,29 +890,29 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             }
             if (std.mem.eql(u8, arg, "--remove-unmapped")) convert.transform.remove_unmapped = t else convert.transform.remove_unmapped_products = t;
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--drop-unmapped")) {
+        } else if (is_convert and std.mem.eql(u8, arg, "--drop-unmapped")) {
             convert.transform.drop_unmapped = true;
-        } else if (std.mem.eql(u8, arg, "--remove-agents")) {
+        } else if (is_convert and std.mem.eql(u8, arg, "--remove-agents")) {
             convert.transform.remove_agents = true;
-        } else if (std.mem.eql(u8, arg, "--sanitize")) {
+        } else if (is_convert and std.mem.eql(u8, arg, "--sanitize")) {
             convert.transform.sanitize = true;
-        } else if (std.mem.eql(u8, arg, "--mapped-only")) {
+        } else if (sub == .@"reacting-atoms" and std.mem.eql(u8, arg, "--mapped-only")) {
             reacting.mapped_only = true;
-        } else if (std.mem.eql(u8, arg, "--agents")) {
+        } else if (sub == .@"has-match" and std.mem.eql(u8, arg, "--agents")) {
             has_match.agents = true;
-        } else if (std.mem.eql(u8, arg, "--no-maps")) {
+        } else if (sub == .canon and std.mem.eql(u8, arg, "--no-maps")) {
             canon.options.maps = false;
-        } else if (std.mem.eql(u8, arg, "--details")) {
+        } else if (sub == .extract and std.mem.eql(u8, arg, "--details")) {
             extract.details = true;
-        } else if (std.mem.eql(u8, arg, "--no-dummies")) {
+        } else if (sub == .@"side-chains" and std.mem.eql(u8, arg, "--no-dummies")) {
             side_chains.dummies = false;
-        } else if (std.mem.eql(u8, arg, "--smiles-dialect")) {
+        } else if (takes_dialect and std.mem.eql(u8, arg, "--smiles-dialect")) {
             ctx.dialect = std.meta.stringToEnum(zchem.smiles_parser.Dialect, value orelse "") orelse return usage(stderr, "--smiles-dialect needs opensmiles or rdkit");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--reaction")) {
+        } else if (is_enum and std.mem.eql(u8, arg, "--reaction")) {
             enumerate.reaction = value orelse return usage(stderr, "--reaction needs a reaction SMARTS");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--strategy")) {
+        } else if (is_enum and std.mem.eql(u8, arg, "--strategy")) {
             const v = value orelse "";
             enumerate.strategy = if (std.mem.eql(u8, v, "all"))
                 null
@@ -916,26 +925,26 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             else
                 return usage(stderr, "--strategy needs all, cartesian, random or random-all-bbs");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--max-products")) {
+        } else if (is_enum and std.mem.eql(u8, arg, "--max-products")) {
             enumerate.max_products = std.fmt.parseInt(usize, value orelse "", 10) catch return usage(stderr, "--max-products needs a number");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--steps")) {
+        } else if (is_enum and std.mem.eql(u8, arg, "--steps")) {
             enumerate.steps = std.fmt.parseInt(u64, value orelse "", 10) catch return usage(stderr, "--steps needs a number");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--seed")) {
+        } else if (is_enum and std.mem.eql(u8, arg, "--seed")) {
             enumerate.seed = std.fmt.parseInt(u32, value orelse "", 10) catch return usage(stderr, "--seed needs a number");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--reagent-max-matches")) {
+        } else if (is_enum and std.mem.eql(u8, arg, "--reagent-max-matches")) {
             enumerate.reagent_max_matches = std.fmt.parseInt(usize, value orelse "", 10) catch return usage(stderr, "--reagent-max-matches needs a number");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--sane-partial-products")) {
+        } else if (is_enum and std.mem.eql(u8, arg, "--sane-partial-products")) {
             enumerate.sane_partial_products = true;
-        } else if (std.mem.eql(u8, arg, "--structural")) {
+        } else if (is_fp and std.mem.eql(u8, arg, "--structural")) {
             fp.structural = true;
-        } else if (std.mem.eql(u8, arg, "--no-agents")) {
+        } else if ((is_fp or sub == .canon) and std.mem.eql(u8, arg, "--no-agents")) {
             fp.no_agents = true;
             canon.options.agents = false;
-        } else if (std.mem.eql(u8, arg, "--fp-type")) {
+        } else if (is_fp and std.mem.eql(u8, arg, "--fp-type")) {
             const names = [_]struct { name: []const u8, t: rfp.FingerprintType }{
                 .{ .name = "atompair", .t = .atom_pair },
                 .{ .name = "torsion", .t = .topological_torsion },
@@ -948,15 +957,15 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
                 if (std.mem.eql(u8, n.name, v)) break n.t;
             } else return usage(stderr, "--fp-type needs atompair, torsion, morgan, rdkit or pattern");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--size")) {
+        } else if (is_fp and std.mem.eql(u8, arg, "--size")) {
             fp.size = std.fmt.parseInt(u32, value orelse "", 10) catch return usage(stderr, "--size needs a number");
             if (fp.size.? == 0) return usage(stderr, "--size must be positive");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--bit-ratio")) {
+        } else if (is_fp and std.mem.eql(u8, arg, "--bit-ratio")) {
             fp.bit_ratio = std.fmt.parseFloat(f64, value orelse "") catch return usage(stderr, "--bit-ratio needs a number");
             if (!(fp.bit_ratio.? >= 0) or std.math.isInf(fp.bit_ratio.?)) return usage(stderr, "--bit-ratio needs a number of at least 0");
             i += 1;
-        } else if (std.mem.eql(u8, arg, "--weights")) {
+        } else if (is_fp and std.mem.eql(u8, arg, "--weights")) {
             const v = value orelse "";
             const comma = std.mem.indexOfScalar(u8, v, ',') orelse return usage(stderr, "--weights needs N,M");
             const w0 = std.fmt.parseInt(i64, v[0..comma], 10) catch return usage(stderr, "--weights needs N,M");
@@ -964,14 +973,33 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             fp.weights = .{ w0, w1 };
             i += 1;
         } else if (arg.len > 1 and arg[0] == '-') {
-            try stderr.print("zchem rxn: unknown option '{s}'\n", .{arg});
+            try stderr.print("zchem rxn {s}: unknown option '{s}'\n", .{ args[0], arg });
             return 1;
         } else {
             try positional.append(init.gpa, arg);
         }
     }
+    if (!is_enum and positional.items.len > 1) return usage(stderr, "more than one input file");
     if (positional.items.len > 0) input.path = positional.items[0];
-    if (std.mem.eql(u8, command, "fp") and fp.structural) {
+    if (is_convert) {
+        if (convert.transform.drop_unmapped and convert.transform.remove_unmapped == null and convert.transform.remove_unmapped_products == null) {
+            return usage(stderr, "--drop-unmapped needs --remove-unmapped or --remove-unmapped-products");
+        }
+        if (convert.separate_agents and convert.to != .rxn and convert.to != .rxn3000 and convert.to != .rdf and convert.to != .rdf3000) {
+            return usage(stderr, "--separate-agents applies to rxn, rxn3000, rdf and rdf3000 output only");
+        }
+        if (convert.canonical == false and convert.to != .smarts and convert.to != .smiles) {
+            return usage(stderr, "--no-canonical applies to smarts and smiles output only");
+        }
+    }
+    if (is_enum and enumerate.strategy == .cartesian and enumerate.seed != null) {
+        return usage(stderr, "--seed applies to random strategies only");
+    }
+    if (is_fp) {
+        if (fp.bit_ratio != null and !fp.structural) return usage(stderr, "--bit-ratio applies to --structural fingerprints only");
+        if (fp.weights != null and fp.structural) return usage(stderr, "--weights applies to difference fingerprints only");
+    }
+    if (is_fp and fp.structural) {
         // Each part (reactants, products, agents) is folded at its own
         // size; atom pairs and torsions need more bits than count bounds.
         var p = fp.params();
@@ -992,33 +1020,24 @@ pub fn run(init: std.process.Init, args: []const []const u8, stdout: *Io.Writer,
             return 1;
         }
     }
-    if (std.mem.eql(u8, command, "convert")) {
-        try ctx.forEachReaction(input, &convert);
-        if (convert.to == .mrv and convert.started) try stdout.writeAll(mrv_reaction.footer ++ "\n");
-    } else if (std.mem.eql(u8, command, "reacting-atoms")) {
-        try ctx.forEachReaction(input, &reacting);
-    } else if (std.mem.eql(u8, command, "roles")) {
-        try forEachLine(&ctx, input.path, &roles);
-    } else if (std.mem.eql(u8, command, "has-match")) {
-        try forEachLine(&ctx, input.path, &has_match);
-    } else if (std.mem.eql(u8, command, "enumerate")) {
-        try enumerate.run(&ctx, positional.items);
-    } else if (std.mem.eql(u8, command, "fp")) {
-        try ctx.forEachReaction(input, &fp);
-    } else if (std.mem.eql(u8, command, "side-chains")) {
-        try forEachLine(&ctx, input.path, &side_chains);
-    } else if (std.mem.eql(u8, command, "extract")) {
-        try forEachLine(&ctx, input.path, &extract);
-    } else if (std.mem.eql(u8, command, "retro")) {
-        try forEachLine(&ctx, input.path, &retro);
-    } else if (std.mem.eql(u8, command, "canon")) {
-        try forEachLine(&ctx, input.path, &canon);
-    } else if (std.mem.eql(u8, command, "balance")) {
-        canon.balance = true;
-        try forEachLine(&ctx, input.path, &canon);
-    } else {
-        try stderr.print("zchem rxn: unknown command '{s}'\n", .{command});
-        return 1;
+    switch (sub) {
+        .convert => {
+            try ctx.forEachReaction(input, &convert);
+            if (convert.to == .mrv and convert.started) try stdout.writeAll(mrv_reaction.footer ++ "\n");
+        },
+        .@"reacting-atoms" => try ctx.forEachReaction(input, &reacting),
+        .roles => try forEachLine(&ctx, input.path, &roles),
+        .@"has-match" => try forEachLine(&ctx, input.path, &has_match),
+        .enumerate => try enumerate.run(&ctx, positional.items),
+        .fp => try ctx.forEachReaction(input, &fp),
+        .@"side-chains" => try forEachLine(&ctx, input.path, &side_chains),
+        .extract => try forEachLine(&ctx, input.path, &extract),
+        .retro => try forEachLine(&ctx, input.path, &retro),
+        .canon => try forEachLine(&ctx, input.path, &canon),
+        .balance => {
+            canon.balance = true;
+            try forEachLine(&ctx, input.path, &canon);
+        },
     }
     return if (ctx.failures > 0) 2 else 0;
 }

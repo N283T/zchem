@@ -197,10 +197,15 @@ const Opts = struct {
 
     fn float(self: Opts, key: []const u8) ?f64 {
         const v = self.get(key) orelse return null;
-        return std.fmt.parseFloat(f64, v) catch {
+        const x = std.fmt.parseFloat(f64, v) catch {
             invalid(key, v);
             return null;
         };
+        if (!std.math.isFinite(x)) {
+            invalid(key, v);
+            return null;
+        }
+        return x;
     }
 
     fn int(self: Opts, comptime T: type, key: []const u8) ?T {
@@ -215,6 +220,14 @@ const Opts = struct {
 fn opts(ptr: ?[*]const u8, len: usize) Opts {
     bad_option = false;
     return .{ .blob = if (ptr) |p| p[0..len] else "" };
+}
+
+fn checkFinite(name: []const u8, value: f64) bool {
+    if (!std.math.isFinite(value)) {
+        setError("invalid value for option {s}: must be a finite number", .{name});
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -373,6 +386,24 @@ fn wrapMol(mol: Mol) ?*Mol {
     return handle;
 }
 
+fn inheritMeta(target: *const Mol, source: *const Mol) Allocator.Error!void {
+    if (!full or !metas.contains(source)) return;
+    const dst = try metaOf(target);
+    // `metaOf` may have moved the table: look the source up now.
+    const src = metas.getPtr(source).?;
+    try copyMeta(dst, src);
+}
+
+fn wrapMolFrom(mol: Mol, source: *const Mol) ?*Mol {
+    const handle = wrapMol(mol) orelse return null;
+    inheritMeta(handle, source) catch {
+        zchem_mol_free(handle);
+        oom();
+        return null;
+    };
+    return handle;
+}
+
 /// Flags: 1 reads the SMILES as RDKit writes it (lone-pair centres with a
 /// ring-closure digit), 2 skips sanitization, 4 reads leniently (what the
 /// checks reject is kept and marked; `ParseOptions.lenient`).
@@ -451,22 +482,7 @@ export fn zchem_mol_clone(handle: *const Mol) ?*Mol {
         oom();
         return null;
     };
-    const copy = wrapMol(mol) orelse return null;
-    if (full and metas.contains(handle)) {
-        const target = metaOf(copy) catch {
-            zchem_mol_free(copy);
-            oom();
-            return null;
-        };
-        // `metaOf` may have moved the table: look the source up now.
-        const source = metas.getPtr(handle).?;
-        copyMeta(target, source) catch {
-            zchem_mol_free(copy);
-            oom();
-            return null;
-        };
-    }
-    return copy;
+    return wrapMolFrom(mol, handle);
 }
 
 fn copyMeta(target: *Meta, source: *const Meta) Allocator.Error!void {
@@ -1374,7 +1390,7 @@ fn standardize(handle: *const Mol, which: u32) ?*Mol {
         standardizeError(err);
         return null;
     };
-    return wrapMol(mol);
+    return wrapMolFrom(mol, handle);
 }
 
 /// The connected components as molecules: their handles, as u32 values, in
@@ -1390,17 +1406,32 @@ export fn zchem_mol_fragments(handle: *const Mol) i32 {
         return -1;
     };
     defer gpa.free(frags);
-    return storeMols(frags);
+    return storeMolsFrom(frags, handle);
 }
 
 /// Wraps molecules and stores their handles in the result; the count.
 fn storeMols(mols: []Mol) i32 {
+    return storeMolsFrom(mols, null);
+}
+
+/// Wraps molecules, copies `source`'s name and data fields when given, and
+/// stores their handles in the result; the count.
+fn storeMolsFrom(mols: []Mol, source: ?*const Mol) i32 {
     for (mols, 0..) |m, i| {
         const h = wrapMol(m) orelse {
             for (mols[i + 1 ..]) |*rest| rest.deinit();
             freeStoredHandles();
             return -1;
         };
+        if (source) |src| {
+            inheritMeta(h, src) catch {
+                zchem_mol_free(h);
+                for (mols[i + 1 ..]) |*rest| rest.deinit();
+                freeStoredHandles();
+                oom();
+                return -1;
+            };
+        }
         result.appendSlice(gpa, std.mem.asBytes(&@as(u32, @intFromPtr(h)))) catch {
             zchem_mol_free(h);
             for (mols[i + 1 ..]) |*rest| rest.deinit();
@@ -1449,7 +1480,7 @@ export fn zchem_mol_tautomers(handle: *const Mol) i32 {
             return -1;
         };
         var one = [_]Mol{copy};
-        if (storeMols(&one) < 0) {
+        if (storeMolsFrom(&one, handle) < 0) {
             freeStoredHandles();
             return -1;
         }
@@ -1510,7 +1541,7 @@ fn embed(handle: *const Mol, o: Opts) ?*Mol {
         return null;
     };
     last_energy = if (info.optimized) info.energy else std.math.nan(f64);
-    return wrapMol(mol);
+    return wrapMolFrom(mol, handle);
 }
 
 fn uffError(err: zchem.forcefield.uff.Error) void {
@@ -2221,6 +2252,10 @@ export fn zchem_mol_align(probe: *Mol, ref: *const Mol, flags: u32) f64 {
 
 /// Wraps clones of `list` and stores their handles in the result; the count.
 fn storeClones(list: []const Mol) i32 {
+    return storeClonesFrom(list, null);
+}
+
+fn storeClonesFrom(list: []const Mol, source: ?*const Mol) i32 {
     for (list) |*m| {
         const copy = m.clone(gpa) catch {
             freeStoredHandles();
@@ -2228,7 +2263,7 @@ fn storeClones(list: []const Mol) i32 {
             return -1;
         };
         var one = [_]Mol{copy};
-        if (storeMols(&one) < 0) return -1;
+        if (storeMolsFrom(&one, source) < 0) return -1;
     }
     return @intCast(list.len);
 }
@@ -2478,7 +2513,7 @@ export fn zchem_mol_stereoisomers(handle: *const Mol, opt_ptr: ?[*]const u8, opt
         return -1;
     };
     defer found.deinit();
-    return storeClones(found.mols);
+    return storeClonesFrom(found.mols, handle);
 }
 
 /// Two to the number of stereo elements, as decimal text (option
@@ -2573,7 +2608,7 @@ export fn zchem_mol_resonance_structures(handle: *Mol, opt_ptr: ?[*]const u8, op
     defer found.deinit();
     // Whether the search stopped at `max_steps`, for `zchem_last_flag`.
     last_flag = @intFromBool(found.truncated);
-    return storeClones(found.mols);
+    return storeClonesFrom(found.mols, handle);
 }
 
 // ---------------------------------------------------------------------------
@@ -2868,6 +2903,7 @@ export fn zchem_butina_cluster(fps: [*]const u8, n: usize, bytes: usize, cutoff:
         unavailable("clustering");
         return -1;
     }
+    if (!checkFinite("cutoff", cutoff)) return -1;
     if (n == 0) return textResult("[]");
     if (bytes == 0) {
         setError("empty fingerprints", .{});
@@ -3016,6 +3052,7 @@ export fn zchem_mol_sasa(handle: *const Mol, probe_radius: f64, n_points: u32) i
         unavailable("surface areas");
         return -1;
     }
+    if (!checkFinite("probe_radius", probe_radius)) return -1;
     const radii = zchem.sasa.vdwRadii(gpa, handle) catch return failOom();
     defer gpa.free(radii);
     var found = zchem.sasa.compute(gpa, handle, radii, .{ .probe_radius = probe_radius, .n_points = n_points }) catch |err| {
@@ -3046,6 +3083,7 @@ export fn zchem_mol_dclv(handle: *const Mol, probe_radius: f64) i32 {
         unavailable("lattice volumes");
         return -1;
     }
+    if (!checkFinite("probe_radius", probe_radius)) return -1;
     const r = zchem.dclv.compute(gpa, handle, null, .{ .probe_radius = probe_radius }) catch |err| {
         geometryError(err, "lattice volume");
         return -1;
@@ -3124,6 +3162,7 @@ export fn zchem_shape_distance(a: *const Mol, b: *const Mol, measure: u32, flags
         unavailable("shape comparison");
         return fail(f64);
     }
+    if (measure == 1 and (!checkFinite("alpha", alpha) or !checkFinite("beta", beta))) return fail(f64);
     const options: zchem.shape.Options = .{ .ignore_hs = flags & 1 == 0, .allow_reordering = flags & 2 == 0 };
     const s = zchem.shape;
     return (switch (measure) {
@@ -3245,6 +3284,7 @@ export fn zchem_fraggle_similarity(query: *Mol, handle: *Mol, tversky_threshold:
         unavailable("Fraggle");
         return -1;
     }
+    if (!checkFinite("tversky_threshold", tversky_threshold)) return -1;
     var found = zchem.fraggle.similarity(gpa, query, handle, .{ .tversky_threshold = tversky_threshold }) catch |err| {
         switch (err) {
             error.OutOfMemory => oom(),
@@ -3439,6 +3479,7 @@ export fn zchem_mol_abbreviate(handle: *Mol, flags: u32, max_coverage: f64) i32 
         unavailable("abbreviations");
         return -1;
     }
+    if (!checkFinite("max_coverage", max_coverage)) return -1;
     const slot = if (flags & 1 != 0) &abbreviation_linkers else &abbreviation_groups;
     if (slot.* == null) {
         slot.* = (if (flags & 1 != 0) zchem.abbreviations.defaultLinkers(gpa) else zchem.abbreviations.defaultAbbreviations(gpa)) catch return failOom();
@@ -3621,10 +3662,15 @@ export fn zchem_split(mols: [*]const u32, n: usize, method: u32, groups: ?[*]ali
                 setError("split: two or three fractions", .{});
                 return -1;
             }
-            fraction_buf[n_fractions] = std.fmt.parseFloat(f64, part) catch {
+            const f = std.fmt.parseFloat(f64, part) catch {
                 setError("invalid value for option fractions: '{s}'", .{text});
                 return -1;
             };
+            if (!std.math.isFinite(f)) {
+                setError("invalid value for option fractions: '{s}'", .{text});
+                return -1;
+            }
+            fraction_buf[n_fractions] = f;
             n_fractions += 1;
         }
     }
@@ -3689,7 +3735,13 @@ export fn zchem_split(mols: [*]const u32, n: usize, method: u32, groups: ?[*]ali
                 return -1;
             };
             const copy = arena.alloc(f64, n) catch return failOom();
-            for (copy, 0..) |*v, i| v.* = given[i];
+            for (copy, 0..) |*v, i| {
+                if (!std.math.isFinite(given[i])) {
+                    setError("invalid value for option values: must be finite numbers", .{});
+                    return -1;
+                }
+                v.* = given[i];
+            }
             items.values = copy;
             break :blk .time;
         },
@@ -3724,6 +3776,7 @@ export fn zchem_rascal_cluster(mols: [*]const u32, n: usize, flags: u32, similar
         unavailable("RASCAL clustering");
         return -1;
     }
+    if (!checkFinite("similarity_cutoff", similarity_cutoff)) return -1;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -3796,7 +3849,7 @@ export fn zchem_mol_embed_multiple(handle: *const Mol, opt_ptr: ?[*]const u8, op
             return failOom();
         };
         var one = [_]Mol{copy};
-        if (storeMols(&one) < 0) return -1;
+        if (storeMolsFrom(&one, handle) < 0) return -1;
     }
     return @intCast(set.conformers.len);
 }
@@ -3857,6 +3910,7 @@ export fn zchem_cluster_distances(distances: [*]align(1) const f64, n: usize, cu
         unavailable("clustering");
         return -1;
     }
+    if (!checkFinite("cutoff", cutoff)) return -1;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

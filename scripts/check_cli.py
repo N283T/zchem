@@ -662,6 +662,92 @@ def checks(zchem: Path) -> None:
     ):
         expect(" ".join(command), run(zchem, command, stdin="CCO\n"), 1, "invalid value")
 
+    # Options a command does not use are refused with a usage error (issue 214).
+    for command, message in (
+        # smarts --from-mol / --smarts
+        (["smarts", "--from-mol", "q.mol", "--smarts"], "cannot be combined"),
+        (["smarts", "--from-mol", "q.mol", "--adjust", "default"], "cannot be combined"),
+        (["smarts", "--from-mol", "q.mol", "--smiles-dialect", "rdkit"], "does not apply"),
+        (["smarts", "--from-mol", "q.mol", "in.smi"], "no positional input file"),
+        (["smarts", "--from-mol", "q.mol", "--bogus"], "unknown option"),
+        (["smarts", "--smarts", "--smiles-dialect", "rdkit"], "does not apply"),
+        # mordred --3d / --names
+        (["mordred", "--3d", "--threads", "2", "in.sdf"], "--threads does not apply"),
+        (["mordred", "--3d", "--smiles-dialect", "rdkit", "in.sdf"], "--smiles-dialect does not apply"),
+        (["mordred", "--3d", "--lenient", "in.sdf"], "--lenient does not apply"),
+        (["mordred", "--names", "--threads", "2"], "--threads does not apply"),
+        (["mordred", "--names", "in.smi"], "takes no input file"),
+        # brics-build, molzip, enumerate
+        (["brics-build", "--label", "isotope"], "unknown option"),
+        (["brics-build", "--max", "10"], "unknown option"),
+        (["molzip", "--max-depth", "2"], "unknown option"),
+        (["molzip", "--partial"], "unknown option"),
+        (["molzip", "--max", "10"], "unknown option"),
+        (["enumerate", "--label", "isotope"], "unknown option"),
+        (["enumerate", "--limit", "5"], "unknown option"),
+        (["enumerate", "--no-uniquify"], "unknown option"),
+        # desc3d-vec, sasa, dclv
+        (["dclv", "--points", "50", "in.sdf"], "unknown option"),
+        (["dclv", "--per-atom", "in.sdf"], "unknown option"),
+        (["dclv", "--threshold", "0.01", "in.sdf"], "unknown option"),
+        (["desc3d-vec", "--type", "rdf", "--probe", "1.4", "in.sdf"], "unknown option"),
+        (["desc3d-vec", "--type", "rdf", "--points", "50", "in.sdf"], "unknown option"),
+        (["desc3d-vec", "--type", "rdf", "--per-atom", "in.sdf"], "unknown option"),
+        (["desc3d-vec", "--type", "rdf", "--threshold", "0.01", "in.sdf"], "applies to --type whim only"),
+        (["desc3d-vec", "--type", "whim", "--precision", "3", "in.sdf"], "applies to --type getaway only"),
+        (["desc3d-vec", "--type", "rdf", "--add-hs", "in.sdf"], "applies to --type autocorr2d only"),
+        (["sasa", "--threshold", "0.01", "in.sdf"], "unknown option"),
+        (["sasa", "--add-hs", "in.sdf"], "unknown option"),
+        # 3D fp types
+        (["fp", "--type", "gobbi3d", "--size", "1024", "in.sdf"], "applies to e3fp"),
+        (["fp", "--type", "atompair3d", "--level", "3", "in.sdf"], "applies to e3fp"),
+        (["fp", "--type", "e3fp", "--bins", "0-2,2-5", "in.sdf"], "applies to gobbi3d and pharm3d"),
+        (["fp", "--type", "pharm3d", "--no-triangle-prune", "in.sdf"], "applies to gobbi3d"),
+        (["fp", "--type", "e3fp", "--charges", "mmff94", "in.sdf"], "applies to electroshape"),
+        (["fp", "--type", "electroshape", "--format", "counts", "in.sdf"], "--format does not apply"),
+        (["fp", "--type", "electroshape", "--conformers", "each", "in.sdf"], "--conformers does not apply"),
+        # rxn subcommands
+        (["rxn", "roles", "--to", "smiles"], "unknown option"),
+        (["rxn", "roles", "--from", "rxn"], "unknown option"),
+        (["rxn", "convert", "--mapped-only"], "unknown option"),
+        (["rxn", "convert", "--structural"], "unknown option"),
+        (["rxn", "convert", "--drop-unmapped"], "--drop-unmapped needs"),
+        (["rxn", "convert", "--to", "smiles", "--separate-agents"], "--separate-agents applies to"),
+        (["rxn", "convert", "--to", "rxn", "--no-canonical"], "--no-canonical applies to"),
+        (["rxn", "fp", "--bit-ratio", "0.2"], "--bit-ratio applies to --structural"),
+        (["rxn", "fp", "--structural", "--weights", "1,1"], "--weights applies to difference"),
+        (["rxn", "balance", "--no-maps"], "unknown option"),
+        (["rxn", "balance", "--no-agents"], "unknown option"),
+        (
+            ["rxn", "enumerate", "--reaction", "[C:1]>>[C:1]", "--strategy", "cartesian", "--seed", "7"],
+            "--seed applies",
+        ),
+        (["rxn", "convert", "r.smi", "r.smi"], "more than one input file"),
+        # dataset subcommands
+        (["dataset", "dedupe", "--column", "2", "in.smi"], "applies to --policy aggregate"),
+        (["dataset", "dedupe", "--agg", "median", "in.smi"], "applies to --policy aggregate"),
+        (["dataset", "dedupe", "--tol", "0.5", "in.smi"], "applies to --policy aggregate"),
+        (["dataset", "dedupe", "--rel", "in.smi"], "applies to --policy aggregate"),
+        (["dataset", "dedupe", "--policy", "aggregate", "--column", "2", "--rel", "in.smi"], "--rel needs --tol"),
+        (["dataset", "dedupe", "--policy", "aggregate", "--column", "2", "--tol", "-1", "in.smi"], "--tol needs"),
+        (["dataset", "filter", "--catalog-match", "in.smi"], "--catalog-match needs --catalog"),
+        (["dataset", "sort", "--by", "MolWt", "--column", "0", "in.smi"], "--column must be at least 1"),
+        (["dataset", "sample", "--n", "2", "--radius", "3", "in.smi"], "apply to --method diverse"),
+        (["dataset", "sample", "--n", "2", "--size", "512", "in.smi"], "apply to --method diverse"),
+        # featmap subcommands
+        (["featmap", "score", "--ref", "in.sdf", "--metric", "distance", "in.sdf"], "unknown option"),
+        (["featmap", "write", "--ref", "in.sdf", "--tol", "1.0"], "unknown option"),
+        (["featmap", "merge", "--ref", "in.sdf", "--metric", "distance"], "unknown option"),
+        (
+            ["featmap", "merge", "--map", "bad.fm", "--map2", "bad.fm", "--metric", "distance", "--method", "average"],
+            "--method does not apply",
+        ),
+        (["featmap", "score", "--map", "bad.fm", "--mode", "best", "in.sdf"], "applies to --ref only"),
+        (["featmap", "write", "--map", "bad.fm", "--radius", "2.0"], "applies to --ref only"),
+        (["featmap", "write", "--map", "bad.fm", "--family", "Donor"], "applies to --ref only"),
+    ):
+        expect(" ".join(command), run(zchem, command, stdin="CCO\n"), 1, message)
+
 
 if __name__ == "__main__":
     sys.exit(main())

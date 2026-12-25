@@ -15,6 +15,9 @@ SELECT mol_filter_matches('O=C1C(=Cc2ccccc2)SC(=S)N1'::mol);
 SELECT bfp_size(maccs) AS bfp_size, tfp_size(tfp_from_bfp(maccs, 'maccs')) AS tfp_size,
        tfp_from_bfp(maccs, 'maccs') = maccs_tfp(m) AS maccs, tfp_from_bfp(morgan, 'morgan', 2) = morgan_tfp(m, 2, 64) AS morgan
 FROM kept, kept_fp;
+-- 0.4: zchem_version() volatility and 64-bit mol hashing.
+SELECT provolatile FROM pg_proc WHERE oid = 'zchem_version()'::regprocedure;
+SELECT mol_hash_extended('CCO'::mol, 1) = mol_hash_extended('OCC'::mol, 1) AS hash_eq;
 
 -- The update leaves exactly the catalog entries of a new installation:
 -- every member of the extension with what the catalogs say about it,
@@ -74,8 +77,8 @@ SELECT 'only after the update' AS found, * FROM (TABLE updated EXCEPT ALL TABLE 
 UNION ALL
 SELECT 'only in a new installation', * FROM (TABLE installed EXCEPT ALL TABLE updated) d
 ORDER BY 1, 2, 3;
--- The comparison sees a difference: version 0.2 lacks what 0.3 added, and
--- has the one function 0.3 replaced.
+-- The comparison sees a difference: version 0.2 lacks what 0.3 and 0.4 added,
+-- and has the functions they changed.
 DROP EXTENSION zchem;
 CREATE EXTENSION zchem VERSION '0.2';
 SELECT kind, count(*) AS not_in_0_2

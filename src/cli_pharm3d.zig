@@ -571,6 +571,8 @@ fn embedCommand(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
 
 // ---------------------------------------------------------------------------
 
+const MapSub = enum { score, write, merge };
+
 const MapSettings = struct {
     ref: ?[]const u8 = null,
     map_file: ?[]const u8 = null,
@@ -581,6 +583,8 @@ const MapSettings = struct {
     families: ?[]const []const u8 = null,
     map2_file: ?[]const u8 = null,
     merge: featmap.MergeOptions = .{},
+    build_opt: ?[]const u8 = null,
+    method_given: bool = false,
 };
 
 fn familyWanted(s: *const MapSettings, family: []const u8) bool {
@@ -610,40 +614,47 @@ fn addRecordToMap(ctx: *BuildContext, _: usize, record: *zchem.sdf.Record) !void
     }
 }
 
-fn parseMapSettings(a: *Args, arena: Allocator, input: *?[]const u8) !MapSettings {
+fn parseMapSettings(a: *Args, arena: Allocator, sub: MapSub, input: *?[]const u8) !MapSettings {
+    const is_merge = sub == .merge;
     var s: MapSettings = .{};
     while (a.next < a.args.len) {
         const arg = a.args[a.next];
         a.next += 1;
-        if (std.mem.eql(u8, arg, "--ref")) {
+        if (!is_merge and std.mem.eql(u8, arg, "--ref")) {
             s.ref = try a.value(arg);
         } else if (std.mem.eql(u8, arg, "--map")) {
             s.map_file = try a.value(arg);
-        } else if (std.mem.eql(u8, arg, "--map2")) {
+        } else if (is_merge and std.mem.eql(u8, arg, "--map2")) {
             s.map2_file = try a.value(arg);
-        } else if (std.mem.eql(u8, arg, "--metric")) {
+        } else if (is_merge and std.mem.eql(u8, arg, "--metric")) {
             const t = try a.value(arg);
             s.merge.metric = if (std.mem.eql(u8, t, "distance")) .distance else if (std.mem.eql(u8, t, "overlap")) .overlap else return a.fail("unknown metric '{s}' (distance or overlap)", .{t});
-        } else if (std.mem.eql(u8, arg, "--tol")) {
+        } else if (is_merge and std.mem.eql(u8, arg, "--tol")) {
             s.merge.tol = try a.float(arg);
-        } else if (std.mem.eql(u8, arg, "--method")) {
+        } else if (is_merge and std.mem.eql(u8, arg, "--method")) {
             const t = try a.value(arg);
             s.merge.method = std.meta.stringToEnum(featmap.MergeMethod, t) orelse return a.fail("unknown method '{s}'", .{t});
-        } else if (std.mem.eql(u8, arg, "--fdef")) {
+            s.method_given = true;
+        } else if (!is_merge and std.mem.eql(u8, arg, "--fdef")) {
             s.fdef = try a.value(arg);
-        } else if (std.mem.eql(u8, arg, "--mode")) {
+        } else if (!is_merge and std.mem.eql(u8, arg, "--mode")) {
             const t = try a.value(arg);
             s.mode = std.meta.stringToEnum(featmap.ScoreMode, t) orelse return a.fail("unknown mode '{s}' (all, closest or best)", .{t});
-        } else if (std.mem.eql(u8, arg, "--radius")) {
+            if (s.build_opt == null) s.build_opt = arg;
+        } else if (!is_merge and std.mem.eql(u8, arg, "--radius")) {
             s.params.radius = try a.float(arg);
-        } else if (std.mem.eql(u8, arg, "--width")) {
+            if (s.build_opt == null) s.build_opt = arg;
+        } else if (!is_merge and std.mem.eql(u8, arg, "--width")) {
             s.params.width = try a.float(arg);
-        } else if (std.mem.eql(u8, arg, "--profile")) {
+            if (s.build_opt == null) s.build_opt = arg;
+        } else if (!is_merge and std.mem.eql(u8, arg, "--profile")) {
             const t = try a.value(arg);
             s.params.profile = std.meta.stringToEnum(featmap.Profile, t) orelse return a.fail("unknown profile '{s}' (gaussian, triangle or box)", .{t});
-        } else if (std.mem.eql(u8, arg, "--weight")) {
+            if (s.build_opt == null) s.build_opt = arg;
+        } else if (!is_merge and std.mem.eql(u8, arg, "--weight")) {
             s.weight = try a.float(arg);
-        } else if (std.mem.eql(u8, arg, "--family")) {
+            if (s.build_opt == null) s.build_opt = arg;
+        } else if (!is_merge and std.mem.eql(u8, arg, "--family")) {
             s.families = try splitList(arena, try a.value(arg));
         } else if (arg.len > 1 and arg[0] == '-') {
             return a.fail("unknown option '{s}'", .{arg});
@@ -651,6 +662,16 @@ fn parseMapSettings(a: *Args, arena: Allocator, input: *?[]const u8) !MapSetting
             if (input.* != null) return a.fail("more than one input file", .{});
             input.* = arg;
         }
+    }
+    if (s.map_file != null) {
+        if (s.build_opt) |opt| return a.fail("{s} applies to --ref only, not --map", .{opt});
+        if (sub == .write) {
+            if (s.fdef != null) return a.fail("--fdef applies to --ref only, not --map", .{});
+            if (s.families != null) return a.fail("--family applies to --ref only, not --map", .{});
+        }
+    }
+    if (is_merge and s.map2_file != null and s.method_given) {
+        return a.fail("--method does not apply with --map2 (combining two maps uses weighted_average)", .{});
     }
     return s;
 }
@@ -711,7 +732,7 @@ fn score(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var arena_state = std.heap.ArenaAllocator.init(init.gpa);
     defer arena_state.deinit();
     var input: ?[]const u8 = null;
-    const settings = try parseMapSettings(a, arena_state.allocator(), &input);
+    const settings = try parseMapSettings(a, arena_state.allocator(), .score, &input);
     const path = input orelse return a.fail("missing input file", .{});
     var factory = try loadFactory(init, a, settings.fdef);
     defer factory.deinit();
@@ -734,7 +755,7 @@ fn writeMap(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var arena_state = std.heap.ArenaAllocator.init(init.gpa);
     defer arena_state.deinit();
     var input: ?[]const u8 = null;
-    const settings = try parseMapSettings(a, arena_state.allocator(), &input);
+    const settings = try parseMapSettings(a, arena_state.allocator(), .write, &input);
     if (input != null) return a.fail("unexpected argument '{s}'", .{input.?});
     var factory = try loadFactory(init, a, settings.fdef);
     defer factory.deinit();
@@ -761,7 +782,7 @@ fn mergeMaps(init: std.process.Init, a: *Args, stdout: *Io.Writer) !u8 {
     var arena_state = std.heap.ArenaAllocator.init(init.gpa);
     defer arena_state.deinit();
     var input: ?[]const u8 = null;
-    const settings = try parseMapSettings(a, arena_state.allocator(), &input);
+    const settings = try parseMapSettings(a, arena_state.allocator(), .merge, &input);
     if (input != null) return a.fail("unexpected argument '{s}'", .{input.?});
     const path = settings.map_file orelse return a.fail("needs --map", .{});
     if (settings.merge.metric == .no_merge) return a.fail("needs --metric", .{});

@@ -22,10 +22,29 @@ if [[ ! -f "$prefix/share/extension/zchem.control" ]]; then
     exit 2
 fi
 
+stop_postmaster() {
+    local data_dir="$1"
+    if [[ ! -f "$data_dir/postmaster.pid" ]]; then
+        return
+    fi
+    local pid
+    pid="$(head -n 1 "$data_dir/postmaster.pid" 2>/dev/null || true)"
+    pg_ctl -D "$data_dir" -m fast -t 10 stop >/dev/null 2>&1 \
+        || pg_ctl -D "$data_dir" -m immediate -t 10 stop >/dev/null 2>&1 \
+        || true
+    # A backend crash can leave recovery wedged so pg_ctl fails; do not
+    # delete postmaster.pid while the postmaster is still alive.
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        kill -KILL "$pid" 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+    fi
+}
+
 # The directory is this script's own; a left-over server is stopped first.
-if [[ -f "$cluster/data/postmaster.pid" ]]; then
-    pg_ctl -D "$cluster/data" -m immediate stop >/dev/null 2>&1 || true
-fi
+stop_postmaster "$cluster/data"
 rm -rf "$cluster"
 mkdir -p "$cluster"
 # A Unix socket path is limited to about 100 bytes, less than a deep
@@ -43,12 +62,17 @@ max_parallel_workers_per_gather = 2
 CONF
 
 pg_ctl -D "$cluster/data" -l "$cluster/log" -w start >/dev/null
+stopped=0
 stop() {
-    pg_ctl -D "$cluster/data" -m fast stop >/dev/null 2>&1 || true
+    [[ $stopped == 1 ]] && return
+    stopped=1
+    stop_postmaster "$cluster/data"
     rm -rf "$cluster"
     rmdir "$socket" 2>/dev/null || true
 }
 trap stop EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 export PGHOST="$socket" PGUSER=postgres PGDATABASE=postgres
 

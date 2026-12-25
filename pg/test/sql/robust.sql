@@ -95,3 +95,57 @@ RESET statement_timeout;
 DROP TABLE chain;
 SELECT pg_log_backend_memory_contexts(pg_backend_pid()) AS asked, mol_amw(m), mol_to_smiles(m),
        mol_mordred(m, 'nAtom'), mol_canonical_tautomer(m) FROM one;
+
+-- Over-limit pattern on the right of `@>`: sequential scan and GiST index
+-- scan must agree both when no row is large enough to match (0 rows) and
+-- when a row could match (error).
+CREATE TABLE small_sizes AS SELECT n, repeat('C', n)::mol AS m FROM (VALUES (2), (3), (5)) v(n);
+CREATE INDEX small_sizes_m ON small_sizes USING gist (m);
+SELECT n FROM small_sizes WHERE m @> repeat('C', 5000)::mol ORDER BY n;
+SET enable_seqscan = off;
+SELECT n FROM small_sizes WHERE m @> repeat('C', 5000)::mol ORDER BY n;
+RESET enable_seqscan;
+SET enable_indexscan = off;
+SET enable_bitmapscan = off;
+SELECT n FROM sizes WHERE m @> repeat('C', 5000)::mol ORDER BY n;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+SET enable_seqscan = off;
+SELECT n FROM sizes WHERE m @> repeat('C', 5000)::mol ORDER BY n;
+RESET enable_seqscan;
+
+-- zchem_version() changes on upgrade and is STABLE, not IMMUTABLE.
+SELECT provolatile FROM pg_proc WHERE oid = 'chem.zchem_version()'::regprocedure;
+
+-- Extended 64-bit hashing enables hash partitioning on mol columns, and
+-- empty molecules stay consistent through canonical SMILES caching.
+SELECT mol_hash_extended('CCO'::mol, 42) = mol_hash_extended('OCC'::mol, 42) AS same_hash,
+       mol_hash_extended('CCO'::mol, 42) <> mol_hash_extended('CCO'::mol, 43) AS seed_changes;
+CREATE TABLE part_mol (m mol) PARTITION BY HASH (m);
+CREATE TABLE part_mol_0 PARTITION OF part_mol FOR VALUES WITH (MODULUS 4, REMAINDER 0);
+CREATE TABLE part_mol_1 PARTITION OF part_mol FOR VALUES WITH (MODULUS 4, REMAINDER 1);
+CREATE TABLE part_mol_2 PARTITION OF part_mol FOR VALUES WITH (MODULUS 4, REMAINDER 2);
+CREATE TABLE part_mol_3 PARTITION OF part_mol FOR VALUES WITH (MODULUS 4, REMAINDER 3);
+INSERT INTO part_mol VALUES ('CCO'), ('c1ccccc1'), ('CC(=O)O'), ('CCN'), ('');
+SELECT (SELECT tableoid::regclass FROM part_mol WHERE m = 'CCO'::mol) =
+       (SELECT tableoid::regclass FROM part_mol WHERE m = 'OCC'::mol) AS routed_same,
+       (SELECT count(*) FROM part_mol WHERE m = ''::mol) AS empty_found;
+SELECT ''::mol = ''::mol AS eq, ''::mol < 'C'::mol AS lt, ''::mol = 'C'::mol AS neq;
+
+-- Multi-pattern OR query exercises the multi-entry pattern cache.
+SELECT count(*) FROM named WHERE m @> 'CO'::mol OR m @> 'c1ccccc1'::mol;
+
+-- bfp_size refuses values whose bit count overflows int32 (> 256 MB).
+SELECT bfp_size(repeat('a', 268435456)::bytea::bfp);
+
+-- Input functions run under the interrupt watch too.
+SELECT pg_log_backend_memory_contexts(pg_backend_pid()) AS asked,
+       mol_from_smiles('CCO'), qmol_from_smarts('c1ccccc1'), is_valid_smiles('CCO');
+SELECT pg_cancel_backend(pg_backend_pid()) AS asked, mol_from_smiles('CCO');
+SELECT pg_cancel_backend(pg_backend_pid()) AS asked, qmol_from_smarts('c1ccccc1');
+SELECT pg_cancel_backend(pg_backend_pid()) AS asked, is_valid_smiles('CCO');
+
+-- Long RDKit fingerprint enumeration checks in with the backing allocator.
+SET statement_timeout = '200ms';
+SELECT bfp_popcount(rdkit_fp(m, 7, 2048)) FROM star;
+RESET statement_timeout;

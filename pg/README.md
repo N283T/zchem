@@ -42,7 +42,7 @@ Keep `ReleaseSafe`: a failed safety check then ends the one session with a
 
 ### Versions
 
-`CREATE EXTENSION zchem` installs the current version (0.3). A database
+`CREATE EXTENSION zchem` installs the current version (0.4). A database
 that has an earlier one keeps it, with the functions it had, until
 
 ```sql
@@ -52,7 +52,8 @@ ALTER EXTENSION zchem UPDATE;
 which adds what later versions added (0.2: `mol_brics`,
 `mol_filter_matches`, `mol_molhash`, `mol_stereoisomers`,
 `mol_scaffold_tree`, `mol_sascore`; 0.3: the `tfp` type with its functions,
-operators and index classes). Stored molecules, fingerprints and indexes are
+operators and index classes; 0.4: `mol_hash_extended` for hash partitioning
+and `STABLE` volatility on `zchem_version()`). Stored molecules, fingerprints and indexes are
 not touched. The scripts are `sql/zchem--0.1.sql`, the first version, and one
 `sql/zchem--OLD--NEW.sql` per later version; `test/sql/upgrade.sql` runs
 the update.
@@ -304,7 +305,7 @@ bits, in 8 bytes before the bits.
   (`... WHERE tfp_kind(fp) = 'maccs'`, and the same condition in the
   search).
 - `mol` also has btree and hash operator classes (primary keys, unique
-  indexes, `DISTINCT`, hash joins).
+  indexes, `DISTINCT`, hash joins, hash partitioning).
 
 ## Tests
 
@@ -357,12 +358,12 @@ fingerprint and Crippen tables.
   `pg_dump`; keep `mol_to_cxsmiles(m)` in a text column if they matter.
 - Long searches poll the server's interrupt flag, so `statement_timeout`
   and query cancel work inside a substructure match and a signature
-  computation. Every other function that works on a stored molecule ends
+  computation. Every other function (including the input functions) ends
   at an interrupt the next time it asks for working memory, which is often
-  enough in practice (the subgraph counts of `mol_mordred` on an atom with
-  a hundred neighbours would otherwise never end): the call is given up as
-  if memory had run out, the interrupt is served, and if that was not a
-  cancel the call is made again. The input functions are not covered.
+  enough in practice (the subgraph enumerations of `mol_mordred` and
+  `rdkit_fp` on an atom with a hundred neighbours would otherwise never
+  end): the call is given up as if memory had run out, the interrupt is
+  served, and if that was not a cancel the call is made again.
   zchem's own limits on large input apply (see
   `docs/rdkit-differences.md`).
 - Sizes are bounded so that recursion cannot exhaust the stack: a pattern

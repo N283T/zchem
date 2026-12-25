@@ -2733,6 +2733,10 @@ fn embedFragment(
             return false;
         }
         _ = scratch_state.reset(.retain_capacity);
+        // Ask the backing allocator once per attempt so a caller that stops
+        // long work by refusing memory can interrupt repeated retries whose
+        // scratch arena already holds enough capacity.
+        scratch_state.child_allocator.free(try scratch_state.child_allocator.alloc(u8, 1));
         diag.attempts += 1;
         // Bounds that keep failing are loosened: after a quarter of the
         // attempts the chairs go, after half of them everything but the
