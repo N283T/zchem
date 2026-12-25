@@ -287,18 +287,29 @@ pub fn energyWindow(allocator: Allocator, values: []const f64, window: f64) Allo
 /// Keeps the conformers whose index is in `keep` (increasing), freeing the
 /// rest.
 pub fn keepConformers(set: *ConformerSet, keep: []const u32) Allocator.Error!void {
-    var out: usize = 0;
+    var count: usize = 0;
     var next: usize = 0;
+    for (0..set.conformers.len) |i| {
+        if (next < keep.len and keep[next] == i) {
+            count += 1;
+            next += 1;
+        }
+    }
+    if (count == set.conformers.len) return;
+    const kept = try set.allocator.alloc(Conformer, count);
+    var out: usize = 0;
+    next = 0;
     for (set.conformers, 0..) |c, i| {
         if (next < keep.len and keep[next] == i) {
-            set.conformers[out] = c;
+            kept[out] = c;
             out += 1;
             next += 1;
         } else {
             set.allocator.free(c.coords);
         }
     }
-    set.conformers = try set.allocator.realloc(set.conformers, out);
+    set.allocator.free(set.conformers);
+    set.conformers = kept;
 }
 
 /// Orders the conformers by energy, lowest first (those without energy
@@ -913,25 +924,25 @@ pub fn pruneByRms(allocator: Allocator, set: *ConformerSet, threshold: f64, opti
     if (set.conformers.len < 2) return;
     var matches = try rmsMatches(allocator, &set.mol, options);
     defer matches.deinit();
+    const keep = try allocator.alloc(u32, set.conformers.len);
+    defer allocator.free(keep);
     var kept: usize = 0;
     for (0..set.conformers.len) |i| {
         const c = set.conformers[i];
         var far_enough = true;
-        for (set.conformers[0..kept]) |k| {
-            const best = alignment.bestAlignment(k.coords, c.coords, &matches, null) orelse continue;
+        for (keep[0..kept]) |ki| {
+            const best = alignment.bestAlignment(set.conformers[ki].coords, c.coords, &matches, null) orelse continue;
             if (best.rmsd < threshold) {
                 far_enough = false;
                 break;
             }
         }
         if (far_enough) {
-            set.conformers[kept] = c;
+            keep[kept] = @intCast(i);
             kept += 1;
-        } else {
-            set.allocator.free(c.coords);
         }
     }
-    set.conformers = try set.allocator.realloc(set.conformers, kept);
+    try keepConformers(set, keep[0..kept]);
 }
 
 // ---------------------------------------------------------------------------
