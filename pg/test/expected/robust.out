@@ -180,3 +180,95 @@ SELECT pg_log_backend_memory_contexts(pg_backend_pid()) AS asked, mol_amw(m), mo
  t     | 221.306 | O=C1NC(=S)SC1=Cc1ccccc1 |          21 | O=C1NC(=S)SC1=Cc1ccccc1
 (1 row)
 
+-- Over-limit pattern on the right of `@>`: sequential scan and GiST index
+-- scan must agree both when no row is large enough to match (0 rows) and
+-- when a row could match (error).
+CREATE TABLE small_sizes AS SELECT n, repeat('C', n)::mol AS m FROM (VALUES (2), (3), (5)) v(n);
+CREATE INDEX small_sizes_m ON small_sizes USING gist (m);
+SELECT n FROM small_sizes WHERE m @> repeat('C', 5000)::mol ORDER BY n;
+ n 
+---
+(0 rows)
+
+SET enable_seqscan = off;
+SELECT n FROM small_sizes WHERE m @> repeat('C', 5000)::mol ORDER BY n;
+ n 
+---
+(0 rows)
+
+RESET enable_seqscan;
+SET enable_indexscan = off;
+SET enable_bitmapscan = off;
+SELECT n FROM sizes WHERE m @> repeat('C', 5000)::mol ORDER BY n;
+ERROR:  a molecule of more than 4096 atoms cannot be used as a pattern
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+SET enable_seqscan = off;
+SELECT n FROM sizes WHERE m @> repeat('C', 5000)::mol ORDER BY n;
+ERROR:  a molecule of more than 4096 atoms cannot be used as a pattern
+RESET enable_seqscan;
+-- zchem_version() changes on upgrade and is STABLE, not IMMUTABLE.
+SELECT provolatile FROM pg_proc WHERE oid = 'chem.zchem_version()'::regprocedure;
+ provolatile 
+-------------
+ s
+(1 row)
+
+-- Extended 64-bit hashing enables hash partitioning on mol columns, and
+-- empty molecules stay consistent through canonical SMILES caching.
+SELECT mol_hash_extended('CCO'::mol, 42) = mol_hash_extended('OCC'::mol, 42) AS same_hash,
+       mol_hash_extended('CCO'::mol, 42) <> mol_hash_extended('CCO'::mol, 43) AS seed_changes;
+ same_hash | seed_changes 
+-----------+--------------
+ t         | t
+(1 row)
+
+CREATE TABLE part_mol (m mol) PARTITION BY HASH (m);
+CREATE TABLE part_mol_0 PARTITION OF part_mol FOR VALUES WITH (MODULUS 4, REMAINDER 0);
+CREATE TABLE part_mol_1 PARTITION OF part_mol FOR VALUES WITH (MODULUS 4, REMAINDER 1);
+CREATE TABLE part_mol_2 PARTITION OF part_mol FOR VALUES WITH (MODULUS 4, REMAINDER 2);
+CREATE TABLE part_mol_3 PARTITION OF part_mol FOR VALUES WITH (MODULUS 4, REMAINDER 3);
+INSERT INTO part_mol VALUES ('CCO'), ('c1ccccc1'), ('CC(=O)O'), ('CCN'), ('');
+SELECT (SELECT tableoid::regclass FROM part_mol WHERE m = 'CCO'::mol) =
+       (SELECT tableoid::regclass FROM part_mol WHERE m = 'OCC'::mol) AS routed_same,
+       (SELECT count(*) FROM part_mol WHERE m = ''::mol) AS empty_found;
+ routed_same | empty_found 
+-------------+-------------
+ t           |           1
+(1 row)
+
+SELECT ''::mol = ''::mol AS eq, ''::mol < 'C'::mol AS lt, ''::mol = 'C'::mol AS neq;
+ eq | lt | neq 
+----+----+-----
+ t  | t  | f
+(1 row)
+
+-- Multi-pattern OR query exercises the multi-entry pattern cache.
+SELECT count(*) FROM named WHERE m @> 'CO'::mol OR m @> 'c1ccccc1'::mol;
+ count 
+-------
+     2
+(1 row)
+
+-- bfp_size refuses values whose bit count overflows int32 (> 256 MB).
+SELECT bfp_size(repeat('a', 268435456)::bytea::bfp);
+ERROR:  fingerprint size overflows integer (268435456 bytes)
+-- Input functions run under the interrupt watch too.
+SELECT pg_log_backend_memory_contexts(pg_backend_pid()) AS asked,
+       mol_from_smiles('CCO'), qmol_from_smarts('c1ccccc1'), is_valid_smiles('CCO');
+ asked | mol_from_smiles | qmol_from_smarts | is_valid_smiles 
+-------+-----------------+------------------+-----------------
+ t     | CCO             | c1ccccc1         | t
+(1 row)
+
+SELECT pg_cancel_backend(pg_backend_pid()) AS asked, mol_from_smiles('CCO');
+ERROR:  canceling statement due to user request
+SELECT pg_cancel_backend(pg_backend_pid()) AS asked, qmol_from_smarts('c1ccccc1');
+ERROR:  canceling statement due to user request
+SELECT pg_cancel_backend(pg_backend_pid()) AS asked, is_valid_smiles('CCO');
+ERROR:  canceling statement due to user request
+-- Long RDKit fingerprint enumeration checks in with the backing allocator.
+SET statement_timeout = '200ms';
+SELECT bfp_popcount(rdkit_fp(m, 7, 2048)) FROM star;
+ERROR:  canceling statement due to statement timeout
+RESET statement_timeout;

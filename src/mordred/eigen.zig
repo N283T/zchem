@@ -14,13 +14,24 @@ pub const Error = Allocator.Error || error{NoConvergence};
 /// `vectors` is set, column k of `a` (entries `a[i * n + k]`) the unit
 /// eigenvector of `w[k]`. Without `vectors` the content of `a` is undefined.
 pub fn symmetric(allocator: Allocator, a: []f64, n: usize, w: []f64, vectors: bool) Error!void {
+    return symmetricChecked(allocator, allocator, a, n, w, vectors);
+}
+
+/// Like `symmetric`, but checks `check_allocator` periodically during O(n^3)
+/// loops on larger matrices so a caller using an arena over a cancellable
+/// backing allocator can interrupt long decompositions.
+pub fn symmetricChecked(allocator: Allocator, check_allocator: Allocator, a: []f64, n: usize, w: []f64, vectors: bool) Error!void {
     std.debug.assert(a.len == n * n and w.len == n);
     if (n == 0) return;
     const e = try allocator.alloc(f64, n);
     defer allocator.free(e);
-    tred2(a, n, w, e, vectors);
-    try tql2(a, n, w, e, vectors);
+    try tred2(check_allocator, a, n, w, e, vectors);
+    try tql2(check_allocator, a, n, w, e, vectors);
     sortAscending(a, n, w, vectors);
+}
+
+fn checkIn(allocator: Allocator) Allocator.Error!void {
+    allocator.free(try allocator.alloc(u8, 1));
 }
 
 fn at(a: []f64, n: usize, i: usize, j: usize) *f64 {
@@ -29,9 +40,10 @@ fn at(a: []f64, n: usize, i: usize, j: usize) *f64 {
 
 /// Householder tridiagonalization (`tred2`): diagonal into `d`, the
 /// subdiagonal into `e[1..]`, the accumulated transformation into `a`.
-fn tred2(a: []f64, n: usize, d: []f64, e: []f64, vectors: bool) void {
+fn tred2(check_allocator: Allocator, a: []f64, n: usize, d: []f64, e: []f64, vectors: bool) Allocator.Error!void {
     var i: usize = n - 1;
     while (i > 0) : (i -= 1) {
+        if (n >= 64) try checkIn(check_allocator);
         const l = i - 1;
         var h: f64 = 0;
         var scale: f64 = 0;
@@ -75,6 +87,7 @@ fn tred2(a: []f64, n: usize, d: []f64, e: []f64, vectors: bool) void {
     e[0] = 0;
     for (0..n) |ii| {
         if (vectors) {
+            if (n >= 64) try checkIn(check_allocator);
             if (ii > 0 and d[ii] != 0) {
                 for (0..ii) |j| {
                     var g: f64 = 0;
@@ -96,11 +109,12 @@ fn tred2(a: []f64, n: usize, d: []f64, e: []f64, vectors: bool) void {
 
 /// Implicit QL on the tridiagonal matrix (`tqli`), applying the rotations
 /// to the vectors in `z` when asked.
-fn tql2(z: []f64, n: usize, d: []f64, e: []f64, vectors: bool) Error!void {
+fn tql2(check_allocator: Allocator, z: []f64, n: usize, d: []f64, e: []f64, vectors: bool) Error!void {
     for (1..n) |i| e[i - 1] = e[i];
     e[n - 1] = 0;
     const eps = std.math.floatEps(f64);
     for (0..n) |l| {
+        if (n >= 64) try checkIn(check_allocator);
         var iter: usize = 0;
         while (true) {
             var m: usize = l;
@@ -206,4 +220,16 @@ test "eigenvalues of small symmetric matrices" {
         }
         if (k > 0) try std.testing.expect(ev[k - 1] <= ev[k]);
     }
+}
+
+test "symmetricChecked stops when check_allocator refuses memory" {
+    const gpa = std.testing.allocator;
+    const n = 64;
+    const a = try gpa.alloc(f64, n * n);
+    defer gpa.free(a);
+    @memset(a, 0);
+    for (0..n) |i| a[i * n + i] = @floatFromInt(i);
+    const w = try gpa.alloc(f64, n);
+    defer gpa.free(w);
+    try std.testing.expectError(error.OutOfMemory, symmetricChecked(gpa, std.testing.failing_allocator, a, n, w, false));
 }

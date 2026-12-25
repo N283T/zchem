@@ -166,9 +166,21 @@ const Walker = struct {
     /// Bonds that could extend the subgraph, one stack per level.
     candidates: []std.ArrayList(BondIdx),
     allocator: Allocator,
+    /// The caller's allocator under the scratch arena: asked periodically so
+    /// a caller that stops long work by refusing memory can interrupt an
+    /// enumeration whose candidate lists already have enough capacity.
+    backing: Allocator,
+    quiet: u32 = 0,
     /// Zero outside `hash`.
     atom_degree: []u8,
     path: [max_path_limit]BondIdx = undefined,
+
+    fn checkIn(self: *Walker) Allocator.Error!void {
+        self.quiet += 1;
+        if (self.quiet < 1 << 16) return;
+        self.quiet = 0;
+        self.backing.free(try self.backing.alloc(u8, 1));
+    }
 
     fn level(self: *Walker, depth: usize) []u64 {
         return self.forbidden[depth * self.words_per_set ..][0..self.words_per_set];
@@ -213,6 +225,7 @@ const Walker = struct {
     /// `len` bonds are on the path; `level(len)` and `candidates[len]`
     /// belong to this call.
     fn extend(self: *Walker, len: usize, sink: anytype) Allocator.Error!void {
+        try self.checkIn();
         if (len >= self.options.min_path) try sink.subgraph(self, self.path[0..len]);
         if (len == self.options.max_path) return;
         const forbidden = self.level(len);
@@ -388,6 +401,7 @@ fn enumerate(allocator: Allocator, mol: *const Mol, options: Options, sink: anyt
         .words_per_set = words_per_set,
         .candidates = candidates,
         .allocator = scratch,
+        .backing = allocator,
         .atom_degree = atom_degree,
     };
     if (options.from_atoms) |from| {
@@ -800,4 +814,16 @@ test "count simulation needs more bits than count bounds" {
     try testing.expectError(error.InvalidFingerprintSize, bits(testing.allocator, &m, .{}, 0, words[0..0]));
     try bits(testing.allocator, &m, simulated, 5, &words);
     try bits(testing.allocator, &m, .{}, 1, &words);
+}
+
+test "a long subgraph enumeration asks the caller for memory now and then" {
+    var w: Walker = undefined;
+    w.backing = testing.failing_allocator;
+    w.quiet = 0;
+    for (0..(1 << 16) - 1) |_| try w.checkIn();
+    try testing.expectError(error.OutOfMemory, w.checkIn());
+    w.backing = testing.allocator;
+    w.quiet = (1 << 16) - 1;
+    try w.checkIn();
+    try testing.expectEqual(@as(u32, 0), w.quiet);
 }

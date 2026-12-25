@@ -64,6 +64,7 @@ enum
 extern void zpg_error(ZBytes *out);
 extern void zpg_version(ZBytes *out);
 extern size_t zpg_signature_bytes(void);
+extern size_t zpg_max_pattern_atoms(void);
 extern int	zpg_mol_from_smiles(const char *text, size_t len, int strict, ZBytes *out);
 extern int	zpg_mol_from_rdkit_smiles(const char *text, size_t len, int strict, ZBytes *out);
 extern int	zpg_mol_from_ccd(const char *text, size_t len, int strict, ZBytes *out);
@@ -122,6 +123,7 @@ extern int	zpg_mol_signature(const uint8 *mol, size_t len, int interruptible, ZB
 extern int	zpg_query_signature(const uint8 *query, size_t len, int kind, int interruptible, ZBytes *out);
 extern int	zpg_mol_cmp(const uint8 *a, size_t a_len, const uint8 *b, size_t b_len, int *out);
 extern int	zpg_mol_hash(const uint8 *mol, size_t len, uint32 *out);
+extern int	zpg_mol_hash_extended(const uint8 *mol, size_t len, uint64 seed, uint64 *out);
 extern int	zpg_descriptor(const uint8 *mol, size_t len, int which, double *out);
 extern size_t zpg_mordred_count(void);
 extern void zpg_mordred_name(size_t index, ZBytes *out);
@@ -304,6 +306,30 @@ zpg_panic(const char *message, size_t len)
 /* Every glue call can be abandoned that way. */
 #define ZPG_CHECK(call) ZPG_CHECK_INTERRUPTIBLE(call)
 
+/*
+ * Like ZPG_CHECK_INTERRUPTIBLE, but returns ZPG_OK or ZPG_INVALID_INPUT in
+ * `status_var` so input and validation functions can report soft errors,
+ * NULL or false while still honouring interrupts.
+ */
+#define ZPG_TRY_INTERRUPTIBLE(status_var, call) \
+	do { \
+		int interruptible = INTERRUPTS_CAN_BE_PROCESSED() ? 1 : 0; \
+		for (;;) \
+		{ \
+			zpg_watch(interruptible); \
+			(status_var) = (call); \
+			if (zpg_watch_end()) \
+				(status_var) = ZPG_INTERRUPTED; \
+			if ((status_var) == ZPG_OK || (status_var) == ZPG_INVALID_INPUT) \
+				break; \
+			if ((status_var) != ZPG_INTERRUPTED) \
+				zpg_raise(status_var); \
+			CHECK_FOR_INTERRUPTS(); \
+			if (InterruptPending) \
+				interruptible = 0; \
+		} \
+	} while (0)
+
 /* Copies a result of the glue into a varlena in the current context. */
 static struct varlena *
 to_varlena(ZBytes bytes)
@@ -350,8 +376,9 @@ read_mol(FunctionCallInfo fcinfo, MolReader reader, const char *text, size_t len
 		 bool null_on_invalid, Datum *result)
 {
 	ZBytes		out;
-	int			status = reader(text, len, zchem_strict_input, &out);
+	int			status;
 
+	ZPG_TRY_INTERRUPTIBLE(status, reader(text, len, zchem_strict_input, &out));
 	if (status == ZPG_INVALID_INPUT)
 	{
 		ZBytes		msg;
@@ -364,8 +391,6 @@ read_mol(FunctionCallInfo fcinfo, MolReader reader, const char *text, size_t len
 				 errmsg("%.*s", (int) msg.len, (const char *) msg.ptr)));
 		return false;
 	}
-	if (status != ZPG_OK)
-		zpg_raise(status);
 	*result = PointerGetDatum(to_varlena(out));
 	return true;
 }
@@ -691,12 +716,13 @@ ccd_columns(FunctionCallInfo fcinfo, bool null_on_invalid)
 	has_ideal = coord_columns(fcinfo, 6, ideal_names, n_atoms, ideal);
 	has_model = coord_columns(fcinfo, 9, model_names, n_atoms, model);
 
-	status = zpg_mol_from_ccd_columns(n_atoms, atom_id, type_symbol,
-									  has_charge ? &charge : NULL,
-									  has_ideal ? ideal : NULL,
-									  has_model ? model : NULL,
-									  n_bonds, bond_atom_1, bond_atom_2, value_order,
-									  zchem_strict_input, &out);
+	ZPG_TRY_INTERRUPTIBLE(status,
+						  zpg_mol_from_ccd_columns(n_atoms, atom_id, type_symbol,
+												   has_charge ? &charge : NULL,
+												   has_ideal ? ideal : NULL,
+												   has_model ? model : NULL,
+												   n_bonds, bond_atom_1, bond_atom_2, value_order,
+												   zchem_strict_input, &out));
 	if (status == ZPG_INVALID_INPUT)
 	{
 		ZBytes		msg;
@@ -707,8 +733,6 @@ ccd_columns(FunctionCallInfo fcinfo, bool null_on_invalid)
 		ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 						errmsg("%.*s", (int) msg.len, (const char *) msg.ptr)));
 	}
-	if (status != ZPG_OK)
-		zpg_raise(status);
 	PG_RETURN_POINTER(to_varlena(out));
 }
 
@@ -854,9 +878,10 @@ mol_to_svg_mol(PG_FUNCTION_ARGS)
 static bool
 read_qmol(FunctionCallInfo fcinfo, const char *text, size_t len, Datum *result)
 {
-	int			status = zpg_smarts_check(text, len);
+	int			status;
 	ZBytes		bytes;
 
+	ZPG_TRY_INTERRUPTIBLE(status, zpg_smarts_check(text, len));
 	if (status == ZPG_INVALID_INPUT)
 	{
 		ZBytes		msg;
@@ -867,8 +892,6 @@ read_qmol(FunctionCallInfo fcinfo, const char *text, size_t len, Datum *result)
 				 errmsg("%.*s", (int) msg.len, (const char *) msg.ptr)));
 		return false;
 	}
-	if (status != ZPG_OK)
-		zpg_raise(status);
 	bytes.ptr = (const uint8 *) text;
 	bytes.len = len;
 	*result = PointerGetDatum(to_varlena(bytes));
@@ -941,10 +964,9 @@ is_valid_smiles(PG_FUNCTION_ARGS)
 {
 	text	   *input = PG_GETARG_TEXT_PP(0);
 	ZBytes		out;
-	int			status = zpg_mol_from_smiles(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), zchem_strict_input, &out);
+	int			status;
 
-	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
-		zpg_raise(status);
+	ZPG_TRY_INTERRUPTIBLE(status, zpg_mol_from_smiles(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), zchem_strict_input, &out));
 	PG_RETURN_BOOL(status == ZPG_OK);
 }
 
@@ -954,10 +976,9 @@ is_valid_ctab(PG_FUNCTION_ARGS)
 {
 	text	   *input = PG_GETARG_TEXT_PP(0);
 	ZBytes		out;
-	int			status = zpg_mol_from_ctab(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), zchem_strict_input, &out);
+	int			status;
 
-	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
-		zpg_raise(status);
+	ZPG_TRY_INTERRUPTIBLE(status, zpg_mol_from_ctab(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input), zchem_strict_input, &out));
 	PG_RETURN_BOOL(status == ZPG_OK);
 }
 
@@ -966,10 +987,9 @@ Datum
 is_valid_smarts(PG_FUNCTION_ARGS)
 {
 	text	   *input = PG_GETARG_TEXT_PP(0);
-	int			status = zpg_smarts_check(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input));
+	int			status;
 
-	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
-		zpg_raise(status);
+	ZPG_TRY_INTERRUPTIBLE(status, zpg_smarts_check(VARDATA_ANY(input), VARSIZE_ANY_EXHDR(input)));
 	PG_RETURN_BOOL(status == ZPG_OK);
 }
 
@@ -1084,6 +1104,19 @@ mol_hash(PG_FUNCTION_ARGS)
 	ZPG_CHECK(zpg_mol_hash(V_DATA(mol), V_LEN(mol), &hash));
 	PG_FREE_IF_COPY(mol, 0);
 	PG_RETURN_UINT32(hash);
+}
+
+PG_FUNCTION_INFO_V1(mol_hash_extended);
+Datum
+mol_hash_extended(PG_FUNCTION_ARGS)
+{
+	struct varlena *mol = ARG_VARLENA(0);
+	uint64		seed = (uint64) PG_GETARG_INT64(1);
+	uint64		hash;
+
+	ZPG_CHECK(zpg_mol_hash_extended(V_DATA(mol), V_LEN(mol), seed, &hash));
+	PG_FREE_IF_COPY(mol, 0);
+	PG_RETURN_INT64((int64) hash);
 }
 
 /* --- standardization ---------------------------------------------------- */
@@ -1207,10 +1240,9 @@ is_valid_reaction(PG_FUNCTION_ARGS)
 {
 	text	   *rxn = PG_GETARG_TEXT_PP(0);
 	uint32		n;
-	int			status = zpg_reaction_check(VARDATA_ANY(rxn), VARSIZE_ANY_EXHDR(rxn), &n);
+	int			status;
 
-	if (status != ZPG_OK && status != ZPG_INVALID_INPUT)
-		zpg_raise(status);
+	ZPG_TRY_INTERRUPTIBLE(status, zpg_reaction_check(VARDATA_ANY(rxn), VARSIZE_ANY_EXHDR(rxn), &n));
 	PG_RETURN_BOOL(status == ZPG_OK);
 }
 
@@ -1881,7 +1913,13 @@ PG_FUNCTION_INFO_V1(bfp_size);
 Datum
 bfp_size(PG_FUNCTION_ARGS)
 {
-	PG_RETURN_INT32((int32) (V_LEN(ARG_VARLENA(0)) * 8));
+	size_t		len = V_LEN(ARG_VARLENA(0));
+
+	if (len > (size_t) PG_INT32_MAX / 8)
+		ereport(ERROR,
+				(errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
+				 errmsg("fingerprint size overflows integer (%zu bytes)", len)));
+	PG_RETURN_INT32((int32) (len * 8));
 }
 
 PG_FUNCTION_INFO_V1(bfp_popcount);
@@ -1889,8 +1927,13 @@ Datum
 bfp_popcount(PG_FUNCTION_ARGS)
 {
 	struct varlena *fp = ARG_VARLENA(0);
+	uint64		count = pg_popcount((const char *) V_DATA(fp), (int) V_LEN(fp));
 
-	PG_RETURN_INT32((int32) bits_set(V_DATA(fp), V_LEN(fp)));
+	if (count > (uint64) PG_INT32_MAX)
+		ereport(ERROR,
+				(errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
+				 errmsg("fingerprint popcount overflows integer")));
+	PG_RETURN_INT32((int32) count);
 }
 
 /* --- tfp: a fingerprint that says what it is ----------------------------
@@ -2674,19 +2717,39 @@ typedef struct QuerySignature
 	uint8	   *mol;
 	size_t		len;
 	uint8	   *bits;
+	StrategyNumber strategy;
+	bool		skip_pruning;
 } QuerySignature;
 
 static QuerySignature *
-query_signature(FunctionCallInfo fcinfo, struct varlena *query, int kind)
+query_signature(FunctionCallInfo fcinfo, struct varlena *query, int kind, StrategyNumber strategy)
 {
 	QuerySignature *cache = (QuerySignature *) fcinfo->flinfo->fn_extra;
-	ZBytes		signature;
+	ZBytes		signature = {NULL, 0};
+	bool		skip_pruning = false;
 
-	if (cache != NULL && cache->mol_len == V_LEN(query) &&
+	if (cache != NULL && cache->strategy == strategy && cache->mol_len == V_LEN(query) &&
 		memcmp(cache->mol, V_DATA(query), cache->mol_len) == 0)
 		return cache;
 
-	ZPG_CHECK_INTERRUPTIBLE(zpg_query_signature(V_DATA(query), V_LEN(query), kind, interruptible, &signature));
+	/*
+	 * A pattern of more than max_pattern_atoms cannot be matched: on a
+	 * sequential scan `m @> pattern` returns false for smaller rows and
+	 * errors on any row at least as large. Skipping signature pruning here
+	 * lets heap recheck run `mol_contains` on every row so index and
+	 * sequential scans always agree.
+	 */
+	if (strategy == MOL_CONTAINS_STRATEGY)
+	{
+		uint32		atoms,
+					bonds;
+
+		ZPG_CHECK(zpg_mol_counts(V_DATA(query), V_LEN(query), &atoms, &bonds));
+		if (atoms > zpg_max_pattern_atoms())
+			skip_pruning = true;
+	}
+	if (!skip_pruning)
+		ZPG_CHECK_INTERRUPTIBLE(zpg_query_signature(V_DATA(query), V_LEN(query), kind, interruptible, &signature));
 	if (cache == NULL)
 	{
 		cache = (QuerySignature *) MemoryContextAllocZero(fcinfo->flinfo->fn_mcxt, sizeof(QuerySignature));
@@ -2694,15 +2757,23 @@ query_signature(FunctionCallInfo fcinfo, struct varlena *query, int kind)
 	}
 	else
 	{
-		pfree(cache->mol);
-		pfree(cache->bits);
+		if (cache->mol != NULL)
+			pfree(cache->mol);
+		if (cache->bits != NULL)
+			pfree(cache->bits);
 		cache->mol = NULL;
 		cache->bits = NULL;
 		cache->mol_len = 0;
+		cache->len = 0;
 	}
-	cache->bits = (uint8 *) MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, signature.len);
-	memcpy(cache->bits, signature.ptr, signature.len);
-	cache->len = signature.len;
+	cache->strategy = strategy;
+	cache->skip_pruning = skip_pruning;
+	if (!skip_pruning)
+	{
+		cache->bits = (uint8 *) MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, signature.len);
+		memcpy(cache->bits, signature.ptr, signature.len);
+		cache->len = signature.len;
+	}
 	cache->mol = (uint8 *) MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, V_LEN(query) + 1);
 	memcpy(cache->mol, V_DATA(query), V_LEN(query));
 	cache->mol_len = V_LEN(query);
@@ -2725,7 +2796,10 @@ gmol_consistent(PG_FUNCTION_ARGS)
 	*recheck = true;
 
 	query = query_signature(fcinfo, ARG_VARLENA(1),
-							strategy == MOL_CONTAINS_QMOL_STRATEGY ? ZPG_QUERY_SMARTS : ZPG_QUERY_MOL);
+							strategy == MOL_CONTAINS_QMOL_STRATEGY ? ZPG_QUERY_SMARTS : ZPG_QUERY_MOL,
+							strategy);
+	if (query->skip_pruning)
+		PG_RETURN_BOOL(true);
 	require_same_size(len, query->len);
 
 	switch (strategy)

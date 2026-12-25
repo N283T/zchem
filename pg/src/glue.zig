@@ -270,6 +270,10 @@ export fn zpg_signature_bytes() usize {
     return signature_bits / 8;
 }
 
+export fn zpg_max_pattern_atoms() usize {
+    return max_pattern_atoms;
+}
+
 // ---------------------------------------------------------------------------
 // Reading and writing molecules.
 
@@ -542,13 +546,17 @@ export fn zpg_mol_mcs(a_ptr: [*]const u8, a_len: usize, b_ptr: [*]const u8, b_le
         },
     };
     if (interrupt.interrupted) return status(.interrupted);
+    if (found.canceled) {
+        setError("common substructure search exceeded {d} steps while interrupts were held", .{max_uninterruptible_mcs_steps});
+        return status(.unsupported);
+    }
     result.clearRetainingCapacity();
     result.appendSlice(gpa, found.smarts) catch return oom();
     return emit(out);
 }
 
-/// Embedding cannot be interrupted, so its cost is bounded here: by the
-/// size of the molecule and by the attempts a hopeless one gets.
+/// Limits bounding embedding work: interrupts still reach `zchem.embed`
+/// through the watched scratch allocator.
 const max_embed_atoms = 150;
 const max_embed_attempts = 20;
 
@@ -641,19 +649,29 @@ export fn zpg_mol_counts(ptr: [*]const u8, len: usize, atoms: *u32, bonds: *u32)
 
 const QueryKind = enum(c_int) { mol = 0, smarts = 1 };
 
-/// The pattern of the last search, compiled. A scan applies one pattern to
-/// many rows, so one entry is enough.
+/// Small LRU cache of compiled patterns. Queries often test several
+/// patterns per row (`m @> p1 OR m @> p2`), so keeping several entries
+/// avoids thrashing while staying tiny in backend memory.
 const QueryCache = struct {
-    kind: QueryKind = .mol,
-    key: []u8 = &.{},
-    query: ?Query = null,
+    const Entry = struct {
+        kind: QueryKind = .mol,
+        key: []u8 = &.{},
+        query: ?Query = null,
+        used: u64 = 0,
+    };
+    entries: [8]Entry = @splat(.{}),
+    clock: u64 = 0,
 
     fn get(self: *QueryCache, kind: QueryKind, bytes: []const u8) error{ Failed, Unsupported, OutOfMemory }!*const Query {
-        if (self.query != null and self.kind == kind and std.mem.eql(u8, self.key, bytes)) return &self.query.?;
-        if (self.query) |*q| q.deinit();
-        self.query = null;
-        gpa.free(self.key);
-        self.key = &.{};
+        self.clock += 1;
+        var oldest: *Entry = &self.entries[0];
+        for (&self.entries) |*e| {
+            if (e.query != null and e.kind == kind and std.mem.eql(u8, e.key, bytes)) {
+                e.used = self.clock;
+                return &e.query.?;
+            }
+            if (e.used < oldest.used) oldest = e;
+        }
 
         const key = try gpa.dupe(u8, bytes);
         errdefer gpa.free(key);
@@ -692,10 +710,10 @@ const QueryCache = struct {
             setError("a pattern of more than {d} atoms is not supported", .{max_pattern_atoms});
             return error.Unsupported;
         }
-        self.key = key;
-        self.kind = kind;
-        self.query = query;
-        return &self.query.?;
+        if (oldest.query) |*q| q.deinit();
+        gpa.free(oldest.key);
+        oldest.* = .{ .kind = kind, .key = key, .query = query, .used = self.clock };
+        return &oldest.query.?;
     }
 };
 
@@ -833,7 +851,7 @@ const CanonCache = struct {
         self.clock += 1;
         var oldest: *Entry = &self.entries[0];
         for (&self.entries) |*e| {
-            if (e.smiles.len != 0 and std.mem.eql(u8, e.key, bytes)) {
+            if (e.used != 0 and std.mem.eql(u8, e.key, bytes)) {
                 e.used = self.clock;
                 return e.smiles;
             }
@@ -887,6 +905,12 @@ export fn zpg_mol_cmp(a_ptr: [*]const u8, a_len: usize, b_ptr: [*]const u8, b_le
 export fn zpg_mol_hash(ptr: [*]const u8, len: usize, out: *u32) c_int {
     const smiles = canon_cache.get(ptr[0..len]) catch |err| return loadFailure(err);
     out.* = @truncate(std.hash.Wyhash.hash(0, smiles));
+    return status(.ok);
+}
+
+export fn zpg_mol_hash_extended(ptr: [*]const u8, len: usize, seed: u64, out: *u64) c_int {
+    const smiles = canon_cache.get(ptr[0..len]) catch |err| return loadFailure(err);
+    out.* = std.hash.Wyhash.hash(seed, smiles);
     return status(.ok);
 }
 
