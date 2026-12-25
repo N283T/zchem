@@ -198,8 +198,9 @@ const System = struct {
 
 const Candidate = struct {
     size: u32,
-    /// Offset of this candidate's bitset in the shared word pool.
-    offset: usize,
+    /// When `words == 1`, the 64-bit edge bitset directly; otherwise the
+    /// offset of this candidate's bitset in the shared word pool.
+    bits_or_offset: u64,
 };
 
 fn lowestBit(words: []const u64) ?usize {
@@ -216,19 +217,6 @@ fn testBit(words: []const u64, bit: usize) bool {
 fn xorInto(dst: []u64, src: []const u64) void {
     for (dst, src) |*d, s| d.* ^= s;
 }
-
-const BitsetContext = struct {
-    pool: *const std.ArrayList(u64),
-    words: usize,
-
-    pub fn hash(self: BitsetContext, offset: usize) u64 {
-        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(self.pool.items[offset..][0..self.words]));
-    }
-
-    pub fn eql(self: BitsetContext, a: usize, b: usize) bool {
-        return std.mem.eql(u64, self.pool.items[a..][0..self.words], self.pool.items[b..][0..self.words]);
-    }
-};
 
 const Output = struct {
     atom_rings: std.ArrayList([]AtomIdx) = .empty,
@@ -294,9 +282,6 @@ fn processSystem(allocator: Allocator, sys: *const System, out: *Output) Allocat
     defer pool.deinit(allocator);
     var cands: std.ArrayList(Candidate) = .empty;
     defer cands.deinit(allocator);
-    var seen: std.HashMapUnmanaged(usize, void, BitsetContext, std.hash_map.default_max_load_percentage) = .empty;
-    defer seen.deinit(allocator);
-    const ctx: BitsetContext = .{ .pool = &pool, .words = words };
 
     // Horton candidates: one breadth-first tree per vertex, one cycle per
     // non-tree edge whose endpoints hang off different children of the root.
@@ -343,37 +328,56 @@ fn processSystem(allocator: Allocator, sys: *const System, out: *Output) Allocat
             if (parent_edge[x] == e or parent_edge[y] == e) continue;
             if (branch[x] == branch[y]) continue;
 
-            const offset = pool.items.len;
-            try pool.appendNTimes(allocator, 0, words);
-            const bits = pool.items[offset..][0..words];
-            bits[e / 64] |= @as(u64, 1) << @intCast(e % 64);
-            for ([_]u32{ x, y }) |leaf| {
-                var v = leaf;
-                while (v != root) : (v = parent[v]) {
-                    const pe = parent_edge[v];
-                    bits[pe / 64] |= @as(u64, 1) << @intCast(pe % 64);
+            const size = dist[x] + dist[y] + 1;
+            if (words == 1) {
+                var bits: u64 = @as(u64, 1) << @intCast(e);
+                for ([_]u32{ x, y }) |leaf| {
+                    var v = leaf;
+                    while (v != root) : (v = parent[v]) {
+                        bits |= @as(u64, 1) << @intCast(parent_edge[v]);
+                    }
                 }
-            }
-            const gop = try seen.getOrPutContext(allocator, offset, ctx);
-            if (gop.found_existing) {
-                pool.shrinkRetainingCapacity(offset);
+                try cands.append(allocator, .{ .size = size, .bits_or_offset = bits });
             } else {
-                try cands.append(allocator, .{ .size = dist[x] + dist[y] + 1, .offset = offset });
+                const offset = pool.items.len;
+                try pool.appendNTimes(allocator, 0, words);
+                const bits = pool.items[offset..][0..words];
+                bits[e / 64] |= @as(u64, 1) << @intCast(e % 64);
+                for ([_]u32{ x, y }) |leaf| {
+                    var v = leaf;
+                    while (v != root) : (v = parent[v]) {
+                        const pe = parent_edge[v];
+                        bits[pe / 64] |= @as(u64, 1) << @intCast(pe % 64);
+                    }
+                }
+                try cands.append(allocator, .{ .size = size, .bits_or_offset = @intCast(offset) });
             }
         }
     }
 
     // Smallest first; ties broken by bit pattern so the result does not
-    // depend on hash map or traversal order.
-    const SortCtx = struct {
-        pool: []const u64,
-        words: usize,
-        fn lessThan(c: @This(), a: Candidate, b: Candidate) bool {
-            if (a.size != b.size) return a.size < b.size;
-            return std.mem.order(u64, c.pool[a.offset..][0..c.words], c.pool[b.offset..][0..c.words]) == .lt;
-        }
-    };
-    std.mem.sort(Candidate, cands.items, SortCtx{ .pool = pool.items, .words = words }, SortCtx.lessThan);
+    // depend on traversal order. Duplicates become adjacent and are skipped
+    // below instead of hashing every candidate on insertion.
+    if (words == 1) {
+        std.mem.sortUnstable(Candidate, cands.items, {}, struct {
+            fn lessThan(_: void, a: Candidate, b: Candidate) bool {
+                if (a.size != b.size) return a.size < b.size;
+                return a.bits_or_offset < b.bits_or_offset;
+            }
+        }.lessThan);
+    } else {
+        const SortCtx = struct {
+            pool: []const u64,
+            words: usize,
+            fn lessThan(c: @This(), a: Candidate, b: Candidate) bool {
+                if (a.size != b.size) return a.size < b.size;
+                const oa: usize = @intCast(a.bits_or_offset);
+                const ob: usize = @intCast(b.bits_or_offset);
+                return std.mem.order(u64, c.pool[oa..][0..c.words], c.pool[ob..][0..c.words]) == .lt;
+            }
+        };
+        std.mem.sortUnstable(Candidate, cands.items, SortCtx{ .pool = pool.items, .words = words }, SortCtx.lessThan);
+    }
 
     // Gaussian elimination. Basis rows are stored in insertion order and each
     // is reduced against all earlier rows, so reducing against a prefix of the
@@ -391,8 +395,18 @@ fn processSystem(allocator: Allocator, sys: *const System, out: *Output) Allocat
         const rows_smaller = pivots.items.len;
         if (rows_smaller == rank_target) break;
         const size = cands.items[i].size;
+        const class_start = i;
         while (i < cands.items.len and cands.items[i].size == size) : (i += 1) {
-            const bits = pool.items[cands.items[i].offset..][0..words];
+            var single_word: [1]u64 = undefined;
+            const bits: []const u64 = if (words == 1) blk: {
+                if (i > class_start and cands.items[i].bits_or_offset == cands.items[i - 1].bits_or_offset) continue;
+                single_word[0] = cands.items[i].bits_or_offset;
+                break :blk &single_word;
+            } else blk: {
+                const cur = pool.items[@intCast(cands.items[i].bits_or_offset)..][0..words];
+                if (i > class_start and std.mem.eql(u64, cur, pool.items[@intCast(cands.items[i - 1].bits_or_offset)..][0..words])) continue;
+                break :blk cur;
+            };
             @memcpy(scratch, bits);
             for (0..rows_smaller) |r| {
                 if (testBit(scratch, pivots.items[r])) xorInto(scratch, basis.items[r * words ..][0..words]);

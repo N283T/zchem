@@ -317,7 +317,7 @@ pub fn adjust(allocator: Allocator, mol: *Mol, params: Parameters) Allocator.Err
         try list.appendSlice(scratch, mol.bondsOf(@intCast(i)));
     }
     const pattern = try g.finish(&b, false);
-    return b.finish(pattern);
+    return try b.finish(pattern);
 }
 
 /// `adjustQueryProperties` on a query (a pattern read from SMARTS), as
@@ -422,7 +422,7 @@ pub fn adjustQueryKeeping(allocator: Allocator, q: *const Query, params: Paramet
         }
     }
     const pattern = try g.finish(&b, false);
-    var out = b.finish(pattern);
+    var out = try b.finish(pattern);
     out.uses_hybridization = q.uses_hybridization;
     return out;
 }

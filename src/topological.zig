@@ -107,9 +107,12 @@ fn heavyAtomCount(mol: *const Mol) u32 {
 
 /// `Kappa1`.
 pub fn kappa1(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
+    return kappa1WithAlpha(mol, try hallKierAlpha(allocator, mol));
+}
+
+pub fn kappa1WithAlpha(mol: *const Mol, alpha: f64) f64 {
     const p1: f64 = @floatFromInt(mol.numBonds());
     const a: f64 = @floatFromInt(heavyAtomCount(mol));
-    const alpha = try hallKierAlpha(allocator, mol);
     const denom = p1 + alpha;
     if (denom == 0) return 0;
     return (a + alpha) * (a + alpha - 1) * (a + alpha - 1) / (denom * denom);
@@ -117,9 +120,12 @@ pub fn kappa1(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
 
 /// `Kappa2`.
 pub fn kappa2(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
+    return kappa2WithAlpha(allocator, mol, try hallKierAlpha(allocator, mol));
+}
+
+pub fn kappa2WithAlpha(allocator: Allocator, mol: *const Mol, alpha: f64) Allocator.Error!f64 {
     const p2: f64 = @floatFromInt(try pathCount(allocator, mol, 2));
     const a: f64 = @floatFromInt(heavyAtomCount(mol));
-    const alpha = try hallKierAlpha(allocator, mol);
     const denom = (p2 + alpha) * (p2 + alpha);
     if (denom == 0) return 0;
     return (a + alpha - 1) * (a + alpha - 2) * (a + alpha - 2) / denom;
@@ -127,10 +133,13 @@ pub fn kappa2(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
 
 /// `Kappa3`.
 pub fn kappa3(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
+    return kappa3WithAlpha(allocator, mol, try hallKierAlpha(allocator, mol));
+}
+
+pub fn kappa3WithAlpha(allocator: Allocator, mol: *const Mol, alpha: f64) Allocator.Error!f64 {
     const p3: f64 = @floatFromInt(try pathCount(allocator, mol, 3));
     const n_heavy = heavyAtomCount(mol);
     const a: f64 = @floatFromInt(n_heavy);
-    const alpha = try hallKierAlpha(allocator, mol);
     const denom = (p3 + alpha) * (p3 + alpha);
     if (denom == 0) return 0;
     if (n_heavy % 2 == 1) return (a + alpha - 1) * (a + alpha - 3) * (a + alpha - 3) / denom;
@@ -368,9 +377,13 @@ fn bondOrderValue(order: mol_mod.BondOrder) f64 {
 /// sum over bonds of 1/sqrt(product of the distance sums of the two atoms),
 /// distances measured with bond orders.
 pub fn balabanJ(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
-    const n = mol.numAtoms();
     const d = try balabanMatrix(allocator, mol);
     defer allocator.free(d);
+    return balabanJFromMatrix(allocator, mol, d);
+}
+
+fn balabanJFromMatrix(allocator: Allocator, mol: *const Mol, d: []const f64) Allocator.Error!f64 {
+    const n = mol.numAtoms();
     const s = try allocator.alloc(f64, n);
     defer allocator.free(s);
     for (s, 0..) |*v, i| {
@@ -384,6 +397,32 @@ pub fn balabanJ(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
     for (mol.bonds.items) |b| sum += 1.0 / @sqrt(s[b.begin] * s[b.end]);
     if (mu + 1 == 0) return 0;
     return q / (mu + 1) * sum;
+}
+
+/// Both `BalabanJ` and `BertzCT`, computing the bond-order distance matrix
+/// once.
+pub fn balabanJAndBertzCT(allocator: Allocator, mol: *const Mol) Allocator.Error!struct { balaban_j: f64, bertz_ct: f64 } {
+    const d = try balabanMatrix(allocator, mol);
+    defer allocator.free(d);
+    return .{
+        .balaban_j = try balabanJFromMatrix(allocator, mol, d),
+        .bertz_ct = try bertzCTFromMatrix(allocator, mol, d),
+    };
+}
+
+/// Formats `x` with `{d:.4},`, taking a fast path for zero and exact
+/// integers (byte-identical to `std.fmt` `{d:.4},`).
+fn appendFixed4Comma(allocator: Allocator, out: *std.ArrayList(u8), x: f64) Allocator.Error!void {
+    const bits: u64 = @bitCast(x);
+    if (bits == 0) return out.appendSlice(allocator, "0.0000,");
+    if (bits == 0x8000_0000_0000_0000) return out.appendSlice(allocator, "-0.0000,");
+    if (std.math.isFinite(x) and @trunc(x) == x and @abs(x) <= 9_007_199_254_740_992.0) {
+        const iv: i64 = @intFromFloat(x);
+        var buf: [32]u8 = undefined;
+        const s = std.fmt.bufPrint(&buf, "{d}.0000,", .{iv}) catch unreachable;
+        return out.appendSlice(allocator, s);
+    }
+    try out.print(allocator, "{d:.4},", .{x});
 }
 
 fn infoEntropy(counts: []const f64) f64 {
@@ -407,13 +446,18 @@ const ConnectionKey = struct { kind: u8, a: u32, b: u32, c: u32 };
 /// entries of their rows in the bond-order distance matrix agree to four
 /// decimals.
 pub fn bertzCT(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
+    if (mol.numAtoms() < 2) return 0;
+    const d = try balabanMatrix(allocator, mol);
+    defer allocator.free(d);
+    return bertzCTFromMatrix(allocator, mol, d);
+}
+
+fn bertzCTFromMatrix(allocator: Allocator, mol: *const Mol, d: []const f64) Allocator.Error!f64 {
     const n = mol.numAtoms();
     if (n < 2) return 0;
     const cutoff = 100;
 
     // Atom classes.
-    const d = try balabanMatrix(allocator, mol);
-    defer allocator.free(d);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -424,9 +468,9 @@ pub fn bertzCT(allocator: Allocator, mol: *const Mol) Allocator.Error!f64 {
     defer allocator.free(row);
     for (0..n) |i| {
         @memcpy(row, d[i * n ..][0..n]);
-        std.mem.sort(f64, row, {}, std.sort.asc(f64));
+        std.mem.sortUnstable(f64, row, {}, std.sort.asc(f64));
         var key: std.ArrayList(u8) = .empty;
-        for (row[0..@min(n, cutoff)]) |x| try key.print(scratch, "{d:.4},", .{x});
+        for (row[0..@min(n, cutoff)]) |x| try appendFixed4Comma(scratch, &key, x);
         const entry = try seen.getOrPut(scratch, key.items);
         if (!entry.found_existing) entry.value_ptr.* = @intCast(seen.count());
         classes[i] = entry.value_ptr.*;
@@ -639,5 +683,39 @@ test "topological indices agree with RDKit" {
         try testing.expectApproxEqAbs(ref.kappa2, try kappa2(a, &m), 1e-9);
         try testing.expectApproxEqAbs(ref.kappa3, try kappa3(a, &m), 1e-9);
         try testing.expectApproxEqAbs(ref.alpha, try hallKierAlpha(a, &m), 1e-9);
+        const jb = try balabanJAndBertzCT(a, &m);
+        try testing.expectEqual(try balabanJ(a, &m), jb.balaban_j);
+        try testing.expectEqual(try bertzCT(a, &m), jb.bertz_ct);
+    }
+}
+
+test "appendFixed4Comma matches std.fmt byte for byte" {
+    const cases = [_]f64{
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        42.0,
+        -999999.0,
+        1e8,
+        -1e8,
+        9_007_199_254_740_992.0,
+        1e20,
+        0.6666666666666666,
+        -12.34567,
+        std.math.nan(f64),
+        std.math.inf(f64),
+        -std.math.inf(f64),
+    };
+    var fast: std.ArrayList(u8) = .empty;
+    defer fast.deinit(testing.allocator);
+    var ref: std.ArrayList(u8) = .empty;
+    defer ref.deinit(testing.allocator);
+    for (cases) |x| {
+        fast.clearRetainingCapacity();
+        ref.clearRetainingCapacity();
+        try appendFixed4Comma(testing.allocator, &fast, x);
+        try ref.print(testing.allocator, "{d:.4},", .{x});
+        try testing.expectEqualStrings(ref.items, fast.items);
     }
 }

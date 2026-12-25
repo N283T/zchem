@@ -282,7 +282,7 @@ fn subQuery(allocator: Allocator, q: *const Query, keep: []const bool) Error!Que
         }
     }
     const pattern = try g.finish(&b, false);
-    var out = b.finish(pattern);
+    var out = try b.finish(pattern);
     out.uses_hybridization = q.uses_hybridization;
     return out;
 }

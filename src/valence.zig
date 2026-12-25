@@ -50,21 +50,25 @@ fn canBeHypervalent(atom: Atom, eff: u8) bool {
         (eff > 34 and (atom.atomic_num == 33 or atom.atomic_num == 34));
 }
 
-/// Bond order sum with every aromatic bond counted as single: the lowest
-/// valence any Kekule form could give the atom.
-fn minBondOrderSum(mol: *const Mol, idx: AtomIdx) f64 {
+/// Bond order sum in half-bond units with every aromatic bond counted as
+/// single (2): twice the lowest valence any Kekule form could give the atom.
+fn minBondOrderTwice(mol: *const Mol, idx: AtomIdx) u32 {
     var twice: u32 = 0;
     for (mol.bondsOf(idx)) |bi| {
         const b = mol.bonds.items[bi];
         twice += if (b.is_aromatic or b.order == .aromatic) 2 else b.valenceTwiceFor(idx);
     }
-    return @as(f64, @floatFromInt(twice)) / 2.0;
+    return twice;
+}
+
+fn bondOrderTwice(mol: *const Mol, idx: AtomIdx) u32 {
+    var twice: u32 = 0;
+    for (mol.bondsOf(idx)) |bi| twice += mol.bonds.items[bi].valenceTwiceFor(idx);
+    return twice;
 }
 
 fn bondOrderSum(mol: *const Mol, idx: AtomIdx) f64 {
-    var twice: u32 = 0;
-    for (mol.bondsOf(idx)) |bi| twice += mol.bonds.items[bi].valenceTwiceFor(idx);
-    return @as(f64, @floatFromInt(twice)) / 2.0;
+    return @as(f64, @floatFromInt(bondOrderTwice(mol, idx))) / 2.0;
 }
 
 /// Explicit valence of an atom: bond orders plus explicit hydrogens.
@@ -75,34 +79,35 @@ pub fn calcExplicit(mol: *const Mol, idx: AtomIdx, strict: bool) ValenceError!i8
 }
 
 /// `calcExplicit` for atom `idx` with the fields of `atom` in place of its
-/// own.
+/// own. Computed in exact half-bond integer units (`twice`).
 fn calcExplicitAs(mol: *const Mol, idx: AtomIdx, atom: Atom, strict: bool) ValenceError!i8 {
-    var accum = bondOrderSum(mol, idx) + @as(f64, @floatFromInt(atom.explicit_hs));
+    var accum2: u32 = bondOrderTwice(mol, idx) + @as(u32, atom.explicit_hs) * 2;
 
     const own_valences = element.valences(atom.atomic_num);
     const eff = effectiveAtomicNum(atom);
-    const dv = element.defaultValence(eff);
+    const dv: i32 = element.defaultValence(eff);
     const valences = element.valences(eff);
 
-    if (accum > @as(f64, @floatFromInt(dv)) and mol.isAromaticAtom(idx)) {
+    if (dv >= 0 and accum2 > @as(u32, @intCast(dv)) * 2 and mol.isAromaticAtom(idx)) {
         // An aromatic atom over its default valence gets no hydrogens. Snap
         // down to the largest allowed valence not above the bond order sum:
         // the N in c1cccn1C sums to 4 but kekulizes to 3.
-        var pval: i32 = dv;
+        var pval: u32 = @intCast(dv);
         for (valences) |v| {
-            if (v == -1 or @as(f64, @floatFromInt(v)) > accum) break;
-            pval = v;
+            if (v < 0) break;
+            const vu: u32 = @intCast(v);
+            if (vu * 2 > accum2) break;
+            pval = vu;
         }
         // Only if some Kekule form can actually reach that valence: `[nH]`
         // with three single bonds cannot, and stays overvalent.
-        const min_accum = minBondOrderSum(mol, idx) + @as(f64, @floatFromInt(atom.explicit_hs));
-        const p: f64 = @floatFromInt(pval);
-        if (min_accum - p <= 0.1 and accum - p <= 1.5) accum = p;
+        const min_accum2 = minBondOrderTwice(mol, idx) + @as(u32, atom.explicit_hs) * 2;
+        const p2 = pval * 2;
+        if (min_accum2 <= p2 and accum2 <= p2 + 3) accum2 = p2;
     }
-    // Round x.5 up: C1ccccC1 style input has carbons at 2.5 that should end
-    // up with valence 3.
-    accum += 0.1;
-    const res: i32 = @intFromFloat(@round(accum));
+    // Round x.5 up: C1ccccC1 style input has carbons at 2.5 (accum2 = 5)
+    // that should end up with valence 3.
+    const res: u32 = (accum2 + 1) >> 1;
 
     if (strict) {
         var max_valence: i32 = valences[valences.len - 1];
@@ -113,7 +118,7 @@ fn calcExplicitAs(mol: *const Mol, idx: AtomIdx, atom: Atom, strict: bool) Valen
         }
         // Two-coordinate hydride is accepted for historical compatibility.
         if (atom.atomic_num == 1 and atom.formal_charge == -1) max_valence = 2;
-        if (max_valence >= 0 and own_valences[own_valences.len - 1] >= 0 and res + offset > max_valence) {
+        if (max_valence >= 0 and own_valences[own_valences.len - 1] >= 0 and @as(i64, res) + offset > max_valence) {
             return error.InvalidValence;
         }
     }

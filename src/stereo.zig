@@ -102,19 +102,39 @@ fn isConjugationCandidate(mol: *const Mol, atom: AtomIdx) bool {
 /// joins a multiple bond to another pi-capable atom.
 pub fn findConjugatedBonds(mol: *const Mol, conjugated: []bool) void {
     for (mol.bonds.items, conjugated) |b, *c| c.* = b.is_aromatic;
-    for (0..mol.numAtoms()) |i| {
+    const n = mol.numAtoms();
+    // Lazy per-atom cache for `isConjugationCandidate` (0 unset, 1 no, 2 yes).
+    var cache_buf: [1024]u8 = undefined;
+    const cached = cache_buf[0..@min(n, cache_buf.len)];
+    @memset(cached, 0);
+    const Cache = struct {
+        mol: *const Mol,
+        buf: []u8,
+        inline fn isCand(self: @This(), atom: AtomIdx) bool {
+            if (atom < self.buf.len) {
+                const v = self.buf[atom];
+                if (v != 0) return v == 2;
+                const ok = isConjugationCandidate(self.mol, atom);
+                self.buf[atom] = if (ok) 2 else 1;
+                return ok;
+            }
+            return isConjugationCandidate(self.mol, atom);
+        }
+    };
+    const cache: Cache = .{ .mol = mol, .buf = cached };
+    for (0..n) |i| {
         const atom: AtomIdx = @intCast(i);
-        if (!isConjugationCandidate(mol, atom)) continue;
         const sbo = totalDegree(mol, atom);
         if (sbo < 2 or sbo > 3) continue;
+        if (!cache.isCand(atom)) continue;
         for (mol.bondsOf(atom)) |b1| {
             if (mol.bonds.items[b1].valenceTwiceFor(atom) < 3) continue;
-            if (!isConjugationCandidate(mol, mol.neighbor(atom, b1))) continue;
+            if (!cache.isCand(mol.neighbor(atom, b1))) continue;
             for (mol.bondsOf(atom)) |b2| {
                 if (b1 == b2) continue;
                 const at2 = mol.neighbor(atom, b2);
                 if (totalDegree(mol, at2) > 3) continue;
-                if (isConjugationCandidate(mol, at2)) {
+                if (cache.isCand(at2)) {
                     conjugated[b1] = true;
                     conjugated[b2] = true;
                 }

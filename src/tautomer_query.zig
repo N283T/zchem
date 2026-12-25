@@ -174,7 +174,7 @@ fn makeTemplate(allocator: Allocator, mol: *const Mol, modified_atoms: []const b
     }
     for (g.adjacency.items, 0..) |*list, i| try list.appendSlice(b.allocator, mol.bondsOf(@intCast(i)));
     const pattern = try g.finish(&b, false);
-    return b.finish(pattern);
+    return try b.finish(pattern);
 }
 
 const testing = std.testing;

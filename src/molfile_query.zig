@@ -279,7 +279,7 @@ pub fn fromTemplate(allocator: Allocator, tmpl: *const Template, options: ParseO
         if (any and c.len == mol.numAtoms()) coords = try b.allocator.dupe(mol_mod.Coord, c);
     }
     const pattern = try g.finish(&b, false);
-    var q = b.finish(pattern);
+    var q = try b.finish(pattern);
     q.uses_hybridization = usesHybridization(q.atom_exprs);
     const crossed = try b.allocator.alloc(bool, mol.numBonds());
     for (crossed, bond_src) |*c, s| c.* = tmpl.bonds[s].crossed;
@@ -546,7 +546,7 @@ fn atomSmarts(a: Allocator, q: *const Query, e: ExprIdx) Allocator.Error![]const
     var g: GraphBuilder = .{};
     _ = try g.addAtom(&b, .{ .expr = e + off.atom });
     const pattern = try g.finish(&b, false);
-    var one = b.finish(pattern);
+    var one = try b.finish(pattern);
     defer one.deinit();
     const text = try smarts_writer.write(a, &one);
     if (text.len >= 2 and text[0] == '[' and text[text.len - 1] == ']') return text[1 .. text.len - 1];
