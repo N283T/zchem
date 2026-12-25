@@ -418,11 +418,14 @@ fn wrap360(x: f64) f64 {
 
 /// Smallest eigenvalue of a symmetric 3 x 3 matrix (closed form).
 fn smallestEigenvalue(m: [3][3]f64) f64 {
+    for (m) |row| for (row) |v| if (!std.math.isFinite(v)) return std.math.nan(f64);
     const p1 = m[0][1] * m[0][1] + m[0][2] * m[0][2] + m[1][2] * m[1][2];
+    if (!std.math.isFinite(p1)) return std.math.nan(f64);
     if (p1 == 0) return @min(m[0][0], @min(m[1][1], m[2][2]));
     const q = (m[0][0] + m[1][1] + m[2][2]) / 3.0;
     const p2 = (m[0][0] - q) * (m[0][0] - q) + (m[1][1] - q) * (m[1][1] - q) + (m[2][2] - q) * (m[2][2] - q) + 2.0 * p1;
     const p = @sqrt(p2 / 6.0);
+    if (!std.math.isFinite(p) or p == 0) return std.math.nan(f64);
     var b: [3][3]f64 = undefined;
     for (0..3) |i| for (0..3) |j| {
         b[i][j] = (m[i][j] - (if (i == j) q else 0.0)) / p;
@@ -441,6 +444,7 @@ pub fn planeRms(points: []const Coord) f64 {
     const n: f64 = @floatFromInt(points.len);
     var c: Coord = .{ 0, 0, 0 };
     for (points) |p| for (0..3) |k| {
+        if (!std.math.isFinite(p[k])) return std.math.nan(f64);
         c[k] += p[k] / n;
     };
     var s: [3][3]f64 = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } };
@@ -450,7 +454,9 @@ pub fn planeRms(points: []const Coord) f64 {
             s[i][j] += d[i] * d[j];
         };
     }
-    return @sqrt(@max(smallestEigenvalue(s), 0.0) / n);
+    const ev = smallestEigenvalue(s);
+    if (!std.math.isFinite(ev)) return std.math.nan(f64);
+    return @sqrt(@max(ev, 0.0) / n);
 }
 
 /// Cremer-Pople parameters of the ring whose atoms, in order, are `ring`.
@@ -461,6 +467,7 @@ pub fn pucker(coords: []const Coord, ring: []const AtomIdx) PuckerError!Pucker {
     for (ring, 0..) |a, i| {
         if (a >= coords.len) return error.NoCoordinates;
         pts[i] = coords[a];
+        for (pts[i]) |c| if (!std.math.isFinite(c)) return error.DegenerateRing;
     }
     const nf: f64 = @floatFromInt(n);
     var centroid: Coord = .{ 0, 0, 0 };
@@ -479,7 +486,7 @@ pub fn pucker(coords: []const Coord, ring: []const AtomIdx) PuckerError!Pucker {
     }
     var normal = cross(r1, r2);
     const len = @sqrt(dot(normal, normal));
-    if (len < 1e-12) return error.DegenerateRing;
+    if (!std.math.isFinite(len) or len < 1e-12) return error.DegenerateRing;
     for (&normal) |*x| x.* /= len;
     var z: [max_ring_size]f64 = undefined;
     var q2sum: f64 = 0;
@@ -499,6 +506,7 @@ pub fn pucker(coords: []const Coord, ring: []const AtomIdx) PuckerError!Pucker {
         .phi = null,
         .label = .{},
     };
+    if (!std.math.isFinite(out.q_total) or !std.math.isFinite(out.plane_rms)) return error.DegenerateRing;
     const scale = @sqrt(2.0 / nf);
     var m: usize = 2;
     while (m <= (n - 1) / 2) : (m += 1) {
@@ -511,18 +519,25 @@ pub fn pucker(coords: []const Coord, ring: []const AtomIdx) PuckerError!Pucker {
         }
         a *= scale;
         b *= -scale;
-        out.modes[out.n_modes] = .{ .m = @intCast(m), .q = @sqrt(a * a + b * b), .phi = wrap360(degrees(std.math.atan2(b, a))) };
+        const q = @sqrt(a * a + b * b);
+        const phi = wrap360(degrees(std.math.atan2(b, a)));
+        if (!std.math.isFinite(q) or !std.math.isFinite(phi)) return error.DegenerateRing;
+        out.modes[out.n_modes] = .{ .m = @intCast(m), .q = q, .phi = phi };
         out.n_modes += 1;
     }
     if (n % 2 == 0) {
         var s: f64 = 0;
         for (0..n) |j| s += if (j % 2 == 0) z[j] else -z[j];
-        out.q_half = s / @sqrt(nf);
+        const qh = s / @sqrt(nf);
+        if (!std.math.isFinite(qh)) return error.DegenerateRing;
+        out.q_half = qh;
     }
     if (n == 6) {
         const q2 = out.modes[0].q;
         const q3 = out.q_half.?;
-        out.theta = if (out.q_total > 0) degrees(std.math.acos(std.math.clamp(q3 / out.q_total, -1.0, 1.0))) else 0.0;
+        const theta = if (out.q_total > 0) degrees(std.math.acos(std.math.clamp(q3 / out.q_total, -1.0, 1.0))) else 0.0;
+        if (!std.math.isFinite(theta)) return error.DegenerateRing;
+        out.theta = theta;
         _ = q2;
         out.phi = out.modes[0].phi;
     }
@@ -608,13 +623,16 @@ fn angularDistance(t1: f64, p1: f64, t2: f64, p2: f64) f64 {
 pub fn classify(p: *const Pucker) Label {
     var label: Label = .{};
     if (p.ring_size != 5 and p.ring_size != 6) return label;
+    if (!std.math.isFinite(p.q_total)) return label;
     if (p.q_total < planar_threshold) {
         label.kind = .planar;
         return label;
     }
     if (p.ring_size == 5) {
+        if (p.n_modes == 0) return label;
         const phi = p.modes[0].phi;
-        const k: usize = @intFromFloat(@round(phi / 18.0));
+        if (!std.math.isFinite(phi)) return label;
+        const k: usize = @intFromFloat(@round(wrap360(phi) / 18.0));
         const ideal_phi: f64 = @as(f64, @floatFromInt(k)) * 18.0;
         var z: [5]f64 = undefined;
         for (0..5) |j| z[j] = libm.cos((ideal_phi + 144.0 * @as(f64, @floatFromInt(j))) * std.math.pi / 180.0);
@@ -628,8 +646,9 @@ pub fn classify(p: *const Pucker) Label {
         }
         return label;
     }
-    const theta = p.theta.?;
-    const phi = p.phi.?;
+    const theta = p.theta orelse return label;
+    const phi = p.phi orelse return label;
+    if (!std.math.isFinite(theta) or !std.math.isFinite(phi)) return label;
     const pts = ideal6Points();
     var best: usize = 0;
     var best_d: f64 = std.math.inf(f64);
@@ -809,4 +828,54 @@ test "plane rms" {
     try testing.expectApproxEqAbs(@as(f64, 0.1), planeRms(&pts), 1e-9);
     const flat = [_]Coord{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 } };
     try testing.expectApproxEqAbs(@as(f64, 0.0), planeRms(&flat), 1e-9);
+}
+
+test "overflowing and non-finite coordinates are rejected as degenerate" {
+    const huge5 = [_]Coord{
+        .{ 1e300, 0, 0 },
+        .{ 0, 1e300, 0 },
+        .{ -1e300, 0, 0 },
+        .{ 0, -1e300, 0 },
+        .{ 0, 0, 1e300 },
+    };
+    try testing.expectError(error.DegenerateRing, pucker(&huge5, &.{ 0, 1, 2, 3, 4 }));
+    try testing.expect(std.math.isNan(planeRms(&huge5)));
+
+    const huge6 = [_]Coord{
+        .{ 1e300, 0, 0.5e300 },
+        .{ 0.5e300, 0.86e300, -0.5e300 },
+        .{ -0.5e300, 0.86e300, 0.5e300 },
+        .{ -1e300, 0, -0.5e300 },
+        .{ -0.5e300, -0.86e300, 0.5e300 },
+        .{ 0.5e300, -0.86e300, -0.5e300 },
+    };
+    try testing.expectError(error.DegenerateRing, pucker(&huge6, &.{ 0, 1, 2, 3, 4, 5 }));
+
+    const nan = std.math.nan(f64);
+    const with_nan = [_]Coord{ .{ nan, 0, 0 }, .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } };
+    try testing.expectError(error.DegenerateRing, pucker(&with_nan, &.{ 0, 1, 2, 3, 4 }));
+
+    // Direct classify calls with NaN must stay unclassified rather than
+    // producing a bogus envelope/chair label.
+    var bad5: Pucker = .{
+        .ring_size = 5,
+        .q_total = nan,
+        .plane_rms = nan,
+        .n_modes = 1,
+        .modes = undefined,
+        .q_half = null,
+        .theta = null,
+        .phi = null,
+        .label = .{},
+    };
+    bad5.modes[0] = .{ .m = 2, .q = nan, .phi = nan };
+    try testing.expectEqual(Conformation.unclassified, classify(&bad5).kind);
+    bad5.q_total = 0.5;
+    try testing.expectEqual(Conformation.unclassified, classify(&bad5).kind);
+
+    var bad6 = bad5;
+    bad6.ring_size = 6;
+    bad6.theta = nan;
+    bad6.phi = 0;
+    try testing.expectEqual(Conformation.unclassified, classify(&bad6).kind);
 }

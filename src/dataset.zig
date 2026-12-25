@@ -101,9 +101,11 @@ pub const Aggregate = enum {
     min,
     max,
 
-    /// The combined value; `values` is reordered.
+    /// The combined value; `values` is reordered. Any NaN in `values`
+    /// propagates to NaN regardless of its position.
     pub fn of(self: Aggregate, values: []f64) f64 {
         std.debug.assert(values.len > 0);
+        for (values) |v| if (std.math.isNan(v)) return std.math.nan(f64);
         switch (self) {
             .mean => {
                 var sum: f64 = 0;
@@ -121,8 +123,10 @@ pub const Aggregate = enum {
     }
 };
 
-/// Largest minus smallest value.
+/// Largest minus smallest value; NaN if any value is NaN.
 pub fn spread(values: []const f64) f64 {
+    std.debug.assert(values.len > 0);
+    for (values) |v| if (std.math.isNan(v)) return std.math.nan(f64);
     return std.mem.max(f64, values) - std.mem.min(f64, values);
 }
 
@@ -200,13 +204,17 @@ pub const ElementSet = struct {
 };
 
 /// The `q`-quantile (0 to 1) of sorted values, by linear interpolation
-/// between the closest ranks (NumPy's default).
+/// between the closest ranks (NumPy's default). Returns NaN when `q` is
+/// outside `[0, 1]` or NaN, or when `sorted` contains a NaN.
 pub fn quantile(sorted: []const f64, q: f64) f64 {
     std.debug.assert(sorted.len > 0);
+    if (!(q >= 0.0 and q <= 1.0)) return std.math.nan(f64);
+    for (sorted) |v| if (std.math.isNan(v)) return std.math.nan(f64);
     const pos = q * @as(f64, @floatFromInt(sorted.len - 1));
-    const lo: usize = @intFromFloat(@floor(pos));
+    const lo = @min(@as(usize, @intFromFloat(@floor(pos))), sorted.len - 1);
     const hi = @min(lo + 1, sorted.len - 1);
     const frac = pos - @as(f64, @floatFromInt(lo));
+    if (frac == 0.0 or sorted[lo] == sorted[hi]) return sorted[lo];
     return sorted[lo] + (sorted[hi] - sorted[lo]) * frac;
 }
 
@@ -338,4 +346,34 @@ test "summary quantiles" {
     try testing.expectApproxEqAbs(@as(f64, 1.2), s.p05, 1e-12);
     try testing.expectApproxEqAbs(@as(f64, 4.8), s.p95, 1e-12);
     try testing.expectEqual(@as(f64, 3), s.mean);
+}
+
+test "NaN handling in Aggregate, spread, agree and quantile" {
+    const nan = std.math.nan(f64);
+    const inf = std.math.inf(f64);
+    const cases = [_][3]f64{
+        .{ nan, 1.0, 2.0 },
+        .{ 1.0, nan, 2.0 },
+        .{ 1.0, 2.0, nan },
+        .{ nan, nan, nan },
+    };
+    for (cases) |c| {
+        for ([_]Aggregate{ .mean, .median, .min, .max }) |agg| {
+            var buf = c;
+            try testing.expect(std.math.isNan(agg.of(&buf)));
+        }
+        try testing.expect(std.math.isNan(spread(&c)));
+        try testing.expect(!agree(&c, 10.0, false));
+        try testing.expect(!agree(&c, 10.0, true));
+        try testing.expect(std.math.isNan(quantile(&c, 0.0)));
+        try testing.expect(std.math.isNan(quantile(&c, 0.5)));
+        try testing.expect(std.math.isNan(quantile(&c, 1.0)));
+    }
+    const clean = [_]f64{ 1.0, 2.0, 3.0 };
+    try testing.expect(std.math.isNan(quantile(&clean, nan)));
+    try testing.expect(std.math.isNan(quantile(&clean, -0.1)));
+    try testing.expect(std.math.isNan(quantile(&clean, 1.1)));
+    // Equal infinite endpoints stay infinite rather than producing inf - inf = NaN.
+    try testing.expectEqual(inf, quantile(&.{ inf, inf }, 0.5));
+    try testing.expectEqual(-inf, quantile(&.{ -inf, -inf }, 0.5));
 }
