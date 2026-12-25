@@ -1328,3 +1328,133 @@ drops; `files_differ` (4: `NewChiralTestNoChiral`) and
 `parseQueries` reading), `count` 1
 (`bad-cdxml.cdxml`), `rd_drops_cip` (5 files, 37 molecules) RDKit's
 ChemDraw reader losing CIP labels.
+
+```bash
+zig build -Doptimize=ReleaseSafe
+uv run scripts/compare_gaussian_shape.py
+uv run scripts/compare_gaussian_shape.py work/ccd_openeye.smi
+uv run scripts/compare_mmp_index.py
+uv run scripts/compare_frag_replace.py
+```
+
+The three feature additions of #221:
+
+- `compare_gaussian_shape.py` compares `zchem shape-align` against RDKit's
+  `rdShapeAlign` (PubChem3D Grant-Pickup Gaussian volume and Gobbi-Poppinger
+  pharmacophore color overlap) across scoring, shape/combo/no-color
+  alignment, and SDF round-trips: 0/20 failures on the built-in set and
+  0/40 failures on sampled CCD molecules (max score difference `<= 5.0e-7`,
+  matching the 6-decimal output rounding).
+- `compare_mmp_index.py` compares `zchem mmp-index` against `mmpdb` 3.1.6
+  on 33 compounds with 3 properties: all 1,716 rules match exactly
+  (`only_mmpdb=0`, `only_zchem=0`, `count_diff=0`, `stat_diff=0` across all
+  12 delta statistics).
+- `compare_frag_replace.py` compares `zchem frag-replace` (`build`,
+  `mutate`, `grow`, `link`) against CReM across radii 1–3 on a 43-molecule
+  corpus: 0/36 failures across 874 generated products.
+
+## Pre-release validation sweep (`11396fc`)
+
+Full differential re-validation across #190–#205 and the subsequent fixes
+(#206–#222) at commit `11396fc` (Zig 0.17.1, RDKit 2026.09.3,
+mordredcommunity 2.1.0, wwPDB CCD snapshot with 52,362 OpenEye / 52,386
+CACTVS SMILES, ChEMBL 37 1M subset SHA-256 `e225cd2a418a2da5`). Zero zchem
+regressions were found across all executed checks:
+
+- **SMILES and file formats**:
+  - `compare_rdkit.py`: OpenEye (`n=52,362`, `both=52,076`) `zrej=0`,
+    `inchi=0`, `self=0`, `lonepair=31`, `cage=160`; CACTVS (`n=52,386`,
+    `both=52,002`) `zrej=0`, `self=0`.
+  - `compare_smiles_dialect.py`: OpenEye (`156,228` strings) `zrej=0`,
+    `rdkit=0`, `new=0`, `default == lonepair` (`28` InChI, `80` SMILES);
+    CACTVS `zrej=0`, `new=0`.
+  - `compare_cxsmiles.py`: `rfail=0`, `members=0`, `coords=0`, `zfail=11`,
+    `self=0` on `none` (`52,076`) and `2d` (`52,076`), after fixing
+    `scripts/compare_cxsmiles.py` to re-read zchem's own OpenSMILES shuffle
+    output with `--smiles-dialect opensmiles` instead of `rdkit` (`3d` has
+    `self=1` on a single NiFeS cluster where RDKit writes 3D coordinates
+    with conflicting wedges `wD`/`wU`, `rdkit_loss=1`; re-shuffling the
+    wedgeless 3D output is invariant).
+  - `compare_more_formats.py`: `sequences` `1,380` checked, all 0; `mrv`
+    `3,000` 2D / `500` 3D (`fail=0`, `read_2d=0`, `write_*=0`; 1 `read_3d`
+    where RDKit's MRV reader drops a `[P@]` tag).
+  - `compare_molfile.py`: `52,076` 2D / `1,887` 3D — `read_fail=0`,
+    `write_fail=0`, `write=0`, `write_inchi=0`, `reread=0`.
+  - `compare_query_features.py`: `gen` (`3,000` mols) 0 across all 21 V2000
+    feature kinds and all 63 write rows; 2 V3000 pairs where RDKit's own
+    V3000 reader breaks aromaticity on re-read.
+- **R-groups, MCS, RASCAL, reactions, and RDChiral**:
+  - `compare_rgroups.py`: `replace` (`300` groups / `3,000` subst) `delete=0`,
+    `subst_all=0`, `subst=0`, `core_nolabel=0`, `self=0`; `rgd` `unmatched=0`,
+    `rgroups=0`, `self=0`; `mmpa` (`3,000` mols) `self=0`; `resonance`
+    (`20,000` mols) `only_rd=0`, `only_z=3`, `self=0`.
+  - `compare_mcs.py` (`--rdkit-timeout 20`): `smarts=0`, `self=0` across all
+    7 option combinations (`15,500` cases); `differ=0` on `default`, `ring`,
+    `exact`, `any`, `threshold`; documented RDKit diffs only on `complete`
+    (`10`) and `atoms` (`6`).
+  - `compare_reactions.py` (`191` built-in reactions, `5,503` pairs /
+    `15,049` product sets) and normalizer (`53,901` mols): `differ=0`,
+    `stereo=0`, `z_fail=0`, `self=0`, `parse=0`, `validate=0`.
+  - `compare_reaction_extras.py` (`3,000` mols): all `io`, `fp_*`, `enum_*`,
+    and utility checks `differ=0`, `z_fail=0`, `rd_fail=0`; `side_chains` 1
+    known achiral-cage diff (chlordecone).
+  - `compare_rdchiral.py` (`20,000` mols): `extract` `6,076/6,076` `differ=0`;
+    `retro` `case_same=43/43`, `other_differ=0`, `own_differ=7` (documented
+    polyenes/cyanohydrins); `canon` `order_dependent_nomaps=0`,
+    `balance_differ=0`, `z_fail=0`.
+  - `compare_rascal.py` (`300` MCES pairs, `2,000` Fraggle pairs, `1,699 x
+    3,000` `SubstructLibrary`, `30 x 40` cluster sets): `SubstructLibrary`
+    `6,796/6,796` exact match; `RascalButinaCluster` `555/555` `differ=0`,
+    `threads_differ=0`; `RascalCluster` `threads_differ=0`, `differ=3`
+    (aromatic-cut ties); `RascalMCES` `canonical_dependent=0` across all 13
+    option sets (`differ=0`, `smarts=0` on 11/13). Two preexisting edge-case
+    bugs surfaced on the 52k CCD snapshot (resolved in a companion fix PR):
+    `src/rascal.zig` `equivalentRootAlreadyDone` checks `classes[0] == -1`
+    without `classes[1] == -1` (`equiv_bond_pruning` `differ=1`), and
+    `src/fraggle.zig` uses strict SSSR instead of SymmSSSR ring membership
+    (`similarity_differs=1` on a 22-membered cyclophane).
+- **Mordred, hashes, property models, and threads**:
+  - `compare_mordred.py` (`--sample 10000 --seed 2`, `9,945` mols, `1,613`
+    descriptors): 36/43 families 0 mismatches; all 7 non-zero families in
+    documented categories (`InformationContent` Kekulé, long-chain `VR*_A`,
+    polyoxometalate/Fe-S metal clusters, `Framework`/`ETA` metals); all
+    `max_rel <= 3.2e-12` except `AdjacencyMatrix` (`7.0e-7`) and
+    `Autocorrelation` (`2.8e-9`).
+  - `compare_molhash.py`: `hashes` (`15,000` mols) `unreadable=0`,
+    `rdkit_err=0`, `differ <= 28`; `partition` (`26,507` mols) and `reghash`
+    (`27,859` mols) `z_order=0` throughout (v1 `all=0`,
+    `stereo_insensitive=0`); `json` (`2,000` mols) `inchi_roundtrip=0`,
+    `coords=0`, `zchem_fail=0`.
+  - `compare_property_models.py` (`5,000` mols, after fixing `load()` to
+    skip zero-heavy-atom ions `[2H+]`/`[H+]` in the 52k CCD): `np`, `esol`,
+    `gse`, `le`, `lle`, `bei`, `sei`, `fsp3`, `arom_rings`, `arom_prop`,
+    `bottcher` `other`, and all three `order` checks (`1,000` mols) are 0;
+    `sps` lists 1 RDKit order-dependent molecule (`[22.675, 24.025]`).
+  - `compare_threads.py`: 88/88 commands (`--lines 4000 --threads 2,3,7,0`)
+    and 92/92 commands (`--lines 800 --slow`) `all identical`.
+- **Fingerprint index, benchmarks, and #221 features**:
+  - `bench_index.py check`: 0 differing queries across all 8 similarity
+    modes and 10 substructure patterns on both OpenEye (`52,133` indexed)
+    and CACTVS (`52,049` indexed).
+  - `bench_index.py bench` (1M ChEMBL, 335 MiB index) and `bench_all.py`
+    (25/25 non-InChI rows, 0 slower than RDKit, 0 unreliable) confirmed
+    consistent throughput and memory scaling (`docs/benchmarks.md` idle-M4
+    baselines were kept untouched because this run shared host load).
+  - `compare_gaussian_shape.py` (0/20 + 0/40 CCD), `compare_mmp_index.py`
+    (1,716/1,716), and `compare_frag_replace.py` (0/36 across radii 1–3)
+    all passed on `11396fc`.
+- **Cross-platform static & build checks**:
+  - `check_linux.py` `stray_builtins()`: 0 forbidden transcendental builtins
+    outside `src/libm.zig` and `src/forcefield/detmath.zig`.
+  - Cross-compilation (`ReleaseSafe`) for both `aarch64-linux-musl` and
+    `x86_64-linux-musl` (`zchem` and `zchem-test`) succeeded cleanly.
+- **Caveats (not executed in this sweep due to missing local environment dependencies)**:
+  - No local `IUPAC-InChI/InChI` checkout (InChI tests and `bench_all.py`
+    `inchi` row skipped locally; covered in GitHub Actions `inchi` job).
+  - No local `~/ghq/github.com/rdkit/rdkit` C++ source checkout (`cdxml`,
+    MRV `files`, `compare_query_features.py` `files`/`generic`, and extra
+    RDKit C++ reaction files in `compare_reactions.py` /
+    `compare_reaction_extras.py` skipped).
+  - No local Docker/container runtime on the macOS host (in-container Linux
+    test execution and host-vs-Linux byte comparison skipped; Windows has
+    never been run).
