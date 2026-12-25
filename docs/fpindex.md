@@ -102,7 +102,10 @@ and target and c those set in both,
 - Dice: 2c / (a + b), 0 when both are empty;
 - Tversky: c / (α a + β b + (1 − α − β) c), 0 when either is empty, 1 when
   the denominator is 0. α weighs the query's own bits, β the target's
-  (`TverskySimilarity(query, target, α, β)`).
+  (`TverskySimilarity(query, target, α, β)`). Both weights must lie in
+  `[0, 1]` (checked by `Metric.initTversky`, `Metric.validate`,
+  `Metric.bound`, `search`, `searchParallel` and `searchMany`, which return
+  `error.InvalidMetric` otherwise).
 
 Tanimoto and Dice are the doubles RDKit returns. RDKit's Tversky
 denominator is compiled with fused multiply-adds on arm64 (checked on the
@@ -230,15 +233,31 @@ For comparison, RDKit 2026.09.2 from Python: `BulkTanimotoSimilarity` over
 the same bit vectors in memory, 6.4 queries/s; `MolFromSmiles` and a Morgan
 fingerprint, 9,600 lines/s.
 
-The table predates the early exit inside a bin. With it, on a busy machine
-and on every tenth line of that corpus (99,934 entries, 33 MiB, in cache;
-1,000 queries, best of 3): threshold 0.7 with `--queries` went from 2,950
-to 7,400 queries/s on 1 thread and from 16,600 to 43,500 on 12; k = 10 from
-1,490 to 2,040 and from 11,800 to 15,500. A single query through `search`
-(300 queries, in process) went from 0.31 to 0.16 ms at threshold 0.7, 0.10
-to 0.04 ms at 0.9, 0.50 to 0.37 ms at 0.5 and 0.60 to 0.49 ms for k = 10;
-at threshold 0.3 and for k = 100 the level is too low for an exit and the
-times are the same.
+The table predates the early exit inside a bin. With the early exit, on
+the 1,000,000-compound ChEMBL 37 subset (`work/chembl.smi`, Morgan radius 2,
+2048 bits, 335 MiB index; 1,000 queries sampled from the corpus, Apple M5
+Ultra, 30 logical CPUs, `ReleaseFast`, `scripts/bench_index.py bench`):
+
+| | 1 thread | 30 threads |
+|---|---:|---:|
+| build | 23,200 lines/s (43.2 s) | 273,000 lines/s (3.67 s) |
+| threshold 0.7, `--queries` | 479 queries/s | 6,870 queries/s |
+| k = 10, `--queries` | 105 queries/s | 2,700 queries/s |
+| one query, whole process (threshold 0.7 / k = 10) | | 23 ms / 27 ms |
+
+RDKit 2026.09.2 on the same machine and corpus (1 thread): `MolFromSmiles`
+and Morgan fingerprint, 5,210 lines/s (50,000-line sample);
+`BulkTanimotoSimilarity` at threshold 0.7 over the same bit vectors in
+memory, 2.8 queries/s (20 queries).
+
+Earlier, on the M2 Max and every tenth line of the CCD corpus (99,934
+entries, 33 MiB, in cache; 1,000 queries, best of 3): threshold 0.7 with
+`--queries` went from 2,950 to 7,400 queries/s on 1 thread and from 16,600
+to 43,500 on 12; k = 10 from 1,490 to 2,040 and from 11,800 to 15,500. A
+single query through `search` (300 queries, in process) went from 0.31 to
+0.16 ms at threshold 0.7, 0.10 to 0.04 ms at 0.9, 0.50 to 0.37 ms at 0.5
+and 0.60 to 0.49 ms for k = 10; at threshold 0.3 and for k = 100 the level
+is too low for an exit and the times are the same.
 
 What limits it (before the early exit):
 
