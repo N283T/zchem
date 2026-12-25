@@ -73,6 +73,16 @@ open Zchem.Fpindex
 #print axioms diceFl_le_bound
 #print axioms tverskyDenFl_anti
 #print axioms tverskyFl_mono_of_nonpos
+#print axioms gFl_abs_sub_le
+#print axioms KFl_abs_sub_le
+#print axioms tverskyDenFl_abs_sub_le
+#print axioms tverskyDenFl_pos
+#print axioms tverskyFl_abs_sub_le
+#print axioms tverskyFl_abs_sub_lt_half_slack
+#print axioms tverskyFl_mono_slack
+#print axioms tverskyFl_le_bound_slack
+#print axioms tverskyFl_skip_sound
+#print axioms tverskyFl_neededCommon_sound
 #print axioms card_inter_le_prefix
 #print axioms card_inter_le_prefix_query
 #print axioms card_inter_le_prefix_target

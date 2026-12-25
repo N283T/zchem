@@ -10,9 +10,10 @@ lake exe cache get   # Mathlib's compiled files, once
 lake build
 ```
 
-`lake build` also compiles `ZchemFormal/Graph/Axioms.lean`, which prints the
-axioms of every theorem listed here. Each line must name only `propext`,
-`Classical.choice` and `Quot.sound`. There is no `sorry`, no `axiom` and no
+`lake build` also compiles `ZchemFormal/Graph/Axioms.lean` and
+`ZchemFormal/Fpindex/Axioms.lean`, which print the axioms of every theorem
+listed here. Each line must name only `propext`, `Classical.choice` and
+`Quot.sound` (or no axiom at all). There is no `sorry`, no `axiom` and no
 `native_decide` in the project.
 
 ## Graph
@@ -42,6 +43,7 @@ check `lower - upper > tol` on the pair just written, and the early return
 | `smooth_feasible`, `smooth_some_iff_feasible` | `TriangleTheorems.lean` | With `tol <= 0` and `InputOk`, `true` is returned exactly when some `d` fits the bounds; the output's upper bounds are one. |
 | `consistent_of_smooth_some` | `TriangleTheorems.lean` | With three or more points and `tol <= 0`, `true` implies `lower <= upper` for every input pair: the check on written pairs misses none. |
 | `smooth_two` | `TriangleTheorems.lean` | With two points nothing is ever checked: the pass returns `true` and the matrix as it was, whatever the bounds. |
+| `upperSmooth_chain4_not_idempotent` | `TriangleTheorems.lean` | With any monotone, strictly non-associative addition (`add a (add b c) < add (add a b) c`), one pass on the 4-point chain `0 - 1 - 2 - 3` leaves `upper(0, 3) = add (add a b) c` and a second pass strictly lowers it to `add a (add b c)`. |
 
 What this means for the code:
 
@@ -51,11 +53,13 @@ What this means for the code:
   (`lowUpd_eq_max` in `TriangleTheorems.lean`).
 * One pass is enough in exact arithmetic. In `f64` it is not a fixpoint bit
   for bit: a second pass can move an upper bound by one unit in the last
-  place, because `(a + b) + c` and `a + (b + c)` round differently. The test
-  "in f64 a second smoothing pass can move a bound by one ulp" in
-  `src/embed.zig` has an example; RDKit's `DoTriangleSmoothing` gives the
-  same bits in both passes. The test "a second smoothing pass changes nothing
-  when the sums are exact" is the theorem on dyadic numbers.
+  place, because `(a + b) + c` and `a + (b + c)` round differently
+  (`upperSmooth_chain4_not_idempotent` proves this mechanism for any monotone
+  non-associative addition). The test "in f64 a second smoothing pass can move
+  a bound by one ulp" in `src/embed.zig` has an example; RDKit's
+  `DoTriangleSmoothing` gives the same bits in both passes. The test "a second
+  smoothing pass changes nothing when the sums are exact" is the theorem on
+  dyadic numbers.
 * The order of the pivots is part of the result in `f64` (it decides how the
   sums associate); the order of `i` and `j` within a pivot is not
   (`pivotStep_char`).
@@ -65,8 +69,11 @@ What this means for the code:
 * A matrix of two points with `lower > upper` passes ("smoothing does not
   check a matrix of two points"); RDKit behaves the same.
 
-Not modelled: floating point. Every statement about `<=` between sums is a
-statement about exact numbers.
+Not modelled: full IEEE 754 floating-point arithmetic for `triangleSmooth`.
+The general soundness/completeness/idempotence statements are over exact
+ordered fields; only the non-idempotence mechanism of non-associative addition
+(`upperSmooth_chain4_not_idempotent`) is formalized for abstract rounded
+addition.
 
 ### Matchings (`kekulize.Matcher`, `kekulize.kekulize`)
 
@@ -89,20 +96,16 @@ the end of `Matcher.augment`.
 | `maximum_of_tried_once` | `Berge.lean` | The first loop of `kekulize` (`for (0..n) |v| _ = matcher.augment(v)`, failures ignored) ends with a maximum matching. |
 | `exists_flip_release`, `release_iff_cover` | `Kekule.lean` | The mode `release_optional`: a search from a free root may also end at an outer vertex whose partner is optional, which then becomes free. Such a path or an augmenting path exists exactly when some matching covers the root and every *required* vertex covered now. |
 | `loop_none`, `loop_some` | `Kekule.lean` | The second and third loop of `kekulize` (and `aromaticity.forcedDummies`), for any search that is sound and complete in the sense above: a failure means no matching covers all required vertices; success means all roots are covered and no required vertex was lost. The loop does not need the first phase to have found a maximum matching. |
+| `complete_of_all_scanned` | `Blossom.lean` | Tutte–Berge parity barrier: when `StateInv` holds and every outer (`used`) vertex has been scanned, every blossom has odd cardinality and no matching can cover `root` together with all currently matched required vertices, so neither an augmenting path (`FindPathComplete`) nor a release path exists. |
+| `lca_spec`, `markPath_spec`, `contract_inv` | `Blossom.lean` | `lca` finds the highest-rank common blossom base on the two ancestor chains; `markPath` reverses parent links and collects every base and mate strictly above the LCA; blossom contraction (`contract`) preserves `StateInv`, including simple alternating chains for every outer vertex (old and newly promoted). |
+| `findPath_sound_aug`, `findPath_sound_release`, `findPath_complete` | `Blossom.lean` | Edmonds' blossom search (`findPath`) terminates in at most `|V| + 1` steps, returns `.aug` only when the `parent` chain is an augmenting path (`FindPathSound`), returns `.release` only when the `parent` chain is a release path (`IsReleasePath`), and returns `.none` only when neither exists (`FindPathComplete` and no release path). |
+| `blossomSearch_sound`, `blossomSearch_complete` | `Blossom.lean` | Wrapping `findPath` with path flipping gives a `Search G` (`blossomSearch`) that satisfies `Search.Sound` and `Search.Complete` of `Kekule.lean`, discharging the search hypotheses of `maximum_of_tried_once`, `loop_none`, and `loop_some`. |
 
-The theorems are about *any* search that returns a path when one exists.
-That `Matcher.findPath` is such a search is not proved here:
-
-**Conjecture (not proved).** `Matcher.findPath(root)` terminates, returns a
-vertex only if the `parent` chain from it is an augmenting path (or a
-release path in the mode `release_optional`), and returns `null` only if
-there is none. `Blossom.lean` states this as the definitions
-`FindPathSound` and `FindPathComplete`, together with the invariants of the
-search (`Invariant`: `base` is constant on blossoms, `used` vertices are
-outer, `parent` chains alternate and reach the root) as documented Lean
-definitions. They are definitions, not theorems; nothing depends on them.
-
-In place of the proof there is a test, in `src/kekulize.zig`:
+The model of `findPath` in `Blossom.lean` abstracts over vertex iteration order
+(scanning any unscanned outer vertex rather than a fixed FIFO queue), so the
+proof applies to BFS order as implemented in `Matcher.findPath`. To tie the
+model to the Zig code (mutable arrays, scratch array reuse across calls, and
+`banned` vertices), `src/kekulize.zig` also has brute-force tests:
 
 * "Matcher against brute force on every graph of up to six vertices": every
   labelled graph, every number of optional vertices, the three phases of
@@ -124,9 +127,10 @@ part of `zig build test`.
 ## Fingerprint index
 
 The fingerprint index (`src/fpindex.zig`, `docs/fpindex.md`), in exact
-arithmetic, under `ZchemFormal/Fpindex/`. `Axioms.lean` there runs
-`#print axioms` on every theorem during the build: each of the 70 lines
-reads `[propext, Classical.choice, Quot.sound]`.
+arithmetic (and bounded floating-point rounding in `Rounding.lean`), under
+`ZchemFormal/Fpindex/`. `Axioms.lean` there runs `#print axioms` on every
+theorem during the build: each of the 80 lines reads
+`[propext, Classical.choice, Quot.sound]`.
 
 ### The model
 
@@ -194,20 +198,24 @@ then covers the bins never visited.
 
 #### `Rounding.lean`: doubles (`bound_slack`, line 794)
 
-`fl` is any monotone rounding.
+`fl` is any monotone rounding; `RoundingModel fl u η` adds idempotence,
+`fl 0 = 0`, and `|fl x - x| ≤ u · |x| + η` on `|x| ≤ 2²⁰` (satisfied by IEEE
+754 binary64 with `u = 2⁻⁵³` and `η = 2⁻¹⁰⁷⁵ ≤ 2⁻¹⁰⁰`).
 
 | theorem | statement |
 |---|---|
 | `tanimotoFl_mono`, `tanimotoFl_le_bound`, `diceFl_mono`, `diceFl_le_bound` | the computed Tanimoto and Dice scores are monotone in `c`: the computed bound dominates every computed score of the bin exactly, whatever `n_bits`; the slack is not needed for them |
 | `tverskyDenFl_anti`, `tverskyFl_mono_of_nonpos` | Tversky with a computed `1 − α − β ≤ 0` and a positive computed denominator at `min(a, b)`: the same, exactly |
+| `gFl_abs_sub_le`, `KFl_abs_sub_le`, `tverskyDenFl_abs_sub_le`, `tverskyDenFl_pos` | for `RoundingModel fl u η` with `0 ≤ α, β ≤ 1`, `fl α = α`, `fl β = β`, `a, b ≤ 65536`, `u ≤ 2⁻⁵³`, `η ≤ 2⁻¹⁰⁰`: step-by-step error bounds on `g`, `K`, and the denominator, and positivity of the computed denominator whenever the exact denominator is positive |
+| `tverskyFl_abs_sub_le`, `tverskyFl_abs_sub_lt_half_slack` | for all `0 ≤ c ≤ min(a, b)` (all edge cases included), `|tverskyFl - tversky| ≤ 10u + 200000η < 5e-10 = bound_slack / 2` |
+| `tverskyFl_mono_slack`, `tverskyFl_le_bound_slack` | the computed Tversky score is monotone up to `bound_slack = 1e-9` and never exceeds the computed bound plus `bound_slack` |
+| `tverskyFl_skip_sound`, `tverskyFl_neededCommon_sound` | bin skipping (`bound + bound_slack < threshold`) and `neededCommon` bisection with `bound_slack` never drop a target whose computed score reaches `threshold` |
 
-The file's header has the proof on paper of the rest, for the weights the
-command line accepts (`0 ≤ α, β ≤ 1`) and `n_bits ≤ 65536`: the positive
-denominator, and for `1 − α − β > 0` a rounding error of at most
-`8.3 · 2⁻⁵³ < 1e-15` per score against a slack of `1e-9`. So no true hit is
-skipped. Outside that range `Metric.bound` is not a bound (negative
-weights; weights near 2⁵³): the test "Metric.bound needs Tversky weights
-between 0 and 1" in `src/fpindex.zig` has both counterexamples.
+The rounding proof is now completely formalized in Lean for `0 ≤ α, β ≤ 1`
+and `n_bits ≤ 65536`, and `src/fpindex.zig` validates Tversky weights against
+`[0, 1]` at metric construction and search entry (returning
+`error.InvalidMetric` outside `[0, 1]`, checked by the test `"Metric.bound and
+search reject Tversky weights outside [0, 1]"`).
 
 #### `Pruning.lean`: early exits (`neededCommon` 929, `Sieve` 967, `Scanner.scanSieve` 1104, `Block.scanBinGroups` 1487)
 

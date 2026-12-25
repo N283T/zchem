@@ -25,6 +25,7 @@ open ZchemFormal.Graph ZchemFormal.Graph.Triangle
 #print axioms smooth_some_iff_feasible
 #print axioms consistent_of_smooth_some
 #print axioms smooth_two
+#print axioms upperSmooth_chain4_not_idempotent
 
 #print axioms kekule_iff_perfectMatching
 #print axioms kekule_iff_mate
@@ -41,3 +42,13 @@ open ZchemFormal.Graph ZchemFormal.Graph.Triangle
 #print axioms release_iff_cover
 #print axioms loop_none
 #print axioms loop_some
+
+#print axioms Blossom.complete_of_all_scanned
+#print axioms Blossom.lca_spec
+#print axioms Blossom.markPath_spec
+#print axioms Blossom.contract_inv
+#print axioms Blossom.findPath_sound_aug
+#print axioms Blossom.findPath_sound_release
+#print axioms Blossom.findPath_complete
+#print axioms Blossom.blossomSearch_sound
+#print axioms Blossom.blossomSearch_complete
