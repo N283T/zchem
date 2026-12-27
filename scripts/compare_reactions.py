@@ -834,6 +834,32 @@ def open_centres_explain(sets: list[ProductSet], rd_left: Counter, z_left: Count
     return True
 
 
+def open_centres_or_cage_explain(sets: list[ProductSet], rd_left: Counter, z_left: Counter) -> bool:
+    """Whether what is left differs only at RDKit arbitrary centres and/or achiral cage bridgeheads."""
+    if sum(rd_left.values()) != sum(z_left.values()):
+        return False
+    pool: list[ProductSet] = []
+    need = Counter(rd_left)
+    for ps in sets:
+        if need[ps.smiles] > 0:
+            need[ps.smiles] -= 1
+            pool.append(ps)
+    if any(need.values()):
+        return False
+    unmatched_z: Counter = Counter()
+    for smi in z_left.elements():
+        for i, ps in enumerate(pool):
+            if smi in ps.alternatives():
+                del pool[i]
+                break
+        else:
+            unmatched_z[smi] += 1
+    if not unmatched_z:
+        return True
+    rem_rd = Counter(ps.smiles for ps in pool)
+    return cage_explains(rem_rd, unmatched_z)
+
+
 def classify(sets: list[ProductSet], rd: Counter, z: Counter, differently) -> str:
     """The kind of difference between two multisets of product sets."""
     if rd == z:
@@ -973,7 +999,9 @@ def compare_reactions(args, mols: list[Molecule], tmp: Path, out_dir: Path, stem
             kind = classify(sets, rd, z, differently)
             if kind in ("stereo", "differ"):
                 kind = rdkit_consistency(rxn, [mols[i].mol for i in pick], full, args.variants) or kind
-            if kind == "stereo" and cage_explains(rd - z, z - rd):
+            if kind == "stereo" and (
+                cage_explains(rd - z, z - rd) or open_centres_or_cage_explain(sets, rd - z, z - rd)
+            ):
                 kind = "cage"
             counts[kind] += 1
             n_pairs += 1
