@@ -1443,18 +1443,56 @@ regressions were found across all executed checks:
   - `compare_gaussian_shape.py` (0/20 + 0/40 CCD), `compare_mmp_index.py`
     (1,716/1,716), and `compare_frag_replace.py` (0/36 across radii 1–3)
     all passed on `11396fc`.
-- **Cross-platform static & build checks**:
+- **Cross-platform static, Linux, and Windows verification (`e69bbb9`, `x86_64` native)**:
   - `check_linux.py` `stray_builtins()`: 0 forbidden transcendental builtins
     outside `src/libm.zig` and `src/forcefield/detmath.zig`.
-  - Cross-compilation (`ReleaseSafe`) for both `aarch64-linux-musl` and
-    `x86_64-linux-musl` (`zchem` and `zchem-test`) succeeded cleanly.
-- **Caveats (not executed in this sweep due to missing local environment dependencies)**:
-  - No local `IUPAC-InChI/InChI` checkout (InChI tests and `bench_all.py`
-    `inchi` row skipped locally; covered in GitHub Actions `inchi` job).
-  - No local `~/ghq/github.com/rdkit/rdkit` C++ source checkout (`cdxml`,
-    MRV `files`, `compare_query_features.py` `files`/`generic`, and extra
-    RDKit C++ reaction files in `compare_reactions.py` /
-    `compare_reaction_extras.py` skipped).
-  - No local Docker/container runtime on the macOS host (in-container Linux
-    test execution and host-vs-Linux byte comparison skipped; Windows has
-    never been run).
+  - **Native x86_64 Linux** (`x86_64-linux-musl` on WSL2 Ubuntu, Ryzen 9
+    9950X): unit tests passed both with InChI (`1,069` passed, `1` skipped,
+    `0` failed, 7.1s) and without InChI / no libc (`1,061` passed, `9`
+    skipped, `0` failed, 6.7s, zero hangs); all 12 CLI commands (`canon`,
+    `canon_cx`, `desc`, `desc_rdkit`, `mordred`, `fp`, `fp_rdkit`,
+    `fp_mhfp`, `sascore`, `embed`, `embed_etkdg`, `inchi`, `--threads 0` on
+    1,000 sampled CCD molecules) matched the macOS arm64 host **byte for
+    byte** across stdout, stderr, and exit status.
+  - **Native x86_64 Windows** (`x86_64-windows-gnu` on Windows 11
+    `10.0.26300`): unit tests passed both with InChI (`1,069` passed, `1`
+    skipped, `0` failed, 6.4s) and without InChI (`1,061` passed, `9`
+    skipped, `0` failed, 6.4s); all 12 CLI commands matched the macOS arm64
+    host **raw byte for byte** (pure LF output, 0 CRLF bytes, identical
+    SHA-256 across stdout, stderr, and exit status).
+- **InChI (`v1.07.5`) and RDKit C++ (`Release_2026_09_3`) follow-up sweep (`e69bbb9`)**:
+  - `zig build test -Dinchi=...` (`1,090/1,091` pass, 1 expected no-InChI
+    skip), `zig build test-c -Dinchi=...`, `zig build lib -Dinchi=...` +
+    Python `pytest` (`54` passed, `test_inchi` passed), and `zig build wasm
+    -Dwasm-inchi -Dinchi=...` (`4.41` MB `wasm32-wasi`) all passed.
+  - `compare_inchi.py` (`50,565` organic mols + CCD): all `must stay 0`
+    columns (`perceive`, `stereo`, `main`, `key`, `zchem_fail`,
+    `roundtrip.differ`, `roundtrip.fail`, `self.order_dependent`,
+    `ccd.only_rdkit`, `ccd.model_main`) are **0** (`lonepair=9`, `cage=154`,
+    `ccd.model_stereo=7` adding `A1I7J` in the documented 4-substituted
+    cyclohexylidene class, `ccd.model_fail=2`).
+  - `compare_ccd_inchi.py`: OpenEye (`49,858` components: `only_zchem=10`
+    lone-pair centres, `only_rdkit=52` all cage bridgeheads) and CACTVS
+    (`49,883` components: `only_zchem=202`, `only_rdkit=66` = `55` cage +
+    `11` documented lone-pair centres), 0 unexpected differences.
+  - `compare_more_formats.py --rdkit-src`: MRV `files_checked=286`
+    (`sgroup_write_same=64`, `files_differ=4`, `files_query_differ=2`, all
+    error columns 0), CDXML `checked=69` (`394` mols, `count=1`,
+    `rd_drops_cip=5`/`37` mols, `queries_restricted=8`, `rxn_steps=104`,
+    all error columns 0).
+  - `compare_query_features.py --parts files,gen,generic --rdkit-src`:
+    `files` (`225,000` pairs across 18 feature kinds), `generic` RDKit
+    cases (`518`/`518`/`259`), `generic` generated (`2,040,000` pairs,
+    `pair_differ=0`), and `write` (`117` rows) all 0 errors.
+  - `compare_reactions.py --rdkit-src` (`460` reactions, `11,741` pairs /
+    `158,292` product sets): `differ=0`, `stereo=0` (after updating
+    `scripts/compare_reactions.py` to handle multisets where `rd_rule` and
+    `cage` co-occur), `cage=2`, `z_fail=0`, `self=0`, `parse=0`,
+    `validate=0`.
+  - `compare_reaction_extras.py --rdkit-src` (`460` SMARTS, `127` SMILES,
+    `21` RXN, `30` MRV files): all `io`, `mrv`, `fp_*`, `enum_*`, and
+    utility checks `differ=0`, `z_fail=0`, `rd_fail=0` (`side_chains` 1
+    known achiral-cage diff, chlordecone).
+- **Remaining caveats**:
+  - `docs/benchmarks.md` idle-M4 baselines were kept untouched because the
+    `bench_all.py` / `bench_index.py bench` runs shared host load.

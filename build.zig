@@ -44,8 +44,10 @@ pub fn build(b: *std.Build) void {
     // The test executable as a file, to run on another machine: with
     // `-Dtarget=aarch64-linux-musl` it runs in a Linux container
     // (`scripts/check_linux.py`).
-    const install_tests = b.addInstallArtifact(tests, .{ .dest_sub_path = "zchem-test" });
-    b.step("test-bin", "Install the library tests as zig-out/bin/zchem-test without running them").dependOn(&install_tests.step);
+    const install_tests = b.addInstallArtifact(tests, .{
+        .dest_sub_path = b.fmt("zchem-test{s}", .{target.result.exeFileExt()}),
+    });
+    b.step("test-bin", "Install the library tests as zig-out/bin/zchem-test(.exe) without running them").dependOn(&install_tests.step);
 
     addPgExtension(b, library, target, optimize);
     addCLibrary(b, target, optimize, inchi_library);

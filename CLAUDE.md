@@ -31,7 +31,9 @@ cd pg && pixi run test
   test-bin -Dtarget=aarch64-linux-musl` installs the unit tests as
   `zig-out/bin/zchem-test` without running them; `scripts/check_linux.py`
   runs them in a container and compares command output with the macOS
-  build (must report "check passed"). Windows has not been run.
+  build (must report "check passed"). Native x86_64 Linux (WSL2) and
+  Windows (`x86_64-windows-gnu`) unit tests and 12-command byte-for-byte
+  determinism have also been verified (see `docs/validation.md`).
 - User guide `docs/guide/`: every `console` block is run and compared by
   `zig build check-docs` (`scripts/check_guide.py`), every Zig excerpt comes
   from `docs/guide/examples/zig/`, compiled and run by `zig build
