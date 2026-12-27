@@ -13,15 +13,15 @@ kilobytes.
 Fetch a tagged release archive with `zig fetch`:
 
 ```bash
-zig fetch --save=zchem https://github.com/N283T/zchem/archive/refs/tags/v0.3.0.tar.gz
+zig fetch --save=zchem https://github.com/N283T/zchem/archive/refs/tags/v0.4.0.tar.gz
 ```
 
-Replace `v0.3.0` with the release tag you want. `zig fetch` downloads the
+Replace `v0.4.0` with the release tag you want. `zig fetch` downloads the
 archive, verifies its contents, and writes a `.zchem` entry with its content
 hash into `build.zig.zon`. You can also fetch a tag directly over Git:
 
 ```bash
-zig fetch --save=zchem git+https://github.com/N283T/zchem.git#v0.3.0
+zig fetch --save=zchem git+https://github.com/N283T/zchem.git#v0.4.0
 ```
 
 ### From a local checkout
