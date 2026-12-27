@@ -68,10 +68,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     # Documentation only: the steps are skipped, so any runner will do.
     runs-on: ${{ needs.changes.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     steps:
+      - name: Preserve LF line endings on Windows
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         if: needs.changes.outputs.code == 'true'
       - uses: mlugg/setup-zig@v2
@@ -80,7 +83,7 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
       # scripts/check_cli.py (test-cli) needs python3 on PATH.
       - uses: actions/setup-python@v5
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code == 'true' && runner.os != 'Windows'
         with:
           python-version: "3.12"
       - run: zig fmt --check src pg/src build.zig
@@ -92,8 +95,10 @@ jobs:
       # The debug binary run by scripts/check_cli.py: exit statuses, messages
       # and files (an output that is an input, closed standard output, broken
       # pipes, unreadable inputs). A separate step: `test` does not run it.
+      # Skipped on Windows because check_cli.py exercises POSIX symlinks,
+      # quotes in filenames, chmod, and SIGPIPE.
       - run: zig build test-cli
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code == 'true' && runner.os != 'Windows'
       - run: zig build test-c
         if: needs.changes.outputs.code == 'true'
       - run: zig build -Doptimize=ReleaseSafe
