@@ -430,13 +430,19 @@ test "metadata names the output and is JSON" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     // An output without a known extension keeps its name; quotes, a
-    // backslash and a control character in it are escaped.
-    const out_path = "dir/q\"x\\y\x01.data";
+    // backslash (on POSIX, where it is not a path separator) and a control
+    // character in it are escaped.
+    const is_windows = @import("builtin").os.tag == .windows;
+    const out_path = if (is_windows) "dir/q\"xy\x01.data" else "dir/q\"x\\y\x01.data";
+    const expected_rows = if (is_windows) "dir/q\"xy\x01.rows.tsv" else "dir/q\"x\\y\x01.rows.tsv";
+    const expected_file = if (is_windows) "q\"xy\x01.data" else "q\"x\\y\x01.data";
+    const expected_rows_file = if (is_windows) "q\"xy\x01.rows.tsv" else "q\"x\\y\x01.rows.tsv";
+    const expected_valid_file = if (is_windows) "q\"xy\x01.valid.npy" else "q\"x\\y\x01.valid.npy";
     const sidecars = try Sidecars.of(arena.allocator(), out_path, .npy);
-    try std.testing.expectEqualStrings("dir/q\"x\\y\x01.rows.tsv", sidecars.rows);
+    try std.testing.expectEqualStrings(expected_rows, sidecars.rows);
     var buffer: [2048]u8 = undefined;
     var w: Io.Writer = .fixed(&buffer);
-    try writeMetadata(&w, sidecars, out_path, .f32, "morgan:size=16", &.{ "morgan2_0", "morgan2_1" }, 3, 2, &.{1});
+    try writeMetadata(&w, sidecars, out_path, .f32, "morgan:size=16", &.{ "morgan2_0", "morgan2_1\\b" }, 3, 2, &.{1});
     const Metadata = struct {
         file: []const u8,
         rows_file: []const u8,
@@ -447,10 +453,11 @@ test "metadata names the output and is JSON" {
     };
     const parsed = try std.json.parseFromSlice(Metadata, gpa, w.buffered(), .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
-    try std.testing.expectEqualStrings("q\"x\\y\x01.data", parsed.value.file);
-    try std.testing.expectEqualStrings("q\"x\\y\x01.rows.tsv", parsed.value.rows_file);
-    try std.testing.expectEqualStrings("q\"x\\y\x01.valid.npy", parsed.value.valid_file);
+    try std.testing.expectEqualStrings(expected_file, parsed.value.file);
+    try std.testing.expectEqualStrings(expected_rows_file, parsed.value.rows_file);
+    try std.testing.expectEqualStrings(expected_valid_file, parsed.value.valid_file);
     try std.testing.expectEqual([2]usize{ 3, 2 }, parsed.value.shape);
     try std.testing.expectEqualSlices(usize, &.{1}, parsed.value.failures);
     try std.testing.expectEqual(2, parsed.value.columns.len);
+    try std.testing.expectEqualStrings("morgan2_1\\b", parsed.value.columns[1]);
 }

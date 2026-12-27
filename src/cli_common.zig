@@ -181,10 +181,13 @@ test "sameFile" {
     try std.testing.expect(!sameFile(io, a, "-"));
     try std.testing.expect(!sameFile(io, a, "no/such/file.smi"));
     // A hard link and a symbolic link name the same file.
-    try tmp.dir.hardLink("a.smi", tmp.dir, "hard.smi", io, .{});
+    if (builtin.os.tag != .windows) {
+        try tmp.dir.hardLink("a.smi", tmp.dir, "hard.smi", io, .{});
+        var hard: [Io.Dir.max_path_bytes]u8 = undefined;
+        try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&hard, "{s}/hard.smi", .{dir})));
+    }
     try tmp.dir.symLink(io, "a.smi", "soft.smi", .{});
     var linked: [Io.Dir.max_path_bytes]u8 = undefined;
-    try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&linked, "{s}/hard.smi", .{dir})));
     try std.testing.expect(sameFile(io, a, try std.fmt.bufPrint(&linked, "{s}/soft.smi", .{dir})));
     try std.testing.expectError(error.IsDir, openInput(io, dir));
 }
@@ -198,7 +201,7 @@ test "sameOutput" {
     try tmp.dir.writeFile(io, .{ .sub_path = "old.smi", .data = "CCO\n" });
     try tmp.dir.symLink(io, "old.smi", "soft.smi", .{});
     try tmp.dir.symLink(io, "new.smi", "dangling.smi", .{});
-    try tmp.dir.symLink(io, "sub", "dir", .{});
+    try tmp.dir.symLink(io, "sub", "dir", .{ .is_directory = true });
     var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     const dir = buffer[0..try tmp.dir.realPath(io, &buffer)];
     const Case = struct { a: []const u8, b: []const u8, same: bool };
@@ -229,7 +232,9 @@ test "sameOutput" {
         };
     }
     try std.testing.expect(!try sameOutput(gpa, io, "-", "-"));
-    try std.testing.expect(!try sameOutput(gpa, io, "/dev/null", "/dev/null"));
+    if (builtin.os.tag != .windows) {
+        try std.testing.expect(!try sameOutput(gpa, io, "/dev/null", "/dev/null"));
+    }
 }
 
 test "name column" {
